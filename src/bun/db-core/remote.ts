@@ -12,7 +12,7 @@ import type {
 } from "../../shared/remote-types.ts";
 
 /**
- * SQL for the Companion's tables (migrations 094 devices, 095 audit, 096 idempotency; docs/architecture/persistence.md).
+ * SQL for the Companion's tables (migrations 095 devices, 096 audit, 097 idempotency; docs/architecture/persistence.md).
  * Reads are plain module methods. Anything that writes more than one statement is a named op in `ops/remote-ops.ts`
  * (`BEGIN IMMEDIATE`), built from the helpers exported here.
  */

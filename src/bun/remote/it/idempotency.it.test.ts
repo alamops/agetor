@@ -1,5 +1,5 @@
 // TS2: idempotency of remote mutations against a REAL core, including a repeat AFTER the core was killed and restarted (the stored result lives in
-// SQLite, migration 096), so a phone that lost the answer and retries never makes a second change.
+// SQLite, migration 097), so a phone that lost the answer and retries never makes a second change.
 import { afterEach, describe, expect, test } from "bun:test";
 import { connectDevice, coreOnRelay, startCore, until, type CoreHandle } from "./harness.ts";
 

@@ -2,7 +2,7 @@
  * Idempotency of remote mutations (docs/specs/remote-readiness-spec.md "Idempotency", plan A-7).
  *
  * Every non-GET remote call carries a 128-bit `idem` key (32 lowercase hex). The result is stored per device for 10 minutes in SQLite
- * (migration 096), so a phone that retries after a relay redelivery, a reconnect, a port handoff or a core restart gets the stored
+ * (migration 097), so a phone that retries after a relay redelivery, a reconnect, a port handoff or a core restart gets the stored
  * result instead of applying the mutation twice. The same key with a different body is refused (409 `idem-mismatch`). A response up to
  * 64 KB is stored whole; a larger one stores its status only (the repeat then answers that status with no body).
  *

@@ -1,4 +1,4 @@
-// Migrations 094–096 and the Companion's ops (docs/architecture/persistence.md "Remote tables"): the registry rows, the hash-chained audit
+// Migrations 095–097 and the Companion's ops (docs/architecture/persistence.md "Remote tables"): the registry rows, the hash-chained audit
 // log with its triggers and trim, and the idempotency store. In-process on the db.ts singleton (the real worker thread: db-remote-worker.test.ts).
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -45,13 +45,13 @@ function device(n: number, over: Partial<RemoteDeviceInsert> = {}): RemoteDevice
 const T0 = 1_800_000_000_000;
 
 describe("the tables", () => {
-  test("094, 095 and 096 are applied", () => {
+  test("095, 096 and 097 are applied", () => {
     const tables = db.query<{ name: string }, []>(`SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'remote_%'`).all().map((r) => r.name).sort();
     expect(tables).toEqual(["remote_audit", "remote_devices", "remote_idempotency"]);
     const triggers = db.query<{ name: string }, []>(`SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'remote_audit_%'`).all().map((r) => r.name).sort();
     expect(triggers).toEqual(["remote_audit_no_delete", "remote_audit_no_update"]);
     const applied = db.query<{ id: string }, []>(`SELECT id FROM _migrations WHERE id LIKE '09%'`).all().map((r) => r.id);
-    expect(applied).toEqual(expect.arrayContaining(["094_remote_devices", "095_remote_audit", "096_remote_idempotency"]));
+    expect(applied).toEqual(expect.arrayContaining(["095_remote_devices", "096_remote_audit", "097_remote_idempotency"]));
   });
 
   test("a bad level, platform or status is refused by the table", async () => {

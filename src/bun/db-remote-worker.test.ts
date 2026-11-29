@@ -46,7 +46,7 @@ const device = (n: number) => ({
 });
 
 describe("the Companion tables on the worker thread", () => {
-  test("migrations 094 to 096 are applied", async () => {
+  test("migrations 095 to 097 are applied", async () => {
     expect(await rpc.call("remoteDevices", "list", [])).toEqual([]);
     expect(await rpc.call("remoteAudit", "head", [])).toBeNull();
   });

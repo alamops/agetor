@@ -126,9 +126,14 @@ import m090 from "./090_harness_mirror_backup_folder.sql" with { type: "text" };
 import m091 from "./091_task_repositories.sql" with { type: "text" };
 import m092 from "./092_task_base_branch_and_prs.sql" with { type: "text" };
 import m093 from "./093_task_revs.sql" with { type: "text" };
-import m094 from "./094_remote_devices.sql" with { type: "text" };
-import m095 from "./095_remote_audit.sql" with { type: "text" };
-import m096 from "./096_remote_idempotency.sql" with { type: "text" };
+import m094 from "./094_normalize_antigravity_efforts.sql" with { type: "text" };
+// The Companion migrations were authored as 094-096 on their branch; main took
+// 094 for the Antigravity effort normalization first, so they landed as
+// 095-097 on merge (original ids kept as aliases so a dev DB that already
+// applied them is not re-migrated).
+import m095 from "./095_remote_devices.sql" with { type: "text" };
+import m096 from "./096_remote_audit.sql" with { type: "text" };
+import m097 from "./097_remote_idempotency.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -240,7 +245,8 @@ export const migrations: Migration[] = [
   { id: "091_task_repositories", sql: m091, aliases: ["087_task_repositories"] },
   { id: "092_task_base_branch_and_prs", sql: m092 },
   { id: "093_task_revs", sql: m093 },
-  { id: "094_remote_devices", sql: m094 },
-  { id: "095_remote_audit", sql: m095 },
-  { id: "096_remote_idempotency", sql: m096 },
+  { id: "094_normalize_antigravity_efforts", sql: m094 },
+  { id: "095_remote_devices", sql: m095, aliases: ["094_remote_devices"] },
+  { id: "096_remote_audit", sql: m096, aliases: ["095_remote_audit"] },
+  { id: "097_remote_idempotency", sql: m097, aliases: ["096_remote_idempotency"] },
 ];

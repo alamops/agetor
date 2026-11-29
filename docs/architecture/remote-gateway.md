@@ -28,7 +28,7 @@ key helper (Swift app) ── core key + Secure Enclave registry key + the nativ
 | `router.ts`, `route-classes.ts` | the ten steps, below; the class rules | 6, 8, 12 |
 | `decisions.ts`, `content-hash.ts`, `autonomy.ts` | challenges, the five ordered checks, the unlock window, the exact bytes a phone signs | 8 |
 | `rate-limit.ts` | per-device buckets; `stop` class is never limited | 9 |
-| `idempotency.ts` | stored results of every non-GET (SQLite, migration 096) | |
+| `idempotency.ts` | stored results of every non-GET (SQLite, migration 097) | |
 | `audit.ts`, `audit-retention.ts` | the hash-chained log, attempt before handler | 12 |
 | `subscriptions.ts`, `projection.ts` | task and board streams to a phone, projected forms, 4 MB backpressure | |
 | `push.ts` | sealed pushes through the notification policy | |
@@ -86,7 +86,7 @@ A phone asks for a **challenge** for a target; the core builds the exact bytes t
 
 ## Idempotency
 
-`remote_idempotency` (migration 096) holds `(device, key) → request hash, status, content type, response up to 64 KB` for 10 minutes; a larger response stores its status only. Two concurrent calls with one key: the second waits and answers from the first. A step-up refusal or a handler that threw releases the key so the retry can run. A repeat after a core restart answers the stored result.
+`remote_idempotency` (migration 097) holds `(device, key) → request hash, status, content type, response up to 64 KB` for 10 minutes; a larger response stores its status only. Two concurrent calls with one key: the second waits and answers from the first. A step-up refusal or a handler that threw releases the key so the retry can run. A repeat after a core restart answers the stored result.
 
 ## Subscriptions and backpressure
 
@@ -102,7 +102,7 @@ A phone asks for a **challenge** for a target; the core builds the exact bytes t
 
 ## Audit
 
-`remote_audit` (migration 095) is append-only (triggers) and hash-chained (each row's hash covers the one before it). Rows: `pair`, `revoke`, `revoke-all`, `session-open`, `session-close`, `route` (the attempt) and `route-result`, `unlock`, `replayed`, `terminal-attach`/`terminal-detach`, `refusal` (coalesced to one per device a minute when a device can repeat it at will), `expire`. A row never holds a body or a key, only a body hash and the signature. A daily trim keeps one year or 50,000 rows and leaves an anchor row with the hash of the last dropped entry, so the chain still verifies from it. `GET /remote-access/log` pages it and reports the chain's integrity.
+`remote_audit` (migration 096) is append-only (triggers) and hash-chained (each row's hash covers the one before it). Rows: `pair`, `revoke`, `revoke-all`, `session-open`, `session-close`, `route` (the attempt) and `route-result`, `unlock`, `replayed`, `terminal-attach`/`terminal-detach`, `refusal` (coalesced to one per device a minute when a device can repeat it at will), `expire`. A row never holds a body or a key, only a body hash and the signature. A daily trim keeps one year or 50,000 rows and leaves an anchor row with the hash of the last dropped entry, so the chain still verifies from it. `GET /remote-access/log` pages it and reports the chain's integrity.
 
 ## Control routes
 

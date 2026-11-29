@@ -26,7 +26,7 @@ Each criterion names the production path that produces it (entry point → … �
 | SC2 | The relay link is up only while invariant 1 holds, and goes down within 1 s when remote access is turned off, the last device is revoked, or the pairing window closes with no devices left. | `remote/gateway.ts` → `remote/link-gate.ts` (one decision) → `remote/relay-link.ts` | TS1 `link-gating.it.test.ts` |
 | SC3 | A phone reaches route handlers only through `invokeRoute`, only for routes with a remote level at or below its own. It never reaches `app` routes, and it passes the CLI path gate. | session op `request` → `remote/session.ts` → `remote/router.ts` → `route-policy.ts` `wrapHandler` (device branch) → the wrapped route in `route-table.ts` | TS2 `router-levels.it.test.ts`; RP unit tests |
 | SC4 | Consent is signed over the exact content shown (all 6 gate fields; plan hash; card question, options and mode). Content sent into a task that runs without asking needs the unlock window. The D8 and D9 rows are classified, and so are D10 texts. Always-allow, unknown rows and login codes are refused. | `remote/router.ts` → `remote/route-classes.ts` → `remote/decisions.ts` + `remote/content-hash.ts` → handler | TS2 `consent.it.test.ts`; DE and RT unit tests |
-| SC5 | A repeated `idem` key returns the stored result. The same key with a different body is refused. This survives a port handoff. | `remote/router.ts` → `remote/idempotency.ts` → op `remote.idempotencyPut` (migration 096) | TS2 `idempotency.it.test.ts` (with a real core restart) |
+| SC5 | A repeated `idem` key returns the stored result. The same key with a different body is refused. This survives a port handoff. | `remote/router.ts` → `remote/idempotency.ts` → op `remote.idempotencyPut` (migration 097) | TS2 `idempotency.it.test.ts` (with a real core restart) |
 | SC6 | The phone builds its inbox in one request and catches up within `maxBytes`. It sees tool results over 16 KB cut, fetches them by event id, and gets each event with its parsed form. | `GET /interactions/pending` and `GET /tasks/:id/events/:eventId` (server.ts) via the router; task and global subscriptions → `remote/subscriptions.ts` → `task-event-stream.ts` + `remote/projection.ts` | TS3 `data.it.test.ts`; E1, SU and PR unit tests |
 | SC7 | One notification decision in the core feeds the macOS sink and the phone sink: OS notifications in the app and the headless core, and sealed pushes. No push goes out while the window had focus in the last 2 minutes. The webview no longer decides. | GlobalEvent → `notification-policy.ts` (sinks: OS via `index.ts` native or `headless.ts`; phone via `remote/push.ts`) ← `presence.ts` (Electrobun focus/blur + `PUT /app/presence`) | N1/N2 unit tests; e2e `one-notification-per-task.spec.ts`; TS3 `push.it.test.ts` |
 | SC8 | Every remote action leaves a hash-chained audit row before its answer goes out: an attempt row first, then a result row. UPDATE is always refused, and DELETE outside the trim op. The chain head is sent in the hello. Settings and the CLI can show the log. | `remote/router.ts`, `pairing.ts`, `registry.ts`, `session.ts`, `terminal.ts` → `remote/audit.ts` → ops `remote.auditAppend`, `remote.auditTrim` | TS3 `audit.it.test.ts`; DB trigger tests |
@@ -68,7 +68,7 @@ Each criterion names the production path that produces it (entry point → … �
 | Spawns | `core-spawn.ts:165-176` (`coreSpawn` spreads `opts`, so `terminal:` works); `terminals.ts:329-345` (the one PTY spawn, `spawn-exempt(terminal-tab)`) | The key helper and the phone terminal both go through `coreSpawn`; no new exemption |
 | tmux | `claude-tmux.ts:581` `sessionNameFor(taskId)` = `agetor-<12>` (shared by codex, gemini, copilot and opencode-tmux); `tmux-resolution.ts:213-226` `tmuxSocketName`/`tmuxSocketArgs` | TM attaches to exactly that session on agetor's socket |
 | Logs | `core-log.ts:81` `registerLogSecret`, :98 `redactLogText` | Every new secret is registered (invariant 11) |
-| DB | `db-core/ops/index.ts:16-45` (op registry), `db-core/modules.ts`, `db.ts:80-96`, `db-async.ts:157-219`, `db-rpc.ts:249-264`; latest migration `093_task_revs.sql` | DB adds 094, 095, 096, a module and an op file |
+| DB | `db-core/ops/index.ts:16-45` (op registry), `db-core/modules.ts`, `db.ts:80-96`, `db-async.ts:157-219`, `db-rpc.ts:249-264`; latest migration `093_task_revs.sql` | DB adds 095, 096, 097, a module and an op file |
 | Build | `electrobun.config.ts` `build.copy` (helpers under `Resources/app/bin`, never re-signed); `ElectrobunConfig.build.bun` accepts `Bun.build` options including `define` (`electrobun/dist/api/bun/ElectrobunConfig.ts:114-125`); `scripts/build-notifier.ts` (the model for a hand-assembled signed `.app`); `scripts/verify-release.ts:83` `verifyBackgroundLayout`; `scripts/release.ts:215-222` | B1 and REL |
 | e2e | `e2e/fixtures.ts:555-583` (one headless backend per worker: `AGETOR_HEADLESS_NOTIFICATIONS=0`, `AGETOR_CLAUDE_DRIVER=fake`); `e2e/one-notification-per-task.spec.ts` observes the webview's `POST /notifications` with `page.route` (header :1-20) | N2 moves the observation point to the core (§8 A-4) |
 | Workspace | Root `package.json` has no `workspaces`; `bunfig.toml` `root = "src"`; `tsconfig.json` includes only `src`, `e2e` and the configs; `lint:async` globs `src/bun`, `src/cli` and `src/shared`; `.github/` holds only `FUNDING.yml` | P1 and CI1 |
@@ -135,7 +135,7 @@ Each criterion names the production path that produces it (entry point → … �
 
 ### 2.6 Live facts checked while planning (read-only)
 
-- `ls src/bun/migrations | tail -4` → `093_task_revs.sql` is the latest, so the next migrations are 094, 095 and 096.
+- `ls src/bun/migrations | tail -4` → `093_task_revs.sql` is the latest, so the next migrations are 094, 095 and 096. (They landed as 095–097: main took 094 for the Antigravity effort normalization first; the old ids are aliases.)
 - `ls .github` → `FUNDING.yml` only. There is no CI to extend; CI1 creates the first workflow.
 - `grep define …/electrobun/dist/api/bun/ElectrobunConfig.ts` → `build.bun` takes `Bun.build` options, `define` included (read from the main checkout; this worktree has no `node_modules` yet).
 - `git status` → only the planning documents are untracked. Nothing on this branch is ahead of `main` (`1d37cdc2`).
@@ -153,7 +153,7 @@ Each criterion names the production path that produces it (entry point → … �
 - **Classification by value (D8, D9, D10, D15).** Some rules depend on the body or the query: a tmux choice's class, a reject or skip carrying text, a Claude plan row, a preview path outside the task's folders. The router applies them in `route-classes.ts` before step-up, keyed by `"METHOD pattern"`. The policy entry holds the route's *base* level. A classifier may only raise it or refuse the call, never lower it. *(Reasoning: one place, and it is testable.)*
 - **The key helper is a long-lived child.** `coreSpawn` starts it, disclaimed, from either core (C6), and it speaks JSON lines over stdio (protocol pinned in §3.3). One DH per handshake keeps the X25519 static key out of Bun (invariant 10). The fake helper uses the same interface and is reachable only through the seam guard (B1). *(Spec plus D2, D3, D4.)*
 - **Build flags (D1, D4).** `src/shared/build-flags.ts` exposes `RELEASE_BUILD` and `COMPANION_ENABLED`. Their values come from Bun `define` in `electrobun.config.ts` (`build.bun.define`), `scripts/build-daemon-bundle.ts` and `scripts/build-cli.ts`, driven by the env vars `AGETOR_RELEASE_BUILD=1` and `AGETOR_COMPANION_BUILD=1`, which the `build*` package scripts set. With no define (`bun test`, `bun run dev`, e2e) the defaults are `RELEASE_BUILD=false` and `COMPANION_ENABLED=true`. One guard, `remoteSeamsAllowed()`, is the only place a seam env var is honoured. It requires `!RELEASE_BUILD` and either `NODE_ENV=test` or `AGETOR_E2E_HARNESS_SEAMS=1`. `verify-release.ts` asserts that the seam markers are absent from the shipped bundles, which proves the dead-code elimination.
-- **Idempotency is persisted (migration 096).** The spec's "keep each device's results for 10 minutes" would lose its store on a port handoff, which is a named runtime event (§2.4). A phone retrying across a handoff would then apply the mutation twice. Rows are pruned at 10 minutes, and responses are capped at 64 KB (a larger mutation response stores its status only). *(Reasoning, two-way: §8 A-7.)*
+- **Idempotency is persisted (migration 097).** The spec's "keep each device's results for 10 minutes" would lose its store on a port handoff, which is a named runtime event (§2.4). A phone retrying across a handoff would then apply the mutation twice. Rows are pruned at 10 minutes, and responses are capped at 64 KB (a larger mutation response stores its status only). *(Reasoning, two-way: §8 A-7.)*
 - **Audit.** An attempt row goes in before the handler and a result row after it (C3). The trim op drops and recreates the DELETE trigger inside one `BEGIN IMMEDIATE` and writes an anchor row (C2). Chain verification runs as a worker op.
 - **Notifications (D5).** `notification-policy.ts` is the one decision, with sinks for the OS (native in the app, the notifier in a headless core) and the phone (`remote/push.ts`). `presence.ts` holds window focus (Electrobun native `focus`/`blur` is authoritative; the webview's `PUT /app/presence` is the backup and the only source on a headless core), the selected task and view, and `lastFocusedAt`. The webview keeps its in-app toasts and stops calling `notifyOS`.
 - **The terminal (D17).** `coreSpawn([tmux, ...tmuxSocketArgs(), "attach-session", "-t", sessionNameFor(taskId)], { terminal })` runs it as a disclaimed tmux client in a PTY. Output is batched and paced under the relay limits. Only tmux-hosted per-task sessions qualify: claude-code, codex, gemini, antigravity, copilot and the OpenCode 1.x `run` driver. ACP harnesses and the OpenCode 2.x server answer `no-terminal`.
@@ -170,7 +170,7 @@ Each criterion names the production path that produces it (entry point → … �
 | A-4 | `POST /tasks/:id/switch-account` is `operate`, step-up `none` (session only), class `action`. | **Owner, at plan approval (2026-11-25):** "Session only" (D12 set the level) |
 | A-5 | `PATCH /tasks/:id/plans/:planId` is `respond`, content class, `signed` over the SHA-256 of the edited body, plus the unlock window when the task runs without asking. | D13 |
 | A-6 | `POST /tasks/:id/fx-resume` is `respond` + `signed` over the task's fx recovery record. | D12 |
-| A-7 | Idempotency rows persist (096). | Runtime shape (handoff) |
+| A-7 | Idempotency rows persist (097). | Runtime shape (handoff) |
 | A-8 | Phones never use the SSE routes. Task and global streams are session subscriptions served by `subscriptions.ts`, and the router refuses `/tasks/:id/events` and `/events`. | Spec "Subscriptions over the session" |
 | A-9 | Detaching the terminal from the Mac uses a new route, `DELETE /tasks/:id/phone-terminal` (`app+cli`, removes authority), outside `/remote-access`, so D19's pinned allowlist stays exact. | D17 + D19 |
 | A-10 | The Mac name is the preference `remoteMacName` (≤ 40 chars, cleaned). It defaults to `scutil --get ComputerName` through `coreSpawnSync`, falling back to `os.hostname()`. | D16 |
@@ -354,7 +354,7 @@ Each task: **ID · Goal · Wave · Depends · Risk · Wired by**, then **Owns** 
 | P4 | Message parsers, decision payloads, QR format, JSON Schemas (W1) | 2 | P1 | trust | SS, PA, DE, RT, TM, P6, K1 vectors |
 | P5 | Local test relay | 2 | P1 | external, tests | LK tests, P6, TS*, E2E |
 | RP | Remote levels, device caller, v1 set, remote types, app events | 2 | P1, E1 | trust | `applyRoutePolicy` (server start); RT |
-| DB | Migrations 094–096, the remote db module, named ops | 2 | P1 | data, migration | RG, AU, ID, PU, PA |
+| DB | Migrations 095–097, the remote db module, named ops | 2 | P1 | data, migration | RG, AU, ID, PU, PA |
 | KH | Key helper client and fake (behind the seam guard) | 2 | P1, B1 | trust, external | RG, PA, SS, GW |
 | N2 | Cut the app and webview over to core notifications | 2 | N1, E1 | state | `index.ts` boot; `App.tsx` |
 | PR | Phone projection of events | 2 | — | data | SU |
@@ -670,7 +670,7 @@ Acceptance:
 **DB — Persistence for devices, audit and idempotency.**
 
 Owns:
-- `src/bun/migrations/{094_remote_devices.sql,095_remote_audit.sql,096_remote_idempotency.sql}` and `src/bun/migrations/index.ts`
+- `src/bun/migrations/{095_remote_devices.sql,096_remote_audit.sql,097_remote_idempotency.sql}` and `src/bun/migrations/index.ts`
 - `src/bun/db-core/remote.ts`
 - `src/bun/db-core/ops/remote-ops.ts`
 - `src/bun/db-core/ops/index.ts`
@@ -684,9 +684,9 @@ Owns:
 - `docs/architecture/persistence.md`
 
 Acceptance:
-- **094 `remote_devices`.** Columns: `id` PK, `name`, `platform`, `app_version`, `session_pub`, `approve_pub` and `push_pub` (BLOB), `link_secret` BLOB, `level` CHECK in the 4 levels, `status` CHECK `active|revoked`, `enrolled_at`, `last_seen_at`, `push_ref` NULL, `push_send_key` NULL, `push_dead` 0/1, `sig` BLOB.
-- **095 `remote_audit`.** Columns: `seq` INTEGER PK AUTOINCREMENT, `ts`, `kind` CHECK `entry|anchor`, `device_id`, `session_hash`, `action`, `route`, `target_json`, `result_code`, `attempt_seq`, `body_hash`, `signature`, `prev_hash`, `hash`. Plus `remote_audit_no_update` (BEFORE UPDATE → ABORT) and `remote_audit_no_delete` (BEFORE DELETE → ABORT).
-- **096 `remote_idempotency`.** Columns: (`device_id`, `idem_key`) PK, `body_hash`, `status`, `content_type`, `response` BLOB NULL, `created_at`.
+- **095 `remote_devices`.** Columns: `id` PK, `name`, `platform`, `app_version`, `session_pub`, `approve_pub` and `push_pub` (BLOB), `link_secret` BLOB, `level` CHECK in the 4 levels, `status` CHECK `active|revoked`, `enrolled_at`, `last_seen_at`, `push_ref` NULL, `push_send_key` NULL, `push_dead` 0/1, `sig` BLOB.
+- **096 `remote_audit`.** Columns: `seq` INTEGER PK AUTOINCREMENT, `ts`, `kind` CHECK `entry|anchor`, `device_id`, `session_hash`, `action`, `route`, `target_json`, `result_code`, `attempt_seq`, `body_hash`, `signature`, `prev_hash`, `hash`. Plus `remote_audit_no_update` (BEFORE UPDATE → ABORT) and `remote_audit_no_delete` (BEFORE DELETE → ABORT).
+- **097 `remote_idempotency`.** Columns: (`device_id`, `idem_key`) PK, `body_hash`, `status`, `content_type`, `response` BLOB NULL, `created_at`.
 - **Ops** (`tx: true`):
   - `remote.addDevice` (insert row + an audit `pair` entry in one transaction);
   - `remote.revokeDevices(ids, reason)` (status + audit);
@@ -702,7 +702,7 @@ Acceptance:
   - editing a row's `action` via a raw `UPDATE` with the trigger dropped makes `auditVerify` return that seq;
   - every op runs on the real worker thread (`db-remote-worker.test.ts`).
 - Production code reaches all of this only through `db-async.ts`, and `db-import-guard.test.ts` stays green.
-- `persistence.md` records 094–096 and the trigger and trim rule.
+- `persistence.md` records 095–097 and the trigger and trim rule.
 
 **KH — Key helper client and fake.**
 
@@ -1309,7 +1309,7 @@ These are in addition to every implementation task's own unit tests. Every test 
 - D8 `always` / `unknown`;
 - `answerKind` `code`;
 - the unlock window: a follow-up into an autonomous task is refused without it, accepted with it, and refused after it expires;
-- idempotent repeat → stored result; same key + different body → 409; a repeat **after a core restart** → stored result (096);
+- idempotent repeat → stored result; same key + different body → 409; a repeat **after a core restart** → stored result (097);
 - terminal: attach at configure + a signed attach, refused at operate, idle detach, Mac Detach via HTTP, revoke → detach, the session survives;
 - previews: in task scope at respond → 200; outside at respond → 403; outside at operate → 200; a symlink in the path is refused (no-follow); 50 MB arrives in chunks within the pacer limits (asserted by P5's counters);
 - `inv13`: flipped, reordered, replayed and oversize frames end the session; an unknown field in a security message is refused;
@@ -1487,7 +1487,7 @@ Each file has one owner per wave.
   - new: `/interactions/pending`, `/tasks/:id/events/:eventId`, `/app/presence`, `/tasks/:id/files/preview`, `/tasks/:id/phone-terminal`, `/remote-access/devices[/:id]`, `/remote-access/log`;
   - changed: the `GET /remote-access` body (additive fields; the CLI tolerates them);
   - `ROUTE_POLICY` type widened.
-- **Migrations:** 094–096 are additive with no backfill. Rollback = an older build ignores the tables (never drop them in a later migration without a plan).
+- **Migrations:** 095–097 are additive with no backfill. Rollback = an older build ignores the tables (never drop them in a later migration without a plan).
 - **Release pipeline:** gains a required provisioning profile (REL). This is the one operational dependency on the owner once wave 5 is merged.
 - **Dependencies:** `@noble/curves`, `@noble/ciphers` and `@noble/hashes` 2.4.0 (runtime); `ts-json-schema-generator` and `ajv` (dev, package only).
 - **Cross-repo dependencies:** none. The relay and push gateway (relay spec) and the iOS and Android apps (iOS spec) build on this contract later. The vectors and schemas here are what they test against.
@@ -1520,7 +1520,7 @@ Decided by the owner at approval (2026-11-25, AskUserQuestion):
 
 The planner's defaults, approved with the plan:
 
-- **A-7 idempotency persisted** (migration 096) rather than in memory, because of the port handoff. This is two-way.
+- **A-7 idempotency persisted** (migration 097) rather than in memory, because of the port handoff. This is two-way.
 - **N2's e2e observation point.** `one-notification-per-task.spec.ts` keeps every behavioural assertion but observes the core's notifier calls instead of the webview's requests, because the decision moved (D5).
 - **Relay and push addresses are null in this change.** Dev and e2e reach the local test relay and the stub gateway through seams only.
 - **The schema generator** is a dev-only dependency (`ts-json-schema-generator`, `ajv`) in `packages/remote-protocol`.
@@ -1560,9 +1560,9 @@ The planner's defaults, approved with the plan:
 | Router, classification (D8, D9, D10, D15), step-up, toasts | In this run | RT |
 | Signed decisions, challenges, content hashes (E4 six fields), unlock window, autonomy table | In this run | DE |
 | tmux choice classifier with fixtures of every row seen (D8) | In this run | J1 |
-| Idempotency (persisted, 096) | In this run | DB, ID |
+| Idempotency (persisted, 097) | In this run | DB, ID |
 | Rate limits | In this run | ID |
-| Migrations 094 devices, 095 audit (+ triggers), 096 idempotency; ops; db-async wiring | In this run | DB |
+| Migrations 095 devices, 096 audit (+ triggers), 097 idempotency; ops; db-async wiring | In this run | DB |
 | Registry verification, revoke, revoke-all (+ core key replacement), 60-day expiry | In this run | RG (+ GW scheduler) |
 | Relay link, pacing, link gating | In this run | LK |
 | Sessions: handshake, binding, hello (`macName`, D16), rekey, lifetime, rate, backpressure cap | In this run | SS |
@@ -1590,7 +1590,7 @@ The planner's defaults, approved with the plan:
 | `security.md` (levels, device caller; then key helper, invariants, residual risks D18, invariant 5 amendment) | In this run | RP, DOCS |
 | `always-on-host.md` (gateway follows the port owner) | In this run | GW |
 | `core-responsiveness.md` (stream module, `maxBytes`, event by id) | In this run | E1 |
-| `persistence.md` (094–096, triggers, trim) | In this run | DB |
+| `persistence.md` (095–097, triggers, trim) | In this run | DB |
 | `notifications.md` (one decision, sinks, presence) | In this run | N2 |
 | `run-panel.md` (banner) | In this run | UI2 |
 | `testing-seams.md`, new `remote-gateway.md`, Topic map row, env-var list, `README.md` remote-access lines | In this run | DOCS |
