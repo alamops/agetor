@@ -145,7 +145,7 @@ test.describe("Antigravity over ACP", () => {
     await page.reload();
     panel = await openTask(page, denyTitle);
     await expect(panel.getByText(CARD_HEADING)).toBeVisible({ timeout: 30_000 });
-    await panel.getByRole("button", { name: "Reject" }).click();
+    await panel.getByTestId("permission-option-reject_once").click();
     await expect(panel.getByText(/Hello from the stub/)).toBeVisible({ timeout: 30_000 });
     await expect(panel.getByText(CARD_HEADING)).toHaveCount(0);
   });

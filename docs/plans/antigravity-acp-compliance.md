@@ -6,9 +6,9 @@
 | Source | Spec: `docs/specs/antigravity-acp-compliance.md` (rev 10 verbatim, plus an amendments header for #320 and the grill). Investigation: `docs/plans/antigravity-acp-compliance-investigation.md`. Grill: `docs/plans/antigravity-acp-compliance-grill.md` (answers in `…-grill/round-1/answers.json`). |
 | Flags | none |
 | Gates | Grilled (28 of 28 answered) and approved by the owner as written (2026-11-29), which ratified the seven planning interpretations U1–U7 in §8. |
-| Status | planned |
+| Status | implemented (W1-W5); **T22 open** (blocked on the owner's spike transcripts), T23 e2e/suite verification recorded below |
 | Branch | `feature/agetor-improve-antigravity-compatibility` (this worktree's branch; do not cut a new one, see §6) |
-| Base SHA | TBD — set when execution starts (`10ae0114` at planning time) |
+| Base SHA | `10ae0114` (code); the spec/plan docs commit is `89077bd3` |
 
 ## 1. Objective & success criteria
 
@@ -331,3 +331,16 @@ The probe proved: `resume`/`load` are advertised, the four `authMethods`, `addit
 | Forum post before release | Out of scope | Grill D13 |
 | A long-lived per-task `agy acp` | Out of scope | A different design; triggered only if T22 shows A4 failing (owner decides then) |
 | An `oauth-business` sign-in class | Out of scope for now | U2: restrictive default; widening is an owner call |
+
+## 10. Implementation record
+
+Run by one agent on this branch (no sub-agents), in the plan's wave order. Deviations from the plan, none a one-way door the owner hadn't approved; each is a tightening or a mechanical consequence:
+
+- **T05 coalescer port (item 16).** The old `AntigravityTextCoalescer` is step-index based (stream-json) and has no caller under ACP, so porting it would have shipped dead code. The driver folds message chunks with a small `TurnText` (one row per message, ids `antigravity:acp:<n>`) and the tests cover that instead.
+- **095 profiles.** `agent_profiles.model` is NOT NULL, so a profile with a non-Gemini model takes `gemini-4-neon` (effort NULL) instead of NULL; tasks get NULL as planned. 095 also treats an additional Antigravity account as "existing install" (keeps the built-in row on and sets the notice), not only a task or run.
+- **T08/T13.** `tmux_session` is NULL for every Antigravity run (first turn too), so nothing at boot has a name to reattach to; the reconcile kill is keyed to the task id.
+- **T12/T15/T18 helper.** The class-dependent pure rules live in `src/mainview/lib/antigravity-ui.ts` (new, unit-tested) because `RunPanel` has no unit-test harness; `RunPanel`, `useTaskLaunch`, `StepPanel` and the notice call it. `Harness.antigravitySignIn` is sent to every caller.
+- **T14 additions (unratified, tightening only).** The CLI token also can't add or edit an Antigravity account into a key class (`POST /harnesses`, `PATCH /harnesses/:id` env: 403 `desktop-only`): otherwise an agent holding the CLI token could write `GEMINI_API_KEY` into a harness's env to change its class. A `PATCH` whose env holds the redacted placeholder is a 400 `redacted-env`. `POST /projects/clone` also returns `eli5Code` beside `eli5Error`. `/ask-questions/:id/answer` and plan approval: the ask route carries the refusal; plan approval is exempt in the scan (planKindGuard already refuses Antigravity).
+- **T19.** The TUI guard reads one cached `GET /harnesses/:id` per agent (a new `AgetorClient.getHarness`, with a row in the scope test), at the moment of an action, rather than polling.
+- **T20.** E3 asserts the editor warning for a saved Google-account agent and that the picker offers the Claude agent; it does not drag a second Antigravity agent in.
+- **Not done here:** T22 (calibration to the owner's transcripts) stays open; the owner's live smoke is outstanding (see §8).

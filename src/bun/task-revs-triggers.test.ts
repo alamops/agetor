@@ -157,7 +157,8 @@ describe("migration 093 through the runner", () => {
     expect(migrations[idx - 1]!.id).toBe("092_task_base_branch_and_prs");
     const mem = new Database(":memory:");
     expect(migrate(mem, migrations.slice(0, idx))).not.toContain("093_task_revs");
-    expect(migrate(mem, migrations)).toEqual(["093_task_revs"]);
+    // Later migrations (094, 095) apply on top of 093 in the same run.
+    expect(migrate(mem, migrations)).toEqual(["093_task_revs", "094_normalize_antigravity_efforts", "095_antigravity_acp"]);
     const epoch = mem.query<{ epoch: string }, []>(`SELECT epoch FROM task_rev_meta`).get()!.epoch;
     expect(migrate(mem, migrations)).toEqual([]);
     expect(mem.query<{ epoch: string }, []>(`SELECT epoch FROM task_rev_meta`).get()!.epoch).toBe(epoch);

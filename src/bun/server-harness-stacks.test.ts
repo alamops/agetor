@@ -640,7 +640,9 @@ describe("harness account roots and the CLI path gate", () => {
     );
     expect(created.status).toBe(200);
     try {
-      expect(created.body.env).toEqual({ CODEX_HOME: "  ", OTHER: "relative/ok" });
+      // The CLI token reads every env value redacted (keys kept); the stored value is as given.
+      expect(created.body.env).toEqual({ CODEX_HOME: "••••", OTHER: "••••" });
+      expect(db.harnesses.get(id)?.env).toEqual({ CODEX_HOME: "  ", OTHER: "relative/ok" });
       for (const key of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME"]) {
         for (const value of bad) {
           for (const bearer of [token, cliToken]) {
