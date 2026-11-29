@@ -28,6 +28,7 @@
  * (`INLINE_SQL_OUTSIDE_DB`).
  */
 import { test, expect, beforeAll, afterAll, describe } from "bun:test";
+import { Database } from "bun:sqlite";
 import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -576,13 +577,41 @@ describe("run_events query-plan guard", () => {
     return sqls.flatMap((sql) => explain(sql));
   }
 
+  /** Whether this process's SQLite treats an index on an expression as covering
+   *  for a query that names the expression's column. Newer planners do (3.50.2,
+   *  3.51.0 and 3.54.1 checked); the older system SQLite that bun:sqlite loads on
+   *  a macOS 15 CI runner plans the same SEARCH as `USING INDEX` (one table
+   *  lookup per row). Probed on a private in-memory copy of the index's shape,
+   *  so the assertion follows the library rather than a guessed version. */
+  function plansExpressionIndexAsCovering(): boolean {
+    const probe = new Database(":memory:");
+    try {
+      probe.run("CREATE TABLE t (a TEXT, b TEXT, c TEXT, d TEXT)");
+      probe.run("CREATE UNIQUE INDEX t_abc ON t(a, IFNULL(b, ''), c) WHERE c IS NOT NULL");
+      const rows = probe
+        .query<{ detail: string }, [string, string]>("EXPLAIN QUERY PLAN SELECT c FROM t WHERE a = ? AND IFNULL(b, '') = ? AND c IS NOT NULL")
+        .all("x", "y");
+      return rows.some((r) => r.detail.includes("USING COVERING INDEX t_abc"));
+    } finally {
+      probe.close();
+    }
+  }
+
   test("seenLineUuidsForSubagent / hasLineUuidPrefixForSubagent use the covering (run_id, IFNULL(subagent_id), line_uuid) index", () => {
+    const covering = plansExpressionIndexAsCovering();
     for (const method of ["runs.seenLineUuidsForSubagent", "runs.hasLineUuidPrefixForSubagent"]) {
       const plan = planOf(method);
       expect(
-        plan.some((d) => d.includes("USING COVERING INDEX run_events_run_sub_line_uuid")),
-        `${method}: expected USING COVERING INDEX run_events_run_sub_line_uuid, plan was:\n${plan.join("\n")}`,
+        plan.some((d) => d.includes("USING INDEX run_events_run_sub_line_uuid (run_id=? AND <expr>=?")
+          || d.includes("USING COVERING INDEX run_events_run_sub_line_uuid (run_id=? AND <expr>=?")),
+        `${method}: expected a SEARCH of run_events_run_sub_line_uuid on (run_id, IFNULL(subagent_id)), plan was:\n${plan.join("\n")}`,
       ).toBe(true);
+      if (covering) {
+        expect(
+          plan.some((d) => d.includes("USING COVERING INDEX run_events_run_sub_line_uuid")),
+          `${method}: this SQLite covers expression indexes, so expected USING COVERING INDEX run_events_run_sub_line_uuid, plan was:\n${plan.join("\n")}`,
+        ).toBe(true);
+      }
       expect(
         plan.some((d) => /^SEARCH (e|run_events) /.test(d)),
         `${method}: run_events must be SEARCHed, plan was:\n${plan.join("\n")}`,

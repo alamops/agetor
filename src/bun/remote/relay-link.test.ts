@@ -82,7 +82,8 @@ describe("joining and delivery", () => {
     await until(() => r.delivered.length === 3);
     expect(r.delivered.map((d) => d.payload[0])).toEqual([1, 2, 3]);
     expect(r.delivered[0]!.tag).toEqual(new Uint8Array(8).fill(7));
-    await sleep(60);
+    // Acks leave through the pacer, so they land on their own schedule: wait for the relay's queue to drain.
+    await until(() => relay!.mailboxes().find((m) => m.id === Buffer.from(id).toString("hex"))!.queuedForCore === 0);
     expect(relay!.mailboxes().find((m) => m.id === Buffer.from(id).toString("hex"))!.queuedForCore).toBe(0);
   });
 
@@ -156,7 +157,8 @@ describe("at-least-once and stale tags", () => {
     p.send({ type: "send", mailbox: id, tag: stale, payload: new Uint8Array([1]) });
     p.send({ type: "send", mailbox: id, tag: new Uint8Array(8).fill(2), payload: new Uint8Array([2]) });
     await until(() => r.delivered.length === 1);
-    await sleep(60);
+    // Both frames are acknowledged once the relay holds nothing for the core, so no further delivery can follow.
+    await until(() => relay!.mailboxes().find((m) => m.id === Buffer.from(id).toString("hex"))!.queuedForCore === 0);
     expect(r.delivered.map((d) => d.payload[0])).toEqual([2]);
     expect(relay!.mailboxes().find((m) => m.id === Buffer.from(id).toString("hex"))!.queuedForCore).toBe(0);
   });
