@@ -16,6 +16,7 @@ export function ModeControl({
   kind,
   mode,
   primary,
+  codeMode,
   onModeChange,
   disabled,
   "aria-labelledby": labelledBy,
@@ -23,6 +24,8 @@ export function ModeControl({
   kind: AgentKind;
   mode: string;
   primary: "code" | "plan";
+  /** The harness's own Code target (Antigravity differs by sign-in class). */
+  codeMode?: string;
   onModeChange: (mode: string) => void;
   disabled?: boolean;
   "aria-labelledby"?: string;
@@ -35,7 +38,7 @@ export function ModeControl({
         value={primary}
         disabled={disabled}
         onChange={(v) => {
-          const next = modeForPrimary(kind, mode, v as "code" | "plan");
+          const next = modeForPrimary(kind, mode, v as "code" | "plan", codeMode);
           if (next !== null) onModeChange(next);
         }}
         items={[

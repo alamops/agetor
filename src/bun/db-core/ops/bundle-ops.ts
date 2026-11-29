@@ -1,4 +1,5 @@
 import { defineOp } from "./define.ts";
+import { antigravitySignInClass } from "../../../shared/antigravity-gate.ts";
 import type { ParsedBundle } from "../../../shared/bundle.ts";
 import {
   planBundleImport,
@@ -59,6 +60,7 @@ export function buildLocalState(
       loggedIn: status ? status.loggedIn : null,
       reason: status?.reason ?? null,
       installHint: status?.installHint ?? null,
+      ...(h.kind === "antigravity" ? { antigravitySignIn: antigravitySignInClass(h) } : {}),
     };
   });
   const models: Record<string, string[] | null> = {};

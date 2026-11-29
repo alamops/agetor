@@ -117,9 +117,14 @@ export default defineConfig({
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },
     // WKWebView, the app's real target, is WebKit. The board-card bounds spec
-    // is the one layout guardrail that runs in both engines; every other spec
-    // stays Chromium-only. Needs `playwright install webkit` once.
-    { name: "webkit", use: { ...devices["Desktop Safari"] }, testMatch: /task-card-bounds\.spec\.ts/ },
+    // is the one layout guardrail that runs in both engines, and the Antigravity
+    // ACP spec (permission cards, per-class pickers) runs in both too; every
+    // other spec stays Chromium-only. Needs `playwright install webkit` once.
+    {
+      name: "webkit",
+      use: { ...devices["Desktop Safari"] },
+      testMatch: /(task-card-bounds|antigravity-acp)\.spec\.ts/,
+    },
   ],
   webServer: {
     command: E2E_VITE_PORT === 5173 ? "bun run hmr" : `bunx vite --port ${E2E_VITE_PORT}`,

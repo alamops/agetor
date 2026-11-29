@@ -77,7 +77,7 @@ test("fx: a task already pinned to Gemini 4 Argon keeps it visible as an unliste
 
 // --- antigravity: not catalog-scoped, grouped Argon base row listed first ----
 
-test("antigravity is not catalog-scoped, so the grouped Argon base row shows first even when discovery is empty", () => {
+test("antigravity is not catalog-scoped, so the grouped Neon base row shows first and Argon second even when discovery is empty", () => {
   expect(CATALOG_SCOPED_KINDS.has("antigravity")).toBe(false);
   const rows = mergeModelOptions({
     curated: AGENT_OPTIONS.antigravity.models,
@@ -85,8 +85,10 @@ test("antigravity is not catalog-scoped, so the grouped Argon base row shows fir
     scoped: false,
     selected: null,
   });
-  expect(rows[0]?.id).toBe(ARGON_AGY);
-  expect(rows[0]?.label).toBe("Gemini 4 Argon");
+  expect(rows[0]?.id).toBe("gemini-4-neon");
+  expect(rows[0]?.label).toBe("Gemini 4 Neon");
+  expect(rows[1]?.id).toBe(ARGON_AGY);
+  expect(rows[1]?.label).toBe("Gemini 4 Argon");
   expect(rows.length).toBe(AGENT_OPTIONS.antigravity.models.length);
 });
 
@@ -94,7 +96,7 @@ test("antigravity: discovered models from `agy models` lead in CLI order, and cu
   const discovered: DiscoveredModel[] = [
     { id: "gemini-4-neon", label: "Gemini 4 Neon", efforts: ["high", "xhigh"], antigravity: { effortIds: { high: "gemini-4-neon-high", xhigh: "gemini-4-neon-xhigh" } } },
     { id: "gemini-4-argon", efforts: ["high", "medium", "low"] },
-    { id: DEFAULT_MODEL.antigravity },
+    { id: "gemini-3.8-flash" },
   ];
   const rows = mergeModelOptions({
     curated: AGENT_OPTIONS.antigravity.models,
@@ -104,10 +106,11 @@ test("antigravity: discovered models from `agy models` lead in CLI order, and cu
   });
   const curatedCount = AGENT_OPTIONS.antigravity.models.length;
   // The CLI's order wins: its rows first, then the curated rows it didn't list.
-  expect(ids(rows).slice(0, 3)).toEqual(["gemini-4-neon", "gemini-4-argon", DEFAULT_MODEL.antigravity]);
+  expect(ids(rows).slice(0, 3)).toEqual(["gemini-4-neon", "gemini-4-argon", "gemini-3.8-flash"]);
   expect(rows[0]?.label).toBe("Gemini 4 Neon");
   expect(rows[1]?.label).toBe("Gemini 4 Argon");
-  expect(rows.length).toBe(curatedCount + 1);
+  // Neon is curated now too, so a discovered Neon adds no extra row.
+  expect(rows.length).toBe(curatedCount);
   for (const m of AGENT_OPTIONS.antigravity.models) expect(ids(rows)).toContain(m.id);
   // A curated id that discovery also reported is not listed twice.
   expect(ids(rows).filter((id) => id === "gemini-4-argon").length).toBe(1);

@@ -124,3 +124,6 @@ accounts (harness ids) as before; the importing machine's own stack membership
 then applies automatically because a task's stack is derived from
 `Task.agent`. No credentials or homes ride a bundle. See
 [harness-stacks.md](harness-stacks.md).
+
+**Antigravity on a Google account in a pipeline.** `BundleLocalHarness.antigravitySignIn` (set by `buildLocalState` from `antigravitySignInClass`) lets the planner warn (`antigravity-pipeline`) for an Agent that binds to a Google-account Antigravity harness when the file also holds a pipeline: the Agent imports, and a graph that uses it is refused when it starts ([pipelines.md](pipelines.md)). An API-key or Enterprise harness raises no warning.
+

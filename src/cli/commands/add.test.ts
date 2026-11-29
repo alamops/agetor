@@ -2123,6 +2123,50 @@ describe("add wizard — models, efforts and Speed the CLI's own catalog reports
     expect(input).toMatchObject({ model: "gpt-6.2-sol", speed: "fast" });
   });
 
+  /** An Antigravity harness the way the core serializes it to the CLI: env values redacted, class derived. */
+  function withAntigravity(client: AgetorClient, signIn: "google-account" | "api-key"): void {
+    (client as unknown as { listHarnesses: () => Promise<unknown> }).listHarnesses = async () => ({
+      harnesses: [
+        {
+          id: "antigravity", kind: "antigravity", label: "Antigravity", isBuiltin: true, home: signIn === "api-key" ? "/h" : null,
+          bin: null, env: signIn === "api-key" ? { GEMINI_API_KEY: "••••" } : {}, enabled: true, antigravitySignIn: signIn,
+        },
+      ],
+      statuses: [],
+    });
+  }
+
+  test("antigravity on a Google account: `agetor add` stops before the Model and Mode picks", async () => {
+    const { client } = clientWith({});
+    withAntigravity(client, "google-account");
+    resetWizardScript([
+      { kind: "text", value: "T" },
+      { kind: "text", value: "P" },
+    ]);
+    await expect(wizard(client, parseAdd(["--agent", "antigravity"]), undefined)).rejects.toThrow(/only be run from the Agetor app/);
+    // Title and prompt were asked; no Model, Mode or Effort pick was.
+    expect(clackCalls.filter((c) => c.kind === "select")).toHaveLength(0);
+  });
+
+  test("antigravity on an API-key harness: the Mode picker offers all five modes, Full access first", async () => {
+    const { client } = clientWith({});
+    withAntigravity(client, "api-key");
+    resetWizardScript([
+      { kind: "text", value: "T" },
+      { kind: "text", value: "P" },
+      { kind: "select", value: "gemini-4-neon" },
+      { kind: "select", value: "yolo" }, // Mode
+      { kind: "select", value: "high" },
+      { kind: "multiselect", value: ["/src/backend"] },
+      { kind: "confirm", value: false },
+    ]);
+    const input = await wizard(client, parseAdd(["--agent", "antigravity"]), undefined);
+    const mode = clackCalls.find((c) => c.kind === "select" && c.message === "Mode")!;
+    expect((mode.options as Array<{ value: string }>).map((o) => o.value)).toEqual(["ask", "askAll", "plan", "auto", "yolo"]);
+    expect(mode.initialValue).toBe("yolo");
+    expect(input).toMatchObject({ agent: "antigravity", mode: "yolo" });
+  });
+
   /** The built-in codex harness, enabled, with `model` remembered as `lastModel:codex`. */
   function rememberCodexModel(client: AgetorClient, model: string): void {
     (client as unknown as { listHarnesses: () => Promise<unknown> }).listHarnesses = async () => ({

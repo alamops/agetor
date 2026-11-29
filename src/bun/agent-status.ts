@@ -10,6 +10,7 @@ import { harnesses } from "./db-async.ts";
 import { readClaudeAccount } from "./harness-discovery.ts";
 import { claudeRootFor } from "./harness-config-root.ts";
 import { loginEvidence } from "./harness-stacks.ts";
+import { ANTIGRAVITY_SIGN_IN_HINT } from "../shared/antigravity-gate.ts";
 import { resolveTmuxBin } from "./tmux-resolution.ts";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 
@@ -976,6 +977,13 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
   // start pre-flight and the stack planners gate on `loggedIn` separately.
   if (harness.kind === "claude-code" && version !== null) {
     ({ loggedIn, authHelp } = await getCachedClaudeAuth(harness, path, env, opts));
+  }
+
+  // Antigravity: no sign-in probe (an out-of-band auth or tier check is exactly
+  // what the compliance rules forbid). `loggedIn` stays null, so nothing is
+  // blocked; the hint only tells a person how to sign `agy` in once.
+  if (harness.kind === "antigravity" && version !== null) {
+    authHelp = ANTIGRAVITY_SIGN_IN_HINT;
   }
 
   if (harness.kind === "fx" && version !== null) {

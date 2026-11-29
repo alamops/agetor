@@ -2,7 +2,7 @@ import { test, expect, beforeEach, afterEach, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { AppEvent, HarnessStatus, AgentKind } from "../shared/types.ts";
+import { AUTO_ENABLE_KINDS, type AppEvent, type HarnessStatus, type AgentKind } from "../shared/types.ts";
 
 // db.ts opens (and migrates) on import, so the data dir must exist first.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-auto-enable-"));
@@ -105,6 +105,14 @@ test("an additional harness of an auto-enable kind is never touched", async () =
   expect(await applyHarnessAutoEnable([status("codex-work", "codex")])).toEqual([]);
   expect(harnesses.get("codex-work")!.enabled).toBe(false);
   expect(harnessAutoEnabled.has("codex-work")).toBe(false);
+});
+
+test("antigravity is not an auto-enable kind: even a freshly seeded Off row stays Off when its CLI is found (Google's conditions apply)", async () => {
+  expect(AUTO_ENABLE_KINDS.has("antigravity")).toBe(false);
+  harnesses.setEnabled("antigravity", false);
+  expect(await applyHarnessAutoEnable([status("antigravity", "antigravity")])).toEqual([]);
+  expect(harnesses.get("antigravity")!.enabled).toBe(false);
+  expect(harnessAutoEnabled.has("antigravity")).toBe(false);
 });
 
 test("claude-code and antigravity rows are never touched", async () => {

@@ -636,9 +636,11 @@ test("antigravity curated base models expose their effort ladders in canonical o
   expect(supportedEfforts("antigravity", "gemini-4-argon").map((o) => o.id)).toEqual(["high", "medium", "low"]);
   expect(supportedEfforts("antigravity", "gemini-3.8-flash").map((o) => o.id)).toEqual(["high", "medium", "low"]);
   expect(supportedEfforts("antigravity", "gemini-3.1-pro").map((o) => o.id)).toEqual(["high", "low"]);
-  expect(supportedEfforts("antigravity", "claude-opus-5-5").map((o) => o.id)).toEqual(["high", "medium", "low"]);
-  expect(supportedEfforts("antigravity", "gpt-oss-120b").map((o) => o.id)).toEqual(["medium"]);
-  expect(supportedEfforts("antigravity", null).map((o) => o.id)).toEqual(["high", "medium", "low"]);
+  expect(supportedEfforts("antigravity", "gemini-4-neon").map((o) => o.id)).toEqual(["xhigh", "high", "medium", "low"]);
+  // Non-Gemini rows left the curated table (Google-account limit); they only get efforts from discovery.
+  expect(supportedEfforts("antigravity", "claude-opus-5-5")).toEqual([]);
+  expect(supportedEfforts("antigravity", "gpt-oss-120b")).toEqual([]);
+  expect(supportedEfforts("antigravity", null).map((o) => o.id)).toEqual(["xhigh", "high", "medium", "low"]);
 });
 
 test("antigravity unknown / flat / effort-less ids report zero efforts unless discovery attaches some", () => {
@@ -654,7 +656,9 @@ test("antigravityModelArg composes curated and discovered maps, and passes effor
   expect(antigravityModelArg("gemini-4-argon", "high")).toBe("gemini-4-argon-high");
   expect(antigravityModelArg("gemini-4-argon", "low")).toBe("gemini-4-argon-low");
   expect(antigravityModelArg("gemini-4-argon", null)).toBe("gemini-4-argon-high");
-  expect(antigravityModelArg("gpt-oss-120b", null)).toBe("gpt-oss-120b-medium");
+  expect(antigravityModelArg("gemini-4-neon", null)).toBe("gemini-4-neon-high");
+  // A model that left the curated table passes through verbatim.
+  expect(antigravityModelArg("gpt-oss-120b", null)).toBe("gpt-oss-120b");
   expect(
     antigravityModelArg("gemini-4-neon", "xhigh", { effortIds: { xhigh: "gemini-4-neon-xhigh", high: "gemini-4-neon-high" } }),
   ).toBe("gemini-4-neon-xhigh");
@@ -662,7 +666,7 @@ test("antigravityModelArg composes curated and discovered maps, and passes effor
   expect(antigravityModelArg("gemini-pro-orchestrator", "high")).toBe("gemini-pro-orchestrator");
   expect(antigravityModelArg("gemini-pro-orchestrator-neon", "high")).toBe("gemini-pro-orchestrator-neon");
   expect(antigravityModelArg("gemini-pro-orchestrator-neon", null)).toBe("gemini-pro-orchestrator-neon");
-  expect(antigravityModelArg("gemini-4-neon", "xhigh")).toBe("gemini-4-neon");
+  expect(antigravityModelArg("gemini-4-neon", "xhigh")).toBe("gemini-4-neon-xhigh");
   // Legacy flat suffixed ids pass through verbatim:
   expect(antigravityModelArg("gemini-4-argon-high", "high")).toBe("gemini-4-argon-high");
   expect(antigravityModelArg("gemini-4-argon-high", "max")).toBe("gemini-4-argon-high");

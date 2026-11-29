@@ -317,7 +317,10 @@ export const OPENCODE_SERVER_MODES = ["shared", "standalone"] as const satisfies
  * CLI is found installed (`docs/plans/add-opencode-harness.md` D-14, G8). A
  * manual Off afterwards sticks — `src/bun/harness-auto-enable.ts` records
  * each row in `harness_auto_enabled` the first time it acts on it.
- * claude-code, antigravity and copilot are absent because they already ship enabled.
+ * claude-code and copilot are absent because they already ship enabled.
+ * antigravity is absent on purpose: it ships OFF on a new install (migration
+ * 095, docs/architecture/harness-antigravity.md) and is never auto-enabled,
+ * because Google's guidance puts conditions on driving it.
  */
 export const AUTO_ENABLE_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>([
   "codex",
@@ -408,6 +411,12 @@ export interface Harness {
    *  `session/new`/`resume`/`load`). Absent ⇒ on; meaningless for other
    *  kinds. */
   profileMcpServers?: boolean;
+  /** antigravity only: the sign-in class (`google-account` | `api-key` |
+   *  `enterprise`). RESPONSE-ONLY and server-derived from `home` + `env` on every
+   *  harness response (`antigravitySignInClass`); a request that sends it is
+   *  ignored. It decides which modes and models the pickers offer and whether a
+   *  turn needs a person. Absent for every other kind. */
+  antigravitySignIn?: "google-account" | "api-key" | "enterprise";
 }
 
 /** Kinds a harness stack supports in v1 (`docs/architecture/harness-stacks.md`).
@@ -3648,9 +3657,11 @@ export const DEFAULT_MODEL: Record<AgentKind, string> = {
   // zai/glm-5.3-flash) to this value; null-model fx tasks resolve to it at
   // spawn with no data migration.
   "fx": "deepseek/deepseek-v4-flash",
-  // Base id; paired with DEFAULT_EFFORT.antigravity ("high") → `gemini-3.8-flash-high`
-  // via `antigravityModelArg`.
-  "antigravity": "gemini-3.8-flash",
+  // Base id; paired with DEFAULT_EFFORT.antigravity ("high") → `gemini-4-neon-high`
+  // via `antigravityModelArg`. A Google-account harness runs Gemini models only
+  // (docs/architecture/harness-antigravity.md), and this is the Gemini row that
+  // ships in every agy catalog.
+  "antigravity": "gemini-4-neon",
   // The one sentinel default (see the docblock above): no `-m`.
   "opencode": OPENCODE_DEFAULT_MODEL,
   // Owner decision D3 (docs/plans/github-copilot-harness-grill.md): Copilot's
@@ -4318,6 +4329,16 @@ export type AntigravityVariantSpecInput = {
  * and extends or overrides these fallback rows in CLI order.
  */
 export const ANTIGRAVITY_MODEL_SPECS: Record<string, AntigravityModelSpec> = {
+  "gemini-4-neon": {
+    label: "Gemini 4 Neon",
+    hint: "Gemini 4 Neon, with xhigh, high, medium and low reasoning effort.",
+    effortIds: {
+      xhigh: "gemini-4-neon-xhigh",
+      high: "gemini-4-neon-high",
+      medium: "gemini-4-neon-medium",
+      low: "gemini-4-neon-low",
+    },
+  },
   "gemini-4-argon": {
     label: "Gemini 4 Argon",
     hint: "Gemini 4 Argon. Needs Google AI Ultra or an eligible Gemini Enterprise subscription in Antigravity.",
@@ -4351,31 +4372,6 @@ export const ANTIGRAVITY_MODEL_SPECS: Record<string, AntigravityModelSpec> = {
     effortIds: {
       high: "gemini-3.1-pro-high",
       low: "gemini-3.1-pro-low",
-    },
-  },
-  "claude-opus-5-5": {
-    label: "Claude Opus 5.5",
-    hint: "Claude Opus 5.5.",
-    effortIds: {
-      high: "claude-opus-5-5-high",
-      medium: "claude-opus-5-5-medium",
-      low: "claude-opus-5-5-low",
-    },
-  },
-  "claude-sonnet-5-5": {
-    label: "Claude Sonnet 5.5",
-    hint: "Claude Sonnet 5.5.",
-    effortIds: {
-      high: "claude-sonnet-5-5-high",
-      medium: "claude-sonnet-5-5-medium",
-      low: "claude-sonnet-5-5-low",
-    },
-  },
-  "gpt-oss-120b": {
-    label: "GPT-OSS 120B",
-    hint: "Open weights model.",
-    effortIds: {
-      medium: "gpt-oss-120b-medium",
     },
   },
 };
@@ -4464,7 +4460,11 @@ export const CODE_PLAN_MODE: Record<AgentKind, { code: string; plan: string }> =
   // has an explicit stored mode. Plan still resolves to "ask" (only
   // pre-approved rules run; everything else surfaces as an approval card).
   "fx": { code: "yolo", plan: "ask" },
-  "antigravity": { code: "auto", plan: "plan" },
+  // Antigravity: Code is the class default (Accept edits on a Google account,
+  // where a person answers every permission; `antigravityCodePlanModes` in
+  // antigravity-gate.ts resolves it per sign-in class — an API-key or
+  // Enterprise harness runs Full access). Plan is agy's own plan mode.
+  "antigravity": { code: "ask", plan: "plan" },
   // OpenCode: Code = the Build agent with `--auto`; Plan = `--agent plan`.
   "opencode": { code: "auto", plan: "plan" },
   // Plan is Copilot's own `--mode plan`; approving the plan switches an
@@ -5486,10 +5486,16 @@ export const AGENT_OPTIONS: Record<AgentKind, AgentOptions> = {
       label: spec.label,
       ...(spec.hint ? { hint: spec.hint } : {}),
     })),
+    // Order matters: modes[0] is the kind-wide default (`defaultModeFor`), and
+    // `ask` is the safe one. A Google-account harness is offered only the first
+    // three (`antigravityAllowedModes`); the last two need an API key or
+    // Gemini Enterprise.
     modes: [
-      { id: "auto", label: "Auto", hint: "Hands-off — auto-approves all tool permissions (--dangerously-skip-permissions)." },
-      { id: "plan", label: "Plan only", hint: "Plan without making changes (--mode plan)." },
-      { id: "ask", label: "Accept edits", hint: "Auto-accept file edits, ask before executing commands (--mode accept-edits)." },
+      { id: "ask", label: "Accept edits", hint: "agy's accept-edits mode: file edits are accepted, everything else asks you." },
+      { id: "askAll", label: "Ask everything", hint: "agy's default mode: every tool call asks you first." },
+      { id: "plan", label: "Plan only", hint: "agy's plan mode: plan without making changes." },
+      { id: "auto", label: "Auto (sandboxed)", hint: "agy's auto mode. Needs a Gemini API key or Gemini Enterprise account." },
+      { id: "yolo", label: "Full access", hint: "Skips every permission (--dangerously-skip-permissions). Needs a Gemini API key or Gemini Enterprise account." },
     ],
     efforts: EFFORT_OPTIONS,
   },
@@ -5604,7 +5610,7 @@ export interface Run {
   fxSessionId: string | null;
   /**
    * Antigravity CLI's own conversation id — DISCOVERED from the `init` event's
-   * `conversation_id`. Captured by the antigravity-tmux driver and persisted
+   * `conversation_id`. Captured by the antigravity-acp driver (the `session/new` sessionId) and persisted
    * for `--conversation` on follow-up turns. NULL for every other agent kind.
    */
   antigravitySessionId?: string | null;

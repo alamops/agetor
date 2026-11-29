@@ -435,6 +435,7 @@ const ROWS: Record<ClientMethod, Row> = {
 
   // ── harnesses ──────────────────────────────────────────────────────────────
   listHarnesses: { expect: [200], why: "harnesses + statuses", call: () => client.listHarnesses() },
+  getHarness: { expect: [200], why: "one harness, its env values redacted for the CLI token", call: () => client.getHarness("claude-code") },
   createHarness: {
     expect: [200],
     why: "second claude-code account without home/bin",

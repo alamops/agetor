@@ -67,6 +67,7 @@ import {
 import { cancelPendingForTask, listPendingForTask, notePipelineParent } from "./interactions.ts";
 import { prepareTaskWorkdir, recordableCheckout, repoRoot } from "./worktree.ts";
 import { snapshotFromProfile } from "../shared/agent-profile.ts";
+import { antigravityGate, antigravitySignInClass } from "../shared/antigravity-gate.ts";
 import {
   attemptWindowStart,
   classifyStepResponse,
@@ -954,7 +955,7 @@ async function buildSnapshot(
   graph: PipelineGraph,
   maxSteps: number,
   now: number,
-): Promise<{ snapshot: PipelineRunSnapshot } | { error: string }> {
+): Promise<{ snapshot: PipelineRunSnapshot } | { error: string; code?: string }> {
   const neededIds = new Set<string>();
   for (const step of graph.steps) {
     // A human gate spawns nothing — it needs no profile, and requiring one
@@ -977,6 +978,22 @@ async function buildSnapshot(
     }
     const harness = await harnesses.getByIdOrKind(profile.harness);
     if (!harness) return { error: `harness for agent "${profile.name}" no longer exists` };
+    // Antigravity on a Google account runs only from a person (R2): a graph
+    // that names such an agent, as a step or in a delegation list, is refused
+    // before any step runs. The same agent on an API-key or Enterprise harness
+    // passes. The gate is asked again at each step's spawn.
+    if (harness.kind === "antigravity") {
+      const gate = antigravityGate(antigravitySignInClass(harness), {
+        source: "pipeline",
+        mode: profile.mode,
+        model: profile.model,
+      });
+      if (!gate.ok) {
+        const owner = graph.steps.find((s) => s.agentProfileId === id)?.name;
+        const where = owner ? `step "${owner}"` : `agent "${profile.name}" (a step's delegation list)`;
+        return { error: `${where}: ${gate.error} ${gate.fix}`, code: gate.code };
+      }
+    }
     profiles[id] = snapshotFromProfile(profile, { kind: harness.kind, label: harness.label }, now);
   }
   return {
@@ -1836,7 +1853,7 @@ async function performPipelineRetry(
 export async function startPipelineRun(
   parent: Task,
   opts?: { restart?: boolean },
-): Promise<{ runId: string; pending?: true } | { error: string }> {
+): Promise<{ runId: string; pending?: true } | { error: string; code?: string }> {
   if (launchesFrozen()) return { error: LAUNCHES_FROZEN_REASON };
   return runExclusive(parent.id, async () => {
     if (launchesFrozen()) return { error: LAUNCHES_FROZEN_REASON };
@@ -1913,7 +1930,7 @@ export async function startPipelineRun(
       const validated = validatePipelineGraph(pipeline.graph);
       if (!validated.ok) return { error: `pipeline graph is invalid: ${validated.error}` };
       const built = await buildSnapshot(validated.graph, pipeline.maxSteps, Date.now());
-      if ("error" in built) return { error: built.error };
+      if ("error" in built) return { error: built.error, ...(built.code ? { code: built.code } : {}) };
       snapshot = built.snapshot;
     } else if (run.snapshot) {
       // The pipeline row itself is gone (deleted) — the only graph left to

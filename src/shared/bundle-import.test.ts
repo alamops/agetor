@@ -842,3 +842,29 @@ describe("planBundleImport — opencodeServer", () => {
     expect(a.warnings.map((w) => w.code)).toEqual(["settings-reset"]);
   });
 });
+
+describe("planBundleImport — Antigravity on a Google account in a pipeline", () => {
+  const agy = (extra: Partial<BundleLocalHarness> = {}) =>
+    harness("antigravity", "antigravity", { antigravitySignIn: "google-account", ...extra });
+  const local = (h: BundleLocalHarness) =>
+    localState({ harnesses: [harness("claude-code", "claude-code"), h], knownKinds: ["claude-code", "antigravity"] });
+  const parsed = () =>
+    bundle(
+      [agent("a", { harness: { id: "antigravity", kind: "antigravity", label: "Antigravity" }, model: "gemini-4-neon" })],
+      [pipe("P", [stepJson("s1", "a")])],
+    );
+
+  test("warns, naming the Agent, when it's bound to a Google-account harness and the file has a pipeline", () => {
+    const p = plan(parsed(), local(agy()));
+    const w = p.agents[0]!.warnings.find((x) => x.code === "antigravity-pipeline");
+    expect(w?.message).toContain("Google account");
+    expect(w?.message).toContain('Agent "');
+    expect(p.canImport).toBe(true);
+  });
+
+  test("no warning on an API-key harness, or when the file has no pipeline", () => {
+    expect(plan(parsed(), local(agy({ antigravitySignIn: "api-key" }))).agents[0]!.warnings.map((x) => x.code)).not.toContain("antigravity-pipeline");
+    const noPipe = bundle([agent("a", { harness: { id: "antigravity", kind: "antigravity", label: "Antigravity" }, model: "gemini-4-neon" })]);
+    expect(plan(noPipe, local(agy())).agents[0]!.warnings.map((x) => x.code)).not.toContain("antigravity-pipeline");
+  });
+});

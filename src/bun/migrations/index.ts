@@ -127,6 +127,7 @@ import m091 from "./091_task_repositories.sql" with { type: "text" };
 import m092 from "./092_task_base_branch_and_prs.sql" with { type: "text" };
 import m093 from "./093_task_revs.sql" with { type: "text" };
 import m094 from "./094_normalize_antigravity_efforts.sql" with { type: "text" };
+import m095 from "./095_antigravity_acp.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -239,4 +240,5 @@ export const migrations: Migration[] = [
   { id: "092_task_base_branch_and_prs", sql: m092 },
   { id: "093_task_revs", sql: m093 },
   { id: "094_normalize_antigravity_efforts", sql: m094 },
+  { id: "095_antigravity_acp", sql: m095 },
 ];

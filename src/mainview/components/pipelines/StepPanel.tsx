@@ -13,6 +13,7 @@ import { PIPELINE_LIMITS } from "../../../shared/types.ts";
 import type { AgentProfile, Harness, PipelineGraph, PipelineStep } from "../../../shared/types.ts";
 import { AgentProfilePicker } from "../kanban/AgentProfilePicker";
 import { AgentProfileFormDialog } from "../kanban/AgentProfileFormDialog";
+import { PIPELINE_BLOCKED_TEXT, pipelineSelectableProfiles, profileBlocksPipeline } from "@/lib/antigravity-ui";
 
 interface StepPanelProps {
   step: PipelineStep;
@@ -52,9 +53,21 @@ export function StepPanel({
   const confirm = useConfirm();
   const [newAgentOpen, setNewAgentOpen] = useState(false);
 
-  const subagentItems: MultiSearchSelectItem[] = profiles
+  // Antigravity on a Google account can't run in a pipeline: such an agent is
+  // not offered for a step or a delegation list. One already chosen stays, with
+  // a warning, so a saved choice is never dropped silently.
+  const stepProfiles = pipelineSelectableProfiles(profiles, harnesses, [step.agentProfileId]);
+  const agentBlocked = profileBlocksPipeline(profiles.find((p) => p.id === step.agentProfileId), harnesses);
+  const blockedSubagents = step.subagents.profileIds
+    .map((id) => profiles.find((p) => p.id === id))
+    .filter((p) => profileBlocksPipeline(p, harnesses));
+  const subagentItems: MultiSearchSelectItem[] = pipelineSelectableProfiles(profiles, harnesses, step.subagents.profileIds)
     .filter((p) => p.id !== step.agentProfileId)
-    .map((p) => ({ value: p.id, label: p.name, hint: p.harness }));
+    .map((p) => ({
+      value: p.id,
+      label: p.name,
+      hint: profileBlocksPipeline(p, harnesses) ? PIPELINE_BLOCKED_TEXT : p.harness,
+    }));
 
   const connectItems = graph.steps
     .filter((s) => s.id !== step.id)
@@ -156,10 +169,15 @@ export function StepPanel({
           <AgentProfilePicker
             value={step.agentProfileId}
             onChange={(id) => onChange({ ...step, agentProfileId: id })}
-            profiles={profiles}
+            profiles={stepProfiles}
             harnesses={harnesses}
             className="mt-1"
           />
+          {agentBlocked && (
+            <p className="mt-1 text-[11px] text-warning" data-testid="pipeline-step-agy-warning">
+              {PIPELINE_BLOCKED_TEXT}. Pick another agent, or add an Antigravity account with a Gemini API key or Gemini Enterprise.
+            </p>
+          )}
           <AgentProfileFormDialog
             open={newAgentOpen}
             profileId={null}
@@ -176,6 +194,11 @@ export function StepPanel({
       {!human && (
         <div>
           <span className="text-xs font-medium text-muted-foreground">Subagents this step may delegate to</span>
+          {blockedSubagents.length > 0 && (
+            <p className="mt-1 text-[11px] text-warning" data-testid="pipeline-subagent-agy-warning">
+              {PIPELINE_BLOCKED_TEXT}: {blockedSubagents.map((p) => p!.name).join(", ")}. Remove it from the list.
+            </p>
+          )}
           <div data-testid="pipeline-step-subagents" className="mt-1">
             <MultiSearchSelect
               values={step.subagents.profileIds}

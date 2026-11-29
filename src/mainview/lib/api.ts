@@ -351,9 +351,9 @@ export interface PendingFxPermission {
   options: FxPermissionOption[];
   /** The agetor mode (`auto` | `ask` | `plan`) that caused this request to
    *  surface as a card — `yolo` auto-allows and never reaches here. */
-  mode: "auto" | "ask" | "plan";
+  mode: "auto" | "ask" | "plan" | (string & {});
   /** Which harness raised the card. Absent means fx. */
-  harness?: "fx" | "opencode";
+  harness?: "fx" | "opencode" | "antigravity";
   /** OpenCode cards only: Reject may carry a reason the user types. */
   allowReason?: boolean;
 }

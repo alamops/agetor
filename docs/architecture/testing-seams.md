@@ -52,3 +52,9 @@ The boot poller and the card drive have no real-claude test in CI. These seams c
 ## Multiple repositories in one task
 
 A task created against two or more repositories stores `Task.repositories[]` and runs at a per-task workspace root with one linked worktree per repository. Preparation, the `Repositories:` launch block, per-repo diff/status/PR, per-repo teardown, nested worktree ids and the CLI/TUI surfaces are specified in [multi-repo-tasks.md](multi-repo-tasks.md). A single-repository task is unchanged (its one entry is derived from the scalar columns).
+
+## Antigravity over ACP
+
+- **The stub `agy acp`.** `src/bun/fixtures/antigravity/agy-acp-stub.ts` is a real child process speaking the ACP subset the driver uses; tests reach it through a one-line `/tmp` wrapper script (`exec <bun> <stub> "$@"`) set as `AGETOR_ANTIGRAVITY_BIN`. Scenario flags ride `AGY_STUB_SCENARIO` (`unauth`, `no-resume`, `no-load`, `modes=…`, `models=…`, `base-models`, `config-models`, `set-mode-fail`, `deltas`, `ignore-cancel`, `stop=<reason>`, `version=<x.y.z>`, …), per-turn prompt markers drive the turn (`__stub_permission__`, `__stub_tool__`, `__stub_plan__`, `__stub_noise__`, `__stub_request__`, `__stub_hang__`), and `AGY_STUB_LOG` records every method and params the stub receives (the R7 allowlist proof). It also answers `--version`. A test that sets any of these restores them: `bun test` shares one process.
+- **The fake driver** (`AGETOR_ANTIGRAVITY_DRIVER=fake`) bypasses the child entirely, except that a prompt carrying `__agetor_fake_antigravity_permission__` registers a permission card through the same path as the real driver and blocks until a person answers it (allow and deny emit distinct assistant lines).
+- `AGETOR_ANTIGRAVITY_ARGS` no longer exists. The e2e backend opts into the stub with `AGETOR_E2E_ANTIGRAVITY_STUB=1` ([e2e/fixtures.ts](../../e2e/fixtures.ts)); the default stays a missing bin, so no e2e run can reach a real Google account.

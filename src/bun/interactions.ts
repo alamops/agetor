@@ -343,10 +343,10 @@ export interface FxPermissionRequest {
    *  first place — `yolo` auto-allows and never reaches this registry.
    *  Carried through so the UI can tailor copy without having to re-derive
    *  it from the task row. */
-  mode: "auto" | "ask" | "plan";
+  mode: "auto" | "ask" | "plan" | (string & {});
   /** Which harness raised the card. Absent means fx (every card that
    *  predates OpenCode). */
-  harness?: "fx" | "opencode";
+  harness?: "fx" | "opencode" | "antigravity";
   /** OpenCode cards only: Reject may carry a reason the user types. */
   allowReason?: boolean;
 }
@@ -1032,7 +1032,10 @@ export function registerFxPermission(args: {
   runId: string;
   toolCall: FxPermissionToolCall;
   options: FxPermissionOption[];
-  mode: "auto" | "ask";
+  /** The agetor mode the task runs in (Antigravity passes its own ids, e.g. `askAll`). */
+  mode: "auto" | "ask" | (string & {});
+  /** Antigravity cards pass `"antigravity"`; absent means fx. */
+  harness?: "antigravity";
 }): { id: string; req: FxPermissionRequest; answer: Promise<FxPermissionAnswer> } {
   const id = randomUUID();
   const req: FxPermissionRequest = {
@@ -1045,6 +1048,7 @@ export function registerFxPermission(args: {
     toolCall: args.toolCall,
     options: args.options,
     mode: args.mode,
+    ...(args.harness ? { harness: args.harness } : {}),
   };
   const answer = new Promise<FxPermissionAnswer>((resolve) => {
     fxPermissions.set(id, { req, resolve });

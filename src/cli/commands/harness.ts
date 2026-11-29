@@ -182,7 +182,19 @@ export async function cmdHarness(args: string[], flags: Flags): Promise<void> {
       if (!isTTY) {
         throw new Error("agetor harness shell needs an interactive terminal (TTY)");
       }
-      const { env, binDir, launch, kind } = await client.harnessShellEnv(id);
+      let shellEnv: Awaited<ReturnType<typeof client.harnessShellEnv>>;
+      try {
+        shellEnv = await client.harnessShellEnv(id);
+      } catch (e) {
+        // An Antigravity harness holding an API key never hands it to the CLI token.
+        if (e instanceof ApiError && e.status === 403 && e.code === "desktop-only") {
+          throw new Error(
+            `harness ${escapeControlChars(id)} holds an API key, which stays in the Agetor app: open its terminal from Settings → Harnesses`,
+          );
+        }
+        throw e;
+      }
+      const { env, binDir, launch, kind } = shellEnv;
       const shell = process.env.SHELL || "/bin/zsh";
       const childEnv: Record<string, string | undefined> = { ...process.env, ...env };
       if (binDir) childEnv.PATH = `${binDir}:${process.env.PATH ?? ""}`;

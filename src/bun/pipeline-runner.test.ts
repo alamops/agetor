@@ -6953,3 +6953,150 @@ test("R21: a gate reached while the parent is archived is recorded, refused unti
   expect("error" in accepted).toBe(false);
   await waitUntilIdle(parentId);
 });
+
+/* ── Antigravity on a Google account can't run in a pipeline (R2) ─────────── */
+
+/** Fake Antigravity driver for the duration of one test (the runner file's
+ *  other tests never touch this kind). Restores the env afterwards. */
+async function withAntigravityFake<T>(fn: () => Promise<T>): Promise<T> {
+  const prev = {
+    driver: process.env.AGETOR_ANTIGRAVITY_DRIVER,
+    bin: process.env.AGETOR_ANTIGRAVITY_BIN,
+    delay: process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS,
+  };
+  process.env.AGETOR_ANTIGRAVITY_DRIVER = "fake";
+  process.env.AGETOR_ANTIGRAVITY_BIN = "/bin/echo";
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of [
+      ["AGETOR_ANTIGRAVITY_DRIVER", prev.driver],
+      ["AGETOR_ANTIGRAVITY_BIN", prev.bin],
+      ["AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS", prev.delay],
+    ] as const) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+async function antigravityPipeline(label: string, harnessId: string, opts: { twoSteps?: boolean; subagentOnly?: boolean } = {}) {
+  const { agentProfiles, pipelines } = await import("./db.ts");
+  const { newStep } = await import("../shared/pipeline.ts");
+  const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
+  const agyProfile = agentProfiles.insert({
+    name: uniqueName(`${label}-agy`),
+    harness: harnessId,
+    model: "gemini-4-neon",
+    effort: "high",
+    mode: null,
+    speed: "off",
+    maxMode: false,
+    instructions: "",
+    skills: [],
+  });
+  const claudeProfile = await makeProfile(`${label}-claude`);
+  const A = newStep({
+    name: "A",
+    agentProfileId: opts.subagentOnly ? claudeProfile.id : agyProfile.id,
+    instructions: `Do A. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done`,
+    ...(opts.subagentOnly ? { subagents: { mode: "allow", profileIds: [agyProfile.id] } } : {}),
+  } as Parameters<typeof newStep>[0]);
+  const steps = [A];
+  const edges: Array<{ id: string; from: string; to: string; label: string }> = [];
+  if (opts.twoSteps) {
+    const B = newStep({ name: "B", agentProfileId: agyProfile.id, instructions: `Do B. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
+    steps.push(B);
+    edges.push({ id: "e1", from: A.id, to: B.id, label: "" });
+  }
+  const pipeline = pipelines.insert({
+    name: uniqueName(`${label}-pipeline`),
+    graph: { steps, edges, startStepId: A.id },
+    maxSteps: 25,
+  });
+  return { pipeline, A };
+}
+
+async function antigravityKeyHarness(id: string) {
+  const { harnesses } = await import("./db.ts");
+  const home = mkdtempSync("/tmp/agt-agy-pipe-home-");
+  harnesses.insert({ id, kind: "antigravity", label: id, home, env: { GEMINI_API_KEY: "k-test" } });
+  harnesses.setEnabled(id, true);
+  return id;
+}
+
+test("a graph with a step on a Google-account Antigravity harness is refused at start, before any step runs, with antigravity-person-only", async () => {
+  await withAntigravityFake(async () => {
+    const { createTask, startTask } = await import("./orchestrator.ts");
+    const { tasks, harnesses } = await import("./db.ts");
+    harnesses.setEnabled("antigravity", true);
+    const { pipeline } = await antigravityPipeline("agy-google", "antigravity");
+    const created = await createTask({ title: "agy google", prompt: "goal", workdir: freshWorkdir(), isolation: "none", pipelineId: pipeline.id });
+    if ("error" in created) throw new Error(created.error);
+    liveParentIds.push(created.task.id);
+    const started = await startTask(created.task.id);
+    expect(started).toMatchObject({ code: "antigravity-person-only" });
+    expect("error" in started && started.error).toContain('step "A"');
+    expect(tasks.get(created.task.id)!.pipelineRun?.active ?? []).toHaveLength(0);
+  });
+});
+
+test("an Antigravity agent only in a step's delegation list is refused too", async () => {
+  await withAntigravityFake(async () => {
+    const { createTask, startTask } = await import("./orchestrator.ts");
+    const { harnesses } = await import("./db.ts");
+    harnesses.setEnabled("antigravity", true);
+    const { pipeline } = await antigravityPipeline("agy-sub", "antigravity", { subagentOnly: true });
+    const created = await createTask({ title: "agy sub", prompt: "goal", workdir: freshWorkdir(), isolation: "none", pipelineId: pipeline.id });
+    if ("error" in created) throw new Error(created.error);
+    liveParentIds.push(created.task.id);
+    const started = await startTask(created.task.id);
+    expect(started).toMatchObject({ code: "antigravity-person-only" });
+    expect("error" in started && started.error).toContain("delegation list");
+  });
+});
+
+test("the same graph on an API-key Antigravity harness starts and runs its step to done", async () => {
+  await withAntigravityFake(async () => {
+    const { createTask, startTask } = await import("./orchestrator.ts");
+    const { tasks } = await import("./db.ts");
+    const harnessId = await antigravityKeyHarness("agy-pipe-key");
+    const { pipeline } = await antigravityPipeline("agy-key", harnessId);
+    const created = await createTask({ title: "agy key", prompt: "goal", workdir: freshWorkdir(), isolation: "none", pipelineId: pipeline.id });
+    if ("error" in created) throw new Error(created.error);
+    liveParentIds.push(created.task.id);
+    const started = await startTask(created.task.id);
+    if ("error" in started) throw new Error(started.error);
+    const done = await waitFor(() => {
+      const t = tasks.get(created.task.id);
+      return t?.pipelineRun?.status === "done" ? t : undefined;
+    });
+    expect(done.column).toBe("review");
+    await waitUntilIdle(created.task.id);
+  });
+});
+
+test("a class flipped to Google mid-run blocks the next step with the gate message, once, without a retry loop", async () => {
+  await withAntigravityFake(async () => {
+    process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "400";
+    const { createTask, startTask } = await import("./orchestrator.ts");
+    const { tasks, harnesses } = await import("./db.ts");
+    const harnessId = await antigravityKeyHarness("agy-pipe-flip");
+    const { pipeline } = await antigravityPipeline("agy-flip", harnessId, { twoSteps: true });
+    const created = await createTask({ title: "agy flip", prompt: "goal", workdir: freshWorkdir(), isolation: "none", pipelineId: pipeline.id });
+    if ("error" in created) throw new Error(created.error);
+    liveParentIds.push(created.task.id);
+    const started = await startTask(created.task.id);
+    if ("error" in started) throw new Error(started.error);
+    // Step A is running on the API-key class; the key is removed before it settles.
+    harnesses.update(harnessId, { env: {} });
+    const blocked = await waitFor(() => {
+      const t = tasks.get(created.task.id);
+      return t?.pipelineRun?.status === "blocked" ? t : undefined;
+    }, 8000);
+    const block = blocked.pipelineRun!.blocked.find((b) => b.kind === "step-failed");
+    expect(block?.message).toContain("Google account");
+    expect(blocked.pipelineRun!.blocked.filter((b) => b.kind === "step-failed")).toHaveLength(1);
+    await waitUntilIdle(created.task.id);
+  });
+});

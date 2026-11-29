@@ -17,6 +17,7 @@ import { AgentProfilesSection } from "@/components/settings/AgentProfilesSection
 import { StackEditor } from "@/components/settings/StackEditor";
 import { HarnessesPage } from "@/components/settings/HarnessesPage";
 import { isExperimentalKind } from "@/components/settings/HarnessAccountRow";
+import { AntigravitySignInField } from "@/components/settings/AntigravitySignInField";
 import { StackHistory } from "@/components/settings/StackHistory";
 import { BackgroundSection } from "@/components/settings/BackgroundSection";
 import { GitHubTokensSection } from "@/components/settings/GitHubTokensSection";
@@ -1778,6 +1779,14 @@ function Editor({
           placeholder="/opt/homebrew/bin/claude"
         />
       </div>
+      {kind === "antigravity" && (
+        <AntigravitySignInField
+          hasHome={home.trim() !== ""}
+          env={parsedEnv.env}
+          onEnvChange={(next) => setEnvText(stringifyEnv(next))}
+          disabled={busy}
+        />
+      )}
       <div className="space-y-1">
         <label className="text-xs text-muted-foreground">Env vars (one KEY=value per line)</label>
         <Textarea

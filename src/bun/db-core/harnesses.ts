@@ -274,7 +274,9 @@ export function makeHarnessStore(conn: Database) {
           home: null,
           bin: null,
           env: {},
-          enabled: true,
+          // Antigravity is off on a new install (migration 095): a missing
+          // row must not silently resurrect it.
+          enabled: id !== "antigravity",
           profileMcpServers: true,
         } satisfies Harness;
       }

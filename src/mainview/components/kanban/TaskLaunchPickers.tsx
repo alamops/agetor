@@ -242,6 +242,7 @@ export function TaskLaunchPickers({
         kind={kind}
         mode={mode}
         primary={primaryMode}
+        codeMode={launch.codeMode}
         onModeChange={launch.setMode}
         disabled={disabled}
         aria-labelledby={id("mode-label")}

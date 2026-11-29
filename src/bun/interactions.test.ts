@@ -1430,3 +1430,49 @@ test("the answer sentinels are reserved: a choice key may not start with __", as
     fingerprint: "fp-sent",
   })).toThrow(/reserved/);
 });
+
+/* ── Antigravity permission cards share the fx registry ───────────────── */
+
+test("an Antigravity card carries harness 'antigravity', answers by option id, and is cancelled with the task", async () => {
+  const { registerFxPermission, answerFxPermission, cancelPendingForTask, listPendingForTask, __testing } =
+    await import("./interactions.ts");
+  const options = [
+    { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
+    { optionId: "reject_once", name: "Reject", kind: "reject_once" },
+  ];
+  const seen: Array<{ harness?: string; mode: string }> = [];
+  const { setBroadcaster } = await import("./interactions.ts");
+  const prev = setBroadcaster((r) => {
+    if (r.kind === "fx_permission") seen.push({ harness: r.harness, mode: r.mode });
+  });
+  try {
+    const a = registerFxPermission({
+      taskId: "tAgy1", runId: "r1", toolCall: { toolCallId: "t1", title: "Run ls", kind: "execute" },
+      options, mode: "askAll", harness: "antigravity",
+    });
+    expect(a.req.harness).toBe("antigravity");
+    expect(a.req.mode).toBe("askAll");
+    expect(seen).toEqual([{ harness: "antigravity", mode: "askAll" }]);
+    // The OpenCode-only decision guard doesn't apply: any offered option id resolves it.
+    expect(answerFxPermission(a.id, { optionId: "allow_once" })).toBe(true);
+    await expect(a.answer).resolves.toEqual({ optionId: "allow_once" });
+
+    const b = registerFxPermission({
+      taskId: "tAgy2", runId: "r2", toolCall: { toolCallId: "t2", title: "Edit", kind: "edit" },
+      options, mode: "ask", harness: "antigravity",
+    });
+    expect(listPendingForTask("tAgy2").map((r) => r.id)).toEqual([b.id]);
+    cancelPendingForTask("tAgy2", "stop");
+    await expect(b.answer).resolves.toEqual({ cancelled: true });
+    expect(__testing.fxPermissionsSize()).toBe(0);
+  } finally {
+    setBroadcaster(prev);
+  }
+});
+
+test("an fx card registered without a harness keeps harness absent", async () => {
+  const { id, req } = await makeFxPermission("tFxNoHarness", "r");
+  expect(req.harness).toBeUndefined();
+  const { answerFxPermission } = await import("./interactions.ts");
+  answerFxPermission(id, { cancelled: true });
+});
