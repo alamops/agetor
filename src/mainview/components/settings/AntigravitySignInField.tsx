@@ -57,7 +57,7 @@ export function AntigravitySignInField({
   if (!hasHome) {
     return (
       <div className="space-y-1" data-testid="antigravity-sign-in-note">
-        <p className="text-[11px] leading-snug text-muted-foreground">
+        <p className="text-2xs leading-snug text-muted-foreground">
           Add an account with its own home to use an API key or Gemini Enterprise. {ANTIGRAVITY_LIMITS_LINE}{" "}
           <a className="underline" href={ANTIGRAVITY_FAQ_URL} target="_blank" rel="noreferrer">FAQ</a>
         </p>
@@ -100,7 +100,6 @@ export function AntigravitySignInField({
             onChange={(e) => onEnvChange(applySignIn(env, "api-key", e.target.value))}
             placeholder="AIza…"
             data-testid="antigravity-api-key"
-            aria-describedby={`${keyId}-description`}
           />
         </Field>
       )}

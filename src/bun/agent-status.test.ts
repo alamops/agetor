@@ -1430,3 +1430,20 @@ describe("claude-code login probe", () => {
     expect(status.loggedIn).toBeNull();
   });
 });
+
+describe("Antigravity sign-in hint", () => {
+  const agy = (extra: Partial<Harness>): Harness => ({
+    id: "agy-hint", kind: "antigravity", label: "agy", isBuiltin: false, home: null, bin: "/bin/echo", env: {}, enabled: true, ...extra,
+  });
+
+  test("a Google-account harness gets the sign-in hint; an API-key or Enterprise one does not", async () => {
+    const google = await checkHarness(agy({}));
+    expect(google.available).toBe(true);
+    expect(google.authHelp).toContain("agy acp --login");
+    const key = await checkHarness(agy({ home: tmpdir(), env: { GEMINI_API_KEY: "k" } }));
+    expect(key.available).toBe(true);
+    expect(key.authHelp).toBeNull();
+    const enterprise = await checkHarness(agy({ home: tmpdir(), env: { AGY_ADC_AUTH: "true" } }));
+    expect(enterprise.authHelp).toBeNull();
+  });
+});

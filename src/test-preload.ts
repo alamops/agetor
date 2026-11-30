@@ -16,6 +16,19 @@ import { createRunTmpdir, removeRunTmpdir } from "./test-run-tmpdir.ts";
 process.env.AGETOR_OPENCODE_BIN ??= "/nonexistent/agetor-test-opencode";
 
 /**
+ * Antigravity: the same rule, for a stronger reason. `agy` on a developer's
+ * PATH is usually signed in (keyring) to a personal Google account, and a
+ * built-in row started by a test (the app-token start/input cases, a
+ * harness-status probe) would send real `session/prompt` and `agy models`
+ * traffic to it, which is exactly what the Antigravity compliance rules
+ * forbid (docs/architecture/harness-antigravity.md). A test that needs the
+ * driver plants the stub (`src/bun/fixtures/antigravity/agy-acp-stub.ts`)
+ * behind a wrapper and sets `AGETOR_ANTIGRAVITY_BIN` itself, restoring it.
+ * Pinned by `src/bun/test-preload-pins.test.ts`.
+ */
+process.env.AGETOR_ANTIGRAVITY_BIN ??= "/nonexistent/agetor-test-agy";
+
+/**
  * Keep test scratch space off macOS's TCC-guarded `$TMPDIR`.
  *
  * On macOS `os.tmpdir()` resolves into `/private/var/folders/…`, and the OS

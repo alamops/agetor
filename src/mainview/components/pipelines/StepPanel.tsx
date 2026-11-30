@@ -174,7 +174,7 @@ export function StepPanel({
             className="mt-1"
           />
           {agentBlocked && (
-            <p className="mt-1 text-[11px] text-warning" data-testid="pipeline-step-agy-warning">
+            <p className="mt-1 text-2xs text-warning" data-testid="pipeline-step-agy-warning">
               {PIPELINE_BLOCKED_TEXT}. Pick another agent, or add an Antigravity account with a Gemini API key or Gemini Enterprise.
             </p>
           )}
@@ -195,7 +195,7 @@ export function StepPanel({
         <div>
           <span className="text-xs font-medium text-muted-foreground">Subagents this step may delegate to</span>
           {blockedSubagents.length > 0 && (
-            <p className="mt-1 text-[11px] text-warning" data-testid="pipeline-subagent-agy-warning">
+            <p className="mt-1 text-2xs text-warning" data-testid="pipeline-subagent-agy-warning">
               {PIPELINE_BLOCKED_TEXT}: {blockedSubagents.map((p) => p!.name).join(", ")}. Remove it from the list.
             </p>
           )}

@@ -71,7 +71,7 @@ const { dataDir, tasks, runs, subagents: subagentsDb } = await import("./db.ts")
 // missing binary by default).
 const ENV_KEYS_RESET_PER_TEST = [
   "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_BIN", "AGETOR_CURSOR_BIN", "AGETOR_GEMINI_BIN",
-  "AGETOR_FX_BIN", "AGETOR_ANTIGRAVITY_BIN", "AGETOR_OPENCODE_BIN",
+  "AGETOR_FX_BIN", "AGETOR_OPENCODE_BIN",
   "AGETOR_CLAUDE_ARGS", "AGETOR_CODEX_ARGS", "AGETOR_CURSOR_ARGS", "AGETOR_GEMINI_ARGS",
   "AGETOR_FX_ARGS", "AGETOR_ANTIGRAVITY_ARGS", "AGETOR_OPENCODE_ARGS", "AGETOR_FX_DRIVER",
 ] as const;
@@ -94,7 +94,10 @@ beforeEach(() => {
   process.env.AGETOR_CURSOR_BIN = "cursor-agent";
   process.env.AGETOR_GEMINI_BIN = "gemini";
   process.env.AGETOR_FX_BIN = "fx";
-  process.env.AGETOR_ANTIGRAVITY_BIN = "agy";
+  // AGETOR_ANTIGRAVITY_BIN stays what src/test-preload.ts pinned (a path that
+  // cannot exist): the real `agy` is signed in to a personal Google account, so
+  // no test in this file, which also hosts the spawnAgent tests, may point it at
+  // a name `PATH` can resolve. The antigravity argv tests compare against `agy()`.
   process.env.AGETOR_OPENCODE_BIN = "opencode";
   delete process.env.AGETOR_CLAUDE_ARGS;
   delete process.env.AGETOR_CODEX_ARGS;
@@ -1393,6 +1396,8 @@ test("gemini-3.8-flash-cyber (Fairwind-gated) model id is emitted verbatim via -
 // key class, the skip flag. Model, mode and resume are RPCs, never argv
 // (docs/architecture/harness-antigravity.md). Effort lives in the composed
 // model id, which rides `AgentCommand.antigravity`.
+/** The argv[0] `buildCommand` resolves: the preload's pinned, nonexistent path. */
+const agy = (): string => process.env.AGETOR_ANTIGRAVITY_BIN!;
 const antigravityDefaults = { mode: "ask", model: "gemini-4-neon", effort: "high" } as const;
 const antigravityKeyHarness = (env: Record<string, string> = { GEMINI_API_KEY: "k" }) => ({
   ...builtin("antigravity"),
@@ -1404,7 +1409,7 @@ const antigravityKeyHarness = (env: Record<string, string> = { GEMINI_API_KEY: "
 
 test("antigravity argv is `agy acp` and nothing else: no -p, --model, --mode, --conversation, --output-format, --effort", () => {
   const built = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults });
-  expect(built.cmd).toEqual(["agy", "acp"]);
+  expect(built.cmd).toEqual([agy(), "acp"]);
   const argv = built.cmd.join(" ");
   for (const banned of ["-p", "--model", "--mode", "--conversation", "--output-format", "--effort"]) {
     expect(built.cmd).not.toContain(banned);
@@ -1431,14 +1436,14 @@ test("antigravity ignores effort max / null: the same composed id, never --effor
   const none = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, effort: null });
   expect(max.antigravity?.modelId).toBe("gemini-4-neon-high");
   expect(none.antigravity?.modelId).toBe("gemini-4-neon-high");
-  expect(max.cmd).toEqual(["agy", "acp"]);
+  expect(max.cmd).toEqual([agy(), "acp"]);
 });
 
 test("a null mode resolves through the class default: Accept edits on a Google account, Full access on a key", () => {
   expect(buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, mode: null }).antigravity?.mode).toBe("ask");
   const key = buildCommand(antigravityKeyHarness(), "hi", { ...antigravityDefaults, mode: null });
   expect(key.antigravity?.mode).toBe("yolo");
-  expect(key.cmd).toEqual(["agy", "acp", "--dangerously-skip-permissions"]);
+  expect(key.cmd).toEqual([agy(), "acp", "--dangerously-skip-permissions"]);
   expect(key.antigravity?.acpMode).toBeNull();
 });
 
@@ -1447,19 +1452,19 @@ test("extra directories become one --add-dir each, in order", () => {
     ...antigravityDefaults,
     extraDirectories: ["/w/a", "/w/b"],
   });
-  expect(cmd).toEqual(["agy", "acp", "--add-dir", "/w/a", "--add-dir", "/w/b"]);
+  expect(cmd).toEqual([agy(), "acp", "--add-dir", "/w/a", "--add-dir", "/w/b"]);
 });
 
 test("resumeSessionId is not an argv flag: the driver sends session/resume", () => {
   const { cmd } = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, resumeSessionId: "conv-1" });
-  expect(cmd).toEqual(["agy", "acp"]);
+  expect(cmd).toEqual([agy(), "acp"]);
   expect(cmd).not.toContain("conv-1");
 });
 
 test("AGETOR_ANTIGRAVITY_ARGS changes nothing (the passthrough is gone)", () => {
   process.env.AGETOR_ANTIGRAVITY_ARGS = "--worker --foo bar";
   const { cmd } = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults });
-  expect(cmd).toEqual(["agy", "acp"]);
+  expect(cmd).toEqual([agy(), "acp"]);
 });
 
 test("for every class and mode the argv never holds a Google-internal flag, and a Google account never holds the skip flag", () => {

@@ -10,7 +10,7 @@ import { harnesses } from "./db-async.ts";
 import { readClaudeAccount } from "./harness-discovery.ts";
 import { claudeRootFor } from "./harness-config-root.ts";
 import { loginEvidence } from "./harness-stacks.ts";
-import { ANTIGRAVITY_SIGN_IN_HINT } from "../shared/antigravity-gate.ts";
+import { ANTIGRAVITY_SIGN_IN_HINT, antigravitySignInClass } from "../shared/antigravity-gate.ts";
 import { resolveTmuxBin } from "./tmux-resolution.ts";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 
@@ -982,7 +982,9 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
   // Antigravity: no sign-in probe (an out-of-band auth or tier check is exactly
   // what the compliance rules forbid). `loggedIn` stays null, so nothing is
   // blocked; the hint only tells a person how to sign `agy` in once.
-  if (harness.kind === "antigravity" && version !== null) {
+  // Only a Google-account harness signs `agy` in by hand; an API-key or
+  // Enterprise one authenticates through its env, so the hint would mislead.
+  if (harness.kind === "antigravity" && version !== null && antigravitySignInClass(harness) === "google-account") {
     authHelp = ANTIGRAVITY_SIGN_IN_HINT;
   }
 

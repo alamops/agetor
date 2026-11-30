@@ -114,6 +114,9 @@ test.describe("Antigravity over ACP", () => {
 
     const title = `agy-e1-task ${randomUUID()}`;
     await fillNewTask(page, { title, prompt: "hello there" });
+    // Fail fast and say why if the prompt didn't reach the form, rather than
+    // timing out on a disabled Run button.
+    await expect(form.getByTestId("prompt-textarea")).toHaveValue("hello there");
     await runTaskButton(form).click();
     await expect.poll(async () => {
       const res = await request.get(`${freshBackend.apiBase}/tasks`, { headers: auth(freshBackend) });

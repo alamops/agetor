@@ -867,4 +867,16 @@ describe("planBundleImport — Antigravity on a Google account in a pipeline", (
     const noPipe = bundle([agent("a", { harness: { id: "antigravity", kind: "antigravity", label: "Antigravity" }, model: "gemini-4-neon" })]);
     expect(plan(noPipe, local(agy())).agents[0]!.warnings.map((x) => x.code)).not.toContain("antigravity-pipeline");
   });
+
+  test("no warning when the file has a pipeline but it doesn't use this Agent", () => {
+    const unused = bundle(
+      [
+        agent("a", { harness: { id: "antigravity", kind: "antigravity", label: "Antigravity" }, model: "gemini-4-neon" }),
+        agent("b", { harness: { id: "claude-code", kind: "claude-code", label: "Claude" }, model: "sonnet" }),
+      ],
+      [pipe("P", [stepJson("s1", "b")])],
+    );
+    const p = plan(unused, local(agy()));
+    expect(p.agents.find((x) => x.key === "a")!.warnings.map((x) => x.code)).not.toContain("antigravity-pipeline");
+  });
 });

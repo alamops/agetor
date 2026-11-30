@@ -13,7 +13,7 @@ import { prHeadBranch, repositoryPrHead, shouldOfferCommitPushForTask, shouldOff
 import { driftOf, driftTitle } from "@/lib/branch-drift";
 import { IDENTIFIER_INPUT_PROPS } from "@/lib/identifier-input";
 import { findMatchingEventIds, resolveActiveMatchIndex, stepMatchIndex } from "@/lib/event-search";
-import { mergePendingInteraction, mergePendingInteractionSnapshot } from "@/lib/merge-pending-interaction";
+import { bootstrapPendingInteractions, mergePendingInteraction, mergePendingInteractionSnapshot } from "@/lib/merge-pending-interaction";
 import { EXPAND_EVENT } from "@/lib/expand-on-jump";
 import { publishHandoffSearchSession } from "@/lib/handoff-search-hint";
 import { contentSignature, reuseIfSameContent, type Signed } from "@/lib/pipeline-run-signature";
@@ -1521,15 +1521,17 @@ function RunPanelBody({
   // between claude tool calls and the panel mount). The SSE subscription
   // picks up new ones from here on. The fetch is in flight while that
   // stream can update a card or resolve one, so the snapshot is merged
-  // into the live list — replacing it would put the stale card back.
-  useEffect(() => {
-    let cancelled = false;
-    void api.listPendingInteractions(task.id).then((list) => {
-      if (cancelled) return;
-      setInteractions((cur) => mergePendingInteractionSnapshot(cur, list, resolvedInteractionIdsRef.current));
-    }).catch(() => { /* ignore — empty start is fine */ });
-    return () => { cancelled = true; };
-  }, [task.id]);
+  // into the live list — replacing it would put the stale card back. A failed
+  // fetch is retried (`bootstrapPendingInteractions`): the stream doesn't
+  // replay a card raised before it subscribed, so giving up would hide that
+  // card while its turn waits on it.
+  useEffect(
+    () => bootstrapPendingInteractions(
+      () => api.listPendingInteractions(task.id),
+      (list) => setInteractions((cur) => mergePendingInteractionSnapshot(cur, list, resolvedInteractionIdsRef.current)),
+    ),
+    [task.id],
+  );
 
   // Stable identity so RunEventList's memoized block tree isn't invalidated
   // on every parent re-render (e.g. the 2s runs poll). `setInteractions` is a
@@ -8860,7 +8862,7 @@ function TaskDetails({
                 <span>{task.mode ?? "—"}</span>
               )}
               {antigravityFixLine && (
-                <p className="mt-1 text-[10px] text-warning" data-testid="antigravity-fix-line">
+                <p className="mt-1 text-3xs text-warning" data-testid="antigravity-fix-line">
                   {antigravityFixLine}
                 </p>
               )}

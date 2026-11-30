@@ -24,9 +24,10 @@ export function AntigravityNotice({ onDismiss }: { onDismiss: () => void }) {
       <p className="font-medium">Antigravity now runs over the Agent Client Protocol</p>
       <p className="text-muted-foreground">
         On a Google account, Antigravity runs only from you: you type every prompt and approve every permission with a
-        card, and only Gemini models run. Auto now means agy’s sandboxed mode, so tasks that were on Auto moved to Accept
-        edits, and tasks on a non-Gemini model went back to the default model. Pipelines, the command line and Full access
-        need a Gemini API key or Gemini Enterprise account: set one in Settings → Harnesses.{" "}
+        card, and only Gemini models run. Auto and Full access aren’t available there, so tasks that were on Auto moved
+        to Accept edits, and tasks on a non-Gemini model went back to the default model. Pipelines, the command line,
+        Auto (agy’s sandboxed mode) and Full access need a Gemini API key or Gemini Enterprise account: set one in
+        Settings → Harnesses.{" "}
         <a className="underline" href={ANTIGRAVITY_FAQ_URL} target="_blank" rel="noreferrer">
           FAQ
         </a>

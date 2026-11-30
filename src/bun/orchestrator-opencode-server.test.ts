@@ -937,6 +937,21 @@ test("a message whose steer was still waiting when the user stopped a pipeline s
   expect(statusOf(stepRun).some((l) => l.startsWith("queued message not sent — this pipeline step was stopped"))).toBe(true);
 });
 
+/** The fake server saves its sessions 10 ms after a change (`fake-serve.ts`
+ *  `dirty()`); a real OpenCode server has them on disk already. Wait for the
+ *  save before a SIGKILL, or under load the kill lands first and the next
+ *  server starts with no session to resume. */
+async function waitForPersistedSession(stateFile: string, sid: string): Promise<void> {
+  await waitFor(() => {
+    try {
+      const raw = JSON.parse(readFileSync(stateFile, "utf8")) as { sessions?: { id: string }[] };
+      return (raw.sessions ?? []).some((x) => x.id === sid);
+    } catch {
+      return false;
+    }
+  }, 10_000, "the fake server to save the session");
+}
+
 test("a server crash mid-turn fails the run with a status line; the next turn starts a new server and resumes the same session", async () => {
   addHarness("opencode-crash");
   db.harnesses.update("opencode-crash", { env: { FAKE_OC_STATE_FILE: path.join(DATA_DIR, "crash-sessions.json") } });
@@ -950,6 +965,7 @@ test("a server crash mid-turn fails the run with a status line; the next turn st
   const runId = await start(task);
   await waitFor(() => eventsOf(runId, "tool_use").length > 0, 30_000, "the tool step");
   const sid = sessionOf(task.id)!;
+  await waitForPersistedSession(path.join(DATA_DIR, "crash-sessions.json"), sid);
   const before = serverMod.getOpencodeServer("opencode-crash")!;
   process.kill(hostPidOf("opencode-crash"), "SIGKILL");
   await waitFor(() => db.runs.get(runId)!.status !== "running", 90_000, "the run to give up on the dead server");
@@ -979,6 +995,7 @@ test("a server crash mid-turn with a background subagent: its row is retired, so
     const runId = await start(task);
     await waitFor(() => eventsOf(runId, "tool_use").length >= 2, 30_000, "the parent's own shell step");
     await waitFor(() => db.subagents.listForTask(task.id).some((x) => x.status === "running"), 30_000, "the background child");
+    await waitForPersistedSession(path.join(DATA_DIR, "crash2-sessions.json"), sessionOf(task.id)!);
     process.kill(hostPidOf("opencode-crash2"), "SIGKILL");
     await waitFor(() => db.runs.get(runId)!.status !== "running", 90_000, "the run to give up on the dead server");
     expect(db.runs.get(runId)!.status).toBe("failed");

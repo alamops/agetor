@@ -419,7 +419,15 @@ export function planBundleImport(
 
     // Antigravity on a Google account can't run in a pipeline: the Agent
     // imports, and a graph that uses it is refused when the pipeline starts.
-    if (bound && bound.antigravitySignIn === "google-account" && parsed.pipelines.length > 0) {
+    // Warn only when a pipeline in this file actually uses THIS Agent, as a
+    // step's Agent or as a delegation (a legacy file refers to local profile
+    // ids, never to the file's own Agents).
+    const usedByPipeline =
+      !parsed.legacy
+      && parsed.pipelines.some((p) =>
+        p.graph.steps.some((step) => step.agentProfileId === a.key || step.subagents.profileIds.includes(a.key)),
+      );
+    if (bound && bound.antigravitySignIn === "google-account" && usedByPipeline) {
       warnings.push(
         issue(
           "antigravity-pipeline",

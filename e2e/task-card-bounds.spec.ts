@@ -6,7 +6,7 @@ import { test, expect, type E2EBackend, type Page } from "./fixtures";
 import { gotoApp, putPreference } from "./helpers";
 import { checkBoardCards, type CardCheckResult } from "./card-checks";
 import { newStep } from "../src/shared/pipeline.ts";
-import type { PipelineRunState, PipelineStepRecord, Task } from "../src/shared/types.ts";
+import type { PipelineRunState, PipelineStepRecord, Task, TaskDelta } from "../src/shared/types.ts";
 
 /**
  * Guardrail for the kanban `TaskCard` (layout C1, docs/architecture/task-card.md):
@@ -131,12 +131,14 @@ async function mergeFixtures(page: Page, backend: E2EBackend, byId: Map<string, 
   await page.route((u) => u.href.split("?")[0] === `${backend.apiBase}/tasks`, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     const response = await route.fetch();
-    const rows = (await response.json()) as Task[];
-    const merged = rows.map((t) => {
+    // The board asks for `?delta=1`: a delta answer carries the changed rows in
+    // `tasks` (all of them on a snapshot); a bare array is the legacy full list.
+    const body = (await response.json()) as Task[] | TaskDelta;
+    const merge = (rows: Task[]) => rows.map((t) => {
       const key = byId.get(t.id);
       return key ? { ...t, ...patches.get(key) } : t;
     });
-    await route.fulfill({ response, json: merged });
+    await route.fulfill({ response, json: Array.isArray(body) ? merge(body) : { ...body, tasks: merge(body.tasks) } });
   });
 }
 

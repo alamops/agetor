@@ -153,6 +153,19 @@ describe("sign-in (C5)", () => {
     expect(text(r.chunks, "stderr").join("\n")).toContain("agy acp --login");
   });
 
+  test("an API-key or Enterprise account that is rejected is never told to run `agy acp --login`", async () => {
+    const key = await runTurn({ cls: "api-key", mode: "yolo", acpMode: null, scenario: "unauth", env: { GEMINI_API_KEY: "k-1" } });
+    expect(key.code).toBe(1);
+    const keyErr = text(key.chunks, "stderr").join("\n");
+    expect(keyErr).toContain("GEMINI_API_KEY");
+    expect(keyErr).not.toContain("--login");
+    const ent = await runTurn({ cls: "enterprise", mode: "yolo", acpMode: null, scenario: "unauth" });
+    expect(ent.code).toBe(1);
+    const entErr = text(ent.chunks, "stderr").join("\n");
+    expect(entErr).toContain("Enterprise");
+    expect(entErr).not.toContain("--login");
+  });
+
   test("api-key: authenticate gemini-api-key before session/new; never oauth-personal", async () => {
     const r = await runTurn({ cls: "api-key", mode: "yolo", acpMode: null, env: { GEMINI_API_KEY: "k-1" } });
     expect(r.code).toBe(0);
@@ -273,10 +286,18 @@ describe("model (R4) rules", () => {
     expect(text(r.chunks, "stderr").join("\n")).toMatch(/doesn't offer the model "gemini-4-neon-high"/);
   });
 
-  test("a missing model list fails open (nothing to check against)", async () => {
+  test("a missing model list: the model is still requested, and an accepted request runs", async () => {
     const r = await runTurn({ scenario: "no-models" });
     expect(r.code).toBe(0);
     expect(r.methods).toContain("session/prompt");
+  });
+
+  test("a model refusal with no model list to check against fails the run with a fix-it line (never a silent default)", async () => {
+    const r = await runTurn({ scenario: "no-models,set-model-fail" });
+    expect(r.code).toBe(1);
+    expect(r.methods).not.toContain("session/prompt");
+    expect(text(r.chunks, "stderr").join("\n")).toMatch(/didn't accept the model "gemini-4-neon-high".*offered no model list/);
+    expect(text(r.chunks, "status").join("\n")).not.toMatch(/using its default/);
   });
 
   test("an API-key harness may run a non-Gemini model the session offers", async () => {
@@ -362,7 +383,7 @@ describe("stop reasons and Stop", () => {
     await waitFor(() => r.log.calls().some((c) => c.method === "session/prompt"));
     r.agent.kill();
     expect(await r.agent.done).toBe(1);
-    await waitFor(() => acp.__testing.liveCount() === 0);
+    await waitFor(() => !acp.__testing.isLive(r.taskId));
   });
 });
 
@@ -371,14 +392,49 @@ describe("permission cards (R3, I3)", () => {
     return await waitFor(() => interactions.listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
   }
 
+  // The timers the driver itself has armed and not yet cleared or fired, told
+  // apart from this file's own polling by the calling frame. A timer of any
+  // length shows here the moment it is armed, so the check needs no waiting.
+  function spyDriverTimers(): { live: () => number[]; restore: () => void } {
+    const real = { setTimeout, clearTimeout, setInterval, clearInterval };
+    const live = new Map<unknown, number>();
+    const fromDriver = () => /\/antigravity-acp\.ts:\d+/.test(new Error().stack ?? "");
+    const arm = (make: typeof setTimeout, once: boolean) =>
+      ((fn: (...a: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+        if (!fromDriver()) return make(fn as never, ms, ...args);
+        const handle: unknown = make(((...a: unknown[]) => {
+          if (once) live.delete(handle);
+          fn(...a);
+        }) as never, ms, ...args);
+        live.set(handle, Number(ms ?? 0));
+        return handle;
+      }) as unknown as typeof setTimeout;
+    globalThis.setTimeout = arm(real.setTimeout, true);
+    globalThis.setInterval = arm(real.setInterval as unknown as typeof setTimeout, false) as unknown as typeof setInterval;
+    globalThis.clearTimeout = ((h: unknown) => { live.delete(h); real.clearTimeout(h as never); }) as typeof clearTimeout;
+    globalThis.clearInterval = ((h: unknown) => { live.delete(h); real.clearInterval(h as never); }) as typeof clearInterval;
+    return {
+      live: () => [...live.values()],
+      restore: () => Object.assign(globalThis, real),
+    };
+  }
+
   test("a request becomes an Antigravity card; Allow continues the turn with the offered option id", async () => {
-    const r = launch({ prompt: "__stub_permission__", mode: "askAll", acpMode: "default" });
-    const card = await pendingCard(r.taskId);
+    const timers = spyDriverTimers();
+    let r: ReturnType<typeof launch>;
+    let card: Awaited<ReturnType<typeof pendingCard>>;
+    try {
+      r = launch({ prompt: "__stub_permission__", mode: "askAll", acpMode: "default" });
+      card = await pendingCard(r.taskId);
+      // The turn is blocked on a person: no reply went out, and no clock is
+      // running that could answer, cancel or end it (the setup timeouts were cleared).
+      expect(r.log.calls().some((c) => c.method === "client-reply:session/request_permission")).toBe(false);
+      expect(timers.live()).toEqual([]);
+    } finally {
+      timers.restore();
+    }
     expect(card).toMatchObject({ harness: "antigravity", mode: "askAll" });
     expect((card as { options: Array<{ optionId: string }> }).options.map((o) => o.optionId)).toEqual(["allow_once", "allow_always", "reject_once"]);
-    // The turn is blocked: nothing answered on its own.
-    await new Promise((res) => setTimeout(res, 300));
-    expect(r.log.calls().some((c) => c.method === "client-reply:session/request_permission")).toBe(false);
     expect(interactions.answerFxPermission(card.id, { optionId: "allow_once" })).toBe(true);
     expect(await r.agent.done).toBe(0);
     const reply = r.log.calls().find((c) => c.method === "client-reply:session/request_permission")!.params;

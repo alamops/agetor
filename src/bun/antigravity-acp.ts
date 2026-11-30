@@ -95,6 +95,11 @@ export const __testing = {
   liveCount(): number {
     return liveAgents.size;
   },
+  /** Whether this task's child is still registered (a per-task check: the
+   *  registry is process-wide, so a test must not assert its total). */
+  isLive(taskId: string): boolean {
+    return liveAgents.has(taskId);
+  },
 };
 
 export interface AntigravityAcpLaunch {
@@ -865,12 +870,18 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): SpawnedAgent
           return refuseModel();
         }
       } else {
-        // Nothing to check against: fail open on the list, but still ask for the model.
+        // No list to check against: still ask for the model, and treat a
+        // refusal like any other. Running on the agent's own default would
+        // silently break the Gemini-only rule of a Google account (R4) and
+        // the model the person picked, and there is no list to show them.
         try {
           await withTimeout(sendRpc("session/set_model", { sessionId, modelId }), SETUP_TIMEOUT_MS, "session/set_model");
         } catch (err) {
           if (settled) return false;
-          opts.onChunk("status", `Antigravity didn't accept the model "${modelId}" (${err instanceof Error ? err.message : String(err)}); using its default.`);
+          fail(
+            `Antigravity didn't accept the model "${modelId}" (${err instanceof Error ? err.message : String(err)}) and offered no model list to choose from; the run was not started. Pick another model in the task settings${opts.signInClass === "google-account" ? ", or try again after signing in with \`agy\`" : ""}.`,
+          );
+          return false;
         }
       }
     } catch (err) {
@@ -912,7 +923,16 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): SpawnedAgent
       } catch (err) {
         if (settled) return;
         if (looksLikeAuthError(err)) {
-          fail(`Antigravity isn't signed in. ${ANTIGRAVITY_SIGN_IN_HINT}`);
+          // `agy acp --login` is the Google-account sign-in; an API-key or
+          // Enterprise account signs in through `authenticate` and its own
+          // credentials, so that advice would send the person the wrong way.
+          fail(
+            opts.signInClass === "google-account"
+              ? `Antigravity isn't signed in. ${ANTIGRAVITY_SIGN_IN_HINT}`
+              : opts.signInClass === "enterprise"
+                ? "Antigravity rejected this account's Gemini Enterprise credentials. Check the account's Google Cloud sign-in: run `gcloud auth application-default login`, or fix the credentials the account's environment points to."
+                : "Antigravity rejected this account's Gemini API key. Check GEMINI_API_KEY in the account's settings.",
+          );
           return;
         }
         throw err;

@@ -63,6 +63,7 @@ import { fakeCopilotScript, playFakeCopilotTurn } from "./copilot-fake.ts";
 import { copilotUsagePath, spawnCopilotViaTmux, type CopilotSubagentSink } from "./copilot-tmux.ts";
 import { answerFxPermission, registerFxPermission } from "./interactions.ts";
 import { gitWritableRoots } from "./worktree.ts";
+import { antigravityFallbackBin } from "./antigravity-bin.ts";
 
 export type { SpawnedAgent };
 
@@ -466,7 +467,7 @@ export function resolveBin(harness: Harness): string {
       override = process.env.AGETOR_FX_BIN;
       break;
     case "antigravity":
-      fallback = "agy";
+      fallback = antigravityFallbackBin();
       override = process.env.AGETOR_ANTIGRAVITY_BIN;
       break;
     case "opencode":

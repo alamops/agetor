@@ -6,7 +6,7 @@
 | Source | Spec: `docs/specs/antigravity-acp-compliance.md` (rev 10 verbatim, plus an amendments header for #320 and the grill). Investigation: `docs/plans/antigravity-acp-compliance-investigation.md`. Grill: `docs/plans/antigravity-acp-compliance-grill.md` (answers in `…-grill/round-1/answers.json`). |
 | Flags | none |
 | Gates | Grilled (28 of 28 answered) and approved by the owner as written (2026-11-29), which ratified the seven planning interpretations U1–U7 in §8. |
-| Status | implemented (W1-W5); **T22 open** (blocked on the owner's spike transcripts), T23 e2e/suite verification recorded below |
+| Status | implemented (W1-W5); **T22 open** (blocked on the owner's spike transcripts); T23 test loop recorded below (one WebKit E1 flake open) |
 | Branch | `feature/agetor-improve-antigravity-compatibility` (this worktree's branch; do not cut a new one, see §6) |
 | Base SHA | `10ae0114` (code); the spec/plan docs commit is `89077bd3` |
 
@@ -344,3 +344,46 @@ Run by one agent on this branch (no sub-agents), in the plan's wave order. Devia
 - **T19.** The TUI guard reads one cached `GET /harnesses/:id` per agent (a new `AgetorClient.getHarness`, with a row in the scope test), at the moment of an action, rather than polling.
 - **T20.** E3 asserts the editor warning for a saved Google-account agent and that the picker offers the Claude agent; it does not drag a second Antigravity agent in.
 - **Not done here:** T22 (calibration to the owner's transcripts) stays open; the owner's live smoke is outstanding (see §8).
+
+## Review fix round 1 (record)
+
+- **B1** `src/test-preload.ts` pins `AGETOR_ANTIGRAVITY_BIN` to a nonexistent path; `server-antigravity.test.ts` points the built-in row at the stub; `test-preload-pins.test.ts` pins the line.
+- **M1** the CLI start refusal judges the harness the start will use (a never-run task bound to a profile resolves the live profile's harness); the CLI token can't create, duplicate or move an agent profile onto a Google-account Antigravity harness.
+- **S1** a `session/set_model` refusal with no model list fails the run with a fix-it line instead of running on the default. **S2** a home-only CLI `PATCH /harnesses/:id` can't flip the sign-in class. **S3** security.md states that `shell-env` is not redacted. **S4** the `agy` sign-in hint shows on Google-account harnesses only. **S5** the stop test asserts its own task (`__testing.isLive`), not the process-wide count.
+- Nits: N1 `--add-dir` comment, N2 `text-2xs`/`text-3xs`, N3 dangling `aria-describedby`, N4 notice copy, N5 the bundle planner warns only for an Agent a pipeline uses.
+- **S6 verification:** `bun run typecheck` and `lint:async` clean; full `bun test` 15247 pass / 3 fail. The two archive tests (`orchestrator.test.ts` dirty-worktree, `orchestrator-multi-repo.test.ts` dirty-repository) fail identically on 10ae0114; the watcher-burst test passes alone on both (load flake). `e2e/antigravity-acp.spec.ts` 10/10 on Chromium and WebKit. The full e2e suite was not run. T22 stays owner-blocked.
+
+## Review fix round 2 (record)
+
+- **R-S7..R-S10, R-N6** fixed in the earlier round-2 pass (see the review handoff scorecard).
+- **R-S11** the CLI person-only check on `POST /bundle/import` moved into the `bundle.commitImport` op: `commitBundleImport` passes `personOnly = caller !== "app"`, the op judges the plan it commits before any write and returns `{kind: "person-only"}`, which maps to the 403. The pre-plan in `bundle.ts` is gone. Test: `server-antigravity.test.ts` deletes an API-key harness after export and runs the op with `personOnly` true (refused, nothing written) and false (imports).
+- **R-S12** `agy`'s PATH fallback fails closed under `NODE_ENV=test` (`src/bun/antigravity-bin.ts`, used by `resolveBin` and `discoverAntigravity`), so a test that deletes `AGETOR_ANTIGRAVITY_BIN` can't reach the real CLI; the pin scan in `test-preload-pins.test.ts` also catches single-quoted, template, bracket and object-literal spellings.
+- **R-N7** removed the unreachable `agentProfileId` branch from `PATCH /tasks/:id` (`filterPatch` drops the field). **R-N8** the Enterprise sign-in failure names `gcloud auth application-default login` instead of "settings". **R-N9** this record.
+
+
+## Test writer pass (record)
+
+Tests added for the paths the earlier rounds left unexercised. Each new test was run once and shown red against a broken copy of its mechanism (the product file was restored byte for byte after each).
+
+- `src/bun/server-antigravity.test.ts`: the CLI refusal on `POST /ask-questions/:id/answer` (card stays pending; the app and a key-account card pass); `POST /projects/clone` with the explainer (the CLI clones, gets `eli5Code` and no task; the app gets a task); a CLI `PATCH /tasks/:id` can't bind `agentProfileId` (the patch filter and the store both drop it, so only removing both turns it red); the CLI's own `POST`/`PATCH /harnesses` replies (config edit and toggle) carry redacted values; the CLI may add a Google-account Antigravity account but can't switch it to Enterprise by env; the app's start on a drifted task is a 400 with the gate's code; the app's start of a pipeline with a Google-account step is a 403 `antigravity-person-only`.
+- **Defect, left red on purpose:** `POST /tasks/:id/pipeline/restart` on that pipeline answers 409 with the message but no `code`, where T09 (5) and T14 call for the runner's code and a 403. The test passes with `{ error, ...(code) }` and `status: antigravityCodeStatus(result.code) ?? 409` in that handler.
+- `src/bun/orchestrator-antigravity-acp.test.ts`: a line queued mid-turn is dropped with `queued message not sent: …` (no second run, one prompt) when the task can't run by the time it drains; delete, archive and a switch away kill the leftover session by task id, never by enumeration.
+- `src/bun/antigravity-acp.test.ts`: the 300 ms sleep in the Allow test is replaced by a spy on the driver's own timers: while a card waits, the driver holds no live timer. It also catches a timeout around `session/prompt`, which the source scan misses. (Bun's fake timers hang child-process I/O, so they can't stand in.)
+- `src/bun/test-preload-pins.test.ts`: one shared scan regex (R-N11); with the variable deleted and a fake `agy` first on PATH, neither `resolveBin` nor the `agy models` probe runs it (a positive control proves the probe runs).
+- `src/cli/tui/Dashboard.test.tsx`: `s`, `m`, `c` and `g` on a Google-account Antigravity task say it is read-only and send nothing; a key account starts and sends; a core 403 `antigravity-person-only` prints the read-only line when the guard can't read the harness.
+- `src/mainview/components/pipelines/StepPanel.test.tsx` (new): the step-agent and delegation-list warnings for a saved Google-account agent; none for a key account.
+- `docs/architecture/testing-seams.md` names the `NODE_ENV=test` fail-closed fallback (R-N12). The stray file `80` was deleted (R-N10).
+- Not covered by a test: `agetor harness shell`'s 403 message (the command needs a TTY that the harness test's output mock doesn't give), and R-N13 (the `agetor import` preview warning, a product change).
+
+## Test loop (record, T23)
+
+Run on 2026-11-29 (this machine's load swung between 4 and 45 during the runs; other sessions share it).
+
+- **Restart fix (from the test writer pass):** `POST /tasks/:id/pipeline/restart` keeps the runner's `code` and answers `antigravityCodeStatus(code) ?? 409`, like start. The red test is green; `server-antigravity.test.ts` 26/26.
+- **Pre-existing on main, fixed here (test only):** `orchestrator.test.ts` and `orchestrator-multi-repo.test.ts` asserted the archive contract that `fcb4cc9f` (2026-11-19) replaced; both now assert the 409 `uncommitted-changes` refusal with nothing changed (the confirmed path was already covered in `orchestrator-archive-teardown.test.ts` and `orchestrator-multi-repo-remove.test.ts`). The same rewrite in `e2e/multi-repo-task.spec.ts`. `e2e/task-card-bounds.spec.ts`, `e2e/board-keyboard.spec.ts` and `e2e/task-card-stop.spec.ts` intercepted `GET /tasks` as an array; since #314 the board asks `?delta=1`, so they patch `body.tasks` of a `TaskDelta` (or a bare array).
+- **Flake repaired (test):** the two OpenCode crash tests in `orchestrator-opencode-server.test.ts` SIGKILLed the fake server before its 10 ms debounced save, so under load the next server had no session to resume. They now wait for the state file to list the session (`waitForPersistedSession`); reproduced red with the debounce set to 2 s, green with the wait. The new Dashboard API-key `m` test typed before the composer's input hook attached; it now settles like its sibling tests and waits for the text before Enter.
+- **Product fix:** the run panel's one-shot fetch of pending interactions gave up on a failed request, so a card raised before the panel's stream subscribed stayed hidden while its turn waited on a person. Seen as a WebKit failure of E2 (trace: the first fetch, discarded by a StrictMode cleanup, had the card; the second failed with "Could not connect to the server."). `bootstrapPendingInteractions` (`src/mainview/lib/merge-pending-interaction.ts`) retries after 0.5/1/2/4/8 s and stops on cleanup; three unit tests (red against the old behavior); `docs/architecture/run-panel.md` updated.
+- **Gate:** `bun run typecheck` and `bun run lint:async` clean. Final full `bun test`: 15279 pass / 32 skip / 3 fail: the two `subagent-watcher-tick.test.ts` timing tests (the recorded load flake; 8/8 alone) and the Dashboard test fixed above (85/85 three times after the fix).
+- **E2E:** `e2e/antigravity-acp.spec.ts` 30/30 (three repeats, Chromium and WebKit) after the fix; `e2e/task-card-bounds.spec.ts` 6/6 in both. Full suite round 1: 630 pass / 4 fail (all four fixed above, each re-run green). Round 2 at load 28-45: 614 pass / 9 fail; on re-run every pipelines and multi-repo test passed, and the harness-stack specs fail intermittently at base too (`10ae0114`: 2 of 5 runs failed, this branch 1 of 5, the same "retry run is live" test), so they predate this branch.
+- **Open:** a WebKit-only E1 flake (2 of about 12 runs, both on a cold worker) where the typed prompt never reached the form; root cause not found. E1 now asserts the prompt value before Run, so a recurrence fails at once with that message. Run e2e with `AGETOR_E2E_PORT_OFFSET=10000`: offset 300 puts the fresh-backend ports on 5000, which macOS AirPlay holds.
+- `~/.gemini/antigravity-cli/log` stayed at 80 files throughout. T22 and the owner's live smoke remain open; do not merge without T22.

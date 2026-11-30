@@ -1961,7 +1961,7 @@ function stepCheckoutMissing(task: Task): boolean {
  * directory tree, so each checkout is also named explicitly:
  *
  * - `extraDirectories` becomes `--add-dir <checkout>` for the kinds whose CLI
- *   takes it (claude-code, codex, copilot); the rest ignore it.
+ *   takes it (claude-code, codex, copilot, antigravity); the rest ignore it.
  * - `codexWorkspaceRepos` pairs each checkout with the source repository it
  *   was created from. A checkout's commits land in that source repository's
  *   `.git`, outside the workspace, and codex's sandbox decides from these

@@ -2287,3 +2287,165 @@ test("an answer overlay closed while its POST is in flight reports the result bu
     unmount();
   }
 });
+
+// --- Antigravity on a Google account is read-only here ---------------------
+// (docs/architecture/harness-antigravity.md): the core refuses the CLI token
+// with 403 `antigravity-person-only`, so the dashboard asks one cached
+// `GET /harnesses/:id` before a start, a message, a commit or an answer, and
+// says so up front instead of sending. A key account is not held to it.
+
+async function frameUntil(lastFrame: () => string | undefined, pred: (f: string) => boolean, ms = 3000): Promise<string> {
+  const t0 = Date.now();
+  for (;;) {
+    const f = flatten(lastFrame() ?? "");
+    if (pred(f)) return f;
+    if (Date.now() - t0 > ms) throw new Error(`frame never matched; last frame:\n${f}`);
+    await wait(20);
+  }
+}
+
+// The read-only status is long enough to wrap beside the footer hints, so
+// match the words that stay on one line.
+const READ_ONLY = /read-only/;
+
+function antigravityClient(signIn: "google-account" | "api-key", over: Record<string, unknown> = {}) {
+  const calls = { getHarness: [] as string[], startTask: 0, sendInput: 0, pendingInteractions: 0 };
+  const client = {
+    getRuns: async () => [],
+    listProjectFiles: async () => ({ files: [], truncated: false }),
+    getHarness: async (id: string) => {
+      calls.getHarness.push(id);
+      return { id, kind: "antigravity", label: id, env: {}, antigravitySignIn: signIn };
+    },
+    startTask: async () => {
+      calls.startTask++;
+      return { runId: "runNew" };
+    },
+    sendInput: async () => {
+      calls.sendInput++;
+      return { delivered: true };
+    },
+    pendingInteractions: async () => {
+      calls.pendingInteractions++;
+      return [];
+    },
+    ...over,
+  };
+  return { client: client as unknown as AgetorClient & Record<string, unknown>, calls };
+}
+
+test("antigravity (Google account): 's' says the task is read-only and never starts it; the guard reads the task's own harness", async () => {
+  const { client, calls } = antigravityClient("google-account", {
+    listTasks: async () => [task({ id: "taskG", column: "ready", agent: "agy-google", title: "G" })],
+  });
+  const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
+  try {
+    await frameUntil(lastFrame, (f) => f.includes("G"));
+    stdin.write("s");
+    const frame = await frameUntil(lastFrame, (f) => READ_ONLY.test(f));
+    expect(frame).not.toContain("▸ started");
+    expect(calls.startTask).toBe(0);
+    expect(calls.getHarness).toEqual(["agy-google"]);
+  } finally {
+    unmount();
+  }
+});
+
+test("antigravity (API key): 's' starts the task", async () => {
+  const { client, calls } = antigravityClient("api-key", {
+    listTasks: async () => [task({ id: "taskK", column: "ready", agent: "agy-key", title: "K" })],
+  });
+  const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
+  try {
+    await frameUntil(lastFrame, (f) => f.includes("K"));
+    stdin.write("s");
+    const frame = await frameUntil(lastFrame, (f) => f.includes("▸ started"));
+    expect(READ_ONLY.test(frame)).toBe(false);
+    expect(calls.startTask).toBe(1);
+  } finally {
+    unmount();
+  }
+});
+
+for (const key of ["m", "c"] as const) {
+  test(`antigravity (Google account): '${key}' says the task is read-only and sends nothing${key === "m" ? " (no composer opens)" : " (no commit prompt)"}`, async () => {
+    const { client, calls } = antigravityClient("google-account", {
+      listTasks: async () => [task({ id: "taskG", column: "review", runId: "runG", hasOpenableRun: true, agent: "agy-google", title: "G" })],
+    });
+    const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
+    try {
+      await frameUntil(lastFrame, (f) => f.includes("G"));
+      stdin.write(key);
+      // The guard answers before any send, so once the line shows nothing was sent.
+      const frame = await frameUntil(lastFrame, (f) => READ_ONLY.test(f));
+      expect(frame).not.toContain("→ taskG");
+      expect(frame).not.toContain("commit & push requested");
+      expect(calls.sendInput).toBe(0);
+      expect(calls.getHarness).toEqual(["agy-google"]);
+    } finally {
+      unmount();
+    }
+  });
+}
+
+test("antigravity (API key): 'm' opens the composer and a message is sent", async () => {
+  const { client, calls } = antigravityClient("api-key", {
+    listTasks: async () => [task({ id: "taskK", column: "review", runId: "runK", hasOpenableRun: true, agent: "agy-key", title: "K" })],
+  });
+  const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
+  try {
+    await frameUntil(lastFrame, (f) => f.includes("K"));
+    stdin.write("m");
+    await frameUntil(lastFrame, (f) => f.includes("→ taskK"));
+    // The composer's input hook attaches in an effect after this frame paints
+    // (same settle as the other 'm' tests); Enter goes only once the text shows.
+    await wait(80);
+    stdin.write("hello");
+    await frameUntil(lastFrame, (f) => f.includes("hello"));
+    stdin.write(ENTER);
+    await frameUntil(lastFrame, (f) => f.includes("→ sent"));
+    expect(calls.sendInput).toBe(1);
+  } finally {
+    unmount();
+  }
+});
+
+test("antigravity (Google account): 'g' on a task with a pending card opens no answer overlay", async () => {
+  const { client, calls } = antigravityClient("google-account", {
+    listTasks: async () => [task({ id: "taskG", column: "running", runId: "runG", agent: "agy-google", title: "G", pendingInteractionCount: 1 })],
+  });
+  const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
+  try {
+    await frameUntil(lastFrame, (f) => f.includes("G"));
+    stdin.write("g");
+    const frame = await frameUntil(lastFrame, (f) => READ_ONLY.test(f));
+    expect(frame).not.toContain("Continue (press Enter)");
+    expect(calls.pendingInteractions).toBe(0);
+  } finally {
+    unmount();
+  }
+});
+
+test("antigravity: when the guard can't read the harness it fails open, and the core's 403 antigravity-person-only still prints the read-only line, not the raw error", async () => {
+  const refusal = Object.assign(new Error("raw core refusal text"), { code: "antigravity-person-only" });
+  const { client, calls } = antigravityClient("google-account", {
+    listTasks: async () => [task({ id: "taskG", column: "review", runId: "runG", hasOpenableRun: true, agent: "agy-google", title: "G" })],
+    getHarness: async () => {
+      throw new Error("core unreachable");
+    },
+    sendInput: async () => {
+      calls.sendInput++;
+      throw refusal;
+    },
+  });
+  const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
+  try {
+    await frameUntil(lastFrame, (f) => f.includes("G"));
+    stdin.write("c");
+    const frame = await frameUntil(lastFrame, (f) => READ_ONLY.test(f));
+    expect(frame).not.toContain("raw core refusal text");
+    expect(calls.sendInput).toBe(1);
+  } finally {
+    unmount();
+  }
+});

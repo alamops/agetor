@@ -328,10 +328,14 @@ test("a pipeline parent moved by keyboard keeps its column and says why", async 
   await page.route((u) => u.href.split("?")[0] === `${backend.apiBase}/tasks`, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     const response = await route.fetch();
-    const rows = (await response.json()) as { id: string }[];
+    // The board asks for `?delta=1`: a delta answer carries the changed rows in
+    // `tasks` (all of them on a snapshot); a bare array is the legacy full list.
+    const body = (await response.json()) as { id: string }[] | { tasks: { id: string }[] };
+    const merge = (rows: { id: string }[]) =>
+      rows.map((t) => (t.id === task.id ? { ...t, pipelineId: "pipe-1", pipelineRun: null } : t));
     await route.fulfill({
       response,
-      json: rows.map((t) => (t.id === task.id ? { ...t, pipelineId: "pipe-1", pipelineRun: null } : t)),
+      json: Array.isArray(body) ? merge(body) : { ...body, tasks: merge(body.tasks) },
     });
   });
   await gotoApp(page, backend.bootBase);

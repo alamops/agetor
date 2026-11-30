@@ -33,7 +33,7 @@ const SIGN_IN_LABEL: Record<AntigravitySignInClass, string> = {
 export function AntigravityLimits({ harness }: { harness: Harness }) {
   const cls = antigravityClassOf(harness) ?? "google-account";
   return (
-    <div data-testid="antigravity-limits" className="text-[11px] leading-snug text-muted-foreground">
+    <div data-testid="antigravity-limits" className="text-2xs leading-snug text-muted-foreground">
       <span className="font-medium">Sign-in: {SIGN_IN_LABEL[cls]}.</span>{" "}
       {cls === "google-account"
         ? ANTIGRAVITY_LIMITS_LINE

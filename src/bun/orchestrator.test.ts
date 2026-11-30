@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, writeFileSync, existsSync } from "node:fs";
+import { mkdtempSync, writeFileSync, existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -328,7 +328,7 @@ test("archiveTask detaches the worktree from disk but keeps branch + DB pointers
   }
 });
 
-test("archiveTask keeps a dirty worktree on disk instead of discarding uncommitted work", async () => {
+test("archiveTask refuses a dirty worktree without forceWorktree and keeps the uncommitted work on disk", async () => {
   const { createTask, archiveTask } = await import("./orchestrator.ts");
   const { prepareWorkdir } = await import("./worktree.ts");
   const { db, tasks } = await import("./db.ts");
@@ -351,17 +351,18 @@ test("archiveTask keeps a dirty worktree on disk instead of discarding uncommitt
     tasks.update(taskId, { column: "done" });
 
     const worktreePath = prepared.worktreePath!;
-    // Uncommitted change — `git worktree remove --force` would otherwise
-    // silently destroy it, so detach must skip removal.
+    // Uncommitted change — `git worktree remove --force` would destroy it, so
+    // a plain archive is refused before anything changes
+    // (docs/architecture/task-lifecycle.md, item 7).
     writeFileSync(path.join(worktreePath, "uncommitted.txt"), "work in progress\n");
 
     const archived = await archiveTask(taskId);
-    expect("task" in archived).toBe(true);
-    if (!("task" in archived)) throw new Error(archived.error);
-    expect(archived.task.archivedAt).not.toBeNull();
+    expect(archived).toMatchObject({ code: "uncommitted-changes", repositories: [] });
+    expect(tasks.get(taskId)?.archivedAt).toBeNull();
+    expect(tasks.get(taskId)?.column).toBe("done");
 
-    // Dirty-skip: the checkout stays on disk.
-    expect(existsSync(worktreePath)).toBe(true);
+    // The checkout and its uncommitted work are still there.
+    expect(readFileSync(path.join(worktreePath, "uncommitted.txt"), "utf8")).toBe("work in progress\n");
   } finally {
     db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
   }

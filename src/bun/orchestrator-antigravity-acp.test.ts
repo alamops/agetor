@@ -243,6 +243,30 @@ describe("the compliance gate at the spawn points (C2, C5)", () => {
     expect(await sendInput(first.runId, "go")).toMatchObject({ delivered: false, code: "antigravity-gemini-only" });
   });
 
+  test("a line queued mid-turn is dropped with a status line, not run, when the task can no longer run by the time it drains", async () => {
+    const log = stubLog();
+    const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
+    const { startTask, sendInput } = await import("./orchestrator.ts");
+    const { listPendingForTask, answerFxPermission } = await import("./interactions.ts");
+    const { db, runs } = await import("./db.ts");
+    const started = await startTask(taskId);
+    if ("error" in started) throw new Error(started.error);
+    const card = await waitFor(() => listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
+    // Accepted while the turn runs: queued, its bubble recorded on the live run.
+    expect(await sendInput(started.runId, "after this")).toMatchObject({ delivered: true, runId: started.runId });
+    // The task drifts onto a mode a Google account can't run before the turn ends.
+    db.run(`UPDATE tasks SET mode = 'auto' WHERE id = ?`, [taskId]);
+    expect(answerFxPermission(card.id, { optionId: "allow_once" })).toBe(true);
+    await settled(taskId, started.runId);
+    const dropped = await waitFor(() =>
+      runs.events(started.runId).find((e) => e.stream === "status" && e.data.startsWith("queued message not sent:")),
+    );
+    expect(dropped.data).toContain("Auto");
+    // Nothing was spawned for it: one run, one prompt.
+    expect(runs.listForTask(taskId)).toHaveLength(1);
+    expect(log.calls().filter((c) => c.method === "session/prompt")).toHaveLength(1);
+  });
+
   test("createTask refuses a blocked mode or model on a Google account with the gate's code", async () => {
     const { createTask } = await import("./orchestrator.ts");
     const base = { title: "x", prompt: "p", agent: "antigravity", workdir: WORK, isolation: "none" as const, taskType: "task" as const };
@@ -292,5 +316,48 @@ describe("reconcile and the boot sweep (C9)", () => {
     expect(tmuxCalls).not.toContain("list-sessions");
     await waitFor(() => !existsSync(logsDir));
     void db;
+  });
+});
+
+// A task that last ran on the retired `agy -p` driver may still have a tmux
+// session named after it. Every teardown that leaves Antigravity (delete,
+// archive, a switch to another harness) kills it by the task's own name, on
+// this instance's socket, and never by enumeration.
+describe("teardown kills the leftover session by task id (C9)", () => {
+  const killedFor = (taskId: string): boolean =>
+    readFileSync(TMUX_LOG, "utf8").split("\n").some((l) => l.includes("kill-session") && l.includes(`=agetor-${taskId.slice(0, 12)}`));
+
+  test("deleteTask", async () => {
+    const taskId = await newTask();
+    writeFileSync(TMUX_LOG, "");
+    const { deleteTask } = await import("./orchestrator.ts");
+    await deleteTask(taskId);
+    expect(killedFor(taskId)).toBe(true);
+    expect(readFileSync(TMUX_LOG, "utf8")).not.toContain("list-sessions");
+  });
+
+  test("archiveTask", async () => {
+    const taskId = await newTask();
+    const { tasks } = await import("./db.ts");
+    tasks.update(taskId, { column: "done" });
+    writeFileSync(TMUX_LOG, "");
+    const { archiveTask } = await import("./orchestrator.ts");
+    const archived = await archiveTask(taskId, { awaitTeardown: true });
+    expect("error" in archived).toBe(false);
+    await waitFor(() => killedFor(taskId));
+    expect(readFileSync(TMUX_LOG, "utf8")).not.toContain("list-sessions");
+  });
+
+  test("a switch from Antigravity to another harness (reconcileTaskSession)", async () => {
+    const taskId = await newTask();
+    const { tasks } = await import("./db.ts");
+    const { reconcileTaskSession } = await import("./orchestrator.ts");
+    const before = tasks.get(taskId)!;
+    tasks.update(taskId, { agent: "codex" });
+    const after = tasks.get(taskId)!;
+    writeFileSync(TMUX_LOG, "");
+    await reconcileTaskSession(taskId, before, after);
+    expect(killedFor(taskId)).toBe(true);
+    expect(readFileSync(TMUX_LOG, "utf8")).not.toContain("list-sessions");
   });
 });

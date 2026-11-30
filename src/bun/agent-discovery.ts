@@ -12,6 +12,7 @@ import { sanitizeCliDescription, sanitizeCliLabel } from "../shared/model-displa
 import { probeClaudeModels } from "./discovery/claude-probe.ts";
 import { probeGeminiModels } from "./discovery/gemini-probe.ts";
 import { copilotAcpProbeEnabled, probeCopilotAcp } from "./discovery/copilot-acp-probe.ts";
+import { antigravityFallbackBin } from "./antigravity-bin.ts";
 
 export type { DiscoveredModel } from "../shared/model-options.ts";
 
@@ -543,7 +544,7 @@ function parseAntigravityModels(stdout: string): DiscoveredModel[] {
  */
 async function discoverAntigravity(skip?: boolean): Promise<DiscoveredModel[]> {
   if (skip) return [];
-  const fallback = process.env.AGETOR_ANTIGRAVITY_BIN ?? "agy";
+  const fallback = process.env.AGETOR_ANTIGRAVITY_BIN ?? antigravityFallbackBin();
   const bin = Bun.which(fallback, { PATH: process.env.PATH }) ?? fallback;
   const probe = await runProbe([bin, "models"]);
   if (!probe.ok || !probe.stdout) return [];

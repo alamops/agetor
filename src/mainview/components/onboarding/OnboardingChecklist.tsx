@@ -65,7 +65,7 @@ function FxLoginHint({ className }: { className?: string }) {
 /** Google's conditions for driving Antigravity, stated once where the harness is introduced (R6). */
 export function AntigravityLimitsLine({ className }: { className?: string }) {
   return (
-    <p className={cn("text-[11px] text-muted-foreground", className)} data-testid="antigravity-limits-line">
+    <p className={cn("text-2xs text-muted-foreground", className)} data-testid="antigravity-limits-line">
       {ANTIGRAVITY_LIMITS_LINE}{" "}
       <a className="underline" href={ANTIGRAVITY_FAQ_URL} target="_blank" rel="noreferrer">FAQ</a>
     </p>
