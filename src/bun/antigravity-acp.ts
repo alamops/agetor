@@ -46,6 +46,7 @@ import { runs } from "./db-async.ts";
 import {
   cancelPendingForTask,
   registerFxPermission,
+  type FxPermissionMode,
   type FxPermissionOption,
   type FxPermissionToolCall,
 } from "./interactions.ts";
@@ -604,7 +605,7 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): SpawnedAgent
         runId: opts.runId,
         toolCall: permissionToolCallFrom(params),
         options,
-        mode: opts.mode,
+        mode: cardMode(opts.mode),
         harness: "antigravity",
       });
     } catch (err) {
@@ -1043,6 +1044,13 @@ export async function sweepAntigravityLogs(): Promise<void> {
   }
 }
 
+
+/** A card's mode, narrowed for the permission registry. A card is raised only
+ *  after the gate and `antigravityAcpModeId` accepted the mode, so it is always
+ *  one of the five; anything else falls back to the most cautious label. */
+function cardMode(mode: string): FxPermissionMode {
+  return mode === "ask" || mode === "askAll" || mode === "plan" || mode === "auto" || mode === "yolo" ? mode : "askAll";
+}
 /**
  * Fake driver for `AGETOR_ANTIGRAVITY_DRIVER=fake`: only the permission-card
  * scenario lives here (the caller falls back to `makeFakeAgent` for every other
@@ -1080,7 +1088,7 @@ export function spawnFakeAntigravity(opts: {
       { optionId: "allow_once", name: "Allow once", kind: "allow_once" },
       { optionId: "reject_once", name: "Reject", kind: "reject_once" },
     ],
-    mode: opts.mode,
+    mode: cardMode(opts.mode),
     harness: "antigravity",
   });
   void card.answer.then((answer) => {
