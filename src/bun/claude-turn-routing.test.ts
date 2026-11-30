@@ -177,10 +177,12 @@ async function waitForRunStatus(
  * leave it unread so the parent's `Bun.spawnSync` write can't block/fail on
  * a bigger-than-pipe-buffer payload.
  */
-function fakeDeferredPasteTmuxBin(): { bin: string; logPath: string } {
+function fakeDeferredPasteTmuxBin(): { bin: string; logPath: string; panePath: string } {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-deferred-tmux-"));
   const bin = path.join(dir, "tmux");
   const logPath = path.join(dir, "log.jsonl");
+  // What `capture-pane` prints: empty until a test writes this file.
+  const panePath = path.join(dir, "pane.txt");
   const markerDir = path.join(dir, "markers");
   mkdirSync(markerDir, { recursive: true });
   writeFileSync(
@@ -210,6 +212,10 @@ function fakeDeferredPasteTmuxBin(): { bin: string; logPath: string } {
       `  if (name) { try { rmSync(path.join(markerDir, name)); } catch {} }\n` +
       `  process.exit(0);\n` +
       `}\n` +
+      `if (argv.includes("capture-pane")) {\n` +
+      `  if (existsSync(${JSON.stringify(panePath)})) process.stdout.write(readFileSync(${JSON.stringify(panePath)}, "utf8"));\n` +
+      `  process.exit(0);\n` +
+      `}\n` +
       `if (argv.includes("has-session")) {\n` +
       `  const name = sessionArg();\n` +
       `  if (name && existsSync(path.join(markerDir, name))) process.exit(0);\n` +
@@ -219,7 +225,7 @@ function fakeDeferredPasteTmuxBin(): { bin: string; logPath: string } {
       `process.exit(0);\n`,
   );
   chmodSync(bin, 0o755);
-  return { bin, logPath };
+  return { bin, logPath, panePath };
 }
 
 test("a transient/unreachable tmux probe routes a follow-up through the existing-session path, never the resume pre-kill", async () => {
@@ -604,14 +610,14 @@ test("a large (>4KB) follow-up resume never embeds the prompt in new-session arg
 // waits on before it exits) until BOTH have finished; it used to be released
 // with the boot wait alone, so a handoff could exit with the prompt undelivered.
 test("a resume spawn with a deferred large prompt stays counted in flight until the paste settles, even though its JSONL already exists", async () => {
-  const { bin, logPath } = fakeDeferredPasteTmuxBin();
+  const { bin, logPath, panePath } = fakeDeferredPasteTmuxBin();
   process.env.AGETOR_TMUX_BIN = bin;
   delete process.env.AGETOR_CLAUDE_DRIVER; // force the real spawnClaudeViaTmux path
   process.env.AGETOR_CLAUDE_BIN = "/bin/echo"; // harmless stub launch command
 
   const { tasks, runs } = await import("./db.ts");
   const { sendInput } = await import("./orchestrator.ts");
-  const { __forTest, dropSession, jsonlPathFor, claudeBootsInFlight } = await import("./claude-tmux.ts");
+  const { __forTest, dropSession, jsonlPathFor } = await import("./claude-tmux.ts");
   const { CLAUDE_PROMPT_ARGV_MAX_BYTES } = await import("./agents.ts");
 
   const taskId = `task-boots-${randomUUID()}`;
@@ -631,8 +637,10 @@ test("a resume spawn with a deferred large prompt stays counted in flight until 
   const prevSettle = __forTest.setSlashCommandSettleMs(0);
 
   const largePrompt = "z".repeat(CLAUDE_PROMPT_ARGV_MAX_BYTES + 500);
-  // Other tests in this process may still own a boot; compare relative to it.
-  const baseline = claudeBootsInFlight();
+  // Other tests in this process may still own a boot, and one may settle while
+  // this test runs, so count this task's boots rather than the process total.
+  const ownBoots = () => __forTest.bootsInFlightForTask(taskId);
+  expect(ownBoots()).toBe(0);
   let newRunId: string | undefined;
 
   try {
@@ -688,12 +696,18 @@ test("a resume spawn with a deferred large prompt stays counted in flight until 
     // "ready"), yet the prompt has not been pasted and the boot is still counted.
     expect(await waitForRunStatus(runs, newRunId, "ready (jsonl:")).toBe(true);
     expect(readLog(logPath).some((e) => e.argv.includes("load-buffer"))).toBe(false);
-    expect(claudeBootsInFlight()).toBe(baseline + 1);
+    expect(ownBoots()).toBe(1);
 
     // Composer idle → the paste goes out and settles → the boot is released.
+    // The boot poller's resume consent window reads the raw pane, so it shows
+    // the idle composer too; that closes the window, as claude's composer does.
     __forTest.setCaptureModePane(async () => "? for shortcuts");
+    const rule = "─".repeat(80);
+    const idlePane = `\n${rule}\n❯ \n${rule}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n`;
+    expect(__forTest.paneShowsIdleInputBox(idlePane)).toBe(true);
+    writeFileSync(panePath, idlePane);
     await waitForLog(logPath, "Enter");
-    expect(await waitUntil(() => claudeBootsInFlight() === baseline)).toBe(true);
+    expect(await waitUntil(() => ownBoots() === 0)).toBe(true);
   } finally {
     __forTest.setCaptureModePane(prevCapture);
     __forTest.setBracketedEnterGapMs(prevGap);
