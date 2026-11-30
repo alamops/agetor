@@ -20,7 +20,7 @@ export function planModeTooltip(kind: AgentKind): string {
     case "gemini":
       return "Routed to gemini's --approval-mode plan — a real read-only mode, no changes made.";
     case "antigravity":
-      return "Routed to agy's --mode plan — a real read-only planning mode.";
+      return "Routed to agy's plan mode over ACP — a real read-only planning mode; you still answer every permission.";
     case "opencode":
       return "Routed to OpenCode's Plan agent — no file edits, but shell commands still run.";
     case "fx":

@@ -540,6 +540,35 @@ test("getHarnessModelMap: an enabled fx harness is keyed by its own per-harness 
   });
 });
 
+test("getHarnessModelMap: a Google-account Antigravity harness lists Gemini rows only (CLI order); an API-key harness keeps every row", async () => {
+  resetAll();
+  const wasEnabled = harnesses.get("antigravity")?.enabled !== false;
+  harnesses.setEnabled("antigravity", true);
+  try {
+    discovery.seedDiscoveryCache({ scope: "kind", kind: "antigravity" }, [
+      { id: "claude-opus-5-5" },
+      { id: "gemini-4-neon" },
+      { id: "gpt-oss-120b" },
+      { id: "gemini-3.1-pro" },
+    ]);
+    const key = harnesses.insert({
+      id: "agy-map-key",
+      kind: "antigravity",
+      label: "agy key",
+      home: mkdtempSync(path.join(tmpdir(), "agetor-model-discovery-agy-key-")),
+      env: { GEMINI_API_KEY: "k" },
+    });
+    createdHarnessIds.push(key.id);
+    const map = await scheduler.getHarnessModelMap();
+    expect(map.byHarness["antigravity"]!.map((m) => m.id)).toEqual(["gemini-4-neon", "gemini-3.1-pro"]);
+    expect(map.byHarness[key.id]!.map((m) => m.id)).toEqual(["claude-opus-5-5", "gemini-4-neon", "gpt-oss-120b", "gemini-3.1-pro"]);
+    // Other kinds are untouched.
+    expect(map.byHarness["claude-code"]).toEqual(discovery.getDiscoveredModels("claude-code"));
+  } finally {
+    harnesses.setEnabled("antigravity", wasEnabled);
+  }
+});
+
 /* ── codex per-harness discovery (codex joined the fx-only per-harness
  * discovery path — see `HarnessTarget`/`refreshHarnessTarget` in
  * agent-discovery.ts; the built-in "codex" harness row ships disabled by

@@ -247,8 +247,9 @@ was deleted, a hand-removed checkout) is left out of both lists below, because
 some CLIs refuse an `--add-dir` that names a missing path.
 
 - `extraDirectories` becomes `--add-dir <workspace>/<repo>` for claude-code,
-  codex and copilot. Cursor, fx, OpenCode, Gemini and Antigravity get no extra
-  flag and rely on the cwd. Gemini's `--include-directories` /
+  codex, copilot and Antigravity (`agy acp --add-dir`, once per extra
+  repository, on the first turn and every follow-up). Cursor, fx, OpenCode and
+  Gemini get no extra flag and rely on the cwd. Gemini's `--include-directories` /
   `context.includeDirectories` is not used (see "Intentional limits").
 - **Claude's add-dir trust dialog (2.1.326+).** Claude asks `Adding a new directory:`
   for every `--add-dir` whose source repository it has not trusted, on every
@@ -758,5 +759,5 @@ subdirectory selections under one root are not serialized against each other.)
   again on a follow-up turn through the same server session. Copilot was not
   run against a GitHub account (no login), but its real binary passed the
   opt-in multi-repo case with a fake provider, and a harness-stack failover of
-  a multi task was not run. Cursor, Gemini and Antigravity were not run. Details:
+  a multi task was not run. Cursor and Gemini were not run, and Antigravity's `--add-dir` over ACP is covered by `buildCommand` tests only. Details:
   `docs/plans/multi-repo-tasks-smoke.md` ("Live harness smoke matrix").

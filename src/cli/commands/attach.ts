@@ -61,10 +61,10 @@ export function opencodeServerTurnAttachError(
  * Attach the current terminal to a task's live tmux session — the
  * in-terminal equivalent of the app's "Open in tmux". Every tmux-hosted
  * agent kind runs in a per-task tmux session: claude-code's lives for the
- * whole task, while for the turn-only kinds — codex, gemini, antigravity and
- * copilot — it exists only while a turn is in flight (each turn is a fresh
- * one-shot session). The
- * kinds without one: fx and cursor (child processes speaking ACP), and an
+ * whole task, while for the turn-only kinds — codex, gemini and copilot — it
+ * exists only while a turn is in flight (each turn is a fresh one-shot
+ * session). The
+ * kinds without one: fx, cursor and antigravity (child processes speaking ACP), and an
  * OpenCode 2.x turn, which runs on the agetor-managed OpenCode server
  * ({@link opencodeServerTurnAttachError}); an OpenCode 1.x (`opencode run`)
  * turn is tmux-hosted like codex. Agetor creates sessions on tmux's default
@@ -87,7 +87,8 @@ export async function cmdAttach(args: string[], flags: Flags): Promise<void> {
   if (!session) {
     throw new Error(
       "no tmux session — attach needs a task that has run (try 'agetor start' first); " +
-        "for codex, gemini, antigravity, copilot and an OpenCode 1.x turn it only exists while a turn is in flight",
+        "for codex, gemini, copilot and an OpenCode 1.x turn it only exists while a turn is in flight " +
+        "(fx, cursor and antigravity run as ACP child processes and have none)",
     );
   }
 

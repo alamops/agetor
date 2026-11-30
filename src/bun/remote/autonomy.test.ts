@@ -19,8 +19,8 @@ describe("which tasks run without asking", () => {
   });
 
   test("the pinned values", () => {
-    const yes = [["claude-code", "auto"], ["claude-code", "bypass"], ["claude-code", "acceptEdits"], ["codex", "auto"], ["cursor", "auto"], ["gemini", "auto"], ["fx", "yolo"], ["fx", "auto"], ["antigravity", "auto"], ["antigravity", "ask"], ["opencode", "auto"], ["copilot", "auto"]];
-    const no = [["claude-code", "plan"], ["claude-code", "ask"], ["codex", "ask"], ["cursor", "plan"], ["cursor", "ask"], ["gemini", "ask"], ["fx", "ask"], ["antigravity", "plan"], ["opencode", "ask"], ["opencode", "plan"], ["copilot", "plan"], ["copilot", "ask"]];
+    const yes = [["claude-code", "auto"], ["claude-code", "bypass"], ["claude-code", "acceptEdits"], ["codex", "auto"], ["cursor", "auto"], ["gemini", "auto"], ["fx", "yolo"], ["fx", "auto"], ["antigravity", "auto"], ["antigravity", "ask"], ["antigravity", "yolo"], ["opencode", "auto"], ["copilot", "auto"]];
+    const no = [["claude-code", "plan"], ["claude-code", "ask"], ["codex", "ask"], ["cursor", "plan"], ["cursor", "ask"], ["gemini", "ask"], ["fx", "ask"], ["antigravity", "plan"], ["antigravity", "askAll"], ["opencode", "ask"], ["opencode", "plan"], ["copilot", "plan"], ["copilot", "ask"]];
     for (const [agent, mode] of yes) expect(runsWithoutAsking({ agent: agent!, mode }), `${agent}/${mode}`).toBe(true);
     for (const [agent, mode] of no) expect(runsWithoutAsking({ agent: agent!, mode }), `${agent}/${mode}`).toBe(false);
   });

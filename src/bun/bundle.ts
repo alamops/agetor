@@ -28,6 +28,8 @@ import {
   type ProbeData,
 } from "./db-core/ops/bundle-ops.ts";
 import { checkHarness } from "./agent-status.ts";
+import { PERSON_ONLY_CODE, PERSON_ONLY_MESSAGE } from "./antigravity-caller.ts";
+import type { ApiCaller } from "./route-policy.ts";
 import { getDiscoveredModels, getHarnessDiscoveredModels } from "./agent-discovery.ts";
 import { knownModelIds } from "../shared/model-catalog.ts";
 import { listAgentCapabilities } from "./commands.ts";
@@ -422,6 +424,7 @@ export async function gatherBundleLocalState(parsed: ParsedBundle): Promise<Bund
 
 export type BundleImportError =
   | { ok: false; status: 400; error: string; code: BundleParseErrorCode }
+  | { ok: false; status: 403; error: string; code: typeof PERSON_ONLY_CODE }
   | { ok: false; status: 409; error: string; plan: BundleImportPlan };
 
 /** Dry run: parse and plan, writing nothing. */
@@ -447,11 +450,17 @@ export async function previewBundleImport(
  * this machine changed in between, so the import would create something other
  * than what was shown. Without `expectedFingerprint` (an older client) the
  * re-plan is trusted.
+ * A non-app `caller` (the CLI token) is refused 403 `antigravity-person-only` when
+ * the plan the op commits binds an Agent to Antigravity on a Google account,
+ * judged inside the transaction before any write (a harness changed since the
+ * caller looked can't slip by); the caller has no default, so a new call site
+ * must say who it is. A preview stays open to every caller: it writes nothing.
  */
 export async function commitBundleImport(
   text: string,
   options: BundleImportOptions,
-  expectedFingerprint?: string,
+  expectedFingerprint: string | undefined,
+  caller: ApiCaller | null,
 ): Promise<{ ok: true; result: BundleImportResponse } | BundleImportError> {
   const parsed = parseBundleText(text);
   if (!parsed.ok) return { ok: false, status: 400, error: parsed.error, code: parsed.code };
@@ -466,6 +475,9 @@ export async function commitBundleImport(
       expectedFingerprint ?? null,
       probeData(probes),
       knownModelsFor_(rows, probes),
+      // Judged inside the op, on the plan it commits (a CLI-token caller never
+      // binds an Agent to Antigravity on a Google account).
+      caller !== "app",
     ]);
   } catch (err) {
     if (err instanceof AgentProfileNameError || err instanceof PipelineNameError) {
@@ -473,6 +485,9 @@ export async function commitBundleImport(
       return { ok: false, status: 409, error: `${err.message} — preview the import again`, plan };
     }
     throw err;
+  }
+  if (outcome.kind === "person-only") {
+    return { ok: false, status: 403, error: PERSON_ONLY_MESSAGE, code: PERSON_ONLY_CODE };
   }
   if (outcome.kind === "blocked") {
     return { ok: false, status: 409, error: outcome.plan.blocking[0]?.message ?? "the import has blocking issues", plan: outcome.plan };

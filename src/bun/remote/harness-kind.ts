@@ -7,10 +7,10 @@
 
 /**
  * Kinds that run one tmux session per task (or per turn) named `agetor-<task id>` on agetor's socket: the phone terminal may attach to
- * those, and only while `has-session` succeeds. ACP harnesses (cursor, fx) have no tmux session; the OpenCode 2.x server is hosted per
+ * those, and only while `has-session` succeeds. ACP harnesses (cursor, fx, antigravity) have no tmux session; the OpenCode 2.x server is hosted per
  * harness, not per task, so its session name never exists and the attach answers `no-terminal`.
  */
-export const PHONE_TERMINAL_KINDS: ReadonlySet<string> = new Set(["claude-code", "codex", "gemini", "antigravity", "copilot", "opencode"]);
+export const PHONE_TERMINAL_KINDS: ReadonlySet<string> = new Set(["claude-code", "codex", "gemini", "copilot", "opencode"]);
 
 export async function resolveHarnessKind(agent: string): Promise<string> {
   const { harnesses } = await import("../db-async.ts");

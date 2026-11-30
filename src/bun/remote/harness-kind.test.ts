@@ -42,7 +42,7 @@ describe("harness id → kind", () => {
   });
 
   test("the phone terminal covers the tmux-hosted per-task kinds and not the ACP ones", () => {
-    for (const k of ["claude-code", "codex", "gemini", "antigravity", "copilot", "opencode"]) expect(PHONE_TERMINAL_KINDS.has(k)).toBe(true);
-    for (const k of ["cursor", "fx"]) expect(PHONE_TERMINAL_KINDS.has(k)).toBe(false);
+    for (const k of ["claude-code", "codex", "gemini", "copilot", "opencode"]) expect(PHONE_TERMINAL_KINDS.has(k)).toBe(true);
+    for (const k of ["cursor", "fx", "antigravity"]) expect(PHONE_TERMINAL_KINDS.has(k)).toBe(false);
   });
 });

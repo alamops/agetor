@@ -274,6 +274,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     pipelineReady: launch.pipelineReady,
     pipelineState: launch.pipelineState,
     pipelineProblem: launch.pipelineProblem,
+    antigravityFix: launch.antigravityFix,
   });
 
   const submit = ({ start }: { start: boolean }) => {
@@ -330,7 +331,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     launch.setPipelineId(null);
     // A launch always starts in Code: a Plan pick (it sits behind More options)
     // does not carry over to the next task.
-    const codeMode = modeForPrimary(launch.kind, launch.mode, "code");
+    const codeMode = modeForPrimary(launch.kind, launch.mode, "code", launch.codeMode);
     if (codeMode) launch.setMode(codeMode);
     // Keep the selection, `model`, `effort` and the code variant set on purpose —
     // the next task should default to the same projects + picks the user just used.

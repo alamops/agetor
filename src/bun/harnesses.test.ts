@@ -234,6 +234,24 @@ test("insert accepts kind:'fx' and round-trips an fx alias", () => {
   expect(harnesses.get("fx-work")!.home).toBe("/tmp/agetor-test-fx-home");
 });
 
+test("a missing Antigravity row synthesises as OFF (migration 098 ships it off on a new install); the migrated seed itself is pinned in migrate.test.ts", () => {
+  const saved = db.query(`SELECT * FROM harnesses WHERE id = ?`).get("antigravity") as Record<string, SQLQueryBindings> | null;
+  if (!saved) throw new Error("the built-in antigravity row is missing");
+  try {
+    db.run(`DELETE FROM harnesses WHERE id = ?`, ["antigravity"]);
+    const synth = harnesses.getByIdOrKind("antigravity");
+    expect(synth?.kind).toBe("antigravity");
+    expect(synth?.enabled).toBe(false);
+    // The legacy-kind synthesis of every other kind stays on (see the claude-code and fx tests below).
+  } finally {
+    db.run(
+      `INSERT OR IGNORE INTO harnesses (id, kind, label, is_builtin, home, bin, env_json, created_at, updated_at, enabled)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [saved.id!, saved.kind!, saved.label!, saved.is_builtin!, saved.home!, saved.bin!, saved.env_json!, saved.created_at!, saved.updated_at!, saved.enabled!],
+    );
+  }
+});
+
 test("getByIdOrKind synthesises a built-in fx row for legacy id without a matching row", () => {
   // Same capture/restore rationale as the claude-code/gemini versions of
   // this test above.

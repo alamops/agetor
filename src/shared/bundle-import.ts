@@ -33,6 +33,9 @@ export interface BundleLocalHarness {
   loggedIn: boolean | null;
   reason: string | null;
   installHint: string | null;
+  /** Antigravity only: the harness's sign-in class (`antigravitySignInClass`).
+   *  A Google-account one can't run in a pipeline, so the planner warns. */
+  antigravitySignIn?: "google-account" | "api-key" | "enterprise";
 }
 
 export interface BundleLocalState {
@@ -410,6 +413,25 @@ export function planBundleImport(
         issue(
           "unknown-kind",
           `${who} uses a "${a.harness.kind}" harness, which this version of agetor doesn't know — pick a local harness for it`,
+        ),
+      );
+    }
+
+    // Antigravity on a Google account can't run in a pipeline: the Agent
+    // imports, and a graph that uses it is refused when the pipeline starts.
+    // Warn only when a pipeline in this file actually uses THIS Agent, as a
+    // step's Agent or as a delegation (a legacy file refers to local profile
+    // ids, never to the file's own Agents).
+    const usedByPipeline =
+      !parsed.legacy
+      && parsed.pipelines.some((p) =>
+        p.graph.steps.some((step) => step.agentProfileId === a.key || step.subagents.profileIds.includes(a.key)),
+      );
+    if (bound && bound.antigravitySignIn === "google-account" && usedByPipeline) {
+      warnings.push(
+        issue(
+          "antigravity-pipeline",
+          `${who} is bound to ${harnessText(bound)}, an Antigravity harness on a Google account: it can't run in a pipeline, so a pipeline that uses it won't start. Bind it to an Antigravity account with a Gemini API key or Gemini Enterprise, or to another harness`,
         ),
       );
     }

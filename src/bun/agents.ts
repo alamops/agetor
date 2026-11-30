@@ -40,7 +40,15 @@ import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorViaAcp, spawnFakeCursorAsk } 
 import { dataDir, subagents as subagentsDb, tasks } from "./db-async.ts";
 import { FX_STEER_DROPPED_STATUS, fxRefusedStatusLine, fxSpeedNotOfferedLine, mapFxUpdate, spawnFxViaAcp, type FxLaunchOptions, type FxMode, type FxUpdateCtx } from "./fx-acp.ts";
 import { spawnGeminiViaTmux } from "./gemini-tmux.ts";
-import { spawnAntigravityViaTmux } from "./antigravity-tmux.ts";
+import { FAKE_ANTIGRAVITY_PERMISSION_PROMPT_MARKER, spawnAntigravityViaAcp, spawnFakeAntigravity } from "./antigravity-acp.ts";
+import {
+  antigravityAcpModeId,
+  antigravityAllowedModes,
+  antigravityDefaultMode,
+  antigravityGate,
+  antigravitySignInClass,
+  type AntigravitySignInClass,
+} from "../shared/antigravity-gate.ts";
 import {
   createOpencodeLineProcessor,
   spawnOpencodeViaTmux,
@@ -55,6 +63,7 @@ import { fakeCopilotScript, playFakeCopilotTurn } from "./copilot-fake.ts";
 import { copilotUsagePath, spawnCopilotViaTmux, type CopilotSubagentSink } from "./copilot-tmux.ts";
 import { answerFxPermission, registerFxPermission } from "./interactions.ts";
 import { gitWritableRoots } from "./worktree.ts";
+import { antigravityFallbackBin } from "./antigravity-bin.ts";
 
 export type { SpawnedAgent };
 
@@ -96,6 +105,21 @@ export interface AgentCommand {
    * `spawnCopilotViaTmux` as `stripClassicTokens`.
    */
   stripClassicTokens?: string[];
+  /**
+   * Set only by the antigravity branch. What the ACP driver needs beyond argv:
+   * the composed model id (`antigravityModelArg`; ACP does not read `--model`),
+   * the base model and effort it was composed from, the agy mode id for
+   * `session/set_mode` (null for Full access, which is the skip flag in argv),
+   * the agetor mode and the sign-in class.
+   */
+  antigravity?: {
+    modelId: string;
+    baseModel: string;
+    effort: string | null;
+    acpMode: "default" | "accept-edits" | "plan" | "auto" | null;
+    mode: string;
+    signInClass: AntigravitySignInClass;
+  };
 }
 
 /**
@@ -156,7 +180,7 @@ export interface AgentRunOptions {
    * Extra directories the agent may also read (issue #291): one entry per
    * sibling repository worktree of a multi-repository task. Emitted as
    * `--add-dir <path>` for the kinds whose CLI supports it (claude-code,
-   * codex, copilot); every other kind ignores it and relies on the cwd.
+   * codex, copilot, antigravity); every other kind ignores it and relies on the cwd.
    */
   extraDirectories?: string[];
   /**
@@ -443,7 +467,7 @@ export function resolveBin(harness: Harness): string {
       override = process.env.AGETOR_FX_BIN;
       break;
     case "antigravity":
-      fallback = "agy";
+      fallback = antigravityFallbackBin();
       override = process.env.AGETOR_ANTIGRAVITY_BIN;
       break;
     case "opencode":
@@ -912,44 +936,55 @@ export function buildCommand(
   }
 
   if (harness.kind === "antigravity") {
-    const extra = (process.env.AGETOR_ANTIGRAVITY_ARGS ?? "").split(/\s+/).filter(Boolean);
-    const args: string[] = [bin, "--output-format", "stream-json"];
-
+    // `agy acp`: one ACP child per turn (docs/architecture/harness-antigravity.md).
+    // The argv is the whole launch: no `-p`, no `--model` / `--mode` /
+    // `--conversation` / `--output-format` (ACP carries those as RPCs), no
+    // `AGETOR_ANTIGRAVITY_ARGS` passthrough, and never a Google-internal flag.
     if (!opts.model) {
       throw new Error("model is required for antigravity");
     }
-    // Effort is composed into the `--model` id suffix via `antigravityModelArg`
+    const signInClass = antigravitySignInClass(harness);
+    const mode = opts.mode ?? antigravityDefaultMode(signInClass);
+    // Defense in depth: every boundary asked this already. A Google account
+    // refuses an auto-approving mode or a non-Gemini model here too.
+    const gate = antigravityGate(signInClass, { source: "person", mode, model: opts.model });
+    if (!gate.ok) throw new Error(gate.error);
+    if (!antigravityAllowedModes(signInClass).includes(mode)) {
+      throw new Error(`unknown antigravity mode "${mode}"`);
+    }
+    // Effort is composed into the model id suffix via `antigravityModelArg`
     // (mirroring Cursor's `cursorModelArg`): curated or discovered `<base>-<effort>`
-    // families map `(model, effort)` to the exact `agy --model` id, while flat
-    // legacy ids and effort-less models (`gemini-pro-orchestrator*`) pass
-    // verbatim. `--effort` is still never emitted.
+    // families map `(model, effort)` to the exact id the session lists, while
+    // flat legacy ids and effort-less models (`gemini-pro-orchestrator*`) pass
+    // verbatim. The driver sends it with `session/set_model`.
     const discoveredAntigravity = normalizeAntigravityDiscovered(getDiscoveredModels("antigravity"));
     const discoveredRow = discoveredAntigravity.find((m) => m.id === opts.model);
-    const antigravityModel =
+    const modelId =
       discoveredRow && Object.keys(discoveredRow.antigravity?.effortIds ?? {}).length === 0
         ? opts.model
         : antigravityModelArg(opts.model, opts.effort ?? null, discoveredRow?.antigravity);
-    args.push("--model", antigravityModel);
+    const effort =
+      modelId !== opts.model && modelId.startsWith(`${opts.model}-`) ? modelId.slice(opts.model.length + 1) : null;
 
-    const mode = opts.mode ?? defaultModeFor(harness.kind);
-    if (mode === "auto") {
-      args.push("--dangerously-skip-permissions");
-    } else if (mode === "plan") {
-      args.push("--mode", "plan");
-    } else if (mode === "ask") {
-      args.push("--mode", "accept-edits");
-    }
+    const args: string[] = [bin, "acp"];
+    // A multi-repository task's sibling worktrees: one `--add-dir` each.
+    for (const dir of opts.extraDirectories ?? []) args.push("--add-dir", dir);
+    // Full access is the only way a permission is skipped, and only a key
+    // class has it.
+    if (mode === "yolo" && signInClass !== "google-account") args.push("--dangerously-skip-permissions");
 
-    if (opts.resumeSessionId) {
-      args.push("--conversation", opts.resumeSessionId);
-    }
-
-    args.push(...extra);
-
-    // End with -p so the shell wrapper in spawnAntigravityViaTmux delivers the prompt via $(cat <promptfile>)
-    args.push("-p");
-
-    return { cmd: args, env: Object.keys(env).length ? env : undefined };
+    return {
+      cmd: args,
+      env: Object.keys(env).length ? env : undefined,
+      antigravity: {
+        modelId,
+        baseModel: opts.model,
+        effort,
+        acpMode: antigravityAcpModeId(mode),
+        mode,
+        signInClass,
+      },
+    };
   }
 
   if (harness.kind === "fx") {
@@ -4567,20 +4602,30 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<SpawnedAgent> {
   }
 
   if (harness.kind === "antigravity") {
+    const built = buildCommand(harness, prompt, opts);
     if (process.env.AGETOR_ANTIGRAVITY_DRIVER === "fake") {
-      buildCommand(harness, prompt, opts);
       const sessionId = opts.resumeSessionId ?? `fake-antigravity-session-${taskId}`;
       onSessionId?.(sessionId);
+      if (prompt.includes(FAKE_ANTIGRAVITY_PERMISSION_PROMPT_MARKER)) {
+        return spawnFakeAntigravity({ taskId, runId, prompt, mode: built.antigravity!.mode, onChunk });
+      }
       return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: opts.mode ?? defaultModeFor(harness.kind), cwd });
     }
-    const built = buildCommand(harness, prompt, opts);
-    return await spawnAntigravityViaTmux({
+    const agy = built.antigravity!;
+    return spawnAntigravityViaAcp({
       taskId,
       runId,
       argv: built.cmd,
       env: built.env ?? {},
       cwd,
       promptText: prompt,
+      mode: agy.mode,
+      acpMode: agy.acpMode,
+      signInClass: agy.signInClass,
+      modelId: agy.modelId,
+      baseModel: agy.baseModel,
+      effort: agy.effort,
+      ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
       onChunk,
       onSessionId,
     });

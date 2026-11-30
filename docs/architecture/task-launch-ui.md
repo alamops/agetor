@@ -36,6 +36,11 @@ Every surface renders from `useTaskLaunch` (`lib/use-task-launch.ts`); `lib/laun
 - `submitPicks` is the one mapping from picks to the create payload for the panel and both Git dialogs: Fast is submitted for every kind, a profile's values replace the manual picks, Max Mode is cursor-only.
 - The view changes picks only through the tracked setters (`switchAgent`, `setMode`, `setModel`, `setEffort`, `setSpeed`, `setMaxMode`, `setAgentProfileId`, `setPipelineId`). Settings → Agents' dirtiness tracker (`lib/agent-profile-form.ts`, `LAUNCH_INTERACTION_SETTERS`) wraps exactly those; two static tests enforce it.
 
+### Antigravity: pickers by sign-in class
+
+An Antigravity harness's sign-in class (`antigravityClassOf`, `lib/antigravity-ui.ts`, the same `antigravitySignInClass` the core uses) decides what every surface rendered from `useTaskLaunch` offers. A **Google account**: modes Accept edits (preselected), Ask everything and Plan only, models Gemini only. An **API-key or Enterprise** harness: all five modes with Full access preselected, every discovered model. `useTaskLaunch` applies it to `modes`, `models` and `codeVariants`, drops a remembered Auto, Full access or non-Gemini pick on a Google account (the per-kind `lastMode`/`lastModel` preferences are shared by both classes, so they are re-gated on read, not refused on write), exposes the harness's own Code target as `codeMode` (`ModeControl` and `modeForPrimary` take it), and exposes `antigravityFix`, the gate's fix-it line for the picks a launch would submit (a profile bound to Auto on a Google account): `launchGate` shows it as the Run-blocked reason and leaves **Add to backlog** available. The run panel's task-details mode list does the same and shows the fix line under a stored pick the class can't run.
+
+
 ### The Run gate
 
 `launchGate` (`lib/launch-state.ts`) is the single rule. A missing title (panel only), prompt or project, an invalid worktree or an oversize prompt blocks both **Run task** and **Add to backlog**. An unavailable harness, a harness whose status has not arrived, or a pipeline that is checking or blocked blocks only Run. The reason is visible text under the footer (`launch-run-blocked-reason`) because a disabled `Button` shows no `title` tooltip.

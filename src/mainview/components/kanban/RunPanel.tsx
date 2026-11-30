@@ -13,7 +13,7 @@ import { prHeadBranch, repositoryPrHead, shouldOfferCommitPushForTask, shouldOff
 import { driftOf, driftTitle } from "@/lib/branch-drift";
 import { IDENTIFIER_INPUT_PROPS } from "@/lib/identifier-input";
 import { findMatchingEventIds, resolveActiveMatchIndex, stepMatchIndex } from "@/lib/event-search";
-import { mergePendingInteraction, mergePendingInteractionSnapshot } from "@/lib/merge-pending-interaction";
+import { bootstrapPendingInteractions, mergePendingInteraction, mergePendingInteractionSnapshot } from "@/lib/merge-pending-interaction";
 import { EXPAND_EVENT } from "@/lib/expand-on-jump";
 import { publishHandoffSearchSession } from "@/lib/handoff-search-hint";
 import { contentSignature, reuseIfSameContent, type Signed } from "@/lib/pipeline-run-signature";
@@ -44,6 +44,12 @@ import {
   repositoryProblem,
 } from "@/lib/repo-removal";
 import { isMultiRepoTask } from "../../../shared/multi-repo.ts";
+import {
+  antigravityClassOf,
+  antigravityModesFor,
+  antigravityPickFixLine,
+  antigravityStartMode,
+} from "@/lib/antigravity-ui";
 import { useConfirm } from "@/components/ui/confirm";
 import { issueProjectPath } from "@/lib/repo-selection";
 import { parsePrUrl, parsePullNumber, canOfferResolveConflicts } from "@/lib/pr-url";
@@ -1516,15 +1522,17 @@ function RunPanelBody({
   // between claude tool calls and the panel mount). The SSE subscription
   // picks up new ones from here on. The fetch is in flight while that
   // stream can update a card or resolve one, so the snapshot is merged
-  // into the live list — replacing it would put the stale card back.
-  useEffect(() => {
-    let cancelled = false;
-    void api.listPendingInteractions(task.id).then((list) => {
-      if (cancelled) return;
-      setInteractions((cur) => mergePendingInteractionSnapshot(cur, list, resolvedInteractionIdsRef.current));
-    }).catch(() => { /* ignore — empty start is fine */ });
-    return () => { cancelled = true; };
-  }, [task.id]);
+  // into the live list — replacing it would put the stale card back. A failed
+  // fetch is retried (`bootstrapPendingInteractions`): the stream doesn't
+  // replay a card raised before it subscribed, so giving up would hide that
+  // card while its turn waits on it.
+  useEffect(
+    () => bootstrapPendingInteractions(
+      () => api.listPendingInteractions(task.id),
+      (list) => setInteractions((cur) => mergePendingInteractionSnapshot(cur, list, resolvedInteractionIdsRef.current)),
+    ),
+    [task.id],
+  );
 
   // Stable identity so RunEventList's memoized block tree isn't invalidated
   // on every parent re-render (e.g. the 2s runs poll). `setInteractions` is a
@@ -8678,7 +8686,13 @@ function TaskDetails({
     void save({ model });
   };
 
-  const modeOptions = supportedModes(kind, task.model);
+  // Antigravity: what a mode or model may be depends on the harness's sign-in
+  // class (a Google account asks a person for every permission and runs Gemini
+  // models only; an API key or Enterprise lifts that). The class is derived
+  // from the harness config exactly as the server derives it.
+  const antigravityClass = antigravityClassOf(harnesses.find((h) => h.id === task.agent));
+  const antigravityFixLine = antigravityPickFixLine(antigravityClass, { mode: task.mode, model: task.model });
+  const modeOptions = antigravityModesFor(antigravityClass, supportedModes(kind, task.model));
   // A stored `task.mode === null` resolves at spawn/display time via the
   // single shared `defaultModeFor(kind)` (`AGENT_OPTIONS[kind].modes[0]?.id
   // ?? "auto"`, `shared/types.ts`) — every driver's `buildCommand` now
@@ -8697,7 +8711,7 @@ function TaskDetails({
   // matching <option>, so fall back to the first still-offered mode (or, in
   // the pathological all-denied case, a hardcoded safe default) rather than
   // trusting the kind-wide default blindly.
-  const preferred = defaultModeFor(kind);
+  const preferred = antigravityStartMode(antigravityClass, defaultModeFor(kind));
   const nullModeFallback = modeOptions.some((m) => m.id === preferred)
     ? preferred
     : (modeOptions[0]?.id ?? "bypass");
@@ -8849,6 +8863,11 @@ function TaskDetails({
                 />
               ) : (
                 <span>{task.mode ?? "—"}</span>
+              )}
+              {antigravityFixLine && (
+                <p className="mt-1 text-3xs text-warning" data-testid="antigravity-fix-line">
+                  {antigravityFixLine}
+                </p>
               )}
             </dd>
 
@@ -9902,6 +9921,7 @@ function FxPermissionCard({
   // OpenCode only: the optional reason sent with Reject. The card is keyed by
   // its id, so this starts empty for every new card.
   const opencode = req.harness === "opencode";
+  const antigravity = req.harness === "antigravity";
   const [reason, setReason] = useState("");
 
   // `{ ok: false }` (HTTP 200) means the request was already resolved
@@ -9948,7 +9968,7 @@ function FxPermissionCard({
     <div
       className="rounded-md border border-primary/60 bg-card p-3 ring-1 ring-primary/40"
       data-testid="permission-card"
-      data-harness={opencode ? "opencode" : "fx"}
+      data-harness={opencode ? "opencode" : antigravity ? "antigravity" : "fx"}
     >
       <div className="mb-2 flex items-center justify-between">
         <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-primary">
@@ -9957,7 +9977,9 @@ function FxPermissionCard({
             ? req.mode === "plan"
               ? "OpenCode’s Plan agent is requesting permission"
               : "OpenCode is requesting permission"
-            : "Fx is requesting permission"}
+            : antigravity
+              ? "Antigravity asks to do this"
+              : "Fx is requesting permission"}
         </span>
         {/* The agetor mode (`auto`/`ask`) that caused this to surface as a
          *  card — `yolo` auto-allows and never reaches here, so an auto-mode

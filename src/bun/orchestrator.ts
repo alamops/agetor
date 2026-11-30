@@ -223,8 +223,14 @@ import {
 } from "./gemini-tmux.ts";
 import {
   dropAntigravitySession,
-  reattachAntigravitySession,
-} from "./antigravity-tmux.ts";
+  sweepAntigravityLogs,
+} from "./antigravity-acp.ts";
+import {
+  antigravityDefaultMode,
+  antigravityGate,
+  antigravitySignInClass,
+  type AntigravityGateResult,
+} from "../shared/antigravity-gate.ts";
 import {
   dropOpencodeSession,
   opencodeSessionActive,
@@ -1537,17 +1543,17 @@ export async function reconcileOrphans(): Promise<number> {
       swapInterrupted.push({ id: row.id, task_id: row.task_id });
       continue;
     }
-    // claude-code, codex, gemini, antigravity, opencode and copilot runs can
-    // be reattached when their detached tmux session is still alive. Cursor
-    // and fx are ACP over stdio: a `running` row is orphaned (cursor also
-    // kills a leftover tmux name from the old driver, then rebuilds open
-    // questions from `cursor_asks`). The reattach key differs by kind: claude
-    // needs its JSONL session uuid (`claude_session_id`), codex needs its
-    // thread id (`codex_session_id`), gemini needs its self-issued uuid
-    // (`gemini_session_id`), antigravity needs its conversation id
-    // (`antigravity_session_id`), opencode needs its discovered `ses_…` id
+    // claude-code, codex, gemini, opencode and copilot runs can be reattached
+    // when their detached tmux session is still alive. Cursor, antigravity and
+    // fx are ACP over stdio: a `running` row is orphaned (cursor also kills a
+    // leftover tmux name from the old driver, then rebuilds open questions from
+    // `cursor_asks`; antigravity kills the `agy -p` session of an older build
+    // the same way, keyed to the task id). The reattach key differs by kind:
+    // claude needs its JSONL session uuid (`claude_session_id`), codex needs
+    // its thread id (`codex_session_id`), gemini needs its self-issued uuid
+    // (`gemini_session_id`), opencode needs its discovered `ses_…` id
     // (`opencode_session_id`), copilot needs its self-issued uuid
-    // (`copilot_session_id`). Codex, gemini, antigravity, opencode and copilot
+    // (`copilot_session_id`). Codex, gemini, opencode and copilot
     // sessions only live while their turn is in flight, so a reattachable one
     // was still running when agetor restarted. If we already reattached a
     // newer sibling for this task, orphan the older one — only one
@@ -1560,6 +1566,20 @@ export async function reconcileOrphans(): Promise<number> {
           await killSessionByName(row.tmux_session);
         } catch (err) {
           console.warn(`[agetor] could not kill leftover cursor tmux ${row.tmux_session}:`, err);
+        }
+      }
+      orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
+      continue;
+    }
+    if (kind === "antigravity") {
+      // `agy acp` is a piped child that died with the core: nothing to reattach.
+      // A run row that still names a tmux session is from the retired `agy -p`
+      // driver; kill that session by this task's own id (I8), never enumerate.
+      if (row.tmux_session) {
+        try {
+          await dropAntigravitySession(row.task_id);
+        } catch (err) {
+          console.warn(`[agetor] could not kill leftover antigravity tmux ${row.tmux_session}:`, err);
         }
       }
       orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
@@ -1583,7 +1603,6 @@ export async function reconcileOrphans(): Promise<number> {
       kind === "claude-code" ? row.claude_session_id
       : kind === "codex" ? row.codex_session_id
       : kind === "gemini" ? row.gemini_session_id
-      : kind === "antigravity" ? row.antigravity_session_id
       : kind === "opencode" ? row.opencode_session_id
       : kind === "copilot" ? row.copilot_session_id
       : null;
@@ -1599,7 +1618,7 @@ export async function reconcileOrphans(): Promise<number> {
     // `string` for everything below.
     let canTryReattach = false;
     if (
-      (kind === "claude-code" || kind === "codex" || kind === "gemini" || kind === "antigravity" || kind === "opencode" || kind === "copilot")
+      (kind === "claude-code" || kind === "codex" || kind === "gemini" || kind === "opencode" || kind === "copilot")
       && task !== null
       && row.tmux_session !== null
       && reattachKey !== null
@@ -1655,14 +1674,6 @@ export async function reconcileOrphans(): Promise<number> {
             })
           : kind === "opencode"
           ? await reattachOpencodeTurn(row.id, row.task_id, row.agent, row.tmux_session as string, cwd, onChunk)
-          : kind === "antigravity"
-          ? await reattachAntigravitySession({
-              taskId: row.task_id,
-              runId: row.id,
-              sessionName: row.tmux_session as string,
-              onChunk,
-              seenLineUuids: await runs.seenLineUuidsForTask(row.task_id),
-            })
           : await reattachCopilotSession({
               taskId: row.task_id,
               runId: row.id,
@@ -1920,6 +1931,9 @@ export async function reconcileOrphans(): Promise<number> {
   // not awaited: boot must not wait on file removal.
   void sweepOrphanedHandoffCopiesAtBoot();
 
+  // The log directory of the retired `agy -p` driver. Not awaited, never rejects.
+  void sweepAntigravityLogs();
+
   return orphaned.length;
 }
 
@@ -1947,7 +1961,7 @@ function stepCheckoutMissing(task: Task): boolean {
  * directory tree, so each checkout is also named explicitly:
  *
  * - `extraDirectories` becomes `--add-dir <checkout>` for the kinds whose CLI
- *   takes it (claude-code, codex, copilot); the rest ignore it.
+ *   takes it (claude-code, codex, copilot, antigravity); the rest ignore it.
  * - `codexWorkspaceRepos` pairs each checkout with the source repository it
  *   was created from. A checkout's commits land in that source repository's
  *   `.git`, outside the workspace, and codex's sandbox decides from these
@@ -2890,6 +2904,15 @@ async function startTaskInner(
     return { error: `harness "${task.agent}" not found — pick another in the task's settings` };
   }
 
+  // Antigravity compliance gate (R2-R4): a Google-account harness runs only a
+  // person's turn, in an ask-a-person mode, on a Gemini model. Checked here, at
+  // the spawn point, so a task that drifted onto a refused combination (a class
+  // flip, a pipeline step) is stopped before any run row exists.
+  if (harness.kind === "antigravity") {
+    const gate = await antigravityGateResult(task);
+    if (!gate.ok) return { error: `${gate.error} ${gate.fix}`, code: gate.code };
+  }
+
   // M6: a worktree-isolated pipeline step task shares its parent's worktree
   // (D2, docs/plans/pipelines.md) — `launchStep` copies `worktreePath`/
   // `branch` straight from the parent row at insert time, and the parent's
@@ -3090,7 +3113,12 @@ async function startTaskInner(
       // `spawnFxViaAcp` simply doesn't use it. An OpenCode 2.x turn on the
       // agetor-owned server has no tmux session of its own (it runs inside
       // the server's): null, so nothing offers to attach to one.
-      tmuxSession: harness.kind === "opencode" && opencodeTransportOfTurn(status.version) === "server" ? null : sessionNameFor(taskId),
+      // OpenCode 2.x runs on its own server and Antigravity is `agy acp` over stdio:
+      // neither has a per-task tmux session to name.
+      tmuxSession:
+        harness.kind === "antigravity" || (harness.kind === "opencode" && opencodeTransportOfTurn(status.version) === "server")
+          ? null
+          : sessionNameFor(taskId),
       // Filled in by spawnAgent's onSessionId callback once the session id is
       // known: claude's JSONL uuid → claudeSessionId, codex's thread_id →
       // codexSessionId, cursor's session_id → cursorSessionId, gemini's
@@ -8885,7 +8913,7 @@ export async function cancelLiveRunOfTask(taskId: string): Promise<boolean> {
  */
 export type SendInputResult =
   | { delivered: true; runId: string; unresolvedRefs?: string[]; pending?: true }
-  | { delivered: false; reason: string; withheld?: true; savedToBacklog?: boolean; busy?: true };
+  | { delivered: false; reason: string; withheld?: true; savedToBacklog?: boolean; busy?: true; code?: string };
 
 /**
  * `SendInputResult.busy` — set ONLY by an idle-only send (`opts.onlyIfIdle`
@@ -8930,6 +8958,15 @@ function isIdleOnlyBusy(value: unknown): value is IdleOnlyBusy {
 /** A cursor follow-up minted a run and then killed it before the child
  *  was registered. Distinct from a `null` start-claim conflict. */
 type CursorTurnMiss = { declined: string };
+
+/** An Antigravity follow-up refused by the compliance gate before any run row
+ *  was minted (`code` is the gate's code; the HTTP layer maps it to a status). */
+type AntigravityTurnRefusal = { declined: string; code: string };
+
+function isAntigravityTurnRefusal(value: unknown): value is AntigravityTurnRefusal {
+  return typeof value === "object" && value !== null && typeof (value as { declined?: unknown }).declined === "string"
+    && typeof (value as { code?: unknown }).code === "string";
+}
 
 function isCursorTurnMiss(value: unknown): value is CursorTurnMiss {
   return typeof value === "object" && value !== null && typeof (value as { declined?: unknown }).declined === "string"
@@ -9453,6 +9490,7 @@ async function sendInputInner(
   if (kind === "antigravity") {
     const result = await sendAntigravityTurn(row.task_id, line, onlyIfIdle);
     if (isIdleOnlyBusy(result)) return idleOnlyBusyResult();
+    if (isAntigravityTurnRefusal(result)) return { delivered: false, reason: result.declined, code: result.code };
     return result
       ? { delivered: true, runId: result, ...(unresolvedRefs.length ? { unresolvedRefs } : {}) }
       : {
@@ -10281,7 +10319,7 @@ async function sendAntigravityTurn(
   taskId: string,
   line: string,
   onlyIfIdle = false,
-): Promise<string | IdleOnlyBusy | null> {
+): Promise<string | IdleOnlyBusy | AntigravityTurnRefusal | null> {
   // One read, then the idle-only check and the busy/idle decision with
   // nothing awaited in between (see `sendCodexTurn`).
   const snap = await readTaskSnapshot(taskId);
@@ -10290,6 +10328,10 @@ async function sendAntigravityTurn(
   // Idle-only send: refuse before the queue push / user event / spawn (see
   // `sendCodexTurn`).
   if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) return { busy: true };
+  // The compliance gate runs before the busy/idle split, so a refused line is
+  // neither queued nor recorded as a user bubble.
+  const refusal = await antigravityTurnRefusal(task);
+  if (refusal) return refusal;
   if (task.runId && active.has(task.runId)) {
     const q = antigravityTurnQueue.get(taskId) ?? [];
     q.push(line);
@@ -10309,10 +10351,17 @@ async function sendAntigravityTurn(
  * `agy --conversation <id>`. New run row, new tmux session (the previous
  * turn's exited), prior conversation id carried forward.
  */
-async function spawnAntigravityTurnNow(task: Task, taskId: string, line: string): Promise<string | null> {
+async function spawnAntigravityTurnNow(
+  task: Task,
+  taskId: string,
+  line: string,
+): Promise<string | AntigravityTurnRefusal | null> {
   if (startingTaskIds.has(taskId)) return null;
   startingTaskIds.add(taskId);
   try {
+    // Gate before a run row is minted: a refusal leaves no trace but the message.
+    const refusal = await antigravityTurnRefusal(task);
+    if (refusal) return refusal;
     const priorSessionId = await lastSessionIdForTask(task, "antigravity_session_id");
     const cwd = task.worktreePath ?? task.workdir;
     const harness = await resolveHarness(task.agent);
@@ -10327,7 +10376,8 @@ async function spawnAntigravityTurnNow(task: Task, taskId: string, line: string)
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      tmuxSession: sessionNameFor(taskId),
+      // ACP, no tmux: the next boot has nothing to reattach.
+      tmuxSession: null,
       claudeSessionId: null,
       codexSessionId: null,
       cursorSessionId: null,
@@ -10408,9 +10458,43 @@ async function drainAntigravityQueue(taskId: string): Promise<void> {
     return;
   }
   if (task.runId && active.has(task.runId)) return;
+  // A queued line was accepted when it was sent; if the task has since moved
+  // onto a harness the gate refuses (a class flip, a profile edit), drop the
+  // whole queue with a status line instead of starting a turn nobody may start.
+  const refusal = await antigravityTurnRefusal(task);
+  if (refusal) {
+    antigravityTurnQueue.delete(taskId);
+    if (task.runId) await saveStatusLineQuietly(task.runId, taskId, `queued message not sent: ${refusal.declined}`);
+    return;
+  }
   const next = q.shift();
   if (q.length === 0) antigravityTurnQueue.delete(taskId);
   if (next !== undefined) await spawnAntigravityTurnNow(task, taskId, next);
+}
+
+/**
+ * The Antigravity compliance decision for a task as it would run right now
+ * (`src/shared/antigravity-gate.ts`): its sign-in class from its harness
+ * config, its effective mode and model, and who caused the turn. A step task
+ * of a pipeline is a `pipeline` source, so a Google-account harness refuses it;
+ * every other row-derived turn is a person's (the HTTP boundary refuses the
+ * CLI caller before it gets here). Returns null when the turn may run.
+ */
+async function antigravityGateResult(task: Task): Promise<AntigravityGateResult> {
+  const harness = await resolveHarness(task.agent);
+  if (!harness || harness.kind !== "antigravity") return { ok: true };
+  const cls = antigravitySignInClass(harness);
+  return antigravityGate(cls, {
+    source: task.pipelineParentId ? "pipeline" : "person",
+    mode: task.mode ?? antigravityDefaultMode(cls),
+    model: task.model ?? DEFAULT_MODEL.antigravity,
+  });
+}
+
+async function antigravityTurnRefusal(task: Task): Promise<AntigravityTurnRefusal | null> {
+  const gate = await antigravityGateResult(task);
+  if (gate.ok) return null;
+  return { declined: `${gate.error} ${gate.fix}`, code: gate.code };
 }
 
 /**
@@ -13277,7 +13361,7 @@ export function defaultEffortFor(kind: AgentKind, model: string, harnessId: stri
 export async function createTask(
   input: CreateTaskInput,
   internal: CreateTaskInternal = {},
-): Promise<{ task: Task } | { error: string }> {
+): Promise<{ task: Task } | { error: string; code?: string }> {
   // The prompt becomes the first run's user message: refuse the exact hidden
   // swap wrapper before any side effect (review S1).
   if (typeof input.prompt === "string" && isHiddenContinuationUserText(input.prompt)) {
@@ -13613,6 +13697,19 @@ export async function createTask(
     effort = input.effort;
   } else {
     effort = defaultEffortFor(kind, model, harness.id);
+  }
+
+  // Antigravity compliance (R3, R4): a Google-account harness is created only
+  // with an ask-a-person mode and a Gemini model, whoever the caller is. The
+  // CLI-token refusal (R2) lives at the HTTP boundary.
+  if (kind === "antigravity") {
+    const cls = antigravitySignInClass(harness);
+    const gate = antigravityGate(cls, {
+      source: "person",
+      mode: defaultsProfile ? defaultsProfile.mode : (input.mode ?? null),
+      model,
+    });
+    if (!gate.ok) return { error: `${gate.error} ${gate.fix}`, code: gate.code };
   }
 
   // Validate taskType against the known set so a bogus value can't poison

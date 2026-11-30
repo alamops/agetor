@@ -61,7 +61,8 @@ async function create(agent: string, model?: string, effort?: string | null) {
 test("defaultEffortFor: curated antigravity base models resolve to high (or sole offered effort)", () => {
   expect(defaultEffortFor("antigravity", "gemini-4-argon", "antigravity")).toBe("high");
   expect(defaultEffortFor("antigravity", "gemini-3.8-flash", "antigravity")).toBe("high");
-  expect(defaultEffortFor("antigravity", "gpt-oss-120b", "antigravity")).toBe("medium");
+  expect(defaultEffortFor("antigravity", "gemini-4-neon", "antigravity")).toBe("high");
+  expect(defaultEffortFor("antigravity", "gemini-3.1-pro", "antigravity")).toBe("high");
   for (const m of AGENT_OPTIONS.antigravity.models) {
     expect(defaultEffortFor("antigravity", m.id, "antigravity")).not.toBeNull();
   }

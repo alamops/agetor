@@ -16,8 +16,11 @@ export const AUTONOMY: Readonly<Record<string, Readonly<Record<string, boolean>>
   cursor: { auto: true, plan: false, ask: false },
   gemini: { auto: true, ask: false },
   fx: { yolo: true, auto: true, ask: false },
-  // "ask" on antigravity is --mode accept-edits: edits go through without approval.
-  antigravity: { auto: true, plan: false, ask: true },
+  // Antigravity's ACP mode ids (docs/architecture/harness-antigravity.md): "ask" is
+  // accept-edits, so edits go through without approval; "askAll" is agy's default
+  // mode, which asks for everything; "yolo" is --dangerously-skip-permissions
+  // (offered only on an API-key or Enterprise harness).
+  antigravity: { auto: true, yolo: true, plan: false, ask: true, askAll: false },
   opencode: { auto: true, ask: false, plan: false },
   copilot: { auto: true, plan: false, ask: false },
 };

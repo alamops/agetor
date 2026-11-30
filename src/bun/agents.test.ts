@@ -15,6 +15,7 @@ import {
   type Task,
 } from "../shared/types.ts";
 import { FX_FAILED_SUMMARY_SUFFIX, FX_PAUSED_SUMMARY_SUFFIX } from "../shared/fx-recovery.ts";
+import { AGY_INTERNAL_FLAGS } from "../shared/antigravity-gate.ts";
 
 // agents.ts imports codex-tmux.ts/gemini-tmux.ts, both of which import
 // dataDir from db.ts — db.ts opens its sqlite connection at module-load
@@ -70,7 +71,7 @@ const { dataDir, tasks, runs, subagents: subagentsDb } = await import("./db.ts")
 // missing binary by default).
 const ENV_KEYS_RESET_PER_TEST = [
   "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_BIN", "AGETOR_CURSOR_BIN", "AGETOR_GEMINI_BIN",
-  "AGETOR_FX_BIN", "AGETOR_ANTIGRAVITY_BIN", "AGETOR_OPENCODE_BIN",
+  "AGETOR_FX_BIN", "AGETOR_OPENCODE_BIN",
   "AGETOR_CLAUDE_ARGS", "AGETOR_CODEX_ARGS", "AGETOR_CURSOR_ARGS", "AGETOR_GEMINI_ARGS",
   "AGETOR_FX_ARGS", "AGETOR_ANTIGRAVITY_ARGS", "AGETOR_OPENCODE_ARGS", "AGETOR_FX_DRIVER",
 ] as const;
@@ -93,7 +94,10 @@ beforeEach(() => {
   process.env.AGETOR_CURSOR_BIN = "cursor-agent";
   process.env.AGETOR_GEMINI_BIN = "gemini";
   process.env.AGETOR_FX_BIN = "fx";
-  process.env.AGETOR_ANTIGRAVITY_BIN = "agy";
+  // AGETOR_ANTIGRAVITY_BIN stays what src/test-preload.ts pinned (a path that
+  // cannot exist): the real `agy` is signed in to a personal Google account, so
+  // no test in this file, which also hosts the spawnAgent tests, may point it at
+  // a name `PATH` can resolve. The antigravity argv tests compare against `agy()`.
   process.env.AGETOR_OPENCODE_BIN = "opencode";
   delete process.env.AGETOR_CLAUDE_ARGS;
   delete process.env.AGETOR_CODEX_ARGS;
@@ -1387,121 +1391,151 @@ test("gemini-3.8-flash-cyber (Fairwind-gated) model id is emitted verbatim via -
   ]);
 });
 
-// Antigravity (`agy`): effort lives in the model id suffix, so the builder must
-// never emit `--effort` whatever `opts.effort` carries (owner decision D6/D7,
-// docs/plans/add-gemini-4-argon.md). The prompt rides as the shell wrapper's
-// `$(cat <promptfile>)` after a trailing `-p`.
-const antigravityDefaults = { mode: "auto", model: "gemini-4-argon-high", effort: "high" } as const;
-const ANTIGRAVITY_AUTO_ARGV = [
-  "agy",
-  "--output-format", "stream-json",
-  "--model", "gemini-4-argon-high",
-  "--dangerously-skip-permissions",
-  "-p",
-];
-
-test("antigravity auto mode emits exact argv and never --effort (effort high)", () => {
-  const { cmd } = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults });
-  expect(cmd).toEqual(ANTIGRAVITY_AUTO_ARGV);
-  expect(cmd).not.toContain("--effort");
+// Antigravity (`agy acp`): one ACP child per turn. The argv carries only the
+// subcommand, one `--add-dir` per extra repository and, for Full access on a
+// key class, the skip flag. Model, mode and resume are RPCs, never argv
+// (docs/architecture/harness-antigravity.md). Effort lives in the composed
+// model id, which rides `AgentCommand.antigravity`.
+/** The argv[0] `buildCommand` resolves: the preload's pinned, nonexistent path. */
+const agy = (): string => process.env.AGETOR_ANTIGRAVITY_BIN!;
+const antigravityDefaults = { mode: "ask", model: "gemini-4-neon", effort: "high" } as const;
+const antigravityKeyHarness = (env: Record<string, string> = { GEMINI_API_KEY: "k" }) => ({
+  ...builtin("antigravity"),
+  id: "antigravity-key",
+  isBuiltin: false,
+  home: "/tmp/agetor-agy-key-home",
+  env,
 });
 
-test("antigravity ignores effort max: same argv, no --effort", () => {
-  const { cmd } = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, effort: "max" });
-  expect(cmd).toEqual(ANTIGRAVITY_AUTO_ARGV);
-  expect(cmd).not.toContain("--effort");
+test("antigravity argv is `agy acp` and nothing else: no -p, --model, --mode, --conversation, --output-format, --effort", () => {
+  const built = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults });
+  expect(built.cmd).toEqual([agy(), "acp"]);
+  const argv = built.cmd.join(" ");
+  for (const banned of ["-p", "--model", "--mode", "--conversation", "--output-format", "--effort"]) {
+    expect(built.cmd).not.toContain(banned);
+  }
+  expect(argv).not.toContain("dangerously");
 });
 
-test("antigravity ignores null effort: same argv, no --effort", () => {
-  const { cmd } = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, effort: null });
-  expect(cmd).toEqual(ANTIGRAVITY_AUTO_ARGV);
-  expect(cmd).not.toContain("--effort");
+test("antigravity carries the composed model id, the agy mode id and the sign-in class for the ACP driver", () => {
+  const built = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults });
+  expect(built.antigravity).toEqual({
+    modelId: "gemini-4-neon-high",
+    baseModel: "gemini-4-neon",
+    effort: "high",
+    acpMode: "accept-edits",
+    mode: "ask",
+    signInClass: "google-account",
+  });
+  expect(buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, mode: "askAll" }).antigravity?.acpMode).toBe("default");
+  expect(buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, mode: "plan" }).antigravity?.acpMode).toBe("plan");
 });
 
-test("antigravity plan mode uses --mode plan instead of the skip-permissions flag", () => {
-  const { cmd } = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, mode: "plan" });
-  expect(cmd).not.toContain("--dangerously-skip-permissions");
-  expect(cmd).toEqual([
-    "agy",
-    "--output-format", "stream-json",
-    "--model", "gemini-4-argon-high",
-    "--mode", "plan",
-    "-p",
-  ]);
+test("antigravity ignores effort max / null: the same composed id, never --effort", () => {
+  const max = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, effort: "max" });
+  const none = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, effort: null });
+  expect(max.antigravity?.modelId).toBe("gemini-4-neon-high");
+  expect(none.antigravity?.modelId).toBe("gemini-4-neon-high");
+  expect(max.cmd).toEqual([agy(), "acp"]);
 });
 
-test("antigravity ask mode maps to --mode accept-edits", () => {
-  const { cmd } = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, mode: "ask" });
-  expect(cmd).not.toContain("--dangerously-skip-permissions");
-  expect(cmd).toEqual([
-    "agy",
-    "--output-format", "stream-json",
-    "--model", "gemini-4-argon-high",
-    "--mode", "accept-edits",
-    "-p",
-  ]);
+test("a null mode resolves through the class default: Accept edits on a Google account, Full access on a key", () => {
+  expect(buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, mode: null }).antigravity?.mode).toBe("ask");
+  const key = buildCommand(antigravityKeyHarness(), "hi", { ...antigravityDefaults, mode: null });
+  expect(key.antigravity?.mode).toBe("yolo");
+  expect(key.cmd).toEqual([agy(), "acp", "--dangerously-skip-permissions"]);
+  expect(key.antigravity?.acpMode).toBeNull();
 });
 
-test("antigravity resumeSessionId adds --conversation before -p", () => {
+test("extra directories become one --add-dir each, in order", () => {
   const { cmd } = buildCommand(builtin("antigravity"), "hi", {
     ...antigravityDefaults,
-    resumeSessionId: "conv-1",
+    extraDirectories: ["/w/a", "/w/b"],
   });
-  expect(cmd).toEqual([
-    "agy",
-    "--output-format", "stream-json",
-    "--model", "gemini-4-argon-high",
-    "--dangerously-skip-permissions",
-    "--conversation", "conv-1",
-    "-p",
-  ]);
-  expect(cmd.indexOf("--conversation")).toBeLessThan(cmd.indexOf("-p"));
+  expect(cmd).toEqual([agy(), "acp", "--add-dir", "/w/a", "--add-dir", "/w/b"]);
 });
 
-test("AGETOR_ANTIGRAVITY_ARGS is spliced before the trailing -p", () => {
-  process.env.AGETOR_ANTIGRAVITY_ARGS = "--foo bar";
+test("resumeSessionId is not an argv flag: the driver sends session/resume", () => {
+  const { cmd } = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, resumeSessionId: "conv-1" });
+  expect(cmd).toEqual([agy(), "acp"]);
+  expect(cmd).not.toContain("conv-1");
+});
+
+test("AGETOR_ANTIGRAVITY_ARGS changes nothing (the passthrough is gone)", () => {
+  process.env.AGETOR_ANTIGRAVITY_ARGS = "--worker --foo bar";
   const { cmd } = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults });
-  expect(cmd).toEqual([
-    "agy",
-    "--output-format", "stream-json",
-    "--model", "gemini-4-argon-high",
-    "--dangerously-skip-permissions",
-    "--foo", "bar",
-    "-p",
-  ]);
+  expect(cmd).toEqual([agy(), "acp"]);
+});
+
+test("for every class and mode the argv never holds a Google-internal flag, and a Google account never holds the skip flag", () => {
+  const classes: Array<[string, ReturnType<typeof builtin>]> = [
+    ["google", builtin("antigravity")],
+    ["api-key", antigravityKeyHarness()],
+    ["enterprise", antigravityKeyHarness({ AGY_ADC_AUTH: "true" })],
+  ];
+  for (const [name, harness] of classes) {
+    for (const mode of ["ask", "askAll", "plan", "auto", "yolo"]) {
+      let built: ReturnType<typeof buildCommand> | null = null;
+      try {
+        built = buildCommand(harness, "hi", { ...antigravityDefaults, mode, extraDirectories: ["/w/x"] });
+      } catch {
+        built = null;
+      }
+      if (name === "google" && (mode === "auto" || mode === "yolo")) {
+        expect(built).toBeNull(); // defense: refused outright
+        continue;
+      }
+      expect(built).not.toBeNull();
+      for (const flag of AGY_INTERNAL_FLAGS) expect(built!.cmd).not.toContain(flag);
+      if (name === "google") expect(built!.cmd).not.toContain("--dangerously-skip-permissions");
+      expect(built!.cmd.includes("--dangerously-skip-permissions")).toBe(mode === "yolo");
+    }
+  }
+});
+
+test("a Google account refuses a non-Gemini model and an unknown mode; a key class refuses an unknown mode", () => {
+  expect(() =>
+    buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, model: "claude-opus-5-5" }),
+  ).toThrow(/Gemini/);
+  expect(() => buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, mode: "bogus" })).toThrow();
+  expect(() => buildCommand(antigravityKeyHarness(), "hi", { ...antigravityDefaults, mode: "bogus" })).toThrow(/unknown antigravity mode/);
+});
+
+test("antigravity env: HOME = the harness home, plus the harness env", () => {
+  const { env } = buildCommand(antigravityKeyHarness({ GEMINI_API_KEY: "k", FOO: "bar" }), "hi", { ...antigravityDefaults, mode: "yolo" });
+  expect(env?.HOME).toBe("/tmp/agetor-agy-key-home");
+  expect(env?.GEMINI_API_KEY).toBe("k");
+  expect(env?.FOO).toBe("bar");
 });
 
 test("antigravity without a model throws", () => {
   expect(() =>
-    buildCommand(builtin("antigravity"), "hi", { mode: "auto", model: null, effort: null }),
+    buildCommand(builtin("antigravity"), "hi", { mode: "ask", model: null, effort: null }),
   ).toThrow("model is required for antigravity");
 });
 
-test("antigravity gemini-3.8-flash-high model id is emitted verbatim via --model (control)", () => {
-  const { cmd } = buildCommand(builtin("antigravity"), "hi", {
-    ...antigravityDefaults,
-    model: "gemini-3.8-flash-high",
-  });
-  expect(cmd[cmd.indexOf("--model") + 1]).toBe("gemini-3.8-flash-high");
-  expect(cmd).not.toContain("--effort");
-});
-
-test("antigravity composes grouped base model + effort into --model <base>-<effort> without --effort", async () => {
+test("antigravity composes grouped base model + effort into the model id without --effort", async () => {
   const discovery = await import("./agent-discovery.ts");
   discovery.__testing.resetForTests();
+  const api = antigravityKeyHarness();
   try {
-    const low = buildCommand(builtin("antigravity"), "hi", { mode: "auto", model: "gemini-4-argon", effort: "low" });
-    expect(low.cmd[low.cmd.indexOf("--model") + 1]).toBe("gemini-4-argon-low");
+    const low = buildCommand(api, "hi", { mode: "ask", model: "gemini-4-argon", effort: "low" });
+    expect(low.antigravity?.modelId).toBe("gemini-4-argon-low");
+    expect(low.antigravity?.effort).toBe("low");
     expect(low.cmd).not.toContain("--effort");
+
+    // A flat suffixed id stays verbatim (no effort to recover).
+    const flat = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, model: "gemini-3.8-flash-high" });
+    expect(flat.antigravity?.modelId).toBe("gemini-3.8-flash-high");
 
     // Effort-less models stay verbatim even when effort is set and discovery is empty.
     const orchEmpty = buildCommand(builtin("antigravity"), "hi", {
-      mode: "auto",
+      mode: "ask",
       model: "gemini-pro-orchestrator-neon",
       effort: "high",
     });
-    expect(orchEmpty.cmd[orchEmpty.cmd.indexOf("--model") + 1]).toBe("gemini-pro-orchestrator-neon");
-    expect(orchEmpty.cmd).not.toContain("--effort");
+    expect(orchEmpty.antigravity?.modelId).toBe("gemini-pro-orchestrator-neon");
+    expect(orchEmpty.antigravity?.effort).toBeNull();
 
     // With discovery populated, a discovered base composes its effort suffix
     // while an effort-less discovered model still stays verbatim.
@@ -1514,17 +1548,15 @@ test("antigravity composes grouped base model + effort into --model <base>-<effo
       },
       { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)" },
     ]);
-    const neon = buildCommand(builtin("antigravity"), "hi", { mode: "auto", model: "gemini-4-neon", effort: "xhigh" });
-    expect(neon.cmd[neon.cmd.indexOf("--model") + 1]).toBe("gemini-4-neon-xhigh");
-    expect(neon.cmd).not.toContain("--effort");
+    const neon = buildCommand(builtin("antigravity"), "hi", { mode: "ask", model: "gemini-4-neon", effort: "xhigh" });
+    expect(neon.antigravity?.modelId).toBe("gemini-4-neon-xhigh");
 
     const orchDiscovered = buildCommand(builtin("antigravity"), "hi", {
-      mode: "auto",
+      mode: "ask",
       model: "gemini-pro-orchestrator-neon",
       effort: "high",
     });
-    expect(orchDiscovered.cmd[orchDiscovered.cmd.indexOf("--model") + 1]).toBe("gemini-pro-orchestrator-neon");
-    expect(orchDiscovered.cmd).not.toContain("--effort");
+    expect(orchDiscovered.antigravity?.modelId).toBe("gemini-pro-orchestrator-neon");
   } finally {
     discovery.__testing.resetForTests();
   }

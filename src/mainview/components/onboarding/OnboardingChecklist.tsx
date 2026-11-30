@@ -5,6 +5,7 @@ import { AgentIcon } from "@/components/kanban/AgentIcon";
 import { cn } from "@/lib/utils";
 import type { OnboardingStep, OnboardingStepId } from "@/lib/onboarding";
 import type { AgentKind, Harness, HarnessStatus } from "../../../shared/types.ts";
+import { ANTIGRAVITY_FAQ_URL, ANTIGRAVITY_LIMITS_LINE } from "../../../shared/antigravity-gate.ts";
 
 interface Props {
   steps: OnboardingStep[];
@@ -37,11 +38,11 @@ const STEP_LABEL: Record<OnboardingStepId, string> = {
  *  not the literal login invocation. Gemini is deliberately absent: `gemini`
  *  on its own isn't a login command, it's the CLI itself — see the prose
  *  fallback below. */
-const LOGIN_COMMAND: Partial<Record<AgentKind, string>> = {
+export const LOGIN_COMMAND: Partial<Record<AgentKind, string>> = {
   "claude-code": "claude /login",
   codex: "codex login",
   cursor: "cursor-agent login",
-  antigravity: "agy login",
+  antigravity: "agy acp --login",
   fx: "fx login",
   opencode: "opencode auth login",
   copilot: "copilot login",
@@ -57,6 +58,16 @@ function FxLoginHint({ className }: { className?: string }) {
       or <code className="rounded bg-muted px-1 py-0.5 font-mono">fx login codex</code> /{" "}
       <code className="rounded bg-muted px-1 py-0.5 font-mono">fx login grok</code> for a
       subscription provider
+    </p>
+  );
+}
+
+/** Google's conditions for driving Antigravity, stated once where the harness is introduced (R6). */
+export function AntigravityLimitsLine({ className }: { className?: string }) {
+  return (
+    <p className={cn("text-2xs text-muted-foreground", className)} data-testid="antigravity-limits-line">
+      {ANTIGRAVITY_LIMITS_LINE}{" "}
+      <a className="underline" href={ANTIGRAVITY_FAQ_URL} target="_blank" rel="noreferrer">FAQ</a>
     </p>
   );
 }
@@ -166,6 +177,7 @@ function HarnessStepDetail({
                     {s.version && <span className="text-muted-foreground"> · {s.version}</span>}
                   </span>
                 </div>
+                {s.kind === "antigravity" && <AntigravityLimitsLine className="ml-5" />}
                 <StatusNotices notices={s.notices} />
               </div>
             );

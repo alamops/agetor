@@ -31,7 +31,7 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 
 - **Local-first.** Everything runs on your machine. There's no Agetor account, no cloud relay and no telemetry.
 - **Non-invasive.** Agetor installs no hooks and no MCP server, and it doesn't edit your `CLAUDE.md`. It drives the real CLI the way you would.
-- **Restart-safe.** Claude Code, Codex, Gemini CLI, Antigravity, GitHub Copilot and OpenCode run inside `tmux`, so quitting Agetor doesn't stop them, and the next launch reconnects to them. fx and Cursor are the exceptions: each runs as a child process of Agetor, talking the Agent Client Protocol over stdio, so a turn in progress doesn't survive a restart and can't be reattached. fx stops when Agetor quits.
+- **Restart-safe.** Claude Code, Codex, Gemini CLI, GitHub Copilot and OpenCode run inside `tmux`, so quitting Agetor doesn't stop them, and the next launch reconnects to them. fx, Cursor and Antigravity are the exceptions: each runs as a child process of Agetor, talking the Agent Client Protocol over stdio, so a turn in progress doesn't survive a restart and can't be reattached. fx stops when Agetor quits; an Antigravity conversation resumes with your next message.
 
 ---
 
@@ -80,11 +80,11 @@ A **harness** is the agent CLI Agetor drives. Agetor launches the real binary on
 | **Cursor** <sup>experimental</sup> | `cursor-agent` | `cursor-agent acp`: [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio) as a child process of Agetor, no `tmux`; the conversation resumes by session id | Grok 4.7 | `curl https://cursor.com/install -fsS \| bash` |
 | **Gemini CLI** <sup>experimental</sup> | `gemini` | `stream-json` headless mode for each turn inside `tmux`; the conversation resumes by session id | Gemini 3.1 Pro (preview) | `npm i -g @google/gemini-cli` |
 | **fx** (Vercel Labs) <sup>experimental</sup> | `fx` | [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio), through Vercel AI Gateway | DeepSeek V4 Flash | `curl -fsSL https://fx.sh/setup.sh \| bash` |
-| **Antigravity** <sup>experimental</sup> | `agy` | `stream-json` headless mode for each turn inside `tmux`; the conversation resumes by conversation id | Gemini 3.8 Flash (High) | `brew install --cask antigravity-cli` |
+| **Antigravity** <sup>experimental</sup> | `agy` | `agy acp`, the Agent Client Protocol over stdio, one child per turn; every permission is a card you answer; the conversation resumes by session id. On a personal Google account it runs only from you (see below) | Gemini 4 Neon (High) | `brew install --cask antigravity-cli` |
 | **GitHub Copilot** <sup>experimental</sup> | `copilot` | `--output-format json` headless mode for each turn inside `tmux`, prompt on stdin; the conversation resumes by session id | Auto | `brew install --cask copilot-cli` |
 | **OpenCode** <sup>experimental</sup> | `opencode` | OpenCode 2 runs on a server Agetor starts and manages for each harness; OpenCode 1.x runs `opencode run` for each turn inside `tmux`. The conversation resumes by session id | OpenCode's own configured model | `brew install opencode` (the `opencode-ai` npm package, OpenCode 1.x, also works) |
 
-Claude Code, Antigravity and GitHub Copilot are enabled out of the box. Codex, Cursor, Gemini CLI, fx and OpenCode turn on by themselves, once, the first time Agetor finds their CLI installed, and a toast tells you which ones it turned on. If you turn one off in **Settings → Harnesses**, it stays off, even though the CLI is still installed. Extra-account harnesses you add are never touched. Settings and the onboarding checklist show whether each CLI is installed and logged in, and give an install hint if it isn't.
+Claude Code and GitHub Copilot are enabled out of the box. Antigravity is **off on a new install** and never turns itself on: turn it on in **Settings → Harnesses** once you've read the limits below. Codex, Cursor, Gemini CLI, fx and OpenCode turn on by themselves, once, the first time Agetor finds their CLI installed, and a toast tells you which ones it turned on. If you turn one off in **Settings → Harnesses**, it stays off, even though the CLI is still installed. Extra-account harnesses you add are never touched. Settings and the onboarding checklist show whether each CLI is installed and logged in, and give an install hint if it isn't.
 
 ### Harness stacks (backup accounts)
 
@@ -101,6 +101,16 @@ Where the model offers one, pickers also show a **Speed** control: *Off*, *Fast*
 ### Codex notes
 
 - **GPT-5.5 retired.** Codex no longer serves GPT-5.5 on ChatGPT plans. Tasks and Agents on it move to GPT-6.1 Sol when you upgrade; an effort GPT-6.1 Sol doesn't offer, like *No thinking*, becomes *High*.
+
+### Antigravity notes
+
+Agetor drives `agy acp`, the Agent Client Protocol, the way Google's guidance allows on a personal Google login: **a person types every prompt and answers every permission, and only Gemini models run.** On a Google account that means:
+
+- every permission the agent asks for is a card you answer, with no timer and no auto-approve (Accept edits, Ask everything and Plan are offered; Auto and Full access are not);
+- pipelines, the command line and the terminal UI can't start or continue an Antigravity turn on that account (the desktop app can; the `agetor` CLI is read-only for it);
+- only Gemini models are offered.
+
+A harness with its own account home and a **Gemini API key** (or **Gemini Enterprise**) lifts those limits: set the sign-in in **Settings → Harnesses → Edit**. Sign in to a Google account once with `agy acp --login` in a terminal. Agetor never asks Google about quota, usage or tier. Details and the FAQ: [antigravity.google/docs/faq](https://antigravity.google/docs/faq), and `docs/architecture/harness-antigravity.md`.
 
 ### Cursor notes
 
@@ -331,9 +341,9 @@ flowchart LR
     CLI["agetor CLI / TUI"] -- "HTTP + SSE" --> Core
     Core["Bun core<br/>orchestrator · SQLite · git"]
     Core -- "tmux (interactive)" --> Claude["claude"]
-    Core -- "tmux (one-shot per turn)" --> OneShot["codex · gemini · agy · copilot · opencode 1.x"]
+    Core -- "tmux (one-shot per turn)" --> OneShot["codex · gemini · copilot · opencode 1.x"]
     Core -- "HTTP + SSE" --> OC["opencode serve<br/>(OpenCode 2, in tmux)"]
-    Core -- "ACP over stdio" --> FX["fx · cursor-agent"]
+    Core -- "ACP over stdio" --> FX["fx · cursor-agent · agy acp"]
     Claude --> WT[("git worktree<br/>per task")]
     OneShot --> WT
     FX --> WT
@@ -341,7 +351,7 @@ flowchart LR
 ```
 
 - **One local API.** The desktop UI and the CLI both talk to the core over HTTP and Server-Sent Events. The API listens only on `127.0.0.1`, and every route except `/health` requires a random token generated at each launch. There are two such tokens: the app's own webview uses one that is never written to disk, and the `agetor` CLI uses a weaker one that is (see [Security model](#security-model)).
-- **Drive the real CLI; don't re-implement it.** Claude Code runs as an interactive session inside `tmux` and receives prompts as keystrokes. Its structured output comes from the transcript Claude writes itself. Codex, Gemini CLI, Antigravity and GitHub Copilot run once per turn inside `tmux` and resume by session id. OpenCode 2 runs on a server Agetor starts for each harness (itself inside `tmux`), and OpenCode 1.x runs once per turn inside `tmux`. fx and Cursor talk the Agent Client Protocol to a child process of Agetor, and Cursor resumes by session id too.
+- **Drive the real CLI; don't re-implement it.** Claude Code runs as an interactive session inside `tmux` and receives prompts as keystrokes. Its structured output comes from the transcript Claude writes itself. Codex, Gemini CLI and GitHub Copilot run once per turn inside `tmux` and resume by session id. OpenCode 2 runs on a server Agetor starts for each harness (itself inside `tmux`), and OpenCode 1.x runs once per turn inside `tmux`. fx, Cursor and Antigravity talk the Agent Client Protocol to a child process of Agetor, and Cursor and Antigravity resume by session id too.
 - **Restart-safe by design.** On boot, Agetor reattaches to any `tmux`-hosted session that is still alive and replays its transcript without duplicates. Runs whose session is gone move back to **Ready**, so no card is left stuck in Running.
 - **Local persistence.** Tasks, runs, events, projects, harnesses and preferences live in a SQLite database with versioned migrations.
 
@@ -363,7 +373,7 @@ Most settings live in the app under **Settings**: General, Harnesses, Stacks, Ag
 ├── attachments/             # files and images attached to prompts
 ├── issue-threads/           # issue snapshots for tasks started from an issue
 ├── pipeline-runs/           # handoffs recorded by each pipeline run
-├── {codex,gemini,fx,antigravity,copilot,opencode}-logs/   # per-run structured agent output
+├── {codex,gemini,fx,copilot,opencode}-logs/   # per-run structured agent output
 ├── daemon.log               # headless core log (CLI daemon and background core)
 └── login-daemon.json        # the background login item's state (when it is turned on)
 ```
@@ -383,7 +393,7 @@ Most settings live in the app under **Settings**: General, Harnesses, Stacks, Ag
 | `AGETOR_CURSOR_BIN` / `AGETOR_CURSOR_ARGS` | Same, for Cursor. | `cursor-agent` on `PATH` |
 | `AGETOR_GEMINI_BIN` / `AGETOR_GEMINI_ARGS` | Same, for Gemini CLI. | `gemini` on `PATH` |
 | `AGETOR_FX_BIN` / `AGETOR_FX_ARGS` | Same, for fx. | `fx` on `PATH` |
-| `AGETOR_ANTIGRAVITY_BIN` / `AGETOR_ANTIGRAVITY_ARGS` | Same, for Antigravity. | `agy` on `PATH` |
+| `AGETOR_ANTIGRAVITY_BIN` | Same, for Antigravity. | `agy` on `PATH` |
 | `AGETOR_COPILOT_BIN` / `AGETOR_COPILOT_ARGS` | Same, for GitHub Copilot. | `copilot` on `PATH` |
 | `AGETOR_OPENCODE_BIN` / `AGETOR_OPENCODE_ARGS` | Same, for OpenCode. | `opencode` on `PATH` |
 | `AGETOR_OPENCODE_TRANSPORT` | Set to `run` to make OpenCode 2 use one `opencode run` per turn in `tmux`, as OpenCode 1.x does, instead of Agetor's managed server. | the managed server |

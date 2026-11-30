@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp } from "./helpers";
 import { newStep } from "../src/shared/pipeline.ts";
-import type { PipelineRunState, Task } from "../src/shared/types.ts";
+import type { PipelineRunState, Task, TaskDelta } from "../src/shared/types.ts";
 
 /**
  * Stop from the board (docs/architecture/task-card.md, "Actions"). The card's
@@ -63,8 +63,11 @@ async function mergeRow(page: Page, backend: E2EBackend, id: string, patch: Part
   await page.route((u) => u.href.split("?")[0] === `${backend.apiBase}/tasks`, async (route) => {
     if (route.request().method() !== "GET") return route.continue();
     const response = await route.fetch();
-    const rows = (await response.json()) as Task[];
-    await route.fulfill({ response, json: rows.map((t) => (t.id === id ? { ...t, ...patch } : t)) });
+    // The board asks for `?delta=1`: a delta answer carries the changed rows in
+    // `tasks` (all of them on a snapshot); a bare array is the legacy full list.
+    const body = (await response.json()) as Task[] | TaskDelta;
+    const merge = (rows: Task[]) => rows.map((t) => (t.id === id ? { ...t, ...patch } : t));
+    await route.fulfill({ response, json: Array.isArray(body) ? merge(body) : { ...body, tasks: merge(body.tasks) } });
   });
 }
 

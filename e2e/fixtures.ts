@@ -331,6 +331,25 @@ function writeOpencodeStubBin(dataDir: string): string {
  * not installed, exactly as it sees Antigravity. Written into the backend's own
  * `dataDir` (cleaned up with it), before the backend spawns.
  */
+/**
+ * A stand-in `agy` for the Antigravity ACP driver: a one-line wrapper that runs
+ * the repo's stub `agy acp` child (`src/bun/fixtures/antigravity/agy-acp-stub.ts`)
+ * under bun. Opt-in like the others: `provisionBackend` points
+ * `AGETOR_ANTIGRAVITY_BIN` at it ONLY when `backendEnv` carries
+ * `AGETOR_E2E_ANTIGRAVITY_STUB=1` (`e2e/antigravity-acp.spec.ts`); every other
+ * spec keeps seeing Antigravity as not installed, so no e2e run can ever reach a
+ * real Google account. Written into the backend's own `dataDir`.
+ */
+function writeAntigravityStubBin(dataDir: string): string {
+  const binDir = path.join(dataDir, "antigravity-stub-bin");
+  mkdirSync(binDir, { recursive: true });
+  const binPath = path.join(binDir, "agy");
+  const stub = path.join(REPO_ROOT, "src", "bun", "fixtures", "antigravity", "agy-acp-stub.ts");
+  writeFileSync(binPath, `#!/bin/sh\nexec bun "${stub}" "$@"\n`);
+  chmodSync(binPath, 0o755);
+  return binPath;
+}
+
 function writeCopilotStubBin(dataDir: string): string {
   const binDir = path.join(dataDir, "copilot-stub-bin");
   mkdirSync(binDir, { recursive: true });
@@ -532,6 +551,7 @@ async function provisionBackend(
   // harness to "not installed" independent of the machine's PATH.
   const missingCopilotBinPath = path.join(dataDir, "not-installed", "copilot");
   const missingAntigravityBinPath = path.join(dataDir, "not-installed", "agy");
+  const antigravityStubBinPath = writeAntigravityStubBin(dataDir);
   // Backs the `/refs/pick` test seam (src/bun/server.ts) — a spec plants
   // files here, then clicks the picker's Files/Folder button, and the
   // headless backend returns them instead of opening a native panel that
@@ -653,7 +673,8 @@ async function provisionBackend(
       // enabled, gets the same pin.
       AGETOR_COPILOT_DRIVER: "fake",
       AGETOR_COPILOT_BIN: extraEnv.AGETOR_E2E_COPILOT_STUB === "1" ? copilotStubBinPath : missingCopilotBinPath,
-      AGETOR_ANTIGRAVITY_BIN: missingAntigravityBinPath,
+      AGETOR_ANTIGRAVITY_BIN:
+        extraEnv.AGETOR_E2E_ANTIGRAVITY_STUB === "1" ? antigravityStubBinPath : missingAntigravityBinPath,
       // Test seam for the fx auto-resume engine (`docs/plans/fx-recovery-
       // follow-ups.md` §3, `orchestrator.ts`'s `fxAutoResumePrefs`) — shrinks
       // the auto-resume delay from the 120s default down to 2s so

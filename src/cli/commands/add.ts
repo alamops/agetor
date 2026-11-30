@@ -47,6 +47,7 @@ import { asAgentKind, modelDisplayName } from "../../shared/model-display.ts";
 import { agentProfileSummary, asProfileError, matchAgentProfileRef } from "../../shared/agent-profile.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
 import { escapeControlChars, escapeFreeText } from "../../shared/terminal-text.ts";
+import { ANTIGRAVITY_ADD_REFUSAL, isGoogleAccountAntigravity } from "../antigravity-cli.ts";
 import { isMultiRepoTask } from "../../shared/multi-repo.ts";
 
 export interface AddOpts {
@@ -832,6 +833,12 @@ export async function wizard(
     }
 
     kind = harnesses.find((h) => h.id === agent)?.kind ?? "claude-code";
+    // Antigravity on a Google account can only be run from the app: stop before
+    // asking anything (the core refuses the create with the same code).
+    const agentRow = harnesses.find((h) => h.id === agent);
+    if (isGoogleAccountAntigravity(agentRow)) throw new Error(ANTIGRAVITY_ADD_REFUSAL);
+    // On an API-key or Enterprise harness every mode is offered, Full access first.
+    const antigravityKeyClass = agentRow?.kind === "antigravity";
 
     // Prefer the per-harness catalog (keyed by harness id, e.g. distinguishes
     // an additional `fx-2` account from the built-in `fx`); fall back to the
@@ -863,7 +870,8 @@ export async function wizard(
       model = picked;
     }
     if (!mode) {
-      const picked = await pickOption("Mode", AGENT_OPTIONS[kind].modes, prefs[`lastMode:${kind}`] ?? AGENT_OPTIONS[kind].modes[0]?.id);
+      const modeDefault = antigravityKeyClass ? "yolo" : (prefs[`lastMode:${kind}`] ?? AGENT_OPTIONS[kind].modes[0]?.id);
+      const picked = await pickOption("Mode", AGENT_OPTIONS[kind].modes, modeDefault);
       if (picked === null) return cancelled();
       mode = picked;
     }

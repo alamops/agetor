@@ -31,18 +31,14 @@
       }
     },
     "mode": {
-      "type": "string",
-      "enum": [
-        "auto",
-        "ask",
-        "plan"
-      ]
+      "$ref": "#/definitions/FxPermissionMode"
     },
     "harness": {
       "type": "string",
       "enum": [
         "fx",
-        "opencode"
+        "opencode",
+        "antigravity"
       ]
     },
     "allowReason": {
@@ -98,6 +94,16 @@
         "name"
       ],
       "additionalProperties": false
+    },
+    "FxPermissionMode": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "ask",
+        "plan",
+        "askAll",
+        "yolo"
+      ]
     }
   },
   "$id": "https://agetor.dev/schemas/remote/routes/FxPermissionRequest.json",

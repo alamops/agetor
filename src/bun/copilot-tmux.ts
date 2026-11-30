@@ -39,7 +39,7 @@ import {
  * Driver that hosts a single `copilot --output-format json` turn (GitHub
  * Copilot CLI) inside a per-task tmux session and exposes structured
  * streaming by tailing the newline-delimited JSON event log Copilot writes
- * to stdout. Structurally a clone of `antigravity-tmux.ts` with three
+ * to stdout. Structurally a clone of the retired `agy -p` tmux driver (Antigravity now runs over ACP) with three
  * differences (docs/plans/github-copilot-harness.md §3.1):
  *
  *   - the prompt rides on STDIN (`< promptfile`, codex-style), not argv;

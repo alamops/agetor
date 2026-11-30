@@ -11,6 +11,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { HARNESS_STACK_KINDS, USAGE_SUPPORTED_KINDS } from "../shared/types.ts";
 import { classifyHarnessLimitSignal } from "../shared/harness-limits.ts";
+import { AGY_INTERNAL_FLAGS } from "../shared/antigravity-gate.ts";
 
 const SRC = path.resolve(import.meta.dir, "..");
 
@@ -61,5 +62,17 @@ describe("antigravity: no usage-limit or quota checks", () => {
     const forbidden = /fetchAvailableModels|retrieveUserQuota|loadCodeAssist|cloudcode-pa\.googleapis|daily-cloudcode/i;
     const hits = sourceFiles(SRC).filter((f) => forbidden.test(readFileSync(f, "utf8")));
     expect(hits.map((f) => path.relative(SRC, f))).toEqual([]);
+  });
+
+  test("the ACP driver sends only allowlisted methods and never reads tier, quota or usage", () => {
+    const src = readFileSync(path.join(SRC, "bun", "antigravity-acp.ts"), "utf8");
+    const code = stripComments(src);
+    // `usage_update` is named only to be ignored; no outgoing method mentions these.
+    const list = /ALLOWED_OUTGOING_METHODS[\s\S]*?\]\)/.exec(code)?.[0] ?? "";
+    expect(list.length).toBeGreaterThan(0);
+    expect(list).not.toMatch(/tier|quota|usage/i);
+    expect(code).not.toMatch(/\.tier\b|\["tier"\]|_meta/);
+    // Internal flags are only ever imported for the denylist, never spelled.
+    for (const flag of AGY_INTERNAL_FLAGS) expect(code).not.toContain(flag);
   });
 });

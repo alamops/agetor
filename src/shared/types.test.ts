@@ -22,6 +22,7 @@ import {
   retainableEfforts,
   supportedEfforts,
   supportedModes,
+  antigravityModelArg,
   type AgentKind,
   type GlobalEvent,
 } from "./types.ts";
@@ -680,28 +681,47 @@ test("cursor picker lists Gemini Flash newest-first: 3.8 before 3.7 before 3.6",
 
 /* ── antigravity: grouped base models + effort ladders ───────────────────── */
 
-test("antigravity picker leads with Gemini 4 Argon and keeps Gemini 3.8 Flash as the default right behind it", () => {
+test("antigravity picker leads with Gemini 4 Neon, which is the default, with Gemini 4 Argon right behind it", () => {
   const ids = AGENT_OPTIONS.antigravity.models.map((m) => m.id);
-  expect(ids[0]).toBe("gemini-4-argon");
-  expect(DEFAULT_MODEL.antigravity).toBe("gemini-3.8-flash");
-  expect(ids.indexOf(DEFAULT_MODEL.antigravity)).toBe(1);
+  expect(ids[0]).toBe("gemini-4-neon");
+  expect(DEFAULT_MODEL.antigravity).toBe("gemini-4-neon");
+  expect(ids.indexOf(DEFAULT_MODEL.antigravity)).toBe(0);
   expect(AGENT_OPTIONS.antigravity.models.slice(0, 2).map((m) => m.label)).toEqual([
+    "Gemini 4 Neon",
     "Gemini 4 Argon",
-    "Gemini 3.8 Flash",
   ]);
 });
 
-test("antigravity no longer offers the deprecated 3.7 Flash rows (migration 066), 7 grouped curated families", () => {
+test("antigravity composes its default model and effort into the exact agy id", () => {
+  expect(antigravityModelArg(DEFAULT_MODEL.antigravity, null)).toBe("gemini-4-neon-high");
+  expect(antigravityModelArg("gemini-4-neon", "xhigh")).toBe("gemini-4-neon-xhigh");
+  expect(antigravityModelArg("gemini-4-neon", "low")).toBe("gemini-4-neon-low");
+});
+
+test("antigravity offers only Gemini models: no Claude or open-weights rows (Google-account limit, R4)", () => {
+  for (const m of AGENT_OPTIONS.antigravity.models) expect(m.id.startsWith("gemini-")).toBe(true);
+});
+
+test("antigravity modes: Accept edits first (the safe kind default), then Ask everything, Plan, Auto (sandboxed), Full access", () => {
+  expect(AGENT_OPTIONS.antigravity.modes.map((m) => [m.id, m.label])).toEqual([
+    ["ask", "Accept edits"],
+    ["askAll", "Ask everything"],
+    ["plan", "Plan only"],
+    ["auto", "Auto (sandboxed)"],
+    ["yolo", "Full access"],
+  ]);
+  expect(CODE_PLAN_MODE.antigravity).toEqual({ code: "ask", plan: "plan" });
+});
+
+test("antigravity no longer offers the deprecated 3.7 Flash rows (migration 066), 5 grouped curated Gemini families", () => {
   const ids = AGENT_OPTIONS.antigravity.models.map((m) => m.id);
   for (const id of ids) expect(id.startsWith("gemini-3.7-flash")).toBe(false);
   expect(ids).toEqual([
+    "gemini-4-neon",
     "gemini-4-argon",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.1-pro",
-    "claude-opus-5-5",
-    "claude-sonnet-5-5",
-    "gpt-oss-120b",
   ]);
 });
 
@@ -711,10 +731,11 @@ test("MODEL_EFFORT_SUPPORT.antigravity keys exactly match the antigravity curate
   for (const id of catalogIds) expect(effortKeys.has(id)).toBe(true);
   for (const key of effortKeys) expect(catalogIds.has(key)).toBe(true);
   expect(effortKeys.size).toBe(catalogIds.size);
+  expect(MODEL_EFFORT_SUPPORT.antigravity["gemini-4-neon"]).toEqual(["xhigh", "high", "medium", "low"]);
   expect(MODEL_EFFORT_SUPPORT.antigravity["gemini-4-argon"]).toEqual(["high", "medium", "low"]);
   expect(MODEL_EFFORT_SUPPORT.antigravity["gemini-3.8-flash"]).toEqual(["high", "medium", "low"]);
   expect(MODEL_EFFORT_SUPPORT.antigravity["gemini-3.1-pro"]).toEqual(["high", "low"]);
-  expect(MODEL_EFFORT_SUPPORT.antigravity["gpt-oss-120b"]).toEqual(["medium"]);
+  expect(MODEL_EFFORT_SUPPORT.antigravity["gpt-oss-120b"]).toBeUndefined();
 });
 
 test("antigravity Gemini 4 Argon hint notes AI Ultra / Gemini Enterprise eligibility", () => {
@@ -725,9 +746,9 @@ test("antigravity Gemini 4 Argon hint notes AI Ultra / Gemini Enterprise eligibi
 
 /* ── defaultModeFor (docs/plans/fx-recovery-follow-ups.md §3.6) ─────────── */
 
-test("defaultModeFor: auto for every AgentKind except fx, which is yolo (Full access)", () => {
+test("defaultModeFor: auto for every AgentKind except fx (yolo, Full access) and antigravity (ask, Accept edits: the safe one)", () => {
   for (const kind of KINDS) {
-    expect(defaultModeFor(kind)).toBe(kind === "fx" ? "yolo" : "auto");
+    expect(defaultModeFor(kind)).toBe(kind === "fx" ? "yolo" : kind === "antigravity" ? "ask" : "auto");
   }
   // Explicit, non-loop pins so a future kind added to the union can't
   // silently change fx's own expectation without this test noticing.
@@ -736,7 +757,7 @@ test("defaultModeFor: auto for every AgentKind except fx, which is yolo (Full ac
   expect(defaultModeFor("cursor")).toBe("auto");
   expect(defaultModeFor("gemini")).toBe("auto");
   expect(defaultModeFor("fx")).toBe("yolo");
-  expect(defaultModeFor("antigravity")).toBe("auto");
+  expect(defaultModeFor("antigravity")).toBe("ask");
   expect(defaultModeFor("opencode")).toBe("auto");
 });
 

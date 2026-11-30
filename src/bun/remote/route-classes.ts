@@ -30,7 +30,7 @@ export interface ClassifyInput {
 /** The live facts the rules need. Every lookup returns null for something that no longer exists. */
 export interface ClassifyLookups {
   tmuxPrompt(id: string): Promise<{ taskId: string; paneText: string; choices: Array<{ key: string; label: string }>; answerKind: string | null } | null>;
-  fxPermission(id: string): Promise<{ taskId: string; harness: "fx" | "opencode"; options: Array<{ optionId: string; kind?: string }> } | null>;
+  fxPermission(id: string): Promise<{ taskId: string; harness: "fx" | "opencode" | "antigravity"; options: Array<{ optionId: string; kind?: string }> } | null>;
   /** The task a run belongs to. */
   runTask(runId: string): Promise<string | null>;
   /** The task a pending ask-questions card belongs to (null when the card is gone: a bare Skip then still just removes nothing). */

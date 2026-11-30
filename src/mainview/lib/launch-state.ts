@@ -200,16 +200,18 @@ export function primaryModeOf(kind: AgentKind, mode: string): "code" | "plan" {
  * clicking Code while already in a code-bucket mode keeps an explicit
  * acceptEdits/ask choice instead of resetting it to auto.
  */
-export function modeForPrimary(kind: AgentKind, mode: string, target: "code" | "plan"): string | null {
+export function modeForPrimary(kind: AgentKind, mode: string, target: "code" | "plan", codeMode?: string): string | null {
   if (primaryModeOf(kind, mode) === target) return null;
-  return CODE_PLAN_MODE[kind][target];
+  // `codeMode` is the harness's own Code target when it differs from the kind's
+  // (Antigravity: Accept edits on a Google account, Full access on an API key).
+  return target === "code" ? (codeMode ?? CODE_PLAN_MODE[kind].code) : CODE_PLAN_MODE[kind][target];
 }
 
 /** The code-bucket variants a kind offers for a model (everything but the
  *  plan mode). The variant picker only shows when there is more than one. */
-export function codeVariants(kind: AgentKind, model: string): AgentOption[] {
+export function codeVariants(kind: AgentKind, model: string, allowed?: ReadonlyArray<string>): AgentOption[] {
   const plan = CODE_PLAN_MODE[kind].plan;
-  return supportedModes(kind, model).filter((m) => m.id !== plan);
+  return supportedModes(kind, model).filter((m) => m.id !== plan && (!allowed || allowed.includes(m.id)));
 }
 
 export type StatusTone = "ok" | "warn" | "error" | "unknown";
@@ -244,6 +246,9 @@ export interface LaunchGateInput {
   pipelineReady: boolean;
   pipelineState: PipelineLaunchState;
   pipelineProblem: string | null;
+  /** The Antigravity gate's fix-it line for the picks this launch would submit
+   *  (a frozen profile with Auto, a Claude model on a Google account). Blocks Run. */
+  antigravityFix?: string | null;
 }
 
 export interface LaunchGate {
@@ -281,6 +286,9 @@ export function launchGate(i: LaunchGateInput): LaunchGate {
   if (i.overage) {
     const reason = "The prompt is too long for this harness";
     return { canRun: false, canBacklog: false, runBlockedReason: reason };
+  }
+  if (i.antigravityFix) {
+    return { canRun: false, canBacklog: true, runBlockedReason: i.antigravityFix };
   }
   if (i.pipelineSelected && !i.pipelineReady) {
     const reason =

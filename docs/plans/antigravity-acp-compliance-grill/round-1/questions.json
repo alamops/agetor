@@ -1,0 +1,293 @@
+{
+  "version": 1,
+  "id": "antigravity-acp-compliance-grill-r1",
+  "title": "Grill — Antigravity over ACP, within Google's consumer-login line",
+  "skill": "grill",
+  "slug": "antigravity-acp-compliance",
+  "round": 1,
+  "flags": [],
+  "summary": "The spec (rev 10) and the investigation leave **13 decisions** the build would otherwise make silently, plus a **confirm-or-override list** of 14 defaults.\n\nStart with **Trust** (who can start, steer or approve a Google-account Antigravity turn). Those are one-way doors, and they decide what happens to the TUI and the CLI. Then **Modes and models**, then **Sign-in routes and install**, then **Spikes and release**.\n\nThe spec predates #320 (`10ae0114`). Where #320 changed a premise, the question says so.",
+  "proven": [
+    "**Migration 094 is taken** by `094_normalize_antigravity_efforts.sql` (#320), so the spec's migration becomes **095**.",
+    "**Models are now base id + effort.** `ANTIGRAVITY_MODEL_SPECS` has 7 base rows: 4 Gemini (`gemini-4-argon`, `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.1-pro`) and 3 non-Gemini (`claude-opus-5-5`, `claude-sonnet-5-5`, `gpt-oss-120b`). R4 drops those 3 base rows.",
+    "**The permission card needs no new route.** `FxPermissionRequest.harness` is already `\"fx\" | \"opencode\"` (`src/bun/interactions.ts:349`). Adding `\"antigravity\"` reuses `POST /fx-permissions/:id/answer`, `FxPermissionCard` and the TUI overlay.",
+    "**Disabling the built-in row on new installs sticks.** Antigravity is not in `AUTO_ENABLE_KINDS` (codex, cursor, gemini, fx, opencode), so auto-enable never flips it back on. The later `INSERT OR IGNORE` re-seeds (061, 077) can't flip an existing row either.",
+    "**agy 1.5.18 `acp` has** `set_mode`, `set_model`, `set_config_option`, `resume`, `load`, `list` and `close`. Its modes are `default`, `accept-edits`, `plan` and a native sandboxed `auto` (1.5.4). It still accepts `--dangerously-skip-permissions`. It reads all of this from static strings and the embedded changelog; `agy acp` was never run.",
+    "**agy has no `status` or `login` subcommand.** Sign-in is known only when a turn runs `initialize`. `OnboardingChecklist.tsx:44` tells users to run `agy login`, which doesn't exist.",
+    "**The pipeline handoff reminder** (`pipeline-runner.ts:3225`) is an automatic send, but R2's pipeline ban already covers it: a Google-account Antigravity step never starts.",
+    "**There is no Companion caller identity yet.** `ApiCaller` is `\"app\" | \"cli\"` (`route-policy.ts:34`). The Companion app lives only on a spike branch."
+  ],
+  "sections": [
+    {
+      "id": "trust",
+      "title": "Trust: who may start, steer or approve",
+      "intro": "Google's line is that **a person drives the session**. Any agent on this machine can read the CLI token from `~/.agetor/agetor-core.json`. These answers decide which caller counts as a person.",
+      "questions": [
+        {
+          "id": "cli-token",
+          "type": "single",
+          "title": "On a Google-account Antigravity task, what may the CLI token do?",
+          "impact": "blocking",
+          "oneWayDoor": true,
+          "why": "Decides the gate's caller check, the TUI's fate, and whether an agent can approve agy's permission cards.",
+          "context": "The spec covers only **start and send**, and recommends refusing the CLI token there. But:\n\n- **Card answers** go through `POST /fx-permissions/:id/answer`, which is `app+cli`. If only start and send are refused, an agent can still approve every card agy raises, which defeats R3.\n- **R2 lists \"the TUI\" as a person source**, but the TUI uses the CLI token. The two can't both hold unless the TUI gets its own token, which would be a third credential and a security.md change.\n\n(The harness-env read is the next question.)",
+          "evidence": [
+            { "label": "route policy: start, send and card answers are all app+cli", "path": "src/bun/route-policy.ts", "line": 402, "code": "  \"/tasks/:id/start\": { POST: CLI },\n  ...\n  \"/fx-permissions/:id/answer\": { POST: CLI },\n  ...\n  \"/runs/:id/input\": { POST: CLI }," },
+            { "label": "spec: R2 lists the TUI; Decisions recommend refusing the CLI token", "url": "https://claude.ai/artifact/CUVuvkg9zt6VoQgti8w1Sd" }
+          ],
+          "options": [
+            { "id": "refuse-all", "label": "Refuse create, start, send and card answers for the CLI token", "description": "403 `antigravity-person-only` on all four, for a Google-account Antigravity harness only. The TUI shows those tasks read-only, with one line: \"Run it from the Agetor app\".", "consequence": "The TUI and `agetor add/send` lose Antigravity on a Google account. API-key and Enterprise harnesses are unaffected." },
+            { "id": "refuse-start-send", "label": "Refuse create, start and send; allow card answers", "description": "What the spec says, read literally.", "consequence": "An agent with the token can approve agy's edits and commands. R3 leaks." },
+            { "id": "tui-token", "label": "Refuse the CLI token everywhere, and give the TUI its own third token", "description": "A new `tui` caller in `ApiCaller`, `ROUTE_POLICY` and security.md, minted per launch and handed only to the TUI process.", "consequence": "Much bigger change. An agent can still launch the TUI and read its token from the process, so it may not hold." }
+          ],
+          "recommendation": { "value": "refuse-all", "reason": "It is the only option where no agent can start, steer or approve. The TUI cost is limited to one harness on one sign-in class." }
+        },
+        {
+          "id": "env-read",
+          "type": "single",
+          "title": "R5 stores `GEMINI_API_KEY` in the harness env. Should the CLI token stop being able to read harness env values?",
+          "impact": "shape",
+          "oneWayDoor": true,
+          "why": "Decides whether R5 adds a readable secret, and whether this change also fixes the same gap for every other harness.",
+          "context": "`GET /harnesses` returns `harnesses.list()` with each harness's **full `env`** to both callers. `agetor harness shell` also fetches env through `harnessShellEnv`, which it needs in order to work. Other harnesses can already hold keys in env today, so the gap predates this change. R5 is the first time the product tells users to put a key there.",
+          "evidence": [
+            { "label": "GET /harnesses returns every row whole", "path": "src/bun/server.ts", "line": 4748, "code": "          return json(\n            {\n              harnesses: await harnesses.list(),\n              statuses,\n              stacks: await harnessStacks.list()," },
+            { "label": "agetor harness shell needs the env", "path": "src/cli/commands/harness.ts", "line": 185, "code": "      const { env, binDir, launch, kind } = await client.harnessShellEnv(id);" }
+          ],
+          "options": [
+            { "id": "redact-cli-all", "label": "Redact env **values** for the CLI caller on every harness; keep the key names", "description": "`GET /harnesses` shows `\"GEMINI_API_KEY\": \"••••\"` to the CLI token. `harness shell` stays (it is the user's own interactive shell) but refuses the CLI token for an Antigravity harness whose env holds the key.", "consequence": "Fixes the whole class. `agetor harness list --json` stops showing values. Needs a test per route." },
+            { "id": "redact-cli-antigravity", "label": "Redact only Antigravity's `GEMINI_API_KEY` / `GOOGLE_API_KEY` for the CLI caller", "consequence": "Narrow. Other harnesses keep the existing gap." },
+            { "id": "out", "label": "Out of scope: a separate security ticket", "consequence": "R5 ships with a key any agent can read." }
+          ],
+          "recommendation": { "value": "redact-cli-all", "reason": "R5 makes it normal to store a key there, and a per-kind carve-out would leave the identical gap next to it." }
+        },
+        {
+          "id": "sources",
+          "type": "multi",
+          "title": "Besides the New Task panel, the send box and the queued follow-up, which of these may start a turn on a Google-account Antigravity harness?",
+          "impact": "blocking",
+          "oneWayDoor": true,
+          "why": "Each source left out needs a gate call and a UI state. Each one let in is a place Google could say a person didn't drive.",
+          "context": "R2 lists the panel, the send box, the follow-up queue, the TUI and the Companion app. It doesn't mention these:\n\n- **Clone \"Explain this repo\"** creates a task with a machine prompt (`buildEli5Prompt`) and starts it right away (`server.ts:2141-2161`).\n- **Issue and PR dialogs** compose the prompt on the client. The person sees it and clicks Run.\n- **A task an agent created** (via the CLI token, or on another harness and then switched to Antigravity) that a person later runs from the app. /t/200697 says another agent handing work to agy is unsupported \"even with human-in-the-loop approval\".\n- **Retry / Restart**: a person clicks, but the prompt is the stored one.",
+          "evidence": [
+            { "label": "clone ELI5 auto-starts a machine prompt", "path": "src/bun/server.ts", "line": 2144, "code": "              const created = await createTask({\n                title: eli5TaskTitle(resolved.repo),\n                prompt: buildEli5Prompt(resolved.repo),\n                ...\n                const started = await startTask(created.task.id);" }
+          ],
+          "options": [
+            { "id": "issue-pr", "label": "Issue and PR dialog prompts", "description": "The person reads the composed prompt, can edit it, and clicks Run." },
+            { "id": "retry", "label": "A person's Retry / Restart click", "description": "Of a prompt that was itself person-typed." },
+            { "id": "eli5", "label": "Clone \"Explain this repo\" auto-start", "description": "A machine prompt that starts with no further click." },
+            { "id": "agent-created", "label": "An agent-written task that a person later runs from the app", "description": "Letting it in costs nothing. Keeping it out needs a server-managed `prompt_origin` column (person / cli / pipeline / eli5), set at create, with an edit by the person in the app resetting it to `person`." },
+            { "id": "companion", "label": "The Companion app (when it lands)", "description": "No caller identity exists yet. Recorded now so the Companion's caller class is decided." }
+          ],
+          "recommendation": { "value": ["issue-pr", "retry", "companion"], "reason": "A person reads and submits each of these. ELI5 and agent-written prompts are machine work handed to agy, which /t/200697 rules out." }
+        }
+      ]
+    },
+    {
+      "id": "modes-models",
+      "title": "Modes and models",
+      "questions": [
+        {
+          "id": "google-modes",
+          "type": "multi",
+          "title": "Which agy modes may a Google-account Antigravity harness offer?",
+          "impact": "shape",
+          "why": "Sets AGENT_OPTIONS, the mode pickers, the gate's mode rule and the migration's `auto` rewrite target.",
+          "context": "The spec offers Accept edits and Plan, and today's \"ask\" maps to `--mode accept-edits`. In that mode **agy approves edits by itself** and asks only for commands. agy also has:\n\n- `default`: asks before **every** edit and command.\n- A native ACP `auto` (1.5.4), separate from `--dangerously-skip-permissions`. It approves edits inside the workspace, runs commands in agy's terminal sandbox, and still asks before leaving the sandbox unless its own **review model** clears the command. The forum bans only the skip flag; nobody has ruled on native auto.",
+          "evidence": [
+            { "label": "today's mode argv", "path": "src/bun/agents.ts", "line": 914, "note": "auto → `--dangerously-skip-permissions`, plan → `--mode plan`, ask → `--mode accept-edits`" }
+          ],
+          "options": [
+            { "id": "default", "label": "Ask everything (agy `default`)", "description": "A card for every edit and command." },
+            { "id": "accept-edits", "label": "Accept edits (agy `accept-edits`)", "description": "Cards only for commands." },
+            { "id": "plan", "label": "Plan (agy `plan`)" },
+            { "id": "native-auto", "label": "Sandboxed auto (agy native `auto`)", "description": "agy's own reviewer approves some commands with no person.", "consequence": "Arguably \"auto-approved permissions\", which R3 forbids." }
+          ],
+          "min": 1,
+          "recommendation": { "value": ["default", "accept-edits", "plan"], "reason": "Adding `default` gives the strictest choice for free. Native auto lets a model, not a person, approve commands." }
+        },
+        {
+          "id": "google-default-mode",
+          "type": "single",
+          "title": "Which mode is preselected on a Google-account harness, and the target the migration rewrites stored `auto` to?",
+          "impact": "minor",
+          "options": [
+            { "id": "accept-edits", "label": "Accept edits", "description": "What the spec says." },
+            { "id": "default", "label": "Ask everything", "description": "A card for every edit. Safest, noisiest." }
+          ],
+          "recommendation": { "value": "accept-edits", "reason": "The spec's choice. It is agy's own mode, not an Agetor auto-approval, and it keeps a card for every command." }
+        },
+        {
+          "id": "apikey-auto",
+          "type": "single",
+          "title": "On an API-key or Enterprise harness, what do the autonomous modes map to?",
+          "impact": "shape",
+          "why": "Decides the argv vs `session/set_mode` split and whether pipelines on a key can stall on a card.",
+          "context": "The spec maps Agetor's Auto to `--dangerously-skip-permissions` in argv (as Cursor puts `--force`), which is today's behavior. agy's native `auto` still raises a card before a command leaves the sandbox, so an unattended pipeline step on native auto can block waiting for a person.",
+          "options": [
+            { "id": "skip-only", "label": "Auto = `--dangerously-skip-permissions` only", "description": "The spec, and today's behavior.", "consequence": "Pipelines never stall. No sandboxed option." },
+            { "id": "both", "label": "Offer both: \"Auto (sandboxed)\" = native `auto`, \"Full access\" = skip flag", "description": "Like fx's `auto` / `yolo` pair. Pipelines and the migration-free default stay on Full access.", "consequence": "One more mode row, label, test and hint." },
+            { "id": "native-only", "label": "Auto = native `auto` only", "consequence": "A pipeline step can block on a card." }
+          ],
+          "recommendation": { "value": "both", "reason": "The sandboxed mode is safer for interactive work on a key, and Full access keeps pipelines unblocked, the fx precedent." }
+        },
+        {
+          "id": "gemini-only",
+          "type": "single",
+          "title": "Keep R4 (Gemini models only on a Google account), even though agy 1.5.1 offers every model to every ACP client?",
+          "impact": "shape",
+          "why": "Decides whether three base rows and the model gate exist.",
+          "context": "**This is a contradiction.** agy 1.5.1's changelog says: \"Changed `agy acp` to offer every model available to your account to every ACP client, where previously only a fixed list of editors were offered models other than Gemini.\" Google's **ACP docs page, checked live today**, still says only JetBrains, Android Studio, Android Performance Analyzer, Zed and Xcode get non-Gemini models.",
+          "evidence": [
+            { "label": "ACP docs (policy text)", "url": "https://antigravity.google/docs/cli/acp/" },
+            { "label": "changelog 1.5.1", "url": "https://antigravity.google/docs/changelog/" }
+          ],
+          "options": [
+            { "id": "keep", "label": "Keep Gemini-only on a Google account", "consequence": "As the spec says. Drop the 3 non-Gemini base rows there; API-key and Enterprise get what agy reports." },
+            { "id": "drop", "label": "Drop R4: offer whatever agy reports", "consequence": "Follows the binary, not the policy page." },
+            { "id": "toggle", "label": "Gemini-only by default, with a per-harness \"I accept the risk\" switch", "consequence": "A new setting, its UI and the gate input." }
+          ],
+          "recommendation": { "value": "keep", "reason": "The docs are Google's policy text; a changelog line about what the binary does is not permission." }
+        },
+        {
+          "id": "model-source",
+          "type": "single",
+          "title": "Where does the Antigravity model list come from?",
+          "impact": "shape",
+          "why": "R4 and the spec's Design disagree, and the catalog is kind-wide while the sign-in class is per harness.",
+          "context": "R4 says discovery reads the models **`agy acp` reports for the session**. Design says keep `discoverAntigravity` (`agy models`) on manual triggers and filter it. Today `agy models` runs with **no harness `HOME`** (`agent-discovery.ts:544-551`), and the catalog is stored once per kind (`modelCatalog:kind:antigravity`), so the per-harness filter must run when the list is read.",
+          "options": [
+            { "id": "models-filtered", "label": "`agy models` on manual triggers, filtered per harness at read time", "description": "The spec's Design." },
+            { "id": "models-plus-session", "label": "That, plus checking the chosen model against the session's `availableModels` on every turn", "description": "No extra call: `session/new` returns them anyway. A model the session doesn't list fails before `session/prompt` with a fix-it line.", "consequence": "Also catches an API-key harness whose account lacks a model the kind-wide catalog shows." },
+            { "id": "session-only", "label": "Only the session's `availableModels`, stored per harness after each turn", "consequence": "No list until the first turn on each harness; the picker shows the fallback rows until then." }
+          ],
+          "recommendation": { "value": "models-plus-session", "reason": "It keeps the picker populated, and a person's own turn validates the model with no extra Google call (R7)." }
+        },
+        {
+          "id": "default-model",
+          "type": "single",
+          "title": "What replaces `gemini-3.8-flash` (effort high) as Antigravity's default model? The plans page lists Gemini 3.8 Flash only until 2026-11-30.",
+          "impact": "shape",
+          "why": "Changes `DEFAULT_MODEL.antigravity`, the curated rows, and what nulled rows resolve to after migration 095.",
+          "context": "The `agy models` fixture from 1.5.18 lists `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-argon` and `gemini-4-hydrogen` (low to xhigh), three `gemini-pro-orchestrator` ids, and `gemini-3.8-flash`. The curated table has `gemini-4-argon`, `gemini-3.8-flash`, `gemini-3.6-flash` and `gemini-3.1-pro`. Your one live task uses `gemini-4-neon-high`.",
+          "evidence": [
+            { "label": "fixture", "path": "src/bun/fixtures/model-discovery/antigravity-models-1.5.18.txt", "line": 1, "code": "gemini-4-neon-high\tGemini 4 Neon (High)\n...\ngemini-4-argon-medium\tGemini 4 Argon (Medium)\n...\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)" }
+          ],
+          "options": [
+            { "id": "neon", "label": "`gemini-4-neon`, effort high" },
+            { "id": "argon", "label": "`gemini-4-argon`, effort high", "description": "Already a curated row." },
+            { "id": "carbon", "label": "`gemini-4-carbon`, effort medium" },
+            { "id": "keep-flash", "label": "Keep `gemini-3.8-flash` until agy stops listing it" }
+          ],
+          "allowOther": true
+        }
+      ]
+    },
+    {
+      "id": "routes-install",
+      "title": "Sign-in routes and new installs",
+      "questions": [
+        {
+          "id": "apikey-where",
+          "type": "single",
+          "title": "Where can the Gemini API key / Enterprise sign-in be chosen, given the spec forbids writing the real `~/.gemini`?",
+          "impact": "shape",
+          "oneWayDoor": true,
+          "why": "Decides the Settings picker's scope and the sign-in class rule.",
+          "context": "The spec's api-key class requires `GEMINI_API_KEY` in `harness.env` **and** `\"modelProvider\": \"gemini\"` in the harness home's `.gemini/antigravity-cli/settings.json`. Agetor writes that file only when the harness has its own home. **The built-in harness has no home** (`home: NULL`). Whether `modelProvider` is needed at all is spike S4.\n\nThe worst failure: agy 1.5.9 **falls back to the saved Google login** when `gemini-api-key` is configured but the key is missing. Auto and pipelines would then run on the consumer login while Agetor believes it is on a key. The confirm list fails that case closed.",
+          "options": [
+            { "id": "own-home-only", "label": "Only additional-account harnesses with their own home", "description": "The built-in row is always google-account. The picker on the built-in row says \"Add an account to use an API key\".", "consequence": "Simple and auditable; one extra step for key users." },
+            { "id": "builtin-env-only", "label": "Also the built-in row, if S4 shows the key in env is enough (no `modelProvider`)", "consequence": "Depends on a spike result; the plan carries two branches until then." },
+            { "id": "builtin-write", "label": "Also the built-in row, writing `~/.gemini/.../settings.json`", "consequence": "Contradicts the spec and changes the user's own agy for every client." }
+          ],
+          "recommendation": { "value": "own-home-only", "reason": "Keeps the user's real agy config untouched, and the class is decided by files Agetor owns." }
+        },
+        {
+          "id": "new-install",
+          "type": "single",
+          "title": "How does migration 095 tell a new install (built-in Antigravity off) from an existing one (keep the setting, show a one-time notice)?",
+          "impact": "shape",
+          "oneWayDoor": true,
+          "why": "SQL can't tell whether migration 061 ran a second ago or a year ago, and a wrong guess silently turns off an existing user's harness.",
+          "context": "Today 061 and 077 seed the built-in row with `enabled = 1`. `getByIdOrKind` **synthesizes `enabled: true`** for a missing row (`db-core/harnesses.ts:252-279`), so that path must also say off.",
+          "evidence": [
+            { "label": "synthesized built-in row", "path": "src/bun/db-core/harnesses.ts", "line": 270, "code": "          home: null,\n          bin: null,\n          env: {},\n          enabled: true," }
+          ],
+          "options": [
+            { "id": "applied-at", "label": "Compare `_migrations.applied_at` of `001` and `095`", "description": "Same run, within a few seconds → new install.", "consequence": "Depends on the runner recording timestamps per file in one boot; fragile across a crash mid-boot." },
+            { "id": "no-tasks", "label": "No rows in `tasks` and none in `runs` → new install", "consequence": "Robust. A user who deleted every task is treated as new and gets it off, with the same notice." },
+            { "id": "code-flag", "label": "The migration marks existing installs (`antigravityNotice:pending`); the code-side seed of a missing row uses `enabled = 0`, and a fresh DB gets 095 before any row exists", "consequence": "Needs the seed moved out of SQL and into code for new DBs." }
+          ],
+          "recommendation": { "value": "no-tasks", "reason": "It is one SQL condition, can't misfire on timestamps, and its one false positive is harmless: the row is turned off and the notice is shown." }
+        }
+      ]
+    },
+    {
+      "id": "spikes-release",
+      "title": "Spikes and release",
+      "questions": [
+        {
+          "id": "spikes",
+          "type": "single",
+          "title": "Who runs spikes S1–S5, and when?",
+          "impact": "blocking",
+          "oneWayDoor": true,
+          "why": "Five facts (model call, mode ids, resume of old ids, API-key method, stream shape) are unproven. The plan either waits for them or builds two branches.",
+          "context": "The spec says S1–S5 are run \"by a person by hand on their own login, or on an API key, never an agent\". This machine has no `GEMINI_API_KEY`.\n\nAn **unauthenticated `initialize`-only** probe with an empty `HOME` involves no account and would answer S4's method list and the `clientInfo` echo. S1, S2, S3 and S5 need a signed-in `session/new` and a real turn.",
+          "options": [
+            { "id": "agent-init-owner-rest", "label": "An agent runs the unauthenticated empty-HOME `initialize` probe; you run S1–S3 and S5 by hand from a script the agent writes", "description": "The script prints the JSON-RPC transcript to a file you paste back. Planning waits for it.", "consequence": "The plan is grounded in facts; one hand-run session on your login." },
+            { "id": "owner-all", "label": "You run all five by hand, no agent probe at all" },
+            { "id": "api-key", "label": "You provide a Gemini API key for an agent to run S1–S5 against" },
+            { "id": "stub-first", "label": "Plan and build against a stub with assumed facts; you run the live smoke after", "consequence": "The plan carries branches for S1, S2, S3 and S5; rework if a guess is wrong." }
+          ],
+          "recommendation": { "value": "agent-init-owner-rest", "reason": "The initialize probe touches no account, and the rest are the spec's own rule: a person drives." }
+        },
+        {
+          "id": "forum-post",
+          "type": "single",
+          "title": "Post the post-change design on Google's forum before release (the spec's optional /t/192027 follow-up)?",
+          "impact": "minor",
+          "context": "Whether a multi-agent kanban counts as an interactive client (like T3 Code) or an orchestrator (like Orca) is unanswered. A post is public.",
+          "options": [
+            { "id": "no", "label": "No; ship and keep the ban-risk notice" },
+            { "id": "before", "label": "Yes, before release; hold the release for a reply" },
+            { "id": "after", "label": "Yes, after release, without blocking it" }
+          ],
+          "recommendation": { "value": "no", "reason": "Not a code decision, and a public post names the product; your call." }
+        },
+        {
+          "id": "old-logs",
+          "type": "single",
+          "title": "The removed driver leaves `<dataDir>/antigravity-logs/*.jsonl|.prompt.txt|.exit` behind. What happens to them?",
+          "impact": "minor",
+          "options": [
+            { "id": "leave", "label": "Leave them; document that they're no longer written", "consequence": "Nothing deleted. A few files stay on disk." },
+            { "id": "sweep", "label": "Delete the folder once at boot, after migration 095", "consequence": "The raw agy output of old turns is gone; `run_events` keeps the transcript." }
+          ],
+          "recommendation": { "value": "sweep", "reason": "Nothing reads them after this change, and the transcript lives in `run_events`." }
+        }
+      ]
+    },
+    {
+      "id": "confirm",
+      "title": "Confirm or override",
+      "intro": "Defaults I'd bet on. Confirm each with one click, or override it.",
+      "questions": [
+        { "id": "c-spec-commit", "type": "confirm", "title": "Spec in the repo", "recommendation": { "value": "Copy spec rev 10 to `docs/specs/antigravity-acp-compliance.md` with a header listing the #320 amendments (095, base+effort rows, the sections this grill changed), committed before the plan", "reason": "A reviewer can't check code against a claude.ai doc they can't open." } },
+        { "id": "c-fail-closed", "type": "confirm", "title": "API-key and Enterprise authentication fail closed", "recommendation": { "value": "On those routes, call `authenticate` explicitly with `gemini-api-key` (or `agent-platform`). Any error, or a missing key, ends the run before `session/new` with a named error. Never fall through to the saved Google login.", "reason": "agy 1.5.9's silent fallback is the scariest failure in the investigation." } },
+        { "id": "c-clientinfo", "type": "confirm", "title": "clientInfo sent to agy", "recommendation": { "value": "`{ name: \"agetor\", version: <app version> }`", "reason": "Honest, consistent with banning `--override_user_agent_name`; fx and Cursor already send `agetor`." } },
+        { "id": "c-usage-update", "type": "confirm", "title": "agy `usage_update` (context window) notifications", "recommendation": { "value": "Ignore them: not stored, not shown", "reason": "R7. It is a push, not a request, but showing usage invites quota UI later." } },
+        { "id": "c-eli5", "type": "confirm", "title": "Clone dialog on a Google-account Antigravity harness", "recommendation": { "value": "The \"Explain this repo\" block is disabled with one line (\"Not available on a Google account\"); the server refuses it with `antigravity-person-only`", "reason": "Follows the sources answer if ELI5 stays out. Overridden automatically if you let ELI5 in." } },
+        { "id": "c-pipeline-recheck", "type": "confirm", "title": "Pipeline gate timing", "recommendation": { "value": "Validate the whole graph at start (the spec), **and** re-run the pure gate before each step's spawn, so a sign-in change mid-run fails that step with the named error", "reason": "The gate is a pure function; the second check is one call." } },
+        { "id": "c-upgrade-tmux", "type": "confirm", "title": "An `agy -p` turn still running at upgrade", "recommendation": { "value": "Keep a small `dropAntigravitySession`-style kill keyed to this instance's own task ids on its own tmux socket, used at boot reconcile, agent switch, archive and delete; reconcile marks the run orphaned", "reason": "Cursor kept `dropCursorSession` for the same reason; never enumerate-and-kill." } },
+        { "id": "c-args", "type": "confirm", "title": "`AGETOR_ANTIGRAVITY_ARGS`", "recommendation": { "value": "Remove it (keep `AGETOR_ANTIGRAVITY_BIN` for tests and the fake driver)", "reason": "The spec: \"Launch the unmodified binary as `agy acp` plus `--add-dir`. Nothing else.\" A denylist is weaker than no knob." } },
+        { "id": "c-orchestrator", "type": "confirm", "title": "`gemini-pro-orchestrator*` ids on a Google account", "recommendation": { "value": "Accept them (they start with `gemini-`); the Planner/Executor models are the user's own agy `settings.json` choice, not Agetor's. Note it in harness-antigravity.md", "reason": "Agetor doesn't select a non-Gemini model; it would have to read agy's config to tell." } },
+        { "id": "c-delta-kinds", "type": "confirm", "title": "`HANDOFF_DELTA_STREAM_KINDS`", "recommendation": { "value": "Keep `antigravity` in it, so pre-#320 delta rows are still scanned correctly, whatever S5 shows", "reason": "Harmless for whole chunks; dropping it changes how old transcripts are scanned." } },
+        { "id": "c-effort-migration", "type": "confirm", "title": "Migration 095 and effort", "recommendation": { "value": "When it nulls a non-Gemini `model` on a task or profile, it also nulls `effort`, so both resolve to the new defaults. Joined on `harnesses.kind = 'antigravity'`, frozen snapshots untouched, no `updated_at` bump, idempotent", "reason": "After 094 a Claude row is `claude-opus-5-5` + `high`; a stale effort on a Gemini default would be wrong." } },
+        { "id": "c-add-dir", "type": "confirm", "title": "Multi-repo tasks", "recommendation": { "value": "Pass `--add-dir` per extra repository (new for Antigravity), and update multi-repo-tasks.md:250", "reason": "R1 names it; the spec's design already uses it." } },
+        { "id": "c-status", "type": "confirm", "title": "Sign-in status in the harness row", "recommendation": { "value": "`loggedIn: null` (unknown) until a turn's `initialize` says otherwise; the sign-in class comes from config only. Fix `OnboardingChecklist.tsx:44` (`agy login` → `agy acp --login`)", "reason": "agy has no status subcommand, and R7 forbids probing." } },
+        { "id": "c-e2e", "type": "confirm", "title": "Verification", "recommendation": { "value": "The spec's unit and e2e lists (fake driver plus a stub ACP script, Chromium and WebKit, task-card-bounds), plus e2e for the CLI-token 403 and the API-key Settings switch. The live smoke is yours, by hand", "reason": "Automated tests must never run agy against a Google account." } }
+      ]
+    }
+  ]
+}

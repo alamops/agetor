@@ -323,3 +323,36 @@ describe("seeding characterization: unified vs the dialogs' old seeding", () => 
     expect(unifiedModel("claude-code", undefined, d, true)).toBe(resolveDefaultModel("claude-code", d, true));
   });
 });
+
+describe("antigravity launch rules (R3, R4)", () => {
+  test("modeForPrimary uses the harness's own Code target when given one", async () => {
+    const { modeForPrimary } = await import("./launch-state.ts");
+    expect(modeForPrimary("antigravity", "plan", "code")).toBe("ask");
+    expect(modeForPrimary("antigravity", "plan", "code", "yolo")).toBe("yolo");
+    expect(modeForPrimary("antigravity", "ask", "plan", "yolo")).toBe("plan");
+    expect(modeForPrimary("antigravity", "ask", "code", "yolo")).toBeNull();
+  });
+
+  test("codeVariants narrows to the allowed modes", async () => {
+    const { codeVariants } = await import("./launch-state.ts");
+    expect(codeVariants("antigravity", "gemini-4-neon", ["ask", "askAll", "plan"]).map((m) => m.id)).toEqual(["ask", "askAll"]);
+    expect(codeVariants("antigravity", "gemini-4-neon").map((m) => m.id)).toEqual(["ask", "askAll", "auto", "yolo"]);
+  });
+
+  test("launchGate blocks Run with the gate's fix line but leaves Add to backlog", async () => {
+    const { launchGate } = await import("./launch-state.ts");
+    const g = launchGate({
+      title: "t", prompt: "p", requireTitle: true, reposCount: 1, worktreeValid: true, overage: false,
+      effectiveLaunchable: true, effectiveHarnessLabel: "Antigravity", pipelineSelected: false, pipelineReady: true,
+      pipelineState: "ready" as never, pipelineProblem: null, antigravityFix: "Pick Accept edits, Ask everything or Plan.",
+    });
+    expect(g).toEqual({ canRun: false, canBacklog: true, runBlockedReason: "Pick Accept edits, Ask everything or Plan." });
+  });
+
+  test("a remembered Auto on the antigravity kind is only a seed: the hook re-gates it per harness", async () => {
+    const { seedPickCache, initialPickCache } = await import("./launch-state.ts");
+    // `auto` is still a valid agy mode id (key classes), so it seeds; the hook's per-class effect drops it on a Google account.
+    const seeded = seedPickCache(initialPickCache(), { "lastMode:antigravity": "auto" });
+    expect(seeded.cache.antigravity.mode).toBe("auto");
+  });
+});
