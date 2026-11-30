@@ -1090,13 +1090,12 @@ test("multi teardown parks on its SECOND key too: each task waits for its non-sh
   }
 }, FIFO_TEST_TIMEOUT_MS);
 
-test("archiving a multi task with one dirty repository is refused and keeps every checkout intact", async () => {
-  // Contract (docs/architecture/multi-repo-tasks.md, Teardown;
-  // docs/architecture/task-lifecycle.md item 7): a dirty checkout makes a plain
-  // archive answer `uncommitted-changes` naming that repository, before any
-  // state changes, even with `stopRun`. A tracked edit counts as well as an
-  // untracked file. A confirmed archive (`forceWorktree`) is covered in
-  // orchestrator-multi-repo-remove.test.ts.
+test("archiving a multi task with one dirty repository is refused naming it, and the confirmed archive removes every checkout", async () => {
+  // Contract (docs/architecture/task-lifecycle.md item 7, multi-repo-tasks.md
+  // Teardown): the desktop asks first. A plain archive answers
+  // uncommitted-changes naming the dirty repository and changes nothing; the
+  // confirmed retry (forceWorktree) detaches every checkout, the dirty one
+  // included, and keeps each branch for unarchive.
   const { createTask, archiveTask, tasks } = await load();
   const { prepareTaskWorkdir } = await import("./worktree.ts");
   const a = await makeRepo("frontend");
@@ -1119,26 +1118,33 @@ test("archiving a multi task with one dirty repository is refused and keeps ever
     tasks.setRepositories(id, prepared.repositories!);
     tasks.update(id, { worktreePath: prepared.worktreePath, column: "done" });
     const [clean, dirty] = prepared.repositories!;
-    // An uncommitted edit to a tracked file plus an untracked file: neither is
-    // on the branch, so detaching this checkout would lose them for good.
     writeFileSync(path.join(dirty!.worktreePath!, "README"), "edited, not committed\n");
     writeFileSync(path.join(dirty!.worktreePath!, "scratch.txt"), "untracked work\n");
 
-    const archived = await archiveTask(id, { awaitTeardown: true, stopRun: true });
-    expect(archived).toMatchObject({ code: "uncommitted-changes", repositories: [dirty!.name] });
-    expect((archived as { error: string }).error).toContain(`uncommitted changes in ${dirty!.name}`);
+    const refused = await archiveTask(id, { awaitTeardown: true, stopRun: true });
+    expect("task" in refused).toBe(false);
+    expect("code" in refused && refused.code).toBe("uncommitted-changes");
+    expect("repositories" in refused && refused.repositories).toEqual([dirty!.name]);
     expect(tasks.get(id)?.archivedAt).toBeNull();
-
-    // Nothing was detached: both checkouts, the dirty one's changes, its
-    // branch and the workspace holding them are all still there.
-    expect(existsSync(workspace)).toBe(true);
-    expect(existsSync(path.join(clean!.worktreePath!, ".git"))).toBe(true);
-    expect(existsSync(path.join(dirty!.worktreePath!, ".git"))).toBe(true);
-    expect(await Bun.file(path.join(dirty!.worktreePath!, "README")).text()).toBe("edited, not committed\n");
+    expect(existsSync(clean!.worktreePath!)).toBe(true);
     expect(await Bun.file(path.join(dirty!.worktreePath!, "scratch.txt")).text()).toBe("untracked work\n");
-    const { readCheckoutBranch } = await import("./worktree.ts");
-    const live = await readCheckoutBranch(dirty!.worktreePath!);
-    expect(live.ok && live.branch).toBe(dirty!.branch);
+
+    const archived = await archiveTask(id, { awaitTeardown: true, stopRun: true, forceWorktree: true });
+    if ("error" in archived) throw new Error(archived.error);
+    expect(archived.task.archivedAt).not.toBeNull();
+    expect(archived.teardown?.repositories?.map((r) => [r.name, r.result.removed])).toEqual([
+      [clean!.name, true],
+      [dirty!.name, true],
+    ]);
+    expect(existsSync(clean!.worktreePath!)).toBe(false);
+    expect(existsSync(dirty!.worktreePath!)).toBe(false);
+
+    const branchExists = async (repo: string, branch: string) =>
+      (await Bun.spawn(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], {
+        cwd: repo, stdout: "pipe", stderr: "pipe",
+      }).exited) === 0;
+    expect(await branchExists(a, clean!.branch!)).toBe(true);
+    expect(await branchExists(b, dirty!.branch!)).toBe(true);
   } finally {
     cleanup(workspace, a, b);
   }

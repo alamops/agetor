@@ -315,11 +315,17 @@ describe("boot poller — Enter-only, code and theme screens", () => {
   test("a boot-timeout pane dump masks a code typed after the OAuth prompt", async () => {
     setBootTimeoutMs(1_200);
     // Not a shape the driver cards (a `❯` row is on screen), so the boot is not
-    // held open by a question and times out with the pane in the error.
-    const text = " Paste code here if prompted > abc123-synthetic-code#xyz\n ❯ \n";
+    // held open by a question and times out with the pane in the error. The
+    // poller masks the pane before matching, and masking drops every row after
+    // a typed code up to the next blank line: without the blank row the `❯`
+    // row would go with it and the pane would read as a live code prompt, be
+    // carded, and hold the boot open whenever the card lands inside the window.
+    const text = " Paste code here if prompted > abc123-synthetic-code#xyz\n\n ❯ \n";
     const b = await boot({ dialogs: [{ kind: "raw", text }] }, { withRun: true });
     try {
       await expect(b.done).rejects.toThrow("jsonl-discovery-timeout");
+      expect(b.statuses().some((l) => l.includes("asking a question on startup"))).toBe(false);
+      expect(activeTmuxPromptsForTask(b.taskId)).toEqual([]);
       const dump = b.stderr();
       expect(dump).toContain("--- tmux pane ---");
       expect(dump).toContain("Paste code here if prompted > ••••");

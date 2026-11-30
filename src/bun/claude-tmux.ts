@@ -3661,8 +3661,9 @@ export function setBootTimeoutMs(ms: number | null): number | null {
 }
 
 /** One entry per `spawnClaudeViaTmux` boot that hasn't attached its JSONL tail
- *  (or given up) yet — see `claudeBootsInFlight`. */
-const bootsInFlight = new Set<object>();
+ *  (or given up) yet, keyed by its token and holding its task id — see
+ *  `claudeBootsInFlight`. */
+const bootsInFlight = new Map<object, string>();
 
 /**
  * How many claude sessions this process launched that haven't written their
@@ -9928,7 +9929,7 @@ async function spawnClaudeViaTmuxInner(opts: ClaudeLaunchOptions): Promise<Spawn
   // first prompt may still be owed to the pane by THIS process (a deferred
   // paste, a startup dialog's confirm), so a handoff waits for it
   // (`claudeBootsInFlight`; the token is released by `releaseBootToken`).
-  bootsInFlight.add(bootToken);
+  bootsInFlight.set(bootToken, opts.taskId);
   void (async () => {
     // Concurrently watch the boot pane for a dialog blocking claude from ever
     // writing its JSONL. Two classes are handled:
@@ -11869,6 +11870,14 @@ let beforeSendTurnFlushHook: ((taskId: string) => void) | null = null;
 // dispatch logic against a real temp JSONL file without going through
 // tmux. Not part of the public surface.
 export const __forTest = {
+  /** How many of the boots `claudeBootsInFlight` counts belong to `taskId`.
+   *  The process-wide count also holds other tests' boots, which can settle
+   *  at any moment, so a test asserts on its own task's. */
+  bootsInFlightForTask(taskId: string): number {
+    let n = 0;
+    for (const t of bootsInFlight.values()) if (t === taskId) n++;
+    return n;
+  },
   /** Count a spawn of `taskId` as in flight (between its pre-kill and taking
    *  the session entry over) until the returned release runs. */
   holdSpawnInFlight(taskId: string): () => void {

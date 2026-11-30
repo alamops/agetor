@@ -71,7 +71,7 @@ export function antigravityBlocksPipeline(harness: HarnessLike | null | undefine
   return antigravityClassOf(harness) === "google-account";
 }
 
-/** The server preference migration 095 sets (`pending`) on an install that already used Antigravity. */
+/** The server preference migration 098 sets (`pending`) on an install that already used Antigravity. */
 export const ANTIGRAVITY_NOTICE_PREF = "antigravityAcpNotice";
 
 /** The one-time notice shows only while the preference says `pending` and an

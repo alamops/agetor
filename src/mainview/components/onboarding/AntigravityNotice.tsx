@@ -5,7 +5,7 @@ import { ANTIGRAVITY_FAQ_URL } from "../../../shared/antigravity-gate.ts";
 
 /**
  * The one-time notice for an install that already used Antigravity
- * (migration 095 sets the preference `antigravityAcpNotice = "pending"`):
+ * (migration 098 sets the preference `antigravityAcpNotice = "pending"`):
  * what changed, in the words a user needs, and the route that lifts the limits.
  * Dismissing writes `dismissed` (the caller does), so it never returns.
  */
