@@ -608,6 +608,93 @@ test("review fix R1/R3 — a lost notification settles via the ceiling, and outp
   w.detach();
 });
 
+test("a quiet shell that still holds its output file open is not settled at the ceiling; it settles once the process is gone", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
+  const toolShells = await import("./claude-tool-shells.ts");
+  const { taskId, jsonlPath } = await seed();
+  setSubagentEmitter(() => { /* drain */ });
+
+  const toolUseId = "toolu_8q";
+  const id = "bg8q";
+  const outputPath = bgOutputPath(id);
+  const timeoutMs = 1_000;
+  const ceiling = timeoutMs + BG_SHELL_TIMEOUT_MARGIN_MS;
+  writeFileSync(
+    jsonlPath,
+    launchLine({ toolUseId, timeoutMs }) + stubLine({ toolUseId, backgroundTaskId: id, outputPath }),
+  );
+
+  // The shell writes to its own log, so its `.output` file never grows; only
+  // the process table shows it alive.
+  let alive = true;
+  const probed: string[] = [];
+  toolShells.__testing.setProbe(async (tid) => {
+    probed.push(tid);
+    return { toolShellPids: alive ? [4242] : [], liveBackgroundTaskIds: new Set(alive ? [id] : []) };
+  });
+
+  try {
+    const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+    await w.ready;
+    const t0 = Date.now();
+    await w.pump(t0);
+    expect(subagents.get(id)!.status).toBe("running");
+
+    // Past the ceiling with no output: the live process re-arms the window.
+    await w.pump(t0 + ceiling + 1);
+    expect(probed).toContain(taskId);
+    expect(subagents.get(id)!.status).toBe("running");
+
+    // Still within the re-armed window: no settle, no new probe needed.
+    const probesBefore = probed.length;
+    await w.pump(t0 + ceiling + 2);
+    expect(subagents.get(id)!.status).toBe("running");
+    expect(probed.length).toBe(probesBefore);
+
+    // The process exits without a notification reaching us: the next
+    // ceiling crossing infers completion as before.
+    alive = false;
+    await w.pump(t0 + 2 * ceiling + 2);
+    expect(subagents.get(id)!.status).toBe("completed");
+
+    w.detach();
+  } finally {
+    toolShells.__testing.setProbe(null);
+  }
+});
+
+test("a ceiling probe that can't read the process table still settles the row (a lost notification never wedges it)", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
+  const toolShells = await import("./claude-tool-shells.ts");
+  const { taskId, jsonlPath } = await seed();
+  setSubagentEmitter(() => { /* drain */ });
+
+  const toolUseId = "toolu_8n";
+  const id = "bg8n";
+  const outputPath = bgOutputPath(id);
+  const timeoutMs = 1_000;
+  const ceiling = timeoutMs + BG_SHELL_TIMEOUT_MARGIN_MS;
+  writeFileSync(
+    jsonlPath,
+    launchLine({ toolUseId, timeoutMs }) + stubLine({ toolUseId, backgroundTaskId: id, outputPath }),
+  );
+  toolShells.__testing.setProbe(async () => null);
+
+  try {
+    const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+    await w.ready;
+    const t0 = Date.now();
+    await w.pump(t0);
+    await w.pump(t0 + ceiling + 1);
+    expect(subagents.get(id)!.status).toBe("completed");
+    w.detach();
+  } finally {
+    toolShells.__testing.setProbe(null);
+  }
+});
+
 test("review fix R2 — once a ceiling-settled row is latched by a receipt, later output growth does not resurrect it", async () => {
   const { subagents } = await import("./db.ts");
   const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");

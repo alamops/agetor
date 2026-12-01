@@ -372,6 +372,7 @@ import { transcriptWorkerFactory } from "./worker-entry.ts";
 import { beginLagLabel } from "./event-loop-lag.ts";
 import type { RunEvent, Subagent, SubagentEvent, SubagentStatus } from "../shared/types.ts";
 import { isPlainDirBelow, openReadNoFollow } from "./no-follow.ts";
+import { probeClaudeToolShells, type ToolShellProbe } from "./claude-tool-shells.ts";
 
 /** Off only when explicitly disabled. The watcher is cheap when idle, but the
  *  flag lets us kill it entirely if a future claude layout change breaks the
@@ -3273,10 +3274,24 @@ export function attachSubagentWatcher(opts: {
    * `statSync` watch instead of paying it forever.
    */
   async function checkBgShellCeiling(now: number): Promise<void> {
+    // One process-table probe per pass, taken only when a shell has crossed
+    // its ceiling (see `claude-tool-shells.ts`).
+    let probe: ToolShellProbe | null | undefined;
     for (const b of bgShells.values()) {
       if (b.status === "running") {
         const ceiling = (b.timeoutMs ?? BG_SHELL_DEFAULT_TIMEOUT_MS) + BG_SHELL_TIMEOUT_MARGIN_MS;
         if (now - b.lastAppendAt > ceiling) {
+          // Silence is not death: a command that writes to its own log keeps
+          // the `.output` file empty for its whole life. While the shell
+          // still holds that file open it is running, so re-arm a full
+          // ceiling window instead of inferring completion. A probe that
+          // can't tell (`null`) falls through to the inferred settle, so a
+          // lost notification still can't wedge the row forever.
+          if (probe === undefined) probe = await probeClaudeToolShells(taskId);
+          if (probe?.liveBackgroundTaskIds.has(b.id)) {
+            b.lastAppendAt = now;
+            continue;
+          }
           b.status = "completed";
           b.endedAt = now;
           b.settleFloor = b.offset;

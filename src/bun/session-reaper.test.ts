@@ -432,3 +432,45 @@ test("never appends the hibernate breadcrumb twice in a row to the same run, eve
     db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
   }
 });
+
+test("does not reap an idle session whose claude still runs a tool shell (a quiet background command)", async () => {
+  const { startTask, reapIdleSessions } = await import("./orchestrator.ts");
+  const { db, runs } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+  const toolShells = await import("./claude-tool-shells.ts");
+  const { IDLE_SESSION_REAP_MS } = await import("../shared/types.ts");
+
+  const task = await createClaudeTask("live tool shell guard");
+  const taskId = task.id;
+
+  const started = await startTask(taskId);
+  if (!("runId" in started)) throw new Error("expected the run to start");
+  await new Promise((r) => setTimeout(r, 80)); // let the turn resolve, clearing `active`
+
+  // Idle by every transcript/pane clock, no subagent row running (an inferred
+  // backstop may already have settled it) — only the process table knows the
+  // shell is alive.
+  await installIdleSession(taskId, IDLE_SESSION_REAP_MS + 5_000);
+  const probed: string[] = [];
+  toolShells.__testing.setProbe(async (id) => {
+    probed.push(id);
+    return id === taskId ? { toolShellPids: [4242], liveBackgroundTaskIds: new Set(["bquiet1"]) } : null;
+  });
+
+  try {
+    const { reaped } = await reapIdleSessions();
+    expect(probed).toContain(taskId);
+    expect(reaped).not.toContain(taskId);
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+    expect(runs.eventsForTask(taskId).some((e) => e.stream === "status" && e.data.includes("hibernated"))).toBe(false);
+
+    // Once the shell is gone the same session is reaped as before.
+    toolShells.__testing.setProbe(async () => ({ toolShellPids: [], liveBackgroundTaskIds: new Set() }));
+    const second = await reapIdleSessions();
+    expect(second.reaped).toContain(taskId);
+  } finally {
+    toolShells.__testing.setProbe(null);
+    claudeTmux.__forTest.uninstallSession(taskId);
+    db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
+  }
+});

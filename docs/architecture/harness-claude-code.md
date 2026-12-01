@@ -160,6 +160,17 @@ A respawn reuses the task's tmux name, so a boot's poller, its confirm drive and
 
   **fx carve-out**: fx has no tmux session to leave alive in the first place — `fx-acp.ts` reaps every live `fx acp` child on process `exit` and on SIGINT/SIGTERM/SIGHUP (always installed, always reaping; only the sole listener for a given signal also calls `process.exit` itself — see [harness-fx.md](harness-fx.md)), so quitting kills the fx child outright rather than orphaning it in the background; an fx child that somehow survived would be an unreachable zombie, not a resumable session, since fx has no reattach path at all.
 
+## Idle hibernation and live tool shells
+
+`reapIdleSessions` (`orchestrator.ts`, swept on an interval from `index.ts` and `headless.ts`) kills a claude task's tmux session after `IDLE_SESSION_REAP_MS` (30 min) with no turn in flight, no pending card, no running subagent row and no session activity, and posts "session hibernated after 30m idle"; the next message resumes it with `claude --resume`.
+
+Quiet is not idle. Claude runs every Bash tool call, the main agent's and every subagent's, as a direct child of the `claude` process (`<shell> -c 'source …/shell-snapshots/snapshot-… && … eval …'`), and a `run_in_background` shell keeps its stdout and stderr on `<tmp>/claude-<uid>/<cwd-slug>/<session>/tasks/<backgroundTaskId>.output` for its whole life. A command that writes to its own log (`cmd > run.log`) leaves that file empty, and a subagent blocked on a long command writes nothing to its transcript, so neither the transcript nor the pane can prove such a shell is alive. Killing the session would kill it. `claude-tool-shells.ts` asks the process table (`ps`, then `lsof` scoped to claude's children, both through `coreSpawn`, bounded at 5 s, read-only):
+
+- **The reaper** skips a session whose claude still has a tool shell child or a child holding a `tasks/*.output` file open.
+- **The bg-shell ceiling** (`checkBgShellCeiling` in `claude-subagents.ts`, `(Bash timeout ?? AGETOR_BG_SHELL_STALE_MS ?? 30 min) + 2 min` since the shell's last output) re-arms a full window instead of inferring completion while the shell still holds its own `.output` file, so the card stays held in `running` until the shell really ends.
+
+A probe that can't tell (no pane, `ps` failed) returns `null`, and both callers keep their clock-only behavior, so a lost completion notification still can't wedge a row forever. A shell that never ends (a dev server, a persistent `Monitor`) therefore keeps its session alive: that is the user's work, and killing it silently is worse than the memory it holds. Test seam: `__testing.setProbe` in `claude-tool-shells.ts`.
+
 ## Usage-limit signal (harness stacks)
 
 The pane scraper recognizes Claude's live usage-limit notice — the
