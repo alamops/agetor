@@ -292,6 +292,7 @@ import {
   setSubagentEmitter,
   setSubagentSettleHook,
 } from "./claude-subagents.ts";
+import { hasLiveToolShells, probeClaudeToolShells } from "./claude-tool-shells.ts";
 import {
   prepareWorkdir,
   prepareTaskWorkdir,
@@ -15125,7 +15126,8 @@ export async function sweepArchivedTeardowns(): Promise<number> {
 /**
  * Idle-session reaper (T4, `docs/plans/reduce-cpu-and-memory.md` §3.1). Kills
  * the tmux session backing a claude-code task's REPL once it's sat idle —
- * no turn in flight, nothing waiting on the user, no session activity — for
+ * no turn in flight, nothing waiting on the user, no session activity, no
+ * live tool shell under its claude process (`claude-tool-shells.ts`) — for
  * `IDLE_SESSION_REAP_MS` (30min), reclaiming the ~300–500MB "node" process
  * and every per-session timer (`disposeSessionState`, invoked via
  * `dropSession`). A follow-up sent afterward still works: `sendClaudeTurn`
@@ -15254,6 +15256,15 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
           && Date.now() - task.updatedAt >= IDLE_SESSION_REAP_MS;
       }
       if (!idleLongEnough) continue;
+
+      // A quiet session is not an idle one while its claude still runs a
+      // tool shell: a background test suite writing to its own log, or a
+      // subagent blocked on a long command, shows no transcript or pane
+      // activity, and its subagent row may already have been settled by an
+      // inferred backstop. Killing the session kills that shell with it, so
+      // ask the process table (`claude-tool-shells.ts`). `null` (no pane, or
+      // `ps` unreadable) keeps the clock-only decision.
+      if (hasLiveToolShells(await probeClaudeToolShells(taskId))) continue;
 
       // Re-check immediately before the kill against a fresh row — closes
       // the window between the idle check above (which may itself have

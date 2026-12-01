@@ -14,6 +14,7 @@ import { runs, tasks } from "./db-async.ts";
 import { effectiveClaudeConfigDir } from "./harness-discovery.ts";
 import { beginLagLabel } from "./event-loop-lag.ts";
 import { attachSubagentWatcher, detachWatcherFor, orphanRunningSubagents, subagentActivityWithin, type SubagentWatcherHandle } from "./claude-subagents.ts";
+import { setClaudePanePidResolver } from "./claude-tool-shells.ts";
 import { ensureInstalledForCwd } from "./hook-installer.ts";
 import {
   activeTmuxPromptsForTask,
@@ -1988,6 +1989,10 @@ export async function sessionLiveness(name: string): Promise<SessionLiveness> {
  * `kill(pid, 0)` syscall per tick instead of forking a tmux client — see
  * `createDeathProbe` in session-liveness.ts.
  */
+// The tool-shell probe (`claude-tool-shells.ts`) finds a task's claude
+// process through this; it can't import this module (see its header).
+setClaudePanePidResolver((taskId) => panePidFor(sessionNameFor(taskId)));
+
 export async function panePidFor(name: string): Promise<number | null> {
   const r = await tmux(["list-panes", "-a", "-F", "#{session_name}\t#{pane_pid}"]);
   if (!r.ok) return null;
