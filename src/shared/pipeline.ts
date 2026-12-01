@@ -69,11 +69,12 @@ export function isHandoffReminderMarker(firstLine: string): boolean {
  *  with {@link handoffUntrustedBeginMarker}/{@link
  *  handoffUntrustedEndMarker} — this warning names those markers rather
  *  than pointing vaguely at "the content below", because every other
- *  section of the prompt (`## Your step`, `## Delegation`, `## Running in
- *  parallel`, `## Handoff (required)`) is rendered AFTER this warning and
- *  its fenced entries, not before: without an explicit BEGIN/END span, the
- *  warning would read as "distrust everything that follows", including the
- *  step's own authoritative instructions.
+ *  section of the prompt (`## Your step`, `## Delegation` when the step has
+ *  preset agents, `## Running in parallel`, `## Handoff (required)`) is
+ *  rendered AFTER this warning and its fenced entries, not before: without
+ *  an explicit BEGIN/END span, the warning would read as "distrust
+ *  everything that follows", including the step's own authoritative
+ *  instructions.
  *
  *  Contains a literal `<nonce>` placeholder, substituted in {@link
  *  composeStepPrompt} with that call's random (or test-supplied) token
@@ -1408,8 +1409,11 @@ export function composeStepPrompt(input: {
     );
   }
 
-  parts.push("## Delegation");
+  // Delegation offers the step's preset agents as personas it MAY spawn as
+  // subagents. No presets means nothing to offer, not a ban: the section is
+  // left out entirely and the agent uses its own subagents as it sees fit.
   if (input.subagentProfiles.length > 0) {
+    parts.push("## Delegation");
     parts.push(
       input.subagentCap === null
         ? "You may delegate to subagents. No limit on how many."
@@ -1430,8 +1434,6 @@ export function composeStepPrompt(input: {
         + "and start the subagent's description with the persona's name (for example "
         + `"${input.subagentProfiles[0]!.name}: <what it should do>") so its work can be attributed to that persona.`,
     );
-  } else {
-    parts.push("Do not spawn subagents for this step.");
   }
 
   parts.push("## Handoff (required)");

@@ -1746,7 +1746,7 @@ describe("composeStepPrompt", () => {
     expect(prompt).toContain("No limit on how many.");
   });
 
-  test("delegation section says not to spawn subagents when the list is empty", () => {
+  test("no delegation section, and no subagent ban, when the step has no preset agents", () => {
     const prompt = composeStepPrompt({
       pipelineName: "P",
       step: baseStep,
@@ -1761,7 +1761,8 @@ describe("composeStepPrompt", () => {
       inlineHandoff: true,
       parallelSiblings: [],
     });
-    expect(prompt).toContain("Do not spawn subagents for this step.");
+    expect(prompt).not.toContain("## Delegation");
+    expect(prompt).not.toMatch(/subagent/i);
   });
 
   test("parallel-siblings section appears only when siblings are present", () => {

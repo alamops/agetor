@@ -421,11 +421,12 @@ test.describe("pipelines run: executing a run", () => {
   // never controls a harness's real subagents — docs/plans/pipelines.md
   // D6): the step task's composed prompt carries a `## Delegation` section
   // naming each allowed profile (name / harness / model / effort /
-  // instructions / skills) and the cap, or "Do not spawn subagents for
-  // this step." when the step allows none. The composed prompt is what
-  // `startTask`'s prompt echo renders as the step task's first user bubble,
-  // so opening a step's RunPanel from the run view is the one surface that
-  // proves what the agent was actually told.
+  // instructions / skills) and the cap, and no Delegation section at all
+  // when the step has no preset agents (no presets is not a subagent ban).
+  // The composed prompt is what `startTask`'s prompt echo renders as the
+  // step task's first user bubble, so opening a step's RunPanel from the
+  // run view is the one surface that proves what the agent was actually
+  // told.
   test("step subagents: the step task's prompt carries the injected Delegation guidance (allowed profiles + cap), and none for a step without delegates", async ({
     page,
     freshBackend,
@@ -520,15 +521,19 @@ test.describe("pipelines run: executing a run", () => {
     await details.getByTestId("subagent-details-close").click();
     await expect(details).toBeHidden();
 
-    // B allows no delegates -> the explicit "do not spawn" line, and none
-    // of A's helper names leak into B's prompt.
+    // B has no preset agents -> no Delegation section at all (no ban on
+    // subagents either), and none of A's helper names leak into B's prompt.
     await stepNode(page, B.id).click();
     let panel = page.locator("aside").last();
     await expect(panel.getByTestId("run-panel-pipeline-strip")).toContainText("B", {
       timeout: CONVERGE_TIMEOUT,
     });
     let log = panel.getByTestId("transcript-log");
-    await expect(log).toContainText("Do not spawn subagents for this step.", { timeout: CONVERGE_TIMEOUT });
+    await expect(log).toContainText("Handoff (required)", { timeout: CONVERGE_TIMEOUT });
+    // (The handoff warning names the Delegation section in passing, so
+    // check for the section's content rather than the word.)
+    await expect(log).not.toContainText("delegate to subagents");
+    await expect(log).not.toContainText("Do not spawn subagents");
     await expect(log).not.toContainText("Helper One");
     await panel.getByTestId("run-panel-open-pipeline").click();
     await expect(page.getByTestId("pipeline-run-view")).toBeVisible();
@@ -547,7 +552,7 @@ test.describe("pipelines run: executing a run", () => {
     await expect(log).toContainText("Helper Two");
     await expect(log).toContainText("Review every test file twice before reporting.");
     await expect(log).toContainText("/code-review");
-    await expect(log).not.toContainText("Do not spawn subagents for this step.");
+    await expect(log).not.toContainText("Do not spawn subagents");
 
     // Leave the guidance on screen for the end-of-test screenshot: expand
     // the (long) prompt bubble if it's folded, then scroll the section into
