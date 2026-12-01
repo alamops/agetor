@@ -7,7 +7,10 @@ import {
   isToolShellCommand,
   parseLsofTaskOutputs,
   parsePsTable,
+  probeClaudeToolShells,
   probeToolShellsOfPid,
+  setClaudePanePidResolver,
+  __testing,
 } from "./claude-tool-shells.ts";
 
 test("isToolShellCommand matches claude's snapshot-sourcing Bash shells only", () => {
@@ -95,3 +98,30 @@ test.skipIf(!existsSync("/usr/sbin/lsof") || !existsSync("/bin/ps"))(
     rmSync(dir, { recursive: true, force: true });
   },
 );
+
+test("probeClaudeToolShells finds the claude process through the registered pane resolver, and can't tell without one", async () => {
+  const asked: string[] = [];
+  // claude-tmux.ts registers the real resolver at load, when a sibling test file loaded it.
+  const registered = __testing.panePidResolver();
+  try {
+    setClaudePanePidResolver(null);
+    expect(await probeClaudeToolShells("task-a")).toBeNull();
+
+    // No pane for the task: the probe can't tell.
+    setClaudePanePidResolver(async (taskId) => {
+      asked.push(taskId);
+      return null;
+    });
+    expect(await probeClaudeToolShells("task-b")).toBeNull();
+    expect(asked).toEqual(["task-b"]);
+
+    // A pane pid: the process table of that pid is read (this test process
+    // runs no claude tool shells, so the answer is a readable, empty probe).
+    setClaudePanePidResolver(async () => process.pid);
+    const probe = await probeClaudeToolShells("task-c");
+    expect(probe).not.toBeNull();
+    expect(probe!.toolShellPids).toEqual([]);
+  } finally {
+    setClaudePanePidResolver(registered);
+  }
+});
