@@ -5,20 +5,24 @@
  *
  * Claude Code runs every Bash tool call, the main agent's and every
  * subagent's, as a direct child of the `claude` process:
- * `<shell> -c 'source <configDir>/shell-snapshots/snapshot-….sh … eval …'`.
- * A `run_in_background` call's shell also has its stdout and stderr pointed at
- * `<tmp>/claude-<uid>/<cwd-slug>/<session>/tasks/<backgroundTaskId>.output`
- * for as long as it lives.
+ * `<shell> -c 'source <configDir>/shell-snapshots/snapshot-….sh … eval …'`,
+ * with its stdout and stderr pointed at
+ * `<tmp>/claude-<uid>/<cwd-slug>/<session>/tasks/<id>.output` for as long as
+ * it lives. That holds for a foreground call too (verified live on claude
+ * 2.1.3xx); for a `run_in_background` call `<id>` is its `backgroundTaskId`.
  *
  * The transcript gives no reliable "still running" signal for a quiet shell:
  * a command that writes to its own log (`cmd > run.log`) leaves the `.output`
  * file empty for its whole life, and a subagent blocked on a long foreground
- * command writes nothing to its transcript. The process table does. Two
+ * command writes nothing to its transcript. The process table does. Three
  * callers ask it before acting on a guess:
  *
  *  - the bg-shell ceiling in `claude-subagents.ts` (`checkBgShellCeiling`)
  *    re-arms instead of inferring completion while the shell still holds its
  *    `.output` file open;
+ *  - the subagent staleness backstop in `claude-subagents.ts` (`checkStale`)
+ *    re-arms a subagent whose transcript ends on an unanswered foreground
+ *    `Bash` call while claude still runs a foreground tool shell;
  *  - the idle-session reaper (`reapIdleSessions` in `orchestrator.ts`) never
  *    kills a session whose claude still has a live tool shell, since killing
  *    the session kills that shell with it.
@@ -34,9 +38,10 @@ import { panePidFor, sessionNameFor } from "./claude-tmux.ts";
 export interface ToolShellProbe {
   /** Direct children of the claude process that are Bash-tool shells. */
   toolShellPids: number[];
-  /** `backgroundTaskId`s whose `tasks/<id>.output` file a direct child of the
-   *  claude process still holds open: the background shells still running. */
-  liveBackgroundTaskIds: Set<string>;
+  /** Ids whose `tasks/<id>.output` file a direct child of the claude process
+   *  still holds open: every tool shell still running, foreground or
+   *  background (a background shell's id is its `backgroundTaskId`). */
+  liveOutputIds: Set<string>;
 }
 
 export interface ProcessRow {
@@ -121,7 +126,7 @@ async function runBounded(argv: string[]): Promise<Bounded> {
 /**
  * Probe the tool shells of the process `claudePid`. `null` when `ps` fails or
  * times out. A failed `lsof` (or one that finds nothing, which also exits 1)
- * leaves `liveBackgroundTaskIds` empty while `toolShellPids` still reports
+ * leaves `liveOutputIds` empty while `toolShellPids` still reports
  * what `ps` saw.
  */
 export async function probeToolShellsOfPid(claudePid: number): Promise<ToolShellProbe | null> {
@@ -129,14 +134,14 @@ export async function probeToolShellsOfPid(claudePid: number): Promise<ToolShell
   if (ps.code !== 0) return null;
   const children = parsePsTable(ps.stdout).filter((r) => r.ppid === claudePid);
   const toolShellPids = children.filter((r) => isToolShellCommand(r.command)).map((r) => r.pid);
-  let liveBackgroundTaskIds = new Set<string>();
+  let liveOutputIds = new Set<string>();
   if (children.length > 0) {
     // `-a` ANDs the selections; `-w` drops warnings; `-F n` prints one
     // `n<path>` record per open file.
     const lsof = await runBounded([lsofBin, "-w", "-a", "-p", children.map((r) => r.pid).join(","), "-F", "n"]);
-    liveBackgroundTaskIds = parseLsofTaskOutputs(lsof.stdout);
+    liveOutputIds = parseLsofTaskOutputs(lsof.stdout);
   }
-  return { toolShellPids, liveBackgroundTaskIds };
+  return { toolShellPids, liveOutputIds };
 }
 
 type Probe = (taskId: string) => Promise<ToolShellProbe | null>;
@@ -158,7 +163,7 @@ export function probeClaudeToolShells(taskId: string): Promise<ToolShellProbe | 
 /** True when the probe saw a live tool shell or a background shell still
  *  holding its output file. */
 export function hasLiveToolShells(probe: ToolShellProbe | null): boolean {
-  return probe !== null && (probe.toolShellPids.length > 0 || probe.liveBackgroundTaskIds.size > 0);
+  return probe !== null && (probe.toolShellPids.length > 0 || probe.liveOutputIds.size > 0);
 }
 
 export const __testing = {

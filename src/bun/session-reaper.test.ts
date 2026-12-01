@@ -454,7 +454,7 @@ test("does not reap an idle session whose claude still runs a tool shell (a quie
   const probed: string[] = [];
   toolShells.__testing.setProbe(async (id) => {
     probed.push(id);
-    return id === taskId ? { toolShellPids: [4242], liveBackgroundTaskIds: new Set(["bquiet1"]) } : null;
+    return id === taskId ? { toolShellPids: [4242], liveOutputIds: new Set(["bquiet1"]) } : null;
   });
 
   try {
@@ -465,7 +465,7 @@ test("does not reap an idle session whose claude still runs a tool shell (a quie
     expect(runs.eventsForTask(taskId).some((e) => e.stream === "status" && e.data.includes("hibernated"))).toBe(false);
 
     // Once the shell is gone the same session is reaped as before.
-    toolShells.__testing.setProbe(async () => ({ toolShellPids: [], liveBackgroundTaskIds: new Set() }));
+    toolShells.__testing.setProbe(async () => ({ toolShellPids: [], liveOutputIds: new Set() }));
     const second = await reapIdleSessions();
     expect(second.reaped).toContain(taskId);
   } finally {

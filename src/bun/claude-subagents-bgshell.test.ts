@@ -631,7 +631,7 @@ test("a quiet shell that still holds its output file open is not settled at the 
   const probed: string[] = [];
   toolShells.__testing.setProbe(async (tid) => {
     probed.push(tid);
-    return { toolShellPids: alive ? [4242] : [], liveBackgroundTaskIds: new Set(alive ? [id] : []) };
+    return { toolShellPids: alive ? [4242] : [], liveOutputIds: new Set(alive ? [id] : []) };
   });
 
   try {

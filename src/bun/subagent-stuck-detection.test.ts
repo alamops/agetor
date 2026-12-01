@@ -441,6 +441,124 @@ test("W4: does not fire before the stale threshold", async () => {
   w.detach();
 });
 
+/** A subagent transcript that ends on an unanswered foreground `Bash` call:
+ *  the agent is blocked on a long command and writes nothing until it returns. */
+function blockedOnBashLines(toolId: string): string {
+  return [
+    JSON.stringify({ type: "user", isSidechain: true, uuid: `u-${randomUUID()}`, message: { role: "user", content: "run the suite" } }),
+    JSON.stringify({
+      type: "assistant", isSidechain: true, uuid: `a-${randomUUID()}`,
+      message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: toolId, name: "Bash", input: { command: "bun test", timeout: 600000 } }] },
+    }),
+  ].join("\n") + "\n";
+}
+
+test("trackPendingShellCalls: a foreground Bash tool_use is pending until its tool_result; background calls and other tools never are", async () => {
+  const { trackPendingShellCalls } = await import("./claude-subagents.ts");
+  const pending = new Set<string>();
+  trackPendingShellCalls(pending, {
+    type: "assistant",
+    message: { content: [
+      { type: "tool_use", id: "fg1", name: "Bash", input: { command: "bun test" } },
+      { type: "tool_use", id: "bg1", name: "Bash", input: { command: "bun test", run_in_background: true } },
+      { type: "tool_use", id: "rd1", name: "Read", input: { file_path: "/x" } },
+    ] },
+  });
+  expect([...pending]).toEqual(["fg1"]);
+  trackPendingShellCalls(pending, { type: "user", message: { content: "plain text prompt" } });
+  trackPendingShellCalls(pending, null);
+  expect([...pending]).toEqual(["fg1"]);
+  trackPendingShellCalls(pending, { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "fg1", content: "ok" }] } });
+  expect(pending.size).toBe(0);
+});
+
+test("W4: a subagent blocked on a foreground Bash call is not settled stale while claude still runs a foreground tool shell", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentEmitter, setSubagentSettleHook } = await import("./claude-subagents.ts");
+  const toolShells = await import("./claude-tool-shells.ts");
+  const { taskId, jsonlPath, subagentsDir } = await seed();
+  setSubagentEmitter(() => { /* drain */ });
+  const settleCalls: string[] = [];
+  setSubagentSettleHook((tid) => settleCalls.push(tid));
+
+  const agentId = `blocked-${randomUUID()}`;
+  writeFileSync(path.join(subagentsDir, `agent-${agentId}.meta.json`), JSON.stringify({ agentType: "general-purpose", description: "tests", spawnDepth: 1 }));
+  writeFileSync(path.join(subagentsDir, `agent-${agentId}.jsonl`), blockedOnBashLines(`toolu_${randomUUID()}`));
+
+  let shellAlive = true;
+  let probes = 0;
+  toolShells.__testing.setProbe(async () => {
+    probes++;
+    return shellAlive
+      ? { toolShellPids: [4242], liveOutputIds: new Set(["bfg0001"]) }
+      : { toolShellPids: [], liveOutputIds: new Set() };
+  });
+
+  try {
+    const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+    await w.ready;
+    const t0 = Date.now();
+    await w.pump(t0);
+    expect(subagents.get(agentId)!.status).toBe("running");
+
+    // Past the stale threshold, but the command is still running.
+    await w.pump(t0 + 11 * 60_000);
+    expect(probes).toBe(1);
+    expect(subagents.get(agentId)!.status).toBe("running");
+    expect(settleCalls.length).toBe(0);
+
+    // The re-armed window: no new probe, still running.
+    await w.pump(t0 + 12 * 60_000);
+    expect(probes).toBe(1);
+    expect(subagents.get(agentId)!.status).toBe("running");
+
+    // The shell is gone and the agent never wrote again: the next window settles it.
+    shellAlive = false;
+    await w.pump(t0 + 23 * 60_000);
+    expect(subagents.get(agentId)!.status).toBe("completed");
+    expect(settleCalls).toEqual([taskId]);
+    w.detach();
+  } finally {
+    toolShells.__testing.setProbe(null);
+  }
+});
+
+test("W4: a stale subagent with no unanswered Bash call settles without asking the process table, and an unreadable probe still settles a blocked one", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentEmitter, setSubagentSettleHook } = await import("./claude-subagents.ts");
+  const toolShells = await import("./claude-tool-shells.ts");
+  const { taskId, jsonlPath, subagentsDir } = await seed();
+  setSubagentEmitter(() => { /* drain */ });
+  setSubagentSettleHook(() => { /* drain */ });
+
+  const quietId = `quiet-${randomUUID()}`;
+  writeSubagent(subagentsDir, quietId, null);
+  const blockedId = `blockednull-${randomUUID()}`;
+  writeFileSync(path.join(subagentsDir, `agent-${blockedId}.meta.json`), JSON.stringify({ agentType: "general-purpose", description: "tests", spawnDepth: 1 }));
+  writeFileSync(path.join(subagentsDir, `agent-${blockedId}.jsonl`), blockedOnBashLines(`toolu_${randomUUID()}`));
+
+  const probedFor: string[] = [];
+  toolShells.__testing.setProbe(async (tid) => {
+    probedFor.push(tid);
+    return null;
+  });
+
+  try {
+    const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+    await w.ready;
+    const t0 = Date.now();
+    await w.pump(t0);
+    await w.pump(t0 + 11 * 60_000);
+    expect(subagents.get(quietId)!.status).toBe("completed");
+    expect(subagents.get(blockedId)!.status).toBe("completed");
+    // Asked once, for the blocked row only.
+    expect(probedFor).toEqual([taskId]);
+    w.detach();
+  } finally {
+    toolShells.__testing.setProbe(null);
+  }
+});
+
 test("end-to-end T4 scenario: a stuck sync subagent settles via the real tool_result signal and stays settled across a second fresh reattach (no oscillation)", async () => {
   const { subagents } = await import("./db.ts");
   const { attachSubagentWatcher, setSubagentEmitter, setSubagentSettleHook } = await import(

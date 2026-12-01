@@ -496,6 +496,30 @@ const DONE_IDLE_MS = 1500;
  *  already loaded has no effect on the constant below. */
 const STALE_SUBAGENT_SETTLE_MS = Number(process.env.AGETOR_SUBAGENT_STALE_MS) || 10 * 60_000;
 
+/**
+ * Track one transcript line's effect on an agent's unanswered foreground
+ * `Bash` calls (`FileState.pendingShellCalls`): an assistant line's `Bash`
+ * tool_use without `run_in_background` adds its id, any `tool_result` naming
+ * an id removes it. A background call is left out: its immediate stub
+ * result answers it, and the shell is tracked as its own row.
+ */
+export function trackPendingShellCalls(pending: Set<string>, parsed: unknown): void {
+  if (parsed === null || typeof parsed !== "object") return;
+  const o = parsed as { type?: unknown; message?: { content?: unknown } };
+  const content = o.message?.content;
+  if (!Array.isArray(content)) return;
+  for (const block of content as unknown[]) {
+    if (block === null || typeof block !== "object") continue;
+    const b = block as { type?: unknown; id?: unknown; name?: unknown; input?: unknown; tool_use_id?: unknown };
+    if (o.type === "assistant" && b.type === "tool_use" && b.name === "Bash" && typeof b.id === "string") {
+      const input = b.input as { run_in_background?: unknown } | null | undefined;
+      if (input?.run_in_background !== true) pending.add(b.id);
+    } else if (o.type === "user" && b.type === "tool_result" && typeof b.tool_use_id === "string") {
+      pending.delete(b.tool_use_id);
+    }
+  }
+}
+
 /** Ceiling default for a tracked background shell (see the module header's
  *  "Background shells" section) whose Bash `input.timeout` was absent (the
  *  model didn't set one) OR whose row was rehydrated — a restart loses the
@@ -953,6 +977,12 @@ interface FileState {
   seen: Set<string>;
   /** Whether we've observed an assistant end_turn — gate for done-detection. */
   sawEndOfTurn: boolean;
+  /** Ids of this agent's foreground `Bash` tool_use blocks with no
+   *  `tool_result` yet, i.e. commands the agent is blocked on right now.
+   *  Rebuilt from the replayed transcript on every attach (tracked before the
+   *  dedup skip), so it survives a restart. `checkStale` asks the process
+   *  table before settling a quiet row that has one (see `checkStale`). */
+  pendingShellCalls: Set<string>;
   /** `Date.now()` of the last byte we read — the idle clock for done-detection. */
   lastAppendAt: number;
   status: SubagentStatus;
@@ -2309,6 +2339,7 @@ export function attachSubagentWatcher(opts: {
       // doc on `FileState`) — a restart re-derives whichever of them
       // matters the next time this row's settle-relevant signal replays.
       staleSettled: false,
+      pendingShellCalls: new Set(),
       receiptSettled: false,
       isAsync: false,
       lastPermissionMode: null,
@@ -2456,6 +2487,7 @@ export function attachSubagentWatcher(opts: {
         toolUseId: meta.toolUseId,
         apiErrored: false,
         staleSettled: false,
+        pendingShellCalls: new Set(),
         receiptSettled: false,
         isAsync: false,
         lastPermissionMode: null,
@@ -2706,6 +2738,7 @@ export function attachSubagentWatcher(opts: {
           toolUseId: null,
           apiErrored: false,
           staleSettled: false,
+          pendingShellCalls: new Set(),
           receiptSettled: false,
           isAsync: false,
           lastPermissionMode: null,
@@ -3030,6 +3063,9 @@ export function attachSubagentWatcher(opts: {
       const prevPermissionMode = fs.lastPermissionMode;
       if (linePermissionMode !== undefined) fs.lastPermissionMode = linePermissionMode;
 
+      // Ahead of the dedup skip, so a reattach's replay rebuilds it.
+      if (pl.error === undefined) trackPendingShellCalls(fs.pendingShellCalls, pl.parsed);
+
       if (uuid && fs.seen.has(uuid)) {
         if (endTurnHint) fs.sawEndOfTurn = true;
         continue;
@@ -3207,14 +3243,38 @@ export function attachSubagentWatcher(opts: {
    * pre-fix failure mode of a card stuck `running` forever. A conservative
    * default (10 minutes) keeps that bounce rare; `AGETOR_SUBAGENT_STALE_MS`
    * exists for the operator/test who needs a different threshold.
+   *
+   * Quiet is not stale for an agent blocked on a foreground command: a row
+   * with an unanswered `Bash` call (`FileState.pendingShellCalls`) is
+   * re-armed while the process table shows a live foreground tool shell
+   * (`claude-tool-shells.ts`), so a long test run inside a subagent no longer
+   * releases the card early.
    */
   async function checkStale(now: number): Promise<void> {
+    // At most one process-table probe per pass, taken only for a stale row
+    // blocked on a foreground command.
+    let probe: ToolShellProbe | null | undefined;
     for (const fs of files.values()) {
       if (
         fs.status === "running" &&
         !fs.sawEndOfTurn &&
         now - fs.lastAppendAt > STALE_SUBAGENT_SETTLE_MS
       ) {
+        // An agent waiting on a long foreground `Bash` call writes nothing
+        // until the command returns. If its transcript ends on such a call
+        // and claude still runs a foreground tool shell (a live
+        // `tasks/<id>.output` that is not a tracked background shell), it is
+        // working, not stale: re-arm the window. The shell can't be tied to
+        // one agent, so this is conservative, and bounded by claude's own
+        // timeout on a foreground call. A probe that can't tell settles as
+        // before.
+        if (fs.pendingShellCalls.size > 0) {
+          if (probe === undefined) probe = await probeClaudeToolShells(taskId);
+          if (probe && [...probe.liveOutputIds].some((id) => !bgShells.has(id))) {
+            fs.lastAppendAt = now;
+            continue;
+          }
+        }
         fs.status = "completed";
         fs.endedAt = now;
         // Fix 13 — latch, mirroring `apiErrored`: lets `tailFile`'s flip-back
@@ -3288,7 +3348,7 @@ export function attachSubagentWatcher(opts: {
           // can't tell (`null`) falls through to the inferred settle, so a
           // lost notification still can't wedge the row forever.
           if (probe === undefined) probe = await probeClaudeToolShells(taskId);
-          if (probe?.liveBackgroundTaskIds.has(b.id)) {
+          if (probe?.liveOutputIds.has(b.id)) {
             b.lastAppendAt = now;
             continue;
           }

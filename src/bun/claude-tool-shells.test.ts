@@ -44,9 +44,9 @@ test("parseLsofTaskOutputs keeps only claude task output files, by id", () => {
 
 test("hasLiveToolShells is false for an unreadable probe and an empty one", () => {
   expect(hasLiveToolShells(null)).toBe(false);
-  expect(hasLiveToolShells({ toolShellPids: [], liveBackgroundTaskIds: new Set() })).toBe(false);
-  expect(hasLiveToolShells({ toolShellPids: [1], liveBackgroundTaskIds: new Set() })).toBe(true);
-  expect(hasLiveToolShells({ toolShellPids: [], liveBackgroundTaskIds: new Set(["b1"]) })).toBe(true);
+  expect(hasLiveToolShells({ toolShellPids: [], liveOutputIds: new Set() })).toBe(false);
+  expect(hasLiveToolShells({ toolShellPids: [1], liveOutputIds: new Set() })).toBe(true);
+  expect(hasLiveToolShells({ toolShellPids: [], liveOutputIds: new Set(["b1"]) })).toBe(true);
 });
 
 // The real `ps` + `lsof` against a live process tree shaped like claude's:
@@ -72,11 +72,11 @@ test.skipIf(!existsSync("/usr/sbin/lsof") || !existsSync("/bin/ps"))(
       let probe = null as Awaited<ReturnType<typeof probeToolShellsOfPid>>;
       for (let i = 0; i < 40; i++) {
         probe = await probeToolShellsOfPid(parent.pid);
-        if (probe?.liveBackgroundTaskIds.has("bprobe1")) break;
+        if (probe?.liveOutputIds.has("bprobe1")) break;
         await Bun.sleep(50);
       }
       expect(probe).not.toBeNull();
-      expect(probe!.liveBackgroundTaskIds.has("bprobe1")).toBe(true);
+      expect(probe!.liveOutputIds.has("bprobe1")).toBe(true);
       // `sleep` isn't a snapshot-sourcing shell.
       expect(probe!.toolShellPids).toEqual([]);
       expect(hasLiveToolShells(probe)).toBe(true);
@@ -86,7 +86,7 @@ test.skipIf(!existsSync("/usr/sbin/lsof") || !existsSync("/bin/ps"))(
     }
     // The orphaned `sleep` is no longer the parent's child.
     const after = await probeToolShellsOfPid(parent.pid);
-    expect(after?.liveBackgroundTaskIds.has("bprobe1") ?? false).toBe(false);
+    expect(after?.liveOutputIds.has("bprobe1") ?? false).toBe(false);
     try {
       process.kill(childPid, "SIGKILL");
     } catch {
