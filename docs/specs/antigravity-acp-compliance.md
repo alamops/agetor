@@ -10,7 +10,7 @@ can approve.
 
 # Antigravity ACP compliance — spec (repo copy)
 
-The spec text below was written against `main` at `1c7949d2`. Two things
+The spec text below was written against `main` at `1c7949d2`. Three things
 changed after it was written. Read these amendments first: where one of them
 disagrees with the spec text, the amendment wins.
 
@@ -91,6 +91,71 @@ are the decisions that change or extend the spec text.
 14. **Tests (decision 28).** The spec's unit and e2e lists, plus e2e for the
     CLI-token 403 and for the API-key switch in Settings. The live smoke
     stays a person's, by hand.
+
+### From the terms rewrite (seen 2026-12-01) and the grill of 2026-12-02
+
+Google rewrote the acceptable-use text this spec rests on. The owner's grill
+of 2026-12-02 (33 decisions; the record stays local, and
+`docs/plans/antigravity-tos-update.md` carries them into tasks) lifts or
+changes the rules below. Where this subsection disagrees with the spec text or
+with amendments 4–14, this subsection wins.
+
+#### The new text, verbatim
+
+**Antigravity Additional Terms, acceptable use**
+(https://antigravity.google/terms/, retrieved 2026-12-01 and checked again
+2026-12-02; the page carries no date):
+
+> Do not abuse, harm, interfere with, or disrupt the Service. This includes, but is not limited to: (a) using entitlements or credentials (such as OAuth tokens) provided by the Antigravity service directly within third-party software, tools, or services outside the official Antigravity runtime; (b) modifying or bypassing the Antigravity runtime, or repurposing the Antigravity harness to act as a raw model proxy for an external agent loop or inference backend; or (c) sharing, pooling, or reselling individual entitlements across multiple users. However, running the unmodified Antigravity harness through its supported interfaces—such as wrapping it with a third-party UI (e.g., via agent client protocol), calling it as a tool or subagent from another harness, using the Antigravity CLI in headless mode, or configuring it through supported customization and extension mechanisms (such as custom agents, MCP servers, skills, rules, hooks, plugins, or supported prompt extensions)—is permitted. Violations may result in suspension of your Antigravity access with an appeal path for re-enablement. This will have no impact on your broader Google account.
+
+**Antigravity FAQ** (https://antigravity.google/docs/faq, retrieved
+2026-12-01 and checked again 2026-12-02):
+
+> Can I use Antigravity CLI headless mode from another harness or share accounts? — Yes, running the unmodified Antigravity CLI in headless mode (agy -p)—including calling it as a tool or subagent from another harness—is permitted under our Terms of Service. However, repurposing the Antigravity harness as a raw model proxy for an external agent loop or sharing, pooling, or reselling individual entitlements across multiple users is not permitted.
+
+**Usage reads.** The owner's source for reading usage through agy itself is a
+post by an Antigravity developer
+(https://x.com/shengzheyao/status/2128026842334384137, supplied by the owner
+2026-12-02):
+
+> agy usage — Same quota check as agy -p "/usage", less typing. --json works too.
+
+**agy 1.5.22 changelog.** Google's changelog page
+(https://antigravity.google/docs/changelog, read 2026-12-02) stopped at CLI
+v1.5.16, so the line below is quoted from `agy`'s own changelog as printed
+after `agy update` on 2026-12-02
+(`docs/plans/antigravity-acp-compliance-spike/results/agy-update.log`):
+
+> Added the `agy usage` subcommand to check account quota from the command line without starting a conversation, matching `agy -p "/usage"` across terminal, piped, and structured output with `--output-format` (`text`, `json`, `stream-json`) and `--json`.
+
+#### What happens to R1–R7
+
+Grill decision numbers refer to the 2026-12-02 grill.
+
+| Rule | Result | What holds now | Decisions |
+| --- | --- | --- | --- |
+| R1: drive Antigravity over ACP | Changed | Still one `agy acp` child per turn, the unmodified binary, sign-in inside `agy`, no Google-internal flag, no `agy -p` path. `--dangerously-skip-permissions` is now passed for Full access on every sign-in class. | 2, 16, 30 |
+| R2: only prompts a person typed | Lifted | Every caller may drive a Google-account harness: the app, the CLI token, a phone, pipelines and handoff reminders, bundle import and the clone explainer. | 1 |
+| R3: no auto-approved permissions | Lifted | All five modes on every class; the session's `availableModes` decides and a mode it doesn't list fails closed. With no stored mode: Auto (sandboxed) on a Google account (Full access if a consumer session doesn't offer `auto`), Full access on an API key or Enterprise. | 2, 3 |
+| R4: Gemini models only | Lifted | No Gemini-only rule. The per-turn `availableModels` check stays. A task with no stored model may run on the session's own model when the default isn't offered; a picked model still fails closed. `clientInfo` stays `agetor` and is never spoofed. | 4, 5 |
+| R5: an API key or Enterprise lifts R2–R4 | Changed | Nothing is left to lift. The sign-in class stays as authentication configuration: it picks the `authenticate` method, keeps keys fail-closed, sets the default mode, and writing a key stays desktop-only. | 6 |
+| R6: say it in the product | Changed | The limits line becomes a link to the terms. The one-time notice is deleted. The built-in harness turns itself on once, like the other kinds; a manual Off sticks. | 8, 9, 10 |
+| R7: keep the no-quota rule | Changed | Usage is read only through `agy usage --json` (agy 1.5.22 or newer), only on demand; `agy models` runs at boot and on the model sweep; `_meta.antigravity.tier` may be read. Kept: never Google's endpoints, OAuth tokens or internal flags; the outgoing ACP method allowlist; no harness stacks. | 11–16 |
+
+The house rule that replaces them (decision 17): "Agetor reaches Antigravity
+only through the unmodified `agy` binary: its ACP server and its own
+subcommands (`agy usage`, `agy models`). Never Google's endpoints, OAuth tokens
+or internal flags; no harness stacks; keys fail closed; tests never reach a
+real agy."
+
+**Earlier amendments.** 4, 6 (person-only), 7 (modes), 8 (Gemini-only,
+manual-only `agy models`), 10 (new installs off), and in 12 the ignored
+`usage_update`, the pipeline gate re-run and the `HANDOFF_DELTA_STREAM_KINDS`
+entry are superseded. 5 (env redaction), 9 (where a key class can be chosen),
+11 (explicit `authenticate`, fail closed) and `clientInfo` stay. Migration 098's
+one-way rewrites are not undone (decision 31). New ACP integration (elicitation
+as question cards, mid-turn steering, the context chip, agy's own subagents)
+and pipeline delegation are in scope (decisions 18–27).
 
 ## Spec text (rev 10, verbatim)
 
