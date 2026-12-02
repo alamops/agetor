@@ -1,3 +1,4 @@
+import { ANTIGRAVITY_GOOGLE_DEFAULT_MODE, antigravityDefaultMode, antigravitySignInClass } from "./antigravity-gate.ts";
 import { OPENCODE_DEFAULT_MODEL } from "./opencode.ts";
 
 export type ColumnId = "backlog" | "ready" | "running" | "blocked" | "review" | "done";
@@ -318,15 +319,15 @@ export const OPENCODE_SERVER_MODES = ["shared", "standalone"] as const satisfies
  * manual Off afterwards sticks — `src/bun/harness-auto-enable.ts` records
  * each row in `harness_auto_enabled` the first time it acts on it.
  * claude-code and copilot are absent because they already ship enabled.
- * antigravity is absent on purpose: it ships OFF on a new install (migration
- * 098, docs/architecture/harness-antigravity.md) and is never auto-enabled,
- * because Google's guidance puts conditions on driving it.
+ * antigravity's row is stored off (migration 098) and turns on here like the
+ * others (docs/architecture/harness-antigravity.md).
  */
 export const AUTO_ENABLE_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>([
   "codex",
   "cursor",
   "gemini",
   "fx",
+  "antigravity",
   "opencode",
 ]);
 
@@ -414,8 +415,8 @@ export interface Harness {
   /** antigravity only: the sign-in class (`google-account` | `api-key` |
    *  `enterprise`). RESPONSE-ONLY and server-derived from `home` + `env` on every
    *  harness response (`antigravitySignInClass`); a request that sends it is
-   *  ignored. It decides which modes and models the pickers offer and whether a
-   *  turn needs a person. Absent for every other kind. */
+   *  ignored. It decides how the account signs in and which mode a task with no
+   *  stored mode runs in. Absent for every other kind. */
   antigravitySignIn?: "google-account" | "api-key" | "enterprise";
 }
 
@@ -888,7 +889,7 @@ export interface AgentProfile {
   harness: string; // harness id (Task.agent semantics)
   model: string;
   effort: string | null;
-  mode: string | null; // null ⇒ defaultModeFor(kind) at spawn
+  mode: string | null; // null ⇒ defaultModeForHarness(harness) at spawn
   /** Speed tier (`supportedSpeeds` in `./speed.ts` says which tiers a
    *  kind/model offers). Stored in `agent_profiles.speed` (migration 072). */
   speed: Speed;
@@ -3658,9 +3659,7 @@ export const DEFAULT_MODEL: Record<AgentKind, string> = {
   // spawn with no data migration.
   "fx": "deepseek/deepseek-v4-flash",
   // Base id; paired with DEFAULT_EFFORT.antigravity ("high") → `gemini-4-neon-high`
-  // via `antigravityModelArg`. A Google-account harness runs Gemini models only
-  // (docs/architecture/harness-antigravity.md), and this is the Gemini row that
-  // ships in every agy catalog.
+  // via `antigravityModelArg`.
   "antigravity": "gemini-4-neon",
   // The one sentinel default (see the docblock above): no `-m`.
   "opencode": OPENCODE_DEFAULT_MODEL,
@@ -4348,6 +4347,25 @@ export const ANTIGRAVITY_MODEL_SPECS: Record<string, AntigravityModelSpec> = {
       low: "gemini-4-argon-low",
     },
   },
+  "gemini-4-carbon": {
+    label: "Gemini 4 Carbon",
+    hint: "Gemini 4 Carbon, with high, medium and low reasoning effort.",
+    effortIds: {
+      high: "gemini-4-carbon-high",
+      medium: "gemini-4-carbon-medium",
+      low: "gemini-4-carbon-low",
+    },
+  },
+  "gemini-4-hydrogen": {
+    label: "Gemini 4 Hydrogen",
+    hint: "Gemini 4 Hydrogen, with xhigh, high, medium and low reasoning effort.",
+    effortIds: {
+      xhigh: "gemini-4-hydrogen-xhigh",
+      high: "gemini-4-hydrogen-high",
+      medium: "gemini-4-hydrogen-medium",
+      low: "gemini-4-hydrogen-low",
+    },
+  },
   "gemini-3.8-flash": {
     label: "Gemini 3.8 Flash",
     hint: "Latest Gemini 3.8 Flash.",
@@ -4460,11 +4478,11 @@ export const CODE_PLAN_MODE: Record<AgentKind, { code: string; plan: string }> =
   // has an explicit stored mode. Plan still resolves to "ask" (only
   // pre-approved rules run; everything else surfaces as an approval card).
   "fx": { code: "yolo", plan: "ask" },
-  // Antigravity: Code is the class default (Accept edits on a Google account,
-  // where a person answers every permission; `antigravityCodePlanModes` in
-  // antigravity-gate.ts resolves it per sign-in class — an API-key or
-  // Enterprise harness runs Full access). Plan is agy's own plan mode.
-  "antigravity": { code: "ask", plan: "plan" },
+  // Antigravity: Code is the class default (agy's `auto` on a Google account;
+  // `antigravityCodePlanModes` in antigravity-gate.ts resolves it per sign-in
+  // class — an API-key or Enterprise harness runs Full access). This row holds
+  // the Google one. Plan is agy's own plan mode.
+  "antigravity": { code: ANTIGRAVITY_GOOGLE_DEFAULT_MODE, plan: "plan" },
   // OpenCode: Code = the Build agent with `--auto`; Plan = `--agent plan`.
   "opencode": { code: "auto", plan: "plan" },
   // Plan is Copilot's own `--mode plan`; approving the plan switches an
@@ -4809,8 +4827,8 @@ export const MODEL_EFFORT_SUPPORT: Record<AgentKind, Record<string, string[]>> =
   // Antigravity encodes effort in the `agy --model` id suffix (`<base>-<effort>`),
   // just like Cursor. Curated base rows expose their effort ladders here and
   // `antigravityModelArg` composes the exact flat id at spawn; discovered-only
-  // families (e.g. `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`)
-  // supply their own ladders via `parseAntigravityModelList`.
+  // families (e.g. the `claude-*` rows `agy models` lists) supply their own
+  // ladders via `parseAntigravityModelList`.
   antigravity: Object.fromEntries(
     Object.entries(ANTIGRAVITY_MODEL_SPECS).map(([id, spec]) => [
       id,
@@ -5185,7 +5203,9 @@ export function supportedModes(agent: AgentKind, model: string | null): AgentOpt
  * `null` row (RunPanel's `nullModeFallback`) and its reset on switching a
  * task's agent kind. `createTask` still stores `null` for an unset mode —
  * only resolution at spawn/display time changed — so this function, not a
- * stored value, is the one place "what does null mean" can drift.
+ * stored value, is the one place "what does null mean" can drift. This answers
+ * for a kind; where the harness is known, {@link defaultModeForHarness} answers
+ * for it (antigravity's default depends on its sign-in class).
  *
  * This supersedes the earlier "a stored null still spawns as auto (even for
  * fx)" rule: the owner explicitly asked for fx's hands-off default to
@@ -5197,6 +5217,15 @@ export function supportedModes(agent: AgentKind, model: string | null): AgentOpt
  */
 export function defaultModeFor(kind: AgentKind): string {
   return AGENT_OPTIONS[kind].modes[0]?.id ?? "auto";
+}
+
+/** The mode a stored `null` means on this harness: antigravity's follows the
+ *  sign-in class, every other kind's is {@link defaultModeFor}. It reads
+ *  `env`, so it needs the real values: a harness whose env was redacted for the
+ *  CLI caller must go through `antigravityDefaultMode(h.antigravitySignIn)`
+ *  instead. */
+export function defaultModeForHarness(h: Pick<Harness, "kind" | "home" | "env">): string {
+  return h.kind === "antigravity" ? antigravityDefaultMode(antigravitySignInClass(h)) : defaultModeFor(h.kind);
 }
 
 export const AGENT_OPTIONS: Record<AgentKind, AgentOptions> = {
@@ -5486,16 +5515,15 @@ export const AGENT_OPTIONS: Record<AgentKind, AgentOptions> = {
       label: spec.label,
       ...(spec.hint ? { hint: spec.hint } : {}),
     })),
-    // Order matters: modes[0] is the kind-wide default (`defaultModeFor`), and
-    // `ask` is the safe one. A Google-account harness is offered only the first
-    // three (`antigravityAllowedModes`); the last two need an API key or
-    // Gemini Enterprise.
+    // Order matters: modes[0] is the kind-wide default (`defaultModeFor`) and
+    // must stay `ANTIGRAVITY_GOOGLE_DEFAULT_MODE`. Every sign-in class is
+    // offered all five.
     modes: [
+      { id: "auto", label: "Auto (sandboxed)", hint: "agy's auto mode: approves edits and safe commands, and asks before irreversible actions." },
       { id: "ask", label: "Accept edits", hint: "agy's accept-edits mode: file edits are accepted, everything else asks you." },
       { id: "askAll", label: "Ask everything", hint: "agy's default mode: every tool call asks you first." },
       { id: "plan", label: "Plan only", hint: "agy's plan mode: plan without making changes." },
-      { id: "auto", label: "Auto (sandboxed)", hint: "agy's auto mode. Needs a Gemini API key or Gemini Enterprise account." },
-      { id: "yolo", label: "Full access", hint: "Skips every permission (--dangerously-skip-permissions). Needs a Gemini API key or Gemini Enterprise account." },
+      { id: "yolo", label: "Full access", hint: "Skips every permission (--dangerously-skip-permissions)." },
     ],
     efforts: EFFORT_OPTIONS,
   },

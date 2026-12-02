@@ -1017,14 +1017,14 @@ export function classifyStepResponse(input: {
 }
 
 /** The harness kinds whose drivers emit ONE `assistant` event per streamed
- *  delta (gemini `delta:true` messages, antigravity `text_delta`s), so a
- *  handoff block spans many events there. A code-aware scan resets Markdown
- *  state at every event, which would break a fence a delta splits — so the
- *  runner parses these kinds with the legacy Markdown-blind scan (today's
- *  behaviour, unchanged) and the webview renders no handoff cards for them.
- *  Every other kind writes message-level events. See
+ *  delta (gemini `delta:true` messages), so a handoff block spans many events
+ *  there. A code-aware scan resets Markdown state at every event, which would
+ *  break a fence a delta splits — so the runner parses these kinds with the
+ *  legacy Markdown-blind scan and the webview renders no handoff cards for
+ *  them. Every other kind writes message-level events (antigravity's driver
+ *  folds agy's chunks into one event per message). See
  *  `docs/plans/formatted-handoff.md` (K2). */
-export const HANDOFF_DELTA_STREAM_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["gemini", "antigravity"]);
+export const HANDOFF_DELTA_STREAM_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["gemini"]);
 
 /** Whether handoff scanning for a harness of `kind` should be code-aware —
  *  `false` for {@link HANDOFF_DELTA_STREAM_KINDS}; an unknown kind (`null`/

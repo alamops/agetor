@@ -23,21 +23,15 @@ import { useAgentProfiles } from "@/lib/agent-profiles";
 import { usePipelines } from "@/lib/pipelines";
 import { resolvePipelineLaunch, type PipelineLaunchState } from "@/lib/pipeline-launch";
 import { stackBackupCanServe } from "@/lib/stack-launch";
-import {
-  antigravityClassOf,
-  antigravityCodePlan,
-  antigravityModelsFor,
-  antigravityModesFor,
-  antigravityPickFixLine,
-  antigravityStartMode,
-} from "@/lib/antigravity-ui";
-import { antigravityAllowedModes, isGeminiModelId } from "../../shared/antigravity-gate.ts";
+import { antigravityClassOf, antigravityCodePlan } from "@/lib/antigravity-ui";
+import { antigravityDefaultMode } from "../../shared/antigravity-gate.ts";
 import {
   codeVariants as codeVariantsFor,
   harnessStatusTone,
   initialPickCache,
   modeForPrimary,
   primaryModeOf,
+  rememberedMode,
   rememberPickPrefs,
   resolveSeedOutcome,
   seedPickCache,
@@ -247,11 +241,9 @@ export interface TaskLaunch {
   /** Code | Plan bucket of the current `mode`. */
   primaryMode: "code" | "plan";
   /** The harness's own Code target: the kind's default, except Antigravity,
-   *  where it follows the sign-in class (Accept edits, or Full access on an API key). */
+   *  where it follows the sign-in class (Auto on a Google account, Full access
+   *  on an API key or Enterprise). */
   codeMode: string;
-  /** The Antigravity gate's fix-it line for the picks a launch would submit
-   *  (a profile bound to Auto on a Google account…), else null. Blocks Run. */
-  antigravityFix: string | null;
   /** The code-bucket mode variants the current kind/model offers. */
   codeVariants: AgentOption[];
   /** The status-dot tone of a harness row (`unknown` until its probe lands). */
@@ -353,6 +345,8 @@ export function useTaskLaunch(
   // chose by hand this session.
   const pendingSeed = useRef<PendingSeeds>({});
   const modelTouched = useRef<Partial<Record<AgentKind, boolean>>>({});
+  // True while the Antigravity mode is the user's own (see the class-default effect).
+  const antigravityModePicked = useRef(false);
   // True once the remembered picks have been read (or failed to read): the
   // pending-seed effect re-runs on it, because the catalog can land BEFORE the
   // preferences do.
@@ -522,6 +516,8 @@ export function useTaskLaunch(
           const nextHarness = payload.harnesses.find((h) => h.id === initial.agent);
           const nextKind: AgentKind = nextHarness?.kind ?? "claude-code";
           setAgent(initial.agent);
+          // A stored Antigravity mode is the record's own: the class default never replaces it.
+          antigravityModePicked.current = nextKind === "antigravity" && initial.mode !== null;
           applyPicks({
             mode: initial.mode ?? initialMode(nextKind),
             model: initial.model,
@@ -538,6 +534,7 @@ export function useTaskLaunch(
         pickCache.current = seeded.cache;
         pendingSeed.current = seeded.pending;
         modelTouched.current = {};
+        antigravityModePicked.current = false;
         const want = prefs.defaultHarness;
         const nextAgent =
           want && enabled.some((h) => h.id === want)
@@ -563,12 +560,12 @@ export function useTaskLaunch(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  // Antigravity: what the pickers offer depends on the harness's sign-in class
-  // (docs/architecture/harness-antigravity.md): a Google account asks a person for
-  // every permission and runs Gemini models only; an API key or Enterprise lifts that.
+  // Antigravity's default mode depends on the harness's sign-in class
+  // (docs/architecture/harness-antigravity.md); every class is offered the same
+  // modes and models.
   const antigravityClass = antigravityClassOf(selectedHarness);
   const codeModeOfHarness = antigravityCodePlan(antigravityClass, CODE_PLAN_MODE[kind]).code;
-  const modes = antigravityModesFor(antigravityClass, supportedModes(kind, model));
+  const modes = supportedModes(kind, model);
   // Merge the curated list with whatever this harness's CLI catalog discovery
   // surfaced, per the shared rules in `mergeModelOptions`. Prefer the
   // per-harness catalog (keyed by harness id — distinguishes a second `fx-2`
@@ -577,9 +574,9 @@ export function useTaskLaunch(
   const discoveredForAgent = harnessModels[agent] ?? agentModels[kind] ?? [];
   const loggedIn = selectedStatus?.loggedIn ?? null;
   const models = useMemo(
-    () => antigravityModelsFor(antigravityClass, buildModelOptions(kind, { discovered: discoveredForAgent, selected: model, loggedIn })),
+    () => buildModelOptions(kind, { discovered: discoveredForAgent, selected: model, loggedIn }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [harnessModels, agentModels, agent, kind, model, loggedIn, antigravityClass],
+    [harnessModels, agentModels, agent, kind, model, loggedIn],
   );
   const modelsKey = models.filter((m) => !m.unlisted).map((m) => m.id).join(",");
   // Discovered-wins, no retain logic: there's no prior intent to preserve for a
@@ -675,32 +672,22 @@ export function useTaskLaunch(
   }, [maxModeAvailable, maxMode, model]);
   useEffect(() => {
     if (!modes.some((m) => m.id === mode)) {
-      const fallback = (antigravityClass && modes.find((m) => m.id === antigravityStartMode(antigravityClass, ""))?.id) || modes[0]?.id;
+      const fallback = modes[0]?.id;
       if (fallback) setMode(fallback);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, model, antigravityClass]);
-  // A remembered Auto or Full access, or a non-Gemini model, belongs to another
-  // account class: on a Google account it is dropped (back to the class default),
-  // so a launch never submits what the server refuses.
+  }, [kind, model]);
+  // The Antigravity default is per harness (Auto on a Google account, Full access on an
+  // API key or Enterprise) while the pick slot is per kind. A mode that is only a default
+  // therefore follows the selected harness, so an account's Full access default never
+  // carries over to a Google account. A remembered asking mode (`rememberedMode`), a hand
+  // pick other than the default and an edited record's own mode all stay.
   useEffect(() => {
-    if (antigravityClass !== "google-account") return;
-    if (!isGeminiModelId(model)) setModel(DEFAULT_MODEL.antigravity);
+    if (!antigravityClass) return;
+    if (antigravityModePicked.current || rememberedMode("antigravity", prefsRef.current)) return;
+    setMode(antigravityDefaultMode(antigravityClass));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [antigravityClass, model]);
-  // Picking an API-key or Enterprise account starts it in Full access, its
-  // hands-off default; the user can still choose any other mode afterwards.
-  const antigravityDefaultApplied = useRef<string | null>(null);
-  useEffect(() => {
-    if (!antigravityClass || antigravityClass === "google-account") {
-      antigravityDefaultApplied.current = null;
-      return;
-    }
-    if (antigravityDefaultApplied.current === agent) return;
-    antigravityDefaultApplied.current = agent;
-    if (!initial && mode === AGENT_OPTIONS.antigravity.modes[0]?.id) setMode(antigravityStartMode(antigravityClass, mode));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [antigravityClass, agent]);
+  }, [antigravityClass, agent, prefsLoaded, seedGeneration]);
 
   const currentPicks = () => ({ mode, model, effort, speed, maxMode });
 
@@ -712,6 +699,13 @@ export function useTaskLaunch(
     pickCache.current = r.cache;
     setAgent(nextId);
     applyPicks(r.next);
+  };
+
+  // The user-facing mode pick. Picking an Antigravity class's own default (Code
+  // after Plan does) leaves the mode following the harness.
+  const pickMode = (next: string) => {
+    if (antigravityClass) antigravityModePicked.current = next !== antigravityDefaultMode(antigravityClass);
+    setMode(next);
   };
 
   // The user-facing model pick. A deliberate model change drops a tier the new
@@ -735,7 +729,11 @@ export function useTaskLaunch(
     maxMode: boolean;
   }>) => {
     if (values.agent !== undefined) switchAgent(values.agent);
-    if (values.mode !== undefined) setMode(values.mode);
+    if (values.mode !== undefined) {
+      const target = harnesses.find((h) => h.id === (values.agent ?? agent));
+      if (target?.kind === "antigravity") antigravityModePicked.current = true;
+      setMode(values.mode);
+    }
     if (values.model !== undefined) setModel(values.model);
     if (values.effort !== undefined) setEffort(values.effort);
     if (values.speed !== undefined) setSpeed(values.speed);
@@ -750,7 +748,13 @@ export function useTaskLaunch(
     // the cached picks this kind comes back to hold Code, not a Plan pick.
     const picks = currentPicks();
     pickCache.current[kind] = { ...picks, mode: modeForPrimary(kind, picks.mode, "code", codeModeOfHarness) ?? picks.mode };
-    for (const [key, value] of rememberPickPrefs(kind, picks)) {
+    // An Antigravity default nobody changed is not remembered: it is the harness's pick,
+    // not the user's, and `lastMode:antigravity` is shared by every sign-in class.
+    const unchosenMode = antigravityClass && !rememberedMode(kind, prefsRef.current)
+      ? antigravityDefaultMode(antigravityClass)
+      : undefined;
+    for (const [key, value] of rememberPickPrefs(kind, picks, unchosenMode)) {
+      prefsRef.current = { ...prefsRef.current, [key]: value };
       void api.setPreference(key, value).catch(() => {});
     }
   };
@@ -804,12 +808,6 @@ export function useTaskLaunch(
     ? (pipelineLaunch.startHarness?.label ?? pipelineProfile?.harness ?? "the start step's harness")
     : effectiveHarnessLabel;
 
-  const effectiveAntigravityClass = antigravityClassOf(effectiveHarness);
-  const antigravityFix = antigravityPickFixLine(
-    effectiveAntigravityClass,
-    selectedProfile ? { mode: selectedProfile.mode, model: selectedProfile.model } : { mode, model },
-  );
-
   return {
     loading,
     loadError,
@@ -834,7 +832,7 @@ export function useTaskLaunch(
     models,
     modes,
     efforts,
-    setMode,
+    setMode: pickMode,
     setModel: pickModel,
     setEffort,
     switchAgent,
@@ -869,8 +867,7 @@ export function useTaskLaunch(
     profilesLoaded,
     primaryMode: primaryModeOf(kind, mode),
     codeMode: codeModeOfHarness,
-    antigravityFix,
-    codeVariants: codeVariantsFor(kind, model, antigravityClass ? antigravityAllowedModes(antigravityClass) : undefined),
+    codeVariants: codeVariantsFor(kind, model),
     statusTone: (harnessId: string) => harnessStatusTone(agents.find((a) => a.harnessId === harnessId)),
   };
 }

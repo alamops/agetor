@@ -245,12 +245,13 @@ test("the scan mode follows the run's harness: a fence split across two delta ev
   };
 
   try {
-    // gemini/antigravity: legacy scan, no Markdown state per event — advances.
+    // gemini: legacy scan, no Markdown state per event — advances.
     expect(await kindFor("gemini")).toBe("handoff");
-    expect(await kindFor("antigravity")).toBe("handoff");
     // A message-level harness reads each event as Markdown on its own (the
     // documented trade-off): the second event's leading ``` opens a fence.
+    // antigravity folds its ACP deltas into one row per message, so it is one.
     expect(await kindFor("claude-code")).toBe("handoff-missing");
+    expect(await kindFor("antigravity")).toBe("handoff-missing");
   } finally {
     const { deleteTask } = await import("./orchestrator.ts");
     await deleteTask(taskId).catch(() => {});

@@ -5,7 +5,7 @@ import { AgentIcon } from "@/components/kanban/AgentIcon";
 import { cn } from "@/lib/utils";
 import type { OnboardingStep, OnboardingStepId } from "@/lib/onboarding";
 import type { AgentKind, Harness, HarnessStatus } from "../../../shared/types.ts";
-import { ANTIGRAVITY_FAQ_URL, ANTIGRAVITY_LIMITS_LINE } from "../../../shared/antigravity-gate.ts";
+import { AntigravityTermsLink } from "@/components/settings/AntigravitySignInField";
 
 interface Props {
   steps: OnboardingStep[];
@@ -58,16 +58,6 @@ function FxLoginHint({ className }: { className?: string }) {
       or <code className="rounded bg-muted px-1 py-0.5 font-mono">fx login codex</code> /{" "}
       <code className="rounded bg-muted px-1 py-0.5 font-mono">fx login grok</code> for a
       subscription provider
-    </p>
-  );
-}
-
-/** Google's conditions for driving Antigravity, stated once where the harness is introduced (R6). */
-export function AntigravityLimitsLine({ className }: { className?: string }) {
-  return (
-    <p className={cn("text-2xs text-muted-foreground", className)} data-testid="antigravity-limits-line">
-      {ANTIGRAVITY_LIMITS_LINE}{" "}
-      <a className="underline" href={ANTIGRAVITY_FAQ_URL} target="_blank" rel="noreferrer">FAQ</a>
     </p>
   );
 }
@@ -177,7 +167,11 @@ function HarnessStepDetail({
                     {s.version && <span className="text-muted-foreground"> · {s.version}</span>}
                   </span>
                 </div>
-                {s.kind === "antigravity" && <AntigravityLimitsLine className="ml-5" />}
+                {s.kind === "antigravity" && (
+                  <p className="ml-5 text-2xs">
+                    <AntigravityTermsLink />
+                  </p>
+                )}
                 <StatusNotices notices={s.notices} />
               </div>
             );

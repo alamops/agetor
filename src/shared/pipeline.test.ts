@@ -2934,14 +2934,13 @@ describe("splitHandoffMessage", () => {
 });
 
 describe("delta-stream kinds", () => {
-  test("gemini and antigravity are delta-streaming; nothing else is", () => {
-    expect([...HANDOFF_DELTA_STREAM_KINDS].sort()).toEqual(["antigravity", "gemini"]);
+  test("gemini is delta-streaming; nothing else is", () => {
+    expect([...HANDOFF_DELTA_STREAM_KINDS].sort()).toEqual(["gemini"]);
   });
 
   test("handoffScanIsCodeAware", () => {
     expect(handoffScanIsCodeAware("gemini")).toBe(false);
-    expect(handoffScanIsCodeAware("antigravity")).toBe(false);
-    for (const kind of ["claude-code", "codex", "cursor", "fx", "opencode", "copilot"] as const) {
+    for (const kind of ["claude-code", "codex", "cursor", "fx", "antigravity", "opencode", "copilot"] as const) {
       expect(handoffScanIsCodeAware(kind)).toBe(true);
     }
     expect(handoffScanIsCodeAware(null)).toBe(true);

@@ -22,7 +22,6 @@ import {
 } from "./agent-discovery.ts";
 import { broadcastAppEvent } from "./quit-guard.ts";
 import { normalizeAntigravityDiscovered } from "../shared/antigravity-catalog.ts";
-import { antigravitySignInClass, filterAntigravityModels } from "../shared/antigravity-gate.ts";
 import { sanitizeCliDescription, sanitizeCliLabel } from "../shared/model-display.ts";
 import type { AgentKind, Harness, HarnessStatus } from "../shared/types.ts";
 
@@ -636,11 +635,7 @@ export async function getHarnessModelMap(): Promise<{ ready: boolean; byHarness:
   const byHarness: Record<string, DiscoveredModel[]> = {};
   for (const h of await harnesses.list()) {
     if (h.enabled === false) continue;
-    const rows = modelsForHarness(h.id, h.kind);
-    // A Google-account Antigravity harness runs Gemini models only (R4): its
-    // list never carries another family, whatever `agy models` reports. An
-    // API-key or Enterprise harness keeps every row.
-    byHarness[h.id] = h.kind === "antigravity" ? filterAntigravityModels(antigravitySignInClass(h), rows) : rows;
+    byHarness[h.id] = modelsForHarness(h.id, h.kind);
   }
   return { ready: isDiscoveryReady(), byHarness };
 }

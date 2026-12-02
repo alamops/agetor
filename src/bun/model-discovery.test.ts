@@ -540,7 +540,7 @@ test("getHarnessModelMap: an enabled fx harness is keyed by its own per-harness 
   });
 });
 
-test("getHarnessModelMap: a Google-account Antigravity harness lists Gemini rows only (CLI order); an API-key harness keeps every row", async () => {
+test("getHarnessModelMap: every Antigravity sign-in class lists every row `agy models` reports, in CLI order", async () => {
   resetAll();
   const wasEnabled = harnesses.get("antigravity")?.enabled !== false;
   harnesses.setEnabled("antigravity", true);
@@ -560,10 +560,10 @@ test("getHarnessModelMap: a Google-account Antigravity harness lists Gemini rows
     });
     createdHarnessIds.push(key.id);
     const map = await scheduler.getHarnessModelMap();
-    expect(map.byHarness["antigravity"]!.map((m) => m.id)).toEqual(["gemini-4-neon", "gemini-3.1-pro"]);
-    expect(map.byHarness[key.id]!.map((m) => m.id)).toEqual(["claude-opus-5-5", "gemini-4-neon", "gpt-oss-120b", "gemini-3.1-pro"]);
-    // Other kinds are untouched.
-    expect(map.byHarness["claude-code"]).toEqual(discovery.getDiscoveredModels("claude-code"));
+    const all = ["claude-opus-5-5", "gemini-4-neon", "gpt-oss-120b", "gemini-3.1-pro"];
+    // The built-in row is a Google account: its non-Gemini rows are listed too.
+    expect(map.byHarness["antigravity"]!.map((m) => m.id)).toEqual(all);
+    expect(map.byHarness[key.id]!.map((m) => m.id)).toEqual(all);
   } finally {
     harnesses.setEnabled("antigravity", wasEnabled);
   }

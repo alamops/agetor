@@ -15,7 +15,9 @@
  *   AGY_STUB_VERSION   what `--version` prints (default 1.5.18).
  *   AGY_STUB_LOG       file that receives one `{"method","params"}` line per
  *                      request the stub RECEIVES (the method-allowlist proof).
- *   AGY_STUB_SCENARIO  comma-separated flags:
+ *   AGY_STUB_SCENARIO  comma-separated flags (`modes=` and `models=` take a
+ *                      comma-separated list of their own, so every entry after
+ *                      one belongs to it until the next flag):
  *     version=<x.y.z>      agentInfo.version (default 1.5.18)
  *     unauth               session/new fails with a "not signed in" error
  *     no-auth-methods      initialize lists no authMethods
@@ -39,6 +41,12 @@
  *     __stub_noise__       usage_update and other updates the driver ignores
  *     __stub_request__     an agent->client fs request (must be answered -32601)
  *     __stub_hang__        never answer the prompt
+ *     __stub_handoff__[<next>]
+ *                          answer with a pipeline <handoff> block whose `next`
+ *                          is <next> (empty or no brackets: null), split into
+ *                          5-character message chunks, as real agy splits
+ *                          strings mid-token. The last marker in the prompt
+ *                          wins. The pieces are logged as `stub:handoff-chunks`.
  */
 import { appendFileSync } from "node:fs";
 
@@ -48,7 +56,22 @@ if (process.argv.includes("--version")) {
   process.exit(0);
 }
 
-const scenario = new Set((process.env.AGY_STUB_SCENARIO ?? "").split(",").map((s) => s.trim()).filter(Boolean));
+/** Every flag without a value: what ends a `modes=` / `models=` list. */
+const BARE_FLAGS = new Set([
+  "unauth", "no-auth-methods", "auth-fail", "no-resume", "no-load", "base-models", "no-models",
+  "config-models", "set-mode-fail", "set-model-fail", "deltas", "ignore-cancel",
+]);
+const flags: string[] = [];
+let inList = false;
+for (const token of (process.env.AGY_STUB_SCENARIO ?? "").split(",").map((s) => s.trim()).filter(Boolean)) {
+  if (inList && !token.includes("=") && !BARE_FLAGS.has(token)) {
+    flags[flags.length - 1] += `,${token}`;
+    continue;
+  }
+  inList = token.startsWith("modes=") || token.startsWith("models=");
+  flags.push(token);
+}
+const scenario = new Set(flags);
 const flagValue = (name: string): string | undefined => {
   for (const f of scenario) if (f.startsWith(`${name}=`)) return f.slice(name.length + 1);
   return undefined;
@@ -128,6 +151,24 @@ function chunks(text: string): string[] {
   return out;
 }
 
+/** The final message for `__stub_handoff__`, or null without the marker. The
+ *  last one wins: a step's own instructions follow the pipeline's goal. */
+function handoffAnswer(text: string): string | null {
+  const last = [...text.matchAll(/__stub_handoff__(?:\[([^\]\n]*)\])?/g)].pop();
+  if (!last) return null;
+  const handoff = {
+    schemaVersion: 1,
+    purpose: "stub purpose",
+    summary: "the stub finished its step",
+    reason: "stub reason",
+    next: last[1]?.trim() || null,
+    artifacts: [],
+    openQuestions: [],
+    status: "done",
+  };
+  return `The step is finished.\n<handoff>\n${JSON.stringify(handoff)}\n</handoff>`;
+}
+
 async function askAgentToClient(method: string, params: unknown): Promise<Record<string, unknown>> {
   const id = nextAgentRequestId++;
   return await new Promise((resolve) => {
@@ -190,7 +231,12 @@ async function runPrompt(id: unknown, text: string): Promise<void> {
     send({ jsonrpc: "2.0", id, result: { stopReason: "cancelled" } });
     return;
   }
-  for (const c of chunks(`Hello from the stub. You said: ${text.slice(0, 40)}`)) {
+  const handoff = handoffAnswer(text);
+  const pieces = handoff === null
+    ? chunks(`Hello from the stub. You said: ${text.slice(0, 40)}`)
+    : (handoff.match(/[\s\S]{1,5}/g) ?? []);
+  if (handoff !== null) log("stub:handoff-chunks", { pieces });
+  for (const c of pieces) {
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: c } });
   }
   send({ jsonrpc: "2.0", id, result: { stopReason: flagValue("stop") ?? "end_turn" } });

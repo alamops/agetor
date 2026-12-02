@@ -1,23 +1,46 @@
 import { afterAll, describe, expect, mock, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import * as realConfirm from "@/components/ui/confirm";
+import * as realProfilePicker from "../kanban/AgentProfilePicker";
+import * as realMultiSelect from "@/components/ui/multi-search-select";
+import type { MultiSearchSelectItem } from "@/components/ui/multi-search-select";
 
 // `ConfirmProvider` portals its dialog into `document`, which server rendering
-// has none of; the panel only needs `useConfirm` to exist. Restored after this
-// file, since `bun test` shares one module registry.
+// has none of; the panel only needs `useConfirm` to exist. The two pickers are
+// replaced to read what the panel offers them (their lists are closed in static
+// markup). All restored after this file, since `bun test` shares one module
+// registry.
+const offered: { step: string[]; subagents: MultiSearchSelectItem[] } = { step: [], subagents: [] };
 const realConfirmSnapshot = { ...realConfirm };
+const realProfilePickerSnapshot = { ...realProfilePicker };
+const realMultiSelectSnapshot = { ...realMultiSelect };
 void mock.module("@/components/ui/confirm", () => ({ ...realConfirmSnapshot, useConfirm: () => async () => true }));
+void mock.module("../kanban/AgentProfilePicker", () => ({
+  ...realProfilePickerSnapshot,
+  AgentProfilePicker: ({ profiles }: { profiles: Array<{ id: string }> }) => {
+    offered.step = profiles.map((p) => p.id);
+    return null;
+  },
+}));
+void mock.module("@/components/ui/multi-search-select", () => ({
+  ...realMultiSelectSnapshot,
+  MultiSearchSelect: ({ items }: { items: MultiSearchSelectItem[] }) => {
+    offered.subagents = items;
+    return null;
+  },
+}));
 afterAll(() => {
   void mock.module("@/components/ui/confirm", () => realConfirmSnapshot);
+  void mock.module("../kanban/AgentProfilePicker", () => realProfilePickerSnapshot);
+  void mock.module("@/components/ui/multi-search-select", () => realMultiSelectSnapshot);
 });
 const { StepPanel } = await import("./StepPanel.tsx");
 import { newStep } from "../../../shared/pipeline.ts";
 import type { AgentProfile, Harness, PipelineGraph } from "../../../shared/types.ts";
 
-// The pipeline editor and Antigravity on a Google account
-// (docs/architecture/pipelines.md, harness-antigravity.md): such an agent
-// can't run in a pipeline, so a saved choice of one, as the step's agent or in
-// its delegation list, is shown with a warning; a key account is not.
+// A Google-account Antigravity agent is an ordinary pipeline agent
+// (docs/architecture/harness-antigravity.md): offered for a step and a
+// delegation list like any other, with no warning.
 
 const harness = (id: string, env: Record<string, string>, home: string | null): Harness =>
   ({ id, kind: "antigravity", label: id, isBuiltin: id === "antigravity", home, bin: null, env, enabled: true }) as Harness;
@@ -43,22 +66,17 @@ function render(agentProfileId: string | null, subagentIds: string[]): string {
 }
 
 describe("StepPanel and Google-account Antigravity agents", () => {
-  test("a saved step agent on a Google account carries the warning; one on an API-key account does not", () => {
-    const blocked = render("g", []);
-    expect(blocked).toContain('data-testid="pipeline-step-agy-warning"');
-    expect(blocked).toContain("Can&#x27;t run in a pipeline on a Google account");
-    expect(blocked).not.toContain('data-testid="pipeline-subagent-agy-warning"');
-    const keyed = render("k", []);
-    expect(keyed).not.toContain("pipeline-step-agy-warning");
-    expect(render("c", [])).not.toContain("pipeline-step-agy-warning");
+  test("a Google-account agent is offered for a step and for the delegation list, hinted by its harness", () => {
+    render("c", []);
+    expect(offered.step).toEqual(["g", "k", "c"]);
+    expect(offered.subagents.map((i) => [i.value, i.hint])).toEqual([["g", "antigravity"], ["k", "agy-key"]]);
   });
 
-  test("a delegation list holding a Google-account agent names it in a warning; key and other agents don't warn", () => {
-    const html = render("c", ["k", "g"]);
-    expect(html).toContain('data-testid="pipeline-subagent-agy-warning"');
-    expect(html).toContain("g-agent. Remove it from the list.");
-    expect(html).not.toContain("k-agent. Remove it");
-    expect(html).not.toContain("pipeline-step-agy-warning");
-    expect(render("c", ["k", "c"])).not.toContain("pipeline-subagent-agy-warning");
+  test("choosing one, as the step's agent or a subagent, draws no warning", () => {
+    for (const html of [render("g", []), render("c", ["g", "k"])]) {
+      expect(html).toContain('data-testid="pipeline-step-panel"');
+      expect(html).not.toContain("agy-warning");
+      expect(html).not.toContain("Google account");
+    }
   });
 });

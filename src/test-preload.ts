@@ -20,8 +20,8 @@ process.env.AGETOR_OPENCODE_BIN ??= "/nonexistent/agetor-test-opencode";
  * PATH is usually signed in (keyring) to a personal Google account, and a
  * built-in row started by a test (the app-token start/input cases, a
  * harness-status probe) would send real `session/prompt` and `agy models`
- * traffic to it, which is exactly what the Antigravity compliance rules
- * forbid (docs/architecture/harness-antigravity.md). A test that needs the
+ * traffic to it, and spend that account's quota. Tests never reach a real
+ * `agy` (docs/architecture/harness-antigravity.md). A test that needs the
  * driver plants the stub (`src/bun/fixtures/antigravity/agy-acp-stub.ts`)
  * behind a wrapper and sets `AGETOR_ANTIGRAVITY_BIN` itself, restoring it.
  * Pinned by `src/bun/test-preload-pins.test.ts`.

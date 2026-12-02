@@ -45,12 +45,12 @@ function status(harnessId: string, kind: AgentKind, available = true): HarnessSt
   } as HarnessStatus;
 }
 
-const AUTO_KINDS: AgentKind[] = ["codex", "cursor", "gemini", "fx", "opencode"];
+const AUTO_KINDS: AgentKind[] = ["codex", "cursor", "gemini", "fx", "antigravity", "opencode"];
 
 beforeEach(() => {
   db.run(`DELETE FROM harness_auto_enabled`);
   db.run(`DELETE FROM harnesses WHERE is_builtin = 0`);
-  // Baseline: the auto-enable kinds ship Off, claude-code/antigravity as seeded.
+  // Baseline: the auto-enable kinds ship Off, claude-code as seeded.
   for (const k of AUTO_KINDS) harnesses.setEnabled(k, false);
   refreshed.length = 0;
   setHarnessAutoEnableBroadcaster(null);
@@ -107,21 +107,40 @@ test("an additional harness of an auto-enable kind is never touched", async () =
   expect(harnessAutoEnabled.has("codex-work")).toBe(false);
 });
 
-test("antigravity is not an auto-enable kind: even a freshly seeded Off row stays Off when its CLI is found (Google's conditions apply)", async () => {
-  expect(AUTO_ENABLE_KINDS.has("antigravity")).toBe(false);
+test("the built-in antigravity row, Off with no record, turns on once when agy is found and is recorded", async () => {
+  expect(AUTO_ENABLE_KINDS.has("antigravity")).toBe(true);
+  expect(harnessAutoEnabled.has("antigravity")).toBe(false);
+  expect(await applyHarnessAutoEnable([status("antigravity", "antigravity")])).toEqual(["antigravity"]);
+  expect(harnesses.get("antigravity")!.enabled).toBe(true);
+  expect(harnessAutoEnabled.has("antigravity")).toBe(true);
+  expect(refreshed).toEqual(["antigravity"]);
+  expect(await applyHarnessAutoEnable([status("antigravity", "antigravity")])).toEqual([]);
+});
+
+test("antigravity turned Off by hand after the record stays Off", async () => {
+  await applyHarnessAutoEnable([status("antigravity", "antigravity")]);
   harnesses.setEnabled("antigravity", false);
   expect(await applyHarnessAutoEnable([status("antigravity", "antigravity")])).toEqual([]);
+  expect(harnesses.get("antigravity")!.enabled).toBe(false);
+});
+
+test("antigravity is left Off and unrecorded while agy is missing", async () => {
+  expect(await applyHarnessAutoEnable([status("antigravity", "antigravity", false)])).toEqual([]);
   expect(harnesses.get("antigravity")!.enabled).toBe(false);
   expect(harnessAutoEnabled.has("antigravity")).toBe(false);
 });
 
-test("claude-code and antigravity rows are never touched", async () => {
-  harnesses.setEnabled("antigravity", false);
+test("an additional antigravity account row is never touched", async () => {
+  harnesses.insert({ id: "agy-extra", kind: "antigravity", label: "agy (extra)", home: "/tmp/agetor-test-home" });
+  harnesses.setEnabled("agy-extra", false);
+  expect(await applyHarnessAutoEnable([status("agy-extra", "antigravity")])).toEqual([]);
+  expect(harnesses.get("agy-extra")!.enabled).toBe(false);
+  expect(harnessAutoEnabled.has("agy-extra")).toBe(false);
+});
+
+test("the claude-code row is never touched", async () => {
   harnesses.setEnabled("claude-code", false);
-  expect(
-    await applyHarnessAutoEnable([status("claude-code", "claude-code"), status("antigravity", "antigravity")]),
-  ).toEqual([]);
-  expect(harnesses.get("antigravity")!.enabled).toBe(false);
+  expect(await applyHarnessAutoEnable([status("claude-code", "claude-code")])).toEqual([]);
   expect(harnesses.get("claude-code")!.enabled).toBe(false);
   expect(harnessAutoEnabled.all()).toEqual([]);
 });

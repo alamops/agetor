@@ -1,13 +1,13 @@
 /**
  * Antigravity via `agy acp`: one piped child per turn, NDJSON JSON-RPC on
  * stdio (docs/architecture/harness-antigravity.md). No tmux, no `-p`, no
- * stream-json: Google's guidance allows an interactive ACP client where a
- * person types every prompt and answers every permission.
+ * stream-json: the unmodified `agy` is wrapped through its own ACP server
+ * (docs/specs/antigravity-acp-compliance.md, amendments).
  *
  * What this driver guarantees (each is pinned by antigravity-acp.test.ts):
  *
- * - **A person answers every permission.** `session/request_permission` becomes
- *   a card (`registerFxPermission`, `harness: "antigravity"`) that only the
+ * - **The driver never allows anything itself.** `session/request_permission`
+ *   becomes a card (`registerFxPermission`, `harness: "antigravity"`) that the
  *   card route answers. The driver itself answers only `cancelled`, on a
  *   teardown or a failed card registration. There is no timer and no
  *   auto-allow in any mode.
@@ -29,15 +29,16 @@
  * are dropped until that result line is seen. The gate opens on the result line
  * itself, so a later line in the same stdout chunk is this turn's own update.
  *
- * The protocol shapes the plan marks unproven (docs/plans/antigravity-acp-
- * compliance.md §8, S1–S5) are discovered at run time from the session result.
+ * Modes and models are discovered at run time from the session result; what
+ * agy 1.5.22 sends is recorded in
+ * docs/plans/antigravity-acp-compliance-spike/results/VERDICTS.md.
  */
 import { lstatSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import path from "node:path";
 import type { Subprocess } from "bun";
 import pkg from "../../package.json" with { type: "json" };
-import { AGY_INTERNAL_FLAGS, ANTIGRAVITY_SIGN_IN_HINT, antigravityGate, isGeminiModelId } from "../shared/antigravity-gate.ts";
+import { AGY_INTERNAL_FLAGS, ANTIGRAVITY_SIGN_IN_HINT } from "../shared/antigravity-gate.ts";
 import type { AntigravitySignInClass } from "../shared/antigravity-gate.ts";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { killSessionByName, sessionNameFor, type ChunkHandler, type SpawnedAgent } from "./claude-tmux.ts";
@@ -363,18 +364,9 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): SpawnedAgent
     return { kill() {}, writeInput: () => false, done: Promise.resolve(1) };
   };
 
-  // Defense in depth: the same decision every boundary made, asked once more
-  // before a child exists. A turn that reaches here is a person's turn.
-  const gate = antigravityGate(opts.signInClass, { source: "person", mode: opts.mode, model: opts.baseModel });
-  if (!gate.ok) return refuse(`${gate.error} ${gate.fix}`);
-  if (opts.signInClass === "google-account" && !isGeminiModelId(opts.baseModel)) {
-    return refuse("Antigravity on a Google account runs Gemini models only.");
-  }
+  // Checked before a child exists, whoever built the argv.
   const bad = opts.argv.find((a) => AGY_INTERNAL_FLAGS.some((f) => a === f || a.startsWith(`${f}=`)));
   if (bad) return refuse(`antigravity acp: refusing to start with the Google-internal flag ${bad}`);
-  if (opts.signInClass === "google-account" && opts.argv.includes("--dangerously-skip-permissions")) {
-    return refuse("antigravity acp: a Google account can't run with permissions skipped.");
-  }
 
   const proc = coreSpawn(opts.argv, {
     cwd: opts.cwd,
@@ -573,7 +565,7 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): SpawnedAgent
         onPlan(update);
         return;
       default:
-        // usage_update (never read: R7), available_commands_update,
+        // usage_update (ignored), available_commands_update,
         // current_mode_update, config_option_update, session_info_update and
         // anything unknown produce nothing.
         return;
@@ -799,7 +791,7 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): SpawnedAgent
     if (opts.acpMode !== null) {
       const modes = isRecord(info.modes) ? idsOf(info.modes.availableModes, "id", "modeId") : [];
       if (modes.length > 0 && !modes.includes(opts.acpMode)) {
-        fail(`Antigravity doesn't offer the "${opts.acpMode}" mode (offered: ${modes.join(", ")}); the run was not started.`);
+        fail(`Antigravity doesn't offer the "${opts.acpMode}" mode (offered: ${modes.join(", ")}); the run was not started. Pick another mode in the task settings.`);
         return false;
       }
       try {
@@ -873,8 +865,8 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): SpawnedAgent
       } else {
         // No list to check against: still ask for the model, and treat a
         // refusal like any other. Running on the agent's own default would
-        // silently break the Gemini-only rule of a Google account (R4) and
-        // the model the person picked, and there is no list to show them.
+        // silently replace the model that was picked, and there is no list to
+        // show instead.
         try {
           await withTimeout(sendRpc("session/set_model", { sessionId, modelId }), SETUP_TIMEOUT_MS, "session/set_model");
         } catch (err) {
@@ -1044,18 +1036,18 @@ export async function sweepAntigravityLogs(): Promise<void> {
   }
 }
 
-
 /** A card's mode, narrowed for the permission registry. A card is raised only
- *  after the gate and `antigravityAcpModeId` accepted the mode, so it is always
- *  one of the five; anything else falls back to the most cautious label. */
+ *  after `buildCommand` accepted the mode, so it is always one of the five;
+ *  anything else falls back to the most cautious label. */
 function cardMode(mode: string): FxPermissionMode {
   return mode === "ask" || mode === "askAll" || mode === "plan" || mode === "auto" || mode === "yolo" ? mode : "askAll";
 }
+
 /**
  * Fake driver for `AGETOR_ANTIGRAVITY_DRIVER=fake`: only the permission-card
  * scenario lives here (the caller falls back to `makeFakeAgent` for every other
  * prompt). It registers the card through the same path as the real driver and
- * blocks until a person answers it.
+ * blocks until the card is answered.
  */
 export function spawnFakeAntigravity(opts: {
   taskId: string;

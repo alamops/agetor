@@ -26,7 +26,6 @@ import {
 } from "../../shared/sent-files.ts";
 import { useTasks } from "./useTasks.ts";
 import { useHarnessStacks } from "./useHarnessStacks.ts";
-import { ANTIGRAVITY_READ_ONLY_LINE, createAntigravityGuard, isPersonOnlyError } from "../antigravity-cli.ts";
 import { stackMarkers } from "../stack-display.ts";
 import { useCoalescedStream, eventKey } from "./useCoalescedStream.ts";
 import { useSpinner } from "./useSpinner.ts";
@@ -120,10 +119,6 @@ export function Dashboard({
   const { exit } = useApp();
   const { tasks, onTasksChanged } = useTasks(client);
   const { stacks, limitStates } = useHarnessStacks(client);
-  // Antigravity on a Google account is read-only here (the core refuses the CLI
-  // token with 403 `antigravity-person-only`): composer, start and card answers
-  // say so up front. One cached `GET /harnesses/:id` per agent, never `/harnesses`.
-  const antigravityGuard = useMemo(() => createAntigravityGuard(client), [client]);
   // Pipeline parents whose step rows are currently shown inline (`p`
   // toggles) — hidden by default, same as the board and `agetor ls`, since
   // steps are an implementation detail of the parent (D11); expanding one
@@ -460,10 +455,6 @@ export function Dashboard({
           setStatus("no run yet — press s to start");
           return;
         }
-        if (await antigravityGuard.readOnly(task.agent)) {
-          setStatus(`! ${ANTIGRAVITY_READ_ONLY_LINE}`);
-          return;
-        }
         const res = await client.sendInput(runId, text);
         if (res.delivered === false) {
           setStatus(`! ${res.reason ?? "not delivered"}`);
@@ -482,7 +473,7 @@ export function Dashboard({
           setStatus(okLabel);
         }
       } catch (e) {
-        setStatus(`! ${isPersonOnlyError(e) ? ANTIGRAVITY_READ_ONLY_LINE : (e as Error).message}`);
+        setStatus(`! ${(e as Error).message}`);
       }
     })();
   };
@@ -492,24 +483,14 @@ export function Dashboard({
     if (key.upArrow || input === "k") setSel((s) => Math.max(0, s - 1));
     if (key.downArrow || input === "j") setSel((s) => Math.min(sorted.length - 1, s + 1));
     if (input === "m" && selected) {
-      const task = selected;
-      void antigravityGuard.readOnly(task.agent).then((readOnly) => {
-        if (readOnly) return setStatus(`! ${ANTIGRAVITY_READ_ONLY_LINE}`);
-        setTargetId(task.id);
-        setMode("compose");
-      });
-      return;
+      setTargetId(selected.id);
+      return setMode("compose");
     }
     if (input === "g" && selected) {
       if (selected.pendingInteractionCount > 0) {
-        const task = selected;
-        void antigravityGuard.readOnly(task.agent).then((readOnly) => {
-          if (readOnly) return setStatus(`! ${ANTIGRAVITY_READ_ONLY_LINE}`);
-          answerSessionRef.current += 1;
-          setTargetId(task.id);
-          setMode("answer");
-        });
-        return;
+        answerSessionRef.current += 1;
+        setTargetId(selected.id);
+        return setMode("answer");
       }
       setStatus("nothing to answer");
       return;
@@ -579,10 +560,6 @@ export function Dashboard({
         const task = selected;
         void (async () => {
           try {
-            if (await antigravityGuard.readOnly(task.agent)) {
-              setStatus(`! ${ANTIGRAVITY_READ_ONLY_LINE}`);
-              return;
-            }
             const res = await client.startTask(task.id);
             if (res.unresolvedRefs?.length) {
               // The discovery set may not be warmed yet — this task may never

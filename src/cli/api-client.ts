@@ -674,7 +674,9 @@ export class AgetorClient {
   listHarnesses(): Promise<{ harnesses: Harness[]; statuses: HarnessStatus[]; stacks?: HarnessStack[]; limitStates?: HarnessLimitState[] }> {
     return this.req("GET", "/harnesses");
   }
-  /** One harness. The CLI sees its env values redacted; an Antigravity row carries `antigravitySignIn`. */
+  /** One harness row, with no status probes. The CLI sees its env values
+   *  redacted, so an Antigravity row's sign-in class is `antigravitySignIn`,
+   *  never read from `env`. */
   getHarness(id: string): Promise<Harness> {
     return this.req("GET", `/harnesses/${encodeURIComponent(id)}`);
   }

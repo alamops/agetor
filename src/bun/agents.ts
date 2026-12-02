@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import path from "node:path";import { antigravityModelArg, cursorModelArg, DEFAULT_MODEL, defaultModeFor, FX_PROVIDER_STATUS_PREFIX, FX_RECOVERY_STATUS_PREFIX, FX_SESSION_TITLE_STATUS_PREFIX, FX_USAGE_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, MODEL_EFFORT_SUPPORT, SESSION_DIED_STATUS_PREFIX, type AgentKind, type FxRecoveryPayload, type Harness, type OpencodeServerMode, type Speed } from "../shared/types.ts";
+import path from "node:path";import { antigravityModelArg, cursorModelArg, DEFAULT_MODEL, defaultModeFor, defaultModeForHarness, FX_PROVIDER_STATUS_PREFIX, FX_RECOVERY_STATUS_PREFIX, FX_SESSION_TITLE_STATUS_PREFIX, FX_USAGE_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, MODEL_EFFORT_SUPPORT, SESSION_DIED_STATUS_PREFIX, type AgentKind, type FxRecoveryPayload, type Harness, type OpencodeServerMode, type Speed } from "../shared/types.ts";
 import { normalizeAntigravityDiscovered } from "../shared/antigravity-catalog.ts";
 import { classifyHarnessLimitSignal } from "../shared/harness-limits.ts";
 import type { AutoTrustDirectory } from "./claude-prompt-screens.ts";
@@ -43,9 +43,7 @@ import { spawnGeminiViaTmux } from "./gemini-tmux.ts";
 import { FAKE_ANTIGRAVITY_PERMISSION_PROMPT_MARKER, spawnAntigravityViaAcp, spawnFakeAntigravity } from "./antigravity-acp.ts";
 import {
   antigravityAcpModeId,
-  antigravityAllowedModes,
   antigravityDefaultMode,
-  antigravityGate,
   antigravitySignInClass,
   type AntigravitySignInClass,
 } from "../shared/antigravity-gate.ts";
@@ -945,11 +943,11 @@ export function buildCommand(
     }
     const signInClass = antigravitySignInClass(harness);
     const mode = opts.mode ?? antigravityDefaultMode(signInClass);
-    // Defense in depth: every boundary asked this already. A Google account
-    // refuses an auto-approving mode or a non-Gemini model here too.
-    const gate = antigravityGate(signInClass, { source: "person", mode, model: opts.model });
-    if (!gate.ok) throw new Error(gate.error);
-    if (!antigravityAllowedModes(signInClass).includes(mode)) {
+    const acpMode = antigravityAcpModeId(mode);
+    // Fail closed on a mode agy has no equivalent for: without a
+    // `session/set_mode` it would run in whatever mode the session opens in.
+    // Full access is the one mode with no ACP id (it is the skip flag).
+    if (acpMode === null && mode !== "yolo") {
       throw new Error(`unknown antigravity mode "${mode}"`);
     }
     // Effort is composed into the model id suffix via `antigravityModelArg`
@@ -969,9 +967,8 @@ export function buildCommand(
     const args: string[] = [bin, "acp"];
     // A multi-repository task's sibling worktrees: one `--add-dir` each.
     for (const dir of opts.extraDirectories ?? []) args.push("--add-dir", dir);
-    // Full access is the only way a permission is skipped, and only a key
-    // class has it.
-    if (mode === "yolo" && signInClass !== "google-account") args.push("--dangerously-skip-permissions");
+    // Full access is the only way a permission is skipped.
+    if (mode === "yolo") args.push("--dangerously-skip-permissions");
 
     return {
       cmd: args,
@@ -980,7 +977,7 @@ export function buildCommand(
         modelId,
         baseModel: opts.model,
         effort,
-        acpMode: antigravityAcpModeId(mode),
+        acpMode,
         mode,
         signInClass,
       },
@@ -4609,7 +4606,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<SpawnedAgent> {
       if (prompt.includes(FAKE_ANTIGRAVITY_PERMISSION_PROMPT_MARKER)) {
         return spawnFakeAntigravity({ taskId, runId, prompt, mode: built.antigravity!.mode, onChunk });
       }
-      return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: opts.mode ?? defaultModeFor(harness.kind), cwd });
+      return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: opts.mode ?? defaultModeForHarness(harness), cwd });
     }
     const agy = built.antigravity!;
     return spawnAntigravityViaAcp({

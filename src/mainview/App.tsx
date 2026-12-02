@@ -56,8 +56,6 @@ import { WorktreesDialog } from "@/components/worktrees/WorktreesDialog";
 import { ImportSessionsDialog } from "@/components/kanban/ImportSessionsDialog";
 import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
 import { OnboardingChecklist } from "@/components/onboarding/OnboardingChecklist";
-import { AntigravityNotice } from "@/components/onboarding/AntigravityNotice";
-import { ANTIGRAVITY_NOTICE_PREF, shouldShowAntigravityNotice } from "@/lib/antigravity-ui";
 import type { UpdateSnapshot } from "@/lib/api";
 import { useConfirm } from "@/components/ui/confirm";
 import { BOARD_KEYBOARD_CODES, BOARD_SCREEN_READER_INSTRUCTIONS, boardKeyboardCoordinates, isBoardCancelInProgress, makeBoardAnnouncements, setBoardDragging } from "@/lib/board-keyboard";
@@ -353,8 +351,6 @@ function AppInner() {
   // needed here.
   const [onboardingDismissedPref, setOnboardingDismissedPref] = useState<string | undefined>(undefined);
   const [prefsLoaded, setPrefsLoaded] = useState(false);
-  // Migration 098's one-time Antigravity notice (`pending` until dismissed).
-  const [antigravityNoticePref, setAntigravityNoticePref] = useState<string | undefined>(undefined);
   // Saved pipelines (mirrors `useAgentProfiles`), shared with the New Task
   // picker and Settings → Pipelines. Gated on `prefsLoaded` on purpose: this
   // hook's fetch effect is declared before the boot `listPreferences` effect
@@ -754,7 +750,6 @@ function AppInner() {
       // read at boot is enough. `refetchOnboardingPref` (used after Settings
       // closes) re-reads just this key via the same route.
       setOnboardingDismissedPref(prefs[ONBOARDING_DISMISSED_PREF]);
-      setAntigravityNoticePref(prefs[ANTIGRAVITY_NOTICE_PREF]);
       setStickyUserMessages(parseStickyUserMessagesPreference(prefs[STICKY_USER_MESSAGES_PREF]));
       setFxAutoResumePrefs(parseFxAutoResumePrefs(prefs));
       setPrefsLoaded(true);
@@ -3027,18 +3022,6 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                 transition={{ duration: 0.18 }}
                 className="flex min-h-0 flex-1 flex-col"
               >
-                {shouldShowAntigravityNotice(antigravityNoticePref, harnesses) && (
-                  <div className="px-4 pt-3">
-                    <AntigravityNotice
-                      onDismiss={() => {
-                        setAntigravityNoticePref("dismissed");
-                        void api.setPreference(ANTIGRAVITY_NOTICE_PREF, "dismissed").catch(() => {
-                          /* it shows again next launch; harmless */
-                        });
-                      }}
-                    />
-                  </div>
-                )}
                 {onboardingVisibility.showChecklist && tasks.length > 0 && (
                   <div className="px-4 pt-3">
                     <OnboardingChecklist

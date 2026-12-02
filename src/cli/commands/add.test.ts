@@ -2,13 +2,14 @@ import { test, expect, mock, afterAll, describe } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { AgetorClient, CreateTaskInput } from "../api-client.ts";
+import { ApiError, type AgetorClient, type CreateTaskInput } from "../api-client.ts";
 import type { Flags } from "../context.ts";
 import type {
   AgentProfile,
   GitHubComment,
   GitHubIssueThreadResult,
   GitHubListItem,
+  Harness,
   Pipeline,
   Task,
 } from "../../shared/types.ts";
@@ -2123,50 +2124,6 @@ describe("add wizard — models, efforts and Speed the CLI's own catalog reports
     expect(input).toMatchObject({ model: "gpt-6.2-sol", speed: "fast" });
   });
 
-  /** An Antigravity harness the way the core serializes it to the CLI: env values redacted, class derived. */
-  function withAntigravity(client: AgetorClient, signIn: "google-account" | "api-key"): void {
-    (client as unknown as { listHarnesses: () => Promise<unknown> }).listHarnesses = async () => ({
-      harnesses: [
-        {
-          id: "antigravity", kind: "antigravity", label: "Antigravity", isBuiltin: true, home: signIn === "api-key" ? "/h" : null,
-          bin: null, env: signIn === "api-key" ? { GEMINI_API_KEY: "••••" } : {}, enabled: true, antigravitySignIn: signIn,
-        },
-      ],
-      statuses: [],
-    });
-  }
-
-  test("antigravity on a Google account: `agetor add` stops before the Model and Mode picks", async () => {
-    const { client } = clientWith({});
-    withAntigravity(client, "google-account");
-    resetWizardScript([
-      { kind: "text", value: "T" },
-      { kind: "text", value: "P" },
-    ]);
-    await expect(wizard(client, parseAdd(["--agent", "antigravity"]), undefined)).rejects.toThrow(/only be run from the Agetor app/);
-    // Title and prompt were asked; no Model, Mode or Effort pick was.
-    expect(clackCalls.filter((c) => c.kind === "select")).toHaveLength(0);
-  });
-
-  test("antigravity on an API-key harness: the Mode picker offers all five modes, Full access first", async () => {
-    const { client } = clientWith({});
-    withAntigravity(client, "api-key");
-    resetWizardScript([
-      { kind: "text", value: "T" },
-      { kind: "text", value: "P" },
-      { kind: "select", value: "gemini-4-neon" },
-      { kind: "select", value: "yolo" }, // Mode
-      { kind: "select", value: "high" },
-      { kind: "multiselect", value: ["/src/backend"] },
-      { kind: "confirm", value: false },
-    ]);
-    const input = await wizard(client, parseAdd(["--agent", "antigravity"]), undefined);
-    const mode = clackCalls.find((c) => c.kind === "select" && c.message === "Mode")!;
-    expect((mode.options as Array<{ value: string }>).map((o) => o.value)).toEqual(["ask", "askAll", "plan", "auto", "yolo"]);
-    expect(mode.initialValue).toBe("yolo");
-    expect(input).toMatchObject({ agent: "antigravity", mode: "yolo" });
-  });
-
   /** The built-in codex harness, enabled, with `model` remembered as `lastModel:codex`. */
   function rememberCodexModel(client: AgetorClient, model: string): void {
     (client as unknown as { listHarnesses: () => Promise<unknown> }).listHarnesses = async () => ({
@@ -2236,5 +2193,141 @@ describe("add wizard — models, efforts and Speed the CLI's own catalog reports
     expect(wizardSpeedChoices("claude-code", "a", "high", rows).map((o) => o.id)).toEqual(["off", "fast"]);
     expect(wizardSpeedChoices("claude-code", "b", "high", rows)).toEqual([]);
     expect(wizardSpeedChoices("codex", "a", "high", rows).map((o) => o.id)).toEqual(["off", "fast"]);
+  });
+});
+
+describe("add antigravity: the default mode follows the account's sign-in class", () => {
+  type SignIn = "google-account" | "api-key" | "enterprise";
+
+  /** An Antigravity harness the way the core serializes it to the CLI: env VALUES redacted, class derived. */
+  function antigravityRow(signIn: SignIn, id = "antigravity"): Harness {
+    const env: Record<string, string> =
+      signIn === "api-key" ? { GEMINI_API_KEY: "••••" } : signIn === "enterprise" ? { AGY_ADC_AUTH: "••••" } : {};
+    return {
+      id, kind: "antigravity", label: "Antigravity", isBuiltin: id === "antigravity",
+      home: signIn === "google-account" ? null : "/h", bin: null, env, enabled: true, antigravitySignIn: signIn,
+    } as unknown as Harness;
+  }
+
+  // `lastMode:antigravity` is shared by every account of the kind, so the
+  // stored pick must not become another account's default.
+  const classDefaults: Array<{ signIn: SignIn; expected: string; remembered: string }> = [
+    { signIn: "google-account", expected: "auto", remembered: "plan" },
+    { signIn: "api-key", expected: "yolo", remembered: "auto" },
+    { signIn: "enterprise", expected: "yolo", remembered: "auto" },
+  ];
+  for (const { signIn, expected, remembered } of classDefaults) {
+    test(`antigravity (${signIn}): the Mode picker offers all five modes with the account's class default '${expected}' preselected`, async () => {
+      const { client, createTaskCalls } = makeWizardClient([{ path: "/src/backend", name: "backend" }]);
+      Object.assign(client, {
+        listHarnesses: async () => ({ harnesses: [antigravityRow(signIn)], statuses: [] }),
+        getPreferences: async () => ({ "lastMode:antigravity": remembered }),
+      });
+      resetWizardScript([
+        { kind: "text", value: "T" },
+        { kind: "text", value: "P" },
+        { kind: "select", value: "gemini-4-neon" },
+        { kind: "select", value: expected }, // Mode
+        { kind: "select", value: "high" },
+        { kind: "multiselect", value: ["/src/backend"] },
+        { kind: "confirm", value: false },
+      ]);
+      const input = await wizard(client, parseAdd(["--agent", "antigravity"]), undefined);
+      const mode = clackCalls.find((c) => c.kind === "select" && c.message === "Mode")!;
+      expect((mode.options as Array<{ value: string }>).map((o) => o.value).sort()).toEqual(
+        ["ask", "askAll", "auto", "plan", "yolo"],
+      );
+      expect(mode.initialValue).toBe(expected);
+      expect(input).toMatchObject({ agent: "antigravity", mode: expected });
+      // The wizard returns the input; `cmdAdd` sends it.
+      expect(createTaskCalls).toEqual([]);
+    });
+  }
+
+  /** A client for the scripted path: `getHarness` answers from `rows`, 404 otherwise. */
+  function scriptedClient(rows: Harness[], getHarnessError?: Error) {
+    const createTaskCalls: CreateTaskInput[] = [];
+    const startTaskCalls: string[] = [];
+    const getHarnessCalls: string[] = [];
+    const client = {
+      getHarness: async (id: string) => {
+        getHarnessCalls.push(id);
+        if (getHarnessError) throw getHarnessError;
+        const row = rows.find((h) => h.id === id);
+        if (!row) throw new ApiError(404, { error: "not found" }, "not found");
+        return row;
+      },
+      createTask: async (input: CreateTaskInput) => {
+        createTaskCalls.push(input);
+        return createdTask("agy-task-id", input);
+      },
+      startTask: async (id: string) => {
+        startTaskCalls.push(id);
+        return { runId: "run-1" };
+      },
+    } as unknown as AgetorClient;
+    return { client, createTaskCalls, startTaskCalls, getHarnessCalls };
+  }
+
+  const scripted = (agent: string, ...extra: string[]) =>
+    cmdAdd(["--title", "T", "--prompt", "P", "--agent", agent, ...extra], flags());
+
+  test("cmdAdd: `--agent antigravity --start` creates in ready with the Google default and starts the task, with no local refusal", async () => {
+    reset();
+    const { client, createTaskCalls, startTaskCalls, getHarnessCalls } = scriptedClient([]);
+    currentClient = client;
+
+    await scripted("antigravity", "--start");
+
+    expect(createTaskCalls).toHaveLength(1);
+    expect(createTaskCalls[0]).toMatchObject({ agent: "antigravity", mode: "auto", column: "ready" });
+    expect(startTaskCalls).toEqual(["agy-task-id"]);
+    expect(outputs.join("\n")).toContain("▸ started");
+    // The built-in row's id is its kind: nothing to look up.
+    expect(getHarnessCalls).toEqual([]);
+  });
+
+  for (const { signIn, expected } of classDefaults) {
+    test(`cmdAdd: a scripted add on a second antigravity account (${signIn}) with no --mode stores '${expected}'`, async () => {
+      reset();
+      const { client, createTaskCalls, getHarnessCalls } = scriptedClient([antigravityRow(signIn, "agy-second")]);
+      currentClient = client;
+
+      await scripted("agy-second");
+
+      expect(getHarnessCalls).toEqual(["agy-second"]);
+      expect(createTaskCalls).toHaveLength(1);
+      expect(createTaskCalls[0]).toMatchObject({ agent: "agy-second", mode: expected });
+    });
+  }
+
+  test("cmdAdd: an explicit --mode on a second antigravity account is sent as is, without reading the harness", async () => {
+    reset();
+    const { client, createTaskCalls, getHarnessCalls } = scriptedClient([antigravityRow("enterprise", "agy-second")]);
+    currentClient = client;
+
+    await scripted("agy-second", "--mode", "plan");
+
+    expect(createTaskCalls[0]!.mode).toBe("plan");
+    expect(getHarnessCalls).toEqual([]);
+  });
+
+  test("cmdAdd: an unknown harness id keeps the claude-code fallback and leaves the refusal to the core", async () => {
+    reset();
+    const { client, createTaskCalls } = scriptedClient([]);
+    currentClient = client;
+
+    await scripted("no-such-harness");
+
+    expect(createTaskCalls[0]!.mode).toBe("auto");
+  });
+
+  test("cmdAdd: a harness read that fails for any other reason stops the add instead of guessing a mode", async () => {
+    reset();
+    const { client, createTaskCalls } = scriptedClient([], new ApiError(503, { error: "core busy" }, "core busy"));
+    currentClient = client;
+
+    await expect(scripted("agy-second")).rejects.toThrow("core busy");
+    expect(createTaskCalls).toEqual([]);
   });
 });

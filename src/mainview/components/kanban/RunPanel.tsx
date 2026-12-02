@@ -44,12 +44,7 @@ import {
   repositoryProblem,
 } from "@/lib/repo-removal";
 import { isMultiRepoTask } from "../../../shared/multi-repo.ts";
-import {
-  antigravityClassOf,
-  antigravityModesFor,
-  antigravityPickFixLine,
-  antigravityStartMode,
-} from "@/lib/antigravity-ui";
+import { antigravityClassOf, antigravityStartMode } from "@/lib/antigravity-ui";
 import { useConfirm } from "@/components/ui/confirm";
 import { issueProjectPath } from "@/lib/repo-selection";
 import { parsePrUrl, parsePullNumber, canOfferResolveConflicts } from "@/lib/pr-url";
@@ -840,7 +835,7 @@ function RunPanelBody({
   /** Formatted handoff cards render (and search indexes handoff field values
    *  instead of the raw JSON — `docs/plans/formatted-handoff.md` D10) only on
    *  a pipeline step task's Main stream, on a harness whose assistant events
-   *  carry whole messages (K2: gemini/antigravity delta streams stay raw).
+   *  carry whole messages (K2: gemini delta streams stay raw).
    *  Derived from primitives up here so the search memo below can read it;
    *  the full `handoffView` context value is built further down, next to the
    *  roots and the parent's run it also needs. */
@@ -8654,7 +8649,8 @@ function TaskDetails({
 
   const kindDefaultsFor = (nextId: string) => {
     const nextKind = harnessKindOf(nextId, harnesses);
-    const nextMode = defaultModeFor(nextKind);
+    // Antigravity's default is per harness (sign-in class), not per kind.
+    const nextMode = antigravityStartMode(antigravityClassOf(harnesses.find((h) => h.id === nextId)), defaultModeFor(nextKind));
     // Same merged-rows source `modelOptions` reads from (rule 7's
     // logged-out distrust), but for the harness being switched TO rather
     // than the task's current one.
@@ -8686,13 +8682,7 @@ function TaskDetails({
     void save({ model });
   };
 
-  // Antigravity: what a mode or model may be depends on the harness's sign-in
-  // class (a Google account asks a person for every permission and runs Gemini
-  // models only; an API key or Enterprise lifts that). The class is derived
-  // from the harness config exactly as the server derives it.
-  const antigravityClass = antigravityClassOf(harnesses.find((h) => h.id === task.agent));
-  const antigravityFixLine = antigravityPickFixLine(antigravityClass, { mode: task.mode, model: task.model });
-  const modeOptions = antigravityModesFor(antigravityClass, supportedModes(kind, task.model));
+  const modeOptions = supportedModes(kind, task.model);
   // A stored `task.mode === null` resolves at spawn/display time via the
   // single shared `defaultModeFor(kind)` (`AGENT_OPTIONS[kind].modes[0]?.id
   // ?? "auto"`, `shared/types.ts`) — every driver's `buildCommand` now
@@ -8703,6 +8693,8 @@ function TaskDetails({
   // per the owner's explicit call in `docs/plans/fx-recovery-follow-ups.md`
   // §3.6, a null-mode fx row now spawns (and this dropdown shows) "Full
   // access", not "auto", superseding the earlier no-silent-escalation rule.
+  // Antigravity's default is per harness: Auto on a Google account, Full access
+  // on an API key or Enterprise (docs/architecture/harness-antigravity.md).
   //
   // `defaultModeFor(kind)` is a kind-wide default and doesn't know about
   // per-model mode denials (`MODEL_MODE_DENY`) — `modeOptions` above already
@@ -8711,7 +8703,7 @@ function TaskDetails({
   // matching <option>, so fall back to the first still-offered mode (or, in
   // the pathological all-denied case, a hardcoded safe default) rather than
   // trusting the kind-wide default blindly.
-  const preferred = antigravityStartMode(antigravityClass, defaultModeFor(kind));
+  const preferred = antigravityStartMode(antigravityClassOf(harnesses.find((h) => h.id === task.agent)), defaultModeFor(kind));
   const nullModeFallback = modeOptions.some((m) => m.id === preferred)
     ? preferred
     : (modeOptions[0]?.id ?? "bypass");
@@ -8863,11 +8855,6 @@ function TaskDetails({
                 />
               ) : (
                 <span>{task.mode ?? "—"}</span>
-              )}
-              {antigravityFixLine && (
-                <p className="mt-1 text-3xs text-warning" data-testid="antigravity-fix-line">
-                  {antigravityFixLine}
-                </p>
               )}
             </dd>
 

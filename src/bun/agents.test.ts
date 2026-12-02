@@ -1392,8 +1392,8 @@ test("gemini-3.8-flash-cyber (Fairwind-gated) model id is emitted verbatim via -
 });
 
 // Antigravity (`agy acp`): one ACP child per turn. The argv carries only the
-// subcommand, one `--add-dir` per extra repository and, for Full access on a
-// key class, the skip flag. Model, mode and resume are RPCs, never argv
+// subcommand, one `--add-dir` per extra repository and, for Full access, the
+// skip flag. Model, mode and resume are RPCs, never argv
 // (docs/architecture/harness-antigravity.md). Effort lives in the composed
 // model id, which rides `AgentCommand.antigravity`.
 /** The argv[0] `buildCommand` resolves: the preload's pinned, nonexistent path. */
@@ -1439,8 +1439,11 @@ test("antigravity ignores effort max / null: the same composed id, never --effor
   expect(max.cmd).toEqual([agy(), "acp"]);
 });
 
-test("a null mode resolves through the class default: Accept edits on a Google account, Full access on a key", () => {
-  expect(buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, mode: null }).antigravity?.mode).toBe("ask");
+test("a null mode resolves through the class default: Auto on a Google account, Full access on a key", () => {
+  const google = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, mode: null });
+  expect(google.antigravity?.mode).toBe("auto");
+  expect(google.antigravity?.acpMode).toBe("auto");
+  expect(google.cmd).toEqual([agy(), "acp"]);
   const key = buildCommand(antigravityKeyHarness(), "hi", { ...antigravityDefaults, mode: null });
   expect(key.antigravity?.mode).toBe("yolo");
   expect(key.cmd).toEqual([agy(), "acp", "--dangerously-skip-permissions"]);
@@ -1467,38 +1470,76 @@ test("AGETOR_ANTIGRAVITY_ARGS changes nothing (the passthrough is gone)", () => 
   expect(cmd).toEqual([agy(), "acp"]);
 });
 
-test("for every class and mode the argv never holds a Google-internal flag, and a Google account never holds the skip flag", () => {
-  const classes: Array<[string, ReturnType<typeof builtin>]> = [
-    ["google", builtin("antigravity")],
+test("every class takes all five modes: the skip flag is Full access only, and no Google-internal flag", () => {
+  const classes = [
+    ["google-account", builtin("antigravity")],
     ["api-key", antigravityKeyHarness()],
     ["enterprise", antigravityKeyHarness({ AGY_ADC_AUTH: "true" })],
-  ];
-  for (const [name, harness] of classes) {
-    for (const mode of ["ask", "askAll", "plan", "auto", "yolo"]) {
-      let built: ReturnType<typeof buildCommand> | null = null;
-      try {
-        built = buildCommand(harness, "hi", { ...antigravityDefaults, mode, extraDirectories: ["/w/x"] });
-      } catch {
-        built = null;
-      }
-      if (name === "google" && (mode === "auto" || mode === "yolo")) {
-        expect(built).toBeNull(); // defense: refused outright
-        continue;
-      }
-      expect(built).not.toBeNull();
-      for (const flag of AGY_INTERNAL_FLAGS) expect(built!.cmd).not.toContain(flag);
-      if (name === "google") expect(built!.cmd).not.toContain("--dangerously-skip-permissions");
-      expect(built!.cmd.includes("--dangerously-skip-permissions")).toBe(mode === "yolo");
+  ] as const;
+  const modes = [
+    ["ask", "accept-edits"],
+    ["askAll", "default"],
+    ["plan", "plan"],
+    ["auto", "auto"],
+    ["yolo", null],
+  ] as const;
+  for (const [cls, harness] of classes) {
+    for (const [mode, acpMode] of modes) {
+      const built = buildCommand(harness, "hi", { ...antigravityDefaults, mode, extraDirectories: ["/w/x"] });
+      expect(built.antigravity).toMatchObject({ mode, acpMode, signInClass: cls });
+      expect(built.cmd).toEqual([
+        agy(), "acp", "--add-dir", "/w/x",
+        ...(mode === "yolo" ? ["--dangerously-skip-permissions"] : []),
+      ]);
+      for (const flag of AGY_INTERNAL_FLAGS) expect(built.cmd).not.toContain(flag);
     }
   }
 });
 
-test("a Google account refuses a non-Gemini model and an unknown mode; a key class refuses an unknown mode", () => {
-  expect(() =>
-    buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, model: "claude-opus-5-5" }),
-  ).toThrow(/Gemini/);
-  expect(() => buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, mode: "bogus" })).toThrow();
-  expect(() => buildCommand(antigravityKeyHarness(), "hi", { ...antigravityDefaults, mode: "bogus" })).toThrow(/unknown antigravity mode/);
+test("a Google account takes a non-Gemini model", () => {
+  const built = buildCommand(builtin("antigravity"), "hi", { ...antigravityDefaults, model: "claude-opus-5-5" });
+  expect(built.antigravity?.baseModel).toBe("claude-opus-5-5");
+});
+
+test("an unknown antigravity mode is refused on every class, never run in agy's own default", () => {
+  for (const harness of [builtin("antigravity"), antigravityKeyHarness()]) {
+    expect(() => buildCommand(harness, "hi", { ...antigravityDefaults, mode: "bogus" })).toThrow(/unknown antigravity mode/);
+  }
+});
+
+test("the fake antigravity driver resolves a null mode through the harness's class default", async () => {
+  // The scripted permission turn raises a card in every mode but Full access,
+  // so it shows which mode the fake was given. The kind-wide default (Auto)
+  // would raise one on the key harness too.
+  const { listPendingForTask } = await import("./interactions.ts");
+  const prev = process.env.AGETOR_ANTIGRAVITY_DRIVER;
+  process.env.AGETOR_ANTIGRAVITY_DRIVER = "fake";
+  const run = async (harness: Harness, taskId: string) => {
+    const status: string[] = [];
+    const handle = await spawnAgent({
+      taskId,
+      runId: `run-${taskId}`,
+      harness,
+      prompt: FAKE_FX_PERMISSION_PROMPT_MARKER,
+      cwd: "/tmp",
+      onChunk: (stream, data) => { if (stream === "status") status.push(data); },
+      opts: { ...antigravityDefaults, mode: null },
+    });
+    return { handle, status };
+  };
+  try {
+    const key = await run(antigravityKeyHarness(), "task-agy-fake-key");
+    expect(listPendingForTask("task-agy-fake-key")).toHaveLength(0);
+    expect(await key.handle.done).toBe(0);
+    expect(key.status).toContain("fake fx permission auto-allowed (yolo)");
+
+    const google = await run(builtin("antigravity"), "task-agy-fake-google");
+    expect(listPendingForTask("task-agy-fake-google")).toHaveLength(1);
+    google.handle.kill();
+  } finally {
+    if (prev === undefined) delete process.env.AGETOR_ANTIGRAVITY_DRIVER;
+    else process.env.AGETOR_ANTIGRAVITY_DRIVER = prev;
+  }
 });
 
 test("antigravity env: HOME = the harness home, plus the harness env", () => {

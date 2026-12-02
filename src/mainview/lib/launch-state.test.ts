@@ -18,11 +18,13 @@ import type { DiscoveredModel } from "../../shared/model-options.ts";
 import {
   LAUNCH_KINDS,
   codeVariants,
+  defaultPicks,
   harnessStatusTone,
   initialPickCache,
   launchGate,
   modeForPrimary,
   primaryModeOf,
+  rememberedMode,
   rememberPickPrefs,
   resolveSeedOutcome,
   seedPickCache,
@@ -324,35 +326,41 @@ describe("seeding characterization: unified vs the dialogs' old seeding", () => 
   });
 });
 
-describe("antigravity launch rules (R3, R4)", () => {
-  test("modeForPrimary uses the harness's own Code target when given one", async () => {
-    const { modeForPrimary } = await import("./launch-state.ts");
-    expect(modeForPrimary("antigravity", "plan", "code")).toBe("ask");
+describe("antigravity launch rules", () => {
+  test("the kind starts on Auto and offers every mode, with every non-Plan one as a code variant", () => {
+    expect(defaultPicks("antigravity").mode).toBe("auto");
+    expect(codeVariants("antigravity", "gemini-4-neon").map((m) => m.id)).toEqual(["auto", "ask", "askAll", "yolo"]);
+  });
+
+  test("the Code toggle targets the harness's own default: Auto, or Full access on a key class", () => {
+    expect(modeForPrimary("antigravity", "plan", "code")).toBe("auto");
     expect(modeForPrimary("antigravity", "plan", "code", "yolo")).toBe("yolo");
     expect(modeForPrimary("antigravity", "ask", "plan", "yolo")).toBe("plan");
     expect(modeForPrimary("antigravity", "ask", "code", "yolo")).toBeNull();
   });
 
-  test("codeVariants narrows to the allowed modes", async () => {
-    const { codeVariants } = await import("./launch-state.ts");
-    expect(codeVariants("antigravity", "gemini-4-neon", ["ask", "askAll", "plan"]).map((m) => m.id)).toEqual(["ask", "askAll"]);
-    expect(codeVariants("antigravity", "gemini-4-neon").map((m) => m.id)).toEqual(["ask", "askAll", "auto", "yolo"]);
+  test("rememberedMode honours an asking Antigravity mode only: a remembered Auto or Full access is ignored", () => {
+    const read = (mode: string) => rememberedMode("antigravity", { "lastMode:antigravity": mode });
+    expect(read("ask")).toBe("ask");
+    expect(read("askAll")).toBe("askAll");
+    expect(read("auto")).toBeUndefined();
+    expect(read("yolo")).toBeUndefined();
+    // So the seeded picks stay on the kind's default, not the stored mode.
+    expect(seedPickCache(initialPickCache(), { "lastMode:antigravity": "yolo" }).cache.antigravity.mode).toBe("auto");
+    // Other kinds keep what was remembered, hands-off modes included.
+    expect(rememberedMode("fx", { "lastMode:fx": "yolo" })).toBe("yolo");
+    expect(rememberedMode("claude-code", { "lastMode:claude-code": "auto" })).toBe("auto");
+    expect(rememberedMode("antigravity", { "lastMode:antigravity": "plan" })).toBeUndefined();
+    expect(rememberedMode("antigravity", { "lastMode:antigravity": "nope" })).toBeUndefined();
+    expect(rememberedMode("antigravity", {})).toBeUndefined();
   });
 
-  test("launchGate blocks Run with the gate's fix line but leaves Add to backlog", async () => {
-    const { launchGate } = await import("./launch-state.ts");
-    const g = launchGate({
-      title: "t", prompt: "p", requireTitle: true, reposCount: 1, worktreeValid: true, overage: false,
-      effectiveLaunchable: true, effectiveHarnessLabel: "Antigravity", pipelineSelected: false, pipelineReady: true,
-      pipelineState: "ready" as never, pipelineProblem: null, antigravityFix: "Pick Accept edits, Ask everything or Plan.",
-    });
-    expect(g).toEqual({ canRun: false, canBacklog: true, runBlockedReason: "Pick Accept edits, Ask everything or Plan." });
-  });
-
-  test("a remembered Auto on the antigravity kind is only a seed: the hook re-gates it per harness", async () => {
-    const { seedPickCache, initialPickCache } = await import("./launch-state.ts");
-    // `auto` is still a valid agy mode id (key classes), so it seeds; the hook's per-class effect drops it on a Google account.
-    const seeded = seedPickCache(initialPickCache(), { "lastMode:antigravity": "auto" });
-    expect(seeded.cache.antigravity.mode).toBe("auto");
+  test("a launch on the harness's untouched default writes no lastMode; any other mode is written", () => {
+    const picks = { ...defaultPicks("antigravity"), mode: "yolo" };
+    const keys = (unchosen?: string) => rememberPickPrefs("antigravity", picks, unchosen).map(([k]) => k);
+    expect(keys("yolo")).not.toContain("lastMode:antigravity");
+    expect(keys("yolo")).toContain("lastModel:antigravity");
+    expect(keys("auto")).toContain("lastMode:antigravity");
+    expect(keys()).toContain("lastMode:antigravity");
   });
 });

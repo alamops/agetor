@@ -706,3 +706,20 @@ test("show: a hostile model name from third-party data is escaped, never written
   expect(line).not.toContain("\u001b");
   expect(line).not.toContain("\u0007");
 });
+
+const agy = (id: string, signIn: Harness["antigravitySignIn"], env: Record<string, string>): Harness =>
+  ({ ...harness(id, "antigravity"), home: signIn === "google-account" ? null : "/h", env, antigravitySignIn: signIn });
+
+for (const [name, row, expected] of [
+  ["the built-in Google account", agy("antigravity", "google-account", {}), "auto (default)"],
+  ["an API-key account", agy("agy-key", "api-key", { GEMINI_API_KEY: "\u2022\u2022\u2022\u2022" }), "yolo (default)"],
+  // Env values reach the CLI redacted, so only the core's class tells this one apart.
+  ["an Enterprise account", agy("agy-ent", "enterprise", { AGY_ADC_AUTH: "\u2022\u2022\u2022\u2022" }), "yolo (default)"],
+] as const) {
+  test(`show: a null-mode antigravity task on ${name} prints '${expected}'`, async () => {
+    outputs.length = 0;
+    currentClient = makeClient(task({ agent: row.id, model: null, mode: null }), { harnesses: [row] });
+    await cmdShow([TASK_ID], flags);
+    expect(outputs.find((l) => l.includes("mode:"))).toContain(`mode: ${expected}`);
+  });
+}

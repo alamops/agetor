@@ -3,7 +3,8 @@ import { resolveTask } from "../resolve.ts";
 import { c, out, printJson } from "../output.ts";
 import { usageError } from "../usage.ts";
 import { ApiError, type AgetorClient } from "../api-client.ts";
-import { DEFAULT_MODEL, defaultModeFor, type Run, type Task } from "../../shared/types.ts";
+import { DEFAULT_MODEL, defaultModeFor, type Harness, type Run, type Task } from "../../shared/types.ts";
+import { antigravityDefaultMode } from "../../shared/antigravity-gate.ts";
 import { pipelineStepProgress, stepNameById } from "../../shared/pipeline.ts";
 import { harnessMoveNote, harnessStackBannerMode, memberReasonText, memberStateText, stackPositionText } from "../../shared/harness-stack.ts";
 import { coolingText, limitRowsForModel } from "../stack-display.ts";
@@ -62,13 +63,13 @@ export async function cmdShow(args: string[], flags: Flags): Promise<void> {
   // kind).
   const builtinCtx = profileHarnessContext(task.agent, null);
   const needsLookup = task.mode == null || builtinCtx.kind == null;
-  const harnessCtx = needsLookup
-    ? profileHarnessContext(task.agent, await client.listHarnesses().catch(() => null))
-    : builtinCtx;
+  const harnessInfo = needsLookup ? await client.listHarnesses().catch(() => null) : null;
+  const harnessCtx = needsLookup ? profileHarnessContext(task.agent, harnessInfo) : builtinCtx;
   const stacksPayload = typeof client.listHarnessStacks === "function"
     ? await client.listHarnessStacks().catch(() => null)
     : null;
-  const modeText = resolveModeText(harnessCtx, task.mode);
+  const antigravitySignIn = harnessInfo?.harnesses.find((h) => h.id === task.agent)?.antigravitySignIn;
+  const modeText = resolveModeText(harnessCtx, task.mode, antigravitySignIn);
 
   // A step task's title is `<pipeline> · <step>`, both locally written names.
   out(`${c.bold(escapeFreeText(task.title))}  ${c.dim(task.id)}`);
@@ -228,10 +229,22 @@ export async function cmdShow(args: string[], flags: Flags): Promise<void> {
  * `defaultNonInteractiveMode` in `add.ts`) and the text is
  * `defaultModeFor(kind) + " (default)"`; when the kind can't be resolved at
  * all (harness deleted, listHarnesses failed) it is `"-"` rather than a guess.
+ * Antigravity's default follows the account's sign-in class instead
+ * (`antigravitySignIn`, derived by the core: the CLI reads env values
+ * redacted). No row means the built-in id, which is always a Google account.
  */
-function resolveModeText(harness: ProfileHarnessContext, mode: string | null): string {
+function resolveModeText(
+  harness: ProfileHarnessContext,
+  mode: string | null,
+  antigravitySignIn: Harness["antigravitySignIn"],
+): string {
   if (mode) return mode;
-  return harness.kind ? `${defaultModeFor(harness.kind)} (default)` : "-";
+  if (!harness.kind) return "-";
+  const fallback =
+    harness.kind === "antigravity"
+      ? antigravityDefaultMode(antigravitySignIn ?? "google-account")
+      : defaultModeFor(harness.kind);
+  return `${fallback} (default)`;
 }
 
 /** ` (deleted)` when the task's bound profile no longer exists — checked

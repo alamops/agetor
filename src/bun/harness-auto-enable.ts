@@ -73,6 +73,11 @@ async function buildNotice(harnessIds: string[]): Promise<Extract<AppEvent, { ty
  * that was already on is recorded silently (no notice), so a later Off sticks.
  * Not-available rows are left alone and unrecorded so they turn on once the
  * CLI shows up.
+ *
+ * "Recorded" is the only memory of a manual choice, so a built-in row that was
+ * Off before its kind joined `AUTO_ENABLE_KINDS` is turned on once too. That
+ * is how antigravity, which migration 098 seeds Off, turns on for existing
+ * installs (docs/architecture/harness-antigravity.md).
  */
 export function applyHarnessAutoEnable(statuses: readonly HarnessStatus[]): Promise<string[]> {
   return serialized(() => applyHarnessAutoEnableNow(statuses));

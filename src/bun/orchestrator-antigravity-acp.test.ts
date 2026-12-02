@@ -4,9 +4,9 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 
 /*
- * Assembled flow for Antigravity over ACP (docs/plans/antigravity-acp-compliance.md
- * C1, C2, C9): the production entry points (`startTask`, `sendInput`,
- * `reconcileOrphans`, `cancelRun`) drive the REAL `antigravity-acp` driver
+ * Assembled flow for Antigravity over ACP (docs/architecture/harness-antigravity.md):
+ * the production entry points (`startTask`, `sendInput`, `reconcileOrphans`,
+ * `reconcileTaskSession`, `cancelRun`) drive the REAL `antigravity-acp` driver
  * against the stub `agy acp` child process. No fake driver.
  */
 
@@ -99,6 +99,15 @@ async function newTask(opts: { agent?: string; prompt?: string; mode?: string | 
   return out.task.id;
 }
 
+/** An Antigravity account with its own key (the `api-key` sign-in class); `afterEach` removes it. */
+async function addKeyHarness(): Promise<void> {
+  const { harnesses } = await import("./db.ts");
+  const home = path.join(WORK, "key-home");
+  mkdirSync(home, { recursive: true });
+  harnesses.insert({ id: "agy-key", kind: "antigravity", label: "Antigravity key", home, env: { GEMINI_API_KEY: "k-test" } });
+  harnesses.setEnabled("agy-key", true);
+}
+
 async function settled(taskId: string, runId: string, status = "succeeded") {
   const { runs } = await import("./db.ts");
   return await waitFor(() => {
@@ -129,9 +138,9 @@ describe("start → follow-up → queue (C1)", () => {
     expect(kinds).toContain("tool_result");
     const todo = events.filter((e) => e.stream === "tool_use").map((e) => JSON.parse(e.data)).find((d) => d.name === "TodoWrite");
     expect(todo.input.todos).toHaveLength(2);
-    // The turn ran as Accept edits on the class default model.
+    // The turn ran in the sign-in class default mode, on the default model.
     const calls = log.calls();
-    expect(calls.find((c) => c.method === "session/set_mode")!.params.modeId).toBe("accept-edits");
+    expect(calls.find((c) => c.method === "session/set_mode")!.params.modeId).toBe("auto");
     expect(calls.find((c) => c.method === "session/set_model")!.params.modelId).toBe("gemini-4-neon-high");
 
     // A follow-up is a new run that resumes the stored session.
@@ -181,69 +190,66 @@ describe("start → follow-up → queue (C1)", () => {
   });
 });
 
-describe("the compliance gate at the spawn points (C2, C5)", () => {
-  test("a pipeline-step task on a Google account is refused with antigravity-person-only and mints no run; the same task on an API-key harness runs", async () => {
-    stubLog();
-    const { startTask } = await import("./orchestrator.ts");
-    const { db, harnesses, runs } = await import("./db.ts");
+// The built-in row is a Google-account harness (no home, no key). Nothing about
+// who sent a turn, its mode or its model family stops it at the spawn points.
+describe("a Google-account harness runs every turn it is given", () => {
+  const promptsOf = (log: ReturnType<typeof stubLog>): string[] =>
+    log.calls().filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text);
+  const modesSet = (log: ReturnType<typeof stubLog>): string[] =>
+    log.calls().filter((c) => c.method === "session/set_mode").map((c) => c.params.modeId);
+
+  test("a pipeline step task starts, and a person's send and an idle-only reminder into it spawn", async () => {
+    const log = stubLog();
+    const { startTask, sendInput } = await import("./orchestrator.ts");
+    const { db, runs } = await import("./db.ts");
     const parent = await newTask({ prompt: "parent" });
     const step = await newTask({ prompt: "a step" });
     db.run(`UPDATE tasks SET pipeline_parent_id = ? WHERE id = ?`, [parent, step]);
-    const refused = await startTask(step);
-    expect(refused).toMatchObject({ code: "antigravity-person-only" });
-    expect(runs.listForTask(step)).toHaveLength(0);
 
-    // A handoff reminder to such a step (an idle-only send) is refused the same way, and queues nothing.
-    const priorRun = randomUUID();
-    runs.insert({
-      id: priorRun, taskId: step, agent: "antigravity", status: "succeeded", startedAt: Date.now() - 2000, endedAt: Date.now() - 1000,
-      exitCode: 0, tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null,
-      fxSessionId: null, antigravitySessionId: "stub-old",
-    });
-    const { sendInput } = await import("./orchestrator.ts");
-    expect(await sendInput(priorRun, "please emit the handoff", { onlyIfIdle: true })).toMatchObject({
-      delivered: false,
-      code: "antigravity-person-only",
-    });
-    expect(runs.listForTask(step)).toHaveLength(1);
+    const started = await startTask(step);
+    if ("error" in started) throw new Error(started.error);
+    await settled(step, started.runId);
 
-    harnesses.insert({
-      id: "agy-key",
-      kind: "antigravity",
-      label: "Antigravity key",
-      home: path.join(WORK, "key-home"),
-      env: { GEMINI_API_KEY: "k-test" },
-    });
-    harnesses.setEnabled("agy-key", true);
-    mkdirSync(path.join(WORK, "key-home"), { recursive: true });
-    const keyStep = await newTask({ agent: "agy-key", prompt: "a step" });
-    db.run(`UPDATE tasks SET pipeline_parent_id = ? WHERE id = ?`, [parent, keyStep]);
-    const ok = await startTask(keyStep);
-    if ("error" in ok) throw new Error(ok.error);
-    await settled(keyStep, ok.runId);
+    const sent = await sendInput(started.runId, "from a person");
+    if (!sent.delivered) throw new Error(sent.reason);
+    await settled(step, sent.runId);
+
+    const reminder = await sendInput(sent.runId, "please emit the handoff", { onlyIfIdle: true });
+    if (!reminder.delivered) throw new Error(reminder.reason);
+    await settled(step, reminder.runId);
+
+    expect(runs.listForTask(step)).toHaveLength(3);
+    expect(promptsOf(log)).toEqual(["a step", "from a person", "please emit the handoff"]);
   });
 
-  test("a task drifted onto `auto` or a non-Gemini model on a Google account is refused at start and at send", async () => {
-    stubLog();
+  test("a task is created and run in `auto` on a non-Gemini model, and a send after it drifts onto `yolo` spawns too", async () => {
+    const log = stubLog();
+    // The session offers the picked model by its own id.
+    process.env.AGY_STUB_SCENARIO = "base-models";
     const { startTask, sendInput } = await import("./orchestrator.ts");
-    const { db, runs } = await import("./db.ts");
-    const taskId = await newTask();
+    const { db, tasks } = await import("./db.ts");
+    const taskId = await newTask({ mode: "auto", model: "claude-opus-5-5" });
+    expect(tasks.get(taskId)).toMatchObject({ mode: "auto", model: "claude-opus-5-5" });
+
     const first = await startTask(taskId);
     if ("error" in first) throw new Error(first.error);
     await settled(taskId, first.runId);
+    expect(modesSet(log)).toEqual(["auto"]);
+    expect(log.calls().find((c) => c.method === "session/set_model")!.params.modelId).toBe("claude-opus-5-5");
 
-    db.run(`UPDATE tasks SET mode = 'auto' WHERE id = ?`, [taskId]);
+    // Full access has no ACP mode (it is a flag on the child), so no second `set_mode`.
+    db.run(`UPDATE tasks SET mode = 'yolo' WHERE id = ?`, [taskId]);
     const sent = await sendInput(first.runId, "go");
-    expect(sent).toMatchObject({ delivered: false, code: "antigravity-no-auto" });
-    expect(runs.listForTask(taskId)).toHaveLength(1);
-    const started = await startTask(taskId);
-    expect(started).toMatchObject({ code: "antigravity-no-auto" });
+    if (!sent.delivered) throw new Error(sent.reason);
+    await settled(taskId, sent.runId);
+    expect(modesSet(log)).toEqual(["auto"]);
+    expect(promptsOf(log)).toEqual(["hello", "go"]);
 
-    db.run(`UPDATE tasks SET mode = NULL, model = 'claude-opus-5-5' WHERE id = ?`, [taskId]);
-    expect(await sendInput(first.runId, "go")).toMatchObject({ delivered: false, code: "antigravity-gemini-only" });
+    const full = await newTask({ mode: "yolo" });
+    expect(tasks.get(full)!.mode).toBe("yolo");
   });
 
-  test("a line queued mid-turn is dropped with a status line, not run, when the task can no longer run by the time it drains", async () => {
+  test("a line queued mid-turn runs even when the task's mode changed before it drained", async () => {
     const log = stubLog();
     const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
     const { startTask, sendInput } = await import("./orchestrator.ts");
@@ -252,27 +258,58 @@ describe("the compliance gate at the spawn points (C2, C5)", () => {
     const started = await startTask(taskId);
     if ("error" in started) throw new Error(started.error);
     const card = await waitFor(() => listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
-    // Accepted while the turn runs: queued, its bubble recorded on the live run.
     expect(await sendInput(started.runId, "after this")).toMatchObject({ delivered: true, runId: started.runId });
-    // The task drifts onto a mode a Google account can't run before the turn ends.
     db.run(`UPDATE tasks SET mode = 'auto' WHERE id = ?`, [taskId]);
     expect(answerFxPermission(card.id, { optionId: "allow_once" })).toBe(true);
     await settled(taskId, started.runId);
-    const dropped = await waitFor(() =>
-      runs.events(started.runId).find((e) => e.stream === "status" && e.data.startsWith("queued message not sent:")),
+
+    await waitFor(() => runs.listForTask(taskId).length >= 2);
+    const second = runs.listForTask(taskId).find((r) => r.id !== started.runId)!;
+    await settled(taskId, second.id);
+    expect(promptsOf(log)).toEqual(["__stub_permission__", "after this"]);
+    expect(modesSet(log)).toEqual(["default", "auto"]);
+  });
+});
+
+describe("a task with no stored mode takes its harness's default", () => {
+  /** The `started —` breadcrumb of a task's first run. */
+  async function openingLine(taskId: string): Promise<string> {
+    const { startTask } = await import("./orchestrator.ts");
+    const { runs } = await import("./db.ts");
+    const started = await startTask(taskId);
+    if ("error" in started) throw new Error(started.error);
+    await settled(taskId, started.runId);
+    const line = await waitFor(() =>
+      runs.events(started.runId).find((e) => e.stream === "status" && e.data.startsWith("started — ")),
     );
-    expect(dropped.data).toContain("Auto");
-    // Nothing was spawned for it: one run, one prompt.
-    expect(runs.listForTask(taskId)).toHaveLength(1);
-    expect(log.calls().filter((c) => c.method === "session/prompt")).toHaveLength(1);
+    return line.data;
+  }
+
+  test("the opening status line names the sign-in class default: `auto` on a Google account, `yolo` on a key account", async () => {
+    stubLog();
+    await addKeyHarness();
+    expect(await openingLine(await newTask())).toEndWith("mode=auto");
+    expect(await openingLine(await newTask({ agent: "agy-key" }))).toEndWith("mode=yolo");
   });
 
-  test("createTask refuses a blocked mode or model on a Google account with the gate's code", async () => {
-    const { createTask } = await import("./orchestrator.ts");
-    const base = { title: "x", prompt: "p", agent: "antigravity", workdir: WORK, isolation: "none" as const, taskType: "task" as const };
-    expect(await createTask({ ...base, mode: "yolo" })).toMatchObject({ code: "antigravity-no-auto" });
-    expect(await createTask({ ...base, mode: "auto" })).toMatchObject({ code: "antigravity-no-auto" });
-    expect(await createTask({ ...base, model: "claude-opus-5-5" })).toMatchObject({ code: "antigravity-gemini-only" });
+  test("switching a task onto an Antigravity account stores that account's default", async () => {
+    await addKeyHarness();
+    const { createTask, reconcileTaskSession } = await import("./orchestrator.ts");
+    const { tasks } = await import("./db.ts");
+    const switched = async (to: string): Promise<string | null> => {
+      const out = await createTask({
+        title: "switch", prompt: "p", agent: "claude-code", mode: "plan", workdir: WORK, isolation: "none", taskType: "task",
+      });
+      if ("error" in out) throw new Error(out.error);
+      const id = out.task.id;
+      created.push(id);
+      const before = tasks.get(id)!;
+      tasks.update(id, { agent: to });
+      await reconcileTaskSession(id, before, tasks.get(id)!);
+      return tasks.get(id)!.mode;
+    };
+    expect(await switched("agy-key")).toBe("yolo");
+    expect(await switched("antigravity")).toBe("auto");
   });
 });
 

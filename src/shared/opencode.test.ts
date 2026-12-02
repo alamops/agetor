@@ -227,8 +227,8 @@ describe("opencode constants and tables", () => {
     expect([...OPENCODE_SERVER_MODES]).toEqual(["shared", "standalone"]);
   });
 
-  test("AUTO_ENABLE_KINDS is exactly codex, cursor, gemini, fx and opencode", () => {
-    expect([...AUTO_ENABLE_KINDS].sort()).toEqual(["codex", "cursor", "fx", "gemini", "opencode"]);
+  test("AUTO_ENABLE_KINDS is exactly antigravity, codex, cursor, gemini, fx and opencode", () => {
+    expect([...AUTO_ENABLE_KINDS].sort()).toEqual(["antigravity", "codex", "cursor", "fx", "gemini", "opencode"]);
   });
 
   test("the additional-OpenCode template suggests opencode-2 under the data dir", () => {

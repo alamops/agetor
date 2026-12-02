@@ -274,7 +274,6 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
     pipelineReady: launch.pipelineReady,
     pipelineState: launch.pipelineState,
     pipelineProblem: launch.pipelineProblem,
-    antigravityFix: launch.antigravityFix,
   });
 
   const submit = ({ start }: { start: boolean }) => {

@@ -6,7 +6,7 @@
 | Source | Pipeline goal "Antigravity ToS update"; investigation `docs/plans/antigravity-tos-update-investigation.md`; grill record `docs/plans/antigravity-tos-update-grill.md` (local, git-excluded, cited below as "owner (grill #N)"); delegation design `docs/plans/pipeline-subagents-v2.md`; spec `docs/specs/antigravity-acp-compliance.md` plus the amendment task T00 adds |
 | Flags | none |
 | Gates | Grilled (2 rounds, 33 decisions). Handed to the pipeline's Implementing step with "apply all changes with no follow ups". Changes under "Plan changes made while implementing" are the implementer's and **unratified**. |
-| Status | W0 done (T00 `51feaa6b`, T01, T02, T03) |
+| Status | W0 done (T00 `51feaa6b`, T01, T02, T03). W1 done: T10-T19, T1D, TE1; reviewed (1 must-fix, 3 should-fix, all fixed); `bun test` 16 049 pass, its 8 failures re-run green or fixed; e2e `antigravity-acp` 12/12 Chromium+WebKit |
 | Branch | `feature/agetor-antigravity-integration-update` (already cut) |
 | Base SHA | `8195fbbd` (`main` at 2026-12-02, checked with `git ls-remote origin refs/heads/main`) |
 
@@ -307,6 +307,12 @@ The owner has not approved these. Each is the narrowest reading that makes the p
 - **PC6 (new, V10/surprise 3).** When a turn ends `end_turn` right after a permission was rejected, with no assistant text after it, the driver posts a status line saying so, instead of a silent success.
 - **PC7 (D6).** A `usage_update` with `used: 0` (sent right after `session/new`) draws no chip row.
 - **PC8 (D2).** Because V3's free value is unknown, no code branches on a free tier.
+- **PC9 (T16).** `modeForPrimary` keeps its `codeMode` parameter (a key class's Code target is `yolo`, not `CODE_PLAN_MODE.antigravity.code`); the Antigravity-only `codeVariants(..., allowed)` argument is removed instead.
+- **PC10 (new, T16).** An untouched Antigravity default is not written to `lastMode:antigravity`, so a launch on a key account doesn't make Full access the preselected mode on a Google account. A value the old build already stored there is now honored.
+- **PC11 (T18).** A scripted `agetor add --agent antigravity` on a second account reads that harness row to get its class default.
+- **PC12 (trust, W1 review).** The `lastMode:antigravity` preference is shared by every sign-in class, so only a remembered asking mode (`ask`, `askAll`, `plan`) is honored; a remembered `auto` or `yolo` is ignored and the harness's class default applies. Without this, a key account's Full access would be preselected on a Google account.
+- **PC13 (trust, W1 review, I5).** `PATCH /harnesses/:id` refuses a non-app caller that adds or changes `GEMINI_API_KEY` / `GOOGLE_API_KEY` on an Antigravity harness (it accepted that before this change).
+- **Note (T15).** A built-in row a person turned on and then off before this change has no `harness_auto_enabled` record, so it is turned on once more (grill #8 as written).
 
 ## 3. Approach & key decisions
 

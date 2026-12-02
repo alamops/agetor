@@ -11,6 +11,7 @@ const { rmTestDataDir } = await import("./test-data-dir.ts");
 const acp = await import("./antigravity-acp.ts");
 const interactions = await import("./interactions.ts");
 const { AGY_INTERNAL_FLAGS } = await import("../shared/antigravity-gate.ts");
+const { parseHandoff } = await import("../shared/pipeline.ts");
 
 const STUB = path.resolve(import.meta.dir, "fixtures/antigravity/agy-acp-stub.ts");
 const work = mkdtempSync("/tmp/agt-agy-acp-work-");
@@ -121,24 +122,31 @@ describe("handshake order and capabilities (C1)", () => {
     expect(text(r.chunks, "stderr").join("\n")).toMatch(/update agy/i);
   });
 
-  test("the argv holds no Google-internal flag, and a Google account never skips permissions", async () => {
+  test("an argv with a Google-internal flag never starts a child, bare or with a value", async () => {
     for (const flag of AGY_INTERNAL_FLAGS) {
-      const r = await runTurn({ argv: [wrapper, "acp", flag] });
-      expect(r.code).toBe(1);
-      expect(r.methods).toEqual([]);
+      for (const arg of [flag, `${flag}=x`]) {
+        const r = await runTurn({ argv: [wrapper, "acp", arg] });
+        expect(r.code).toBe(1);
+        expect(r.methods).toEqual([]);
+      }
     }
-    const skip = await runTurn({ argv: [wrapper, "acp", "--dangerously-skip-permissions"] });
-    expect(skip.code).toBe(1);
-    expect(skip.methods).toEqual([]);
   });
 
-  test("defense in depth: the gate refuses a Google account with a non-Gemini model or an auto mode", async () => {
-    const a = await runTurn({ baseModel: "claude-opus-5-5", modelId: "claude-opus-5-5-high" });
-    expect(a.code).toBe(1);
-    expect(a.methods).toEqual([]);
-    const b = await runTurn({ mode: "yolo", acpMode: null });
-    expect(b.code).toBe(1);
-    expect(b.methods).toEqual([]);
+  test("a Google account runs a non-Gemini model the session offers", async () => {
+    const r = await runTurn({ baseModel: "claude-opus-5-5", modelId: "claude-opus-5-5-high" });
+    expect(r.code).toBe(0);
+    expect(r.log.calls().find((c) => c.method === "session/set_model")!.params.modelId).toBe("claude-opus-5-5-high");
+    expect(r.methods).toContain("session/prompt");
+  });
+
+  test("a Google account runs Auto and Full access", async () => {
+    const auto = await runTurn({ mode: "auto", acpMode: "auto" });
+    expect(auto.code).toBe(0);
+    expect(auto.log.calls().find((c) => c.method === "session/set_mode")!.params.modeId).toBe("auto");
+    const yolo = await runTurn({ mode: "yolo", acpMode: null, argv: [wrapper, "acp", "--dangerously-skip-permissions"] });
+    expect(yolo.code).toBe(0);
+    expect(yolo.methods).not.toContain("session/set_mode");
+    expect(yolo.methods).toContain("session/prompt");
   });
 });
 
@@ -226,12 +234,21 @@ describe("session continuity", () => {
   });
 });
 
-describe("mode (R3) fails closed", () => {
+describe("a mode agy does not offer fails closed", () => {
   test("a mode agy doesn't list refuses before the prompt", async () => {
     const r = await runTurn({ scenario: "modes=default,plan", acpMode: "accept-edits" });
     expect(r.code).toBe(1);
     expect(r.methods).not.toContain("session/prompt");
     expect(r.methods).not.toContain("session/set_mode");
+  });
+
+  test("Auto on a session that doesn't list it ends with the fix-it line", async () => {
+    const r = await runTurn({ scenario: "modes=default,plan", mode: "auto", acpMode: "auto" });
+    expect(r.code).toBe(1);
+    expect(r.methods).not.toContain("session/prompt");
+    const line = `Antigravity doesn't offer the "auto" mode (offered: default, plan); the run was not started. Pick another mode in the task settings.`;
+    expect(text(r.chunks, "status")).toContain(line);
+    expect(text(r.chunks, "stderr")).toContain(line);
   });
 
   test("a set_mode error refuses before the prompt", async () => {
@@ -250,7 +267,7 @@ describe("mode (R3) fails closed", () => {
   });
 });
 
-describe("model (R4) rules", () => {
+describe("model rules", () => {
   test("a suffixed id the session offers is set as is", async () => {
     const r = await runTurn({ modelId: "gemini-4-neon-low", effort: "low" });
     expect(r.log.calls().find((c) => c.method === "session/set_model")!.params.modelId).toBe("gemini-4-neon-low");
@@ -267,6 +284,14 @@ describe("model (R4) rules", () => {
       ["model", "gemini-4-neon"],
       ["thought_level", "high"],
     ]);
+  });
+
+  test("the stub offers every entry of a `models=` list, and a flag after it still applies", async () => {
+    const r = await runTurn({ scenario: "models=gemini-3.1-pro-high,gemini-4-neon-high,set-model-fail" });
+    expect(r.code).toBe(1);
+    // The second entry was offered (so it was requested), and the flag was read.
+    expect(r.methods).toContain("session/set_model");
+    expect(text(r.chunks, "stderr").join("\n")).toContain("Antigravity refused the model");
   });
 
   test("models offered only through configOptions are set through set_config_option", async () => {
@@ -300,7 +325,7 @@ describe("model (R4) rules", () => {
     expect(text(r.chunks, "status").join("\n")).not.toMatch(/using its default/);
   });
 
-  test("an API-key harness may run a non-Gemini model the session offers", async () => {
+  test("an API-key harness runs a non-Gemini model the session offers", async () => {
     const r = await runTurn({
       cls: "api-key",
       mode: "ask",
@@ -353,6 +378,32 @@ describe("event mapping", () => {
     expect(r.chunks.map((c) => c.stream).sort()).toEqual(["assistant", "thinking"]);
   });
 
+  test("the stub's handoff, split mid-token across chunks, lands as one assistant row naming the next step", async () => {
+    const r = await runTurn({ prompt: "goal __stub_handoff__[Other]\nstep __stub_handoff__[Review the change]" });
+    expect(r.code).toBe(0);
+    // The stub really did split it: no single chunk holds the tag or the name.
+    const pieces = r.log.calls().find((c) => c.method === "stub:handoff-chunks")!.params.pieces as string[];
+    expect(pieces.length).toBeGreaterThan(10);
+    expect(pieces.some((p) => p.includes("<handoff>") || p.includes("Review the change"))).toBe(false);
+
+    const rows = text(r.chunks, "assistant");
+    expect(rows).toHaveLength(1);
+    // Parsed code-aware, as one segment per row: a row per chunk would break it.
+    const parsed = parseHandoff(rows, { codeAware: true });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.handoff.next).toBe("Review the change");
+    expect(parsed.handoff.status).toBe("done");
+  });
+
+  test("the stub's handoff without a name has a null next", async () => {
+    for (const prompt of ["__stub_handoff__", "__stub_handoff__[]"]) {
+      const r = await runTurn({ prompt });
+      const parsed = parseHandoff(text(r.chunks, "assistant"), { codeAware: true });
+      expect(parsed.ok && parsed.handoff.next === null).toBe(true);
+    }
+  });
+
   test("any other agent→client request is answered -32601", async () => {
     const r = await runTurn({ prompt: "__stub_request__" });
     expect(r.code).toBe(0);
@@ -387,7 +438,7 @@ describe("stop reasons and Stop", () => {
   });
 });
 
-describe("permission cards (R3, I3)", () => {
+describe("permission cards", () => {
   async function pendingCard(taskId: string) {
     return await waitFor(() => interactions.listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
   }
@@ -426,7 +477,7 @@ describe("permission cards (R3, I3)", () => {
     try {
       r = launch({ prompt: "__stub_permission__", mode: "askAll", acpMode: "default" });
       card = await pendingCard(r.taskId);
-      // The turn is blocked on a person: no reply went out, and no clock is
+      // The turn is blocked on the card: no reply went out, and no clock is
       // running that could answer, cancel or end it (the setup timeouts were cleared).
       expect(r.log.calls().some((c) => c.method === "client-reply:session/request_permission")).toBe(false);
       expect(timers.live()).toEqual([]);
@@ -485,7 +536,7 @@ describe("permission cards (R3, I3)", () => {
   });
 });
 
-describe("method allowlist (R7)", () => {
+describe("method allowlist", () => {
   test("a full turn sends only allowlisted methods, none about tier, quota or usage", async () => {
     const r = await runTurn({ prompt: "__stub_tool__ __stub_plan__ __stub_noise__" });
     const sent = r.methods.filter((m) => !m.startsWith("client-reply:"));

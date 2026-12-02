@@ -843,40 +843,27 @@ describe("planBundleImport — opencodeServer", () => {
   });
 });
 
-describe("planBundleImport — Antigravity on a Google account in a pipeline", () => {
-  const agy = (extra: Partial<BundleLocalHarness> = {}) =>
-    harness("antigravity", "antigravity", { antigravitySignIn: "google-account", ...extra });
-  const local = (h: BundleLocalHarness) =>
-    localState({ harnesses: [harness("claude-code", "claude-code"), h], knownKinds: ["claude-code", "antigravity"] });
-  const parsed = () =>
-    bundle(
-      [agent("a", { harness: { id: "antigravity", kind: "antigravity", label: "Antigravity" }, model: "gemini-4-neon" })],
-      [pipe("P", [stepJson("s1", "a")])],
-    );
+describe("planBundleImport — an Antigravity Agent in a pipeline", () => {
+  const agy = { id: "antigravity", kind: "antigravity", label: "Antigravity" };
 
-  test("warns, naming the Agent, when it's bound to a Google-account harness and the file has a pipeline", () => {
-    const p = plan(parsed(), local(agy()));
-    const w = p.agents[0]!.warnings.find((x) => x.code === "antigravity-pipeline");
-    expect(w?.message).toContain("Google account");
-    expect(w?.message).toContain('Agent "');
+  test("the built-in (Google-account) harness takes a step Agent and a delegated one with no warning", () => {
+    const parsed = bundle(
+      [agent("a", { harness: agy, model: "gemini-4-neon" }), agent("b", { harness: agy, model: "claude-opus-5-5" })],
+      [pipe("P", [stepJson("s1", "a", { subagents: { mode: "preset", agents: ["b"] } })])],
+    );
+    const p = plan(
+      parsed,
+      localState({
+        harnesses: [harness("claude-code", "claude-code"), harness("antigravity", "antigravity")],
+        knownKinds: ["claude-code", "antigravity"],
+      }),
+    );
     expect(p.canImport).toBe(true);
-  });
-
-  test("no warning on an API-key harness, or when the file has no pipeline", () => {
-    expect(plan(parsed(), local(agy({ antigravitySignIn: "api-key" }))).agents[0]!.warnings.map((x) => x.code)).not.toContain("antigravity-pipeline");
-    const noPipe = bundle([agent("a", { harness: { id: "antigravity", kind: "antigravity", label: "Antigravity" }, model: "gemini-4-neon" })]);
-    expect(plan(noPipe, local(agy())).agents[0]!.warnings.map((x) => x.code)).not.toContain("antigravity-pipeline");
-  });
-
-  test("no warning when the file has a pipeline but it doesn't use this Agent", () => {
-    const unused = bundle(
-      [
-        agent("a", { harness: { id: "antigravity", kind: "antigravity", label: "Antigravity" }, model: "gemini-4-neon" }),
-        agent("b", { harness: { id: "claude-code", kind: "claude-code", label: "Claude" }, model: "sonnet" }),
-      ],
-      [pipe("P", [stepJson("s1", "b")])],
-    );
-    const p = plan(unused, local(agy()));
-    expect(p.agents.find((x) => x.key === "a")!.warnings.map((x) => x.code)).not.toContain("antigravity-pipeline");
+    expect(p.agents.map((a) => [a.resolution, a.harnessId])).toEqual([
+      ["exact", "antigravity"],
+      ["exact", "antigravity"],
+    ]);
+    expect(p.agents.flatMap((a) => a.warnings)).toEqual([]);
+    expect(p.pipelines.flatMap((x) => x.warnings)).toEqual([]);
   });
 });

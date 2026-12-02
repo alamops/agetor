@@ -65,6 +65,7 @@ import {
   TASK_TYPES,
   branchPattern,
   defaultModeFor,
+  defaultModeForHarness,
   renderBranchTemplate,
   retainableEfforts,
   supportedEfforts,
@@ -225,12 +226,6 @@ import {
   dropAntigravitySession,
   sweepAntigravityLogs,
 } from "./antigravity-acp.ts";
-import {
-  antigravityDefaultMode,
-  antigravityGate,
-  antigravitySignInClass,
-  type AntigravityGateResult,
-} from "../shared/antigravity-gate.ts";
 import {
   dropOpencodeSession,
   opencodeSessionActive,
@@ -2905,15 +2900,6 @@ async function startTaskInner(
     return { error: `harness "${task.agent}" not found — pick another in the task's settings` };
   }
 
-  // Antigravity compliance gate (R2-R4): a Google-account harness runs only a
-  // person's turn, in an ask-a-person mode, on a Gemini model. Checked here, at
-  // the spawn point, so a task that drifted onto a refused combination (a class
-  // flip, a pipeline step) is stopped before any run row exists.
-  if (harness.kind === "antigravity") {
-    const gate = await antigravityGateResult(task);
-    if (!gate.ok) return { error: `${gate.error} ${gate.fix}`, code: gate.code };
-  }
-
   // M6: a worktree-isolated pipeline step task shares its parent's worktree
   // (D2, docs/plans/pipelines.md) — `launchStep` copies `worktreePath`/
   // `branch` straight from the parent row at insert time, and the parent's
@@ -3259,21 +3245,21 @@ async function startTaskInner(
 
       registerActiveRun(runId, taskId, fresh, agent);
       // A stored `null` mode doesn't spawn as a literal "auto" for every
-      // kind (Phase 8 review #3) — `buildCommand` resolves it via
-      // `defaultModeFor`, which is `yolo` for fx since
-      // `AGENT_OPTIONS.fx.modes[0]` is "Full access", not "auto". Mirror
-      // that same resolution here so the opening breadcrumb reports what
-      // actually launched. Persisted (and sent with its row id) so a stream
-      // resumed after a reconnect sees it exactly once, like the drift lines
-      // below. Each line takes its place in the run's queue right here, so
-      // they land in this order ahead of anything the run writes later, and
-      // the done handler is attached with nothing awaited since the run
-      // registered.
+      // kind (Phase 8 review #3) — `buildCommand` resolves it to the default:
+      // `yolo` for fx, since `AGENT_OPTIONS.fx.modes[0]` is "Full access", and
+      // for antigravity the default of the harness's sign-in class. Mirror
+      // that same resolution here (`defaultModeForHarness`) so the opening
+      // breadcrumb reports what actually launched. Persisted (and sent with
+      // its row id) so a stream resumed after a reconnect sees it exactly
+      // once, like the drift lines below. Each line takes its place in the
+      // run's queue right here, so they land in this order ahead of anything
+      // the run writes later, and the done handler is attached with nothing
+      // awaited since the run registered.
       const opening = [
         saveStatusLineQuietly(
           runId,
           taskId,
-          `started — ${prepared.note} — agent=${task.agent}, model=${task.model ?? "—"}, mode=${task.mode ?? defaultModeFor(harness.kind)}`,
+          `started — ${prepared.note} — agent=${task.agent}, model=${task.model ?? "—"}, mode=${task.mode ?? defaultModeForHarness(harness)}`,
         ),
         ...worktreeDriftStatusLines(task, prepared).map((line) => saveStatusLineQuietly(runId, taskId, line)),
         ...accountMoveNotes.map((line) => saveStatusLineQuietly(runId, taskId, line)),
@@ -7174,7 +7160,8 @@ export async function reconcileTaskSession(
   opts: { switchNow?: "manual" | "scheduled" } = {},
 ): Promise<void> {
   const beforeKind = (await resolveHarness(before.agent))?.kind ?? null;
-  const afterKind = (await resolveHarness(after.agent))?.kind ?? null;
+  const afterHarness = await resolveHarness(after.agent);
+  const afterKind = afterHarness?.kind ?? null;
   // Treat any harness id change as a session-killing event for claude — the
   // alias's HOME/env block changes, so the on-disk JSONL & login differ. Even
   // same-kind alias swaps (claude-work → claude-personal) need a fresh tmux.
@@ -7352,8 +7339,10 @@ export async function reconcileTaskSession(
       // RunPanel's `onAgentChange` already applies client-side. Same-kind
       // alias swaps keep the picks — those ids stay valid. The OpenCode
       // server option goes back to its default too (D-4).
-      if (afterKind && beforeKind !== afterKind) {
-        const nextMode = defaultModeFor(afterKind);
+      if (afterHarness && beforeKind !== afterKind) {
+        // The destination HARNESS's default, not just its kind's: an
+        // antigravity account's default follows its sign-in class.
+        const nextMode = defaultModeForHarness(afterHarness);
         await tasks.update(taskId, {
           mode: nextMode,
           model: null,
@@ -8914,7 +8903,7 @@ export async function cancelLiveRunOfTask(taskId: string): Promise<boolean> {
  */
 export type SendInputResult =
   | { delivered: true; runId: string; unresolvedRefs?: string[]; pending?: true }
-  | { delivered: false; reason: string; withheld?: true; savedToBacklog?: boolean; busy?: true; code?: string };
+  | { delivered: false; reason: string; withheld?: true; savedToBacklog?: boolean; busy?: true };
 
 /**
  * `SendInputResult.busy` — set ONLY by an idle-only send (`opts.onlyIfIdle`
@@ -8959,15 +8948,6 @@ function isIdleOnlyBusy(value: unknown): value is IdleOnlyBusy {
 /** A cursor follow-up minted a run and then killed it before the child
  *  was registered. Distinct from a `null` start-claim conflict. */
 type CursorTurnMiss = { declined: string };
-
-/** An Antigravity follow-up refused by the compliance gate before any run row
- *  was minted (`code` is the gate's code; the HTTP layer maps it to a status). */
-type AntigravityTurnRefusal = { declined: string; code: string };
-
-function isAntigravityTurnRefusal(value: unknown): value is AntigravityTurnRefusal {
-  return typeof value === "object" && value !== null && typeof (value as { declined?: unknown }).declined === "string"
-    && typeof (value as { code?: unknown }).code === "string";
-}
 
 function isCursorTurnMiss(value: unknown): value is CursorTurnMiss {
   return typeof value === "object" && value !== null && typeof (value as { declined?: unknown }).declined === "string"
@@ -9491,7 +9471,6 @@ async function sendInputInner(
   if (kind === "antigravity") {
     const result = await sendAntigravityTurn(row.task_id, line, onlyIfIdle);
     if (isIdleOnlyBusy(result)) return idleOnlyBusyResult();
-    if (isAntigravityTurnRefusal(result)) return { delivered: false, reason: result.declined, code: result.code };
     return result
       ? { delivered: true, runId: result, ...(unresolvedRefs.length ? { unresolvedRefs } : {}) }
       : {
@@ -10301,16 +10280,16 @@ async function drainGeminiQueue(taskId: string): Promise<void> {
 
 /**
  * Per-task queue of follow-up lines received while an antigravity turn is in
- * flight. Antigravity's CLI is one-shot per turn, so — exactly like
- * gemini/codex — we hold the message and spawn a fresh `--conversation <id>`
- * turn for it once the active turn resolves (`drainAntigravityQueue`, called from
+ * flight. Each turn is its own short-lived `agy acp` child, so — like
+ * gemini/codex — we hold the message and spawn a fresh turn that resumes the
+ * session once the active turn resolves (`drainAntigravityQueue`, called from
  * `attachDoneHandler`).
  */
 const antigravityTurnQueue = new Map<string, string[]>();
 
 /**
  * Send a follow-up to an antigravity task. Each follow-up is its own run row + its
- * own `agy --conversation <id>` turn (sequential-turn model, same as gemini/codex).
+ * own `agy acp` turn (sequential-turn model, same as gemini/codex).
  * When a turn is already running, the message is queued; otherwise it spawns
  * immediately. Returns the run id the message was attached to, or null on
  * lookup failure — or when `spawnAntigravityTurnNow` declined to mint a run
@@ -10320,7 +10299,7 @@ async function sendAntigravityTurn(
   taskId: string,
   line: string,
   onlyIfIdle = false,
-): Promise<string | IdleOnlyBusy | AntigravityTurnRefusal | null> {
+): Promise<string | IdleOnlyBusy | null> {
   // One read, then the idle-only check and the busy/idle decision with
   // nothing awaited in between (see `sendCodexTurn`).
   const snap = await readTaskSnapshot(taskId);
@@ -10329,10 +10308,6 @@ async function sendAntigravityTurn(
   // Idle-only send: refuse before the queue push / user event / spawn (see
   // `sendCodexTurn`).
   if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) return { busy: true };
-  // The compliance gate runs before the busy/idle split, so a refused line is
-  // neither queued nor recorded as a user bubble.
-  const refusal = await antigravityTurnRefusal(task);
-  if (refusal) return refusal;
   if (task.runId && active.has(task.runId)) {
     const q = antigravityTurnQueue.get(taskId) ?? [];
     q.push(line);
@@ -10348,21 +10323,14 @@ async function sendAntigravityTurn(
 }
 
 /**
- * Spawn a fresh antigravity turn that resumes the task's prior conversation via
- * `agy --conversation <id>`. New run row, new tmux session (the previous
- * turn's exited), prior conversation id carried forward.
+ * Spawn a fresh antigravity turn: a new run row and a new `agy acp` child (the
+ * previous turn's exited, and ACP has no tmux session), carrying the prior
+ * session id forward so the driver resumes the conversation over ACP.
  */
-async function spawnAntigravityTurnNow(
-  task: Task,
-  taskId: string,
-  line: string,
-): Promise<string | AntigravityTurnRefusal | null> {
+async function spawnAntigravityTurnNow(task: Task, taskId: string, line: string): Promise<string | null> {
   if (startingTaskIds.has(taskId)) return null;
   startingTaskIds.add(taskId);
   try {
-    // Gate before a run row is minted: a refusal leaves no trace but the message.
-    const refusal = await antigravityTurnRefusal(task);
-    if (refusal) return refusal;
     const priorSessionId = await lastSessionIdForTask(task, "antigravity_session_id");
     const cwd = task.worktreePath ?? task.workdir;
     const harness = await resolveHarness(task.agent);
@@ -10459,43 +10427,9 @@ async function drainAntigravityQueue(taskId: string): Promise<void> {
     return;
   }
   if (task.runId && active.has(task.runId)) return;
-  // A queued line was accepted when it was sent; if the task has since moved
-  // onto a harness the gate refuses (a class flip, a profile edit), drop the
-  // whole queue with a status line instead of starting a turn nobody may start.
-  const refusal = await antigravityTurnRefusal(task);
-  if (refusal) {
-    antigravityTurnQueue.delete(taskId);
-    if (task.runId) await saveStatusLineQuietly(task.runId, taskId, `queued message not sent: ${refusal.declined}`);
-    return;
-  }
   const next = q.shift();
   if (q.length === 0) antigravityTurnQueue.delete(taskId);
   if (next !== undefined) await spawnAntigravityTurnNow(task, taskId, next);
-}
-
-/**
- * The Antigravity compliance decision for a task as it would run right now
- * (`src/shared/antigravity-gate.ts`): its sign-in class from its harness
- * config, its effective mode and model, and who caused the turn. A step task
- * of a pipeline is a `pipeline` source, so a Google-account harness refuses it;
- * every other row-derived turn is a person's (the HTTP boundary refuses the
- * CLI caller before it gets here). Returns null when the turn may run.
- */
-async function antigravityGateResult(task: Task): Promise<AntigravityGateResult> {
-  const harness = await resolveHarness(task.agent);
-  if (!harness || harness.kind !== "antigravity") return { ok: true };
-  const cls = antigravitySignInClass(harness);
-  return antigravityGate(cls, {
-    source: task.pipelineParentId ? "pipeline" : "person",
-    mode: task.mode ?? antigravityDefaultMode(cls),
-    model: task.model ?? DEFAULT_MODEL.antigravity,
-  });
-}
-
-async function antigravityTurnRefusal(task: Task): Promise<AntigravityTurnRefusal | null> {
-  const gate = await antigravityGateResult(task);
-  if (gate.ok) return null;
-  return { declined: `${gate.error} ${gate.fix}`, code: gate.code };
 }
 
 /**
@@ -13362,7 +13296,7 @@ export function defaultEffortFor(kind: AgentKind, model: string, harnessId: stri
 export async function createTask(
   input: CreateTaskInput,
   internal: CreateTaskInternal = {},
-): Promise<{ task: Task } | { error: string; code?: string }> {
+): Promise<{ task: Task } | { error: string }> {
   // The prompt becomes the first run's user message: refuse the exact hidden
   // swap wrapper before any side effect (review S1).
   if (typeof input.prompt === "string" && isHiddenContinuationUserText(input.prompt)) {
@@ -13698,19 +13632,6 @@ export async function createTask(
     effort = input.effort;
   } else {
     effort = defaultEffortFor(kind, model, harness.id);
-  }
-
-  // Antigravity compliance (R3, R4): a Google-account harness is created only
-  // with an ask-a-person mode and a Gemini model, whoever the caller is. The
-  // CLI-token refusal (R2) lives at the HTTP boundary.
-  if (kind === "antigravity") {
-    const cls = antigravitySignInClass(harness);
-    const gate = antigravityGate(cls, {
-      source: "person",
-      mode: defaultsProfile ? defaultsProfile.mode : (input.mode ?? null),
-      model,
-    });
-    if (!gate.ok) return { error: `${gate.error} ${gate.fix}`, code: gate.code };
   }
 
   // Validate taskType against the known set so a bogus value can't poison

@@ -83,7 +83,7 @@ export function TaskLaunchPickers({
     harnesses, stacks, availableHarnesses, agents, agent, selectedStatus,
     effectiveAgent, effectiveStatus, effectiveStackFallback, effectiveLaunchable,
     mode, model, models, effort, efforts, speed, maxMode, speedOptions, maxModeAvailable,
-    kind, modes, codeVariants, primaryMode,
+    kind, modes, codeVariants, codeMode, primaryMode,
     agentProfileId, profiles, selectedProfile,
     withPipelines, pipelines, pipelinesLoaded, pipelinesLoading, pipelinesError,
     pipelineId, selectedPipeline, pipelineState, pipelineProblem, pipelineStartProfile,
@@ -332,12 +332,14 @@ export function TaskLaunchPickers({
   const speedShown = !selectedProfile && !selectedPipeline && showsSpeedPicker(speedOptions, speed);
   const maxModeShown = !selectedProfile && !selectedPipeline && kind === "cursor" && (maxModeAvailable || maxMode);
   // Plan is announced too: Code is the default, so a Plan pick must not hide
-  // behind a closed More options.
+  // behind a closed More options. Antigravity's default follows the account's
+  // sign-in class (`codeMode`), not the kind.
+  const defaultMode = kind === "antigravity" ? codeMode : defaultModeFor(kind);
   const variantLabel = !modeShown
     ? null
     : primaryMode === "plan"
       ? "Plan"
-      : variantsShown && mode !== defaultModeFor(kind)
+      : variantsShown && mode !== defaultMode
         ? (modes.find((m) => m.id === mode)?.label ?? mode)
         : null;
   const notes = moreOptionsNotes({
