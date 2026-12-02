@@ -12,6 +12,7 @@ const acp = await import("./antigravity-acp.ts");
 const interactions = await import("./interactions.ts");
 const { AGY_INTERNAL_FLAGS } = await import("../shared/antigravity-gate.ts");
 const { parseHandoff } = await import("../shared/pipeline.ts");
+const { FX_USAGE_STATUS_PREFIX } = await import("../shared/types.ts");
 
 const STUB = path.resolve(import.meta.dir, "fixtures/antigravity/agy-acp-stub.ts");
 const work = mkdtempSync("/tmp/agt-agy-acp-work-");
@@ -52,6 +53,8 @@ interface TurnOpts {
   resume?: string;
   env?: Record<string, string>;
   argv?: string[];
+  /** The driver's optional launch hooks and flags. */
+  extra?: Partial<import("./antigravity-acp.ts").AntigravityAcpLaunch>;
 }
 
 function launch(o: TurnOpts = {}) {
@@ -75,6 +78,7 @@ function launch(o: TurnOpts = {}) {
     ...(o.resume ? { resumeSessionId: o.resume } : {}),
     onChunk: (stream, data, uuid) => chunks.push({ stream, data, ...(uuid ? { uuid } : {}) }),
     onSessionId: (id) => sessionIds.push(id),
+    ...o.extra,
   });
   return { agent, chunks, sessionIds, log, taskId };
 }
@@ -98,7 +102,7 @@ async function waitFor<T>(fn: () => T | undefined | null | false, ms = 5000): Pr
 }
 
 describe("handshake order and capabilities (C1)", () => {
-  test("initialize (no elicitation) → session/new → set_mode → set_model → prompt, then exit 0", async () => {
+  test("initialize (no elicitation without a question handler) → session/new → set_mode → set_model → prompt, then exit 0", async () => {
     const r = await runTurn();
     expect(r.code).toBe(0);
     expect(r.methods).toEqual(["initialize", "session/new", "session/set_mode", "session/set_model", "session/prompt"]);
@@ -373,9 +377,15 @@ describe("event mapping", () => {
     ]);
   });
 
-  test("usage_update and unknown updates produce nothing", async () => {
+  test("usage_update becomes one context-chip row (`used: 0` draws none); unknown updates produce nothing", async () => {
     const r = await runTurn({ prompt: "__stub_noise__" });
-    expect(r.chunks.map((c) => c.stream).sort()).toEqual(["assistant", "thinking"]);
+    expect(r.chunks.map((c) => c.stream).sort()).toEqual(["assistant", "status", "thinking"]);
+    const row = r.chunks.find((c) => c.stream === "status")!;
+    expect(row.data.startsWith(FX_USAGE_STATUS_PREFIX)).toBe(true);
+    expect(JSON.parse(row.data.slice(FX_USAGE_STATUS_PREFIX.length))).toEqual({ used: 10, size: 1000 });
+    expect(row.uuid).toMatch(/^antigravity:acp:\d+$/);
+    // The row doesn't split the message around it.
+    expect(r.chunks.filter((c) => c.stream === "assistant")).toHaveLength(1);
   });
 
   test("the stub's handoff, split mid-token across chunks, lands as one assistant row naming the next step", async () => {
@@ -405,6 +415,10 @@ describe("event mapping", () => {
   });
 
   test("any other agent→client request is answered -32601", async () => {
+    // Elicitation too, when no question handler is wired.
+    const asked = await runTurn({ prompt: "__stub_elicit__" });
+    expect(asked.code).toBe(0);
+    expect(asked.log.calls().find((c) => c.method === "client-reply:elicitation/create")!.params.error.code).toBe(-32601);
     const r = await runTurn({ prompt: "__stub_request__" });
     expect(r.code).toBe(0);
     const reply = r.log.calls().find((c) => c.method === "client-reply:fs/read_text_file")!.params;
@@ -533,6 +547,553 @@ describe("permission cards", () => {
     expect(body.length).toBeGreaterThan(200);
     expect(body).not.toMatch(/setTimeout|setInterval/);
     expect(body).not.toMatch(/allow_once|allow_always|optionId:\s*"/);
+  });
+});
+
+type Launch = import("./antigravity-acp.ts").AntigravityAcpLaunch;
+type Elicitation = import("./antigravity-acp.ts").AntigravityElicitation;
+type ElicitationReply = import("./antigravity-acp.ts").AntigravityElicitationReply;
+type SubagentEvent = import("./antigravity-acp.ts").AntigravitySubagentEvent;
+
+const elicitReply = (r: { log: ReturnType<typeof stubLog> }) =>
+  r.log.calls().find((c) => c.method === "client-reply:elicitation/create")?.params;
+
+/** A question handler that answers with `reply` and keeps what it was asked. */
+function answering(reply: ElicitationReply) {
+  const asked: Elicitation[] = [];
+  const onQuestion = async (q: Elicitation): Promise<ElicitationReply> => {
+    asked.push(q);
+    return reply;
+  };
+  return { asked, onQuestion };
+}
+
+describe("elicitation (question forms)", () => {
+  const yesNo = [
+    { value: "true", label: "Yes" },
+    { value: "false", label: "No" },
+  ];
+
+  test("an enum, a boolean and a string become three fields; an accept is replied with its content", async () => {
+    const content = { color: "blue", tests: true, name: "x" };
+    const q = answering({ action: "accept", content });
+    const r = await runTurn({ prompt: "__stub_elicit_mixed__", extra: { onQuestion: q.onQuestion } });
+    expect(r.code).toBe(0);
+    expect(r.log.calls()[0]!.params.clientCapabilities.elicitation).toEqual({ form: {} });
+    expect(q.asked).toHaveLength(1);
+    expect(q.asked[0]!.message).toBe("The agent has a question.");
+    expect(typeof q.asked[0]!.requestId).toBe("string");
+    expect(q.asked[0]!.fields).toEqual([
+      {
+        key: "color",
+        question: "Which color should I use?",
+        multiple: false,
+        custom: false,
+        options: [
+          { value: "red", label: "red" },
+          { value: "blue", label: "blue" },
+        ],
+        type: "string",
+      },
+      { key: "tests", question: "Write tests?", multiple: false, custom: false, options: yesNo, type: "boolean" },
+      { key: "name", question: "name", multiple: false, custom: true, options: [], type: "string" },
+    ]);
+    expect(elicitReply(r)!.result).toEqual({ action: "accept", content });
+    // The turn went on with the answer.
+    expect(text(r.chunks, "assistant").join("")).toContain('"color":"blue"');
+  });
+
+  test("agy's shape: oneOf / items.anyOf give the options, and each `<q>_other` folds into its question", async () => {
+    const q = answering({ action: "accept", content: { q1: ["1"], q2: "1" } });
+    const r = await runTurn({ prompt: "__stub_elicit_multi__", extra: { onQuestion: q.onQuestion } });
+    expect(r.code).toBe(0);
+    expect(q.asked[0]!.fields).toEqual([
+      {
+        key: "q1",
+        question: "Which colors do you like?",
+        otherKey: "q1_other",
+        multiple: true,
+        custom: true,
+        options: [
+          { value: "1", label: "Red" },
+          { value: "2", label: "Blue" },
+        ],
+        type: "array",
+      },
+      {
+        key: "q2",
+        question: "Which size?",
+        otherKey: "q2_other",
+        multiple: false,
+        custom: true,
+        options: [
+          { value: "1", label: "Small" },
+          { value: "2", label: "Large" },
+        ],
+        type: "string",
+      },
+    ]);
+    expect(elicitReply(r)!.result).toEqual({ action: "accept", content: { q1: ["1"], q2: "1" } });
+  });
+
+  test("a dismissed card replies cancel and a refusal replies decline; the turn goes on either way", async () => {
+    for (const action of ["cancel", "decline"] as const) {
+      const r = await runTurn({ prompt: "__stub_elicit__", extra: { onQuestion: answering({ action }).onQuestion } });
+      expect(r.code).toBe(0);
+      expect(elicitReply(r)!.result).toEqual({ action });
+    }
+  });
+
+  test("a form that can't be shown is declined with a status line, and no card is asked for", async () => {
+    const q = answering({ action: "cancel" });
+    const r = await runTurn({ prompt: "__stub_elicit_nested__", extra: { onQuestion: q.onQuestion } });
+    expect(r.code).toBe(0);
+    expect(q.asked).toHaveLength(0);
+    expect(elicitReply(r)!.result).toEqual({ action: "decline" });
+    expect(text(r.chunks, "status")).toContain(
+      "Antigravity asked a question in a form that can't be shown here; it was declined.",
+    );
+  });
+
+  test("a message over the cap declines the form with a status line", async () => {
+    const q = answering({ action: "cancel" });
+    const r = await runTurn({ prompt: "__stub_elicit_long_message__", extra: { onQuestion: q.onQuestion } });
+    expect(r.code).toBe(0);
+    expect(q.asked).toHaveLength(0);
+    expect(elicitReply(r)!.result).toEqual({ action: "decline" });
+    expect(text(r.chunks, "status")).toContain(
+      "Antigravity asked a question in a form that can't be shown here; it was declined.",
+    );
+  });
+
+  test("each part of a form is shown at its cap and refused one past it", () => {
+    const s = (n: number) => "x".repeat(n);
+    const shown = (properties: Record<string, unknown>) =>
+      acp.__testing.elicitationFields({ type: "object", properties }) !== null;
+    const one = (option: Record<string, unknown>) => ({ q: { type: "string", oneOf: [option] } });
+    const many = (n: number) => Array.from({ length: n }, (_, i) => ({ const: `v${i}`, title: `l${i}` }));
+    const parts: Array<[string, number, (n: number) => Record<string, unknown>]> = [
+      ["options", 50, (n) => ({ q: { type: "string", oneOf: many(n) } })],
+      ["multi-select options", 50, (n) => ({ q: { type: "array", items: { anyOf: many(n) } } })],
+      ["enum values", 500, (n) => ({ q: { type: "string", enum: [s(n)] } })],
+      ["option value", 500, (n) => one({ const: s(n), title: "l" })],
+      ["option label", 500, (n) => one({ const: "v", title: s(n) })],
+      ["option description", 4_000, (n) => one({ const: "v", title: "l", description: s(n) })],
+      ["question title", 4_000, (n) => ({ q: { type: "string", title: s(n) } })],
+      ["key", 500, (n) => ({ [s(n)]: { type: "string", title: "t" } })],
+    ];
+    for (const [part, cap, build] of parts) {
+      expect({ part, atCap: shown(build(cap)), past: shown(build(cap + 1)) }).toEqual({ part, atCap: true, past: false });
+    }
+  });
+
+  test("a handler that throws or rejects cancels the question with a status line", async () => {
+    const handlers: Array<NonNullable<Launch["onQuestion"]>> = [
+      () => {
+        throw new Error("no card");
+      },
+      () => Promise.reject(new Error("no card")),
+    ];
+    for (const onQuestion of handlers) {
+      const r = await runTurn({ prompt: "__stub_elicit__", extra: { onQuestion } });
+      expect(r.code).toBe(0);
+      expect(elicitReply(r)!.result).toEqual({ action: "cancel" });
+      expect(text(r.chunks, "status").join("\n")).toContain("the card could not be shown");
+    }
+  });
+
+  /** The real card registry, so ending the turn has a card to clear. */
+  function cardHandler(taskIdOf: () => string) {
+    const ids: string[] = [];
+    const onQuestion: NonNullable<Launch["onQuestion"]> = (elicitation) => {
+      const card = interactions.registerAntigravityAskQuestions({ taskId: taskIdOf(), runId: "r-card", elicitation });
+      ids.push(card.id);
+      return card.answer;
+    };
+    return { ids, onQuestion };
+  }
+  const openCards = (taskId: string) => interactions.listPendingForTask(taskId).filter((c) => c.kind === "ask_questions");
+
+  test("a card answered through the registry reaches agy as an accept", async () => {
+    let taskId = "";
+    const h = cardHandler(() => taskId);
+    const r = launch({ prompt: "__stub_elicit__", extra: { onQuestion: h.onQuestion } });
+    taskId = r.taskId;
+    await waitFor(() => openCards(r.taskId).length === 1);
+    expect(interactions.answerAntigravityAsk(h.ids[0]!, { answers: [{ selected: ["Blue"] }] })).toEqual({ ok: true });
+    expect(await r.agent.done).toBe(0);
+    expect(elicitReply(r)!.result).toEqual({ action: "accept", content: { q1: "2" } });
+  });
+
+  test("Stop while a card waits replies cancel, clears the card and ends the turn", async () => {
+    let taskId = "";
+    const h = cardHandler(() => taskId);
+    const r = launch({ prompt: "__stub_elicit__", extra: { onQuestion: h.onQuestion } });
+    taskId = r.taskId;
+    await waitFor(() => openCards(r.taskId).length === 1);
+    r.agent.kill();
+    expect(openCards(r.taskId)).toHaveLength(0);
+    expect(await r.agent.done).toBe(1);
+    await waitFor(() => elicitReply(r));
+    expect(elicitReply(r)!.result).toEqual({ action: "cancel" });
+    // Replied before the cancel notification, and only once.
+    const methods = r.log.calls().map((c) => c.method);
+    expect(methods.filter((m) => m === "client-reply:elicitation/create")).toHaveLength(1);
+    expect(methods).toContain("session/cancel");
+  });
+
+  test("a turn that fails while a card waits replies cancel even if the handler never settles", async () => {
+    // The second prompt is acknowledged and then errors: the turn fails with
+    // the question still open, without any Stop.
+    const r = launch({
+      prompt: "__stub_elicit__",
+      scenario: "steer-late-error",
+      extra: { onQuestion: () => new Promise<ElicitationReply>(() => {}) },
+    });
+    await waitFor(() => r.log.calls().some((c) => c.method === "session/prompt"));
+    await waitFor(() => r.chunks.some((c) => c.stream === "tool_use"));
+    expect(await r.agent.steer("never mind")).toBe(true);
+    expect(await r.agent.done).toBe(1);
+    await waitFor(() => elicitReply(r));
+    expect(elicitReply(r)!.result).toEqual({ action: "cancel" });
+  });
+
+  test("which schemas map to a form, and which don't", () => {
+    const fields = acp.__testing.elicitationFields;
+    const choice = { type: "string", oneOf: [{ const: "1", title: "A", description: "first" }] };
+    const form = (properties: Record<string, unknown>) => fields({ type: "object", properties });
+    // The limit counts questions: eight with their `_other` strings fit, nine don't.
+    const questions = (n: number) =>
+      Object.fromEntries(
+        Array.from({ length: n }, (_, i) => [
+          [`q${i}`, choice],
+          [`q${i}_other`, { type: "string" }],
+        ]).flat(),
+      );
+    expect(form(questions(8))).toHaveLength(8);
+    expect(form(questions(9))).toBeNull();
+    expect(form({ q1: choice })![0]!.options).toEqual([{ value: "1", label: "A", description: "first" }]);
+    expect(form({ n: { type: "integer" } })).toEqual([
+      { key: "n", question: "n", multiple: false, custom: true, options: [], type: "integer" },
+    ]);
+    // `_other` with no choice question beside it is a question of its own.
+    expect(form({ reason_other: { type: "string" } })!.map((f) => f.key)).toEqual(["reason_other"]);
+    expect(form({ a: { type: "string" }, a_other: { type: "string" } })!.map((f) => f.key)).toEqual(["a", "a_other"]);
+    for (const bad of [
+      { type: "object", properties: {} },
+      { type: "array", properties: { q1: choice } },
+      { type: "object" },
+      { type: "object", properties: { q: { type: "object" } } },
+      { type: "object", properties: { q: { type: "array", items: { type: "string" } } } },
+      { type: "object", properties: { q: { type: "array" } } },
+      { type: "object", properties: { q: {} } },
+      { type: "object", properties: { q: { type: "string", enum: [] } } },
+      { type: "object", properties: { q: { type: "string", anyOf: [{ type: "string" }, { type: "null" }] } } },
+      { type: "object", properties: { q: "string" } },
+      null,
+    ]) {
+      expect({ bad, fields: fields(bad) }).toEqual({ bad, fields: null });
+    }
+  });
+});
+
+describe("steering", () => {
+  const prompts = (r: { log: ReturnType<typeof stubLog> }) =>
+    r.log.calls().filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text as string);
+
+  /** A turn waiting in the stub for a follow-up, with its dropped steers. */
+  async function steerable(o: { prompt?: string; scenario?: string } = {}) {
+    const dropped: string[][] = [];
+    const order: string[] = [];
+    const r = launch({
+      prompt: o.prompt ?? "__stub_steerable__",
+      scenario: o.scenario,
+      extra: {
+        onSteerDropped: (texts) => {
+          dropped.push(texts);
+          order.push("dropped");
+        },
+      },
+    });
+    void r.agent.done.then(() => order.push("done"));
+    await waitFor(() => r.log.calls().some((c) => c.method === "session/prompt"));
+    return { ...r, dropped, order };
+  }
+
+  test("a follow-up mid-turn is acknowledged, and the turn ends once with both outputs", async () => {
+    const r = await steerable();
+    expect(await r.agent.steer("stop counting")).toBe(true);
+    expect(await r.agent.done).toBe(0);
+    expect(prompts(r)).toEqual(["__stub_steerable__", "stop counting"]);
+    // One message: the acknowledging reply neither ended nor split it.
+    expect(text(r.chunks, "assistant")).toEqual(["counting 1 2 3 done counting\n\nSTEERED: stop counting"]);
+    expect(r.dropped).toEqual([]);
+    for (const m of r.log.calls().map((c) => c.method)) expect(acp.ALLOWED_OUTGOING_METHODS.has(m)).toBe(true);
+  });
+
+  test("two follow-ups: each is acknowledged and the last reply ends the turn", async () => {
+    const r = await steerable({ prompt: "__stub_steerable__[2]" });
+    const first = r.agent.steer("one");
+    const second = r.agent.steer("two");
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    expect(await r.agent.done).toBe(0);
+    expect(text(r.chunks, "assistant").join("")).toContain("STEERED: one\n\nSTEERED: two");
+    expect(r.dropped).toEqual([]);
+  });
+
+  test("nothing is sent for a steer with no turn to steer, an empty text or an oversized one", async () => {
+    const early = launch({ prompt: "__stub_hang__" });
+    expect(await early.agent.steer("too early")).toBe(false);
+    await waitFor(() => early.log.calls().some((c) => c.method === "session/prompt"));
+    expect(await early.agent.steer("")).toBe(false);
+    expect(await early.agent.steer("x".repeat(64 * 1024 + 1))).toBe(false);
+    early.agent.kill();
+    expect(await early.agent.steer("after stop")).toBe(false);
+    expect(await early.agent.done).toBe(1);
+    expect(prompts(early)).toEqual(["__stub_hang__"]);
+
+    const done = await runTurn();
+    expect(await done.agent.steer("after the turn")).toBe(false);
+    expect(prompts(done)).toEqual(["hello"]);
+  });
+
+  test("a refused steer resolves false and the turn completes", async () => {
+    const r = await steerable({ scenario: "steer-error" });
+    expect(await r.agent.steer("no")).toBe(false);
+    expect(await r.agent.done).toBe(0);
+    expect(r.dropped).toEqual([]);
+  });
+
+  test("an ignored steer: the turn's own reply still ends it, and the line comes back before `done`", async () => {
+    const r = await steerable({ scenario: "steer-ignore" });
+    void r.agent.steer("hello?").then((ok) => r.order.push(`steer:${ok}`));
+    expect(await r.agent.done).toBe(0);
+    expect(r.order).toEqual(["steer:false", "done"]);
+    expect(r.dropped).toEqual([]);
+  });
+
+  test("a late acknowledgement is still one: the turn runs on and the line isn't handed back", async () => {
+    const r = await steerable({ scenario: "steer-late-ack" });
+    // Any deadline the driver arms for this steer runs out long before agy answers.
+    const realSetTimeout = globalThis.setTimeout;
+    globalThis.setTimeout = ((fn: () => void) => realSetTimeout(fn, 20)) as unknown as typeof setTimeout;
+    let pending: Promise<boolean>;
+    try {
+      pending = r.agent.steer("late");
+    } finally {
+      globalThis.setTimeout = realSetTimeout;
+    }
+    expect(await pending).toBe(true);
+    expect(await r.agent.done).toBe(0);
+    expect(text(r.chunks, "assistant").join("")).toContain("done counting\n\nSTEERED: late");
+    expect(r.dropped).toEqual([]);
+  });
+
+  test("an acknowledged steer lost with the child is reported dropped, before `done` resolves", async () => {
+    const r = await steerable({ scenario: "steer-exit" });
+    expect(await r.agent.steer("lost")).toBe(true);
+    await r.agent.done;
+    expect(r.dropped).toEqual([["lost"]]);
+    expect(r.order).toEqual(["dropped", "done"]);
+  });
+
+  test("an error on an acknowledged steer fails the turn and reports it dropped", async () => {
+    const r = await steerable({ scenario: "steer-late-error" });
+    expect(await r.agent.steer("lost")).toBe(true);
+    expect(await r.agent.done).toBe(1);
+    expect(text(r.chunks, "stderr").join("\n")).toContain("the second prompt failed");
+    expect(r.dropped).toEqual([["lost"]]);
+  });
+
+  test("Stop after an acknowledged steer reports it dropped", async () => {
+    const r = await steerable({ prompt: "__stub_hang__" });
+    expect(await r.agent.steer("then stop")).toBe(true);
+    r.agent.kill();
+    expect(await r.agent.done).toBe(1);
+    expect(r.dropped).toEqual([["then stop"]]);
+  });
+
+  test("Stop with a steer still pending resolves it false before `done`, and doesn't report it twice", async () => {
+    const r = await steerable({ prompt: "__stub_hang__", scenario: "steer-ignore" });
+    const pending = r.agent.steer("pending");
+    void pending.then((ok) => r.order.push(`steer:${ok}`));
+    await waitFor(() => prompts(r).length === 2);
+    r.agent.kill();
+    expect(await r.agent.done).toBe(1);
+    expect(r.order).toEqual(["steer:false", "done"]);
+    expect(r.dropped).toEqual([]);
+  });
+});
+
+describe("tier", () => {
+  test("the session's tier name is reported once, on a new and on a resumed session", async () => {
+    for (const resume of [undefined, "stub-old-tier"]) {
+      const tiers: string[] = [];
+      const r = await runTurn({
+        scenario: "tier=Google AI Pro",
+        ...(resume ? { resume } : {}),
+        extra: { onTier: (t) => tiers.push(t) },
+      });
+      expect(r.code).toBe(0);
+      expect(tiers).toEqual(["Google AI Pro"]);
+    }
+  });
+
+  test("a session with no tier reports nothing, and a throwing handler doesn't fail the turn", async () => {
+    const tiers: string[] = [];
+    expect((await runTurn({ extra: { onTier: (t) => tiers.push(t) } })).code).toBe(0);
+    expect(tiers).toEqual([]);
+    const r = await runTurn({
+      scenario: "tier=free",
+      extra: {
+        onTier: () => {
+          throw new Error("boom");
+        },
+      },
+    });
+    expect(r.code).toBe(0);
+  });
+});
+
+describe("the default model isn't offered", () => {
+  const MODELS = "models=gemini-4-hydrogen-high,gemini-3.1-pro-high,current=gemini-3.1-pro-high";
+  const line = (current: string) =>
+    `Antigravity doesn't offer the default model "gemini-4-neon-high" on this account; running the session's current model "${current}".`;
+  const modelCalls = (methods: string[]) => methods.filter((m) => m === "session/set_model" || m === "session/set_config_option");
+
+  test("with no stored model the session's current model runs, with a status line; the tier changes nothing", async () => {
+    for (const scenario of [MODELS, `${MODELS},tier=free`]) {
+      const r = await runTurn({ scenario, extra: { modelIsDefault: true } });
+      expect(r.code).toBe(0);
+      expect(modelCalls(r.methods)).toEqual([]);
+      expect(r.methods).toContain("session/prompt");
+      expect(text(r.chunks, "status")).toContain(line("gemini-3.1-pro-high"));
+    }
+  });
+
+  test("a model offered only through configOptions falls back to its current value", async () => {
+    const r = await runTurn({ scenario: "config-models,models=gemini-3.1-pro-high", extra: { modelIsDefault: true } });
+    expect(r.code).toBe(0);
+    expect(modelCalls(r.methods)).toEqual([]);
+    expect(text(r.chunks, "status")).toContain(line("gemini-3.1-pro-high"));
+  });
+
+  test("with no model list, a refused default falls back to the named current model", async () => {
+    const r = await runTurn({
+      scenario: "no-models,current=gemini-3.1-pro-high,set-model-fail",
+      extra: { modelIsDefault: true },
+    });
+    expect(r.code).toBe(0);
+    expect(r.methods).toContain("session/prompt");
+    expect(text(r.chunks, "status")).toContain(line("gemini-3.1-pro-high"));
+  });
+
+  test("a picked model, or a session naming no current model, still fails closed", async () => {
+    const rows = [
+      { scenario: MODELS, modelIsDefault: false },
+      { scenario: "models=gemini-3.1-pro-high,no-current", modelIsDefault: true },
+      { scenario: "no-models,current=gemini-3.1-pro-high,set-model-fail", modelIsDefault: false },
+      { scenario: "no-models,set-model-fail", modelIsDefault: true },
+    ];
+    for (const { scenario, modelIsDefault } of rows) {
+      const r = await runTurn({ scenario, extra: { modelIsDefault } });
+      expect({ scenario, code: r.code }).toEqual({ scenario, code: 1 });
+      expect(r.methods).not.toContain("session/prompt");
+      expect(text(r.chunks, "status").join("\n")).not.toContain("running the session's current model");
+    }
+  });
+
+  test("an offered default is set as usual, with no line", async () => {
+    const r = await runTurn({ extra: { modelIsDefault: true } });
+    expect(r.methods).toContain("session/set_model");
+    expect(text(r.chunks, "status")).toEqual([]);
+  });
+});
+
+describe("agy's own subagents", () => {
+  /** Subagent events, interleaved with the chunk streams in arrival order. */
+  function track() {
+    const events: SubagentEvent[] = [];
+    const timeline: string[] = [];
+    const extra: TurnOpts["extra"] = {
+      onSubagent: (e) => {
+        events.push(e);
+        timeline.push(e.phase);
+      },
+      onChunk: (stream) => timeline.push(stream),
+    };
+    return { events, timeline, extra };
+  }
+  const started: SubagentEvent = {
+    phase: "started",
+    toolCallId: "tc-sub",
+    title: "File Reader",
+    prompt: "Read note.txt and return its contents.",
+  };
+
+  test("a launch starts one; its `completed` update only acknowledges it, and the turn's end finishes it", async () => {
+    for (const o of [{ prompt: "__stub_subagent__" }, { scenario: "subagent" }]) {
+      const t = track();
+      const r = launch({ ...o, extra: t.extra });
+      void r.agent.done.then(() => t.timeline.push("done"));
+      expect(await r.agent.done).toBe(0);
+      expect(t.events).toEqual([started, { phase: "finished", toolCallId: "tc-sub", status: "completed" }]);
+      // Finished after the answer that followed the launch, and before `done`.
+      expect(t.timeline.indexOf("finished")).toBeGreaterThan(t.timeline.indexOf("assistant"));
+      expect(t.timeline.indexOf("finished")).toBeLessThan(t.timeline.indexOf("done"));
+    }
+  });
+
+  test("a failed launch finishes at once, once", async () => {
+    const t = track();
+    const r = await runTurn({ prompt: "__stub_subagent_fail__", extra: t.extra });
+    expect(r.code).toBe(0);
+    expect(t.events).toEqual([started, { phase: "finished", toolCallId: "tc-sub", status: "failed" }]);
+    expect(t.timeline.indexOf("finished")).toBeLessThan(t.timeline.indexOf("assistant"));
+  });
+
+  test("a stopped turn finishes it as failed", async () => {
+    const t = track();
+    const r = launch({ prompt: "__stub_subagent__ __stub_steerable__", extra: t.extra });
+    await waitFor(() => t.events.length === 1);
+    r.agent.kill();
+    expect(await r.agent.done).toBe(1);
+    expect(t.events[1]).toEqual({ phase: "finished", toolCallId: "tc-sub", status: "failed" });
+  });
+
+  test("a long title and prompt are cut, never through a surrogate pair", async () => {
+    const t = track();
+    await runTurn({ prompt: "__stub_subagent_long__", extra: t.extra });
+    expect(t.events[0]).toEqual({
+      phase: "started",
+      toolCallId: "tc-sub",
+      title: `${"r".repeat(99)}...`,
+      prompt: `${"p".repeat(100 * 1024)}...`,
+    });
+  });
+
+  test("an ordinary tool call is not a subagent", async () => {
+    const t = track();
+    await runTurn({ prompt: "__stub_tool__", extra: t.extra });
+    expect(t.events).toEqual([]);
+  });
+});
+
+describe("a turn that ends silently after a rejection", () => {
+  const LINE = "A permission was rejected, and Antigravity ended the turn without a reply.";
+  async function answered(prompt: string, optionId: string) {
+    const r = launch({ prompt });
+    const card = await waitFor(() => interactions.listPendingForTask(r.taskId).find((c) => c.kind === "fx_permission"));
+    interactions.answerFxPermission(card.id, { optionId });
+    expect(await r.agent.done).toBe(0);
+    return text(r.chunks, "status");
+  }
+
+  test("says so; not after an allow, and not when the agent replied", async () => {
+    expect(await answered("__stub_silent_reject__", "reject_once")).toEqual([LINE]);
+    expect(await answered("__stub_silent_reject__", "allow_once")).toEqual([]);
+    expect(await answered("__stub_permission__", "reject_once")).toEqual([]);
   });
 });
 

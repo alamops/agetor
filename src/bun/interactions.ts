@@ -10,6 +10,11 @@ import { questionText } from "../shared/cursor-ask.ts";
 import { noteDecorationChanged } from "./task-decoration-rev.ts";
 import { redactPaneSecrets } from "./claude-prompt-screens.ts";
 import type { RunEvent } from "../shared/types.ts";
+import type {
+  AntigravityAskField,
+  AntigravityElicitation,
+  AntigravityElicitationReply,
+} from "./antigravity-acp.ts";
 
 /**
  * In-process registry for user interactions an agent needs to drive through
@@ -84,8 +89,8 @@ export interface AskQuestion {
    *  `Chat about this`), where typed characters would act as hotkeys; absent
    *  means unknown / the normal layout. */
   hasTypeRow?: boolean;
-  /** OpenCode cards only: whether this field accepts typed free text next to
-   *  (or instead of) its options. Absent on every other source. */
+  /** OpenCode and Antigravity form cards: whether this field accepts typed free
+   *  text next to (or instead of) its options. Absent on every other source. */
   allowCustom?: boolean;
 }
 
@@ -109,8 +114,10 @@ export interface AskQuestionsRequest {
    * ACP `cursor/ask_question` awaiter: the answer route resolves the promise
    * instead of sending keys. `"opencode"` is an OpenCode v2 form: the answer
    * route resolves the driver's awaiter and the driver replies to the server.
+   * `"antigravity"` is an `agy` ACP elicitation form: the same shape, answered
+   * back to the driver's awaiter as the elicitation reply.
    */
-  source?: "scraper" | "cursor" | "opencode";
+  source?: "scraper" | "cursor" | "opencode" | "antigravity";
   /** Cursor tool title (`args.title`). Omitted when the call set none. */
   title?: string;
   /** Raw Cursor tool-call id. Stored for the row key; never a URL segment. */
@@ -127,10 +134,11 @@ export interface AskQuestionsRequest {
   /** Pane fingerprint — used by the scraper for two-tick stability, dup
    *  suppression, and auto-cancel when the modal leaves the pane. */
   fingerprint?: string;
-  /** OpenCode cards only: true when at least one field takes typed free text
-   *  (each question carries its own `allowCustom`). */
+  /** Form cards (OpenCode, Antigravity): true when at least one field takes
+   *  typed free text (each question carries its own `allowCustom`). */
   allowCustom?: boolean;
-  /** OpenCode cards only: Skip may carry a reason the user types. */
+  /** OpenCode cards only: Skip may carry a reason the user types. An
+   *  Antigravity card sets it `false`: an elicitation reply has no words. */
   allowReason?: boolean;
 }
 
@@ -385,6 +393,13 @@ interface AskQuestionsEntry {
     resolve: (answer: OpencodeAskAnswer) => void;
     answer: Promise<OpencodeAskAnswer>;
   };
+  /** Antigravity cards only. `key` is the `antigravityAskByRequest` index key. */
+  antigravity?: {
+    key: string;
+    fields: AntigravityAskField[];
+    resolve: (reply: AntigravityElicitationReply) => void;
+    answer: Promise<AntigravityElicitationReply>;
+  };
 }
 interface TmuxPromptEntry {
   req: TmuxPromptRequest;
@@ -421,6 +436,11 @@ function opencodeKey(taskId: string, serverId: string): string {
   return `${taskId}\0${serverId}`;
 }
 
+/** `taskId + runId + elicitation request id` → ask card id. The run is part of
+ *  the key because each turn is its own `agy acp` child, whose JSON-RPC ids
+ *  start again at 1. */
+const antigravityAskByRequest = new Map<string, string>();
+
 /** Every removal of a permission card goes through here so the OpenCode
  *  request index never outlives its card. */
 function deleteFxPermission(id: string, entry: FxPermissionEntry): void {
@@ -428,10 +448,11 @@ function deleteFxPermission(id: string, entry: FxPermissionEntry): void {
   if (entry.opencode) opencodePermByRequest.delete(entry.opencode.key);
 }
 
-/** Same for ask cards and the OpenCode form index. */
+/** Same for ask cards and the OpenCode and Antigravity request indexes. */
 function deleteAskEntry(id: string, entry: AskQuestionsEntry): void {
   askQuestions.delete(id);
   if (entry.opencode) opencodeAskByForm.delete(entry.opencode.key);
+  if (entry.antigravity) antigravityAskByRequest.delete(entry.antigravity.key);
 }
 
 /**
@@ -1377,21 +1398,27 @@ function stringArray(v: unknown): string[] | null {
   return v.every((s) => typeof s === "string") ? (v as string[]) : null;
 }
 
-/** Turn the answer route's `answers` into OpenCode's `{key: value | values}`
- *  record. Every string in the result is an option value from the card or
- *  text the user typed. Option ids win over labels; a label maps to its
- *  value. A field with no usable answer, an unknown option, free text on a
- *  field that does not take it, or an ambiguous single-select is refused. */
-export function opencodeAskAnswerFromBody(
-  fields: OpencodeAskField[],
+/** One field's validated answer: the option values picked and the typed text. */
+interface FormPick {
+  key: string;
+  values: string[];
+  typed: string | undefined;
+}
+
+/** Read the answer route's `answers` against a form's fields (OpenCode and
+ *  Antigravity cards share this body). Option ids win over labels; a label maps
+ *  to its value. A field with no usable answer, an unknown option, free text on
+ *  a field that does not take it, or an ambiguous single-select is refused. */
+function formPicksFromBody(
+  fields: ReadonlyArray<Pick<OpencodeAskField, "key" | "multiple" | "custom" | "options">>,
   answers: unknown,
-): { ok: true; answer: Record<string, string | string[]> } | { ok: false; error: string } {
+): { ok: true; picks: FormPick[] } | { ok: false; error: string } {
   const list = answers === undefined ? [] : answers;
   if (!Array.isArray(list)) return { ok: false, error: "answers must be an array" };
   if (list.length !== fields.length) {
     return { ok: false, error: "answers required: one entry per question" };
   }
-  const entries: Array<[string, string | string[]]> = [];
+  const picks: FormPick[] = [];
   for (let i = 0; i < fields.length; i++) {
     const field = fields[i]!;
     const raw = list[i];
@@ -1424,17 +1451,167 @@ export function opencodeAskAnswerFromBody(
       if (values.length === 1 && typed.text !== undefined) {
         return { ok: false, error: `"${field.key}" takes an option or typed text, not both` };
       }
-      const single = values[0] ?? typed.text;
-      if (single === undefined) return { ok: false, error: `answer required for "${field.key}"` };
-      entries.push([field.key, single]);
-    } else {
-      const many = typed.text !== undefined ? [...values, typed.text] : values;
-      if (many.length === 0) return { ok: false, error: `answer required for "${field.key}"` };
-      entries.push([field.key, many]);
     }
+    if (values.length === 0 && typed.text === undefined) {
+      return { ok: false, error: `answer required for "${field.key}"` };
+    }
+    picks.push({ key: field.key, values, typed: typed.text });
   }
+  return { ok: true, picks };
+}
+
+/** Turn the answer route's `answers` into OpenCode's `{key: value | values}`
+ *  record. Every string in the result is an option value from the card or
+ *  text the user typed. */
+export function opencodeAskAnswerFromBody(
+  fields: OpencodeAskField[],
+  answers: unknown,
+): { ok: true; answer: Record<string, string | string[]> } | { ok: false; error: string } {
+  const read = formPicksFromBody(fields, answers);
+  if (!read.ok) return read;
+  const entries = read.picks.map(({ key, values, typed }, i): [string, string | string[]] => {
+    if (!fields[i]!.multiple) return [key, values[0] ?? typed!];
+    return [key, typed !== undefined ? [...values, typed] : values];
+  });
   // fromEntries defines own properties, so a field key like "__proto__" is data.
   return { ok: true, answer: Object.fromEntries(entries) };
+}
+
+/* ────────────────────────────────────────────────────────────────────────── *
+ * Antigravity ACP elicitation forms.
+ *
+ * `agy` asks through `elicitation/create`; the driver parses the schema into
+ * fields and awaits the reply. The card is the OpenCode form shape, answered
+ * with the same body. Nothing is persisted: the awaiter is the turn's own
+ * child process, which does not survive a restart. A dismissed card replies
+ * `cancel`, and no reply carries a word the user did not type or pick.
+ * ────────────────────────────────────────────────────────────────────────── */
+
+export function registerAntigravityAskQuestions(args: {
+  taskId: string;
+  runId: string;
+  elicitation: AntigravityElicitation;
+}): { id: string; req: AskQuestionsRequest; answer: Promise<AntigravityElicitationReply> } {
+  const key = `${args.taskId}\0${args.runId}\0${args.elicitation.requestId}`;
+  const existingId = antigravityAskByRequest.get(key);
+  if (existingId) {
+    const existing = askQuestions.get(existingId);
+    if (existing?.antigravity) return { id: existingId, req: existing.req, answer: existing.antigravity.answer };
+  }
+  const fields = args.elicitation.fields.map((f) => ({ ...f, options: f.options.map((o) => ({ ...o })) }));
+  const questions: AskQuestion[] = fields.map((f) => ({
+    id: f.key,
+    question: f.question,
+    multiSelect: f.multiple,
+    allowCustom: f.custom,
+    options: f.options.map((o) => ({
+      id: o.value,
+      label: o.label,
+      ...(o.description !== undefined ? { description: o.description } : {}),
+    })),
+  }));
+  const id = randomUUID();
+  const req: AskQuestionsRequest = {
+    kind: "ask_questions",
+    id,
+    taskId: args.taskId,
+    runId: args.runId,
+    ...pipelineParentFor(args.taskId, id),
+    questions,
+    createdAt: Date.now(),
+    source: "antigravity",
+    delivery: "live",
+    allowCustom: fields.some((f) => f.custom),
+    allowReason: false,
+    ...(args.elicitation.message ? { title: args.elicitation.message } : {}),
+  };
+  let resolveReply!: (reply: AntigravityElicitationReply) => void;
+  const answer = new Promise<AntigravityElicitationReply>((resolve) => {
+    resolveReply = resolve;
+  });
+  const entry: AskQuestionsEntry = {
+    req,
+    resolve: () => { /* antigravity: the awaiter is antigravity.resolve */ },
+    antigravity: { key, fields, resolve: resolveReply, answer },
+  };
+  askQuestions.set(id, entry);
+  antigravityAskByRequest.set(key, id);
+  noteCardRegistered(req.taskId);
+  try {
+    broadcast(req);
+  } catch (err) {
+    deleteAskEntry(id, entry);
+    try {
+      fanoutResolved(req);
+    } catch {
+      /* the original broadcast error is authoritative */
+    }
+    throw err;
+  }
+  return { id, req, answer };
+}
+
+/** One answer string as the value the field's schema type takes, or null when
+ *  it isn't one. */
+function antigravityValue(type: AntigravityAskField["type"], raw: string): string | number | boolean | null {
+  if (type === "boolean") return raw === "true" ? true : raw === "false" ? false : null;
+  if (type !== "number" && type !== "integer") return raw;
+  const n = Number(raw);
+  if (raw.trim() === "" || !Number.isFinite(n)) return null;
+  return type === "integer" && !Number.isInteger(n) ? null : n;
+}
+
+/** The `content` of an `accept` reply. Typed text goes under the field's
+ *  `otherKey` when `agy` declared one (its `<q>_other`), else under the field
+ *  itself; an unused property is left out. */
+function antigravityContentFrom(
+  fields: AntigravityAskField[],
+  picks: FormPick[],
+): { ok: true; content: Record<string, unknown> } | { ok: false; error: string } {
+  const entries: Array<[string, unknown]> = [];
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i]!;
+    const { values, typed } = picks[i]!;
+    const raws = [...values];
+    if (typed !== undefined) {
+      if (field.otherKey !== undefined) entries.push([field.otherKey, typed]);
+      else raws.push(typed);
+    }
+    if (raws.length === 0) continue;
+    const converted = raws.map((raw) => antigravityValue(field.type, raw));
+    if (converted.includes(null)) {
+      return { ok: false, error: `invalid ${field.type} answer for "${field.key}"` };
+    }
+    entries.push([field.key, field.multiple ? converted : converted[0]]);
+  }
+  // fromEntries defines own properties, so a field key like "__proto__" is data.
+  return { ok: true, content: Object.fromEntries(entries) };
+}
+
+/**
+ * Settle an Antigravity ask card from the answer route's body: `{skip: true}`
+ * replies `cancel`, otherwise `answers` (one per question) replies `accept`.
+ * 404 when the id is unknown, already settled or not an Antigravity card; 400
+ * when the answers don't fit the form, which leaves the card open.
+ */
+export function answerAntigravityAsk(
+  id: string,
+  body: { answers?: unknown; skip?: unknown },
+): { ok: true } | { ok: false; status: 400 | 404; error: string } {
+  const entry = askQuestions.get(id);
+  if (!entry?.antigravity) return { ok: false, status: 404, error: "no pending question with this id" };
+  let reply: AntigravityElicitationReply = { action: "cancel" };
+  if (body.skip !== true) {
+    const read = formPicksFromBody(entry.antigravity.fields, body.answers);
+    if (!read.ok) return { ok: false, status: 400, error: read.error };
+    const content = antigravityContentFrom(entry.antigravity.fields, read.picks);
+    if (!content.ok) return { ok: false, status: 400, error: content.error };
+    reply = { action: "accept", content: content.content };
+  }
+  deleteAskEntry(id, entry);
+  entry.antigravity.resolve(reply);
+  fanoutResolved(entry.req);
+  return { ok: true };
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -1458,6 +1635,8 @@ export function cancelPendingForTask(taskId: string, reason: string): void {
     if (entry.opencode) {
       // No text of our own: the driver turns this into a dismissal.
       entry.opencode.resolve({ outcome: "cancelled" });
+    } else if (entry.antigravity) {
+      entry.antigravity.resolve({ action: "cancel" });
     } else if (entry.resolveCursor) {
       const toolCallId = entry.req.toolCallId;
       if (toolCallId) {
@@ -1542,6 +1721,7 @@ export const __testing = {
     return prev;
   },
   opencodeIndexSizes: () => ({ perm: opencodePermByRequest.size, ask: opencodeAskByForm.size }),
+  antigravityIndexSize: () => antigravityAskByRequest.size,
   askQuestionsSize: () => askQuestions.size,
   tmuxPromptsSize: () => tmuxPrompts.size,
   fxPermissionsSize: () => fxPermissions.size,
@@ -1555,6 +1735,7 @@ export const __testing = {
     cursorAskByTool.clear();
     opencodePermByRequest.clear();
     opencodeAskByForm.clear();
+    antigravityAskByRequest.clear();
     opencodeAskClaimGate = null;
     tmuxPrompts.clear();
     fxPermissions.clear();

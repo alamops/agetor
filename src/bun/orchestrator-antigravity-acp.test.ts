@@ -27,6 +27,8 @@ const ENV: Record<string, string | undefined> = {
   AGETOR_ANTIGRAVITY_BIN: WRAPPER,
   AGETOR_ANTIGRAVITY_DRIVER: undefined,
   AGETOR_TMUX_BIN: TMUX_STUB,
+  // New enough for the end-of-turn `agy usage` read.
+  AGY_STUB_VERSION: "1.5.22",
 };
 const saved: Record<string, string | undefined> = {};
 
@@ -108,6 +110,32 @@ async function addKeyHarness(): Promise<void> {
   harnesses.setEnabled("agy-key", true);
 }
 
+const STEER_DROPPED = "Antigravity didn't take your message into the running turn — sending it as the next turn";
+
+const promptsOf = (log: ReturnType<typeof stubLog>): string[] =>
+  log.calls().filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text);
+
+/** Start a task and wait until its prompt is on the wire, i.e. the turn can be steered. */
+async function startInFlight(taskId: string, log: ReturnType<typeof stubLog>): Promise<string> {
+  const { startTask } = await import("./orchestrator.ts");
+  const started = await startTask(taskId);
+  if ("error" in started) throw new Error(started.error);
+  await waitFor(() => log.calls().some((c) => c.method === "session/prompt"));
+  return started.runId;
+}
+
+/** The run after `firstRunId`, once it exists and has succeeded. */
+async function nextRun(taskId: string, ...seen: string[]) {
+  const { runs } = await import("./db.ts");
+  const next = await waitFor(() => runs.listForTask(taskId).find((r) => !seen.includes(r.id)));
+  return await settled(taskId, next.id);
+}
+
+async function userLines(runId: string): Promise<string[]> {
+  const { runs } = await import("./db.ts");
+  return runs.events(runId).filter((e) => e.stream === "user").map((e) => e.data);
+}
+
 async function settled(taskId: string, runId: string, status = "succeeded") {
   const { runs } = await import("./db.ts");
   return await waitFor(() => {
@@ -154,28 +182,6 @@ describe("start → follow-up → queue (C1)", () => {
     void runs;
   });
 
-  test("a line sent while a turn is in flight is queued and runs after it", async () => {
-    const log = stubLog();
-    const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
-    const { startTask, sendInput } = await import("./orchestrator.ts");
-    const { listPendingForTask, answerFxPermission } = await import("./interactions.ts");
-    const { runs } = await import("./db.ts");
-    const started = await startTask(taskId);
-    if ("error" in started) throw new Error(started.error);
-    const card = await waitFor(() => listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
-    expect(card).toMatchObject({ harness: "antigravity", mode: "askAll" });
-    const queued = await sendInput(started.runId, "after this");
-    expect(queued.delivered).toBe(true);
-    expect(answerFxPermission(card.id, { optionId: "allow_once" })).toBe(true);
-    await settled(taskId, started.runId);
-    // The queued line becomes its own run once the first settles.
-    await waitFor(() => runs.listForTask(taskId).length >= 2);
-    const second = runs.listForTask(taskId).find((r) => r.id !== started.runId)!;
-    await settled(taskId, second.id);
-    const prompts = log.calls().filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text);
-    expect(prompts).toEqual(["__stub_permission__", "after this"]);
-  });
-
   test("Stop with a permission card open cancels the card and tells agy (C3)", async () => {
     const log = stubLog();
     const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
@@ -193,8 +199,6 @@ describe("start → follow-up → queue (C1)", () => {
 // The built-in row is a Google-account harness (no home, no key). Nothing about
 // who sent a turn, its mode or its model family stops it at the spawn points.
 describe("a Google-account harness runs every turn it is given", () => {
-  const promptsOf = (log: ReturnType<typeof stubLog>): string[] =>
-    log.calls().filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text);
   const modesSet = (log: ReturnType<typeof stubLog>): string[] =>
     log.calls().filter((c) => c.method === "session/set_mode").map((c) => c.params.modeId);
 
@@ -251,6 +255,7 @@ describe("a Google-account harness runs every turn it is given", () => {
 
   test("a line queued mid-turn runs even when the task's mode changed before it drained", async () => {
     const log = stubLog();
+    process.env.AGY_STUB_SCENARIO = "steer-error";
     const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
     const { startTask, sendInput } = await import("./orchestrator.ts");
     const { listPendingForTask, answerFxPermission } = await import("./interactions.ts");
@@ -259,6 +264,8 @@ describe("a Google-account harness runs every turn it is given", () => {
     if ("error" in started) throw new Error(started.error);
     const card = await waitFor(() => listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
     expect(await sendInput(started.runId, "after this")).toMatchObject({ delivered: true, runId: started.runId });
+    // Refused as a steer, so it waits for the next turn.
+    await waitFor(() => runs.events(started.runId).some((e) => e.data === STEER_DROPPED));
     db.run(`UPDATE tasks SET mode = 'auto' WHERE id = ?`, [taskId]);
     expect(answerFxPermission(card.id, { optionId: "allow_once" })).toBe(true);
     await settled(taskId, started.runId);
@@ -266,7 +273,7 @@ describe("a Google-account harness runs every turn it is given", () => {
     await waitFor(() => runs.listForTask(taskId).length >= 2);
     const second = runs.listForTask(taskId).find((r) => r.id !== started.runId)!;
     await settled(taskId, second.id);
-    expect(promptsOf(log)).toEqual(["__stub_permission__", "after this"]);
+    expect(promptsOf(log)).toEqual(["__stub_permission__", "after this", "after this"]);
     expect(modesSet(log)).toEqual(["default", "auto"]);
   });
 });
@@ -396,5 +403,447 @@ describe("teardown kills the leftover session by task id (C9)", () => {
     await reconcileTaskSession(taskId, before, after);
     expect(killedFor(taskId)).toBe(true);
     expect(readFileSync(TMUX_LOG, "utf8")).not.toContain("list-sessions");
+  });
+});
+
+describe("a follow-up sent mid-turn", () => {
+  test("steers the running turn: one run, both texts on the wire", async () => {
+    const log = stubLog();
+    const taskId = await newTask({ prompt: "__stub_steerable__" });
+    const { sendInput } = await import("./orchestrator.ts");
+    const { runs, tasks } = await import("./db.ts");
+    const runId = await startInFlight(taskId, log);
+    expect(await sendInput(runId, "steer me")).toMatchObject({ delivered: true, runId });
+    await settled(taskId, runId);
+    await waitFor(() => tasks.get(taskId)?.column === "review");
+    expect(promptsOf(log)).toEqual(["__stub_steerable__", "steer me"]);
+    expect(runs.listForTask(taskId)).toHaveLength(1);
+    expect(await userLines(runId)).toEqual(["__stub_steerable__", "steer me"]);
+    const events = runs.events(runId);
+    expect(events.some((e) => e.stream === "assistant" && e.data.includes("STEERED: steer me"))).toBe(true);
+    expect(events.some((e) => e.data === STEER_DROPPED)).toBe(false);
+  });
+
+  test("a refused steer is queued with a status line and sent as the next turn, with no second bubble", async () => {
+    const log = stubLog();
+    process.env.AGY_STUB_SCENARIO = "steer-error";
+    const taskId = await newTask({ prompt: "__stub_steerable__" });
+    const { sendInput } = await import("./orchestrator.ts");
+    const { runs } = await import("./db.ts");
+    const runId = await startInFlight(taskId, log);
+    expect(await sendInput(runId, "refused")).toMatchObject({ delivered: true, runId });
+    await settled(taskId, runId);
+    const second = await nextRun(taskId, runId);
+    expect(promptsOf(log)).toEqual(["__stub_steerable__", "refused", "refused"]);
+    const events = runs.events(runId);
+    expect(events.filter((e) => e.data === STEER_DROPPED)).toHaveLength(1);
+    // The bubble precedes the line about it.
+    expect(events.findIndex((e) => e.stream === "user" && e.data === "refused"))
+      .toBeLessThan(events.findIndex((e) => e.data === STEER_DROPPED));
+    expect(await userLines(second.id)).toEqual([]);
+  });
+
+  test("a later message never steers past one already waiting; both run in send order", async () => {
+    const log = stubLog();
+    const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
+    const { sendInput } = await import("./orchestrator.ts");
+    const { listPendingForTask, answerFxPermission } = await import("./interactions.ts");
+    const runId = await startInFlight(taskId, log);
+    const card = await waitFor(() => listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
+    expect(card).toMatchObject({ harness: "antigravity", mode: "askAll" });
+    // Over the steering size limit, so the driver declines it.
+    const big = "x".repeat(70 * 1024);
+    expect(await sendInput(runId, big)).toMatchObject({ delivered: true, runId });
+    expect(await sendInput(runId, "small")).toMatchObject({ delivered: true, runId });
+    expect(answerFxPermission(card.id, { optionId: "allow_once" })).toBe(true);
+    await settled(taskId, runId);
+    const second = await nextRun(taskId, runId);
+    const third = await nextRun(taskId, runId, second.id);
+    expect(promptsOf(log)).toEqual(["__stub_permission__", big, "small"]);
+    // "small" never was a steer: an ordinary queued line, echoed on its own run.
+    expect(await userLines(second.id)).toEqual([]);
+    expect(await userLines(third.id)).toEqual(["small"]);
+  });
+
+  /** A turn that has taken "also commit and push" and not finished it: the
+   *  card holds the turn while the steer goes in, and the tool result agy sends
+   *  after the card proves its acknowledgement was read. */
+  async function acceptedSteer(log: ReturnType<typeof stubLog>, taskId: string): Promise<string> {
+    const { sendInput } = await import("./orchestrator.ts");
+    const { listPendingForTask, answerFxPermission } = await import("./interactions.ts");
+    const { runs } = await import("./db.ts");
+    const runId = await startInFlight(taskId, log);
+    const card = await waitFor(() => listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
+    expect(await sendInput(runId, TAKEN)).toMatchObject({ delivered: true, runId });
+    await waitFor(() => promptsOf(log).includes(TAKEN));
+    answerFxPermission(card.id, { optionId: "allow_once" });
+    await waitFor(() => runs.events(runId).some((e) => e.stream === "tool_result"));
+    return runId;
+  }
+  const TAKEN = "also commit and push";
+  // Two prompts are awaited, so the one steer leaves the turn open.
+  const heldTurn = { prompt: "__stub_permission__ __stub_steerable__[2]", mode: "askAll" };
+  const savedLines = async (runId: string): Promise<string[]> => {
+    const { runs } = await import("./db.ts");
+    return runs.events(runId).filter((e) => e.stream === "status" && e.data.startsWith("Antigravity took your message"))
+      .map((e) => e.data);
+  };
+  async function expectSavedNotResent(log: ReturnType<typeof stubLog>, taskId: string, runId: string): Promise<void> {
+    const { runs, tasks } = await import("./db.ts");
+    await waitFor(() => runs.events(runId).some((e) => /^(cancelled \()?exit:/.test(e.data)));
+    await waitFor(() => tasks.get(taskId)!.column !== "running");
+    expect(tasks.get(taskId)!.backlog.map((b) => b.text)).toEqual([TAKEN]);
+    expect(await savedLines(runId)).toEqual([
+      "Antigravity took your message into a turn that ended before finishing — not sent again, "
+        + "because part of it may already have run; saved to your backlog, resend from the tray",
+    ]);
+    expect(runs.listForTask(taskId)).toHaveLength(1);
+    expect(promptsOf(log).filter((p) => p === TAKEN)).toHaveLength(1);
+    expect(runs.events(runId).some((e) => e.data === STEER_DROPPED)).toBe(false);
+  }
+
+  for (const [name, scenario] of [["the child exits", "steer-exit"], ["agy fails the turn", "steer-late-error"]] as const) {
+    test(`a taken steer is saved to the backlog, not sent again, when ${name}`, async () => {
+      const log = stubLog();
+      process.env.AGY_STUB_SCENARIO = scenario;
+      const taskId = await newTask({ prompt: "__stub_steerable__" });
+      const { sendInput } = await import("./orchestrator.ts");
+      const runId = await startInFlight(taskId, log);
+      expect(await sendInput(runId, TAKEN)).toMatchObject({ delivered: true, runId });
+      await settled(taskId, runId, "failed");
+      await expectSavedNotResent(log, taskId, runId);
+    });
+  }
+
+  test("Stop saves a taken steer to the backlog, on an ordinary task and on a pipeline step", async () => {
+    const log = stubLog();
+    const { cancelRun } = await import("./orchestrator.ts");
+    const { db } = await import("./db.ts");
+    const taskId = await newTask(heldTurn);
+    const runId = await acceptedSteer(log, taskId);
+    await cancelRun(runId);
+    await expectSavedNotResent(log, taskId, runId);
+
+    const stepLog = stubLog();
+    const parent = await newTask({ prompt: "parent" });
+    const step = await newTask(heldTurn);
+    db.run(`UPDATE tasks SET pipeline_parent_id = ? WHERE id = ?`, [parent, step]);
+    const stepRun = await acceptedSteer(stepLog, step);
+    await cancelRun(stepRun);
+    await expectSavedNotResent(stepLog, step, stepRun);
+  });
+
+  test("an archived task keeps nothing of a taken steer, and nothing brings it back", async () => {
+    const log = stubLog();
+    const { cancelRun } = await import("./orchestrator.ts");
+    const { db, runs, tasks } = await import("./db.ts");
+    const taskId = await newTask(heldTurn);
+    const runId = await acceptedSteer(log, taskId);
+    const archivedAt = Date.now();
+    db.run(`UPDATE tasks SET archived_at = ? WHERE id = ?`, [archivedAt, taskId]);
+    await cancelRun(runId);
+    await waitFor(() => runs.events(runId).some((e) => /exit:/.test(e.data)));
+    expect(tasks.get(taskId)).toMatchObject({ archivedAt, backlog: [] });
+    expect(await savedLines(runId)).toEqual([]);
+    expect(runs.listForTask(taskId)).toHaveLength(1);
+  });
+
+  test("a task being torn down keeps nothing of a taken steer", async () => {
+    const log = stubLog();
+    const { cancelRun, __enqueueTeardownForTest } = await import("./orchestrator.ts");
+    const { runs, tasks } = await import("./db.ts");
+    const taskId = await newTask(heldTurn);
+    const runId = await acceptedSteer(log, taskId);
+    // A delete or archive that has started, with the row still there.
+    const held = Promise.withResolvers<void>();
+    const teardown = __enqueueTeardownForTest(taskId, taskId, () => held.promise);
+    try {
+      await cancelRun(runId);
+      await waitFor(() => runs.events(runId).some((e) => /exit:/.test(e.data)));
+      expect(tasks.get(taskId)!.backlog).toEqual([]);
+      expect(await savedLines(runId)).toEqual([]);
+    } finally {
+      held.resolve();
+      await teardown;
+    }
+  });
+
+  test("deleting a task with a taken steer in flight drops it without error", async () => {
+    const log = stubLog();
+    const { deleteTask } = await import("./orchestrator.ts");
+    const { runs, tasks } = await import("./db.ts");
+    const taskId = await newTask(heldTurn);
+    await acceptedSteer(log, taskId);
+    const warnings: string[] = [];
+    const warn = console.warn;
+    console.warn = (...args: unknown[]) => void warnings.push(args.map(String).join(" "));
+    try {
+      await deleteTask(taskId);
+    } finally {
+      console.warn = warn;
+    }
+    expect(tasks.get(taskId)).toBeNull();
+    expect(runs.listForTask(taskId)).toHaveLength(0);
+    expect(warnings.filter((w) => w.includes("unfinished antigravity steers"))).toEqual([]);
+  });
+
+  test("a queued line survives a drain that finds the start already claimed", async () => {
+    const log = stubLog();
+    process.env.AGY_STUB_SCENARIO = "steer-error";
+    const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
+    const { sendInput, __setScheduledSwitchHooksForTest, __testing } = await import("./orchestrator.ts");
+    const { listPendingForTask, answerFxPermission } = await import("./interactions.ts");
+    const { runs, tasks } = await import("./db.ts");
+    const runId = await startInFlight(taskId, log);
+    const card = await waitFor(() => listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
+    await sendInput(runId, "waiting");
+    await waitFor(() => runs.events(runId).some((e) => e.data === STEER_DROPPED));
+    let drained = false;
+    // Stands in for a send that claimed the start as this turn was settling.
+    const previous = __setScheduledSwitchHooksForTest({
+      turnDrain: (id) => {
+        if (id === taskId) drained = __testing.holdSwitchClaimForTest(id);
+      },
+    });
+    try {
+      answerFxPermission(card.id, { optionId: "allow_once" });
+      await settled(taskId, runId);
+      await waitFor(() => drained && tasks.get(taskId)!.column === "review");
+      // The drain runs on microtasks after the hook; let them all finish.
+      await new Promise((resolve) => setImmediate(resolve));
+    } finally {
+      __setScheduledSwitchHooksForTest(previous);
+      __testing.releaseSwitchClaimForTest(taskId);
+    }
+    expect(runs.listForTask(taskId)).toHaveLength(1);
+    // The claimer's turn: the held line follows it.
+    delete process.env.AGY_STUB_SCENARIO;
+    const sent = await sendInput(runId, "the claimer");
+    if (!sent.delivered) throw new Error(sent.reason);
+    await settled(taskId, sent.runId);
+    await nextRun(taskId, runId, sent.runId);
+    expect(promptsOf(log)).toEqual(["__stub_permission__", "waiting", "the claimer", "waiting"]);
+  });
+
+  test("Stop on a pipeline step keeps a pending steer in the backlog instead of sending it", async () => {
+    const log = stubLog();
+    process.env.AGY_STUB_SCENARIO = "steer-ignore";
+    const parent = await newTask({ prompt: "parent" });
+    const step = await newTask({ prompt: "__stub_steerable__" });
+    const { sendInput, cancelRun } = await import("./orchestrator.ts");
+    const { db, runs, tasks } = await import("./db.ts");
+    db.run(`UPDATE tasks SET pipeline_parent_id = ? WHERE id = ?`, [parent, step]);
+    const runId = await startInFlight(step, log);
+    expect(await sendInput(runId, "held")).toMatchObject({ delivered: true, runId });
+    await waitFor(() => promptsOf(log).includes("held"));
+    await cancelRun(runId);
+    await waitFor(() => tasks.get(step)!.backlog.some((b) => b.text === "held"));
+    await waitFor(() => runs.events(runId).some((e) => e.data.startsWith("queued message not sent")));
+    expect(runs.listForTask(step)).toHaveLength(1);
+    expect(runs.events(runId).some((e) => e.data === STEER_DROPPED)).toBe(false);
+  });
+});
+
+describe("an agy question form", () => {
+  const replies = (log: ReturnType<typeof stubLog>): any[] =>
+    log.calls().filter((c) => c.method === "client-reply:elicitation/create").map((c) => (c.params as any).result);
+  const askCard = async (taskId: string) => {
+    const { listPendingForTask } = await import("./interactions.ts");
+    return await waitFor(() => listPendingForTask(taskId).find((r) => r.kind === "ask_questions"));
+  };
+
+  test("becomes a card whose answer reaches agy, on the first turn and on a follow-up", async () => {
+    const log = stubLog();
+    const taskId = await newTask({ prompt: "__stub_elicit__" });
+    const { startTask, sendInput } = await import("./orchestrator.ts");
+    const { answerAntigravityAsk, listPendingForTask } = await import("./interactions.ts");
+    const started = await startTask(taskId);
+    if ("error" in started) throw new Error(started.error);
+    const card = await askCard(taskId);
+    expect(card).toMatchObject({ source: "antigravity", runId: started.runId });
+    expect(answerAntigravityAsk(card.id, { answers: [{ selected: ["Blue"] }] })).toEqual({ ok: true });
+    await settled(taskId, started.runId);
+    expect(replies(log)).toEqual([{ action: "accept", content: { q1: "2" } }]);
+
+    const sent = await sendInput(started.runId, "again __stub_elicit__");
+    if (!sent.delivered) throw new Error(sent.reason);
+    const second = await askCard(taskId);
+    expect(second.runId).toBe(sent.runId);
+    expect(answerAntigravityAsk(second.id, { skip: true })).toEqual({ ok: true });
+    await settled(taskId, sent.runId);
+    expect(replies(log)[1]).toEqual({ action: "cancel" });
+    expect(listPendingForTask(taskId)).toHaveLength(0);
+  });
+
+  test("Stop clears the card and tells agy it was cancelled", async () => {
+    const log = stubLog();
+    const taskId = await newTask({ prompt: "__stub_elicit__" });
+    const { startTask, cancelRun } = await import("./orchestrator.ts");
+    const { listPendingForTask } = await import("./interactions.ts");
+    const started = await startTask(taskId);
+    if ("error" in started) throw new Error(started.error);
+    await askCard(taskId);
+    await cancelRun(started.runId);
+    expect(listPendingForTask(taskId)).toHaveLength(0);
+    await waitFor(() => replies(log).length === 1);
+    expect(replies(log)).toEqual([{ action: "cancel" }]);
+  });
+});
+
+describe("agy's own subagents", () => {
+  async function insertRunningRow(id: string, taskId: string, runId: string): Promise<void> {
+    const { subagents } = await import("./db.ts");
+    subagents.insertIfAbsent({
+      id, taskId, runId, parentKind: "antigravity_subagent", agentType: "File Reader", description: "File Reader",
+      spawnDepth: 1, sourcePath: "", toolUseId: id, status: "running", startedAt: Date.now(), endedAt: null,
+    });
+  }
+
+  test("each launch is a subagent tab holding its prompt, settled with the turn, on every turn", async () => {
+    stubLog();
+    const taskId = await newTask({ prompt: "__stub_subagent__" });
+    const { startTask, sendInput } = await import("./orchestrator.ts");
+    const { subagents, runs, tasks } = await import("./db.ts");
+    const started = await startTask(taskId);
+    if ("error" in started) throw new Error(started.error);
+    await settled(taskId, started.runId);
+    const id = `ag-${started.runId}-tc-sub`;
+    await waitFor(() => subagents.get(id)?.status === "completed");
+    expect(subagents.get(id)).toMatchObject({
+      taskId, runId: started.runId, parentKind: "antigravity_subagent", description: "File Reader", toolUseId: "tc-sub",
+    });
+    const own = runs.events(started.runId).filter((e) => e.stream === "user" && e.data.startsWith("Read note.txt"));
+    expect(own).toHaveLength(1);
+    await waitFor(() => tasks.get(taskId)?.column === "review");
+
+    const sent = await sendInput(started.runId, "again __stub_subagent_fail__");
+    if (!sent.delivered) throw new Error(sent.reason);
+    await settled(taskId, sent.runId);
+    await waitFor(() => subagents.get(`ag-${sent.runId}-tc-sub`)?.status === "failed");
+  });
+
+  test("a row the turn left open is orphaned at its end, so the card is not held", async () => {
+    const log = stubLog();
+    const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
+    const { listPendingForTask, answerFxPermission } = await import("./interactions.ts");
+    const { subagents, tasks } = await import("./db.ts");
+    const runId = await startInFlight(taskId, log);
+    const card = await waitFor(() => listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
+    await insertRunningRow(`ag-${runId}-stray`, taskId, runId);
+    answerFxPermission(card.id, { optionId: "allow_once" });
+    await settled(taskId, runId);
+    await waitFor(() => subagents.get(`ag-${runId}-stray`)?.status === "orphaned");
+    await waitFor(() => tasks.get(taskId)?.column === "review");
+  });
+
+  test("boot orphans a row left running and releases the held card; a switch away does too", async () => {
+    const { reconcileOrphans, reconcileTaskSession } = await import("./orchestrator.ts");
+    const { subagents, tasks, runs } = await import("./db.ts");
+    const held = await newTask();
+    const runId = randomUUID();
+    runs.insert({
+      id: runId, taskId: held, agent: "antigravity", status: "succeeded", startedAt: Date.now() - 1000, endedAt: Date.now(),
+      exitCode: 0, tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null,
+      geminiSessionId: null, fxSessionId: null, antigravitySessionId: null,
+    });
+    tasks.update(held, { column: "running", runId });
+    await insertRunningRow(`ag-${runId}-boot`, held, runId);
+    await reconcileOrphans();
+    expect(subagents.get(`ag-${runId}-boot`)!.status).toBe("orphaned");
+    await waitFor(() => tasks.get(held)?.column === "review");
+
+    const switching = await newTask();
+    await insertRunningRow("ag-none-switch", switching, runId);
+    const before = tasks.get(switching)!;
+    const after = tasks.update(switching, { agent: "codex" })!;
+    await reconcileTaskSession(switching, before, after);
+    expect(subagents.get("ag-none-switch")!.status).toBe("orphaned");
+  });
+});
+
+describe("the default model, the tier and the usage read", () => {
+  test("only a model the task did not store falls back to the session's own, on both spawn paths", async () => {
+    const log = stubLog();
+    process.env.AGY_STUB_SCENARIO = "models=claude-opus-5-5";
+    const { startTask, sendInput } = await import("./orchestrator.ts");
+    const { db, runs } = await import("./db.ts");
+    const taskId = await newTask();
+    // A row with no model of its own (an agent profile that names none).
+    db.run(`UPDATE tasks SET model = NULL WHERE id = ?`, [taskId]);
+    const started = await startTask(taskId);
+    if ("error" in started) throw new Error(started.error);
+    await settled(taskId, started.runId);
+    const fellBack = (runId: string) =>
+      runs.events(runId).some((e) => e.stream === "status" && e.data.includes("running the session's current model"));
+    expect(fellBack(started.runId)).toBe(true);
+    const sent = await sendInput(started.runId, "more");
+    if (!sent.delivered) throw new Error(sent.reason);
+    await settled(taskId, sent.runId);
+    expect(fellBack(sent.runId)).toBe(true);
+
+    const before = promptsOf(log).length;
+    const picked = await newTask({ model: "gemini-4-neon" });
+    const refused = await startTask(picked);
+    if ("error" in refused) throw new Error(refused.error);
+    await settled(picked, refused.runId, "failed");
+    expect(promptsOf(log)).toHaveLength(before);
+  });
+
+  test("the session's tier name becomes the plan on the usage read after the turn", async () => {
+    stubLog();
+    process.env.AGY_STUB_SCENARIO = "tier=Google AI Pro";
+    const { startTask } = await import("./orchestrator.ts");
+    const { db, harnessUsage } = await import("./db.ts");
+    db.run(`DELETE FROM harness_usage`);
+    const taskId = await newTask();
+    const started = await startTask(taskId);
+    if ("error" in started) throw new Error(started.error);
+    await settled(taskId, started.runId);
+    const quota = await waitFor(() => {
+      const q = harnessUsage.get("antigravity");
+      return q?.status === "ok" ? q : undefined;
+    });
+    expect(quota.planType).toBe("Google AI Pro");
+    expect(quota.meters.length).toBeGreaterThan(0);
+  });
+
+  test("each settled turn asks for usage once, within the freshness floor", async () => {
+    stubLog();
+    const { __setUsageProviderForTest, refreshOne } = await import("./usage/poller.ts");
+    const { startTask, sendInput } = await import("./orchestrator.ts");
+    const { db, tasks } = await import("./db.ts");
+    db.run(`DELETE FROM harness_usage`);
+    let reads = 0;
+    let fetchedAtMs = 0; // stale: the next ask reads again
+    __setUsageProviderForTest("antigravity", async (h) => {
+      reads++;
+      return { harnessId: h.id, kind: h.kind, planType: null, status: "ok", source: "api", fetchedAtMs, meters: [], reason: null };
+    });
+    try {
+      const taskId = await newTask();
+      const started = await startTask(taskId);
+      if ("error" in started) throw new Error(started.error);
+      let runId = started.runId;
+      const turn = async () => {
+        const sent = await sendInput(runId, "more");
+        if (!sent.delivered) throw new Error(sent.reason);
+        runId = sent.runId;
+        await settled(taskId, runId);
+      };
+      await settled(taskId, runId);
+      await waitFor(() => reads === 1);
+      fetchedAtMs = Date.now();
+      await turn();
+      await waitFor(() => reads === 2);
+      // The snapshot is fresh now, so an unforced ask is answered from it.
+      await turn();
+      // The turn's own ask precedes the card's move; ours queues behind it.
+      await waitFor(() => tasks.get(taskId)?.column === "review");
+      await refreshOne("antigravity", { force: false });
+      expect(reads).toBe(2);
+    } finally {
+      __setUsageProviderForTest("antigravity", null);
+      db.run(`DELETE FROM harness_usage`);
+    }
   });
 });

@@ -34,6 +34,10 @@ type SelectImpl = (opts: { message: string; options: SelectOption[] }) => Promis
 let selectImpl: SelectImpl = async () => {
   throw new Error("select() not stubbed for this test");
 };
+let multiselectImpl: SelectImpl = async () => {
+  throw new Error("multiselect() not stubbed for this test");
+};
+const notes: string[] = [];
 type TextImpl = (opts: { message: string }) => Promise<unknown>;
 let textImpl: TextImpl = async () => {
   throw new Error("text() not stubbed for this test");
@@ -76,13 +80,16 @@ void mock.module("./output.ts", () => ({
 void mock.module("@clack/prompts", () => ({
   ...realClackSnapshot,
   select: async (opts: { message: string; options: SelectOption[] }) => selectImpl(opts),
+  multiselect: async (opts: { message: string; options: SelectOption[] }) => multiselectImpl(opts),
   text: async (opts: { message: string }) => textImpl(opts),
   password: async (opts: { message: string; validate?: (v: string) => string | undefined }) => passwordImpl(opts),
   isCancel: (v: unknown) => v === CANCEL,
   cancel: (msg?: string) => {
     cancelCalls.push(msg ?? "");
   },
-  note: () => {},
+  note: (message: string) => {
+    notes.push(message);
+  },
 }));
 
 afterAll(() => {
@@ -444,7 +451,7 @@ test("opencode question: --reason without --skip is refused; --skip on a claude 
   await expect(cmdAnswer(["t1", "--reason", "x"], flags)).rejects.toThrow("needs --skip");
   expect(calls).toEqual([]);
   const claudeCalls = askClient({ ...ocAskReq(), source: undefined });
-  await expect(cmdAnswer(["t1", "--skip"], flags)).rejects.toThrow("only skips an OpenCode question");
+  await expect(cmdAnswer(["t1", "--skip"], flags)).rejects.toThrow("only skips an OpenCode or Antigravity question");
   expect(claudeCalls).toEqual([]);
 });
 
@@ -482,6 +489,73 @@ test("opencode permission: --reason with two permission cards pending answers ne
   };
   await expect(cmdAnswer(["t1", "--reason", "no"], flags)).rejects.toThrow("several are pending");
   expect(calls).toEqual([]);
+});
+
+// ── Antigravity elicitation cards: the same form, with no reason ───────────
+
+/** The two-question shape agy 1.5.22 asks: a multi-select, then one choice. */
+function agyAskReq(over: Record<string, unknown> = {}) {
+  const options = [{ id: "1", label: "Red" }, { id: "2", label: "Blue" }];
+  return {
+    kind: "ask_questions", id: "agy1", taskId: "t1", runId: "r1", createdAt: 0,
+    source: "antigravity", delivery: "live", allowReason: false, allowCustom: true,
+    title: "The agent has 2 questions.",
+    questions: [
+      { id: "q1", question: "Which colors?", multiSelect: true, allowCustom: true, options },
+      { id: "q2", question: "Which one?", multiSelect: false, allowCustom: true, options },
+    ],
+    ...over,
+  };
+}
+
+test("antigravity question: options are posted by id, a multi-select with its typed text", async () => {
+  outputs.length = 0;
+  const calls = askClient(agyAskReq());
+  multiselectImpl = async (opts) => [opts.options[0]!.value, opts.options.find((o) => o.label.startsWith("✎ Other"))!.value];
+  textImpl = async () => "teal";
+  selectImpl = pickLabel("Blue");
+  await cmdAnswer(["t1"], flags);
+  expect(calls).toEqual([{
+    id: "agy1",
+    body: [{ selected: ["Red"], selectedOptionIds: ["1"], custom: "teal" }, { selected: ["Blue"], selectedOptionIds: ["2"] }],
+  }]);
+  expect(outputs).toContain("✓ answered");
+});
+
+test("antigravity question: the Skip row and --skip post { skip: true } and never ask for a reason", async () => {
+  const calls = askClient(agyAskReq());
+  textImpl = async () => {
+    throw new Error("must not ask for a reason");
+  };
+  multiselectImpl = async (opts) => [opts.options.find((o) => o.label === "Skip")!.value];
+  await cmdAnswer(["t1"], flags);
+  await cmdAnswer(["t1", "--skip"], flags);
+  expect(calls).toEqual([{ id: "agy1", body: { skip: true } }, { id: "agy1", body: { skip: true } }]);
+});
+
+test("antigravity question: --reason is refused before anything is sent", async () => {
+  const calls = askClient(agyAskReq());
+  await expect(cmdAnswer(["t1", "--skip", "--reason", "x"], flags)).rejects.toThrow("takes no reason");
+  expect(calls).toEqual([]);
+});
+
+test("antigravity question: title, question and option text print escaped", async () => {
+  outputs.length = 0;
+  notes.length = 0;
+  const base = agyAskReq();
+  askClient(agyAskReq({
+    title: "Pick\u001b[2J",
+    questions: [{ ...base.questions[1]!, question: "Q\u001b[31m?", options: [{ id: "1", label: "Red\u001b[0m" }] }],
+  }));
+  let labels: string[] = [];
+  selectImpl = async (opts) => {
+    labels = opts.options.map((o) => o.label);
+    return CANCEL;
+  };
+  await cmdAnswer(["t1"], flags);
+  expect(labels[0]).toContain("Red");
+  expect(notes).toHaveLength(1);
+  expect([...outputs, ...notes, ...labels].join("\n")).not.toContain("\u001b");
 });
 
 // ── tmux cards: Enter-only and the OAuth code box (T12) ────────────────────

@@ -2732,11 +2732,16 @@ export const USAGE_CRIT_PERCENT = 90;
  *  this list, so the two can't drift). The webview uses it to decide whether
  *  a chip without a snapshot should say "enable the harness / refresh" vs
  *  "usage tracking isn't supported for this kind yet" (gemini/grok).
- *  Never add `antigravity`: Google reports that out-of-band quota requests can
- *  get an Antigravity account flagged or banned
+ *  Antigravity's provider reads only through the `agy` binary
+ *  (`agy usage --json`), never a Google endpoint
  *  (`docs/architecture/harness-antigravity.md`, pinned by
  *  `antigravity-no-usage-checks.test.ts`). */
-export const USAGE_SUPPORTED_KINDS = ["claude-code", "codex", "cursor"] as const satisfies readonly AgentKind[];
+export const USAGE_SUPPORTED_KINDS = ["claude-code", "codex", "cursor", "antigravity"] as const satisfies readonly AgentKind[];
+
+/** Usage-supported kinds the background sweep (`pollAllUsage`) skips: their
+ *  usage is read only on demand (a Refresh, the Harnesses panel opening, a
+ *  turn settling), because each read spawns the harness's own CLI. */
+export const USAGE_ON_DEMAND_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["antigravity"]);
 
 /**
  * A git worktree materialized on disk under `dataDir/worktrees/`, as surfaced
@@ -6584,10 +6589,14 @@ export type SubagentStatus =
  * (`"opencode_subagent"` — id = the child's `ses_…` id, sourcePath =
  * `opencode-session:<child>`, events filled from `session export` when a
  * turn ends, never left `running` past settle; the Claude watcher skips
- * these rows); and a GitHub Copilot CLI subagent (`"copilot_subagent"` —
+ * these rows); a GitHub Copilot CLI subagent (`"copilot_subagent"` —
  * reported inline in the copilot run's own JSONL log, persisted by the
  * orchestrator's copilot sink, no source file of its own; never seeded or
- * tailed by the Claude subagent watcher).
+ * tailed by the Claude subagent watcher); and an Antigravity subagent
+ * (`"antigravity_subagent"` — an `invoke_subagent` launch reported by the
+ * antigravity driver, persisted by the orchestrator, no source file of its
+ * own and no child output, because `agy` sends none; never seeded or tailed
+ * by the Claude subagent watcher).
  */
 export interface Subagent {
   /** Claude's agentId — the basename of `subagents/agent-<id>.jsonl`. */
@@ -6595,7 +6604,15 @@ export interface Subagent {
   taskId: string;
   /** Parent run that was in flight when this subagent was spawned. */
   runId: string | null;
-  parentKind: "subagent" | "bg_session" | "workflow" | "workflow_agent" | "monitor" | "opencode_subagent" | "copilot_subagent";
+  parentKind:
+    | "subagent"
+    | "bg_session"
+    | "workflow"
+    | "workflow_agent"
+    | "monitor"
+    | "opencode_subagent"
+    | "copilot_subagent"
+    | "antigravity_subagent";
   /** Registered subagent type, e.g. "Explore" / "general-purpose". */
   agentType: string | null;
   /** Short human label from the spawning Agent tool call. */

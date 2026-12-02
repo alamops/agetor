@@ -30,6 +30,7 @@ export const PARENT_KINDS = new Set<string>([
   "monitor",
   "opencode_subagent",
   "copilot_subagent",
+  "antigravity_subagent",
 ]);
 
 export function toSubagent(r: SubagentRow): Subagent {

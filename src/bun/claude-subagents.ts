@@ -1812,6 +1812,7 @@ export async function subagentActivityWithin(taskId: string, withinMs: number): 
   const now = Date.now();
   for (const row of rows) {
     if (row.status !== "running" || !row.sourcePath || row.parentKind === "opencode_subagent" || row.sourcePath.startsWith("opencode-session:")) continue;
+    if (row.parentKind === "antigravity_subagent") continue; // no transcript of its own
     try {
       if (now - statSync(row.sourcePath).mtimeMs < withinMs) return true;
     } catch { /* vanished / unreadable — not fresh */ }
@@ -2139,12 +2140,12 @@ export function attachSubagentWatcher(opts: {
     // OpenCode child sessions: `sourcePath` is not a file, and
     // opencode-subagents.ts owns their status — never rehydrate them here.
     if (row.parentKind === "opencode_subagent" || row.sourcePath.startsWith("opencode-session:")) return;
-    // A GitHub Copilot subagent row belongs to the copilot driver: its events
-    // were persisted from the copilot run's own JSONL by the orchestrator's
-    // copilot sink, and it has no Claude transcript to tail. Seeding it as a
-    // JSONL subagent would, after a copilot -> claude-code harness switch,
-    // re-read (and re-map with the Claude mapper) whatever `sourcePath` named.
-    if (row.parentKind === "copilot_subagent") return;
+    // A GitHub Copilot or Antigravity subagent row belongs to its own driver:
+    // the orchestrator persists it from what that driver reports, and it has no
+    // Claude transcript to tail. Seeding it as a JSONL subagent would, after a
+    // switch to claude-code, re-read (and re-map with the Claude mapper)
+    // whatever `sourcePath` named.
+    if (row.parentKind === "copilot_subagent" || row.parentKind === "antigravity_subagent") return;
     if (row.parentKind === "workflow") {
       // Container rows are directory-backed: they must never enter `files`
       // (nothing to tail) and must never be resurrected here — a row the DB

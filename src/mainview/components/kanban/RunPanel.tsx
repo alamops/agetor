@@ -438,6 +438,47 @@ function formatTime(ts: number): string {
 // React, shared with bun-side tests.
 
 /**
+ * The per-run usage / fx provider / title / recovery values folded from a
+ * task's status sentinels, each keyed by `runId` (see the memo in
+ * `RunPanelBody` for the merge rules). The usage sentinel is fed by fx,
+ * cursor, OpenCode, copilot and antigravity; the other three by fx alone, so
+ * the scan is skipped outright for every other kind.
+ */
+export function runStatusSentinels(events: readonly RunEvent[], kind: AgentKind) {
+  const usageByRunId = new Map<string, FxUsagePayload>();
+  const providerByRunId = new Map<string, string>();
+  const titleByRunId = new Map<string, string>();
+  const recoveryByRunId = new Map<string, FxRecoveryPayload>();
+  const maps = { usageByRunId, providerByRunId, titleByRunId, recoveryByRunId };
+  if (kind !== "fx" && kind !== "cursor" && kind !== "opencode" && kind !== "copilot" && kind !== "antigravity") {
+    return maps;
+  }
+  for (const e of events) {
+    if (e.stream !== "status") continue;
+    if (e.data.startsWith(FX_USAGE_STATUS_PREFIX)) {
+      const parsed = parseFxUsage(e.data.slice(FX_USAGE_STATUS_PREFIX.length));
+      if (!parsed) continue;
+      // `agy` reports `used: 0` right after opening a session, before any
+      // prompt: that is not a reading, so it draws no chip.
+      if (kind === "antigravity" && parsed.used === 0 && !parsed.turn) continue;
+      usageByRunId.set(e.runId, mergeFxUsage(usageByRunId.get(e.runId), parsed));
+    } else if (kind !== "fx") {
+      continue;
+    } else if (e.data.startsWith(FX_PROVIDER_STATUS_PREFIX)) {
+      const value = e.data.slice(FX_PROVIDER_STATUS_PREFIX.length).trim();
+      if (value) providerByRunId.set(e.runId, value);
+    } else if (e.data.startsWith(FX_SESSION_TITLE_STATUS_PREFIX)) {
+      const value = e.data.slice(FX_SESSION_TITLE_STATUS_PREFIX.length).trim();
+      if (value) titleByRunId.set(e.runId, value);
+    } else if (e.data.startsWith(FX_RECOVERY_STATUS_PREFIX)) {
+      const parsed = parseFxRecoveryPayload(e.data.slice(FX_RECOVERY_STATUS_PREFIX.length));
+      if (parsed) recoveryByRunId.set(e.runId, parsed);
+    }
+  }
+  return maps;
+}
+
+/**
  * Right-side overlay that shows a task's run history + the live log of the
  * selected run. Renders as a fixed-position panel with a blurred backdrop so
  * the kanban behind it stays visible but de-emphasized. The panel keeps the
@@ -2036,13 +2077,11 @@ function RunPanelBody({
    *  `fx-provider:`/`fx-title:`/`fx-recovery:` — is already a complete
    *  value; for recovery specifically, the newest sentinel for a run is
    *  exactly the state that matters, since fx emits one per retry attempt
-   *  plus a final terminal one). The usage sentinel is fed by fx and by
-   *  cursor (whose `result.usage` the cursor mapper forwards on the same
-   *  `{turn}` shape), the other three by fx alone — so the scan is skipped
-   *  outright for every other agent kind, which never emits any of them
+   *  plus a final terminal one). Which kinds feed which sentinel is
+   *  `runStatusSentinels`' contract; kinds that emit none are skipped there
    *  (scanning the full, possibly windowed, event list on every render for
-   *  them would be pure waste) — and combined into a single pass over
-   *  `events` so a streamed fx task doesn't pay for four independent full
+   *  them would be pure waste), and the four maps come out of a single pass
+   *  over `events` so a streamed fx task doesn't pay for four independent full
    *  scans of the same (up to `EVENTS_WINDOW_MAX`-sized) array on every
    *  chunk. Note the same
    *  windowing applies here as everywhere else `events` is read: once an
@@ -2050,34 +2089,10 @@ function RunPanelBody({
    *  (`eventWindowKeepCount`/`EVENTS_WINDOW_MAX`), its chips (and any
    *  recovery notice derived from it) disappear too — intended, not a bug
    *  to chase. */
-  const { usageByRunId, providerByRunId, titleByRunId, recoveryByRunId } = useMemo(() => {
-    const usage = new Map<string, FxUsagePayload>();
-    const provider = new Map<string, string>();
-    const title = new Map<string, string>();
-    const recovery = new Map<string, FxRecoveryPayload>();
-    if (kind !== "fx" && kind !== "cursor" && kind !== "opencode" && kind !== "copilot") {
-      return { usageByRunId: usage, providerByRunId: provider, titleByRunId: title, recoveryByRunId: recovery };
-    }
-    for (const e of events) {
-      if (e.stream !== "status") continue;
-      if (e.data.startsWith(FX_USAGE_STATUS_PREFIX)) {
-        const parsed = parseFxUsage(e.data.slice(FX_USAGE_STATUS_PREFIX.length));
-        if (parsed) usage.set(e.runId, mergeFxUsage(usage.get(e.runId), parsed));
-      } else if (kind !== "fx") {
-        continue;
-      } else if (e.data.startsWith(FX_PROVIDER_STATUS_PREFIX)) {
-        const value = e.data.slice(FX_PROVIDER_STATUS_PREFIX.length).trim();
-        if (value) provider.set(e.runId, value);
-      } else if (e.data.startsWith(FX_SESSION_TITLE_STATUS_PREFIX)) {
-        const value = e.data.slice(FX_SESSION_TITLE_STATUS_PREFIX.length).trim();
-        if (value) title.set(e.runId, value);
-      } else if (e.data.startsWith(FX_RECOVERY_STATUS_PREFIX)) {
-        const parsed = parseFxRecoveryPayload(e.data.slice(FX_RECOVERY_STATUS_PREFIX.length));
-        if (parsed) recovery.set(e.runId, parsed);
-      }
-    }
-    return { usageByRunId: usage, providerByRunId: provider, titleByRunId: title, recoveryByRunId: recovery };
-  }, [events, kind]);
+  const { usageByRunId, providerByRunId, titleByRunId, recoveryByRunId } = useMemo(
+    () => runStatusSentinels(events, kind),
+    [events, kind],
+  );
 
   /** Background/sub-agent events bucketed by subagent id, in arrival order. */
   const subagentEventsById = useMemo(() => {
@@ -2379,8 +2394,8 @@ function RunPanelBody({
       if (s.parentKind === "monitor") monitors++;
       else if (s.parentKind === "bg_session") shells++;
       else if (s.parentKind === "workflow") workflows++;
-      // Task-tool subagents, workflow agents and OpenCode child sessions
-      // (`opencode_subagent`) all read as agents.
+      // Task-tool subagents, workflow agents, OpenCode child sessions and
+      // Copilot / Antigravity subagents all read as agents.
       else agents++;
     }
     const parts: string[] = [];
@@ -4904,10 +4919,11 @@ function RunPanelBody({
             <div className="text-muted-foreground" data-testid="transcript-loading">Loading messages…</div>
           ) : runsLoaded && runs.length === 0 ? (
             <div className="text-muted-foreground">(no runs yet — press Run to start the agent)</div>
-          ) : runsLoaded && displayedEvents.length === 0 ? (
-            <div className="text-muted-foreground">Waiting for the first event…</div>
           ) : (
-            <>
+            <TranscriptContent
+              subagent={activeStream === "main" ? undefined : subagentList.find((x) => x.id === activeStream)}
+              empty={displayedEvents.length === 0}
+            >
               <div className="mb-2 flex items-center justify-between gap-2">
                 {activeStream === "main" && latestRun?.claudeSessionId ? (
                   <button
@@ -4963,7 +4979,7 @@ function RunPanelBody({
                   }}
                 />
               </HandoffViewContext.Provider>
-            </>
+            </TranscriptContent>
           )}
         </div>
       </div>
@@ -5819,12 +5835,15 @@ function BacklogItemRow({
  * Main (see `sortSubagentTabs`). A running agent shows a pulsing green dot,
  * a finished one a check.
  */
-function SubagentTab({ s, selected, onSelect }: { s: Subagent; selected: boolean; onSelect: (id: string) => void }) {
+export function SubagentTab({ s, selected, onSelect }: { s: Subagent; selected: boolean; onSelect: (id: string) => void }) {
   // Background shells always carry agentType "shell", which reads as a
   // redundant label right next to the Terminal glyph below when there's no
   // description to pair it with — prefer a more descriptive fallback for
   // that row kind.
   const label = s.parentKind === "bg_session" ? "background shell" : (s.agentType ?? "agent");
+  // An Antigravity launch has one name, stored as both the type and the
+  // description: say it once, not "title · title".
+  const detail = s.description === label ? null : s.description;
   return (
     <button
       type="button"
@@ -5864,10 +5883,37 @@ function SubagentTab({ s, selected, onSelect }: { s: Subagent; selected: boolean
       {s.parentKind === "bg_session" && <Terminal className="size-3 shrink-0 text-muted-foreground" />}
       {s.parentKind === "monitor" && <Radar className="size-3 shrink-0 text-muted-foreground" />}
       <span className="max-w-[10rem] truncate">{label}</span>
-      {s.description && (
-        <span className="max-w-[12rem] truncate text-muted-foreground/70">· {s.description}</span>
+      {detail && (
+        <span className="max-w-[12rem] truncate text-muted-foreground/70">· {detail}</span>
       )}
     </button>
+  );
+}
+
+/**
+ * The selected stream's log, or what stands in for an empty one. `agy` sends
+ * nothing from a subagent (its tab holds only the prompt the subagent was
+ * given), so that tab says so under whatever it holds instead of looking
+ * unfinished, or waiting for an event that never comes.
+ */
+export function TranscriptContent({ subagent, empty, children }: {
+  /** The subagent whose stream is selected; undefined on Main. */
+  subagent: Pick<Subagent, "parentKind"> | undefined;
+  empty: boolean;
+  children: React.ReactNode;
+}) {
+  const silent = subagent?.parentKind === "antigravity_subagent";
+  return (
+    <>
+      {!empty && children}
+      {silent ? (
+        <div className={cn("text-muted-foreground", !empty && "mt-3")} data-testid="subagent-no-output">
+          Antigravity reports no output for a subagent. Its result appears in the Main stream.
+        </div>
+      ) : (
+        empty && <div className="text-muted-foreground">Waiting for the first event…</div>
+      )}
+    </>
   );
 }
 
@@ -9277,17 +9323,49 @@ function summarizeToolInput(toolName: string, input: unknown): string {
   return s.length > 120 ? s.slice(0, 120) + "…" : s;
 }
 
+type AskCardRequest = Extract<PendingInteraction, { kind: "ask_questions" }>;
+type AskCardDraft = { selected: string[]; custom: string };
+
+/** Cards that are a form: option ids and/or typed text per field, validated by
+ *  the server against the fields it registered. */
+function isFormAsk(source: AskCardRequest["source"]): boolean {
+  return source === "opencode" || source === "antigravity";
+}
+
+/** The body the card posts to `POST /ask-questions/:id/answer`. */
+export function askCardAnswerBody(
+  req: Pick<AskCardRequest, "source" | "questions">,
+  answers: readonly AskCardDraft[],
+): { answers: Array<{ selected: string[]; selectedOptionIds?: string[]; custom?: string }> } {
+  if (isFormAsk(req.source)) return opencodeAnswerBody(req.questions, answers);
+  const cursor = req.source === "cursor";
+  return {
+    answers: answers.map((a, qi) => {
+      const multi = req.questions[qi]?.multiSelect === true;
+      const custom = cursor
+        ? cursorAskWireCustom(multi, a.custom)
+        : (a.custom.trim() || undefined);
+      if (!cursor) return { selected: a.selected, custom };
+      const picks = cursorAskPicksFromValues(req.questions[qi]?.options ?? [], a.selected);
+      return { ...picks, custom };
+    }),
+  };
+}
+
 /**
  * Card for claude's built-in AskUserQuestion (scraper-sourced from the tmux
- * pane). One claude tool call can carry multiple sub-questions; we render
- * each with its own radio/checkbox group + free-text "Custom answer"
- * field. A single Send button at the bottom commits all of them.
+ * pane), and for the Cursor, OpenCode and Antigravity asks (`req.source`).
+ * One claude tool call can carry multiple sub-questions; we render each with
+ * its own radio/checkbox group + free-text "Custom answer" field. A single
+ * Send button at the bottom commits all of them.
  *
  * The wire format includes rich `options` with descriptions, and the answer
  * round-trip goes through `/ask-questions/:id/answer` — the server plans the
  * keystrokes from the user's picks and drives them into the native modal.
+ * A form card (OpenCode, Antigravity) is answered by releasing its driver's
+ * awaiter instead.
  */
-function AskQuestionsCard({
+export function AskQuestionsCard({
   req,
   onResolved,
   onWithheld,
@@ -9309,6 +9387,8 @@ function AskQuestionsCard({
   const [phase, setPhase] = useState<"answer" | "review">("answer");
 
   const opencode = req.source === "opencode";
+  const form = isFormAsk(req.source);
+  const formAgent = req.source === "antigravity" ? "Antigravity" : "OpenCode";
   // OpenCode's optional reason for Skip. The card is keyed by its id, so this
   // starts empty for every new card.
   const [skipReason, setSkipReason] = useState("");
@@ -9317,8 +9397,8 @@ function AskQuestionsCard({
     setAnswers((cur) =>
       cur.map((a, i) => {
         if (i !== qi) return a;
-        // OpenCode: choosing a single-select option clears typed text.
-        if (opencode) return opencodeTogglePick(a, label, multi);
+        // Form cards: choosing a single-select option clears typed text.
+        if (form) return opencodeTogglePick(a, label, multi);
         if (multi) {
           return a.selected.includes(label)
             ? { ...a, selected: a.selected.filter((s) => s !== label) }
@@ -9333,8 +9413,8 @@ function AskQuestionsCard({
     setAnswers((cur) =>
       cur.map((a, i) => {
         if (i !== qi) return a;
-        // OpenCode: typing into a single-select clears the picked option.
-        if (opencode) return opencodeSetCustom(a, value, req.questions[qi]?.multiSelect === true);
+        // Form cards: typing into a single-select clears the picked option.
+        if (form) return opencodeSetCustom(a, value, req.questions[qi]?.multiSelect === true);
         return { ...a, custom: value };
       }),
     );
@@ -9348,7 +9428,7 @@ function AskQuestionsCard({
   // Every question needs a real answer before Review or submit. Claude
   // accepts the custom field. Cursor with unsupported freeform does not
   // accept typed text alone, or typed text added to a multi-select.
-  const canSubmit = opencode
+  const canSubmit = form
     ? opencodeCanSubmit(req.questions, answers)
     : cursor
     ? cursorAskCanAdvance(req.questions, answers)
@@ -9358,17 +9438,7 @@ function AskQuestionsCard({
     if (!canSubmit || submitting) return;
     setSubmitting(true);
     try {
-      const res = await api.answerAskQuestions(req.id, opencode ? opencodeAnswerBody(req.questions, answers) : {
-        answers: answers.map((a, qi) => {
-          const multi = req.questions[qi]?.multiSelect === true;
-          const custom = cursor
-            ? cursorAskWireCustom(multi, a.custom)
-            : (a.custom.trim() || undefined);
-          if (!cursor) return { selected: a.selected, custom };
-          const picks = cursorAskPicksFromValues(req.questions[qi]?.options ?? [], a.selected);
-          return { ...picks, custom };
-        }),
-      });
+      const res = await api.answerAskQuestions(req.id, askCardAnswerBody(req, answers));
       // The server resolves the card regardless of outcome (see its own
       // doc), so keeping it up wouldn't let the user retry: on the drive
       // path no Escape is sent, and a modal that is still open is simply
@@ -9417,10 +9487,17 @@ function AskQuestionsCard({
         toast.error(e.message || "Cursor cannot accept a custom answer — pick an option");
         return;
       }
-      // OpenCode validates the answer against the form it registered; the
-      // card stays up so the user can fix it.
-      if (e instanceof ApiError && e.status === 400 && opencode) {
-        toast.error(e.message || "OpenCode could not accept this answer");
+      // A form answer is validated against the fields it was registered with;
+      // the card stays up so the user can fix it.
+      if (e instanceof ApiError && e.status === 400 && form) {
+        toast.error(e.message || `${formAgent} could not accept this answer`);
+        return;
+      }
+      // The card was settled meanwhile (the turn ended), so there is nothing
+      // left to answer.
+      if (e instanceof ApiError && e.status === 404 && form) {
+        toast("This question was already resolved");
+        onResolved(req.id);
         return;
       }
       throw e;
@@ -9430,12 +9507,13 @@ function AskQuestionsCard({
   };
 
   const skip = async () => {
-    if (submitting || (req.source !== "cursor" && !opencode)) return;
+    if (submitting || (req.source !== "cursor" && !form)) return;
     setSubmitting(true);
     try {
-      // Only an OpenCode card carries a reason; empty sends no text at all.
+      // Only an OpenCode card carries a reason; empty sends no text at all (the
+      // route refuses one on an Antigravity card).
       const res = await api.skipAskQuestions(req.id, opencode ? skipReason : undefined);
-      if (!res.ok) toast.error(`Skip didn't reach ${opencode ? "OpenCode" : "Cursor"}`);
+      if (!res.ok) toast.error(`Skip didn't reach ${form ? formAgent : "Cursor"}`);
       onResolved(req.id);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
@@ -9447,6 +9525,11 @@ function AskQuestionsCard({
         toast.error(e.message || "Could not skip");
         return;
       }
+      if (e instanceof ApiError && e.status === 404 && form) {
+        toast("This question was already resolved");
+        onResolved(req.id);
+        return;
+      }
       throw e;
     } finally {
       setSubmitting(false);
@@ -9455,8 +9538,8 @@ function AskQuestionsCard({
 
   const heading = phase === "review"
     ? "Review your answers"
-    : opencode
-      ? "OpenCode is asking"
+    : form
+      ? `${formAgent} is asking`
       : cursor
         ? cursorAskCardHeading(req.delivery, req.followupCause)
         : "Claude is asking";
@@ -9479,7 +9562,7 @@ function AskQuestionsCard({
    *  Cursor picks are option ids; the summary shows the label. */
   const answerSummary = (qi: number): string => {
     const a = answers[qi] ?? { selected: [], custom: "" };
-    if (opencode) return opencodeAnswerSummary(req.questions[qi]!, a);
+    if (form) return opencodeAnswerSummary(req.questions[qi]!, a);
     const custom = a.custom.trim();
     const keys = !req.questions[qi]?.multiSelect && custom && !cursorIgnoresCustom ? [] : [...a.selected];
     const pieces = keys.map((key) => displayPick(qi, key));
@@ -9540,7 +9623,7 @@ function AskQuestionsCard({
                 <div className="mb-1.5 whitespace-pre-wrap text-[13px] font-medium">{q.question}</div>
                 <div className="space-y-1">
                   {q.options.map((opt, oi) => {
-                    const value = opencode ? opencodeOptionValue(opt) : cursor ? cursorAskOptionValue(opt) : opt.label;
+                    const value = form ? opencodeOptionValue(opt) : cursor ? cursorAskOptionValue(opt) : opt.label;
                     const picked = answers[qi]?.selected.includes(value) ?? false;
                     const shown = cursor ? cursorAskOptionChoiceLabel(opt, q.options) : opt.label;
                     return (
@@ -9571,13 +9654,13 @@ function AskQuestionsCard({
                     );
                   })}
                 </div>
-                {(!opencode || q.allowCustom === true) && (
+                {(!form || q.allowCustom === true) && (
                   <Textarea
                     value={answers[qi]?.custom ?? ""}
                     onChange={(e) => setCustom(qi, e.target.value)}
-                    data-testid={opencode ? `ask-questions-custom-${qi}` : undefined}
+                    data-testid={form ? `ask-questions-custom-${qi}` : undefined}
                     placeholder={
-                      opencode
+                      form
                         ? q.multiSelect
                           ? "Type your own answer — added to the selection"
                           : "Type your own answer — replaces the selection"
@@ -9614,7 +9697,7 @@ function AskQuestionsCard({
             </div>
           )}
           <div className="mt-3 flex items-center justify-between">
-            {cursor || opencode ? (
+            {cursor || form ? (
               <Button variant="ghost" size="sm" data-testid="ask-questions-skip" onClick={() => void skip()} disabled={submitting}>
                 Skip
               </Button>

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentStatus, Harness, HarnessLimitState, HarnessStack, Task } from "../../../shared/types.ts";
 import { buildHarnessBarModel } from "@/lib/harness-bar";
-import { HarnessesPanel, HarnessesPanelBody } from "./HarnessesPanel.tsx";
+import { HarnessesPanel, HarnessesPanelBody, onDemandUsageAsks } from "./HarnessesPanel.tsx";
 
 const NOW = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -135,5 +135,49 @@ describe("HarnessesPanel", () => {
         <HarnessesPanel open={false} anchor={null} panelId="p" model={model(["acct-a"])} now={NOW} {...actions} />,
       ),
     ).toBe("");
+  });
+});
+
+describe("onDemandUsageAsks", () => {
+  const mixed = (rows: Array<{ id: string; kind: Harness["kind"]; enabled?: boolean }>) =>
+    buildHarnessBarModel(
+      {
+        agents: rows.map((r) => status(r.id)),
+        harnesses: rows.map((r) => ({ ...harness(r.id), kind: r.kind, enabled: r.enabled ?? true })),
+        stacks: [],
+        limitStates: [],
+        usage: {},
+        tasks: [],
+      },
+      NOW,
+    );
+  const rows = [
+    { id: "acct-claude", kind: "claude-code" as const },
+    { id: "acct-agy", kind: "antigravity" as const },
+    { id: "acct-agy-2", kind: "antigravity" as const },
+    { id: "acct-agy-off", kind: "antigravity" as const, enabled: false },
+  ];
+
+  test("asks nothing while closed", () => {
+    expect(onDemandUsageAsks(false, mixed(rows), new Set())).toEqual([]);
+  });
+
+  test("asks each enabled antigravity account, and no polled or disabled one", () => {
+    expect(onDemandUsageAsks(true, mixed(rows), new Set()).sort()).toEqual(["acct-agy", "acct-agy-2"]);
+  });
+
+  test("asks once per open: a rebuilt model asks only for an account that is new", () => {
+    const asked = new Set<string>();
+    expect(onDemandUsageAsks(true, mixed(rows.slice(0, 2)), asked)).toEqual(["acct-agy"]);
+    // The `harness_usage` event of that read rebuilds the model.
+    expect(onDemandUsageAsks(true, mixed(rows.slice(0, 2)), asked)).toEqual([]);
+    expect(onDemandUsageAsks(true, mixed(rows), asked)).toEqual(["acct-agy-2"]);
+  });
+
+  test("closing forgets, so the next open asks again", () => {
+    const asked = new Set<string>();
+    onDemandUsageAsks(true, mixed(rows.slice(0, 2)), asked);
+    expect(onDemandUsageAsks(false, mixed(rows.slice(0, 2)), asked)).toEqual([]);
+    expect(onDemandUsageAsks(true, mixed(rows.slice(0, 2)), asked)).toEqual(["acct-agy"]);
   });
 });

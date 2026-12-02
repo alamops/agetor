@@ -1,5 +1,5 @@
 import { test, expect, beforeEach, afterEach, afterAll } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AppEvent, Harness, HarnessQuota } from "../../shared/types.ts";
@@ -15,6 +15,7 @@ const { db, harnesses, harnessUsage } = await import("../db.ts");
 const { subscribeAppEvents } = await import("../quit-guard.ts");
 const { pollAllUsage, refreshOne, __setUsageProviderForTest, __resetIdeReadConsentForTest } =
   await import("./poller.ts");
+const { noteAntigravityTier, __testing: antigravityUsage } = await import("./antigravity-usage.ts");
 
 function fakeQuota(overrides: Partial<HarnessQuota> = {}): HarnessQuota {
   return {
@@ -45,7 +46,7 @@ beforeEach(() => {
   // reason to touch a REAL provider for codex (enabled by default) —
   // per-test fake providers only ever cover claude-code/gemini here.
   db.run(`UPDATE harnesses SET enabled = 1 WHERE id = 'claude-code'`);
-  db.run(`UPDATE harnesses SET enabled = 0 WHERE id IN ('codex', 'cursor', 'gemini')`);
+  db.run(`UPDATE harnesses SET enabled = 0 WHERE id IN ('codex', 'cursor', 'gemini', 'antigravity')`);
   db.run(`DELETE FROM harnesses WHERE is_builtin = 0`);
   db.run(`DELETE FROM harness_usage`);
   __resetIdeReadConsentForTest();
@@ -60,6 +61,8 @@ afterEach(() => {
   __setUsageProviderForTest("codex", null);
   __setUsageProviderForTest("cursor", null);
   __setUsageProviderForTest("gemini", null);
+  __setUsageProviderForTest("antigravity", null);
+  antigravityUsage.reset();
   for (const unsub of activeUnsubs) unsub();
   activeUnsubs = [];
 });
@@ -69,7 +72,7 @@ afterAll(() => {
   // file in the same `bun test` process reads this module's db instance
   // (shouldn't happen given the mkdtemp isolation, but costs nothing).
   db.run(`UPDATE harnesses SET enabled = 1 WHERE id IN ('claude-code', 'codex')`);
-  db.run(`UPDATE harnesses SET enabled = 0 WHERE id IN ('cursor', 'gemini')`);
+  db.run(`UPDATE harnesses SET enabled = 0 WHERE id IN ('cursor', 'gemini', 'antigravity')`);
 });
 
 test("pollAllUsage fans out to the fake provider, upserts, and broadcasts", async () => {
@@ -408,4 +411,75 @@ test("a provider throw on a non-allowed sweep is stored unavailable, and does no
 
   expect(capturedOpts).toBeDefined();
   expect(capturedOpts?.allowIdeRead).toBe(false);
+});
+
+// Antigravity is read only on demand (`USAGE_ON_DEMAND_KINDS`): each read
+// spawns `agy usage`, so the 10-minute sweep must never start one.
+test("pollAllUsage never calls an on-demand provider; refreshOne does, behind the same floor", async () => {
+  harnesses.setEnabled("antigravity", true);
+  let agyCalls = 0;
+  let claudeCalls = 0;
+  __setUsageProviderForTest("antigravity", async (h: Harness) => {
+    agyCalls++;
+    return fakeQuota({ harnessId: h.id, kind: "antigravity" });
+  });
+  __setUsageProviderForTest("claude-code", async () => {
+    claudeCalls++;
+    return fakeQuota();
+  });
+
+  // No snapshot stored yet, so only the skip keeps the sweep away.
+  await pollAllUsage();
+  expect(claudeCalls).toBe(1);
+  expect(agyCalls).toBe(0);
+  expect(harnessUsage.get("antigravity")).toBeNull();
+
+  // A turn's settle or the panel opening: not forced.
+  await refreshOne("antigravity", { force: false });
+  expect(agyCalls).toBe(1);
+  await refreshOne("antigravity", { force: false });
+  expect(agyCalls).toBe(1);
+  // The Refresh button.
+  await refreshOne("antigravity", { force: true });
+  expect(agyCalls).toBe(2);
+
+  // A stale snapshot does not make the sweep read it either.
+  harnessUsage.upsert({ ...harnessUsage.get("antigravity")!, fetchedAtMs: Date.now() - USAGE_MIN_REFRESH_MS - 1000 });
+  await pollAllUsage();
+  expect(agyCalls).toBe(2);
+});
+
+test("refreshOne reads an antigravity harness through `agy usage --json`, with the plan its session reported", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-poller-agy-"));
+  const log = path.join(dir, "calls");
+  const bin = path.join(dir, "agy");
+  const reply = {
+    status: "SUCCESS",
+    command: { data: { groups: [{ name: "Gemini Models", buckets: [{ id: "gemini-5h", window: "5h", remaining_fraction: 0.9 }] }] } },
+  };
+  writeFileSync(path.join(dir, "reply.json"), JSON.stringify(reply));
+  writeFileSync(
+    bin,
+    `#!/bin/sh\necho "$*" >> '${log}'\nif [ "$1" = "--version" ]; then echo 1.5.22; exit 0; fi\ncat '${dir}/reply.json'\n`,
+    { mode: 0o755 },
+  );
+  harnesses.insert({ id: "stub-agy", kind: "antigravity", label: "stub agy", bin });
+  harnesses.setEnabled("stub-agy", true);
+  const events: AppEvent[] = [];
+  trackSubscribe((e) => events.push(e));
+
+  await pollAllUsage();
+  expect(existsSync(log)).toBe(false);
+
+  noteAntigravityTier("stub-agy", "Google AI Pro");
+  const quota = await refreshOne("stub-agy");
+
+  expect(readFileSync(log, "utf8")).toBe("--version\nusage --json\n");
+  expect(quota).toMatchObject({
+    status: "ok",
+    planType: "Google AI Pro",
+    meters: [{ id: "gemini-5h", label: "Session (5h)", scope: "Gemini Models", usedPercent: 10, resetsAtMs: null }],
+  });
+  expect(harnessUsage.get("stub-agy")).toEqual(quota);
+  expect(events.some((e) => e.type === "harness_usage" && e.quota.harnessId === "stub-agy")).toBe(true);
 });

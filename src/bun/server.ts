@@ -247,6 +247,7 @@ import {
 } from "./model-discovery.ts";
 import { getMainWindow } from "./window.ts";
 import {
+  answerAntigravityAsk,
   answerCursorAsk,
   answerFxPermission,
   answerOpencodeAsk,
@@ -6189,10 +6190,18 @@ export function startApiServer(
       // harness id is unknown/disabled, or when its kind has no registered
       // usage provider (gemini, grok) — in every such case there is nothing
       // to show beyond the existing availability dot, so we 404 rather than
-      // synthesize an empty snapshot.
+      // synthesize an empty snapshot. A bare POST is forced; `?force=0` is an
+      // on-demand read (the Harnesses panel opening), which keeps the
+      // provider's freshness floor.
       "/harnesses/:id/usage/refresh": {
         POST: authed(async (req) => {
-          const quota = await refreshOne(req.params.id, { force: true });
+          const force = new URL(req.url).searchParams.get("force");
+          // Forced is the stronger call (it skips the floor and consents to
+          // the Cursor IDE read), so an unknown value never falls into it.
+          if (force !== null && force !== "0" && force !== "1") {
+            return json({ error: "force must be 0 or 1" }, { status: 400, headers: corsHeaders(req) });
+          }
+          const quota = await refreshOne(req.params.id, { force: force !== "0" });
           if (!quota) {
             return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
           }
@@ -6318,8 +6327,7 @@ export function startApiServer(
             }
             await refreshHarnessModels(harnessId);
           } else {
-            // A user's refresh: the only full sweep that runs `agy models`.
-            await refreshAllModels({ manual: true });
+            await refreshAllModels();
           }
           return json(
             {
@@ -8230,6 +8238,21 @@ export function startApiServer(
             custom: typeof a?.custom === "string" ? a.custom : undefined,
           }));
           const pending = getAskQuestionsById(req.params.id);
+          if (pending && pending.source === "antigravity") {
+            // An ACP elicitation form: the answer body is the OpenCode one, and
+            // answering releases the driver's awaiter. No in-flight claim: there
+            // is no await between the lookup above and the settle, so a second
+            // submit finds the card gone. An elicitation reply carries no words,
+            // so a reason is refused, never ignored.
+            if ((body as { message?: unknown }).message !== undefined) {
+              return json({ error: "this question takes no reason" }, { status: 400, headers: corsHeaders(req) });
+            }
+            const result = answerAntigravityAsk(req.params.id, body);
+            if (!result.ok) {
+              return json({ error: result.error }, { status: result.status, headers: corsHeaders(req) });
+            }
+            return json({ ok: true }, { headers: corsHeaders(req) });
+          }
           if (pending && pending.source === "opencode") {
             // An OpenCode form: validate against the fields it was registered
             // with, then release the driver's awaiter. Claimed before any

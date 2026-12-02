@@ -535,15 +535,12 @@ function parseAntigravityModels(stdout: string): DiscoveredModel[] {
 }
 
 /**
- * `agy models`. `skip` (a `background` refresh: a boot or periodic sweep)
- * returns [] without spawning, so the held catalog stays: agetor sends
- * Antigravity no unattended background requests, because Google reports that
- * out-of-band usage-limit requests can get the account flagged
- * (docs/architecture/harness-antigravity.md). A manual refresh or a harness
- * status change still probes.
+ * `agy models`, run by every sweep like the other kinds' listings: the
+ * catalog is asked of the unmodified `agy` binary only
+ * (docs/architecture/harness-antigravity.md). A signed-out `agy` exits 1 with
+ * no list, which answers [] and so leaves a held catalog in place.
  */
-async function discoverAntigravity(skip?: boolean): Promise<DiscoveredModel[]> {
-  if (skip) return [];
+async function discoverAntigravity(): Promise<DiscoveredModel[]> {
   const fallback = process.env.AGETOR_ANTIGRAVITY_BIN ?? antigravityFallbackBin();
   const bin = Bun.which(fallback, { PATH: process.env.PATH }) ?? fallback;
   const probe = await runProbe([bin, "models"]);
@@ -1537,14 +1534,10 @@ export type FxHarnessTargetsOption = HarnessTarget[] | (() => HarnessTarget[] | 
 /** Per-kind probe targets, resolved inside the enqueued run (see `runRefresh`). */
 export type KindTargetsOption = () => Promise<Partial<Record<AgentKind, KindProbeTarget>>>;
 
-/** Options for one queued full refresh. `background` marks a boot or periodic
- *  sweep, which never runs `agy models` (discoverAntigravity). It is carried
- *  apart from `kindTargets` so a failed target resolution, which falls back to
- *  no targets, cannot drop the skip. */
+/** Options for one queued full refresh. */
 export interface RefreshOptions {
   fxHarnesses?: FxHarnessTargetsOption;
   kindTargets?: KindTargetsOption;
-  background?: boolean;
 }
 
 async function runRefresh(opts?: RefreshOptions): Promise<void> {
@@ -1571,7 +1564,7 @@ async function runRefresh(opts?: RefreshOptions): Promise<void> {
       discoverCursor(),
       discoverGemini(),
       discoverFx(),
-      discoverAntigravity(opts?.background === true),
+      discoverAntigravity(),
       discoverOpencode(),
       discoverCopilot(kindTargets.copilot?.env, kindTargets.copilot?.bin, kindTargets.copilot?.cwd, kindTargets.copilot?.skip),
     ]);

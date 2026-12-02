@@ -36,6 +36,7 @@ import {
   opencodeTransportOfTurn,
   OPENCODE_ASK_DRIVER_OFF_STATUS,
   OPENCODE_ASK_NEEDS_V2_STATUS,
+  type LaunchedAgent,
   type SpawnAgentArgs,
   type SpawnedAgent,
 } from "./agents.ts";
@@ -163,6 +164,7 @@ import {
   cancelPendingForTask,
   countPendingForTask,
   pendingCountsByTask,
+  registerAntigravityAskQuestions,
   setBroadcaster,
   setResolvedBroadcaster,
   setRunEventEmitter,
@@ -225,7 +227,10 @@ import {
 import {
   dropAntigravitySession,
   sweepAntigravityLogs,
+  type AntigravitySubagentEvent,
 } from "./antigravity-acp.ts";
+import { noteAntigravityTier } from "./usage/antigravity-usage.ts";
+import { refreshOne } from "./usage/poller.ts";
 import {
   dropOpencodeSession,
   opencodeSessionActive,
@@ -398,6 +403,12 @@ interface ActiveRun {
    * Absent for every other kind and for an fx turn that can't steer.
    */
   steer?: (line: string) => boolean;
+  /**
+   * antigravity-only: send a follow-up into the running turn and answer once
+   * `agy` has taken it. `false` means it didn't and `sendAntigravityTurn`'s
+   * caller must queue the text. Settles before the run's `done` resolves.
+   */
+  steerAcked?: (line: string) => Promise<boolean>;
   /** Set when claude code emitted an `isApiErrorMessage` line during this
    *  run (e.g. 529 Overloaded). The chunk handler flips the column to
    *  `blocked` immediately; the done handler reads this on resolution to
@@ -1819,15 +1830,17 @@ export async function reconcileOrphans(): Promise<number> {
       // A live OpenCode tail owns its own rows (its `beforeSettle` retires
       // them); the generic orphaning below would pull them out from under it.
       if (openCodeTailLive) continue;
-      // Copilot is the other subagent-row writer, but only through its
-      // per-turn sink: no watcher ever re-arms for a copilot row, so a row
-      // still `running` outside a live turn (its run's in-turn `settleAll`
-      // write failed, or the task's harness changed) can never settle. A
-      // reattached copilot turn owns its OWN run's rows — leave those to its
-      // sink — and every other run's rows are retired through that run's
-      // sink, so the lifecycle events and the held-task release fire exactly
-      // as on a normal settle. Any other kind (claude rows left behind by a
-      // harness switch) has nothing that could ever settle them either.
+      // Copilot and antigravity write subagent rows only through a per-turn
+      // sink: no watcher ever re-arms for them, so a row still `running`
+      // outside a live turn (its run's in-turn `settleAll` write failed, or
+      // the task's harness changed) can never settle. A reattached copilot
+      // turn owns its OWN run's rows — leave those to its sink — and every
+      // other run's rows are retired through that run's sink, so the
+      // lifecycle events and the held-task release fire exactly as on a
+      // normal settle. An antigravity turn is never reattached, so the
+      // generic orphaning retires all of its rows; any other kind (claude
+      // rows left behind by a harness switch) has nothing that could ever
+      // settle them either.
       const liveRunId = heldKind === "copilot" && reattachedTaskIds.has(heldId) ? task.runId : null;
       if (liveRunId) {
         const staleRunIds = new Set(
@@ -2065,7 +2078,7 @@ interface SpawnAgentOrFailOptions {
 async function spawnAgentOrFail(
   args: SpawnAgentArgs,
   opts: SpawnAgentOrFailOptions = {},
-): Promise<{ agent: SpawnedAgent; message?: undefined } | { agent: null; message: string }> {
+): Promise<{ agent: LaunchedAgent; message?: undefined } | { agent: null; message: string }> {
   try {
     const baseOpts = await withTaskRepositoryRoots(args.taskId, args.opts);
     // Claude's pane usage-limit notice only settles a turn when the task is
@@ -3159,6 +3172,8 @@ async function startTaskInner(
     ...(harness.kind === "copilot" ? { copilotSubagents: makeCopilotSubagentSink(runId, taskId) } : {}),
     // fx: a mid-turn steer fx didn't take comes back here as the next turn.
     ...(harness.kind === "fx" ? { onSteerDropped: fxSteerDroppedHandler(taskId, runId, harness.id) } : {}),
+    // antigravity: its question cards, tier, subagents and dropped steers.
+    ...(harness.kind === "antigravity" ? { antigravityHooks: antigravityHooksFor(taskId, runId, harness.id) } : {}),
     // opencode on OpenCode 2.x: what the server driver needs from this module.
     ...(harness.kind === "opencode" ? { opencodeTurnHooks: opencodeTurnHooksFor(harness.id, runId, taskId, "spawn") } : {}),
     opts: {
@@ -3167,6 +3182,9 @@ async function startTaskInner(
       effort: task.effort,
       speed: task.speed,
       maxMode: task.maxMode,
+      // antigravity: only a default the user did not pick may fall back to the
+      // session's own model.
+      ...(harness.kind === "antigravity" ? { modelIsDefault: task.model == null } : {}),
       // opencode: the version the pre-flight above already probed picks the
       // CLI line (D-2); the server mode and title ride along (D-3/D-4).
       ...(harness.kind === "opencode"
@@ -4058,7 +4076,7 @@ function registerActiveRun(
   // typecheck signal in THIS file (the mismatch would only surface as a
   // runtime `.kill is not a function` once a Promise is stored and later
   // used as if it were the resolved agent).
-  agent: SpawnedAgent,
+  agent: LaunchedAgent,
 ): void {
   registeredRunTasks.set(taskId, { agent: task.agent, mode: task.mode });
   active.set(runId, {
@@ -4075,6 +4093,7 @@ function registerActiveRun(
     chunkWorkPending: 0,
     writeInput: (line) => agent.writeInput(line),
     ...(agent.steer ? { steer: (line: string) => agent.steer?.(line) === true } : {}),
+    ...(agent.steerAcked ? { steerAcked: agent.steerAcked } : {}),
   });
   trackOpencodeServerTurn(runId, taskId, task, agent);
 }
@@ -4126,28 +4145,105 @@ function sessionIdPatchFor(kind: AgentKind, sessionId: string): Partial<Run> {
 }
 
 /**
- * Copilot-only: the sink `spawnCopilotViaTmux` (and the fake driver, and the
- * reattach path) feed with the subagents Copilot reports inline in its JSON
- * stream. Mirrors what the claude subagent watcher does for its own rows —
- * a `subagents` row (one tab), `runs.appendEvent` tagged with the row's id,
- * the same `emit` fan-out, a `stream: "subagent"` lifecycle event — with a
- * globally unique row id (`cp-<runId>-<toolCallId>`; tool call ids are only
- * unique within a session). Every method is idempotent: a reattach replays
- * the log from offset 0 and the driver may call any of them twice.
+ * The sink behind subagents a driver reports inline in its own turn (Copilot's
+ * JSON stream, Antigravity's ACP tool calls). Mirrors what the claude subagent
+ * watcher does for its own rows — a `subagents` row (one tab),
+ * `runs.appendEvent` tagged with the row's id, the same `emit` fan-out, a
+ * `stream: "subagent"` lifecycle event — with a globally unique row id
+ * (`<prefix>-<runId>-<toolCallId>`; tool call ids are only unique within a
+ * session). Every method is idempotent: a copilot reattach replays the log from
+ * offset 0 and a driver may call any of them twice.
  *
  * `settled`/`settleAll` fire `maybeReleaseHeldTask`, the same release edge the
  * claude watcher drives through `setSubagentSettleHook`, so a card held in
  * `running` for a still-open subagent advances the moment the last one closes.
  */
-/** The orchestrator's copilot sink: every method takes its place in the run's
+interface InlineSubagentSource {
+  harness: "copilot" | "antigravity";
+  /** A dedicated kind (never "subagent") so the Claude watcher's seed skips the
+   *  row — see `seedRow` in claude-subagents.ts. */
+  parentKind: "copilot_subagent" | "antigravity_subagent";
+  idPrefix: "cp" | "ag";
+}
+
+/** The orchestrator's inline sink: every method takes its place in the run's
  *  emit queue synchronously (the driver calls them in stream order) and
  *  returns a promise that settles when its work is done and never rejects. */
-type OrchestratorCopilotSink = {
+type OrchestratorSubagentSink = {
   [K in keyof CopilotSubagentSink]: (...args: Parameters<CopilotSubagentSink[K]>) => Promise<void>;
 };
 
-function makeCopilotSubagentSink(runId: string, taskId: string): OrchestratorCopilotSink {
-  const subagentIdFor = (toolCallId: string): string => `cp-${runId}-${toolCallId}`;
+/** Copilot-only: the sink `spawnCopilotViaTmux` (and the fake driver, and the
+ *  reattach path) feed. */
+function makeCopilotSubagentSink(runId: string, taskId: string): OrchestratorSubagentSink {
+  return makeInlineSubagentSink({ harness: "copilot", parentKind: "copilot_subagent", idPrefix: "cp" }, runId, taskId);
+}
+
+const ANTIGRAVITY_SUBAGENTS: InlineSubagentSource = {
+  harness: "antigravity",
+  parentKind: "antigravity_subagent",
+  idPrefix: "ag",
+};
+
+/**
+ * Antigravity-only: the driver's `onSubagent`. `agy` reports a subagent's
+ * launch and nothing of its work, so the tab holds the prompt it was given and
+ * its lifecycle.
+ */
+function antigravitySubagentHandler(runId: string, taskId: string): (event: AntigravitySubagentEvent) => void {
+  const sink = makeInlineSubagentSink(ANTIGRAVITY_SUBAGENTS, runId, taskId);
+  // The sink's promises never reject.
+  return (event) => {
+    if (event.phase === "finished") {
+      void sink.settled(event.toolCallId, event.status);
+      return;
+    }
+    void sink.started({ toolCallId: event.toolCallId, name: event.title, description: event.title });
+    if (event.prompt) {
+      void sink.event(event.toolCallId, "user", event.prompt, `antigravity:subagent:${event.toolCallId}`);
+    }
+  };
+}
+
+/** What `spawnAgent` forwards to the antigravity ACP driver for one run. */
+function antigravityHooksFor(
+  taskId: string,
+  runId: string,
+  harnessId: string,
+): NonNullable<SpawnAgentArgs["antigravityHooks"]> {
+  return {
+    // `async` so a card that can't be registered rejects instead of throwing
+    // into the driver's message loop.
+    onQuestion: async (elicitation) => await registerAntigravityAskQuestions({ taskId, runId, elicitation }).answer,
+    onTier: (tier) => noteAntigravityTier(harnessId, tier),
+    onSubagent: antigravitySubagentHandler(runId, taskId),
+    // Steers `agy` took and then lost with the turn (Stop, an error).
+    onSteerDropped: (texts) => stashUnfinishedAntigravitySteers(taskId, runId, texts),
+  };
+}
+
+/**
+ * End of an Antigravity turn. A subagent row the turn left open can never
+ * settle on its own (nothing outlives the `agy acp` child), so it is retired
+ * here, which also releases a card held for it. Then the account's usage is
+ * read again: not forced, so the poller's freshness floor applies, and not
+ * awaited, because the read spawns `agy`.
+ */
+async function noteAntigravityRunSettled(taskId: string, runId: string): Promise<void> {
+  try {
+    const run = await runs.get(runId);
+    if (!run || (await resolveHarness(run.agent))?.kind !== "antigravity") return;
+    await makeInlineSubagentSink(ANTIGRAVITY_SUBAGENTS, runId, taskId).settleAll("orphaned");
+    void refreshOne(run.agent, { force: false }).catch((err: unknown) => {
+      console.warn(`[agetor] reading antigravity usage after run ${runId} failed:`, err);
+    });
+  } catch (err) {
+    console.warn(`[agetor] antigravity end-of-turn work for run ${runId} failed:`, err);
+  }
+}
+
+function makeInlineSubagentSink(source: InlineSubagentSource, runId: string, taskId: string): OrchestratorSubagentSink {
+  const subagentIdFor = (toolCallId: string): string => `${source.idPrefix}-${runId}-${toolCallId}`;
   const emitLifecycle = (sub: Subagent, phase: SubagentEvent["phase"]): void => {
     const payload: SubagentEvent = { phase, subagent: sub };
     emit({
@@ -4174,7 +4270,7 @@ function makeCopilotSubagentSink(runId: string, taskId: string): OrchestratorCop
         if (after) await after(row);
       })
       .catch((e: unknown) => {
-        console.error(`[agetor] copilot subagent ${what} failed for run ${runId}:`, e);
+        console.error(`[agetor] ${source.harness} subagent ${what} failed for run ${runId}:`, e);
       });
   return {
     started(info) {
@@ -4189,12 +4285,10 @@ function makeCopilotSubagentSink(runId: string, taskId: string): OrchestratorCop
             id,
             taskId,
             runId,
-            // A dedicated kind (never "subagent") so the Claude watcher's seed
-            // skips the row — see `seedRow` in claude-subagents.ts. No source file
-            // of its own: its events live inline in the copilot run's log and are
-            // persisted by this sink, so `sourcePath` stays empty (which also keeps
-            // `subagentActivityWithin` from stat'ing the main log for it).
-            parentKind: "copilot_subagent",
+            // No source file of its own: whatever events it has are persisted
+            // by this sink, so `sourcePath` stays empty (which also keeps
+            // `subagentActivityWithin` from stat'ing a log for it).
+            parentKind: source.parentKind,
             agentType: info.agentType ?? info.name ?? null,
             description: info.description || info.name || null,
             spawnDepth: 1,
@@ -4218,7 +4312,7 @@ function makeCopilotSubagentSink(runId: string, taskId: string): OrchestratorCop
       return saveAndEmit({ runId, taskId, stream, data, lineUuid, subagentId: id }).then(() => undefined, (e: unknown) => {
         // The run row cascade-deleted under a live tail: cost one event, not
         // the rest of the batch.
-        console.error(`[agetor] failed to persist copilot subagent event for ${id}:`, e);
+        console.error(`[agetor] failed to persist ${source.harness} subagent event for ${id}:`, e);
       });
     },
     settled(toolCallId, status) {
@@ -6788,6 +6882,7 @@ function attachDoneHandler(
       // row once it drains, and `recordFxPause` needs to see the queue as it
       // stands right now to decide whether to skip scheduling.
       await noteFxRunSettled(task, runId, newStatus);
+      await noteAntigravityRunSettled(taskId, runId);
       // A requested "switch to next account" runs BEFORE the queued follow-ups
       // drain, so they start on the new account.
       await settleScheduledSwitchAtTurnEnd(taskId, runId, newStatus, wasCancelled);
@@ -6867,6 +6962,7 @@ function attachDoneHandler(
       // fx-only settlement hook — see the matching call/comment in the
       // `.then` branch above.
       await noteFxRunSettled(task, runId, newStatus);
+      await noteAntigravityRunSettled(taskId, runId);
       // A requested "switch to next account" runs BEFORE the queued follow-ups
       // drain, so they start on the new account.
       await settleScheduledSwitchAtTurnEnd(taskId, runId, newStatus, wasCancelled);
@@ -6999,15 +7095,16 @@ async function drainFollowUpQueues(
   if (launchesFrozenFlag) {
     // This process is exiting (`freezeLaunches`): a drained turn would be cut
     // off, and an undrained queue dies with the process — keep the text.
-    fxPendingSteers.delete(runId);
+    pendingSteers.delete(runId);
     // The tray prepends: the newer held messages go in first.
     await drainHeldBehindQueue(taskId, true);
     await stashQueuedFollowUps(taskId, runId, "Agetor stopped before it could run");
     return;
   }
   if (wasCancelled && await isPipelineStepTaskId(taskId)) {
-    // Dropped steers were re-queued in send order before `done` resolved.
-    fxPendingSteers.delete(runId);
+    // Dropped steers (fx, antigravity) were re-queued in send order before
+    // `done` resolved.
+    pendingSteers.delete(runId);
     await drainHeldBehindQueue(taskId, true);
     await stashQueuedFollowUpsOfStoppedStep(taskId, runId);
     return;
@@ -7020,7 +7117,7 @@ async function drainFollowUpQueues(
   await drainCopilotQueue(taskId);
   // Every steer this run accepted has now been reported (dropped ones before
   // `done` resolved) or absorbed — forget the bookkeeping.
-  fxPendingSteers.delete(runId);
+  pendingSteers.delete(runId);
   await drainFxQueue(taskId);
   // The messages held during a turn-end account move come last: they are newer
   // than everything the turn had queued.
@@ -7043,7 +7140,7 @@ function takeQueuedFollowUps(taskId: string): string[] {
     ...(codexTurnQueue.get(taskId) ?? []).map((q) => q.raw),
     ...(cursorTurnQueue.get(taskId) ?? []),
     ...(geminiTurnQueue.get(taskId) ?? []),
-    ...(antigravityTurnQueue.get(taskId) ?? []),
+    ...(antigravityTurnQueue.get(taskId) ?? []).map((q) => q.line),
     ...(opencodeTurnQueue.get(taskId) ?? []),
     ...(copilotTurnQueue.get(taskId) ?? []).map((q) => q.raw),
     ...(fxTurnQueue.get(taskId) ?? []).map((q) => q.line),
@@ -7060,8 +7157,8 @@ function takeQueuedFollowUps(taskId: string): string[] {
 
 /**
  * A pipeline step task's run was stopped: move its queued follow-ups (and the
- * fx steers the cancelled turn dropped, which `fxSteerDroppedHandler` put back
- * in the queue in send order) into the step's backlog tray, in send order,
+ * steers the cancelled turn dropped, which `requeueDroppedSteer` put back in
+ * the queue in send order) into the step's backlog tray, in send order,
  * and say so on the stopped run. Their `user` bubbles were written when they
  * were sent, so nothing is lost; resending one from the tray resumes the
  * step. A task gone or archived meanwhile keeps nothing
@@ -7316,7 +7413,11 @@ export async function reconcileTaskSession(
       else if (beforeKind === "codex") await dropCodexSession(taskId);
       else if (beforeKind === "cursor") await dropCursorSession(taskId);
       else if (beforeKind === "gemini") await dropGeminiSession(taskId);
-      else if (beforeKind === "antigravity") await dropAntigravitySession(taskId);
+      else if (beforeKind === "antigravity") {
+        await dropAntigravitySession(taskId);
+        // As for copilot below: only this driver settles its subagent rows.
+        await orphanRunningSubagents(taskId);
+      }
       else if (beforeKind === "opencode") await dropOpencodeTask(taskId, "the task switched harness"); // graceful C-c, then kill (D-10)
       else if (beforeKind === "copilot") {
         await dropCopilotSession(taskId);
@@ -8989,6 +9090,14 @@ function isCursorTurnMiss(value: unknown): value is CursorTurnMiss {
  *     ahead of it; a steer fx drops is re-queued in send order
  *     (`fxSteerDroppedHandler`).
  *
+ *   • antigravity: the fx shape (`sendAntigravityTurn`/
+ *     `drainAntigravityQueue`): a message sent while a turn runs steers it
+ *     (`ActiveRun.steerAcked`) when nothing is queued ahead of it; one `agy`
+ *     doesn't take is re-queued in send order (`requeueAntigravitySteer`), and
+ *     one it takes and then loses with the turn goes to the backlog tray, never
+ *     sent again (`stashUnfinishedAntigravitySteers`). Each queued follow-up is
+ *     a new `agy acp` child that resumes the session.
+ *
  * Archived / detached-worktree restore: a message to an archived task
  * auto-unarchives it (sending is an unambiguous signal of continued
  * interest), and if the task's worktree was detached (by archive) or is
@@ -10280,18 +10389,62 @@ async function drainGeminiQueue(taskId: string): Promise<void> {
 
 /**
  * Per-task queue of follow-up lines received while an antigravity turn is in
- * flight. Each turn is its own short-lived `agy acp` child, so — like
- * gemini/codex — we hold the message and spawn a fresh turn that resumes the
- * session once the active turn resolves (`drainAntigravityQueue`, called from
+ * flight and could not join it. A follow-up usually steers the running turn
+ * (`ActiveRun.steerAcked`); it lands here when an earlier one is already
+ * waiting (a later message never steers past it), when the turn can't be
+ * steered, or when `agy` didn't take the steer (`requeueDroppedSteer`). One
+ * `agy` took and then lost with the turn never lands here
+ * (`stashUnfinishedAntigravitySteers`). Each turn is its own short-lived
+ * `agy acp` child, so a queued line becomes a fresh turn that resumes the
+ * session once the active one resolves (`drainAntigravityQueue`, called from
  * `attachDoneHandler`).
  */
-const antigravityTurnQueue = new Map<string, string[]>();
+const antigravityTurnQueue = new Map<string, QueuedSteerLine[]>();
+
+/** The line written when a message sent mid-turn didn't make it into the turn. */
+const ANTIGRAVITY_STEER_DROPPED_STATUS =
+  "Antigravity didn't take your message into the running turn — sending it as the next turn";
+
+/** Put a steer `agy` never took back on the queue, in send order. */
+function requeueAntigravitySteer(taskId: string, runId: string, harnessId: string, text: string): void {
+  requeueDroppedSteer(
+    { kind: "antigravity", queue: antigravityTurnQueue, status: ANTIGRAVITY_STEER_DROPPED_STATUS },
+    { taskId, runId, harnessId },
+    text,
+  );
+}
+
+/**
+ * Steers `agy` had taken, on a turn that then failed or was stopped. Part of
+ * one may already have run, so sending it again could repeat its work ("also
+ * commit and push"): they go to the backlog tray, for the user to decide, and
+ * the run says so. A task being torn down, or already archived or gone, keeps
+ * nothing. The driver calls this before `done` resolves, and the save takes the
+ * status line's place in the run's event queue, which the done handler waits
+ * for.
+ */
+function stashUnfinishedAntigravitySteers(taskId: string, runId: string, texts: string[]): void {
+  if (texts.length === 0 || isTaskTearingDown(taskId)) return;
+  const what = texts.length === 1 ? "your message" : `${texts.length} of your messages`;
+  const data = `Antigravity took ${what} into a turn that ended before finishing — not sent again, `
+    + "because part of it may already have run; saved to your backlog, resend from the tray";
+  saveAndEmit({ runId, taskId, stream: "status", data }, async () => {
+    // `backlog.add` PREPENDS, so the newest goes in first.
+    await stashFollowUpBatch(taskId, [...texts].reverse());
+    // Also true when the tray already held the same text.
+    const task = await tasks.get(taskId);
+    return task != null && task.archivedAt == null;
+  }).catch((err: unknown) => {
+    console.warn(`[agetor] saving unfinished antigravity steers of task ${taskId} to the backlog failed:`, err);
+  });
+}
 
 /**
  * Send a follow-up to an antigravity task. Each follow-up is its own run row + its
  * own `agy acp` turn (sequential-turn model, same as gemini/codex).
- * When a turn is already running, the message is queued; otherwise it spawns
- * immediately. Returns the run id the message was attached to, or null on
+ * When a turn is already running, the message steers it (no new run row), or is
+ * queued when something is already waiting or the turn can't be steered;
+ * otherwise it spawns immediately. Returns the run id the message was attached to, or null on
  * lookup failure — or when `spawnAntigravityTurnNow` declined to mint a run
  * because `startingTaskIds` was already claimed for this task.
  */
@@ -10308,12 +10461,38 @@ async function sendAntigravityTurn(
   // Idle-only send: refuse before the queue push / user event / spawn (see
   // `sendCodexTurn`).
   if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) return { busy: true };
-  if (task.runId && active.has(task.runId)) {
-    const q = antigravityTurnQueue.get(taskId) ?? [];
-    q.push(line);
-    antigravityTurnQueue.set(taskId, q);
+  const activeHandle = task.runId ? active.get(task.runId) : undefined;
+  if (task.runId && activeHandle) {
+    const seq = ++steerSendSeq;
+    // Never steer past a non-empty queue: an earlier message that had to wait
+    // must reach the model before this one does.
+    if (activeHandle.steerAcked && (antigravityTurnQueue.get(taskId)?.length ?? 0) === 0) {
+      const steeredRunId = task.runId;
+      const harnessId = task.agent;
+      const pending = pendingSteers.get(steeredRunId) ?? [];
+      pending.push({ text: line, seq });
+      pendingSteers.set(steeredRunId, pending);
+      // Not awaited: the send answers now, and the driver settles this before
+      // the run's `done`, so a refused line is queued ahead of the drain.
+      activeHandle.steerAcked(line).then(
+        (taken) => {
+          if (!taken) requeueAntigravitySteer(taskId, steeredRunId, harnessId, line);
+        },
+        (err: unknown) => {
+          console.warn(`[agetor] steering the antigravity turn of task ${taskId} failed:`, err);
+          requeueAntigravitySteer(taskId, steeredRunId, harnessId, line);
+        },
+      ).catch((err: unknown) => {
+        console.warn(`[agetor] re-queueing an antigravity steer for task ${taskId} failed:`, err);
+      });
+    } else {
+      const q = antigravityTurnQueue.get(taskId) ?? [];
+      q.push({ line, seq });
+      antigravityTurnQueue.set(taskId, q);
+    }
     // Record the user bubble on the active run so the panel reflects it right
-    // away; the queued turn that answers it lands as a later run row.
+    // away; a queued turn that answers it lands as a later run row. Queued on
+    // the run's events here, so it precedes any "didn't take it" line.
     const runId = task.runId;
     const data = normalizeUserText(line);
     await saveAndEmit({ runId, taskId, stream: "user", data });
@@ -10327,7 +10506,13 @@ async function sendAntigravityTurn(
  * previous turn's exited, and ACP has no tmux session), carrying the prior
  * session id forward so the driver resumes the conversation over ACP.
  */
-async function spawnAntigravityTurnNow(task: Task, taskId: string, line: string): Promise<string | null> {
+async function spawnAntigravityTurnNow(
+  task: Task,
+  taskId: string,
+  line: string,
+  /** A dropped steer: its `user` bubble was written on the run it steered. */
+  echoed = false,
+): Promise<string | null> {
   if (startingTaskIds.has(taskId)) return null;
   startingTaskIds.add(taskId);
   try {
@@ -10363,7 +10548,7 @@ async function spawnAntigravityTurnNow(task: Task, taskId: string, line: string)
 
     const kind: AgentKind = harness?.kind ?? "antigravity";
     const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
-    onChunk("user", normalizeUserText(line));
+    if (!echoed) onChunk("user", normalizeUserText(line));
     onChunk(
       "status",
       priorSessionId
@@ -10387,9 +10572,11 @@ async function spawnAntigravityTurnNow(task: Task, taskId: string, line: string)
       cwd,
       onChunk,
       onSessionId: (sessionId) => queueRunPatch(newRunId, { antigravitySessionId: sessionId }),
+      antigravityHooks: antigravityHooksFor(taskId, newRunId, harness.id),
       opts: {
         mode: task.mode,
         model: task.model ?? DEFAULT_MODEL[harness.kind],
+        modelIsDefault: task.model == null,
         effort: task.effort,
         speed: task.speed,
         maxMode: task.maxMode,
@@ -10426,10 +10613,14 @@ async function drainAntigravityQueue(taskId: string): Promise<void> {
     antigravityTurnQueue.delete(taskId);
     return;
   }
-  if (task.runId && active.has(task.runId)) return;
+  // A send that claimed the start while this turn was settling would make
+  // `spawnAntigravityTurnNow` return without sending: the line stays queued and
+  // drains when that send's turn ends. Checked with nothing awaited before the
+  // claim.
+  if ((task.runId && active.has(task.runId)) || startingTaskIds.has(taskId)) return;
   const next = q.shift();
   if (q.length === 0) antigravityTurnQueue.delete(taskId);
-  if (next !== undefined) await spawnAntigravityTurnNow(task, taskId, next);
+  if (next !== undefined) await spawnAntigravityTurnNow(task, taskId, next.line, next.echoed);
 }
 
 /**
@@ -11145,106 +11336,119 @@ async function drainCopilotQueue(taskId: string): Promise<void> {
  * re-queued in send order unless the task was torn down or moved to another
  * fx harness).
  */
-const fxTurnQueue = new Map<string, QueuedFxLine[]>();
+const fxTurnQueue = new Map<string, QueuedSteerLine[]>();
 
-/** One queued fx follow-up. `echoed` marks a steer fx dropped: its `user`
- *  bubble was already written on the run it steered, so the turn that sends
- *  it must not write a second one. `seq` is the order the user sent it in
- *  (`fxSendSeq`) — a dropped steer re-enters the queue at the position it
- *  was sent, not behind follow-ups that were queued after it. */
-interface QueuedFxLine {
+/** One queued follow-up of a kind that steers (fx, antigravity). `echoed` marks
+ *  a dropped steer: its `user` bubble was already written on the run it
+ *  steered, so the turn that sends it must not write a second one. `seq` is the
+ *  order the user sent it in (`steerSendSeq`) — a dropped steer re-enters the
+ *  queue at the position it was sent, not behind follow-ups queued after it. */
+interface QueuedSteerLine {
   line: string;
   seq: number;
   echoed?: boolean;
 }
 
-/** Monotonic send order across every fx follow-up (queued or steered). */
-let fxSendSeq = 0;
+/** Monotonic send order across every such follow-up (queued or steered). */
+let steerSendSeq = 0;
 
-/** Steers fx accepted on a still-running run, keyed by that run's id, with
- *  the send order each was given — so `fxSteerDroppedHandler` can re-queue a
- *  dropped one in place. Absorbed steers are never reported back; the run's
- *  entry is forgotten once it settles (`attachDoneHandler`). */
-const fxPendingSteers = new Map<string, { text: string; seq: number }[]>();
+/** Steers sent into a still-running run, keyed by that run's id, with the send
+ *  order each was given — so `requeueDroppedSteer` can re-queue a dropped one
+ *  in place. Absorbed steers are never reported back; the run's entry is
+ *  forgotten once it settles (`drainFollowUpQueues`). */
+const pendingSteers = new Map<string, { text: string; seq: number }[]>();
 
 /** Inserts `item` into `q` keeping it ordered by `seq`. */
-function insertBySendOrder(q: QueuedFxLine[], item: QueuedFxLine): void {
+function insertBySendOrder(q: QueuedSteerLine[], item: QueuedSteerLine): void {
   const at = q.findIndex((existing) => existing.seq > item.seq);
   if (at === -1) q.push(item);
   else q.splice(at, 0, item);
 }
 
 /**
- * The `onSteerDropped` callback an fx spawn carries: a steer fx didn't take
- * before its turn ended is queued as the task's next turn (no second `user`
- * bubble — see {@link QueuedFxLine}). The driver calls it BEFORE the run's
- * `done` resolves, so the `drainFxQueue` that `attachDoneHandler` runs after
- * every settle (cancelled included) picks it up. Dropped instead when the
- * task is gone, archived, being deleted, or no longer on the fx harness the
- * run was spawned with (`harnessId`) — the same teardowns that clear
- * `fxTurnQueue` outright (archive/delete/agent switch kill the run and
- * `dropFxSession` after clearing the queue, and both report a still-pending
- * steer dropped). A switch to ANOTHER fx harness counts as a teardown too:
- * the queued turn would resume the old harness's session id under the new
- * harness's account. A Stop is not a teardown: its dropped steers re-queue
- * and drain like any other queued follow-up — except on a pipeline step
- * task, whose queue a Stop moves into the backlog tray
- * (`drainFollowUpQueues`): the steer is still queued in send order so it
- * lands there with the rest, but the handler reports `false`. Returns whether
- * the text will be sent as the next turn — the driver only tells the user
- * "sending it as the next turn" when it will.
+ * Put a steer the turn didn't take back on `spec.queue` as the task's next turn
+ * (no second `user` bubble), and say so with `spec.status`. Called before the
+ * run's `done` resolves, so the drain `attachDoneHandler` runs after every
+ * settle (cancelled included) picks it up. Dropped instead when the task is
+ * gone, archived, being deleted, or no longer on the harness the run was
+ * spawned with (`harnessId`) — the teardowns that clear the queue outright. A
+ * switch to ANOTHER account of the same kind counts as a teardown too: the
+ * queued turn would resume the old account's session id under the new one. A
+ * Stop is not a teardown: its dropped steers re-queue and drain like any other
+ * queued follow-up — except on a pipeline step task, whose queue a Stop moves
+ * into the backlog tray (`drainFollowUpQueues`): the steer is still queued in
+ * send order so it lands there with the rest, and no line is written.
  *
- * The driver asks synchronously, so the task row is not read here: a delete
- * or archive in progress is known in memory (`isTaskTearingDown`), and the
- * entry is queued at once, in send order, before `done` resolves. Whether the
- * task still exists, is unarchived and is still on `harnessId` is then read in
- * the run's event queue (the done handler waits for that queue before its
- * drain); an entry that fails it is taken back out of the queue. So the
- * handler always answers `false` and writes the driver's "sending it as the
- * next turn" line (`FX_STEER_DROPPED_STATUS`) itself, in the slot the driver
- * would have written it, and only when the check passed.
+ * Callers can't wait, so the task row is not read here: a delete or archive in
+ * progress is known in memory (`isTaskTearingDown`), and the entry is queued at
+ * once, in send order. Whether the task still exists, is unarchived and is
+ * still on `harnessId` is then read in the run's event queue (the done handler
+ * waits for that queue before its drain); an entry that fails it is taken back
+ * out of the queue.
+ */
+function requeueDroppedSteer(
+  spec: { kind: "fx" | "antigravity"; queue: Map<string, QueuedSteerLine[]>; status: string },
+  run: { taskId: string; runId: string; harnessId: string },
+  text: string,
+): void {
+  const { taskId, runId, harnessId } = run;
+  // Recover the send order this steer was given when it was sent.
+  const pending = pendingSteers.get(runId);
+  const idx = pending?.findIndex((p) => p.text === text) ?? -1;
+  const seq = idx >= 0 ? pending!.splice(idx, 1)[0]!.seq : ++steerSendSeq;
+  // `isTaskTearingDown` covers the window where a delete has started (its
+  // queue clear already ran) but the row still exists — `deleteTask` kills
+  // the run and drops its session before `tasks.delete`.
+  if (isTaskTearingDown(taskId)) return;
+  const entry: QueuedSteerLine = { line: text, seq, echoed: true };
+  const q = spec.queue.get(taskId) ?? [];
+  insertBySendOrder(q, entry);
+  spec.queue.set(taskId, q);
+  // The handle is still registered here: a stopped step's queue goes to the
+  // backlog, not a turn.
+  const cancelled = active.get(runId)?.cancelled === true;
+  // Exiting (`freezeLaunches`): the drain stashes it into the backlog
+  // instead of sending it as the next turn, so it is not announced.
+  const frozen = launchesFrozenFlag;
+  saveAndEmit(
+    { runId, taskId, stream: "status", data: spec.status },
+    async () => {
+      const snap = await readTaskSnapshot(taskId);
+      const task = snap.task;
+      const valid = task != null && task.archivedAt == null && snap.harness?.kind === spec.kind && snap.harness.id === harnessId;
+      if (!valid) {
+        const queued = spec.queue.get(taskId);
+        const at = queued?.indexOf(entry) ?? -1;
+        if (queued && at >= 0) {
+          queued.splice(at, 1);
+          if (queued.length === 0) spec.queue.delete(taskId);
+        }
+        return false;
+      }
+      if (frozen) return false;
+      return !(cancelled && task.pipelineParentId != null);
+    },
+  ).catch((err: unknown) => {
+    console.warn(`[agetor] checking a dropped ${spec.kind} steer for task ${taskId} failed:`, err);
+  });
+}
+
+/**
+ * The `onSteerDropped` callback an fx spawn carries: a steer fx didn't take
+ * before its turn ended is queued as the task's next turn
+ * ({@link requeueDroppedSteer}). The driver calls it BEFORE the run's `done`
+ * resolves, and asks synchronously whether to say "sending it as the next
+ * turn": that isn't known without reading the task, so the answer is always
+ * `false` and the line (`FX_STEER_DROPPED_STATUS`) is written here, in the slot
+ * the driver would have written it, only when the check passed.
  */
 function fxSteerDroppedHandler(taskId: string, runId: string, harnessId: string): (text: string) => boolean {
   return (text) => {
-    // Recover the send order this steer was given when fx accepted it.
-    const pending = fxPendingSteers.get(runId);
-    const idx = pending?.findIndex((p) => p.text === text) ?? -1;
-    const seq = idx >= 0 ? pending!.splice(idx, 1)[0]!.seq : ++fxSendSeq;
-    // `isTaskTearingDown` covers the window where a delete has started (its
-    // queue clear already ran) but the row still exists — `deleteTask` kills
-    // the run and `dropFxSession`s before `tasks.delete`.
-    if (isTaskTearingDown(taskId)) return false;
-    const entry: QueuedFxLine = { line: text, seq, echoed: true };
-    const q = fxTurnQueue.get(taskId) ?? [];
-    insertBySendOrder(q, entry);
-    fxTurnQueue.set(taskId, q);
-    // The driver calls this before `done` resolves, so the handle is still
-    // registered: a stopped step's queue goes to the backlog, not a turn.
-    const cancelled = active.get(runId)?.cancelled === true;
-    // Exiting (`freezeLaunches`): the drain stashes it into the backlog
-    // instead of sending it as the next turn, so it is not announced.
-    const frozen = launchesFrozenFlag;
-    saveAndEmit(
-      { runId, taskId, stream: "status", data: FX_STEER_DROPPED_STATUS },
-      async () => {
-        const snap = await readTaskSnapshot(taskId);
-        const task = snap.task;
-        const valid = task != null && task.archivedAt == null && snap.harness?.kind === "fx" && snap.harness.id === harnessId;
-        if (!valid) {
-          const queued = fxTurnQueue.get(taskId);
-          const at = queued?.indexOf(entry) ?? -1;
-          if (queued && at >= 0) {
-            queued.splice(at, 1);
-            if (queued.length === 0) fxTurnQueue.delete(taskId);
-          }
-          return false;
-        }
-        if (frozen) return false;
-        return !(cancelled && task.pipelineParentId != null);
-      },
-    ).catch((err: unknown) => {
-      console.warn(`[agetor] checking a dropped fx steer for task ${taskId} failed:`, err);
-    });
+    requeueDroppedSteer(
+      { kind: "fx", queue: fxTurnQueue, status: FX_STEER_DROPPED_STATUS },
+      { taskId, runId, harnessId },
+      text,
+    );
     return false;
   };
 }
@@ -11395,12 +11599,12 @@ async function sendFxTurn(
     // steer past a non-empty queue: an earlier message that had to queue
     // (sent during the handshake, over 64 KiB, or still waiting behind a turn
     // the queue started) must reach the model before this one does.
-    const seq = ++fxSendSeq;
+    const seq = ++steerSendSeq;
     const queueEmpty = (fxTurnQueue.get(taskId)?.length ?? 0) === 0;
     if (queueEmpty && activeHandle.steer?.(line) === true) {
-      const pending = fxPendingSteers.get(task.runId) ?? [];
+      const pending = pendingSteers.get(task.runId) ?? [];
       pending.push({ text: line, seq });
-      fxPendingSteers.set(task.runId, pending);
+      pendingSteers.set(task.runId, pending);
     } else {
       const q = fxTurnQueue.get(taskId) ?? [];
       q.push({ line, seq });
@@ -15594,4 +15798,8 @@ function holdSwitchClaimForTest(taskId: string): boolean {
   accountSwitchTaskIds.add(taskId);
   return true;
 }
-export const __testing = { spawnFxRun, pendingFxAutoResume, noteFxRunSettled, registerActiveRunForTest, dropActiveRunForTest, holdSwitchClaimForTest };
+function releaseSwitchClaimForTest(taskId: string): void {
+  startingTaskIds.delete(taskId);
+  accountSwitchTaskIds.delete(taskId);
+}
+export const __testing = { spawnFxRun, pendingFxAutoResume, noteFxRunSettled, registerActiveRunForTest, dropActiveRunForTest, holdSwitchClaimForTest, releaseSwitchClaimForTest };

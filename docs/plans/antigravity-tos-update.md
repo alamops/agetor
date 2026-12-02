@@ -6,7 +6,7 @@
 | Source | Pipeline goal "Antigravity ToS update"; investigation `docs/plans/antigravity-tos-update-investigation.md`; grill record `docs/plans/antigravity-tos-update-grill.md` (local, git-excluded, cited below as "owner (grill #N)"); delegation design `docs/plans/pipeline-subagents-v2.md`; spec `docs/specs/antigravity-acp-compliance.md` plus the amendment task T00 adds |
 | Flags | none |
 | Gates | Grilled (2 rounds, 33 decisions). Handed to the pipeline's Implementing step with "apply all changes with no follow ups". Changes under "Plan changes made while implementing" are the implementer's and **unratified**. |
-| Status | W0 done (T00 `51feaa6b`, T01, T02, T03). W1 done: T10-T19, T1D, TE1; reviewed (1 must-fix, 3 should-fix, all fixed); `bun test` 16 049 pass, its 8 failures re-run green or fixed; e2e `antigravity-acp` 12/12 Chromium+WebKit |
+| Status | W0 done (T00 `51feaa6b`, T01, T02, T03). W1 done: T10-T19, T1D, TE1; reviewed (1 must-fix, 3 should-fix, all fixed); `bun test` 16 049 pass, its 8 failures re-run green or fixed; e2e `antigravity-acp` 12/12 Chromium+WebKit. W2 done: T20-T27, TE2; reviewed (2 should-fix, fixed); `bun test` 16 163 pass, its 14 failures all re-run green (218/218 in their 8 files) after a test-isolation fix; both Antigravity e2e specs 26/26 |
 | Branch | `feature/agetor-antigravity-integration-update` (already cut) |
 | Base SHA | `8195fbbd` (`main` at 2026-12-02, checked with `git ls-remote origin refs/heads/main`) |
 
@@ -312,6 +312,12 @@ The owner has not approved these. Each is the narrowest reading that makes the p
 - **PC11 (T18).** A scripted `agetor add --agent antigravity` on a second account reads that harness row to get its class default.
 - **PC12 (trust, W1 review).** The `lastMode:antigravity` preference is shared by every sign-in class, so only a remembered asking mode (`ask`, `askAll`, `plan`) is honored; a remembered `auto` or `yolo` is ignored and the harness's class default applies. Without this, a key account's Full access would be preselected on a Google account.
 - **PC13 (trust, W1 review, I5).** `PATCH /harnesses/:id` refuses a non-app caller that adds or changes `GEMINI_API_KEY` / `GOOGLE_API_KEY` on an Antigravity harness (it accepted that before this change).
+- **Note (D3 reach, found in W2).** `createTask` stores a model even when none is passed (`input.model ?? resolveDefaultModel(…)`), so `task.model == null` holds only for rows with no model of their own, such as a profile that names none. The D3 fallback therefore rarely fires; an ordinary task whose stored default isn't offered fails closed with the fix-it. Built as the plan says; covering a stored-but-never-picked default needs a way to tell it from a pick.
+- **PC14 (W2).** Antigravity usage meters carry the model group as `scope`, so none is a blocking meter: the Harnesses panel shows them all, the app bar's headroom figure stays empty and never says "Out of quota" (one model group's exhaustion must not mark the whole account).
+- **PC15 (W2).** `POST /ask-questions/:id/answer` keeps answering an unknown card id with 200 `{ok:false}` (the existing contract the webview reads as "already resolved"), not the 404 in T25(1).
+- **PC16 (W2 review).** A steer agy had already accepted whose turn then fails or is stopped is saved to the task's message backlog with a status line, not sent again by itself (a re-send could repeat the instruction's side effects). A steer agy never accepted is still re-queued.
+- **PC17 (W2 review).** A late steer acknowledgement doesn't end the turn, and elicitation forms and subagent titles and prompts are size-capped at the driver.
+- **PC5/D5 amended (W2 review).** A steer has no deadline: `steer()` stays pending until agy takes it (`true`), refuses it (`false`) or the turn ends (`false`). Only an `end_turn` reply without `usage` counts as the superseded one; a reply with `usage` ends the turn. A deadline let a late acknowledgement kill agy mid-work and send the line twice. This overrides the timeout wording in PC5 and D5.
 - **Note (T15).** A built-in row a person turned on and then off before this change has no `harness_auto_enabled` record, so it is turned on once more (grill #8 as written).
 
 ## 3. Approach & key decisions
@@ -395,6 +401,34 @@ export function answerAntigravityAsk(id: string, body: unknown): AnswerResult;
 export const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 export function fetchAntigravityQuota(h: Harness, opts?: { force?: boolean }): Promise<HarnessQuota>;
 export function noteAntigravityTier(harnessId: string, tier: string): void;
+
+// W2 shapes, pinned before the wave (calibrated to the T01 transcripts):
+// src/bun/antigravity-acp.ts (T20 exports; T21 consumes)
+export interface AntigravityAskField {
+  key: string;                       // schema property name, e.g. "q1"
+  question: string;                  // property title (else the key)
+  multiple: boolean;                 // type "array" with items.anyOf / enum
+  custom: boolean;                   // takes typed text (plain field, or a declared `<key>_other`)
+  options: Array<{ value: string; label: string; description?: string }>;  // from oneOf/anyOf {const,title} or enum
+  otherKey?: string;                 // typed text is sent under this property (agy's `<q>_other`)
+  type: "string" | "number" | "integer" | "boolean" | "array";
+}
+export interface AntigravityElicitation { requestId: string; message: string; fields: AntigravityAskField[] }
+export type AntigravityElicitationReply =
+  | { action: "accept"; content: Record<string, unknown> } | { action: "decline" } | { action: "cancel" };
+export type AntigravitySubagentEvent =
+  | { phase: "started"; toolCallId: string; title: string; prompt: string }
+  | { phase: "finished"; toolCallId: string; status: "completed" | "failed" };
+// onQuestion?: (q: AntigravityElicitation) => Promise<AntigravityElicitationReply>
+// onTier receives the tier's `name` (e.g. "Google AI Pro")
+// src/bun/interactions.ts (T21 exports; T25 consumes)
+export function registerAntigravityAskQuestions(args: { taskId: string; runId: string; elicitation: AntigravityElicitation }):
+  { id: string; req: AskQuestionsRequest; answer: Promise<AntigravityElicitationReply> };
+export function answerAntigravityAsk(id: string, body: { answers?: unknown; skip?: unknown }):
+  { ok: true } | { ok: false; status: 400 | 404; error: string };
+// The card is the OpenCode form shape with `source: "antigravity"` (questions[].id = field key,
+// allowCustom per question, allowReason false); the answer body is the OpenCode one
+// ({answers:[{selected, selectedOptionIds?, custom?}]} or {skip:true}); skip replies `cancel`.
 
 // src/shared/types.ts (T30)
 export interface DelegationRequest { persona: string; task: string; context?: string }

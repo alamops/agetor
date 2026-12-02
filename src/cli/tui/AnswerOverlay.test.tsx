@@ -952,3 +952,89 @@ test("tmux card: a 409 shows the prompt-changed sentence; Esc closes without ans
   await wait(120);
   expect(cancelled).toBe(true);
 });
+
+// An Antigravity elicitation card: the OpenCode form shape, with no reason.
+const agyQuestion = (question: Record<string, unknown> = {}) =>
+  ({
+    kind: "ask_questions", id: "agy-q", taskId: "t1", runId: "r1", createdAt: 0,
+    source: "antigravity", delivery: "live", allowReason: false, allowCustom: false,
+    questions: [{
+      id: "q1", question: "Which color?", multiSelect: false, allowCustom: false,
+      options: [{ id: "1", label: "Same" }, { id: "2", label: "Same" }],
+      ...question,
+    }],
+  }) as unknown as AnyRequest;
+
+test("antigravity question: submits the picked option's id, with no Other row where it takes no text", async () => {
+  let captured: unknown = null;
+  const ui = render(
+    <AnswerOverlay client={fakeClient(agyQuestion(), (a) => { captured = a; })} taskId="t1" onDone={() => {}} onCancel={() => {}} />,
+  );
+  await wait();
+  expect(ui.lastFrame()).toContain("Skip");
+  expect(ui.lastFrame()).not.toContain("Other");
+  ui.stdin.write(DOWN);
+  await wait();
+  ui.stdin.write(ENTER);
+  await wait();
+  expect(captured).toEqual({ id: "agy-q", answers: [{ selected: ["Same"], selectedOptionIds: ["2"] }] });
+  ui.unmount();
+});
+
+test("antigravity question: the Other row sends typed text", async () => {
+  let captured: unknown = null;
+  const ui = render(
+    <AnswerOverlay client={fakeClient(agyQuestion({ allowCustom: true }), (a) => { captured = a; })} taskId="t1" onDone={() => {}} onCancel={() => {}} />,
+  );
+  await wait();
+  ui.stdin.write(DOWN);
+  await wait();
+  ui.stdin.write(DOWN);
+  await wait();
+  ui.stdin.write(ENTER);
+  await wait();
+  ui.stdin.write("teal");
+  await wait();
+  ui.stdin.write(ENTER);
+  await wait();
+  expect(captured).toEqual({ id: "agy-q", answers: [{ selected: [], custom: "teal" }] });
+  ui.unmount();
+});
+
+test("antigravity question: Skip posts at once, asking for no reason", async () => {
+  let captured: unknown = null;
+  let done = "";
+  const ui = render(
+    <AnswerOverlay client={fakeClient(agyQuestion(), (a) => { captured = a; })} taskId="t1" onDone={(m) => { done = m; }} onCancel={() => {}} />,
+  );
+  await wait();
+  ui.stdin.write(DOWN);
+  await wait();
+  ui.stdin.write(DOWN);
+  await wait();
+  ui.stdin.write(ENTER);
+  await wait();
+  expect(captured).toEqual({ id: "agy-q", answers: { skip: true } });
+  expect(done).toBe("✓ skipped");
+  ui.unmount();
+});
+
+test("antigravity question: card text and a refusal's message are escaped", async () => {
+  const client = {
+    pendingInteractions: async () => [
+      agyQuestion({ question: "Q\u001b[2J?", options: [{ id: "1", label: "Red\u001b[2J" }] }),
+    ],
+    answerAskQuestions: async () => {
+      throw new ApiError(400, { error: "x" }, "bad answer for \"q\u001b[2J\"");
+    },
+  } as unknown as AgetorClient;
+  const ui = render(<AnswerOverlay client={client} taskId="t1" onDone={() => {}} onCancel={() => {}} />);
+  await wait();
+  // Ink drops a raw sequence on its own, so look for the escaped spelling.
+  expect(ui.lastFrame()).toContain("Q\\u001b[2J?");
+  expect(ui.lastFrame()).toContain("Red\\u001b[2J");
+  ui.stdin.write(ENTER);
+  await wait();
+  expect(ui.lastFrame()).toContain('bad answer for "q\\u001b[2J"');
+  ui.unmount();
+});

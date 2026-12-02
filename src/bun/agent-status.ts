@@ -979,9 +979,11 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
     ({ loggedIn, authHelp } = await getCachedClaudeAuth(harness, path, env, opts));
   }
 
-  // Antigravity: no sign-in probe (an out-of-band auth or tier check is exactly
-  // what the compliance rules forbid). `loggedIn` stays null, so nothing is
-  // blocked; the hint only tells a person how to sign `agy` in once.
+  // Antigravity: no sign-in probe. `agy` has no offline status command, and
+  // this check runs on every `/harnesses` poll, while its account calls
+  // (`agy usage`) are made only on demand
+  // (docs/architecture/harness-antigravity.md). `loggedIn` stays null, so
+  // nothing is blocked; the hint says how to sign `agy` in once.
   // Only a Google-account harness signs `agy` in by hand; an API-key or
   // Enterprise one authenticates through its env, so the hint would mislead.
   if (harness.kind === "antigravity" && version !== null && antigravitySignInClass(harness) === "google-account") {

@@ -1216,64 +1216,90 @@ test("kindTargets: the built-in claude harness gets its own env, bin and an empt
   }
 });
 
-test("antigravity: a boot or periodic sweep never runs `agy models` and keeps the held catalog; a manual refresh or a harness refresh does probe", async () => {
+test("antigravity: the boot sweep and the periodic timer run `agy models`; a failure keeps the held catalog; a missing binary lists nothing", async () => {
   resetAll();
   preferences.delete("modelCatalog:kind:antigravity");
-  // A stub agy that records every invocation and lists one model.
+  // A stub agy that records every invocation and lists one model, until the
+  // `signed-out` flag file makes it fail the way a signed-out agy does.
   const dir = mkdtempSync(path.join("/tmp", "agetor-md-agy-"));
   const log = path.join(dir, "calls.log");
+  const signedOut = path.join(dir, "signed-out");
   const bin = path.join(dir, "agy");
-  writeFileSync(bin, `#!/bin/sh\necho "$*" >> '${log}'\necho 'gemini-9-test-high Gemini 9 Test'\nexit 0\n`, { mode: 0o755 });
-  const probes = (): string[] =>
-    (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []).filter((l) => l === "models");
-  const prevBin = process.env.AGETOR_ANTIGRAVITY_BIN;
-  process.env.AGETOR_ANTIGRAVITY_BIN = bin;
+  writeFileSync(
+    bin,
+    [
+      "#!/bin/sh",
+      `echo "$*" >> '${log}'`,
+      `if [ -f '${signedOut}' ]; then echo 'Error: Please sign in to view available models.' >&2; exit 1; fi`,
+      `echo 'gemini-9-test-high Gemini 9 Test'`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  const calls = (): string[] => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+  // Keep the timer's sweeps quick: no other kind's real CLI is started.
+  const bins = {
+    AGETOR_ANTIGRAVITY_BIN: bin,
+    AGETOR_CODEX_BIN: "/nonexistent/agetor-test-codex",
+    AGETOR_CURSOR_BIN: "/nonexistent/agetor-test-cursor",
+    AGETOR_GEMINI_BIN: "/nonexistent/agetor-test-gemini",
+    AGETOR_FX_BIN: "/nonexistent/agetor-test-fx",
+  };
+  const prev = Object.fromEntries(Object.keys(bins).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, bins);
+  const grouped = [
+    {
+      id: "gemini-9-test",
+      label: "Gemini 9 Test",
+      efforts: ["high"],
+      antigravity: { effortIds: { high: "gemini-9-test-high" } },
+    },
+  ];
   try {
-    const held = [{ id: "gemini-3.8-flash-high", label: "Held" }];
-    discovery.seedDiscoveryCache({ scope: "kind", kind: "antigravity" }, held);
-
-    // Boot and the 15-minute timer both call refreshAllModels() bare.
+    // Boot (index.ts / headless.ts call it bare): one `agy models`.
     await scheduler.refreshAllModels();
-    expect(probes()).toEqual([]);
-    expect(discovery.getDiscoveredModels("antigravity")).toEqual(held);
+    expect(calls()).toEqual(["models"]);
+    expect(discovery.getDiscoveredModels("antigravity")).toEqual(grouped);
 
-    // The user's "refresh models" (POST /agent-models) probes and groups
-    // flat `<base>-<effort>` rows into base + effort ladder.
-    await scheduler.refreshAllModels({ manual: true });
-    expect(probes()).toEqual(["models"]);
-    expect(discovery.getDiscoveredModels("antigravity")).toEqual([
-      {
-        id: "gemini-9-test",
-        label: "Gemini 9 Test",
-        efforts: ["high"],
-        antigravity: { effortIds: { high: "gemini-9-test-high" } },
-      },
-    ]);
-
-    // A later background sweep leaves the probed catalog in place.
+    // The periodic timer runs the same sweep.
+    scheduler.stopPeriodicDiscovery();
+    scheduler.startPeriodicDiscovery(100);
+    try {
+      const deadline = Date.now() + 15_000;
+      while (calls().length < 2 && Date.now() < deadline) await Bun.sleep(20);
+    } finally {
+      scheduler.stopPeriodicDiscovery();
+    }
+    expect(calls().length).toBeGreaterThanOrEqual(2);
+    expect(new Set(calls())).toEqual(new Set(["models"]));
+    // Drain whatever the timer queued before changing the stub.
     await scheduler.refreshAllModels();
-    expect(probes()).toEqual(["models"]);
-    expect(discovery.getDiscoveredModels("antigravity").map((m) => m.id)).toEqual(["gemini-9-test"]);
 
-    // A harness change or a per-harness refresh probes.
-    await scheduler.refreshHarnessModels("antigravity");
-    expect(probes()).toEqual(["models", "models"]);
+    // A signed-out agy keeps the last catalog.
+    writeFileSync(signedOut, "");
+    const before = calls().length;
+    await scheduler.refreshAllModels();
+    expect(calls().length).toBeGreaterThan(before);
+    expect(discovery.getDiscoveredModels("antigravity")).toEqual(grouped);
 
-    // A background sweep whose target resolution fails (falls back to no
-    // targets) still skips `agy models`; a non-background one still probes.
-    const failing = (): Promise<never> => Promise.reject(new Error("harness read failed"));
-    await discovery.refreshDiscoveredModels({ kindTargets: failing, background: true });
-    expect(probes()).toEqual(["models", "models"]);
-    await discovery.refreshDiscoveredModels({ kindTargets: failing });
-    expect(probes()).toEqual(["models", "models", "models"]);
+    // With nothing held, a binary that is not there lists nothing and the
+    // sweep still resolves.
+    resetAll();
+    preferences.delete("modelCatalog:kind:antigravity");
+    process.env.AGETOR_ANTIGRAVITY_BIN = "/nonexistent/agetor-test-agy";
+    await scheduler.refreshAllModels();
+    expect(discovery.getDiscoveredModels("antigravity")).toEqual([]);
   } finally {
-    if (prevBin === undefined) delete process.env.AGETOR_ANTIGRAVITY_BIN;
-    else process.env.AGETOR_ANTIGRAVITY_BIN = prevBin;
+    scheduler.stopPeriodicDiscovery();
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
     preferences.delete("modelCatalog:kind:antigravity");
     rmSync(dir, { recursive: true, force: true });
     resetAll();
   }
-}, 30_000);
+}, 60_000);
 
 test("antigravity: hydrating a legacy flat modelCatalog:kind:antigravity preference normalizes it into grouped base + efforts", async () => {
   resetAll();

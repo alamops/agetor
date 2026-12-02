@@ -40,7 +40,12 @@ import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorViaAcp, spawnFakeCursorAsk } 
 import { dataDir, subagents as subagentsDb, tasks } from "./db-async.ts";
 import { FX_STEER_DROPPED_STATUS, fxRefusedStatusLine, fxSpeedNotOfferedLine, mapFxUpdate, spawnFxViaAcp, type FxLaunchOptions, type FxMode, type FxUpdateCtx } from "./fx-acp.ts";
 import { spawnGeminiViaTmux } from "./gemini-tmux.ts";
-import { FAKE_ANTIGRAVITY_PERMISSION_PROMPT_MARKER, spawnAntigravityViaAcp, spawnFakeAntigravity } from "./antigravity-acp.ts";
+import {
+  FAKE_ANTIGRAVITY_PERMISSION_PROMPT_MARKER,
+  spawnAntigravityViaAcp,
+  spawnFakeAntigravity,
+  type AntigravityAcpLaunch,
+} from "./antigravity-acp.ts";
 import {
   antigravityAcpModeId,
   antigravityDefaultMode,
@@ -117,6 +122,8 @@ export interface AgentCommand {
     acpMode: "default" | "accept-edits" | "plan" | "auto" | null;
     mode: string;
     signInClass: AntigravitySignInClass;
+    /** From `AgentRunOptions.modelIsDefault`; absent when the model was picked. */
+    modelIsDefault?: true;
   };
 }
 
@@ -283,6 +290,13 @@ export interface AgentRunOptions {
    * resumes an existing session (spike A10/Q15). Every other kind ignores it.
    */
   title?: string | null;
+  /**
+   * antigravity-only: `model` is the kind's default the orchestrator filled in
+   * for a task with none stored, so the driver may fall back to the session's
+   * own model when the account doesn't offer it. A model the user picked still
+   * fails closed. Every other kind ignores it.
+   */
+  modelIsDefault?: boolean;
 }
 
 // Friendly claude-code model ids (`opus-5.5`) and the exact strings the CLI
@@ -980,6 +994,7 @@ export function buildCommand(
         acpMode,
         mode,
         signInClass,
+        ...(opts.modelIsDefault ? { modelIsDefault: true as const } : {}),
       },
     };
   }
@@ -4211,6 +4226,15 @@ function makeFakeOpencodeAgent(
   return inst;
 }
 
+/** What `spawnAgent` hands back. */
+export type LaunchedAgent = SpawnedAgent & {
+  /**
+   * antigravity-only: the driver's steer, which answers once `agy` has taken
+   * the text. Kept apart from `SpawnedAgent.steer`, fx's synchronous one.
+   */
+  steerAcked?: (line: string) => Promise<boolean>;
+};
+
 export interface SpawnAgentArgs {
   taskId: string;
   /** The run row this spawn belongs to. Used by the codex driver to key its
@@ -4247,6 +4271,13 @@ export interface SpawnAgentArgs {
    * this sink so it shows up as a subagent tab. Other kinds ignore it.
    */
   copilotSubagents?: CopilotSubagentSink;
+  /**
+   * antigravity-only: what the orchestrator lends the ACP driver — the question
+   * card awaiter, the tier read, the subagent reports and the steers a turn
+   * ended without taking. Forwarded to `AntigravityAcpLaunch`; every other kind
+   * ignores it.
+   */
+  antigravityHooks?: Pick<AntigravityAcpLaunch, "onQuestion" | "onTier" | "onSubagent" | "onSteerDropped">;
   /**
    * opencode-only, required for a server-transport turn (OpenCode 2.x): what the
    * orchestrator lends the driver. `isBusy` says whether a turn or an open card
@@ -4450,7 +4481,7 @@ export function resolveClaudeResume(a: {
  * `spawnFakeCursorAsk`); both are still valid returns from this `async`
  * function, just resolved immediately.
  */
-export async function spawnAgent(args: SpawnAgentArgs): Promise<SpawnedAgent> {
+export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
   const { taskId, runId, harness, prompt, cwd, onChunk, onSessionId, opts = {} } = args;
 
   if (harness.kind === "claude-code") {
@@ -4609,7 +4640,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<SpawnedAgent> {
       return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: opts.mode ?? defaultModeForHarness(harness), cwd });
     }
     const agy = built.antigravity!;
-    return spawnAntigravityViaAcp({
+    const { steer, ...launched } = spawnAntigravityViaAcp({
       taskId,
       runId,
       argv: built.cmd,
@@ -4622,10 +4653,13 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<SpawnedAgent> {
       modelId: agy.modelId,
       baseModel: agy.baseModel,
       effort: agy.effort,
+      ...(agy.modelIsDefault ? { modelIsDefault: true } : {}),
       ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
       onChunk,
       onSessionId,
+      ...args.antigravityHooks,
     });
+    return { ...launched, steerAcked: steer };
   }
 
   if (harness.kind === "copilot") {

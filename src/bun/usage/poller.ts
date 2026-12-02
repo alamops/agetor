@@ -1,7 +1,8 @@
 import type { AgentKind, Harness, HarnessQuota } from "../../shared/types.ts";
-import { USAGE_MIN_REFRESH_MS, USAGE_SUPPORTED_KINDS } from "../../shared/types.ts";
+import { USAGE_MIN_REFRESH_MS, USAGE_ON_DEMAND_KINDS, USAGE_SUPPORTED_KINDS } from "../../shared/types.ts";
 import { harnessUsage, harnesses } from "../db-async.ts";
 import { broadcastAppEvent } from "../quit-guard.ts";
+import { fetchAntigravityQuota } from "./antigravity-usage.ts";
 import { fetchClaudeQuota } from "./claude-usage.ts";
 import { fetchCodexQuota } from "./codex-usage.ts";
 import { fetchCursorQuota } from "./cursor-usage.ts";
@@ -36,9 +37,9 @@ export type UsageProviderOpts = { allowIdeRead?: boolean };
  * out of the sweep). Adding a new provider later is one new module + one
  * line here + the kind added to `USAGE_SUPPORTED_KINDS` (shared/types.ts) —
  * the key type below is derived from that list so the webview's
- * supported-kind messaging can't drift from this registry. Antigravity must
- * never get a provider: out-of-band quota requests can get the Google account
- * flagged (docs/architecture/harness-antigravity.md).
+ * supported-kind messaging can't drift from this registry. A kind that is
+ * also in `USAGE_ON_DEMAND_KINDS` is read by `refreshOne` only, never by the
+ * background sweep.
  */
 export type UsageProvider = (h: Harness, opts?: UsageProviderOpts) => Promise<HarnessQuota>;
 
@@ -47,6 +48,7 @@ export const USAGE_PROVIDERS: Partial<Record<AgentKind, UsageProvider>> &
   "claude-code": fetchClaudeQuota,
   codex: fetchCodexQuota,
   cursor: fetchCursorQuota,
+  antigravity: fetchAntigravityQuota,
 };
 
 // ── Test seam ────────────────────────────────────────────────────────────
@@ -163,12 +165,13 @@ export async function refreshOne(
 let pollInFlight = false;
 
 /**
- * Sweep every enabled harness that has a usage provider and refresh its
- * quota snapshot (respecting `refreshOne`'s freshness floor — a harness
- * whose snapshot is still fresh is a no-op read, not a refetch). A
- * per-harness failure is logged and skipped so one bad provider can't abort
- * the sweep for the rest; only a failed read of the harness list itself (the
- * database worker restarting) rejects, and both timer callers catch it. Overlapping calls (e.g. a slow sweep
+ * Sweep every enabled harness that has a usage provider, except the on-demand
+ * kinds (`USAGE_ON_DEMAND_KINDS`), and refresh its quota snapshot (respecting
+ * `refreshOne`'s freshness floor — a harness whose snapshot is still fresh is
+ * a no-op read, not a refetch). A per-harness failure is logged and skipped so
+ * one bad provider can't abort the sweep for the rest; only a failed read of
+ * the harness list itself (the database worker restarting) rejects, and both
+ * timer callers catch it. Overlapping calls (e.g. a slow sweep
  * still running when the next timer tick fires) are no-ops via the
  * module-level `pollInFlight` guard, mirroring `reapIdleSessions`.
  */
@@ -176,7 +179,9 @@ export async function pollAllUsage(): Promise<void> {
   if (pollInFlight) return;
   pollInFlight = true;
   try {
-    const candidates = (await harnesses.list()).filter((h) => h.enabled && USAGE_PROVIDERS[h.kind]);
+    const candidates = (await harnesses.list()).filter(
+      (h) => h.enabled && USAGE_PROVIDERS[h.kind] && !USAGE_ON_DEMAND_KINDS.has(h.kind),
+    );
     for (const h of candidates) {
       // Yield between harnesses — mirrors reapIdleSessions's per-candidate
       // `Bun.sleep(0)` so a large harness list never blocks the event loop.

@@ -37,6 +37,7 @@ const WRAPPER = path.join(DATA_DIR, "agy");
 writeFileSync(WRAPPER, `#!/bin/sh\nexec "${process.execPath}" "${STUB}" "$@"\n`);
 chmodSync(WRAPPER, 0o755);
 let savedBin: string | undefined;
+let savedDriver: string | undefined;
 
 /** What the stub says at the end of an ordinary turn. */
 const STUB_REPLY = "Hello from the stub";
@@ -131,6 +132,10 @@ function freshDir(label: string): string {
 }
 
 beforeAll(async () => {
+  // These tests drive the real ACP driver against the stub. `bun test` runs
+  // every file in one process, and another file may leave the fake driver on.
+  savedDriver = process.env.AGETOR_ANTIGRAVITY_DRIVER;
+  delete process.env.AGETOR_ANTIGRAVITY_DRIVER;
   savedBin = process.env.AGETOR_ANTIGRAVITY_BIN;
   process.env.AGETOR_ANTIGRAVITY_BIN = WRAPPER;
   const db = await import("./db.ts");
@@ -159,6 +164,7 @@ afterAll(() => {
   server.stop(true);
   restoreHarnesses();
   mods.db.db.run(`DELETE FROM harnesses WHERE id IN ('agy-key', 'agy-ent')`);
+  if (savedDriver !== undefined) process.env.AGETOR_ANTIGRAVITY_DRIVER = savedDriver;
   if (savedBin === undefined) delete process.env.AGETOR_ANTIGRAVITY_BIN;
   else process.env.AGETOR_ANTIGRAVITY_BIN = savedBin;
   if (savedPort === undefined) delete process.env.AGETOR_API_PORT;

@@ -52,7 +52,7 @@ test("answerFlagsError: --reason is for OpenCode permissions, and for OpenCode q
   expect(answerFlagsError([fxPerm], { reason: "no", skip: false })).toContain("only to an OpenCode permission");
   expect(answerFlagsError([claudeAsk], { reason: "no", skip: false })).toContain("only to an OpenCode permission");
   expect(answerFlagsError([ocAsk], { reason: "n/a", skip: false })).toContain("needs --skip");
-  expect(answerFlagsError([ocPerm], { reason: "no", skip: true })).toContain("--skip only skips an OpenCode question");
+  expect(answerFlagsError([ocPerm], { reason: "no", skip: true })).toContain("--skip only skips an OpenCode or Antigravity question");
   // One card that cannot take it refuses the lot, before any is answered.
   expect(answerFlagsError([ocPerm, fxPerm], { reason: "no", skip: false })).not.toBeNull();
   expect(answerFlagsError([{ ...ocAsk, allowReason: false } as AnyRequest], { reason: "x", skip: true })).toContain("takes no reason");
@@ -60,8 +60,8 @@ test("answerFlagsError: --reason is for OpenCode permissions, and for OpenCode q
 
 test("answerFlagsError: --skip skips OpenCode questions only", () => {
   expect(answerFlagsError([ocAsk, ocAsk], { skip: true })).toBeNull();
-  expect(answerFlagsError([claudeAsk], { skip: true })).toContain("only skips an OpenCode question");
-  expect(answerFlagsError([ocAsk, ocPerm], { skip: true })).toContain("only skips an OpenCode question");
+  expect(answerFlagsError([claudeAsk], { skip: true })).toContain("only skips an OpenCode or Antigravity question");
+  expect(answerFlagsError([ocAsk, ocPerm], { skip: true })).toContain("only skips an OpenCode or Antigravity question");
 });
 
 test("planOpencodePermissionReply: the reason rides Reject only; empty is omitted", () => {
@@ -138,4 +138,17 @@ test("answerFlagsError: --reason with several permission cards pending is refuse
   // Without --reason the same list is fine; so is --skip --reason over several questions.
   expect(answerFlagsError([ocPerm, ocPerm], { skip: false })).toBeNull();
   expect(answerFlagsError([ocAsk, ocAsk], { reason: "n/a", skip: true })).toBeNull();
+});
+
+// An Antigravity elicitation card is the OpenCode form, with no reason.
+const agyAsk = { ...ocAsk, source: "antigravity", allowReason: false } as AnyRequest;
+
+test("answerFlagsError: an Antigravity question takes --skip and no reason", () => {
+  expect(answerFlagsError([agyAsk], { skip: false })).toBeNull();
+  expect(answerFlagsError([agyAsk], { skip: true })).toBeNull();
+  expect(answerFlagsError([agyAsk, ocAsk], { skip: true })).toBeNull();
+  expect(answerFlagsError([agyAsk], { reason: "n/a", skip: true })).toBe("this Antigravity question takes no reason");
+  // Not "add --skip": the card takes no reason either way.
+  expect(answerFlagsError([agyAsk], { reason: "n/a", skip: false })).toBe("this Antigravity question takes no reason");
+  expect(answerFlagsError([agyAsk, ocPerm], { skip: true })).toContain("only skips an OpenCode or Antigravity question");
 });

@@ -1,19 +1,20 @@
-// Pins the rule in docs/architecture/harness-antigravity.md: agetor never
-// asks Google's services about an Antigravity account's usage limits or
-// quota. Google has reported that out-of-band quota requests can get an
-// account flagged or banned, so the only traffic agetor causes is the `agy`
-// CLI's own (a turn, `agy models`, `agy --version`).
+// Pins the boundary in docs/architecture/harness-antigravity.md: agetor reaches
+// Antigravity only through the unmodified `agy` binary (its ACP server, and
+// `agy usage --json` / `agy models`). Usage is read in one module, only on
+// demand. Never a Google endpoint, a quota or tier ACP method, an internal
+// flag, a harness stack or a limit signal.
 //
 // Static and shared-module checks only: importing the usage poller would
-// open the db.ts singleton, and the rule is about what exists in the source.
+// open the db.ts singleton, and the rules are about what exists in the source.
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
-import { HARNESS_STACK_KINDS, USAGE_SUPPORTED_KINDS } from "../shared/types.ts";
+import { HARNESS_STACK_KINDS, USAGE_ON_DEMAND_KINDS, USAGE_SUPPORTED_KINDS } from "../shared/types.ts";
 import { classifyHarnessLimitSignal } from "../shared/harness-limits.ts";
 import { AGY_INTERNAL_FLAGS } from "../shared/antigravity-gate.ts";
 
 const SRC = path.resolve(import.meta.dir, "..");
+const USAGE_DIR = path.join(SRC, "bun", "usage");
 
 function sourceFiles(dir: string): string[] {
   const out: string[] = [];
@@ -34,18 +35,63 @@ function stripComments(src: string): string {
   return src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
 }
 
-describe("antigravity: no usage-limit or quota checks", () => {
-  test("antigravity has no usage provider", () => {
-    expect((USAGE_SUPPORTED_KINDS as readonly string[]).includes("antigravity")).toBe(false);
-    // The poller's registry (`USAGE_PROVIDERS`) is a Partial, so a key could be
-    // added without touching USAGE_SUPPORTED_KINDS: no usage module's code
-    // (comments aside, which explain this rule) may name it.
-    for (const file of sourceFiles(path.join(SRC, "bun", "usage"))) {
-      const code = stripComments(readFileSync(file, "utf8"));
-      expect({ file, hit: /antigravity|\bagy\b/i.test(code) }).toEqual({ file, hit: false });
+const codeOf = (file: string): string => stripComments(readFileSync(file, "utf8"));
+const rel = (file: string): string => path.relative(SRC, file);
+
+/** A top-level function's text, from its `function` line to its closing brace. */
+function functionSource(code: string, name: string): string {
+  const start = code.indexOf(`function ${name}(`);
+  if (start < 0) return "";
+  const end = code.indexOf("\n}\n", start);
+  return end < 0 ? "" : code.slice(start, end + 3);
+}
+
+const DRIVER = path.join(SRC, "bun", "antigravity-acp.ts");
+const READER = path.join(USAGE_DIR, "antigravity-usage.ts");
+
+describe("antigravity: usage is read only through agy, only on demand", () => {
+  test("antigravity is usage-supported and on-demand", () => {
+    expect((USAGE_SUPPORTED_KINDS as readonly string[]).includes("antigravity")).toBe(true);
+    expect([...USAGE_ON_DEMAND_KINDS]).toEqual(["antigravity"]);
+  });
+
+  test("under usage/, only the reader and the poller's registry entry name antigravity", () => {
+    const named = /antigravity|\bagy\b/i;
+    const files = sourceFiles(USAGE_DIR);
+    // Positive control: the reader is there and names it.
+    expect(files).toContain(READER);
+    expect(named.test(codeOf(READER))).toBe(true);
+    for (const file of files) {
+      if (file === READER) continue;
+      const lines = codeOf(file).split("\n").map((l) => l.trim()).filter((l) => named.test(l));
+      expect({ file: rel(file), lines }).toEqual({
+        file: rel(file),
+        lines: path.basename(file) === "poller.ts"
+          ? ['import { fetchAntigravityQuota } from "./antigravity-usage.ts";', "antigravity: fetchAntigravityQuota,"]
+          : [],
+      });
     }
   });
 
+  test("only the reader runs `usage --json`, and only the poller calls the reader", () => {
+    const files = sourceFiles(SRC);
+    const argv = /["']usage["']\s*,\s*["']--json["']/;
+    expect(files.filter((f) => argv.test(codeOf(f))).map(rel)).toEqual([rel(READER)]);
+    expect(files.filter((f) => codeOf(f).includes("fetchAntigravityQuota")).map(rel).sort()).toEqual(
+      [rel(READER), rel(path.join(USAGE_DIR, "poller.ts"))].sort(),
+    );
+  });
+
+  test("the background sweep never calls the antigravity provider", () => {
+    const sweep = functionSource(codeOf(path.join(USAGE_DIR, "poller.ts")), "pollAllUsage");
+    expect(sweep.length).toBeGreaterThan(100);
+    // The one list it iterates leaves the on-demand kinds out.
+    expect(sweep).toMatch(/\.filter\([\s\S]*?!USAGE_ON_DEMAND_KINDS\.has\(h\.kind\)/);
+    expect(sweep.match(/harnesses\.list\(\)/g)).toHaveLength(1);
+  });
+});
+
+describe("antigravity: what stays banned", () => {
   test("antigravity is not a harness-stack kind (no limit cooldowns or limit retries)", () => {
     expect((HARNESS_STACK_KINDS as readonly string[]).includes("antigravity")).toBe(false);
   });
@@ -61,18 +107,29 @@ describe("antigravity: no usage-limit or quota checks", () => {
     // to Antigravity only through the `agy` binary.
     const forbidden = /fetchAvailableModels|retrieveUserQuota|loadCodeAssist|cloudcode-pa\.googleapis|daily-cloudcode/i;
     const hits = sourceFiles(SRC).filter((f) => forbidden.test(readFileSync(f, "utf8")));
-    expect(hits.map((f) => path.relative(SRC, f))).toEqual([]);
+    expect(hits.map(rel)).toEqual([]);
   });
 
-  test("the ACP driver sends only allowlisted methods and never reads tier, quota or usage", () => {
-    const src = readFileSync(path.join(SRC, "bun", "antigravity-acp.ts"), "utf8");
-    const code = stripComments(src);
-    // `usage_update` is named only to be ignored; no outgoing method mentions these.
-    const list = /ALLOWED_OUTGOING_METHODS[\s\S]*?\]\)/.exec(code)?.[0] ?? "";
-    expect(list.length).toBeGreaterThan(0);
+  test("the ACP driver has no quota, usage or tier method", () => {
+    const list = /ALLOWED_OUTGOING_METHODS[\s\S]*?\]\)/.exec(codeOf(DRIVER))?.[0] ?? "";
+    expect(list).toContain("session/prompt");
     expect(list).not.toMatch(/tier|quota|usage/i);
-    expect(code).not.toMatch(/\.tier\b|\["tier"\]|_meta/);
-    // Internal flags are only ever imported for the denylist, never spelled.
-    for (const flag of AGY_INTERNAL_FLAGS) expect(code).not.toContain(flag);
+  });
+
+  test("the driver reads `_meta` only for the tier name", () => {
+    const code = codeOf(DRIVER);
+    const reader = functionSource(code, "tierNameOf");
+    const read = /_meta|\.tier\b|\["tier"\]/;
+    expect(reader).toMatch(read);
+    expect(code.replace(reader, "")).not.toMatch(read);
+  });
+
+  test("neither the driver nor the reader spells an internal flag or uses the system prompt extension", () => {
+    for (const file of [DRIVER, READER]) {
+      const code = codeOf(file);
+      // Internal flags are only ever imported for the denylist, never spelled.
+      for (const flag of AGY_INTERNAL_FLAGS) expect(code).not.toContain(flag);
+      expect(code).not.toMatch(/systemPrompt/);
+    }
   });
 });
