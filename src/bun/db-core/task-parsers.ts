@@ -1,5 +1,5 @@
 import path from "node:path";
-import { AGENT_OPTIONS, PIPELINE_LIMITS, type AgentKind, type AgentProfileSnapshot, type BacklogMessage, type Handoff, type ImportedClaudeSession, type ImportedOpencodeSession, type OpencodeServerMode, OPENCODE_SERVER_MODES, type PipelineActiveStep, type PipelineBlock, type PipelineBlockKind, type PipelineGraph, type PipelineJoinArrival, type PipelinePendingLaunch, type PipelineRunSnapshot, type PipelineRunState, type PipelineRunStatus, type PipelineStepRecord, type SentFileEntry, type Task, type TaskDraft, type TaskPlan, type TaskReference, type Speed, type TaskRepository } from "../../shared/types.ts";
+import { AGENT_OPTIONS, PIPELINE_LIMITS, type AgentKind, type AgentProfileSnapshot, type BacklogMessage, type DelegationHelper, type DelegationRound, type Handoff, type ImportedClaudeSession, type ImportedOpencodeSession, type OpencodeServerMode, OPENCODE_SERVER_MODES, type PipelineActiveStep, type PipelineBlock, type PipelineBlockKind, type PipelineGraph, type PipelineJoinArrival, type PipelinePendingLaunch, type PipelineRunSnapshot, type PipelineRunState, type PipelineRunStatus, type PipelineStepRecord, type SentFileEntry, type Task, type TaskDraft, type TaskPlan, type TaskReference, type Speed, type TaskRepository } from "../../shared/types.ts";
 import { isSpeed, speedFromFast } from "../../shared/speed.ts";
 import { repositoriesForTask } from "../../shared/multi-repo.ts";
 import { firstPrUrl, legacyTaskPrs, parseTaskPrs } from "../../shared/task-prs.ts";
@@ -63,6 +63,11 @@ export type TaskRow = {
   pipeline_run: string | null;
   pipeline_parent_id: string | null;
   pipeline_step_id: string | null;
+  // Pipeline helper binding (migration 099): set only on a hidden HELPER task,
+  // written only by `tasks.insert`, never by the generic `update` SET clause.
+  helper_of_task_id: string | null;
+  helper_round: number | null;
+  helper_profile_id: string | null;
   // Per-task harness-stack failover state (migration 084), `TaskHarnessState`
   // JSON. Written exclusively by `tasks.setHarnessState`'s targeted UPDATE —
   // never the generic `insert`/`update` paths below (same rationale as
@@ -572,7 +577,7 @@ export const sanitizeHumanDecision = (raw: unknown): PipelineStepRecord["human"]
 /** {@link PipelineStepRecord.responseKind}'s value set — see {@link
  *  StepResponseKind} in `src/shared/types.ts`. */
 export const STEP_RESPONSE_KINDS = new Set<string>([
-  "handoff", "handoff-blocked", "handoff-missing", "handoff-invalid", "user-ask", "error", "cancelled",
+  "handoff", "handoff-blocked", "handoff-missing", "handoff-invalid", "user-ask", "error", "cancelled", "delegate",
 ]);
 
 /** An unrecognized/malformed `responseKind` collapses to `null` (same as a
@@ -618,6 +623,63 @@ export const sanitizeStepReminder = (raw: unknown): NonNullable<PipelineStepReco
   };
 };
 
+export const DELEGATION_HELPER_STATUSES = new Set<string>(["running", "succeeded", "failed", "cancelled"]);
+
+const stringList = (raw: unknown): string[] | undefined =>
+  Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : undefined;
+
+/** One {@link DelegationHelper}. Dropped without a `taskId` (nothing could be
+ *  opened, cancelled or settled). A status this build doesn't know reads as
+ *  `failed`, so its round can still be delivered instead of waiting forever. */
+export const sanitizeDelegationHelper = (raw: unknown): DelegationHelper | null => {
+  if (!isPlainObject(raw)) return null;
+  const { taskId, profileId, persona, task, status, summary, error } = raw;
+  if (typeof taskId !== "string" || !taskId) return null;
+  const artifacts = stringList(raw.artifacts);
+  const openQuestions = stringList(raw.openQuestions);
+  return {
+    taskId,
+    profileId: typeof profileId === "string" ? profileId : "",
+    persona: typeof persona === "string" ? persona : "",
+    task: typeof task === "string" ? task : "",
+    status: typeof status === "string" && DELEGATION_HELPER_STATUSES.has(status)
+      ? (status as DelegationHelper["status"])
+      : "failed",
+    ...(typeof summary === "string" ? { summary } : {}),
+    ...(artifacts ? { artifacts } : {}),
+    ...(openQuestions ? { openQuestions } : {}),
+    ...(typeof error === "string" ? { error } : {}),
+  };
+};
+
+/** One {@link DelegationRound}. Dropped without a `seq` (its identity) or a
+ *  `nonce` (without one the helpers' output could not be fenced when it is
+ *  delivered). Everything else defaults, so one bad field never loses track of
+ *  launched helpers. A `deliveredAt` that isn't a number reads as not yet
+ *  delivered. */
+export const sanitizeDelegationRound = (raw: unknown): DelegationRound | null => {
+  if (!isPlainObject(raw)) return null;
+  const { seq, requestedAt, source, nonce, helpers, rejected, deliveredAt } = raw;
+  if (!isFiniteNumber(seq)) return null;
+  if (typeof nonce !== "string" || !nonce) return null;
+  return {
+    seq,
+    requestedAt: isFiniteNumber(requestedAt) ? requestedAt : 0,
+    source: source === "mcp" ? "mcp" : "block",
+    nonce,
+    helpers: Array.isArray(helpers)
+      ? helpers.map(sanitizeDelegationHelper).filter((h): h is DelegationHelper => h !== null)
+      : [],
+    rejected: Array.isArray(rejected)
+      ? rejected.flatMap((r): DelegationRound["rejected"] =>
+          isPlainObject(r) && typeof r.persona === "string" && typeof r.reason === "string"
+            ? [{ persona: r.persona, reason: r.reason }]
+            : [])
+      : [],
+    deliveredAt: isFiniteNumber(deliveredAt) ? deliveredAt : null,
+  };
+};
+
 /** One completed/cancelled execution in `PipelineRunState.history` — dropped
  *  wholesale when its identity fields (`stepId`/`taskId`/`seq`/`startedAt`)
  *  are malformed, since a history entry with no usable identity can't be
@@ -642,6 +704,9 @@ export const sanitizeStepRecord = (raw: unknown): PipelineStepRecord | null => {
   const nextStepIds = Array.isArray(rec.nextStepIds)
     ? rec.nextStepIds.filter((x): x is string => typeof x === "string")
     : [];
+  const delegations = Array.isArray(rec.delegations)
+    ? rec.delegations.map(sanitizeDelegationRound).filter((r): r is DelegationRound => r !== null)
+    : [];
 
   return {
     seq, stepId, taskId: taskId as string | null, startedAt, endedAt, outcome,
@@ -658,6 +723,8 @@ export const sanitizeStepRecord = (raw: unknown): PipelineStepRecord | null => {
     attemptStartedAt: isFiniteNumber(rec.attemptStartedAt) ? rec.attemptStartedAt : null,
     stoppedAt: isFiniteNumber(rec.stoppedAt) ? rec.stoppedAt : null,
     stoppedRunId: typeof rec.stoppedRunId === "string" ? rec.stoppedRunId : null,
+    // Absent, not `[]`, for an execution that never delegated.
+    ...(delegations.length > 0 ? { delegations } : {}),
   };
 };
 

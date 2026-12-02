@@ -474,6 +474,7 @@ describe("responseKindLabel", () => {
     expect(responseKindLabel("user-ask")).toEqual({ text: "Asked you", tone: "warning" });
     expect(responseKindLabel("error")).toEqual({ text: "Error", tone: "danger" });
     expect(responseKindLabel("cancelled")).toEqual({ text: "Cancelled", tone: "muted" });
+    expect(responseKindLabel("delegate")).toEqual({ text: "Delegated", tone: "muted" });
   });
 });
 

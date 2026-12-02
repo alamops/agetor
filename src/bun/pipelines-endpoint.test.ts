@@ -613,7 +613,7 @@ test("step tasks: DELETE and archive are 409, column PATCH is 409, other-field P
 // Pipeline fields are server-managed: not in ALLOWED_PATCH_FIELDS
 // ---------------------------------------------------------------------------
 
-test("PATCH /tasks/:id silently ignores pipelineId/pipelineRun/pipelineParentId/pipelineStepId", async () => {
+test("PATCH /tasks/:id silently ignores pipelineId/pipelineRun/pipelineParentId/pipelineStepId and the helper fields", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -625,6 +625,9 @@ test("PATCH /tasks/:id silently ignores pipelineId/pipelineRun/pipelineParentId/
       pipelineParentId: "x",
       pipelineStepId: "y",
       pipelineRun: null,
+      helperOfTaskId: "z",
+      helperRound: 3,
+      helperProfileId: "w",
     }),
   });
   expect(res.status).toBe(200);
@@ -633,6 +636,9 @@ test("PATCH /tasks/:id silently ignores pipelineId/pipelineRun/pipelineParentId/
   expect(updated.pipelineRun).not.toBeNull();
   expect(updated.pipelineParentId ?? null).toBeNull();
   expect(updated.pipelineStepId ?? null).toBeNull();
+  expect(updated.helperOfTaskId).toBeNull();
+  expect(updated.helperRound).toBeNull();
+  expect(updated.helperProfileId).toBeNull();
 });
 
 // ---------------------------------------------------------------------------

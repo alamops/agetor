@@ -662,6 +662,12 @@
             }
           ]
         },
+        "delegations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DelegationRound"
+          }
+        },
         "handoffRunId": {
           "type": [
             "string",
@@ -747,7 +753,8 @@
         "handoff-invalid",
         "user-ask",
         "error",
-        "cancelled"
+        "cancelled",
+        "delegate"
       ]
     },
     "PipelineStepReminder": {
@@ -783,6 +790,120 @@
         "runId",
         "detail",
         "delivered"
+      ],
+      "additionalProperties": false
+    },
+    "DelegationRound": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "type": "number"
+        },
+        "requestedAt": {
+          "type": "number"
+        },
+        "source": {
+          "type": "string",
+          "enum": [
+            "mcp",
+            "block"
+          ]
+        },
+        "nonce": {
+          "type": "string"
+        },
+        "helpers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/DelegationHelper"
+          }
+        },
+        "rejected": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "persona": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "persona",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "deliveredAt": {
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "seq",
+        "requestedAt",
+        "source",
+        "nonce",
+        "helpers",
+        "rejected",
+        "deliveredAt"
+      ],
+      "additionalProperties": false
+    },
+    "DelegationHelper": {
+      "type": "object",
+      "properties": {
+        "taskId": {
+          "type": "string"
+        },
+        "profileId": {
+          "type": "string"
+        },
+        "persona": {
+          "type": "string"
+        },
+        "task": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "succeeded",
+            "failed",
+            "cancelled"
+          ]
+        },
+        "summary": {
+          "type": "string"
+        },
+        "artifacts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "openQuestions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "error": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "taskId",
+        "profileId",
+        "persona",
+        "task",
+        "status"
       ],
       "additionalProperties": false
     },

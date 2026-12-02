@@ -1001,6 +1001,7 @@ const RESPONSE_KIND_DISPLAY: Record<
   "user-ask": { text: "Asked you", tone: "warning" },
   error: { text: "Error", tone: "danger" },
   cancelled: { text: "Cancelled", tone: "muted" },
+  delegate: { text: "Delegated", tone: "muted" },
 };
 
 /**

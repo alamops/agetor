@@ -1,5 +1,6 @@
 /**
- * The one linear-time locator for `<handoff>…</handoff>` blocks in agent
+ * The one linear-time locator for `<handoff>…</handoff>` blocks (and, with the
+ * same grammar, a step's `<delegate>…</delegate>` helper requests) in agent
  * text — shared by the bun-side runner (via `parseHandoff` /
  * `classifyStepResponse` in `./pipeline.ts`) and by every display surface
  * (the webview's handoff card, run-view history, `agetor logs`, the TUI), so
@@ -39,11 +40,18 @@
  *   `./pipeline.ts`), whose per-chunk events would otherwise split a fence
  *   across segments.
  *
+ * Both tags follow the rules above ({@link findTaggedBlocks}; the text says
+ * `handoff` for brevity). One rule spans them: a block quoted inside the OTHER
+ * tag's block is not a block (see `quotedSpans`) — a delegated task that shows
+ * its helper the `<handoff>` shape must not read as the requesting step's own
+ * handoff, and the reverse.
+ *
  * Both modes scan only the trailing `PIPELINE_LIMITS.handoffScanTailBytes`
- * UTF-16 code units (code-aware mode seeds the window's fence state from the
- * cut-off text of the segment it lands in, so a cut inside a fenced block can't
- * turn the fence's closing line into an opener), reject `<handoffx…>` as an open tag, tolerate attributes
- * on the open tag, and tolerate whitespace around the close tag's name. Every
+ * UTF-16 code units, twice that for `<delegate>` (code-aware mode seeds the
+ * window's fence state from the cut-off text of the segment it lands in, so a
+ * cut inside a fenced block can't turn the fence's closing line into an
+ * opener), reject `<handoffx…>` as an open tag, tolerate attributes on the open
+ * tag, and tolerate whitespace around the close tag's name. Every
  * lookup is memoized or moves strictly forward, so the work is linear in the
  * scanned text however hostile the input (50k unclosed opens, 50k unmatched
  * backtick runs of cycling lengths, 50k fence-like lines, 50k quoted mentions
@@ -58,19 +66,38 @@ import { PIPELINE_LIMITS } from "./types.ts";
  *  `./pipeline.ts`. */
 export const HANDOFF_TAG = "handoff";
 
+/** The tag a step's agent wraps a helper request in when it delegates by text
+ *  rather than by tool call — `<delegate>{"requests":[…]}</delegate>`. */
+export const DELEGATE_TAG = "delegate";
+
+export type BlockTag = typeof HANDOFF_TAG | typeof DELEGATE_TAG;
+
 /** One located block. All offsets index into the `text` handed to {@link
- *  findHandoffBlocks}: `text.slice(start, openEnd)` is the open tag,
+ *  findTaggedBlocks}: `text.slice(start, openEnd)` is the open tag,
  *  `text.slice(openEnd, closeStart)` the inner text, `text.slice(closeStart,
  *  end)` the close tag. */
-export interface HandoffBlockSpan {
+export interface TaggedBlock {
   start: number;
   openEnd: number;
   closeStart: number;
   end: number;
 }
 
-const OPEN_PREFIX = `<${HANDOFF_TAG}`;
-const OPEN_PREFIX_RE = new RegExp(OPEN_PREFIX, "i");
+export type HandoffBlockSpan = TaggedBlock;
+
+const OPEN_PREFIX_RE: Record<BlockTag, RegExp> = {
+  [HANDOFF_TAG]: new RegExp(`<${HANDOFF_TAG}`, "i"),
+  [DELEGATE_TAG]: new RegExp(`<${DELEGATE_TAG}`, "i"),
+};
+
+/** How far back from the end of the text each tag is looked for. A delegate
+ *  block gets twice the handoff window: a full round (`DELEGATION_LIMITS` in
+ *  `./pipeline.ts`) is close to 200,000 characters before JSON escaping, and a
+ *  block whose open tag fell outside the window would be dropped silently. */
+const SCAN_TAIL: Record<BlockTag, number> = {
+  [HANDOFF_TAG]: PIPELINE_LIMITS.handoffScanTailBytes,
+  [DELEGATE_TAG]: 2 * PIPELINE_LIMITS.handoffScanTailBytes,
+};
 
 /** Cheap pre-check every surface runs before the real locator: whether
  *  `text` contains the open-tag prefix at all, matched case-insensitively
@@ -78,7 +105,7 @@ const OPEN_PREFIX_RE = new RegExp(OPEN_PREFIX, "i");
  *  by one surface and found by another). `false` proves there is no block;
  *  `true` only means the locator has to look. */
 export function mayContainHandoffOpenTag(text: string): boolean {
-  return OPEN_PREFIX_RE.test(text);
+  return OPEN_PREFIX_RE[HANDOFF_TAG].test(text);
 }
 
 const CH_NEWLINE = 10;
@@ -115,27 +142,27 @@ function isWs(ch: string | undefined): boolean {
   return ch !== undefined && /\s/.test(ch);
 }
 
-/** Match `</\s*handoff\s*>` at `p` (which must point at a `</`) in the
+/** Match `</\s*<tag>\s*>` at `p` (which must point at a `</`) in the
  *  lower-cased text — returns the index just past the `>` or `-1`. Cost is
  *  the two whitespace runs plus the tag name, never more. */
-function matchCloseTagAt(lower: string, p: number): number {
+function matchCloseTagAt(lower: string, tag: BlockTag, p: number): number {
   let i = p + 2;
   while (isWs(lower[i])) i++;
-  if (!lower.startsWith(HANDOFF_TAG, i)) return -1;
-  i += HANDOFF_TAG.length;
+  if (!lower.startsWith(tag, i)) return -1;
+  i += tag.length;
   while (isWs(lower[i])) i++;
   return lower[i] === ">" ? i + 1 : -1;
 }
 
-/** First `</\s*handoff\s*>` at or after `from` — `{start, end}` or `null`.
+/** First `</\s*<tag>\s*>` at or after `from` — `{start, end}` or `null`.
  *  Linear: every `</` candidate is checked once and the search resumes past
  *  it, so a run of `</` + whitespace is walked exactly once. */
-function findCloseTag(lower: string, from: number): { start: number; end: number } | null {
+function findCloseTag(lower: string, tag: BlockTag, from: number): { start: number; end: number } | null {
   let p = from;
   for (;;) {
     const at = lower.indexOf("</", p);
     if (at === -1) return null;
-    const end = matchCloseTagAt(lower, at);
+    const end = matchCloseTagAt(lower, tag, at);
     if (end !== -1) return { start: at, end };
     p = at + 2;
   }
@@ -147,7 +174,8 @@ interface OpenTag {
 }
 
 /** Memoizing lookups over the lower-cased tail shared by both scan modes. */
-function createTagFinder(lower: string) {
+function createTagFinder(lower: string, tag: BlockTag) {
+  const openPrefix = `<${tag}`;
   // "first `>` at or after i" — valid for any i in [gtFrom, gt] (or any
   // i >= gtFrom when gt === -1: no `>` remains at all), so a run of
   // `<handoff ` false-opens with no `>` is walked once, not once per candidate.
@@ -171,9 +199,9 @@ function createTagFinder(lower: string) {
     let cursor = from;
     let result: OpenTag | null = null;
     for (;;) {
-      const open = lower.indexOf(OPEN_PREFIX, cursor);
+      const open = lower.indexOf(openPrefix, cursor);
       if (open === -1) break;
-      const afterName = open + OPEN_PREFIX.length;
+      const afterName = open + openPrefix.length;
       const next = lower[afterName];
       if (next === ">") {
         result = { start: open, openEnd: afterName + 1 };
@@ -193,7 +221,7 @@ function createTagFinder(lower: string) {
     return result;
   };
 
-  return { nextOpenTag };
+  return { nextOpenTag, findCloseTag: (from: number) => findCloseTag(lower, tag, from) };
 }
 
 type TagFinder = ReturnType<typeof createTagFinder>;
@@ -201,12 +229,12 @@ type TagFinder = ReturnType<typeof createTagFinder>;
 /** Exactly the pre-existing tokenization: an open tag (attributes allowed up
  *  to the next `>`, `<handoffx>` is not one) pairs with the FIRST close tag
  *  after it, the scan resumes after that close, no Markdown awareness. */
-function scanLegacy(lower: string, finder: TagFinder, out: HandoffBlockSpan[]): void {
+function scanLegacy(finder: TagFinder, out: TaggedBlock[]): void {
   let cursor = 0;
   for (;;) {
     const open = finder.nextOpenTag(cursor);
     if (open === null) return;
-    const close = findCloseTag(lower, open.openEnd);
+    const close = finder.findCloseTag(open.openEnd);
     if (close === null) return; // no close after this open → no later open can have one either
     out.push({ start: open.start, openEnd: open.openEnd, closeStart: close.start, end: close.end });
     cursor = close.end;
@@ -397,10 +425,9 @@ function createCharSearch(t: string, ch: string) {
  */
 function scanCodeAware(
   t: string,
-  lower: string,
   finder: TagFinder,
   starts: readonly number[],
-  out: HandoffBlockSpan[],
+  out: TaggedBlock[],
   resume?: WindowResume,
 ): void {
   const n = t.length;
@@ -705,7 +732,7 @@ function scanCodeAware(
           close = pend.close;
           pend = null;
         } else {
-          const c = findCloseTag(lower, cand!.openEnd);
+          const c = finder.findCloseTag(cand!.openEnd);
           if (c === null) return; // no close after this open → none can follow
           if (!opensBody(t, cand!, c.start)) {
             pend = { open: cand!, close: c, lastBrace: -2, seen: [] };
@@ -828,51 +855,23 @@ function tailSegmentStarts(raw: readonly number[] | undefined, base: number, n: 
   return starts;
 }
 
-/**
- * Every real `<handoff …>…</handoff>` block in `text`, in order, within the
- * trailing `PIPELINE_LIMITS.handoffScanTailBytes` code units (the contract says
- * a block ends the final message, so anything further back is prose). Offsets
- * index into `text`. Options:
- *
- * - `segmentStarts` — offsets in `text` where a new segment (one transcript
- *   event) begins; code-aware scanning resets its Markdown state there. Ignored
- *   by the legacy mode. Omitted: the whole text is one segment.
- * - `codeAware` — default `true`; `false` selects the legacy tokenization.
- *
- * An open tag pairs with the FIRST close tag after it (so a nested
- * `<handoff><handoff>{…}</handoff></handoff>` pairs the outer open with the
- * inner close), and the scan resumes after that close; callers that want "the
- * handoff" take the last span. Code-aware mode only: an open tag whose body is
- * prose (not a `{` or a fence) is no block when that close lies in a fence or
- * an inline code span opened after it (and a close in prose anchors it only
- * at opens met in prose); a block whose close sits in a fence opened after
- * its open resumes the scan inside that fence; when further open tags
- * sit before that close, the span starts at the last one that begins its own
- * line, else at the first JSON-shaped mid-line one after a prose mention —
- * never at one past the block's last `{` (see `scanCodeAware`).
- */
-export function findHandoffBlocks(
+/** Every block of one tag in the tail window of `text`, before the
+ *  quoted-payload rule {@link findTaggedBlocks} applies on top. */
+function scanTagged(
   text: string,
-  opts?: { segmentStarts?: readonly number[]; codeAware?: boolean },
-): HandoffBlockSpan[] {
-  const max = PIPELINE_LIMITS.handoffScanTailBytes;
+  tag: BlockTag,
+  opts: { segmentStarts?: readonly number[]; codeAware: boolean },
+): TaggedBlock[] {
+  const max = SCAN_TAIL[tag];
   const base = text.length > max ? text.length - max : 0;
   const tail = base === 0 ? text : text.slice(base);
-  const lower = asciiLower(tail);
-  const finder = createTagFinder(lower);
-  const out: HandoffBlockSpan[] = [];
-  if (opts?.codeAware === false) {
-    scanLegacy(lower, finder, out);
+  const finder = createTagFinder(asciiLower(tail), tag);
+  const out: TaggedBlock[] = [];
+  if (!opts.codeAware) {
+    scanLegacy(finder, out);
   } else {
-    const resume = base === 0 ? null : fenceStateAtWindow(text, opts?.segmentStarts, base);
-    scanCodeAware(
-      tail,
-      lower,
-      finder,
-      tailSegmentStarts(opts?.segmentStarts, base, tail.length),
-      out,
-      resume ?? undefined,
-    );
+    const resume = base === 0 ? null : fenceStateAtWindow(text, opts.segmentStarts, base);
+    scanCodeAware(tail, finder, tailSegmentStarts(opts.segmentStarts, base, tail.length), out, resume ?? undefined);
   }
   if (base !== 0) {
     for (const s of out) {
@@ -883,4 +882,152 @@ export function findHandoffBlocks(
     }
   }
   return out;
+}
+
+/** Find the first balanced `{…}` object starting at the first `{` in
+ *  `text`, tolerant of quoted strings (including escaped quotes) so a brace
+ *  inside a string value doesn't throw off the depth count. Returns `null`
+ *  when no balanced object exists. */
+export function extractBalancedObject(text: string): string | null {
+  const start = text.indexOf("{");
+  if (start === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") depth++;
+    else if (ch === "}") {
+      depth--;
+      if (depth === 0) return text.slice(start, i + 1);
+    }
+  }
+  return null;
+}
+
+/** Whether the text before `end`, whitespace aside, closes a JSON object or a
+ *  code fence — how a block's payload ends. */
+function endsLikePayload(t: string, from: number, end: number): boolean {
+  let k = end - 1;
+  while (k >= from && isWs(t[k])) k--;
+  if (k < from) return false;
+  if (t[k] === "}") return true;
+  return k - 2 >= from && (t.startsWith("```", k - 2) || t.startsWith("~~~", k - 2));
+}
+
+/**
+ * The stretches of `containers` (blocks of the other tag) in which a block is
+ * only quoted text, ascending and non-overlapping.
+ *
+ * - Inside a `<handoff>` block whose JSON object parses: that object only.
+ * - Otherwise (any `<delegate>` block, and a `<handoff>` block whose payload
+ *   doesn't parse): the whole body, when it starts like a payload (`{` or a
+ *   fence). A payload with an unescaped quote or a raw newline is a bad block
+ *   to report, and the other tag it quotes must not act: a `<handoff>` shown to
+ *   a helper must not finish the requesting step, and a `<delegate>` quoted in
+ *   a broken handoff must not launch helpers. So that a mere mention of a tag
+ *   can't swallow a real block, the open tag must also begin its line, or the
+ *   body must end like a payload.
+ */
+function quotedSpans(
+  t: string,
+  containers: TaggedBlock[],
+  containerTag: BlockTag,
+  segmentStarts: readonly number[] | undefined,
+): { start: number; end: number }[] {
+  const spans: { start: number; end: number }[] = [];
+  const segments = new Set(segmentStarts);
+  const isSegStart = (k: number) => segments.has(k);
+  for (const c of containers) {
+    if (containerTag === HANDOFF_TAG) {
+      const inner = t.slice(c.openEnd, c.closeStart);
+      const json = extractBalancedObject(inner);
+      if (json !== null && parsesAsJson(json)) {
+        const start = c.openEnd + inner.indexOf("{");
+        spans.push({ start, end: start + json.length });
+        continue;
+      }
+    }
+    if (!opensBody(t, c, c.closeStart)) continue;
+    if (!opensLine(t, c.start, isSegStart) && !endsLikePayload(t, c.openEnd, c.closeStart)) continue;
+    spans.push({ start: c.openEnd, end: c.closeStart });
+  }
+  return spans;
+}
+
+function parsesAsJson(json: string): boolean {
+  try {
+    JSON.parse(json);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** `blocks` without the ones wholly inside one of `spans`. Both lists are
+ *  ascending and non-overlapping, so one forward pass over each is enough. */
+function outsideSpans(blocks: TaggedBlock[], spans: { start: number; end: number }[]): TaggedBlock[] {
+  if (spans.length === 0) return blocks;
+  let i = 0;
+  return blocks.filter((b) => {
+    while (i < spans.length && spans[i]!.end < b.end) i++;
+    return !(i < spans.length && spans[i]!.start <= b.start);
+  });
+}
+
+/**
+ * Every real `<tag …>…</tag>` block in `text`, in order, within the trailing
+ * window for that tag (the contract says a block ends the message, so anything
+ * further back is prose). Offsets index into `text`. Options:
+ *
+ * - `segmentStarts` — offsets in `text` where a new segment (one transcript
+ *   event) begins; code-aware scanning resets its Markdown state there. Ignored
+ *   by the legacy mode. Omitted: the whole text is one segment.
+ * - `codeAware` — `false` selects the legacy tokenization.
+ *
+ * An open tag pairs with the FIRST close tag after it (so a nested
+ * `<handoff><handoff>{…}</handoff></handoff>` pairs the outer open with the
+ * inner close), and the scan resumes after that close; callers that want "the
+ * block" take the last span. Code-aware mode only: an open tag whose body is
+ * prose (not a `{` or a fence) is no block when that close lies in a fence or
+ * an inline code span opened after it (and a close in prose anchors it only
+ * at opens met in prose); a block whose close sits in a fence opened after
+ * its open resumes the scan inside that fence; when further open tags
+ * sit before that close, the span starts at the last one that begins its own
+ * line, else at the first JSON-shaped mid-line one after a prose mention —
+ * never at one past the block's last `{` (see `scanCodeAware`). Both modes: a
+ * block quoted inside a block of the other tag is left out (see `quotedSpans`).
+ */
+export function findTaggedBlocks(
+  text: string,
+  tag: BlockTag,
+  opts: { codeAware: boolean; segmentStarts?: readonly number[] },
+): TaggedBlock[] {
+  const blocks = scanTagged(text, tag, opts);
+  const other: BlockTag = tag === HANDOFF_TAG ? DELEGATE_TAG : HANDOFF_TAG;
+  if (blocks.length === 0 || !OPEN_PREFIX_RE[other].test(text)) return blocks;
+  const segmentStarts = opts.codeAware ? opts.segmentStarts : undefined;
+  return outsideSpans(blocks, quotedSpans(text, scanTagged(text, other, opts), other, segmentStarts));
+}
+
+/** {@link findTaggedBlocks} for `<handoff>`, code-aware unless told otherwise. */
+export function findHandoffBlocks(
+  text: string,
+  opts?: { segmentStarts?: readonly number[]; codeAware?: boolean },
+): HandoffBlockSpan[] {
+  return findTaggedBlocks(text, HANDOFF_TAG, {
+    segmentStarts: opts?.segmentStarts,
+    codeAware: opts?.codeAware !== false,
+  });
 }

@@ -1193,8 +1193,10 @@ export interface PipelineRunSnapshot {
  * `status` is `"blocked"`), `"handoff-missing"` (no `<handoff>` tag at all),
  * `"handoff-invalid"` (a tag whose body didn't parse), `"user-ask"` (the
  * step's task has a pending interaction — the agent is waiting on the user,
- * never a format failure), `"error"` (the run failed), or `"cancelled"` (the
- * run was cancelled or orphaned).
+ * never a format failure), `"error"` (the run failed), `"cancelled"` (the
+ * run was cancelled or orphaned), or `"delegate"` (no valid handoff, but a
+ * valid `<delegate>` block asking for helpers — the execution stays active
+ * until their results are delivered).
  */
 export type StepResponseKind =
   | "handoff"
@@ -1203,7 +1205,33 @@ export type StepResponseKind =
   | "handoff-invalid"
   | "user-ask"
   | "error"
-  | "cancelled";
+  | "cancelled"
+  | "delegate";
+
+/** One piece of work a step asks to hand to a helper: the persona (a profile
+ *  id or name from the step's subagent list), what to do, and optional
+ *  background. */
+export interface DelegationRequest { persona: string; task: string; context?: string }
+
+/** One helper launched for a step execution. `taskId` is the hidden helper
+ *  task (`Task.helperOfTaskId` points back at the step task); `summary`,
+ *  `artifacts` and `openQuestions` come from its handoff and are untrusted
+ *  agent output. */
+export interface DelegationHelper {
+  taskId: string; profileId: string; persona: string; task: string;
+  status: "running" | "succeeded" | "failed" | "cancelled";
+  summary?: string; artifacts?: string[]; openQuestions?: string[]; error?: string;
+}
+
+/** One batch of helpers a step asked for at once, by tool call (`"mcp"`) or by
+ *  `<delegate>` text block (`"block"`). `nonce` fences the helpers' untrusted
+ *  output in the results message; `deliveredAt` stays null until that message
+ *  reached the step. */
+export interface DelegationRound {
+  seq: number; requestedAt: number; source: "mcp" | "block"; nonce: string;
+  helpers: DelegationHelper[]; rejected: { persona: string; reason: string }[];
+  deliveredAt: number | null;
+}
 
 /**
  * Records the single automatic follow-up the runner sends to a step whose
@@ -1281,6 +1309,10 @@ export interface PipelineStepRecord {
    *  any — one reminder max per execution (see {@link
    *  PipelineStepReminder}). Optional/additive. */
   reminder?: PipelineStepReminder | null;
+  /** The helper rounds this execution asked for, oldest first (see {@link
+   *  DelegationRound}). Optional/additive: absent when the execution never
+   *  delegated. */
+  delegations?: DelegationRound[];
   /** Id of the run whose final response supplied the handoff this execution
    *  used (`null`: none supplied one, a manual advance, or a record written
    *  before this field existed). Optional/additive. */
@@ -2374,6 +2406,24 @@ export interface Task {
    * non-step task. Set only at insert time; never patchable.
    */
   pipelineStepId?: string | null;
+  /**
+   * Id of the pipeline **step task** this row is a hidden helper of, or null
+   * for every other task. A helper also carries `pipelineParentId` (so it is
+   * hidden, protected and cascaded like a step) but no `pipelineStepId`.
+   * Set only at insert time; never patchable.
+   */
+  helperOfTaskId?: string | null;
+  /**
+   * The {@link DelegationRound.seq} a helper task was launched in, or null for
+   * a non-helper task. Set only at insert time; never patchable.
+   */
+  helperRound?: number | null;
+  /**
+   * Id of the persona (a profile in the pipeline run's frozen snapshot) a
+   * helper task runs as, or null for a non-helper task. Set only at insert
+   * time; never patchable.
+   */
+  helperProfileId?: string | null;
   /**
    * Per-task failover state for a harness account stack (see
    * {@link TaskHarnessState} and docs/architecture/harness-stacks.md).

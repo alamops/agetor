@@ -4,11 +4,13 @@ import path from "node:path";
 import ts from "typescript";
 import { API_TOKEN, CLI_TOKEN } from "./api-config.ts";
 import {
+  PIPELINE_MCP_ROUTE,
   ROUTE_POLICY,
   applyRoutePolicy,
   callerOf,
   desktopOnlyResponse,
   resolveCaller,
+  tokenMatches,
   type ApiCaller,
   type HttpMethod,
   type PathParam,
@@ -368,6 +370,7 @@ describe("harness-stack fix-round routes", () => {
       cors: () => ({}),
       gate: async () => null,
       notAvailableHeadless: () => new Response(null, { status: 501 }),
+      verifyStepToken: () => false,
     };
     expect(() => applyRoutePolicy(standIn(), opts)).not.toThrow();
     for (const { key } of NEW_ROUTES) {
@@ -1255,6 +1258,7 @@ describe("applyRoutePolicy: the real table", () => {
       cors: () => ({}),
       gate: async () => null,
       notAvailableHeadless: () => new Response(null, { status: 501 }),
+      verifyStepToken: () => false,
     });
     expect(Object.keys(wrapped)).toEqual(Object.keys(standIn));
     for (const [key, entry] of Object.entries(ROUTE_POLICY)) {
@@ -1276,6 +1280,7 @@ describe("applyRoutePolicy: the real table", () => {
         cors: () => ({}),
         gate: async () => null,
         notAvailableHeadless: () => new Response(null, { status: 501 }),
+        verifyStepToken: () => false,
       });
     const onApp = mk(false);
     const onHeadless = mk(true);
@@ -1290,6 +1295,204 @@ describe("applyRoutePolicy: the real table", () => {
       expect(headlessStatus, `${line} headless`).toBe(HEADLESS_501.includes(line) ? 501 : 403);
       expect((await send(onApp, API_TOKEN)).status, `${line} master`).toBe(200);
     }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// (h) the `step` caller kind: one token, one step, one route
+// ─────────────────────────────────────────────────────────────────────────────
+
+const STEP_POLICY: RoutePolicy = { callers: "step", remote: "none" };
+const STEP_TABLE: typeof FAKE_TABLE = {
+  ...FAKE_TABLE,
+  [PIPELINE_MCP_ROUTE]: { POST: STEP_POLICY, GET: STEP_POLICY, DELETE: STEP_POLICY },
+};
+/** A stand-in for `verifyStepToken`: the token of step `x` is `token-of-x`. */
+const stepToken = (id: string) => `token-of-${id}`;
+const stepRoutes = () => ({
+  ...fakeRoutes(),
+  [PIPELINE_MCP_ROUTE]: { POST: ok("mcp-post"), GET: ok("mcp-get"), DELETE: ok("mcp-delete") },
+});
+
+/** A request as Bun hands it to a `:stepTaskId` route: with `params` filled. */
+function stepReq(stepTaskId: string | null, init: RequestInit & { token?: string } = {}, query = ""): Request {
+  const r = req(`http://x/mcp/pipeline/${stepTaskId ?? ""}${query}`, { method: "POST", ...init });
+  if (stepTaskId !== null) Object.assign(r, { params: { stepTaskId } });
+  return r;
+}
+
+describe("tokenMatches", () => {
+  const expected = Buffer.from("abcdef");
+
+  it("is true for the same bytes only: not a prefix, an extension, a same-length other, or nothing", () => {
+    expect(tokenMatches("abcdef", expected)).toBe(true);
+    for (const wrong of ["abcde", "abcdefg", "abcdeg", "", null, undefined]) {
+      expect(tokenMatches(wrong, expected), String(wrong)).toBe(false);
+    }
+  });
+});
+
+describe("applyRoutePolicy: the step caller kind", () => {
+  const asked: Array<[string, string]> = [];
+  const wrap = (verify: (id: string, presented: string) => boolean = (id, t) => t === stepToken(id)) => {
+    asked.length = 0;
+    return applyRoutePolicy(stepRoutes(), makeOpts({
+      policy: STEP_TABLE,
+      verifyStepToken: (id, t) => {
+        asked.push([id, t]);
+        return verify(id, t);
+      },
+    }));
+  };
+  const mcp = (w: ReturnType<typeof wrap>) => w[PIPELINE_MCP_ROUTE];
+
+  it("runs the handler for the step's own token, with callerOf = step, on every method", async () => {
+    const w = wrap();
+    for (const method of ["POST", "GET", "DELETE"] as const) {
+      const res = await call(mcp(w)[method], stepReq("a", { method, token: stepToken("a") }));
+      expect(res.status, method).toBe(200);
+      expect((await res.json()).caller, method).toBe("step");
+    }
+  });
+
+  it("verifies against the id in the path: another step's token is 401", async () => {
+    const w = wrap();
+    const res = await call(mcp(w).POST, stepReq("b", { token: stepToken("a") }));
+    expect(res.status).toBe(401);
+    expect(res.headers.get("x-cors")).toBe("1");
+    expect(await res.json()).toEqual({ error: "unauthorized" });
+    expect(asked).toEqual([["b", stepToken("a")]]);
+  });
+
+  it("401s the master and the CLI token without asking the verifier, even one that would accept them", async () => {
+    const w = wrap(() => true);
+    for (const token of [API_TOKEN, CLI_TOKEN]) {
+      expect((await call(mcp(w).POST, stepReq("a", { token }))).status).toBe(401);
+    }
+    expect(asked).toEqual([]);
+    // Positive control: the same route and verifier let another token in.
+    expect((await call(mcp(w).POST, stepReq("a", { token: "other" }))).status).toBe(200);
+  });
+
+  it("401s no credential, another scheme, a query token and a request with no step id", async () => {
+    const w = wrap(() => true);
+    const refused = [
+      stepReq("a"),
+      stepReq("a", { headers: { authorization: `Basic ${stepToken("a")}` } }),
+      stepReq("a", { headers: { authorization: "Bearer " } }),
+      stepReq("a", {}, `?token=${stepToken("a")}`),
+      stepReq("a", {}, `?token=${CLI_TOKEN}`),
+      stepReq(null, { token: stepToken("a") }),
+    ];
+    for (const r of refused) expect((await call(mcp(w).POST, r)).status, r.url).toBe(401);
+    expect(asked).toEqual([]);
+  });
+
+  it("a step token opens no other route of the table: 401 everywhere, and the public route gives it no caller", async () => {
+    const w = wrap();
+    const token = stepToken("a");
+    const others: Array<[string, unknown, string]> = [
+      ["GET /both", w["/both"].GET, "GET"],
+      ["POST /both", w["/both"].POST, "POST"],
+      ["POST /desk", w["/desk"].POST, "POST"],
+      ["POST /desk501", w["/desk501"].POST, "POST"],
+      ["/stream", w["/stream"], "GET"],
+      ["GET /files", w["/files"].GET, "GET"],
+      ["POST /files", w["/files"].POST, "POST"],
+    ];
+    for (const [label, handler, method] of others) {
+      const r = req(`http://x/p?token=${token}`, { method, token });
+      Object.assign(r, { params: { stepTaskId: "a" } });
+      expect((await call(handler, r)).status, label).toBe(401);
+    }
+    expect((await (await call(w["/open"], req("http://x/open", { token }))).json()).caller).toBeNull();
+    expect(asked).toEqual([]);
+  });
+
+  it("resolveCaller never yields a caller for a step token", () => {
+    for (const policy of [APP_POLICY, CLI_POLICY, SSE_POLICY, STEP_POLICY]) {
+      expect(resolveCaller(req("http://x/a", { token: stepToken("a") }), policy)).toBeNull();
+    }
+  });
+
+  it("startup: a remote policy on a step route throws", () => {
+    const bad: RoutePolicy = { callers: "step", remote: { level: "observe", stepUp: "none", rate: "normal", since: 1 } };
+    expect(() => applyRoutePolicy(stepRoutes(), makeOpts({
+      policy: { ...STEP_TABLE, [PIPELINE_MCP_ROUTE]: { POST: bad, GET: STEP_POLICY, DELETE: STEP_POLICY } },
+      verifyStepToken: () => false,
+    }))).toThrow(`POST ${PIPELINE_MCP_ROUTE} has a remote policy but is not an app+cli route`);
+  });
+
+  it("startup: a step policy on any other route throws", () => {
+    for (const [key, routes] of [["/stream", ok("s")], ["/tasks/:stepTaskId", { POST: ok("t") }]] as const) {
+      const entry = typeof routes === "function" ? STEP_POLICY : { POST: STEP_POLICY };
+      expect(() => applyRoutePolicy({ [key]: routes }, makeOpts({ policy: { [key]: entry }, verifyStepToken: () => true })), key)
+        .toThrow(`only ${PIPELINE_MCP_ROUTE} may take a step token`);
+    }
+  });
+
+  it("startup: a step route with no verifier throws", () => {
+    expect(() => applyRoutePolicy(stepRoutes(), makeOpts({ policy: STEP_TABLE }))).toThrow("no verifyStepToken was given");
+  });
+
+  it("startup: a step route can't carry a field the step branch would ignore", () => {
+    const extras: Array<Partial<RoutePolicy>> = [
+      { headless501: true },
+      { legacyQueryToken: true },
+      { pathParams: [{ in: "body", name: "path", mode: "exists" }] },
+      { pathParamsExempt: "no path in this request at all" },
+    ];
+    for (const extra of extras) {
+      expect(() => applyRoutePolicy(stepRoutes(), makeOpts({
+        policy: { ...STEP_TABLE, [PIPELINE_MCP_ROUTE]: { POST: { ...STEP_POLICY, ...extra }, GET: STEP_POLICY, DELETE: STEP_POLICY } },
+        verifyStepToken: () => false,
+      }))).toThrow(`a step route can't set ${Object.keys(extra)[0]}`);
+    }
+  });
+});
+
+describe("the step caller kind in the real table", () => {
+  const stepKeys = (table: Record<string, unknown>) =>
+    Object.entries(table)
+      .filter(([, entry]) => {
+        const e = entry as RoutePolicy | Record<string, RoutePolicy>;
+        const each = typeof (e as RoutePolicy).callers === "string" ? [e as RoutePolicy] : Object.values(e as Record<string, RoutePolicy>);
+        return each.some((p) => p.callers === "step");
+      })
+      .map(([key]) => key);
+
+  it(`only ${PIPELINE_MCP_ROUTE} may declare it`, () => {
+    // Positive control: the filter does see a step policy, flat or per-method.
+    expect(stepKeys({ "/rogue": STEP_POLICY, "/mixed": { GET: CLI_POLICY, POST: STEP_POLICY }, "/fine": CLI_POLICY }))
+      .toEqual(["/rogue", "/mixed"]);
+    expect(stepKeys(ROUTE_POLICY).filter((k) => k !== PIPELINE_MCP_ROUTE)).toEqual([]);
+  });
+
+  it("no other route of the real table lets a step token in, whatever the verifier says", async () => {
+    const standIn: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(ROUTE_POLICY)) {
+      if (typeof (entry as RoutePolicy).callers === "string") standIn[key] = ok(key);
+      else standIn[key] = Object.fromEntries(Object.keys(entry).map((m) => [m, ok(`${m} ${key}`)]));
+    }
+    const wrapped = applyRoutePolicy(standIn, {
+      headless: false,
+      cors: () => ({}),
+      gate: async () => null,
+      notAvailableHeadless: () => new Response(null, { status: 501 }),
+      verifyStepToken: () => true,
+    });
+    let checked = 0;
+    for (const { method, key, policy } of policyEntries()) {
+      if (policy.callers === "public" || policy.callers === "step") continue;
+      const verb = method === "ALL" ? "GET" : method;
+      const value = wrapped[key];
+      const handler = method === "ALL" ? value : (value as Record<string, unknown>)[method];
+      const r = req(`http://x${key.replace(/:\w+/g, "abc")}?token=a-step-token`, { method: verb, token: "a-step-token" });
+      Object.assign(r, { params: { stepTaskId: "abc", id: "abc" } });
+      expect((await call(handler, r)).status, `${method} ${key}`).toBe(401);
+      checked++;
+    }
+    expect(checked).toBeGreaterThan(150);
   });
 });
 
