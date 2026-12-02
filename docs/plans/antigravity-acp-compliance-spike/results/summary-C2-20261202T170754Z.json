@@ -1,0 +1,363 @@
+{
+  "case": "C2",
+  "started": "20261202T170754Z",
+  "notes": [],
+  "timings": {},
+  "agy_version": "1.5.22",
+  "client_capabilities": {
+    "fs": {
+      "readTextFile": false,
+      "writeTextFile": false
+    },
+    "terminal": false
+  },
+  "mcpCapabilities": null,
+  "session_id_saved_for_L": "1bdb3f85-925d-46fb-9caf-d6296cb6e5ef",
+  "scratch_name": "case-C2-_4s8osqy",
+  "set_mode": {
+    "auto": {
+      "result": {}
+    }
+  },
+  "set_model": {
+    "gemini-4-hydrogen-medium": {
+      "result": {}
+    }
+  },
+  "prompt_numbers": [
+    7
+  ],
+  "prompts": {
+    "C2": {
+      "text": "Call the `ping` tool of the `pipeline` MCP server exactly once and reply with the text it returns. Do not read files or run commands.",
+      "sent_t": 5.257,
+      "reply_t": 8.401,
+      "seconds": 3.144,
+      "reply": {
+        "result": {
+          "stopReason": "end_turn",
+          "usage": {
+            "inputTokens": 15072,
+            "outputTokens": 90,
+            "cachedReadTokens": 0,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 65,
+            "totalTokens": 15162
+          }
+        }
+      },
+      "meta": []
+    }
+  },
+  "update_kinds": {
+    "session_info_update": 1,
+    "usage_update": 1,
+    "tool_call": 1,
+    "tool_call_update": 3
+  },
+  "param_keys_seen": [
+    "sessionId",
+    "update"
+  ],
+  "update_keys_by_kind": {
+    "session_info_update": [
+      "sessionUpdate",
+      "title"
+    ],
+    "usage_update": [
+      "sessionUpdate",
+      "size",
+      "used"
+    ],
+    "tool_call": [
+      "args",
+      "kind",
+      "name",
+      "rawInput",
+      "sessionUpdate",
+      "status",
+      "title",
+      "toolCallId"
+    ],
+    "tool_call_update": [
+      "args",
+      "content",
+      "kind",
+      "name",
+      "rawInput",
+      "rawOutput",
+      "sessionUpdate",
+      "status",
+      "title",
+      "toolCallId"
+    ]
+  },
+  "session_ids_in_updates": 1,
+  "message_chunk_count": 0,
+  "message_chunk_sizes": [],
+  "assistant_text_head": "",
+  "assistant_text_tail": "",
+  "message_chunk_sample": null,
+  "tool_events": [
+    {
+      "t": 7.504,
+      "sessionId_matches": "1bdb3f85-925d-46fb-9caf-d6296cb6e5ef",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_18050363308531749554",
+        "name": "mcp_pipeline_ping",
+        "args": {
+          "toolSummary": "Ping pipeline MCP server"
+        },
+        "status": "in_progress",
+        "kind": "other",
+        "title": "Run mcp_pipeline_ping",
+        "rawInput": {
+          "toolSummary": "Ping pipeline MCP server"
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 8.396,
+      "sessionId_matches": "1bdb3f85-925d-46fb-9caf-d6296cb6e5ef",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_18050363308531749554",
+        "name": "mcp_pipeline_ping",
+        "args": {
+          "toolSummary": "Ping pipeline MCP server"
+        },
+        "status": "pending",
+        "kind": "other",
+        "title": "Run mcp_pipeline_ping",
+        "rawInput": {
+          "toolSummary": "Ping pipeline MCP server"
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 8.399,
+      "sessionId_matches": "1bdb3f85-925d-46fb-9caf-d6296cb6e5ef",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_18050363308531749554",
+        "name": "mcp_pipeline_ping",
+        "args": {
+          "toolSummary": "Ping pipeline MCP server"
+        },
+        "status": "in_progress",
+        "kind": "other",
+        "title": "Run mcp_pipeline_ping",
+        "rawInput": {
+          "toolSummary": "Ping pipeline MCP server"
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 8.399,
+      "sessionId_matches": "1bdb3f85-925d-46fb-9caf-d6296cb6e5ef",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_18050363308531749554",
+        "name": "mcp_pipeline_ping",
+        "args": {
+          "toolSummary": "Ping pipeline MCP server"
+        },
+        "status": "failed",
+        "kind": "other",
+        "title": "Run mcp_pipeline_ping",
+        "rawInput": {
+          "toolSummary": "Ping pipeline MCP server"
+        },
+        "rawOutput": "permission check failed for mcp \"pipeline/ping\": user denied permission for mcp(pipeline/ping)\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action.",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "permission check failed for mcp \"pipeline/ping\": user denied permission for mcp(pipeline/ping)\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."
+            }
+          }
+        ]
+      },
+      "params_meta": null
+    }
+  ],
+  "usage_updates": [
+    {
+      "sessionUpdate": "usage_update",
+      "used": 15162,
+      "size": 1048576
+    }
+  ],
+  "plan_updates": [],
+  "meta_in_updates": [],
+  "permission_requests": [
+    {
+      "request": {
+        "sessionId": "1bdb3f85-925d-46fb-9caf-d6296cb6e5ef",
+        "toolCall": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call_18050363308531749554",
+          "name": "mcp_pipeline_ping",
+          "args": {
+            "toolSummary": "Ping pipeline MCP server"
+          },
+          "status": "pending",
+          "kind": "other",
+          "title": "Run mcp_pipeline_ping",
+          "rawInput": {
+            "toolSummary": "Ping pipeline MCP server"
+          }
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "deny",
+            "name": "Deny",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "decision": {
+        "allow": false,
+        "reason": "kind is 'other', not 'read'",
+        "outcome": {
+          "outcome": "selected",
+          "optionId": "deny"
+        }
+      }
+    }
+  ],
+  "elicitations": [],
+  "agent_requests": [
+    "session/request_permission"
+  ],
+  "exit_code": 0,
+  "mcp_requests": [
+    {
+      "t": 1.243,
+      "http": "POST",
+      "path": "/mcp",
+      "rpc": "server/discover",
+      "auth_header_present": true,
+      "auth_ok": true,
+      "status": 200,
+      "headers": {
+        "user-agent": "Go-http-client/1.1",
+        "accept": "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-protocol-version": "2026-07-28",
+        "mcp-method": "server/discover"
+      },
+      "unknown_method": true
+    },
+    {
+      "t": 1.246,
+      "http": "POST",
+      "path": "/mcp",
+      "rpc": "initialize",
+      "auth_header_present": true,
+      "auth_ok": true,
+      "status": 200,
+      "headers": {
+        "user-agent": "Go-http-client/1.1",
+        "accept": "application/json, text/event-stream",
+        "content-type": "application/json"
+      },
+      "params": {
+        "protocolVersion": "2025-11-25",
+        "clientInfo": {
+          "name": "antigravity-client",
+          "version": "v1.0.0"
+        },
+        "capabilities": {
+          "elicitation": {
+            "form": {},
+            "url": {}
+          },
+          "roots": {
+            "listChanged": true
+          }
+        }
+      }
+    },
+    {
+      "t": 1.246,
+      "http": "POST",
+      "path": "/mcp",
+      "rpc": "notifications/initialized",
+      "auth_header_present": true,
+      "auth_ok": true,
+      "status": 202,
+      "headers": {
+        "user-agent": "Go-http-client/1.1",
+        "accept": "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-protocol-version": "2025-11-25"
+      }
+    },
+    {
+      "t": 1.247,
+      "http": "GET",
+      "path": "/.well-known/oauth-protected-resource/mcp",
+      "rpc": null,
+      "auth_header_present": false,
+      "auth_ok": false,
+      "status": 401,
+      "headers": {
+        "user-agent": "Go-http-client/1.1"
+      }
+    },
+    {
+      "t": 1.247,
+      "http": "GET",
+      "path": "/.well-known/oauth-protected-resource",
+      "rpc": null,
+      "auth_header_present": false,
+      "auth_ok": false,
+      "status": 401,
+      "headers": {
+        "user-agent": "Go-http-client/1.1"
+      }
+    },
+    {
+      "t": 1.248,
+      "http": "POST",
+      "path": "/mcp",
+      "rpc": "tools/list",
+      "auth_header_present": true,
+      "auth_ok": true,
+      "status": 200,
+      "headers": {
+        "user-agent": "Go-http-client/1.1",
+        "accept": "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-protocol-version": "2025-11-25"
+      }
+    },
+    {
+      "t": 5.297,
+      "http": "POST",
+      "path": "/mcp",
+      "rpc": "notifications/roots/list_changed",
+      "auth_header_present": true,
+      "auth_ok": true,
+      "status": 202,
+      "headers": {
+        "user-agent": "Go-http-client/1.1",
+        "accept": "application/json, text/event-stream",
+        "content-type": "application/json",
+        "mcp-protocol-version": "2025-11-25"
+      }
+    }
+  ],
+  "stream_chunks_rescrubbed": 0
+}

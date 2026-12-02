@@ -1,0 +1,7 @@
+{"name": "pipeline", "status": "connected", "scope": "dynamic", "toolCount": 1, "serverInfo": {"name": "pipeline", "version": "0"}, "tools": ["ping"]}
+{"name": "<user-server-1>", "status": "connected", "scope": "claudeai", "toolCount": 9}
+{"name": "<user-server-2>", "status": "needs-auth", "scope": "dynamic", "toolCount": 0}
+{"name": "<user-server-3>", "status": "connected", "scope": "dynamic", "toolCount": 90}
+{"name": "<user-server-4>", "status": "connected", "scope": "dynamic", "toolCount": 25}
+{"name": "<user-server-5>", "status": "needs-auth", "scope": "dynamic", "toolCount": 0}
+{"name": "<user-server-6>", "status": "needs-auth", "scope": "dynamic", "toolCount": 0}

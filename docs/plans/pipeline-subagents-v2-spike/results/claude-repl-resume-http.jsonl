@@ -1,0 +1,5 @@
+12:03:38 POST server/discover match 200
+12:03:38 POST initialize match 200
+12:03:38 POST notifications/initialized match 202
+12:03:38 GET None match 405
+12:03:38 POST tools/list match 200

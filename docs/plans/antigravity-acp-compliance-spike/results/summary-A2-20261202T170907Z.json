@@ -1,0 +1,314 @@
+{
+  "case": "A2",
+  "started": "20261202T170907Z",
+  "notes": [],
+  "timings": {
+    "prompt_to_first_chunk_s": 5.265
+  },
+  "agy_version": "1.5.22",
+  "client_capabilities": {
+    "fs": {
+      "readTextFile": false,
+      "writeTextFile": false
+    },
+    "terminal": false
+  },
+  "mcpCapabilities": null,
+  "session_id_saved_for_L": "bbfe69a6-bd7c-40a8-b03f-bf1f7194d173",
+  "scratch_name": "case-A2-9gvve8jp",
+  "set_mode": {
+    "default": {
+      "result": {}
+    }
+  },
+  "set_model": {
+    "gemini-4-hydrogen-medium": {
+      "result": {}
+    }
+  },
+  "prompt_numbers": [
+    11
+  ],
+  "prompts": {
+    "A2": {
+      "text": "Use a subagent to run the shell command `echo spike-permission-check` and report its output. Delegate the command to the subagent instead of running it yourself. Do not edit or create any file.",
+      "sent_t": 2.152,
+      "reply_t": 9.155,
+      "seconds": 7.002,
+      "reply": {
+        "result": {
+          "stopReason": "end_turn",
+          "usage": {
+            "inputTokens": 16643,
+            "outputTokens": 283,
+            "cachedReadTokens": 11937,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 201,
+            "totalTokens": 28863
+          }
+        }
+      },
+      "meta": []
+    }
+  },
+  "update_kinds": {
+    "session_info_update": 1,
+    "agent_thought_chunk": 1,
+    "usage_update": 2,
+    "tool_call": 2,
+    "tool_call_update": 3,
+    "agent_message_chunk": 2
+  },
+  "param_keys_seen": [
+    "sessionId",
+    "update"
+  ],
+  "update_keys_by_kind": {
+    "session_info_update": [
+      "sessionUpdate",
+      "title"
+    ],
+    "agent_thought_chunk": [
+      "content",
+      "sessionUpdate"
+    ],
+    "usage_update": [
+      "sessionUpdate",
+      "size",
+      "used"
+    ],
+    "tool_call": [
+      "args",
+      "kind",
+      "name",
+      "rawInput",
+      "sessionUpdate",
+      "status",
+      "title",
+      "toolCallId"
+    ],
+    "tool_call_update": [
+      "args",
+      "content",
+      "kind",
+      "name",
+      "rawInput",
+      "rawOutput",
+      "sessionUpdate",
+      "status",
+      "title",
+      "toolCallId"
+    ],
+    "agent_message_chunk": [
+      "content",
+      "sessionUpdate"
+    ]
+  },
+  "session_ids_in_updates": 1,
+  "message_chunk_count": 2,
+  "message_chunk_sizes": [
+    1,
+    74
+  ],
+  "assistant_text_head": "I have delegated the command to a subagent and am waiting for its response.",
+  "assistant_text_tail": "I have delegated the command to a subagent and am waiting for its response.",
+  "message_chunk_sample": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+      "type": "text",
+      "text": "I"
+    }
+  },
+  "tool_events": [
+    {
+      "t": 4.793,
+      "sessionId_matches": "bbfe69a6-bd7c-40a8-b03f-bf1f7194d173",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_7066217949940496597",
+        "name": "invoke_subagent",
+        "args": {
+          "Prompt": "Run the shell command `echo spike-permission-check` using `run_command` and return the exact output. Do not edit or create any file.",
+          "Role": "Command Runner",
+          "TypeName": "self"
+        },
+        "status": "in_progress",
+        "kind": "other",
+        "title": "Run invoke_subagent",
+        "rawInput": {
+          "Prompt": "Run the shell command `echo spike-permission-check` using `run_command` and return the exact output. Do not edit or create any file.",
+          "Role": "Command Runner",
+          "TypeName": "self"
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 5.835,
+      "sessionId_matches": "bbfe69a6-bd7c-40a8-b03f-bf1f7194d173",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_7066217949940496597",
+        "name": "invoke_subagent",
+        "args": {
+          "Prompt": "Run the shell command `echo spike-permission-check` using `run_command` and return the exact output. Do not edit or create any file.",
+          "Role": "Command Runner",
+          "TypeName": "self"
+        },
+        "status": "completed",
+        "kind": "other",
+        "title": "Run invoke_subagent",
+        "rawInput": {
+          "Prompt": "Run the shell command `echo spike-permission-check` using `run_command` and return the exact output. Do not edit or create any file.",
+          "Role": "Command Runner",
+          "TypeName": "self"
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 9.149,
+      "sessionId_matches": "bbfe69a6-bd7c-40a8-b03f-bf1f7194d173",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "f2c1f33e-06da-416c-a5f6-8ce4b9f814fd:call_10554452036913624593",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run echo permission check"
+        },
+        "status": "pending",
+        "kind": "execute",
+        "title": "echo spike-permission-check",
+        "rawInput": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run echo permission check"
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 9.152,
+      "sessionId_matches": "bbfe69a6-bd7c-40a8-b03f-bf1f7194d173",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "f2c1f33e-06da-416c-a5f6-8ce4b9f814fd:call_10554452036913624593",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run echo permission check"
+        },
+        "status": "in_progress",
+        "kind": "execute",
+        "title": "echo spike-permission-check",
+        "rawInput": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run echo permission check"
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 9.154,
+      "sessionId_matches": "bbfe69a6-bd7c-40a8-b03f-bf1f7194d173",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "f2c1f33e-06da-416c-a5f6-8ce4b9f814fd:call_10554452036913624593",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run echo permission check"
+        },
+        "status": "failed",
+        "kind": "execute",
+        "title": "echo spike-permission-check",
+        "rawInput": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Run echo permission check"
+        },
+        "rawOutput": "permission check failed for unsandboxed \"echo spike-permission-check\": user denied permission to run command:\necho spike-permission-check\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action.",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "permission check failed for unsandboxed \"echo spike-permission-check\": user denied permission to run command:\necho spike-permission-check\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."
+            }
+          }
+        ]
+      },
+      "params_meta": null
+    }
+  ],
+  "usage_updates": [
+    {
+      "sessionUpdate": "usage_update",
+      "used": 14237,
+      "size": 1048576
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "used": 14626,
+      "size": 1048576
+    }
+  ],
+  "plan_updates": [],
+  "meta_in_updates": [],
+  "permission_requests": [
+    {
+      "request": {
+        "sessionId": "bbfe69a6-bd7c-40a8-b03f-bf1f7194d173",
+        "toolCall": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "f2c1f33e-06da-416c-a5f6-8ce4b9f814fd:call_10554452036913624593",
+          "name": "run_command",
+          "args": {
+            "CommandLine": "echo spike-permission-check",
+            "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Run echo permission check"
+          },
+          "status": "pending",
+          "kind": "execute",
+          "title": "echo spike-permission-check",
+          "rawInput": {
+            "CommandLine": "echo spike-permission-check",
+            "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Run echo permission check"
+          }
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "deny",
+            "name": "Deny",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "decision": {
+        "allow": false,
+        "reason": "kind is 'execute', not 'read'",
+        "outcome": {
+          "outcome": "selected",
+          "optionId": "deny"
+        }
+      }
+    }
+  ],
+  "elicitations": [],
+  "agent_requests": [
+    "session/request_permission"
+  ],
+  "exit_code": 0,
+  "stream_chunks_rescrubbed": 0
+}

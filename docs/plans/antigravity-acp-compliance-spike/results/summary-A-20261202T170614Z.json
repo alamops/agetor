@@ -1,0 +1,202 @@
+{
+  "case": "A",
+  "started": "20261202T170614Z",
+  "notes": [],
+  "timings": {
+    "prompt_to_first_chunk_s": 8.122
+  },
+  "agy_version": "1.5.22",
+  "client_capabilities": {
+    "fs": {
+      "readTextFile": false,
+      "writeTextFile": false
+    },
+    "terminal": false
+  },
+  "mcpCapabilities": null,
+  "session_id_saved_for_L": "3b2f0076-3588-41b4-8319-2ce32f01c2b7",
+  "scratch_name": "case-A-31371puj",
+  "set_mode": {
+    "auto": {
+      "result": {}
+    }
+  },
+  "set_model": {
+    "gemini-4-hydrogen-medium": {
+      "result": {}
+    }
+  },
+  "prompt_numbers": [
+    5
+  ],
+  "prompts": {
+    "A": {
+      "text": "Use a subagent to read the file note.txt in the current directory and report its contents. Delegate the read to the subagent instead of reading the file yourself. Do not edit or create any file and do not run shell commands.",
+      "sent_t": 2.151,
+      "reply_t": 21.433,
+      "seconds": 19.283,
+      "reply": {
+        "result": {
+          "stopReason": "end_turn",
+          "usage": {
+            "inputTokens": 20022,
+            "outputTokens": 880,
+            "cachedReadTokens": 26267,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 424,
+            "totalTokens": 47169
+          }
+        }
+      },
+      "meta": []
+    }
+  },
+  "update_kinds": {
+    "session_info_update": 1,
+    "agent_thought_chunk": 1,
+    "usage_update": 3,
+    "tool_call": 1,
+    "tool_call_update": 1,
+    "agent_message_chunk": 13
+  },
+  "param_keys_seen": [
+    "sessionId",
+    "update"
+  ],
+  "update_keys_by_kind": {
+    "session_info_update": [
+      "sessionUpdate",
+      "title"
+    ],
+    "agent_thought_chunk": [
+      "content",
+      "sessionUpdate"
+    ],
+    "usage_update": [
+      "sessionUpdate",
+      "size",
+      "used"
+    ],
+    "tool_call": [
+      "args",
+      "kind",
+      "name",
+      "rawInput",
+      "sessionUpdate",
+      "status",
+      "title",
+      "toolCallId"
+    ],
+    "tool_call_update": [
+      "args",
+      "kind",
+      "name",
+      "rawInput",
+      "sessionUpdate",
+      "status",
+      "title",
+      "toolCallId"
+    ],
+    "agent_message_chunk": [
+      "content",
+      "sessionUpdate"
+    ]
+  },
+  "session_ids_in_updates": 1,
+  "message_chunk_count": 13,
+  "message_chunk_sizes": [
+    65,
+    53,
+    32,
+    25,
+    44,
+    61,
+    19,
+    84,
+    29,
+    27,
+    35,
+    61,
+    55
+  ],
+  "assistant_text_head": "I have delegated reading [note.txt](file://<scratch>/case-A-31371puj/note.txt) to a subagent and am waiting for its response.\n\nThe subagent read [note.txt](file://<scratch>/case-A-31371puj/note.txt) and reported its contents:\n\n```\nThe fruit written in this note is: pineapple.\n```",
+  "assistant_text_tail": "gent read [note.txt](file://<scratch>/case-A-31371puj/note.txt) and reported its contents:\n\n```\nThe fruit written in this note is: pineapple.\n```",
+  "message_chunk_sample": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+      "type": "text",
+      "text": "I have delegated reading [note.txt](file:///private/tmp/claude-50"
+    }
+  },
+  "tool_events": [
+    {
+      "t": 5.67,
+      "sessionId_matches": "3b2f0076-3588-41b4-8319-2ce32f01c2b7",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_2903189314318565310",
+        "name": "invoke_subagent",
+        "args": {
+          "Prompt": "Read the file <scratch>/case-A-31371puj/note.txt and return its exact contents. Do not edit or create any file and do not run shell commands.",
+          "Role": "File Reader",
+          "TypeName": "research"
+        },
+        "status": "in_progress",
+        "kind": "other",
+        "title": "Run invoke_subagent",
+        "rawInput": {
+          "Prompt": "Read the file <scratch>/case-A-31371puj/note.txt and return its exact contents. Do not edit or create any file and do not run shell commands.",
+          "Role": "File Reader",
+          "TypeName": "research"
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 6.686,
+      "sessionId_matches": "3b2f0076-3588-41b4-8319-2ce32f01c2b7",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_2903189314318565310",
+        "name": "invoke_subagent",
+        "args": {
+          "Prompt": "Read the file <scratch>/case-A-31371puj/note.txt and return its exact contents. Do not edit or create any file and do not run shell commands.",
+          "Role": "File Reader",
+          "TypeName": "research"
+        },
+        "status": "completed",
+        "kind": "other",
+        "title": "Run invoke_subagent",
+        "rawInput": {
+          "Prompt": "Read the file <scratch>/case-A-31371puj/note.txt and return its exact contents. Do not edit or create any file and do not run shell commands.",
+          "Role": "File Reader",
+          "TypeName": "research"
+        }
+      },
+      "params_meta": null
+    }
+  ],
+  "usage_updates": [
+    {
+      "sessionUpdate": "usage_update",
+      "used": 15267,
+      "size": 1048576
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "used": 15788,
+      "size": 1048576
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "used": 16114,
+      "size": 1048576
+    }
+  ],
+  "plan_updates": [],
+  "meta_in_updates": [],
+  "permission_requests": [],
+  "elicitations": [],
+  "agent_requests": [],
+  "exit_code": 0
+}

@@ -1,0 +1,50 @@
+{
+  "case": "D",
+  "started": "20261202T170421Z",
+  "notes": [],
+  "timings": {},
+  "agy_version": "1.5.22",
+  "runs": [
+    {
+      "argv": [
+        "agy",
+        "models"
+      ],
+      "exit_code": 0,
+      "timed_out": false,
+      "seconds": 1.209,
+      "stdout": "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\ngemini-4-neon-medium\tGemini 4 Neon (Medium)\ngemini-4-neon-low\tGemini 4 Neon (Low)\ngemini-4-carbon-medium\tGemini 4 Carbon (Medium)\ngemini-4-carbon-high\tGemini 4 Carbon (High)\ngemini-4-carbon-low\tGemini 4 Carbon (Low)\ngemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\ngemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)\ngemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\ngemini-pro-orchestrator-neon\tOrchestrator (Neon)\ngemini-pro-orchestrator\tOrchestrator (Carbon)\ngemini-pro-orchestrator-argon\tOrchestrator (Argon)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\nclaude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\nclaude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\nclaude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n",
+      "stderr": "Fetching available models...\n",
+      "signed_out_empty_home": false,
+      "stdout_json": null
+    },
+    {
+      "argv": [
+        "agy",
+        "models"
+      ],
+      "exit_code": 1,
+      "timed_out": false,
+      "seconds": 0.48,
+      "stdout": "",
+      "stderr": "Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.\n",
+      "signed_out_empty_home": true,
+      "stdout_json": null,
+      "browser_open_called": false
+    },
+    {
+      "argv": [
+        "agy",
+        "models",
+        "--help"
+      ],
+      "exit_code": 0,
+      "timed_out": false,
+      "seconds": 0.1,
+      "stdout": "",
+      "stderr": "Usage: agy models [flags]\n\nList available models\n\nFlags:\n  -h      Show help\n  --help  Show help\n",
+      "signed_out_empty_home": false,
+      "stdout_json": null
+    }
+  ]
+}

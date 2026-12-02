@@ -1,0 +1,6 @@
+❯ Call the ping tool of the pipeline MCP server, then reply with its result.
+  Called pipeline
+⏺ The ping tool of the pipeline MCP server returned: pong-claude-7Q4K
+✻ Brewed for 5s · done 11:57 AM
+❯
+  ⏸ manual mode on · ? for shortcuts

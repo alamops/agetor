@@ -1,0 +1,14 @@
+before: 1.5.21
+--- agy update
+⟳ Checking for updates... (current version 1.5.21)
+✓ Found new version 1.5.22.
+⟳ Downloading update...
+⟳ Extracting files...
+✓ Verification successful.
+⟳ Installing update...
+✓ Update successful! Please restart agy.
+update exit=0
+after: 1.5.22
+--- agy changelog (1.5.22, first entry)
+1.5.22:
+· Added the `agy usage` subcommand to check account quota from the command line without starting a conversation, matching `agy -p "/usage"` across terminal, piped, and structured output with `--output-format` (`text`, `json`, `stream-json`) and `--json`.
