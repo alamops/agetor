@@ -448,7 +448,7 @@ function formatTime(ts: number): string {
  * the kanban behind it stays visible but de-emphasized. The panel keeps the
  * last task mounted during the exit animation so the slide-out doesn't snap.
  */
-export function RunPanel({ task, stickyUserMessages, agents, harnesses, stacks = [], limitStates = [], onOpenSettingsHarnesses, profiles, onOpenSettingsAgents, onRunTask, agentModels, harnessModels, onRefreshModels, homeDir, onTaskFieldsChanged, onClose, onShowDiff, onArchive, onUnarchive, onOpenPullRequest, onViewPullRequest, onViewIssue, onOpenPipeline = noOpOpenPipeline, focusSubagent = null, onFocusSubagentConsumed }: Props) {
+export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agents, harnesses, stacks = [], limitStates = [], onOpenSettingsHarnesses, profiles, onOpenSettingsAgents, onRunTask, agentModels, harnessModels, onRefreshModels, homeDir, onTaskFieldsChanged, onClose, onShowDiff, onArchive, onUnarchive, onOpenPullRequest, onViewPullRequest, onViewIssue, onOpenPipeline = noOpOpenPipeline, focusSubagent = null, onFocusSubagentConsumed }: Props) {
   // `mountedTask` lags behind `task` so that when the parent sets task → null
   // we keep rendering the old contents while the exit animation plays.
   const [mountedTask, setMountedTask] = useState<Task | null>(task);
@@ -685,7 +685,7 @@ export function RunPanel({ task, stickyUserMessages, agents, harnesses, stacks =
       </aside>
     </>
   );
-}
+});
 
 /**
  * Inner content of the slide-over. Split out so the wrapper can manage mount /
@@ -1261,6 +1261,7 @@ function RunPanelBody({
         subagentsPollKickRef.current();
       }, KICK_DEBOUNCE_MS - elapsed);
     };
+    let lastFlushAt = 0;
     const buffer = createEventBuffer<StreamEvent>(
       (batch) => {
         // Trim from the front once the live window exceeds EVENTS_WINDOW_MAX
@@ -1332,9 +1333,34 @@ function RunPanelBody({
         }
       },
       (flush) => {
-        const raf = requestAnimationFrame(flush);
-        const timer = setTimeout(flush, FLUSH_FALLBACK_MS);
-        return () => { cancelAnimationFrame(raf); clearTimeout(timer); };
+        // Coalesce streaming flushes to ~12.5 Hz (80 ms floor) while keeping
+        // the first flush after idle immediate on the next animation frame.
+        // Cuts React render & O(N) pass rate ~5× during fast multi-task
+        // streaming without adding noticeable latency; `flushNow` (focus /
+        // visibility) still drains immediately.
+        const FLUSH_MIN_INTERVAL_MS = 80;
+        const now = performance.now();
+        const elapsed = now - lastFlushAt;
+        const runFlush = () => {
+          lastFlushAt = performance.now();
+          flush();
+        };
+        if (elapsed >= FLUSH_MIN_INTERVAL_MS) {
+          const raf = requestAnimationFrame(runFlush);
+          const timer = setTimeout(runFlush, FLUSH_FALLBACK_MS);
+          return () => { cancelAnimationFrame(raf); clearTimeout(timer); };
+        }
+        let raf = 0;
+        const delay = Math.max(0, FLUSH_MIN_INTERVAL_MS - elapsed);
+        const gateTimer = setTimeout(() => {
+          raf = requestAnimationFrame(runFlush);
+        }, delay);
+        const fallbackTimer = setTimeout(runFlush, FLUSH_FALLBACK_MS);
+        return () => {
+          clearTimeout(gateTimer);
+          clearTimeout(fallbackTimer);
+          if (raf) cancelAnimationFrame(raf);
+        };
       },
     );
     // When the window comes back to the foreground, drain immediately rather
@@ -6215,7 +6241,7 @@ function TerminalsSection({ task, awaitReady, activeRepo }: { task: Task; awaitR
         </span>
       </summary>
       <div className="h-80 border-t border-border/60">
-        {ready && (
+        {ready && open && (
           <TerminalView
             taskId={task.id}
             archived={task.archivedAt != null}
@@ -6248,7 +6274,7 @@ function TerminalsSection({ task, awaitReady, activeRepo }: { task: Task; awaitR
 
 type RunIndicatorMode = "off" | "active";
 
-function RunEventList({
+const RunEventList = memo(function RunEventList({
   events,
   stickyUserMessages,
   interactions = [],
@@ -6449,7 +6475,7 @@ function RunEventList({
     const map = new Map<string, ParsedToolResult>();
     for (const e of normalised) {
       if (e.stream !== "tool_result") continue;
-      const parsed = safeParse<ParsedToolResult>(e.data);
+      const parsed = cachedParseToolResult(e);
       if (parsed?.toolUseId) map.set(parsed.toolUseId, parsed);
     }
     return map;
@@ -6586,7 +6612,7 @@ function RunEventList({
           return [wrap(key, evid, <CompactionSummaryBlock text={e.data} />)];
         case "tool_use": {
           if (supersededToolUses.has(evid)) return [];
-          const parsed = safeParse<ParsedToolUse>(e.data);
+          const parsed = cachedParseToolUse(e);
           if (!parsed) return [wrap(key, evid, <RawText text={e.data} muted />)];
           // A detected Cursor plan replaces the generic tool-call card
           // entirely — this is the "finished after planning" moment the
@@ -6595,7 +6621,7 @@ function RunEventList({
           // own dedicated card + modal rather than an expand-to-read block.
           const plan = planByToolCallId.get(parsed.id);
           if (plan) {
-            return [wrap(key, evid, <PlanCard plan={plan} onOpen={() => onOpenPlan?.(plan.id)} />)];
+            return [wrap(key, evid, <PlanCard plan={plan} onOpenPlan={onOpenPlan} />)];
           }
           const result = resultByToolId.get(parsed.id);
           if (parseSentFilesToolUse(parsed.name, parsed.input)) {
@@ -6605,7 +6631,7 @@ function RunEventList({
           return [wrap(key, evid, <ToolUseBlock call={parsed} result={result} cursorWait={cursorWait} />)];
         }
         case "tool_result": {
-          const parsed = safeParse<ParsedToolResult>(e.data);
+          const parsed = cachedParseToolResult(e);
           // Unparseable JSON — `ToolResultBlock` would render nothing for it
           // anyway (its `!result` guard), so skip the wrapper entirely rather
           // than emitting an empty `data-evid` div.
@@ -6700,7 +6726,7 @@ function RunEventList({
       const items: StickyItem<React.ReactNode>[] = [];
       for (let i = 0; i < normalised.length; i++) {
         const e = normalised[i]!;
-        const key = `${e.ts}-${i}`;
+        const key = stableEventKey(e);
         const before = (interactionByIndex.get(i) ?? []).map(renderInteraction);
         if (e.stream === "user") {
           items.push({ kind: "turn", key, header: renderEvent(e, key, i)[0] ?? null, before });
@@ -6723,7 +6749,7 @@ function RunEventList({
     const out: React.ReactNode[] = [];
     for (let i = 0; i < normalised.length; i++) {
       const e = normalised[i]!;
-      const key = `${e.ts}-${i}`;
+      const key = stableEventKey(e);
       const before = (interactionByIndex.get(i) ?? []).map(renderInteraction);
       if (e.stream === "user") {
         // Order quirk preserved from the old section grouping: an
@@ -6763,7 +6789,7 @@ function RunEventList({
       </div>
     </MdImageScopeContext.Provider>
   );
-}
+});
 
 /**
  * Pinned-at-bottom heartbeat shown while the agent is mid-turn. Hidden
@@ -6959,7 +6985,37 @@ function PausedRecoveryNotice({
  * AskUserQuestion's first question + leading options come back as a real
  * object so the per-tool renderer can show *something* useful.
  */
+const normalizedEventCache = new WeakMap<RunEvent, RunEvent>();
+let fallbackEventKeySeq = 0;
+const fallbackEventKeys = new WeakMap<RunEvent, string>();
+
+/**
+ * Stable React reconciliation key for a transcript event. Never derives from
+ * array index `i`, so front-trimming at `EVENTS_WINDOW_MAX` (3,000 events) or
+ * prepending on "Load earlier" keeps every surviving row mounted instead of
+ * remounting and re-parsing all 3,000 Markdown/tool subtrees on every flush.
+ */
+function stableEventKey(e: RunEvent): string {
+  const se = e as RunEvent & { id?: number; dbId?: number };
+  if (typeof se.dbId === "number") return `db-${se.dbId}`;
+  if (typeof se.id === "number") return `ev-${se.id}`;
+  let key = fallbackEventKeys.get(e);
+  if (!key) {
+    key = `obj-${++fallbackEventKeySeq}`;
+    fallbackEventKeys.set(e, key);
+  }
+  return key;
+}
+
 function normalizeLegacyEvent(e: RunEvent): RunEvent {
+  const cached = normalizedEventCache.get(e);
+  if (cached) return cached;
+  const result = normalizeLegacyEventUncached(e);
+  normalizedEventCache.set(e, result);
+  return result;
+}
+
+function normalizeLegacyEventUncached(e: RunEvent): RunEvent {
   // Old user-message events were emitted as `status` with a "you: " prefix.
   // Hoist them onto the dedicated "user" stream so they render as bubbles.
   if (e.stream === "status" && e.data.startsWith("you: ")) {
@@ -7093,6 +7149,26 @@ function dropHiddenToolEvents(events: RunEvent[]): RunEvent[] {
 
 function safeParse<T>(s: string): T | null {
   try { return JSON.parse(s) as T; } catch { return null; }
+}
+
+// Per-event-object JSON parse caches: keep ParsedToolUse / ParsedToolResult
+// object identities stable across streaming flushes so `React.memo` on
+// ToolUseBlock / ToolResultBlock / SentFilesCard actually bails out.
+const parsedToolUseCache = new WeakMap<RunEvent, ParsedToolUse | null>();
+const parsedToolResultCache = new WeakMap<RunEvent, ParsedToolResult | null>();
+
+function cachedParseToolUse(e: RunEvent): ParsedToolUse | null {
+  if (parsedToolUseCache.has(e)) return parsedToolUseCache.get(e) ?? null;
+  const parsed = safeParse<ParsedToolUse>(e.data);
+  parsedToolUseCache.set(e, parsed);
+  return parsed;
+}
+
+function cachedParseToolResult(e: RunEvent): ParsedToolResult | null {
+  if (parsedToolResultCache.has(e)) return parsedToolResultCache.get(e) ?? null;
+  const parsed = safeParse<ParsedToolResult>(e.data);
+  parsedToolResultCache.set(e, parsed);
+  return parsed;
 }
 
 function findScrollParent(el: HTMLElement | null): HTMLElement | null {
@@ -7785,11 +7861,17 @@ const ToolUseBlock = memo(function ToolUseBlock({
  *  resolved plan (approved/superseded) keeps the ring so the card stays
  *  findable when scrolling back through history, but drops the "needs you"
  *  urgency via the badge alone. */
-const PlanCard = memo(function PlanCard({ plan, onOpen }: { plan: TaskPlan; onOpen: () => void }) {
+const PlanCard = memo(function PlanCard({
+  plan,
+  onOpenPlan,
+}: {
+  plan: TaskPlan;
+  onOpenPlan?: (planId: string) => void;
+}) {
   return (
     <button
       type="button"
-      onClick={onOpen}
+      onClick={() => onOpenPlan?.(plan.id)}
       className={cn(
         "flex w-full items-center gap-2 rounded-md border bg-card px-2 py-1.5 text-left text-[11px] hover:bg-muted/30",
         plan.status === "pending" ? "border-primary/60 ring-1 ring-primary/40" : "border-border/60",

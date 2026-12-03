@@ -134,47 +134,66 @@ const TASK_CREATED_RE = /Task #(\d+) created successfully/;
  * per-event, not fatal to the whole derivation.
  */
 export function deriveTodoProgress(events: TodoProgressEvent[]): TodoProgress | null {
-  // Pass 1: index tool_result text by the tool_use id it answers, so
-  // TaskCreate resolution (pass 2) can look up its result regardless of
-  // where in the array the tool_result lands relative to the tool_use.
-  const resultTextById = new Map<string, string>();
-  for (const e of events) {
-    if (e.stream !== "tool_result") continue;
-    const parsed = parseJson(e.data);
+  // Fast pre-pass over `tool_use` events using cheap substring checks so we
+  // skip `JSON.parse` on 99%+ of unrelated Read/Bash/Edit tool events AND
+  // skip scanning `tool_result` entirely when no `TaskCreate` is present.
+  let hasAnyTodoTool = false;
+  let taskCreateIds: Set<string> | null = null;
+  const parsedTodoUses = new Map<number, Record<string, unknown>>();
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]!;
+    if (e.stream !== "tool_use") continue;
+    const d = e.data;
+    if (!d.includes("TodoWrite") && !d.includes("TaskCreate") && !d.includes("TaskUpdate")) continue;
+    const parsed = parseJson(d);
     if (parsed == null || typeof parsed !== "object") continue;
-    const toolUseId = (parsed as Record<string, unknown>).toolUseId;
-    if (typeof toolUseId !== "string" || !toolUseId) continue;
-    const text = toolResultText((parsed as Record<string, unknown>).content);
-    if (text) resultTextById.set(toolUseId, text);
+    const obj = parsed as Record<string, unknown>;
+    const name = obj.name;
+    if (name !== "TodoWrite" && name !== "TaskCreate" && name !== "TaskUpdate") continue;
+    hasAnyTodoTool = true;
+    parsedTodoUses.set(i, obj);
+    if (name === "TaskCreate" && typeof obj.id === "string" && obj.id) {
+      (taskCreateIds ??= new Set()).add(obj.id);
+    }
+  }
+  if (!hasAnyTodoTool) return null;
+
+  // Pass 1: index ONLY `tool_result` rows answering a discovered `TaskCreate`
+  // tool_use (avoiding `JSON.parse` on megabytes of unrelated tool_results).
+  const resultTextById = new Map<string, string>();
+  if (taskCreateIds && taskCreateIds.size > 0) {
+    for (const e of events) {
+      if (e.stream !== "tool_result") continue;
+      // Fast reject: a matching result must carry `"toolUseId"` and a task id
+      // or `"created"`; check substring before parsing.
+      const d = e.data;
+      if (!d.includes("toolUseId")) continue;
+      let matchedId = false;
+      for (const id of taskCreateIds) {
+        if (d.includes(id)) {
+          matchedId = true;
+          break;
+        }
+      }
+      if (!matchedId) continue;
+      const parsed = parseJson(d);
+      if (parsed == null || typeof parsed !== "object") continue;
+      const toolUseId = (parsed as Record<string, unknown>).toolUseId;
+      if (typeof toolUseId !== "string" || !taskCreateIds.has(toolUseId)) continue;
+      const text = toolResultText((parsed as Record<string, unknown>).content);
+      if (text) resultTextById.set(toolUseId, text);
+    }
   }
 
-  // Pass 2: forward scan, accumulating both families independently and
-  // tracking the event index of each family's most recent contribution.
+  // Pass 2: forward scan over the matched todo-family tool_use entries only.
   let todoWriteSnapshot: unknown[] | null = null;
   let todoWriteLastIndex = -1;
 
   const taskItems = new Map<number, TodoItem>();
   let taskLastIndex = -1;
   let creationCount = 0;
-  // Session-restart scoping: claude's Task-tools numbering is per-SESSION,
-  // not per-run — in agetor every follow-up turn opens a NEW run row in the
-  // SAME session, and a later turn's TaskCreate CONTINUES the numbering
-  // ("Task #9" after 8 exist). Only a re-spawned session (death → restart)
-  // restarts numbering at #1, and stale items from the dead session must not
-  // linger behind the new numbering inflating the total. So the reset signal
-  // is derived from the NUMBERING itself, not from run identity: a
-  // result-derived number that lands on an already-occupied slot with
-  // DIFFERENT content means the numbering restarted → discard the old
-  // accumulation. (Same number + same content is a replayed duplicate of the
-  // same create — overwrite in place, no reset.) A restart whose first
-  // TaskCreate has no parseable tool_result is inherently ambiguous; those
-  // creates take the bump-forward fallback below rather than guessing.
 
-  events.forEach((e, i) => {
-    if (e.stream !== "tool_use") return;
-    const parsed = parseJson(e.data);
-    if (parsed == null || typeof parsed !== "object") return;
-    const obj = parsed as Record<string, unknown>;
+  parsedTodoUses.forEach((obj, i) => {
     const name = obj.name;
     const input = obj.input;
 

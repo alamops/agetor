@@ -33,7 +33,7 @@ const closeFdAsync = promisify(closeFd);
  * are the honest unit for subscription accounts.
  */
 
-const MIN_SCAN_INTERVAL_MS = 15_000;
+const MIN_SCAN_INTERVAL_MS = 60_000;
 const lastScanAt = new Map<string, number>();
 
 /**

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { TMUX_MISSING_REASON, type AgentKind, type ClaudeAccount, type Harness, type HarnessStatus } from "../shared/types.ts";
 import { opencodeMajor } from "../shared/opencode.ts";
@@ -405,6 +405,26 @@ type StatusProbeResult = {
 };
 
 const STATUS_CACHE_TTL_MS = 60_000;
+/** Disabled harnesses only need coarse background re-checks (5 min) unless
+ *  their binary changes on disk (`binStatKey`) or a caller asks for freshAuth. */
+const DISABLED_PROBE_TTL_MS = 5 * 60_000;
+function probeTtlFor(harness: Harness): number {
+  return harness.enabled ? STATUS_CACHE_TTL_MS : DISABLED_PROBE_TTL_MS;
+}
+function binStatKey(binPath: string): string {
+  try {
+    const st = statSync(binPath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "err";
+  }
+}
+function probeEnvKey(env: Record<string, string>): string {
+  const entries = Object.entries(env);
+  if (entries.length === 0) return "";
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify(entries);
+}
 const statusCache = new Map<string, { value: StatusProbeResult; expiresAt: number }>();
 
 /**
@@ -433,7 +453,7 @@ async function getCachedStatus(
     if (cached && cached.expiresAt > Date.now()) return cached.value;
   }
   const value = await probeStatus(path, env);
-  statusCache.set(key, { value, expiresAt: Date.now() + STATUS_CACHE_TTL_MS });
+  statusCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
   return value;
 }
 
@@ -565,7 +585,7 @@ async function getCachedClaudeAuth(
   claudeAuthProbeGen.set(key, gen);
   const value = await probeClaudeAuth(harness, path, env);
   if (claudeAuthProbeGen.get(key) === gen) {
-    claudeAuthCache.set(key, { value, expiresAt: Date.now() + STATUS_CACHE_TTL_MS });
+    claudeAuthCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
   }
   return value;
 }
@@ -620,7 +640,84 @@ export async function refreshClaudeAuth(
  * per minute is shared by all of them. `checkHarness` primes it from its own
  * `--version` probe, so the poll never costs a second spawn.
  */
-const versionCache = new Map<string, { value: string; expiresAt: number }>();
+const versionCache = new Map<string, { value: string; expiresAt: number; statKey: string; envKey: string }>();
+const versionInFlight = new Map<string, Promise<string | null>>();
+const helpCache = new Map<string, { value: string | null; expiresAt: number; statKey: string }>();
+const helpInFlight = new Map<string, Promise<string | null>>();
+
+/**
+ * Memoized `--version` lookup shared by `checkHarness` and `cachedCliVersion`.
+ * Keyed by `${harness.id}:${binPath}` and validated against the binary's
+ * `(mtimeMs, size)` and probe env so an on-disk CLI upgrade or env change
+ * invalidates immediately while repeated polls spawn zero child processes.
+ */
+async function getCachedVersion(
+  harness: Harness,
+  binPath: string,
+  env: Record<string, string>,
+  opts?: { fallbackToStale?: boolean },
+): Promise<string | null> {
+  const key = `${harness.id}:${binPath}`;
+  const statKey = binStatKey(binPath);
+  const envKey = probeEnvKey(env);
+  const hit = versionCache.get(key);
+  if (hit && hit.expiresAt > Date.now() && hit.statKey === statKey && hit.envKey === envKey) {
+    return hit.value;
+  }
+  const flightKey = `${key}:${statKey}:${envKey}`;
+  const existing = versionInFlight.get(flightKey);
+  if (existing) {
+    const res = await existing;
+    return res ?? (opts?.fallbackToStale ? (hit?.value ?? null) : null);
+  }
+  const p = (async () => {
+    const value = await probeVersion(binPath, env);
+    if (value !== null) {
+      versionCache.set(key, {
+        value,
+        expiresAt: Date.now() + probeTtlFor(harness),
+        statKey,
+        envKey,
+      });
+    }
+    return value;
+  })().finally(() => {
+    versionInFlight.delete(flightKey);
+  });
+  versionInFlight.set(flightKey, p);
+  const value = await p;
+  if (value !== null) return value;
+  return opts?.fallbackToStale ? (hit?.value ?? null) : null;
+}
+
+/**
+ * Memoized `--help` probe for fx's wrong-binary identity check. Invalidated
+ * immediately when the binary's `(mtimeMs, size)` changes on disk.
+ */
+async function getCachedHelp(
+  harness: Harness,
+  binPath: string,
+  env: Record<string, string>,
+): Promise<string | null> {
+  const key = `${harness.id}:${binPath}`;
+  const statKey = binStatKey(binPath);
+  const hit = helpCache.get(key);
+  if (hit && hit.expiresAt > Date.now() && hit.statKey === statKey) {
+    return hit.value;
+  }
+  const flightKey = `${key}:${statKey}`;
+  const existing = helpInFlight.get(flightKey);
+  if (existing) return existing;
+  const p = (async () => {
+    const value = await probeHelp(binPath, env);
+    helpCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness), statKey });
+    return value;
+  })().finally(() => {
+    helpInFlight.delete(flightKey);
+  });
+  helpInFlight.set(flightKey, p);
+  return p;
+}
 
 /**
  * The env a status/version probe runs with: the harness's spawn env, plus —
@@ -659,15 +756,7 @@ export function peekCachedCliVersion(harness: Harness): string | null {
 export async function cachedCliVersion(harness: Harness): Promise<string | null> {
   const path = resolveBinPath(resolveBin(harness));
   if (!path) return null;
-  const key = `${harness.id}:${path}`;
-  const hit = versionCache.get(key);
-  if (hit && hit.expiresAt > Date.now()) return hit.value;
-  const value = await probeVersion(path, probeEnvFor(harness));
-  if (value !== null) {
-    versionCache.set(key, { value, expiresAt: Date.now() + STATUS_CACHE_TTL_MS });
-    return value;
-  }
-  return hit?.value ?? null;
+  return getCachedVersion(harness, path, probeEnvFor(harness), { fallbackToStale: true });
 }
 
 type CommandOutput = { code: number; stdout: string; stderr: string };
@@ -798,7 +887,7 @@ async function getCachedOpencodeAuth(
   const cached = authCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
   const value = await probeOpencodeAuth(path, env, version);
-  authCache.set(key, { value, expiresAt: Date.now() + STATUS_CACHE_TTL_MS });
+  authCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
   return value;
 }
 
@@ -949,10 +1038,9 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
 
   const env = probeEnvFor(harness);
   // Started now, awaited below: the OpenCode credential probe overlaps it.
-  const versionProbe = probeVersion(path, env);
+  const versionProbe = getCachedVersion(harness, path, env);
   const authProbe = harness.kind === "opencode" ? getCachedOpencodeAuth(harness, path, env, versionProbe) : null;
   const version = await versionProbe;
-  if (version !== null) versionCache.set(`${harness.id}:${path}`, { value: version, expiresAt: Date.now() + STATUS_CACHE_TTL_MS });
 
   // fx-only pre-flight auth state. `available: true` regardless — the binary
   // IS installed and IS Vercel's fx; being logged out is a separate state
@@ -995,7 +1083,7 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
     // costing an extra ~2s worst-case per fx check (3 sequential 2s-budget
     // probes vs. version's 2s + max(help, status)'s 2s = 4s total).
     const [helpOutput, status] = await Promise.all([
-      probeHelp(path, env),
+      getCachedHelp(harness, path, env),
       getCachedStatus(harness, path, env, opts),
     ]);
     const looksLikeFx = helpOutput?.toLowerCase().includes(FX_HELP_MARKER) ?? false;
@@ -1083,6 +1171,9 @@ export const __testing = {
     claudeAuthCache.clear();
     claudeAuthProbeGen.clear();
     versionCache.clear();
+    versionInFlight.clear();
+    helpCache.clear();
+    helpInFlight.clear();
     authCache.clear();
   },
 };

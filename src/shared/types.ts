@@ -2708,10 +2708,21 @@ export const WORKTREE_STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
  *  interaction, no session activity) before the idle-session reaper kills its
  *  tmux session to reclaim the REPL's memory. Follow-ups after a reap resume
  *  via `claude --resume` (spawnResumedSession) instead of a live paste. */
-export const IDLE_SESSION_REAP_MS = 30 * 60 * 1000; // 30 minutes
+export const IDLE_SESSION_REAP_MS = 10 * 60 * 1000; // 10 minutes
+
+/** Maximum number of idle Claude REPL sessions kept warm in memory at once.
+ *  Older idle sessions beyond this cap (once past `WARM_IDLE_MIN_AGE_MS`) are
+ *  hibernated oldest-first so multi-task workflows don't accumulate gigabytes
+ *  of idle Claude + MCP process trees. */
+export const MAX_WARM_IDLE_CLAUDE_SESSIONS = 3;
+
+/** Minimum idle time before an excess warm Claude REPL can be evicted by the
+ *  `MAX_WARM_IDLE_CLAUDE_SESSIONS` LRU cap, so a freshly finished turn stays
+ *  hot for an immediate follow-up. */
+export const WARM_IDLE_MIN_AGE_MS = 60 * 1000; // 1 minute
 
 /** Cadence of the orchestrator's idle-session reap sweep. */
-export const SESSION_REAP_SWEEP_MS = 5 * 60 * 1000; // 5 minutes
+export const SESSION_REAP_SWEEP_MS = 2 * 60 * 1000; // 2 minutes
 
 /** Cadence of the background per-harness usage/quota poll sweep. */
 export const USAGE_POLL_SWEEP_MS = 10 * 60 * 1000; // 10 minutes

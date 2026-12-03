@@ -4392,7 +4392,10 @@ export function attachSubagentWatcher(opts: {
    *  visited and a deleted one skipped. */
   type CycleKind = "first" | "steady" | "dir";
   function createCycleJob(kind: CycleKind, nowFn: () => number): CoopJob {
-    const tailAll = kind === "first" || kind === "dir";
+    // Only the initial reattach cycle forces tailing every settled file; dir
+    // passes still discover new files and stat settled files so only files
+    // whose size actually grew are opened/tailed.
+    const tailAll = kind === "first";
     let phase = 0;
     let fileIter: IterableIterator<FileState> | null = null;
     // The file phase 1 is draining, when a deadline cut its drain short:
@@ -4589,11 +4592,10 @@ export function attachSubagentWatcher(opts: {
     let delay: number;
     if (anyRunning) {
       delay = FAST_POLL_MS;
-    } else if (files.size === 0 && workflows.size === 0 && wfJournals.size === 0 && bgShells.size === 0
-               && monitors.size === 0 && now - lastChangeAt >= DEEP_IDLE_AFTER_MS) {
-      // Never discovered a subagent, a workflow, a bg shell, OR a monitor and
-      // nothing's happened for a while — back off further than the ordinary
-      // idle cadence.
+    } else if (now - lastChangeAt >= DEEP_IDLE_AFTER_MS) {
+      // Nothing is running and nothing changed for DEEP_IDLE_AFTER_MS — drop
+      // to the 10s deep-idle cadence even when completed subagents exist
+      // (`fs.watch` still wakes the watcher immediately if one resumes).
       delay = DEEP_IDLE_POLL_MS;
     } else {
       delay = SLOW_POLL_MS;

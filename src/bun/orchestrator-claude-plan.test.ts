@@ -552,3 +552,29 @@ test("PATCH /tasks/:id cannot set plans or todoProgress — both stay server-man
   await settle();
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
+
+test("maybeTrackClaudePlan caches no-pending-plan state across tool_result chunks and only hits tasks.get once", async () => {
+  const { spyOn } = await import("bun:test");
+  const { getDbRpc } = await import("./db-rpc.ts");
+  const { id } = await newClaudeTask();
+  const runId = await startAndGetRunId(id);
+  const rpc = getDbRpc();
+  let taskGetCalls = 0;
+  const realCall = rpc.call.bind(rpc);
+  const spy = spyOn(rpc, "call").mockImplementation(((m: string, meth: string, a: unknown[]) => {
+    if (m === "tasks" && meth === "get") taskGetCalls++;
+    return realCall(m, meth, a);
+  }) as never);
+  try {
+    for (let i = 0; i < 6; i++) {
+      await __dispatchChunkForTest(runId, id, "claude-code", "tool_result", toolResult(`toolu_read_${i}`, `file contents ${i}`));
+    }
+    // Only the very first tool_result checks tasks.get to warm the per-task
+    // cache; the remaining 5 short-circuit in memory with 0 DB worker hops.
+    expect(taskGetCalls).toBe(1);
+  } finally {
+    spy.mockRestore();
+    await settle();
+    db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
+  }
+});

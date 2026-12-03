@@ -529,4 +529,20 @@ describe("claude pane usage-limit notice", () => {
       __forTest.uninstallSession("t-limit-plain");
     }
   });
+
+  test("scrapeOnce skips captureScrapePane while claude is actively writing JSONL and no prompt/card/slash is live", async () => {
+    let captures = 0;
+    previousCapture = __forTest.setCaptureScrapePane(async () => {
+      captures++;
+      return { ok: true, stdout: PLAIN_PANE, stderr: "" };
+    });
+    const { state } = paneState("t-skip-writing", true);
+    state.lastJsonlAppendAt = Date.now();
+    try {
+      await __forTest.scrapeOnce(state);
+      expect(captures).toBe(0);
+    } finally {
+      __forTest.uninstallSession("t-skip-writing");
+    }
+  });
 });

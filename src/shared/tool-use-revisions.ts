@@ -37,12 +37,18 @@ export function foldToolUseRevisions<T extends { stream: string; data: string }>
   return events.filter((_, index) => !skip.has(index));
 }
 
+const toolUseIdCache = new WeakMap<object, string | null>();
+
 function toolUseId(event: { stream: string; data: string }): string | null {
   if (event.stream !== "tool_use") return null;
+  if (toolUseIdCache.has(event)) return toolUseIdCache.get(event) ?? null;
+  let id: string | null = null;
   try {
     const parsed = JSON.parse(event.data) as { id?: unknown };
-    return typeof parsed.id === "string" && parsed.id.length > 0 ? parsed.id : null;
+    id = typeof parsed.id === "string" && parsed.id.length > 0 ? parsed.id : null;
   } catch {
-    return null;
+    id = null;
   }
+  toolUseIdCache.set(event, id);
+  return id;
 }

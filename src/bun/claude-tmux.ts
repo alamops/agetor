@@ -1904,6 +1904,48 @@ export async function probeSessionActivity(taskId: string): Promise<{ attached: 
   return parseSessionActivityLine(lines[0] ?? "");
 }
 
+/**
+ * Pure parser for `list-sessions -F '#{session_name}\t#{session_attached}:#{session_activity}'`
+ * used by `probeAllSessionActivities`.
+ */
+export function parseAllSessionActivities(
+  stdout: string,
+): Map<string, { attached: boolean; activityAt: number }> {
+  const map = new Map<string, { attached: boolean; activityAt: number }>();
+  for (const rawLine of stdout.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const tab = line.indexOf("\t");
+    if (tab <= 0) continue;
+    const name = line.slice(0, tab);
+    const parsed = parseSessionActivityLine(line.slice(tab + 1));
+    if (parsed) map.set(name, parsed);
+  }
+  return map;
+}
+
+/**
+ * Batched single-spawn activity probe for ALL live tmux sessions on Agetor's
+ * socket. Lets `reapIdleSessions` check every non-in-memory task in O(1)
+ * subprocess spawns instead of spawning `tmux list-sessions` once per past
+ * Claude task. Returns an empty map when no tmux server is running, and `null`
+ * only on an unexpected tmux error.
+ */
+export async function probeAllSessionActivities(): Promise<
+  Map<string, { attached: boolean; activityAt: number }> | null
+> {
+  const r = await tmux(["list-sessions", "-F", "#{session_name}\t#{session_attached}:#{session_activity}"]);
+  if (!r.ok) {
+    if (/no server running|error connecting/i.test(r.stderr)) return new Map();
+    if (!probeFailureWarned) {
+      probeFailureWarned = true;
+      console.warn(`[agetor] probeAllSessionActivities: tmux list-sessions failed: ${r.stderr.trim()}`);
+    }
+    return null;
+  }
+  return parseAllSessionActivities(r.stdout);
+}
+
 /** Tri-state liveness of a tmux session — the safe signal for the death watch. */
 export type SessionLiveness = "alive" | "gone" | "unreachable";
 
@@ -8219,6 +8261,23 @@ async function scrapeOnce(state: SessionState): Promise<void> {
   if (tick.stampIdle) state.lastIdleScrapeAt = now;
   if (!tick.run) return;
 
+  // JSONL-recency gate: claude is actively writing. Every modal/limit/settle
+  // matcher below is gated off while `claudeIsWriting` is true, so when there
+  // are no active prompts, no live ask card, and no armed unknown-command
+  // lookout to dismiss/detect, skip the `tmux capture-pane` spawn altogether.
+  const claudeIsWriting = state.lastJsonlAppendAt !== 0
+    && now - state.lastJsonlAppendAt < JSONL_RECENT_WRITE_MS;
+  if (
+    claudeIsWriting
+    && pendingPrompts.length === 0
+    && state.askCardId === null
+    && state.pendingSlashToken === null
+  ) {
+    state.scrapeIdleSettleStreak = 0;
+    state.scrapeBackgroundViewStreak = 0;
+    return;
+  }
+
   const cap = await captureScrapePane(state);
   if (!cap.ok) {
     // Session vanished — let `disposeSessionState` clean us up the next
@@ -8279,12 +8338,9 @@ async function scrapeOnce(state: SessionState): Promise<void> {
     signalUnknownCommand(state);
   }
 
-  // JSONL-recency gate: claude is actively writing. The pane content
-  // is mid-render, not a stable modal — defer matching until things
-  // settle. We still run the auto-cancel sweep below so a previously
-  // registered prompt that just disappeared can clear out.
-  const claudeIsWriting = state.lastJsonlAppendAt !== 0
-    && now - state.lastJsonlAppendAt < JSONL_RECENT_WRITE_MS;
+  // `claudeIsWriting` was computed above before `captureScrapePane` (and only
+  // reaches here when an active prompt, live ask card, or slash-command
+  // lookout still needs the pane inspected for auto-cancel / unknown-command).
 
   // Native AskUserQuestion modal handling. Its options render as a numbered
   // checkbox list (`❯ 1. [✔] Cheese …`) that matchNumberedModal would otherwise

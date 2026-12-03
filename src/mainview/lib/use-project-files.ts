@@ -57,11 +57,25 @@ function cacheKey(scope: { dir: string; ref?: string | null }): string {
 // — e.g. the RunPanel and a New Task form both pointed at the same worktree
 // — renders its file list instantly from cache instead of refetching, and so
 // a scope change is deduped across every mounted consumer sharing that key.
+/** LRU cap on cached project/worktree file listings so switching across many
+ *  task worktrees does not retain hundreds of thousands of path strings. */
+const MAX_CACHED_SCOPES = 8;
 const cache = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<FetchResult>>();
 // When each scope's listing last came back successfully — the freshness test
 // for a coalesced (focus) refresh of a multi-repository listing.
 const fetchedAt = new Map<string, number>();
+
+function setCachedEntry(key: string, entry: CacheEntry): void {
+  cache.delete(key);
+  cache.set(key, entry);
+  while (cache.size > MAX_CACHED_SCOPES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+    fetchedAt.delete(oldest);
+  }
+}
 
 /** Never throws into a render and never populates `cache` on failure — a
  *  down server or a bad `ref` must not coerce into a cached `{files: [],
@@ -162,7 +176,7 @@ export function useProjectFiles(scope: FileScope | null | undefined): {
         setLoading(false);
         return;
       }
-      cache.set(key, entry);
+      setCachedEntry(key, entry);
       setFiles(entry.files);
       setTruncated(entry.truncated);
       setError(null);
@@ -307,7 +321,7 @@ export async function loadMultiScopeListing(
       return { scope, entry: cached, error: null };
     }
     const result = await fetchEntry(thisScope);
-    if (!result.error) cache.set(key, result.entry);
+    if (!result.error) setCachedEntry(key, result.entry);
     return { scope, entry: result.error ? null : result.entry, error: result.error };
   });
   if (!isCurrent()) return null;

@@ -57,7 +57,7 @@ import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, detachPhoneTerminal, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, deleteOrphanWorktree, deleteTask, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -9019,6 +9019,7 @@ export function startApiServer(
       // to set/clear a dot (plan §3/§4).
       "/tasks/:id/seen": {
         POST: authed(async (req) => {
+          await flushPendingAssistantNote(req.params.id, { markedSeen: true });
           const updated = await tasks.markSeen(req.params.id);
           // Opening the task (panel open/switch, "Mark as read") removes its
           // OS notification (D6a). A step's entry belongs to its pipeline
@@ -9029,6 +9030,7 @@ export function startApiServer(
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
         }),
         DELETE: authed(async (req) => {
+          await flushPendingAssistantNote(req.params.id);
           const updated = await tasks.markUnread(req.params.id);
           return updated
             ? json(updated, { headers: corsHeaders(req) })
@@ -9291,6 +9293,7 @@ export function startApiServer(
               req.params.planId,
               { now: Date.now(), filePath: relPath, approvedEdited: edited },
             ]);
+            invalidatePendingClaudePlanCache(req.params.id);
             if (outcome === "not-pending") {
               return json(
                 {
@@ -9709,40 +9712,47 @@ export function startApiServer(
       // persisted `run_events` table still backs per-task replay used by
       // RunPanel — different mechanism, different shape.
       "/events": authed((req) => {
+        let teardown: (() => void) | null = null;
         const stream = new ReadableStream({
           start(controller) {
             attachedClients++;
             const enc = new TextEncoder();
-            // Flush an initial frame immediately so a fresh client sees
-            // response bytes right away instead of waiting up to 15s for the
-            // first live event or the keepalive ping below — an SSE comment
-            // line (leading `:`), which `EventSource` silently ignores.
             try {
               controller.enqueue(enc.encode(": connected\n\n"));
             } catch {
-              // Client already gone before the first byte — the abort
-              // handler below still fires and does the real cleanup.
+              // Client already gone before the first byte — cleanup runs below.
             }
             const send = (e: GlobalEvent | { type: "ping" }) => {
               try {
                 controller.enqueue(enc.encode(`data: ${JSON.stringify(e)}\n\n`));
               } catch {
-                // Client went away mid-send (replay or a live event landing on a
-                // closed controller). Swallow so `start` never throws before the
-                // abort handler is registered — that handler owns the cleanup
-                // (unsubscribe + attachedClients--), and letting `start` throw
-                // would leak both the subscription and the attached-client count
-                // (which would then permanently block the daemon's idle-shutdown).
+                // Client went away mid-send; cleanup owns teardown.
               }
             };
             const unsubscribe = subscribeGlobal((e) => send(e));
             const ping = setInterval(() => send({ type: "ping" }), 15_000);
-            req.signal.addEventListener("abort", () => {
+            let closed = false;
+            const cleanup = () => {
+              if (closed) return;
+              closed = true;
               clearInterval(ping);
               unsubscribe();
-              controller.close();
+              try {
+                controller.close();
+              } catch {
+                /* controller already closed/errored */
+              }
               attachedClients--;
-            });
+            };
+            teardown = cleanup;
+            if (req.signal.aborted) {
+              cleanup();
+              return;
+            }
+            req.signal.addEventListener("abort", cleanup, { once: true });
+          },
+          cancel() {
+            teardown?.();
           },
         });
         return new Response(stream, {
@@ -9928,69 +9938,61 @@ export function startApiServer(
       // while runs are active. Live-only (no replay) — events are transient
       // and short-lived.
       "/app/events": authed((req) => {
+        let teardown: (() => void) | null = null;
         const stream = new ReadableStream({
           start(controller) {
             attachedClients++;
             const enc = new TextEncoder();
-            // Flush an initial frame immediately so a fresh client sees
-            // response bytes right away instead of waiting up to 15s for the
-            // first live event or the keepalive ping below — an SSE comment
-            // line (leading `:`), which `EventSource` silently ignores.
             try {
               controller.enqueue(enc.encode(": connected\n\n"));
             } catch {
-              // Client already gone before the first byte — the abort
-              // handler below still fires and does the real cleanup.
+              // Client already gone before the first byte — cleanup runs below.
             }
             const send = (e: AppEvent | { type: "ping" }) => {
               try {
                 controller.enqueue(enc.encode(`data: ${JSON.stringify(e)}\n\n`));
               } catch {
-                // Client went away mid-send (replay or a live event landing on a
-                // closed controller). Swallow so `start` never throws before the
-                // abort handler is registered — that handler owns the cleanup
-                // (unsubscribe + attachedClients--), and letting `start` throw
-                // would leak both the subscription and the attached-client count
-                // (which would then permanently block the daemon's idle-shutdown).
+                // Client went away mid-send; cleanup owns teardown.
               }
             };
             const unsubscribe = subscribeAppEvents((e) => send(e));
             const ping = setInterval(() => send({ type: "ping" }), 15_000);
-            // Flush a deep-link open that arrived before this client
-            // connected (e.g. a notification click while the app had no
-            // window and the webview was still booting) — see
-            // pending-open.ts and index.ts's "open-url" handler.
+            let closed = false;
+            const cleanup = () => {
+              if (closed) return;
+              closed = true;
+              clearInterval(ping);
+              unsubscribe();
+              try {
+                controller.close();
+              } catch {
+                /* controller already closed/errored */
+              }
+              attachedClients--;
+            };
+            teardown = cleanup;
+            if (req.signal.aborted) {
+              cleanup();
+              return;
+            }
+            req.signal.addEventListener("abort", cleanup, { once: true });
             const pendingTaskId = consumePendingOpenTask();
             if (pendingTaskId) {
               send({ type: "open_task", taskId: pendingTaskId, ts: Date.now() });
             }
-            // Same for a native menu click made with no webview attached
-            // (app-menu.ts parks it for the TTL).
             const pendingMenuAction = consumePendingMenuAction();
             if (pendingMenuAction) {
               send({ type: "menu_action", action: pendingMenuAction, ts: Date.now() });
             }
-            // Same for the boot-time "Claude Code sessions found" notice: the
-            // launch scan usually finishes before the webview connects.
-            // Async now, so `start` stays synchronous and the abort handler below is
-            // registered at once (see `send` above for why a throw here leaks).
             void flushPendingClaudeSessionsNotice(send).catch(() => {
               // A db hiccup only skips the notice.
             });
-            // And the "harnesses turned on" notice (D-14): rows auto-enabled
-            // while no client was connected (boot, or a poll before the
-            // webview attached) are announced to the next one.
-            // `start` stays synchronous so the abort handler below is registered
-            // at once; the flush finishes later and `send` swallows a closed client.
             void flushPendingHarnessAutoEnableNotice(send).catch(() => {
               // Same reason as above.
             });
-            req.signal.addEventListener("abort", () => {
-              clearInterval(ping);
-              unsubscribe();
-              controller.close();
-              attachedClients--;
-            });
+          },
+          cancel() {
+            teardown?.();
           },
         });
         return new Response(stream, {

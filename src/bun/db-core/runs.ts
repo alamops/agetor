@@ -615,23 +615,44 @@ export function makeRuns(conn: Database) {
           idParams.push(opts.beforeId);
         }
         idParams.push(opts.limit);
-        const idRows = conn.query<{ id: number; len: number }, Array<string | number>>(
-          `SELECT run_events.id as id, LENGTH(CAST(run_events.data AS BLOB)) as len
+        // Step 1a: index-only id scan over `idx_run_events_run(run_id, id)`
+        // without touching table/overflow pages for `LENGTH(data)` across all
+        // historical rows of the task.
+        const idOnly = conn.query<{ id: number }, Array<string | number>>(
+          `SELECT run_events.id as id
          FROM run_events
          JOIN runs ON runs.id = run_events.run_id
          WHERE ${idConditions.join(" AND ")}
          ORDER BY run_events.id DESC
          LIMIT ?`,
         ).all(...idParams);
-        if (idRows.length === 0) return [];
+        if (idOnly.length === 0) return [];
         // DESC order — the last row is the smallest id in the page.
-        let minId = idRows[idRows.length - 1]!.id;
-        if (opts.maxBytes != null) {
-          const clampedId = clampWindowByBytes(idRows, opts.maxBytes, opts.minEvents ?? 1);
-          if (clampedId != null) minId = clampedId;
+        let minId = idOnly[idOnly.length - 1]!.id;
+        let idRows: Array<{ id: number; len: number }> | null = null;
+        if (opts.maxBytes != null || opts.anchor) {
+          // Step 1b: read byte lengths ONLY for the `<= opts.limit` rows inside
+          // `[minId, beforeId)` instead of every event in the task's history.
+          const lenConditions = ["runs.task_id = ?", "run_events.id >= ?"];
+          const lenParams: Array<string | number> = [taskId, minId];
+          if (opts.beforeId != null) {
+            lenConditions.push("run_events.id < ?");
+            lenParams.push(opts.beforeId);
+          }
+          idRows = conn.query<{ id: number; len: number }, Array<string | number>>(
+            `SELECT run_events.id as id, LENGTH(CAST(run_events.data AS BLOB)) as len
+           FROM run_events
+           JOIN runs ON runs.id = run_events.run_id
+           WHERE ${lenConditions.join(" AND ")}
+           ORDER BY run_events.id DESC`,
+          ).all(...lenParams);
+          if (opts.maxBytes != null) {
+            const clampedId = clampWindowByBytes(idRows, opts.maxBytes, opts.minEvents ?? 1);
+            if (clampedId != null) minId = clampedId;
+          }
         }
 
-        if (opts.anchor) {
+        if (opts.anchor && idRows) {
           const anchorId = runs.lastUserEventId(taskId, opts.beforeId);
           if (anchorId != null && anchorId < minId) {
             // The span `resolveAnchoredMinId` judges is `[anchorId, beforeId)`

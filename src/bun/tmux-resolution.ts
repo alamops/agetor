@@ -14,7 +14,12 @@ export type TmuxSource = "system" | "bundled";
  * so callers get a deterministic, debuggable error ("ENOENT <expected path>")
  * instead of a generic "tmux: command not found".
  */
+let cachedBundledTmuxKey: string | null = null;
+let cachedBundledTmuxValue = "";
+
 export function bundledTmuxPath(): string {
+  const key = `${process.execPath}\0${process.cwd()}`;
+  if (cachedBundledTmuxKey === key) return cachedBundledTmuxValue;
   const packaged = path.join(
     path.dirname(process.execPath),
     "..",
@@ -23,10 +28,16 @@ export function bundledTmuxPath(): string {
     "bin",
     "tmux",
   );
-  if (existsSync(packaged)) return packaged;
-  const dev = path.join(process.cwd(), "vendor", "tmux", "arm64", "tmux");
-  if (existsSync(dev)) return dev;
-  return packaged;
+  let resolved = packaged;
+  if (existsSync(packaged)) {
+    resolved = packaged;
+  } else {
+    const dev = path.join(process.cwd(), "vendor", "tmux", "arm64", "tmux");
+    if (existsSync(dev)) resolved = dev;
+  }
+  cachedBundledTmuxKey = key;
+  cachedBundledTmuxValue = resolved;
+  return resolved;
 }
 
 // Cache the resolved source between writes. `resolveTmuxBin()` fires from inside
@@ -78,11 +89,24 @@ export async function setTmuxSource(source: TmuxSource): Promise<void> {
  * spawn will then surface the same "Executable not found in $PATH" error
  * the user would have seen, but from a deterministic codepath.
  */
+let cachedSystemTmuxPathEnv: string | undefined;
+let cachedSystemTmuxBin: string | null = null;
+
 export function resolveTmuxBin(): string {
   const override = process.env.AGETOR_TMUX_BIN;
   if (override) return override;
   if (getTmuxSource() === "bundled") return bundledTmuxPath();
-  return Bun.which("tmux", { PATH: process.env.PATH }) ?? "tmux";
+  const pathEnv = process.env.PATH;
+  if (cachedSystemTmuxBin !== null && cachedSystemTmuxPathEnv === pathEnv) {
+    return cachedSystemTmuxBin;
+  }
+  const found = Bun.which("tmux", { PATH: pathEnv });
+  if (found) {
+    cachedSystemTmuxPathEnv = pathEnv;
+    cachedSystemTmuxBin = found;
+    return found;
+  }
+  return "tmux";
 }
 
 /** True when the bundled binary is actually present on disk. */

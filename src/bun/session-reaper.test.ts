@@ -89,7 +89,7 @@ test("reaps a claude task whose in-memory session has been idle past the thresho
       (e) => e.stream === "status" && e.data.includes("hibernated"),
     );
     expect(hibernated).toBeDefined();
-    expect(hibernated?.data).toContain("30m idle");
+    expect(hibernated?.data).toContain(`${Math.round(IDLE_SESSION_REAP_MS / 60_000)}m idle`);
   } finally {
     claudeTmux.__forTest.uninstallSession(taskId);
     db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
@@ -473,4 +473,63 @@ test("does not reap an idle session whose claude still runs a tool shell (a quie
     claudeTmux.__forTest.uninstallSession(taskId);
     db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
   }
+});
+
+test("enforces MAX_WARM_IDLE_CLAUDE_SESSIONS (LRU): keeps the newest 3 warm idle sessions and hibernates older excess ones past WARM_IDLE_MIN_AGE_MS", async () => {
+  const { startTask, reapIdleSessions } = await import("./orchestrator.ts");
+  const { db, runs } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+  const { MAX_WARM_IDLE_CLAUDE_SESSIONS, WARM_IDLE_MIN_AGE_MS } = await import("../shared/types.ts");
+
+  const total = MAX_WARM_IDLE_CLAUDE_SESSIONS + 2;
+  const createdIds: string[] = [];
+  for (let i = 0; i < total; i++) {
+    const t = await createClaudeTask(`lru warm ${i}`);
+    createdIds.push(t.id);
+    const started = await startTask(t.id);
+    if (!("runId" in started)) throw new Error("expected run to start");
+  }
+  await new Promise((r) => setTimeout(r, 80));
+
+  // All 5 are well below IDLE_SESSION_REAP_MS (10m), but past WARM_IDLE_MIN_AGE_MS (1m).
+  // Index 0 is newest (most recently active); index total-1 is oldest.
+  for (let i = 0; i < total; i++) {
+    await installIdleSession(createdIds[i]!, WARM_IDLE_MIN_AGE_MS + (i + 1) * 15_000);
+  }
+
+  try {
+    const { reaped } = await reapIdleSessions();
+    // Newest MAX_WARM_IDLE_CLAUDE_SESSIONS stay warm; oldest 2 are hibernated.
+    for (let i = 0; i < MAX_WARM_IDLE_CLAUDE_SESSIONS; i++) {
+      expect(reaped).not.toContain(createdIds[i]!);
+      expect(claudeTmux.hasSessionState(createdIds[i]!)).toBe(true);
+    }
+    for (let i = MAX_WARM_IDLE_CLAUDE_SESSIONS; i < total; i++) {
+      expect(reaped).toContain(createdIds[i]!);
+      expect(claudeTmux.hasSessionState(createdIds[i]!)).toBe(false);
+      const ev = runs.eventsForTask(createdIds[i]!).find(
+        (e) => e.stream === "status" && e.data.includes("hibernated to free memory"),
+      );
+      expect(ev).toBeDefined();
+    }
+  } finally {
+    for (const id of createdIds) {
+      claudeTmux.__forTest.uninstallSession(id);
+      db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
+    }
+  }
+});
+
+test("parseAllSessionActivities parses batched tmux list-sessions output and ignores malformed lines", async () => {
+  const { parseAllSessionActivities } = await import("./claude-tmux.ts");
+  const map = parseAllSessionActivities([
+    "agetor-aaa111\t0:1785511908",
+    "agetor-bbb222\t1:1785512000",
+    "malformed-no-tab",
+    "agetor-ccc333\t:",
+    "",
+  ].join("\n"));
+  expect(map.size).toBe(2);
+  expect(map.get("agetor-aaa111")).toEqual({ attached: false, activityAt: 1785511908 * 1000 });
+  expect(map.get("agetor-bbb222")).toEqual({ attached: true, activityAt: 1785512000 * 1000 });
 });
