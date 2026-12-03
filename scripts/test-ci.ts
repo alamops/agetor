@@ -100,6 +100,7 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
  *  so OS scheduling jitter cannot cause false-positive latency failures. */
 export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/subagent-watcher-tick.test.ts",
+  "src/bun/orchestrator-send-budget.test.ts",
   "src/bun/event-loop-lag.test.ts",
   "src/bun/subagent-watcher-drift.test.ts",
   "src/bun/event-loop-responsiveness.test.ts",
@@ -306,16 +307,49 @@ async function runUnit(unit: WorkUnit, workerSocket: string, timeoutMs: number):
     }, 2_000);
   }, timeoutMs);
 
-  const [stdout, stderr, exitCode] = await Promise.all([
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-    proc.exited,
-  ]);
+  const collectStream = (stream: ReadableStream<Uint8Array>) => {
+    const chunks: string[] = [];
+    const decoder = new TextDecoder();
+    const reader = stream.getReader();
+    const done = (async () => {
+      try {
+        while (true) {
+          const { done: eof, value } = await reader.read();
+          if (eof) break;
+          if (value) chunks.push(decoder.decode(value, { stream: true }));
+        }
+        const tail = decoder.decode();
+        if (tail) chunks.push(tail);
+      } catch {
+        // Pipe closed or cancelled after child exit.
+      } finally {
+        try { reader.releaseLock(); } catch { /* ignore */ }
+      }
+    })();
+    return {
+      done,
+      cancel: () => reader.cancel().catch(() => {}),
+      text: () => chunks.join(""),
+    };
+  };
+
+  const outReader = collectStream(proc.stdout);
+  const errReader = collectStream(proc.stderr);
+
+  const exitCode = await proc.exited;
   clearTimeout(watchdog);
   if (killTimer) clearTimeout(killTimer);
 
+  // Give pipes up to 2 s to flush after exit, then cancel so a grandchild that
+  // inherited stdout/stderr can never stall the runner waiting for EOF.
+  await Promise.race([
+    Promise.all([outReader.done, errReader.done]),
+    new Promise<void>((r) => setTimeout(r, 2_000)),
+  ]);
+  await Promise.all([outReader.cancel(), errReader.cancel()]);
+
   const durationMs = performance.now() - start;
-  const output = [stdout, stderr].filter(Boolean).join("\n");
+  const output = [outReader.text(), errReader.text()].filter(Boolean).join("\n");
   const counts = parseBunCounts(output);
   return {
     unit,

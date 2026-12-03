@@ -152,18 +152,27 @@ jobs:
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
 
-      # Install tmux and JS dependencies concurrently (skipping Homebrew auto-update spikes).
-      - name: Install tmux and dependencies
+      # The terminal tests attach to a real tmux session, so the runner needs one.
+      # Skip Homebrew auto-update spikes and retry once on a transient mirror stall.
+      - name: Install tmux
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
         run: |
-          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install tmux &
-          p_brew=$!
-          bun install --frozen-lockfile &
-          p_bun=$!
-          wait "$p_brew"
-          wait "$p_bun"
+          for attempt in 1 2; do
+            if perl -e 'alarm 90; exec @ARGV' brew install tmux </dev/null; then
+              exit 0
+            fi
+            echo "::warning::brew install tmux failed or timed out (attempt $attempt)"
+          done
+          exit 1
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
 
       - name: Unit and integration tests (shard ${{ matrix.shard }}/4)
-        run: bun scripts/test-ci.ts --shard ${{ matrix.shard }}/4 --workers 4 --unit-timeout-ms 180000
+        run: bun scripts/test-ci.ts --shard ${{ matrix.shard }}/4 --workers 3 --unit-timeout-ms 180000
 
   # Required status check aggregator: branch protection pins `check`.
   check:

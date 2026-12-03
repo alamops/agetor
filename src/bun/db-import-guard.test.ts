@@ -29,6 +29,7 @@ const DB_MODULE = path.join(SRC, "bun", "db");
 const ALLOWED_IMPORTERS: Record<string, string> = {
   "bun/db-rpc.ts": "the in-process branch dynamically imports db.ts (tests, and the AGETOR_DB_MODE=inprocess kill switch); worker mode never evaluates it",
   "bun/test-harness-state.ts": "test helper: snapshots and restores the db.ts singleton's harness rows between test files",
+  "bun/claude-tmux-boot-dialogs-test-util.ts": "test helper: shared boot-dialog harness for the split claude-tmux-boot-dialogs*.test.ts suites",
 };
 
 /** Non-test production files allowed a dynamic import whose specifier is not a
