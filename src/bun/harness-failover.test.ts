@@ -15,10 +15,13 @@ let dbm: Db;
 let fo: Fo;
 let stacks: typeof import("./harness-stacks.ts");
 let restore: () => void;
+let savedClaudeBin: string | undefined;
 let prevHooks: import("./harness-failover.ts").FailoverHooks | null = null;
 const seededTaskIds: string[] = [];
 
 beforeAll(async () => {
+  savedClaudeBin = process.env.AGETOR_CLAUDE_BIN;
+  process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
   dbm = await import("./db.ts");
   fo = await import("./harness-failover.ts");
   stacks = await import("./harness-stacks.ts");
@@ -42,6 +45,8 @@ afterAll(() => {
   fo.stopAllAutoRetryTimers();
   fo.setHarnessFailoverHooks(prevHooks);
   restore();
+  if (savedClaudeBin === undefined) delete process.env.AGETOR_CLAUDE_BIN;
+  else process.env.AGETOR_CLAUDE_BIN = savedClaudeBin;
 });
 
 let seq = 0;

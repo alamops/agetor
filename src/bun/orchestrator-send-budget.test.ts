@@ -143,6 +143,9 @@ async function makeCodexTask(title: string) {
  * ────────────────────────────────────────────────────────────────────────── */
 
 test("sync refusal: an unknown run answers immediately with no pending key", async () => {
+  // Warm db.ts (98 SQLite migrations) before timing the refusal itself so a
+  // fresh isolated process measures sendInput, not cold DB bootstrap.
+  await import("./db.ts");
   const { sendInput } = await import("./orchestrator.ts");
   const before = Date.now();
   const res = await sendInput("run-does-not-exist-send-budget", "hi", { bounded: true });

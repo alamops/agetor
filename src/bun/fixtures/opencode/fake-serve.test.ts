@@ -218,7 +218,7 @@ describe("sessions and the plain turn", () => {
   test("a plain prompt emits the recorded event order and a snapshot built from it (A4 baseline, q5/q6)", async () => {
     // Slower than the default: the "running" probe below must land while the turn is still going,
     // and at the default speed (0.02) a loaded machine finishes the turn before the GET arrives.
-    const { client, sub } = await boot({ speed: 1 });
+    const { client, sub } = await boot({ speed: 3 });
     const sid = await client.session();
     const created = sub.events.find((e) => e.type === "session.created")!;
     expect(created.data.sessionID).toBe(sid);

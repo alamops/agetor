@@ -94,6 +94,7 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/orchestrator-cursor.test.ts": 5,
   "src/bun/fixtures/opencode/fake-serve.test.ts": 5,
   "src/bun/remote/it/frames.it.test.ts": 5,
+  "src/bun/retention.test.ts": 4,
 };
 
 /** Timing/event-loop-gap tests that should run with no sibling workers active
@@ -103,6 +104,7 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/orchestrator-send-budget.test.ts",
   "src/bun/event-loop-lag.test.ts",
   "src/bun/subagent-watcher-drift.test.ts",
+  "src/bun/retention.test.ts",
   "src/bun/event-loop-responsiveness.test.ts",
 ]);
 
@@ -193,22 +195,34 @@ export function discoverTestFiles(repoRoot = REPO_ROOT): string[] {
  *  assigns remaining files longest-first (LPT) to the lightest shard. */
 export function partitionShards(files: string[], totalShards: number): string[][] {
   if (totalShards < 1) throw new Error(`totalShards must be >= 1 (got ${totalShards})`);
-  const shards: Array<{ load: number; files: string[] }> = Array.from({ length: totalShards }, () => ({ load: 0, files: [] }));
+  const shards: Array<{ load: number; exCount: number; files: string[] }> = Array.from({ length: totalShards }, () => ({
+    load: 0,
+    exCount: 0,
+    files: [],
+  }));
 
   const exclusive = files.filter((f) => EXCLUSIVE_FILES.has(f)).sort((a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b));
   const normal = files.filter((f) => !EXCLUSIVE_FILES.has(f)).sort((a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b));
 
-  const place = (file: string) => {
+  for (const f of exclusive) {
+    let best = 0;
+    for (let i = 1; i < shards.length; i++) {
+      const a = shards[i]!;
+      const b = shards[best]!;
+      if (a.exCount < b.exCount || (a.exCount === b.exCount && a.load < b.load)) best = i;
+    }
+    shards[best]!.files.push(f);
+    shards[best]!.load += weightOf(f);
+    shards[best]!.exCount++;
+  }
+  for (const f of normal) {
     let best = 0;
     for (let i = 1; i < shards.length; i++) {
       if (shards[i]!.load < shards[best]!.load) best = i;
     }
-    shards[best]!.files.push(file);
-    shards[best]!.load += weightOf(file);
-  };
-
-  for (const f of exclusive) place(f);
-  for (const f of normal) place(f);
+    shards[best]!.files.push(f);
+    shards[best]!.load += weightOf(f);
+  }
 
   return shards.map((s) => s.files);
 }
