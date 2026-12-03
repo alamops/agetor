@@ -1,16 +1,15 @@
-# The first CI for this repository: one job, `check`, running the same gate as `bun run check` on a macOS runner.
+# Parallel CI gate for this repository: runs the same checks as `bun run check` + key helper vectors,
+# fanned out across Linux (`ubuntu-latest`) and macOS (`macos-15`) runners, with a final `check`
+# aggregator job so branch protection only needs a single required status check named `check`.
 #
-#   typecheck, the async lint, the unit and integration suites (src/, including the remote gateway's security tests under
-#   src/bun/remote/), the build-script tests, and the protocol package's tests and vectors.
+#   - typecheck, lint:async, and remote-protocol run on `ubuntu-latest` (4 vCPU / 16 GB RAM, off the macOS cap).
+#   - native (`test:scripts` + Swift keyhelper `selftest-vectors`) runs on 1 `macos-15` runner.
+#   - `src/` unit & integration tests run natively on 4 weighted `macos-15` shards (5 macOS jobs total =
+#     zero queueing under GitHub's 5-macOS concurrency limit), with 4 parallel `bun test` worker processes
+#     per shard and a 180 s per-unit watchdog (`scripts/test-ci.ts`).
 #
-# The owner marks `check` as a REQUIRED status check in the repository's branch protection (a GitHub setting this workflow cannot
-# change). Playwright is not part of CI: the e2e suite stays local (docs/plans/remote-readiness.md A-2).
-#
-# `CI=true` makes the tests that skip loudly on a developer machine (they need tmux or swiftc) fail here instead of skipping.
-#
-# Known red at first: the pre-existing failures on `main` (tmux-socket.test.ts, reconcile.test.ts "startTask honors cancel",
-# model-discovery.test.ts copilot refreshAllModels, github-network.test.ts) and any macOS-runner gaps (a test that needs `claude`
-# on PATH). They are recorded in docs/plans/remote-readiness.md and fixed in a separate ticket; nothing here skips or loosens them.
+# Playwright is not part of CI: the e2e suite stays local (docs/plans/remote-readiness.md A-2).
+# `CI=true` makes environment-guarded tests (tmux, swiftc) fail loudly instead of skipping.
 name: CI
 
 on:
@@ -25,29 +24,101 @@ concurrency:
 permissions:
   contents: read
 
-jobs:
-  check:
-    name: check
-    runs-on: macos-15
-    timeout-minutes: 60
-    env:
-      CI: "true"
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+env:
+  CI: "true"
 
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+jobs:
+  typecheck:
+    name: typecheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.3.10
 
-      # The terminal tests attach to a real tmux session, so the runner needs one.
-      - name: Install tmux
-        run: brew install tmux
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Check (typecheck, async lint, unit and integration tests, package tests)
-        run: bun run check
+      - name: Typecheck
+        run: bun run typecheck
+
+  lint:
+    name: lint:async
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.10
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Async lint
+        run: bun run lint:async
+
+  remote-protocol:
+    name: remote-protocol
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.10
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Protocol package tests and schemas
+        run: bun run test:remote-protocol
+
+  native:
+    name: native (scripts + keyhelper)
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.10
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build-script tests
+        run: bun run test:scripts
 
       # The key helper's Swift side must agree with the TypeScript vectors (SAS, canonical JSON, pairing QR): an ad-hoc build runs
       # `selftest-vectors` and CI2 asserts all three vector files were checked, none skipped.
@@ -58,4 +129,66 @@ jobs:
           echo "$out"
           for f in agetor-derive.json agetor-canonical-json.json agetor-qr.json; do
             echo "$out" | grep -q "checked $f" || { echo "vector file $f was not checked"; exit 1; }
+          done
+
+  test:
+    name: test (${{ matrix.shard }}/4)
+    runs-on: macos-15
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.3.10
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      # Install tmux and JS dependencies concurrently (skipping Homebrew auto-update spikes).
+      - name: Install tmux and dependencies
+        run: |
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install tmux &
+          p_brew=$!
+          bun install --frozen-lockfile &
+          p_bun=$!
+          wait "$p_brew"
+          wait "$p_bun"
+
+      - name: Unit and integration tests (shard ${{ matrix.shard }}/4)
+        run: bun scripts/test-ci.ts --shard ${{ matrix.shard }}/4 --workers 4 --unit-timeout-ms 180000
+
+  # Required status check aggregator: branch protection pins `check`.
+  check:
+    name: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    needs: [typecheck, lint, remote-protocol, native, test]
+    steps:
+      - name: Verify all CI jobs passed
+        env:
+          R_TYPECHECK: ${{ needs.typecheck.result }}
+          R_LINT: ${{ needs.lint.result }}
+          R_PROTOCOL: ${{ needs.remote-protocol.result }}
+          R_NATIVE: ${{ needs.native.result }}
+          R_TEST: ${{ needs.test.result }}
+        run: |
+          echo "typecheck:       $R_TYPECHECK"
+          echo "lint:async:      $R_LINT"
+          echo "remote-protocol: $R_PROTOCOL"
+          echo "native:          $R_NATIVE"
+          echo "test:            $R_TEST"
+          for r in "$R_TYPECHECK" "$R_LINT" "$R_PROTOCOL" "$R_NATIVE" "$R_TEST"; do
+            if [ "$r" != "success" ]; then
+              echo "::error::One or more CI jobs did not succeed"
+              exit 1
+            fi
           done
