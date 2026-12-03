@@ -57,11 +57,25 @@ function cacheKey(scope: { dir: string; ref?: string | null }): string {
 // — e.g. the RunPanel and a New Task form both pointed at the same worktree
 // — renders its file list instantly from cache instead of refetching, and so
 // a scope change is deduped across every mounted consumer sharing that key.
+/** LRU cap on cached project/worktree file listings so switching across many
+ *  task worktrees does not retain hundreds of thousands of path strings. */
+const MAX_CACHED_SCOPES = 8;
 const cache = new Map<string, CacheEntry>();
 const inflight = new Map<string, Promise<FetchResult>>();
 // When each scope's listing last came back successfully — the freshness test
 // for a coalesced (focus) refresh of a multi-repository listing.
 const fetchedAt = new Map<string, number>();
+
+function setCachedEntry(key: string, entry: CacheEntry): void {
+  cache.delete(key);
+  cache.set(key, entry);
+  while (cache.size > MAX_CACHED_SCOPES) {
+    const oldest = cache.keys().next().value;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+    fetchedAt.delete(oldest);
+  }
+}
 
 /** Never throws into a render and never populates `cache` on failure — a
  *  down server or a bad `ref` must not coerce into a cached `{files: [],
@@ -162,7 +176,7 @@ export function useProjectFiles(scope: FileScope | null | undefined): {
         setLoading(false);
         return;
       }
-      cache.set(key, entry);
+      setCachedEntry(key, entry);
       setFiles(entry.files);
       setTruncated(entry.truncated);
       setError(null);
@@ -298,30 +312,37 @@ export async function loadMultiScopeListing(
   if (opts.awaitReady) await opts.awaitReady();
   if (!isCurrent()) return null;
   const maxAgeMs = opts.maxAgeMs ?? null;
+  // Every scope's last-known entry, taken before any worker runs: a sibling's
+  // successful listing can evict an entry from the bounded LRU before a later
+  // worker starts, and a failed scope must still fall back to it.
+  const snapshot = new Map(scopes.map((scope) => [scope, cache.get(cacheKey(scope))] as const));
   const results = await mapWithConcurrency(scopes, MULTI_SCOPE_CONCURRENCY, async (scope) => {
     const thisScope = { dir: scope.dir, ref: scope.ref };
     const key = cacheKey(thisScope);
-    if (!isCurrent()) return { scope, entry: null, error: null };
-    const cached = cache.get(key);
-    if (maxAgeMs !== null && cached && !inflight.has(key) && scopeListingIsFresh(thisScope, maxAgeMs)) {
-      return { scope, entry: cached, error: null };
+    // The snapshot is only the failure fallback; the freshness shortcut serves
+    // the live entry, which another consumer may have refreshed since.
+    const cached = snapshot.get(scope);
+    if (!isCurrent()) return { scope, entry: null, cached, error: null };
+    const current = cache.get(key);
+    if (maxAgeMs !== null && current && !inflight.has(key) && scopeListingIsFresh(thisScope, maxAgeMs)) {
+      return { scope, entry: current, cached, error: null };
     }
     const result = await fetchEntry(thisScope);
-    if (!result.error) cache.set(key, result.entry);
-    return { scope, entry: result.error ? null : result.entry, error: result.error };
+    if (!result.error) setCachedEntry(key, result.entry);
+    return { scope, entry: result.error ? null : result.entry, cached, error: result.error };
   });
   if (!isCurrent()) return null;
   const merged: string[] = [];
   let anyError: string | null = null;
   let anyTruncated = false;
-  for (const { scope, entry, error: err } of results) {
+  for (const { scope, entry, cached: priorCached, error: err } of results) {
     if (err || !entry) {
       if (err) anyError ??= err;
-      // Keep whatever this scope last cached so a transient failure doesn't
-      // blank a repository that was listing fine a moment ago.
-      const cached = cache.get(cacheKey(scope));
-      if (cached) merged.push(...cached.files.map((f) => `${scope.name}/${f}`));
-      if (cached?.truncated) anyTruncated = true;
+      // Keep whatever this scope last cached: the live entry if it survived,
+      // else the snapshot taken before the workers ran.
+      const fallback = cache.get(cacheKey(scope)) ?? priorCached;
+      if (fallback) merged.push(...fallback.files.map((f) => `${scope.name}/${f}`));
+      if (fallback?.truncated) anyTruncated = true;
       continue;
     }
     merged.push(...entry.files.map((f) => `${scope.name}/${f}`));

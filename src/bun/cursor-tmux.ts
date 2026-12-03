@@ -14,7 +14,12 @@ import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
 import { resolveTmuxBin, tmuxSocketArgs, spawnTmuxNewSession } from "./tmux-resolution.ts";
-import { createDeathProbe } from "./session-liveness.ts";
+import {
+  createAdaptiveDeathWatch,
+  createDeathProbe,
+  type AdaptiveDeathWatchHandle,
+} from "./session-liveness.ts";
+import { isControlSessionAlive, subscribeSessionGone } from "./tmux-control.ts";
 import { FX_USAGE_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } from "../shared/types.ts";
 import {
   DEATH_JSONL_QUIET_MS,
@@ -407,7 +412,7 @@ interface CursorSessionState {
   mapCtx: CursorMapCtx;
   watcher: FSWatcher | null;
   pollTimer: ReturnType<typeof setInterval> | null;
-  deathTimer: ReturnType<typeof setInterval> | null;
+  deathTimer: AdaptiveDeathWatchHandle | null;
   seenLineUuids: Set<string>;
   onChunk: ChunkHandler;
   onSessionId?: (id: string) => void;
@@ -432,7 +437,7 @@ const DEATH_GRACE_MS = 250;
 function disposeCursorState(state: CursorSessionState): void {
   if (state.watcher) { try { state.watcher.close(); } catch { /* noop */ } state.watcher = null; }
   if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
-  if (state.deathTimer) { clearInterval(state.deathTimer); state.deathTimer = null; }
+  if (state.deathTimer) { state.deathTimer.stop(); state.deathTimer = null; }
 }
 
 /** Read any bytes appended since `state.offset`, split into complete lines,
@@ -570,77 +575,69 @@ function startCursorTailer(state: CursorSessionState): Promise<number> {
     sessionName: state.sessionName,
     authoritative: sessionLiveness,
     resolvePid: panePidFor,
+    controlKnownAlive: isControlSessionAlive,
   });
   let misses = 0;
-  // Guards a tick against overlapping the previous one now that the
-  // authoritative probe is awaited (no timeout — an owner decision, see
-  // docs/plans/fix-task-details-load-delay.md §8): without it, a stalled
-  // tmux round-trip could let a second 400ms tick start concurrently and
-  // double-count a `wait` outcome. The decision logic itself is unchanged.
-  let tickInFlight = false;
-  state.deathTimer = setInterval(() => {
-    if (tickInFlight) return;
-    tickInFlight = true;
-    void (async () => {
-      try {
-        tryWatch();
-        // Compute the log-recency veto lazily — only a `gone` probe uses it.
-        const liveness = await probe.probe();
-        const outcome = deathTickOutcome({
-          liveness,
-          logFresh: liveness === "gone" && fileWrittenWithin(state.logPath, DEATH_JSONL_QUIET_MS),
-          misses,
-          threshold: DEATH_MISS_THRESHOLD,
-        });
-        if (outcome === "reset") { misses = 0; return; }
-        if (outcome === "wait") { misses++; return; }
-        // Session gone. Give the FS a beat to surface the final bytes, flush, then
-        // decide clean-exit vs death before resolving.
-        setTimeout(() => {
-          flushCursorLog(state);
-          // Flush a still-open thinking block ahead of the exit/death lines
-          // below so the transcript keeps wire order.
-          if (!state.resolved) flushCursorThinking(state.mapCtx, dedupedOnChunk(state));
-          // If the final flush surfaced a terminal event (`result`),
-          // resolveCursorDone already fired — this was an orderly finish, not a
-          // death, so don't emit the "session ended" sentinel.
-          if (!state.resolved) {
-            // Check the exit-code sidecar FIRST: its presence means the hosting
-            // shell ran to completion and wrote `echo $?` before the tmux
-            // session went away — a clean process exit, just one that happened
-            // not to end in a `result` event (e.g. cursor-agent errored out
-            // before printing one). That's an ordinary failed/succeeded run,
-            // not a death, so it must NOT get the session-died sentinel (which
-            // the orchestrator maps to `blocked`, not the normal
-            // running->ready/review flow).
-            const exitCode = readCursorExitCode(state.runId);
-            if (exitCode !== null) {
-              if (exitCode !== 0) {
-                state.onChunk("stderr", `cursor-agent exited with code ${exitCode}`);
-              }
-              resolveCursorDone(state, exitCode);
-              return;
+  state.deathTimer = createAdaptiveDeathWatch({
+    sessionName: state.sessionName,
+    pollMs: DEATH_POLL_MS,
+    controlKnownAlive: isControlSessionAlive,
+    subscribeSessionGone,
+    onTick: async () => {
+      tryWatch();
+      // Compute the log-recency veto lazily — only a `gone` probe uses it.
+      const liveness = await probe.probe();
+      const outcome = deathTickOutcome({
+        liveness,
+        logFresh: liveness === "gone" && fileWrittenWithin(state.logPath, DEATH_JSONL_QUIET_MS),
+        misses,
+        threshold: DEATH_MISS_THRESHOLD,
+      });
+      if (outcome === "reset") { misses = 0; return state.watcher ? "ok" : "fast"; }
+      if (outcome === "wait") { misses++; return "fast"; }
+      // Session gone. Give the FS a beat to surface the final bytes, flush, then
+      // decide clean-exit vs death before resolving.
+      state.deathTimer = null;
+      setTimeout(() => {
+        flushCursorLog(state);
+        // Flush a still-open thinking block ahead of the exit/death lines
+        // below so the transcript keeps wire order.
+        if (!state.resolved) flushCursorThinking(state.mapCtx, dedupedOnChunk(state));
+        // If the final flush surfaced a terminal event (`result`),
+        // resolveCursorDone already fired — this was an orderly finish, not a
+        // death, so don't emit the "session ended" sentinel.
+        if (!state.resolved) {
+          // Check the exit-code sidecar FIRST: its presence means the hosting
+          // shell ran to completion and wrote `echo $?` before the tmux
+          // session went away — a clean process exit, just one that happened
+          // not to end in a `result` event (e.g. cursor-agent errored out
+          // before printing one). That's an ordinary failed/succeeded run,
+          // not a death, so it must NOT get the session-died sentinel (which
+          // the orchestrator maps to `blocked`, not the normal
+          // running->ready/review flow).
+          const exitCode = readCursorExitCode(state.runId);
+          if (exitCode !== null) {
+            if (exitCode !== 0) {
+              state.onChunk("stderr", `cursor-agent exited with code ${exitCode}`);
             }
-            // No exitfile: the session vanished before the shell could write
-            // one — a genuine crash / external kill / tmux server death. Emit
-            // the shared sentinel so the orchestrator flips the card to
-            // `blocked` (via makeChunkHandler) and the user sees WHY the run
-            // stopped in the stream, instead of a silent drop to `ready`.
-            state.onChunk(
-              "status",
-              `${SESSION_DIED_STATUS_PREFIX}tmux session ${state.sessionName} ended unexpectedly — task blocked`,
-            );
+            resolveCursorDone(state, exitCode);
+            return;
           }
-          resolveCursorDone(state, state.lastCode ?? 1);
-        }, DEATH_GRACE_MS);
-        if (state.deathTimer) { clearInterval(state.deathTimer); state.deathTimer = null; }
-      } catch {
-        /* never crash the watch */
-      } finally {
-        tickInFlight = false;
-      }
-    })();
-  }, DEATH_POLL_MS);
+          // No exitfile: the session vanished before the shell could write
+          // one — a genuine crash / external kill / tmux server death. Emit
+          // the shared sentinel so the orchestrator flips the card to
+          // `blocked` (via makeChunkHandler) and the user sees WHY the run
+          // stopped in the stream, instead of a silent drop to `ready`.
+          state.onChunk(
+            "status",
+            `${SESSION_DIED_STATUS_PREFIX}tmux session ${state.sessionName} ended unexpectedly — task blocked`,
+          );
+        }
+        resolveCursorDone(state, state.lastCode ?? 1);
+      }, DEATH_GRACE_MS);
+      return "stop";
+    },
+  });
 
   return done;
 }

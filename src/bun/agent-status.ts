@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { TMUX_MISSING_REASON, type AgentKind, type ClaudeAccount, type Harness, type HarnessStatus } from "../shared/types.ts";
 import { opencodeMajor } from "../shared/opencode.ts";
@@ -123,17 +123,34 @@ async function probeVersion(bin: string, env: Record<string, string>): Promise<s
     env: { ...process.env, ...env },
   }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
 
-  const timer = setTimeout(() => {
-    try { proc.kill(); } catch { /* already gone */ }
-  }, VERSION_PROBE_TIMEOUT_MS);
-
-  try {
+  // The deadline bounds the whole probe, reads included: a grandchild that
+  // keeps the pipe open would otherwise hang the read (and every caller
+  // sharing this probe's in-flight promise) after the child is killed.
+  return withProbeDeadline(proc, async () => {
     const code = await proc.exited;
     if (code !== 0) return null;
     const out = await new Response(proc.stdout).text();
     return out.trim().split("\n")[0]?.trim() || null;
-  } catch {
-    return null;
+  });
+}
+
+/** Run `work` against `proc`, resolving `null` if it throws or the
+ *  `VERSION_PROBE_TIMEOUT_MS` deadline passes first; the child is killed at
+ *  the deadline. */
+async function withProbeDeadline<T>(
+  proc: { kill: () => void },
+  work: () => Promise<T | null>,
+): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      try { proc.kill(); } catch { /* already gone */ }
+      resolve(null);
+    }, VERSION_PROBE_TIMEOUT_MS);
+  });
+  const run = work().catch(() => null);
+  try {
+    return await Promise.race([run, deadline]);
   } finally {
     clearTimeout(timer);
   }
@@ -163,22 +180,14 @@ async function probeHelp(bin: string, env: Record<string, string>): Promise<stri
     env: { ...process.env, ...env },
   }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
 
-  const timer = setTimeout(() => {
-    try { proc.kill(); } catch { /* already gone */ }
-  }, VERSION_PROBE_TIMEOUT_MS);
-
-  try {
+  return withProbeDeadline(proc, async () => {
     await proc.exited;
     const [out, err] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
     ]);
     return `${out}\n${err}`;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  });
 }
 
 /**
@@ -405,6 +414,26 @@ type StatusProbeResult = {
 };
 
 const STATUS_CACHE_TTL_MS = 60_000;
+/** Disabled harnesses only need coarse background re-checks (5 min) unless
+ *  their binary changes on disk (`binStatKey`) or a caller asks for freshAuth. */
+const DISABLED_PROBE_TTL_MS = 5 * 60_000;
+function probeTtlFor(harness: Harness): number {
+  return harness.enabled ? STATUS_CACHE_TTL_MS : DISABLED_PROBE_TTL_MS;
+}
+function binStatKey(binPath: string): string {
+  try {
+    const st = statSync(binPath);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return "err";
+  }
+}
+function probeEnvKey(env: Record<string, string>): string {
+  const entries = Object.entries(env);
+  if (entries.length === 0) return "";
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify(entries);
+}
 const statusCache = new Map<string, { value: StatusProbeResult; expiresAt: number }>();
 
 /**
@@ -433,7 +462,7 @@ async function getCachedStatus(
     if (cached && cached.expiresAt > Date.now()) return cached.value;
   }
   const value = await probeStatus(path, env);
-  statusCache.set(key, { value, expiresAt: Date.now() + STATUS_CACHE_TTL_MS });
+  statusCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
   return value;
 }
 
@@ -450,7 +479,7 @@ export const CLAUDE_LOGIN_HINT =
 
 type ClaudeAuthResult = { loggedIn: boolean | null; authHelp: string | null };
 const CLAUDE_AUTH_UNKNOWN: ClaudeAuthResult = { loggedIn: null, authHelp: null };
-const claudeAuthCache = new Map<string, { value: ClaudeAuthResult; expiresAt: number }>();
+const claudeAuthCache = new Map<string, { value: ClaudeAuthResult; expiresAt: number; enabled: boolean }>();
 /** Per-key probe generation: only the latest probe started for a key may write
  *  its answer back, so a slow older probe can never overwrite a newer one. */
 const claudeAuthProbeGen = new Map<string, number>();
@@ -557,15 +586,16 @@ async function getCachedClaudeAuth(
   opts: { freshAuth?: boolean } | undefined,
 ): Promise<ClaudeAuthResult> {
   const key = claudeAuthKey(harness, path, env);
+  const enabled = harness.enabled !== false;
   if (!opts?.freshAuth) {
     const cached = claudeAuthCache.get(key);
-    if (cached && cached.expiresAt > Date.now()) return cached.value;
+    if (cached && cached.expiresAt > Date.now() && cached.enabled === enabled) return cached.value;
   }
   const gen = (claudeAuthProbeGen.get(key) ?? 0) + 1;
   claudeAuthProbeGen.set(key, gen);
   const value = await probeClaudeAuth(harness, path, env);
   if (claudeAuthProbeGen.get(key) === gen) {
-    claudeAuthCache.set(key, { value, expiresAt: Date.now() + STATUS_CACHE_TTL_MS });
+    claudeAuthCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness), enabled });
   }
   return value;
 }
@@ -580,7 +610,10 @@ export function peekClaudeLoggedIn(harness: Harness): boolean | null {
   const path = resolveBinPath(resolveBin(harness));
   if (!path) return null;
   const cached = claudeAuthCache.get(claudeAuthKey(harness, path, probeEnvFor(harness)));
-  return cached && cached.expiresAt > Date.now() ? cached.value.loggedIn : null;
+  const enabled = harness.enabled !== false;
+  return cached && cached.expiresAt > Date.now() && cached.enabled === enabled
+    ? cached.value.loggedIn
+    : null;
 }
 
 /**
@@ -620,7 +653,102 @@ export async function refreshClaudeAuth(
  * per minute is shared by all of them. `checkHarness` primes it from its own
  * `--version` probe, so the poll never costs a second spawn.
  */
-const versionCache = new Map<string, { value: string; expiresAt: number }>();
+const versionCache = new Map<string, { value: string; expiresAt: number; statKey: string; envKey: string }>();
+const versionInFlight = new Map<string, Promise<string | null>>();
+const helpCache = new Map<string, { value: string; expiresAt: number; statKey: string }>();
+const helpInFlight = new Map<string, Promise<string | null>>();
+
+/**
+ * Memoized `--version` lookup shared by `checkHarness` and `cachedCliVersion`.
+ * Keyed by `${harness.id}:${binPath}` and validated against the binary's
+ * `(mtimeMs, size)` and probe env so an on-disk CLI upgrade or env change
+ * invalidates immediately while repeated polls spawn zero child processes.
+ */
+async function getCachedVersion(
+  harness: Harness,
+  binPath: string,
+  env: Record<string, string>,
+  opts?: { fallbackToStale?: boolean; fresh?: boolean },
+): Promise<string | null> {
+  const key = `${harness.id}:${binPath}`;
+  const statKey = binStatKey(binPath);
+  const envKey = probeEnvKey(env);
+  const hit = versionCache.get(key);
+  // `fresh` skips the read (a run-minting gate must judge the CLI installed
+  // now, and a version-manager shim can switch versions without its own
+  // mtime/size changing) but still refreshes the entry for the polls.
+  if (!opts?.fresh && hit && hit.expiresAt > Date.now() && hit.statKey === statKey && hit.envKey === envKey) {
+    return hit.value;
+  }
+  const flightKey = `${key}:${statKey}:${envKey}`;
+  // Ordinary polls share an in-flight probe; a fresh one never joins it (it
+  // may have started before the upgrade the caller must see) and never
+  // replaces it as the shared one.
+  const existing = opts?.fresh ? undefined : versionInFlight.get(flightKey);
+  if (existing) {
+    const res = await existing;
+    return res ?? (opts?.fallbackToStale ? (hit?.value ?? null) : null);
+  }
+  const p = (async () => {
+    const value = await probeVersion(binPath, env);
+    if (value !== null) {
+      versionCache.set(key, {
+        value,
+        expiresAt: Date.now() + probeTtlFor(harness),
+        statKey,
+        envKey,
+      });
+    }
+    return value;
+  })();
+  if (!opts?.fresh) {
+    const shared = p.finally(() => {
+      if (versionInFlight.get(flightKey) === shared) versionInFlight.delete(flightKey);
+    });
+    versionInFlight.set(flightKey, shared);
+    // Callers that join `shared` see a rejection themselves; this copy alone
+    // must not surface as unhandled when nobody joins.
+    shared.catch(() => {});
+  }
+  const value = await p;
+  if (value !== null) return value;
+  return opts?.fallbackToStale ? (hit?.value ?? null) : null;
+}
+
+/**
+ * Memoized `--help` probe for fx's wrong-binary identity check, keyed by the
+ * probe env too (like the version cache). Invalidated immediately when the
+ * binary's `(mtimeMs, size)` changes on disk.
+ */
+async function getCachedHelp(
+  harness: Harness,
+  binPath: string,
+  env: Record<string, string>,
+): Promise<string | null> {
+  const key = `${harness.id}:${binPath}:${probeEnvKey(env)}`;
+  const statKey = binStatKey(binPath);
+  const hit = helpCache.get(key);
+  if (hit && hit.expiresAt > Date.now() && hit.statKey === statKey) {
+    return hit.value;
+  }
+  const flightKey = `${key}:${statKey}`;
+  const existing = helpInFlight.get(flightKey);
+  if (existing) return existing;
+  const p = (async () => {
+    const value = await probeHelp(binPath, env);
+    // Never cache failed/timed-out help probes so checkHarness retries on the
+    // next call. `probeHelp` joins stdout and stderr with a newline, so an
+    // empty answer is whitespace, not "": test the trimmed text.
+    if (value !== null && value.trim().length > 0) {
+      helpCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness), statKey });
+    }
+    return value;
+  })().finally(() => {
+    helpInFlight.delete(flightKey);
+  });
+  helpInFlight.set(flightKey, p);
+  return p;
+}
 
 /**
  * The env a status/version probe runs with: the harness's spawn env, plus —
@@ -659,15 +787,7 @@ export function peekCachedCliVersion(harness: Harness): string | null {
 export async function cachedCliVersion(harness: Harness): Promise<string | null> {
   const path = resolveBinPath(resolveBin(harness));
   if (!path) return null;
-  const key = `${harness.id}:${path}`;
-  const hit = versionCache.get(key);
-  if (hit && hit.expiresAt > Date.now()) return hit.value;
-  const value = await probeVersion(path, probeEnvFor(harness));
-  if (value !== null) {
-    versionCache.set(key, { value, expiresAt: Date.now() + STATUS_CACHE_TTL_MS });
-    return value;
-  }
-  return hit?.value ?? null;
+  return getCachedVersion(harness, path, probeEnvFor(harness), { fallbackToStale: true });
 }
 
 type CommandOutput = { code: number; stdout: string; stderr: string };
@@ -798,7 +918,7 @@ async function getCachedOpencodeAuth(
   const cached = authCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
   const value = await probeOpencodeAuth(path, env, version);
-  authCache.set(key, { value, expiresAt: Date.now() + STATUS_CACHE_TTL_MS });
+  authCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
   return value;
 }
 
@@ -899,8 +1019,17 @@ async function claudeAccountFields(
  * to `STATUS_CACHE_TTL_MS` — self-healing on the next post-expiry poll, and
  * never hit by `startTask` itself since that call always passes
  * `freshAuth: true`.
+ *
+ * `opts.freshVersion` (implied by `freshAuth`) bypasses the memoized
+ * `--version` for this call. The per-model CLI floor (`minCliVersionError`)
+ * passes it at every run-minting seam, so a Start or follow-up right after a
+ * CLI upgrade is judged against the version installed now, as it was before
+ * the version cache existed.
  */
-export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolean }): Promise<HarnessStatus> {
+export async function checkHarness(
+  harness: Harness,
+  opts?: { freshAuth?: boolean; freshVersion?: boolean },
+): Promise<HarnessStatus> {
   const bin = resolveBin(harness);
   const path = resolveBinPath(bin);
   const accountFields = await claudeAccountFields(harness);
@@ -949,10 +1078,11 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
 
   const env = probeEnvFor(harness);
   // Started now, awaited below: the OpenCode credential probe overlaps it.
-  const versionProbe = probeVersion(path, env);
+  const versionProbe = getCachedVersion(harness, path, env, {
+    fresh: opts?.freshAuth === true || opts?.freshVersion === true,
+  });
   const authProbe = harness.kind === "opencode" ? getCachedOpencodeAuth(harness, path, env, versionProbe) : null;
   const version = await versionProbe;
-  if (version !== null) versionCache.set(`${harness.id}:${path}`, { value: version, expiresAt: Date.now() + STATUS_CACHE_TTL_MS });
 
   // fx-only pre-flight auth state. `available: true` regardless — the binary
   // IS installed and IS Vercel's fx; being logged out is a separate state
@@ -995,7 +1125,7 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
     // costing an extra ~2s worst-case per fx check (3 sequential 2s-budget
     // probes vs. version's 2s + max(help, status)'s 2s = 4s total).
     const [helpOutput, status] = await Promise.all([
-      probeHelp(path, env),
+      getCachedHelp(harness, path, env),
       getCachedStatus(harness, path, env, opts),
     ]);
     const looksLikeFx = helpOutput?.toLowerCase().includes(FX_HELP_MARKER) ?? false;
@@ -1083,6 +1213,9 @@ export const __testing = {
     claudeAuthCache.clear();
     claudeAuthProbeGen.clear();
     versionCache.clear();
+    versionInFlight.clear();
+    helpCache.clear();
+    helpInFlight.clear();
     authCache.clear();
   },
 };

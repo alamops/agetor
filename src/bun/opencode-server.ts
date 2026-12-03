@@ -20,6 +20,7 @@ import { registerLogSecret } from "./core-log.ts";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
 import { resolveTmuxBin, tmuxSocketArgs, ensureDisclaimedServer, tmuxEnv } from "./tmux-resolution.ts";
+import { notifyTmuxServerLive, runViaTmuxControlClient } from "./tmux-control.ts";
 import { SCRUBBED_ENV_KEYS, childEnv, coreSpawn, coreSpawnSync } from "./core-spawn.ts";
 import { openReadNoFollow } from "./no-follow.ts";
 import {
@@ -602,8 +603,37 @@ async function runBounded(
 }
 
 async function tmuxQuery(args: string[]): Promise<BoundedResult> {
+  const deadline = Date.now() + tmuxTimeoutMs;
+  const viaControl = await runViaTmuxControlClient(args, { deadlineMs: deadline });
+  if (viaControl !== null) {
+    if (viaControl.timedOut) {
+      return {
+        code: null,
+        stdout: "",
+        stderr: `tmux timed out after ${tmuxTimeoutMs} ms`,
+        timedOut: true,
+      };
+    }
+    return {
+      code: viaControl.ok ? 0 : 1,
+      stdout: viaControl.stdout,
+      stderr: viaControl.stderr,
+      timedOut: false,
+    };
+  }
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    return {
+      code: null,
+      stdout: "",
+      stderr: `tmux timed out after ${tmuxTimeoutMs} ms`,
+      timedOut: true,
+    };
+  }
   const bin = resolveTmuxBin();
-  return runBounded([bin, ...tmuxSocketArgs(), ...args], tmuxTimeoutMs, tmuxEnv(bin));
+  const res = await runBounded([bin, ...tmuxSocketArgs(), ...args], remaining, tmuxEnv(bin));
+  if (res.code === 0) notifyTmuxServerLive();
+  return res;
 }
 
 /** `tmux new-session` (the server launch), bounded and killable. The shared
@@ -632,6 +662,11 @@ async function tmuxNewSession(args: string[]): Promise<{ status: number | null; 
   if (left <= 0) return { status: null, stderr: "tmux new-session timed out (disclaimed server not ready)" };
   const bin = resolveTmuxBin();
   const res = await runBounded([bin, ...args], left, tmuxEnv(bin));
+  if (res.code === 0) {
+    const sIdx = args.indexOf("-s");
+    const created = sIdx >= 0 && sIdx + 1 < args.length ? args[sIdx + 1] : undefined;
+    notifyTmuxServerLive(created);
+  }
   return { status: res.code, stderr: res.stderr };
 }
 

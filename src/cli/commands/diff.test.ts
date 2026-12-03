@@ -210,7 +210,7 @@ test("one repository's failing diff doesn't hide its siblings; the command exits
     ]);
     expect(process.exitCode).toBe(1);
   } finally {
-    process.exitCode = before;
+    process.exitCode = before ?? 0;
   }
 });
 

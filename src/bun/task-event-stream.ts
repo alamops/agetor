@@ -22,7 +22,7 @@ import {
   type TaskEventsReplayMeta,
 } from "../shared/types.ts";
 import { runs } from "./db-async.ts";
-import { subscribe } from "./orchestrator.ts";
+import { subscribeTask } from "./orchestrator.ts";
 
 export interface TaskEventStreamSink {
   /** The replay-meta frame: sent once, before the replayed rows. */
@@ -94,8 +94,7 @@ export function openTaskEventStream(
     }
     send(e);
   };
-  const unsubscribe = subscribe((e) => {
-    if (e.taskId !== taskId) return;
+  const unsubscribe = subscribeTask(taskId, (e) => {
     if (buffer) buffer.push(e);
     else sendLive(e);
   });
@@ -104,6 +103,7 @@ export function openTaskEventStream(
     if (closed) return;
     closed = true;
     buffer = null;
+    replayedHashes.clear();
     unsubscribe();
   };
 

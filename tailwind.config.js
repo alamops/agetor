@@ -107,8 +107,8 @@ export default {
         // selection ring for as long as the animation ran. The element pairs
         // this with `outline outline-2` so there's an outline to animate.
         "pipeline-pulse": {
-          "0%, 100%": { outlineColor: "hsl(var(--info) / 0.55)", outlineOffset: "0px" },
-          "50%":      { outlineColor: "hsl(var(--info) / 0)",    outlineOffset: "6px" },
+          "0%, 100%": { outlineColor: "hsl(var(--info) / 0.65)", outlineOffset: "2px" },
+          "50%":      { outlineColor: "hsl(var(--info) / 0.15)", outlineOffset: "2px" },
         },
         // Pipelines canvas: animated "marching ants" dash offset for an
         // in-flight edge (a step currently handing off to the next one).

@@ -453,9 +453,16 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
 
   useEffect(() => {
     const id = setInterval(() => {
-      if (!fetchingRef.current) void load();
+      if (!document.hidden && !fetchingRef.current) void load();
     }, 2000);
-    return () => clearInterval(id);
+    const onVisible = () => {
+      if (!document.hidden && !fetchingRef.current) void load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [load]);
 
   const run = task?.pipelineRun ?? null;

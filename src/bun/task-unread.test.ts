@@ -680,3 +680,44 @@ test("GET /tasks and GET /tasks/:id include hasAssistantMessages as a boolean, f
     db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
   }
 });
+
+test("rapid assistant chunks coalesce noteAssistantEvent writes and POST /tasks/:id/seen flushes before marking seen", async () => {
+  const { __dispatchChunkForTest } = await import("./orchestrator.ts");
+  const { spyOn } = await import("bun:test");
+  const { getDbRpc } = await import("./db-rpc.ts");
+
+  const taskId = randomUUID();
+  tasks.insert(makeTaskRow(taskId));
+  const runId = makeRun(taskId);
+  const rpc = getDbRpc();
+  let noteCalls = 0;
+  const realCall = rpc.call.bind(rpc);
+  const spy = spyOn(rpc, "call").mockImplementation(((m: string, meth: string, a: unknown[]) => {
+    if (m === "tasks" && meth === "noteAssistantEvent") noteCalls++;
+    return realCall(m, meth, a);
+  }) as never);
+  try {
+    // First assistant chunk writes immediately (0 ms unread dot latency);
+    // rapid follow-up chunks within the coalesce window buffer in memory.
+    await __dispatchChunkForTest(runId, taskId, "claude-code", "assistant", "chunk-1");
+    await __dispatchChunkForTest(runId, taskId, "claude-code", "assistant", "chunk-2");
+    await __dispatchChunkForTest(runId, taskId, "claude-code", "assistant", "chunk-3");
+    expect(noteCalls).toBe(1);
+    expect(tasks.get(taskId)?.unread).toBe(true);
+
+    // Marking seen flushes the buffered highest eventId BEFORE markSeen so the
+    // task is genuinely caught up (no stale flush re-marking it unread later).
+    const seenRes = await call(`/tasks/${taskId}/seen`, { method: "POST" });
+    expect(seenRes.status).toBe(200);
+    expect(((await seenRes.json()) as Task).unread).toBe(false);
+    expect(noteCalls).toBe(2);
+
+    // The very next assistant chunk after markSeen writes immediately again.
+    await __dispatchChunkForTest(runId, taskId, "claude-code", "assistant", "chunk-4");
+    expect(noteCalls).toBe(3);
+    expect(tasks.get(taskId)?.unread).toBe(true);
+  } finally {
+    spy.mockRestore();
+    db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
+  }
+});

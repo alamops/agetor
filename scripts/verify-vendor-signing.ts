@@ -111,8 +111,10 @@ async function collectCodeObjects(dir: string): Promise<string[]> {
 }
 
 /**
- * Whether the key helper's signing checks are skipped: a local build whose helper carries no embedded profile was built ad hoc by design
- * (build-keyhelper.ts needs ELECTROBUN_DEVELOPER_ID and AGETOR_KEYHELPER_PROFILE together). A release always checks it.
+ * Whether the key helper's EXTRA checks (profile, entitlements, same identity as the notifier) are skipped: a local build whose helper
+ * carries no embedded profile was signed with Developer ID and no profile by design (build-keyhelper.ts needs AGETOR_KEYHELPER_PROFILE for
+ * the rest). The generic Developer ID + runtime + timestamp checks still run on it, because notarization rejects anything less. A release
+ * always runs every check.
  */
 export function shouldSkipKeyHelper(f: { requireDeveloperId: boolean; helperHasProfile: boolean }): boolean {
   return !f.requireDeveloperId && !f.helperHasProfile;
@@ -166,20 +168,19 @@ export async function verifyVendorSigning(
   }
 
   const keyHelper = path.join(VENDOR_DIR, "keyhelper", "AgetorKeyHelper.app");
-  // The key helper is built signed only when BOTH ELECTROBUN_DEVELOPER_ID and AGETOR_KEYHELPER_PROFILE are set (build-keyhelper.ts falls
-  // back to an ad-hoc helper otherwise). A local build with a Developer ID but no profile therefore has an ad-hoc helper by design: it is
-  // not checked, exactly as an ad-hoc build is not. A release (requireDeveloperId) always checks it.
+  // The key helper carries its profile and entitlements only when BOTH ELECTROBUN_DEVELOPER_ID and AGETOR_KEYHELPER_PROFILE are set. With
+  // a Developer ID and no profile, build-keyhelper.ts still signs it with Developer ID + runtime + timestamp, so the generic checks below
+  // always cover it (an ad-hoc helper here is exactly what notarization rejects after a full build); only the profile-specific checks are
+  // skipped on a local build. A release (requireDeveloperId) runs them all.
   const skipKeyHelper = shouldSkipKeyHelper({
     requireDeveloperId: opts.requireDeveloperId === true,
     helperHasProfile: existsSync(path.join(keyHelper, "Contents", "embedded.provisionprofile")),
   });
   if (skipKeyHelper && existsSync(keyHelper)) {
-    console.log(`${tag} key helper was built ad hoc (no AGETOR_KEYHELPER_PROFILE) — skipping its signing checks (local build)`);
+    console.log(`${tag} key helper has no profile (no AGETOR_KEYHELPER_PROFILE) — skipping its profile checks (local build; it cannot pair)`);
   }
-  const keyHelperRoot = path.join(VENDOR_DIR, "keyhelper") + path.sep;
 
-  const allTargets = await collectCodeObjects(VENDOR_DIR);
-  const targets = skipKeyHelper ? allTargets.filter((t) => !t.startsWith(keyHelperRoot)) : allTargets;
+  const targets = await collectCodeObjects(VENDOR_DIR);
   const problems: string[] = [];
 
   for (const target of targets) {

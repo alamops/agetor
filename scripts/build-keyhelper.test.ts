@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { fillEntitlements, parseTeamId, teamIdFromIdentity } from "./build-keyhelper.ts";
+import { fillEntitlements, keyHelperSigningMode, parseTeamId, teamIdFromIdentity } from "./build-keyhelper.ts";
 
 const REPO = path.resolve(import.meta.dir, "..");
 const hasSwiftc = process.platform === "darwin" && Bun.which("xcrun") !== null;
@@ -20,12 +20,31 @@ describe("build-keyhelper helpers", () => {
   });
   test("fillEntitlements fills every placeholder and refuses a bad team id", () => {
     const filled = fillEntitlements(
-      "<string>__TEAM_ID__.sh.alamops.agetor.keyhelper</string><string>__TEAM_ID__</string>",
+      "<string>__TEAM_ID__.dev.agetor.mac.keyhelper</string><string>__TEAM_ID__</string>",
       "ABCDE12345",
     );
-    expect(filled).toBe("<string>ABCDE12345.sh.alamops.agetor.keyhelper</string><string>ABCDE12345</string>");
+    expect(filled).toBe("<string>ABCDE12345.dev.agetor.mac.keyhelper</string><string>ABCDE12345</string>");
     expect(() => fillEntitlements("__TEAM_ID__", "x")).toThrow();
     expect(() => fillEntitlements("__TEAM_ID__", "ABCDE1234</string>")).toThrow();
+  });
+});
+
+describe("keyHelperSigningMode", () => {
+  const base = { forceAdhoc: false, hasProfile: false, hasDevId: false, requireProfile: false };
+  test("profile + identity sign for real; an identity alone signs Developer ID without a profile; nothing is ad hoc", () => {
+    expect(keyHelperSigningMode({ ...base, hasProfile: true, hasDevId: true })).toBe("signed");
+    // The notarization failure this guards against: a Developer ID build with no profile used to ship an ad-hoc helper.
+    expect(keyHelperSigningMode({ ...base, hasDevId: true })).toBe("devid");
+    expect(keyHelperSigningMode({ ...base, hasProfile: true })).toBe("adhoc");
+    expect(keyHelperSigningMode(base)).toBe("adhoc");
+    expect(keyHelperSigningMode({ ...base, forceAdhoc: true, hasProfile: true, hasDevId: true })).toBe("adhoc");
+  });
+  test("a release (requireProfile) refuses anything short of a profile-signed helper", () => {
+    expect(keyHelperSigningMode({ ...base, requireProfile: true, hasProfile: true, hasDevId: true })).toBe("signed");
+    for (const f of [{ hasDevId: true }, { hasProfile: true }, {}, { forceAdhoc: true, hasProfile: true, hasDevId: true }]) {
+      const r = keyHelperSigningMode({ ...base, ...f, requireProfile: true });
+      expect(typeof r === "object" && r.error.includes("AGETOR_KEYHELPER_PROFILE")).toBe(true);
+    }
   });
 });
 

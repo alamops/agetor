@@ -67,23 +67,108 @@ async function runProbe(
   env?: Record<string, string>,
   timeoutMs = 3_000,
 ): Promise<{ ok: boolean; stdout: string }> {
+  let proc: Subprocess<"ignore", "pipe", "ignore"> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
     // coreSpawn: the probed CLI (or anything earlier on PATH) is
     // agent-plantable, so it must not inherit Agetor's macOS identity (P2/P3).
-    const proc = coreSpawn(cmd, {
+    proc = coreSpawn(cmd, {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "ignore",
       ...(env ? { env: { ...process.env, ...env } } : {}),
     }) as Subprocess<"ignore", "pipe", "ignore">;
-    const timer = setTimeout(() => { try { proc.kill(); } catch { /* already exited */ } }, timeoutMs);
-    const stdout = await new Response(proc.stdout).text();
-    await proc.exited;
-    clearTimeout(timer);
-    return { ok: proc.exitCode === 0, stdout };
+    reader = proc.stdout.getReader();
+    const readStdout = async (): Promise<string> => {
+      const decoder = new TextDecoder();
+      let out = "";
+      try {
+        while (true) {
+          const { done, value } = await reader!.read();
+          if (done) break;
+          if (value) out += decoder.decode(value, { stream: true });
+        }
+        out += decoder.decode();
+        return out;
+      } catch {
+        return out;
+      } finally {
+        try { reader?.releaseLock(); } catch { /* already released */ }
+      }
+    };
+    // Clear SIGKILL escalation only once the child actually exits (never in
+    // `finally` on timeout, which would cancel escalation before it fires).
+    void proc.exited.finally(() => {
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+    });
+    let timedOut = false;
+    const timeoutPromise = new Promise<null>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        try { proc?.kill(); } catch { /* already exited */ }
+        // Escalate to SIGKILL if the child ignores SIGTERM so periodic
+        // discovery never leaves hung Node/CLI processes behind.
+        // Arm only while the child is still running: if it already exited
+        // (a grandchild holding stdout kept the read open), `proc.exited`'s
+        // cleanup has run and nothing would clear this timer.
+        if (proc?.exitCode === null && proc.signalCode === null) {
+          killTimer = setTimeout(() => {
+            killTimer = undefined;
+            try { proc?.kill("SIGKILL"); } catch { /* already exited */ }
+          }, 500);
+          killTimer.unref?.();
+        }
+        void reader?.cancel().catch(() => {});
+        resolve(null);
+      }, timeoutMs);
+    });
+    const completed = Promise.all([
+      readStdout(),
+      proc.exited,
+    ]).then(([stdout, code]) => ({ stdout, code }));
+    // Prevent an unhandled rejection if `completed` settles after timeout.
+    void completed.catch(() => {});
+    const res = await Promise.race([completed, timeoutPromise]);
+    if (timedOut || res === null) return { ok: false, stdout: "" };
+    return { ok: res.code === 0, stdout: res.stdout };
   } catch {
+    void reader?.cancel().catch(() => {});
+    try { reader?.releaseLock(); } catch { /* already released */ }
     return { ok: false, stdout: "" };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
+}
+
+/** Max concurrent CLI model-discovery probes in a single sweep so boot and
+ *  periodic refreshes don't spike CPU by booting 8-12 Node CLIs at once. */
+const DISCOVERY_CONCURRENCY = 2;
+
+async function mapSettledWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<PromiseSettledResult<R>[]> {
+  const results = new Array<PromiseSettledResult<R>>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (true) {
+      const idx = next++;
+      if (idx >= items.length) return;
+      try {
+        results[idx] = { status: "fulfilled", value: await fn(items[idx]!, idx) };
+      } catch (reason) {
+        results[idx] = { status: "rejected", reason };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }
 
 /**
@@ -1565,19 +1650,21 @@ async function runRefresh(opts?: RefreshOptions): Promise<void> {
     // single rejection would strand every OTHER kind's cache (they'd never
     // get set, staying whatever they were before — empty on first boot)
     // even though only one kind actually failed.
-    const results = await Promise.allSettled([
-      discoverCodex(),
-      discoverClaude(kindTargets["claude-code"]),
-      discoverCursor(),
-      discoverGemini(),
-      discoverFx(),
-      discoverAntigravity(opts?.background === true),
-      discoverOpencode(),
-      discoverCopilot(kindTargets.copilot?.env, kindTargets.copilot?.bin, kindTargets.copilot?.cwd, kindTargets.copilot?.skip),
-    ]);
-    // Index-aligned with the discoverer list above — append to both together.
+    // Index-aligned with the discoverer list below — append to both together.
     const kinds: AgentKind[] = ["codex", "claude-code", "cursor", "gemini", "fx", "antigravity", "opencode", "copilot"];
+    const kindTasks: Array<() => Promise<DiscoveredModel[]>> = [
+      () => (kindTargets.codex?.skip ? Promise.resolve([]) : discoverCodex()),
+      () => discoverClaude(kindTargets["claude-code"]),
+      () => (kindTargets.cursor?.skip ? Promise.resolve([]) : discoverCursor()),
+      () => (kindTargets.gemini?.skip ? Promise.resolve([]) : discoverGemini()),
+      () => (kindTargets.fx?.skip ? Promise.resolve([]) : discoverFx()),
+      () => discoverAntigravity(opts?.background === true),
+      () => (kindTargets.opencode?.skip ? Promise.resolve([]) : discoverOpencode()),
+      () => discoverCopilot(kindTargets.copilot?.env, kindTargets.copilot?.bin, kindTargets.copilot?.cwd, kindTargets.copilot?.skip),
+    ];
+    const results = await mapSettledWithConcurrency(kindTasks, DISCOVERY_CONCURRENCY, (run) => run());
     results.forEach((result, i) => {
+      if (kindTargets[kinds[i]!]?.skip) return;
       commitDiscovery({ scope: "kind", kind: kinds[i]! }, result.status === "fulfilled" ? result.value : []);
     });
 
@@ -1598,12 +1685,14 @@ async function runRefresh(opts?: RefreshOptions): Promise<void> {
       // instead of spawning the CLI a second time for what would be an
       // identical probe. Both fx and codex apply now (code-review finding
       // #4) — dispatched by `target.kind` (defaults to `"fx"`).
-      const targetResults = await Promise.allSettled(
-        targets.map((target) => {
+      const targetResults = await mapSettledWithConcurrency(
+        targets,
+        DISCOVERY_CONCURRENCY,
+        (target) => {
           const kind = target.kind ?? "fx";
           if (isBuiltinLikeTarget(target)) return Promise.resolve(cache.get(kind) ?? []);
           return discoverHarnessKind(kind, target.env, target.bin);
-        }),
+        },
       );
       const seen = new Set<string>();
       targets.forEach((target, i) => {

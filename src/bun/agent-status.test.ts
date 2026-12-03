@@ -1172,6 +1172,22 @@ describe("cachedCliVersion", () => {
     expect(versionCalls()).toBe(1);
   });
 
+  test("the probe deadline bounds the stdout read: a grandchild holding the pipe open can't stall it or later callers", async () => {
+    // The CLI exits at once, but its background child keeps stdout open, so a
+    // read bounded only by the child's exit would wait the full 20 s.
+    const bin = path.join(dir, "held-pipe");
+    writeFileSync(bin, "#!/bin/sh\necho 9.9.9\nsleep 20 &\nexit 0\n", { mode: 0o755 });
+    const harness = opencodeHarness(bin, "held-pipe");
+    const started = Date.now();
+    expect(await cachedCliVersion(harness)).toBeNull();
+    expect(Date.now() - started).toBeLessThan(5_000);
+    // The stalled probe left no in-flight entry behind: the next caller starts
+    // its own probe and is bounded the same way.
+    const again = Date.now();
+    expect(await cachedCliVersion(harness)).toBeNull();
+    expect(Date.now() - again).toBeLessThan(5_000);
+  }, 15_000);
+
   test("a missing binary or a failed probe is null and not cached", async () => {
     expect(await cachedCliVersion(opencodeHarness("definitely-not-a-real-binary-xyz123"))).toBeNull();
     const bin = path.join(dir, "flaky");
@@ -1445,5 +1461,63 @@ describe("Antigravity sign-in hint", () => {
     expect(key.authHelp).toBeNull();
     const enterprise = await checkHarness(agy({ home: tmpdir(), env: { AGY_ADC_AUTH: "true" } }));
     expect(enterprise.authHelp).toBeNull();
+  });
+});
+
+describe("checkHarness version and help probe caching", () => {
+  test("memoizes --version and fx --help within TTL and invalidates immediately when the binary changes on disk", async () => {
+    sandbox = mkdtempSync(path.join(tmpdir(), "agetor-agent-status-cache-"));
+    const log = path.join(sandbox, "calls.log");
+    const bin = path.join(sandbox, "fx");
+    const writeStub = (ver: string) => {
+      writeFileSync(
+        bin,
+        `#!/bin/sh\necho "$1" >> "${log}"\nif [ "$1" = "--version" ]; then echo "${ver}"; exit 0; fi\nif [ "$1" = "--help" ]; then echo "Fast coding agent"; exit 0; fi\nexit 1\n`,
+        { mode: 0o755 },
+      );
+    };
+    writeStub("0.0.15");
+    const h: Harness = {
+      id: "fx-cache-test", kind: "fx", label: "fx", isBuiltin: false, home: null, bin, env: {}, enabled: true,
+    };
+
+    const first = await checkHarness(h);
+    const second = await checkHarness(h);
+    expect(first.version).toBe("0.0.15");
+    expect(second.version).toBe("0.0.15");
+    const callsAfterTwo = readFileSync(log, "utf8").trim().split("\n");
+    expect(callsAfterTwo.filter((l) => l === "--version")).toHaveLength(1);
+    expect(callsAfterTwo.filter((l) => l === "--help")).toHaveLength(1);
+
+    // Replacing the binary on disk (size/mtime changes) immediately invalidates
+    // both caches without waiting out the 60s TTL.
+    writeStub("0.0.16-upgraded");
+    const third = await checkHarness(h);
+    expect(third.version).toBe("0.0.16-upgraded");
+    const callsAfterUpgrade = readFileSync(log, "utf8").trim().split("\n");
+    expect(callsAfterUpgrade.filter((l) => l === "--version")).toHaveLength(2);
+    expect(callsAfterUpgrade.filter((l) => l === "--help")).toHaveLength(2);
+  });
+
+  test("disabled harnesses keep cached --version for 5 minutes instead of 60s", async () => {
+    sandbox = mkdtempSync(path.join(tmpdir(), "agetor-agent-status-disabled-"));
+    const log = path.join(sandbox, "calls.log");
+    const bin = path.join(sandbox, "codex");
+    writeFileSync(bin, `#!/bin/sh\necho "$1" >> "${log}"\necho "codex 1.0.0"\n`, { mode: 0o755 });
+    const h: Harness = {
+      id: "codex-disabled-test", kind: "codex", label: "codex", isBuiltin: false, home: null, bin, env: {}, enabled: false,
+    };
+
+    await checkHarness(h);
+    setSystemTime(new Date(Date.now() + 90_000));
+    try {
+      await checkHarness(h);
+      expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(1);
+      setSystemTime(new Date(Date.now() + 5 * 60_000 + 1_000));
+      await checkHarness(h);
+      expect(readFileSync(log, "utf8").trim().split("\n")).toHaveLength(2);
+    } finally {
+      setSystemTime();
+    }
   });
 });

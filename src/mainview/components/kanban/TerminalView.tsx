@@ -123,7 +123,7 @@ function TerminalPane({
     const term = new Terminal({
       fontFamily: TERMINAL_FONT_FAMILY,
       fontSize: terminalFontSize(fontSizePercentRef.current),
-      cursorBlink: true,
+      cursorBlink: visible,
       theme: resolvedRef.current === "light" ? XTERM_THEME_LIGHT : XTERM_THEME_DARK,
       scrollback: 5000,
       // Treat the macOS Option key as Meta so Alt-prefixed bindings work
@@ -228,15 +228,21 @@ function TerminalPane({
       return false; // handled — don't let xterm emit its own variant
     });
 
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
     const ro = new ResizeObserver(() => {
-      try { fit.fit(); } catch { /* not visible yet */ }
-      sendResize();
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null;
+        try { fit.fit(); } catch { /* not visible yet */ }
+        sendResize();
+      }, 80);
     });
     ro.observe(host);
 
     return () => {
       disposed = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (resizeTimer) clearTimeout(resizeTimer);
       dataSub.dispose();
       ro.disconnect();
       if (ws) {
@@ -291,10 +297,11 @@ function TerminalPane({
     return () => cancelAnimationFrame(id);
   }, [fontSizePercent]);
 
-  // Refit + focus when this pane becomes the active one (its size is stable
-  // because the host is absolutely positioned, but the fit on a freshly-shown
-  // pane keeps cols/rows exact).
+  // Toggle cursor blink with visibility (so hidden tabs don't run continuous
+  // blink timers/repaints) and refit + focus when becoming active.
   useEffect(() => {
+    const term = termRef.current;
+    if (term) term.options.cursorBlink = visible;
     if (!visible) return;
     const id = requestAnimationFrame(() => {
       try { fitRef.current?.fit(); } catch { /* ignore */ }

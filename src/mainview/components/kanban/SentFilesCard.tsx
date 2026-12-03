@@ -11,7 +11,7 @@
 // missing so a repeat click skips the round trip) vs. any other failure
 // (`AttachmentOpenErrorDialog` — the OS declined, headless 501, a network
 // error — none of which mean the file is actually gone).
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import { FileImage, FileWarning, ImageOff, MoreHorizontal, Paperclip } from "lucide-react";
 import { api, ApiError } from "@/lib/api";
 import { iconForRef } from "@/lib/file-icons";
@@ -183,7 +183,7 @@ function Tile({
   );
 }
 
-export function SentFilesCard({ call, result, taskId }: SentFilesCardProps) {
+export const SentFilesCard = memo(function SentFilesCard({ call, result, taskId }: SentFilesCardProps) {
   const req = useMemo(
     () => parseSentFilesToolUse(call.name, call.input),
     [call.id, call.name, call.input],
@@ -436,4 +436,4 @@ export function SentFilesCard({ call, result, taskId }: SentFilesCardProps) {
       />
     </div>
   );
-}
+});

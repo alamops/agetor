@@ -1,0 +1,486 @@
+#!/usr/bin/env bun
+/**
+ * Parallel, shard-aware test runner for `src/` (`bun test`).
+ *
+ * `bun test` executes test files sequentially in a single process, so the 700+
+ * test files under `src/` take ~21 minutes on a single runner — and a single
+ * hung file blocks the entire process until the CI job timeout fires.
+ *
+ * This runner:
+ *   1. Discovers every `*.test.{ts,tsx}` file under `src/`.
+ *   2. Partitions files deterministically across `--shard i/N` using Longest
+ *      Processing Time (LPT) weights so every CI shard has balanced runtime.
+ *   3. Runs a pool of `--workers W` concurrent `bun test` child processes:
+ *      - Slow files (>= 8s) run in their own isolated process.
+ *      - Fast files are packed into small batches (~16 files / <= 12s weight)
+ *        to keep Bun startup overhead minimal while still isolating failures.
+ *      - Event-loop-lag / responsiveness tests run solo after the parallel pool
+ *        drains in their shard, avoiding CPU-contention flakes.
+ *   4. Gives each worker slot its own `AGETOR_TMUX_SOCKET` (and `src/test-preload.ts`
+ *      already isolates `TMPDIR` per PID) so concurrent workers never collide.
+ *   5. Enforces a hard per-unit watchdog (`--unit-timeout-ms`, default 180s) so
+ *      a hung test is killed cleanly and named immediately instead of burning
+ *      a 60-minute CI timeout.
+ */
+
+import { cpus } from "node:os";
+import path from "node:path";
+
+const REPO_ROOT = path.resolve(import.meta.dir, "..");
+
+/** Measured CI durations (seconds, `macos-15`) for slow files so LPT sharding
+ *  balances shards evenly. Unlisted files default to `DEFAULT_FILE_WEIGHT_S`. */
+export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
+  "src/bun/orchestrator-opencode-server.test.ts": 52,
+  "src/bun/pipeline-runner.test.ts": 50,
+  "src/bun/orchestrator-fx.test.ts": 49,
+  "src/bun/remote/session.test.ts": 38,
+  "src/bun/opencode-server.test.ts": 35,
+  "src/bun/claude-tmux-boot-dialogs.test.ts": 33,
+  "src/bun/claude-tmux-boot-dialogs-resume.test.ts": 33,
+  "src/bun/claude-tmux-boot-dialogs-paste.test.ts": 33,
+  "src/bun/opencode-server-direct.test.ts": 29,
+  "src/bun/remote/it/revoke.it.test.ts": 29,
+  "src/cli/tui/Dashboard.test.tsx": 29,
+  "src/bun/server-remote-access.test.ts": 25,
+  "src/bun/remote/it/data.it.test.ts": 24,
+  "src/bun/remote/it/previews.it.test.ts": 23,
+  "src/bun/opencode-driver.test.ts": 22,
+  "src/bun/orchestrator-spawn-budget.test.ts": 21,
+  "src/bun/remote/it/link-gating.it.test.ts": 20,
+  "src/bun/subagent-watcher-tick.test.ts": 17,
+  "src/bun/opencode-tmux.test.ts": 17,
+  "src/cli/logs.test.ts": 17,
+  "src/bun/orchestrator-claude-session-fresh.test.ts": 16,
+  "src/bun/worktree.test.ts": 16,
+  "src/bun/clone.test.ts": 14,
+  "src/bun/clone-endpoint.test.ts": 14,
+  "src/bun/claude-tmux-death.test.ts": 14,
+  "src/bun/pipeline-stop-spawn-claim.test.ts": 13,
+  "src/bun/orchestrator-harness-fix-round.test.ts": 13,
+  "src/bun/copilot-tmux.test.ts": 13,
+  "src/bun/remote/gateway.test.ts": 12,
+  "src/bun/agents.test.ts": 12,
+  "src/bun/task-dir-fs.test.ts": 12,
+  "src/bun/claude-tmux-askdrive.test.ts": 12,
+  "src/bun/server-keepalive.test.ts": 11,
+  "src/bun/orchestrator-copilot.test.ts": 11,
+  "src/bun/orchestrator-send-budget.test.ts": 10,
+  "src/bun/claude-tmux-card-drive.test.ts": 10,
+  "src/bun/orchestrator-harness-fixes.test.ts": 10,
+  "src/bun/orchestrator-paste-withheld.test.ts": 9,
+  "src/bun/claude-subagents-yield.test.ts": 9,
+  "src/bun/claude-tmux-local-command.test.ts": 9,
+  "src/cli/tui/AnswerOverlay.test.tsx": 9,
+  "src/cli/manage.test.ts": 9,
+  "src/bun/orchestrator-multi-repo.test.ts": 8,
+  "src/bun/claude-turn-routing.test.ts": 8,
+  "src/bun/event-loop-lag.test.ts": 8,
+  "src/bun/fx-acp.test.ts": 8,
+  "src/bun/caller-fs.test.ts": 7,
+  "src/bun/orchestrator-multi-repo-remove.test.ts": 7,
+  "src/bun/db-rpc-worker.test.ts": 7,
+  "src/bun/server-tmux-prompt-answer.test.ts": 7,
+  "src/bun/agent-status.test.ts": 7,
+  "src/bun/worktree-multi-repo-safety.test.ts": 7,
+  "src/bun/remote/relay-link.test.ts": 6,
+  "src/bun/fx-resume-endpoint.test.ts": 6,
+  "src/bun/headless-handoff-launch-settle.test.ts": 6,
+  "src/bun/orchestrator-harness-switch-now.test.ts": 6,
+  "src/bun/harness-mirror.test.ts": 6,
+  "src/bun/subagent-watcher-drift.test.ts": 6,
+  "src/bun/headless-lag-retention-boot.test.ts": 6,
+  "src/bun/login-daemon.test.ts": 6,
+  "src/bun/orchestrator-cursor.test.ts": 5,
+  "src/bun/fixtures/opencode/fake-serve.test.ts": 5,
+  "src/bun/remote/it/frames.it.test.ts": 5,
+  "src/bun/retention.test.ts": 4,
+};
+
+/** Timing/event-loop-gap tests that should run with no sibling workers active
+ *  so OS scheduling jitter cannot cause false-positive latency failures. */
+export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
+  "src/bun/subagent-watcher-tick.test.ts",
+  "src/bun/orchestrator-send-budget.test.ts",
+  "src/bun/event-loop-lag.test.ts",
+  "src/bun/subagent-watcher-drift.test.ts",
+  "src/bun/retention.test.ts",
+  "src/bun/event-loop-responsiveness.test.ts",
+]);
+
+export const DEFAULT_FILE_WEIGHT_S = 0.4;
+
+export interface CliOptions {
+  shardIndex: number; // 1-based
+  shardTotal: number;
+  workers: number;
+  unitTimeoutMs: number;
+  batchSize: number;
+  batchWeightS: number;
+  soloThresholdS: number;
+  dryRun: boolean;
+}
+
+export interface WorkUnit {
+  label: string;
+  files: string[];
+  estimatedS: number;
+  exclusive: boolean;
+}
+
+export function weightOf(relPath: string): number {
+  return FILE_WEIGHT_SECONDS[relPath] ?? DEFAULT_FILE_WEIGHT_S;
+}
+
+function parsePositiveInt(flag: string, raw: string | undefined): number {
+  if (!raw || !/^\d+$/.test(raw)) throw new Error(`${flag} expects a positive integer (got "${raw ?? ""}")`);
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error(`${flag} must be >= 1 (got "${raw}")`);
+  return n;
+}
+
+export function parseCliArgs(argv: string[], cpuCount = cpus().length): CliOptions {
+  let shardIndex = 1;
+  let shardTotal = 1;
+  let workers = Math.max(1, Math.min(cpuCount, 8));
+  let unitTimeoutMs = 180_000;
+  let batchSize = 16;
+  let batchWeightS = 12;
+  let soloThresholdS = 8;
+  let dryRun = false;
+
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--dry-run") {
+      dryRun = true;
+    } else if (a === "--shard") {
+      const raw = argv[++i] ?? "";
+      const m = /^(\d+)\/(\d+)$/.exec(raw);
+      if (!m) throw new Error(`--shard expects <i>/<N>, e.g. 1/4 (got "${raw}")`);
+      shardIndex = Number(m[1]);
+      shardTotal = Number(m[2]);
+      if (shardTotal < 1 || shardIndex < 1 || shardIndex > shardTotal) {
+        throw new Error(`--shard out of range: ${raw}`);
+      }
+    } else if (a === "--workers") {
+      workers = parsePositiveInt("--workers", argv[++i]);
+    } else if (a === "--unit-timeout-ms") {
+      unitTimeoutMs = parsePositiveInt("--unit-timeout-ms", argv[++i]);
+    } else if (a === "--batch-size") {
+      batchSize = parsePositiveInt("--batch-size", argv[++i]);
+    } else if (a === "--batch-weight-s") {
+      batchWeightS = parsePositiveInt("--batch-weight-s", argv[++i]);
+    } else if (a === "--solo-threshold-s") {
+      soloThresholdS = parsePositiveInt("--solo-threshold-s", argv[++i]);
+    } else {
+      throw new Error(`unknown flag: ${a}`);
+    }
+  }
+
+  return { shardIndex, shardTotal, workers, unitTimeoutMs, batchSize, batchWeightS, soloThresholdS, dryRun };
+}
+
+export function discoverTestFiles(repoRoot = REPO_ROOT): string[] {
+  const glob = new Bun.Glob("**/*.{test,spec}.{ts,tsx,js,jsx}");
+  const files: string[] = [];
+  for (const rel of glob.scanSync(path.join(repoRoot, "src"))) {
+    files.push(`src/${rel.replaceAll(path.sep, "/")}`);
+  }
+  files.sort();
+  return files;
+}
+
+/** Deterministic weighted partition across `totalShards` shards.
+ *  Spreads `EXCLUSIVE_FILES` first so no shard stacks multiple solo files, then
+ *  assigns remaining files longest-first (LPT) to the lightest shard. */
+export function partitionShards(files: string[], totalShards: number): string[][] {
+  if (totalShards < 1) throw new Error(`totalShards must be >= 1 (got ${totalShards})`);
+  const shards: Array<{ load: number; exCount: number; files: string[] }> = Array.from({ length: totalShards }, () => ({
+    load: 0,
+    exCount: 0,
+    files: [],
+  }));
+
+  const exclusive = files.filter((f) => EXCLUSIVE_FILES.has(f)).sort((a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b));
+  const normal = files.filter((f) => !EXCLUSIVE_FILES.has(f)).sort((a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b));
+
+  for (const f of exclusive) {
+    let best = 0;
+    for (let i = 1; i < shards.length; i++) {
+      const a = shards[i]!;
+      const b = shards[best]!;
+      if (a.exCount < b.exCount || (a.exCount === b.exCount && a.load < b.load)) best = i;
+    }
+    shards[best]!.files.push(f);
+    shards[best]!.load += weightOf(f);
+    shards[best]!.exCount++;
+  }
+  for (const f of normal) {
+    let best = 0;
+    for (let i = 1; i < shards.length; i++) {
+      if (shards[i]!.load < shards[best]!.load) best = i;
+    }
+    shards[best]!.files.push(f);
+    shards[best]!.load += weightOf(f);
+  }
+
+  return shards.map((s) => s.files);
+}
+
+/** Groups a shard's files into execution units:
+ *  - `EXCLUSIVE_FILES`: solo units run after the parallel pool drains.
+ *  - Slow files (>= `soloThresholdS`): individual isolated units (longest first).
+ *  - Fast files: packed into small batches up to `batchSize` files and `batchWeightS` seconds. */
+export function planUnits(
+  files: string[],
+  opts: { batchSize: number; batchWeightS: number; soloThresholdS: number },
+): { parallel: WorkUnit[]; exclusive: WorkUnit[] } {
+  const exclusive: WorkUnit[] = [];
+  const slow: WorkUnit[] = [];
+  const fast: string[] = [];
+
+  for (const f of files) {
+    const w = weightOf(f);
+    if (EXCLUSIVE_FILES.has(f)) {
+      exclusive.push({ label: f, files: [f], estimatedS: w, exclusive: true });
+    } else if (w >= opts.soloThresholdS) {
+      slow.push({ label: f, files: [f], estimatedS: w, exclusive: false });
+    } else {
+      fast.push(f);
+    }
+  }
+
+  exclusive.sort((a, b) => b.estimatedS - a.estimatedS || a.label.localeCompare(b.label));
+  slow.sort((a, b) => b.estimatedS - a.estimatedS || a.label.localeCompare(b.label));
+  fast.sort((a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b));
+
+  const batches: WorkUnit[] = [];
+  let curFiles: string[] = [];
+  let curWeight = 0;
+  const flush = () => {
+    if (curFiles.length === 0) return;
+    const label = curFiles.length === 1 ? curFiles[0]! : `batch(${curFiles.length} files, ${curFiles[0]} …)`;
+    batches.push({ label, files: curFiles, estimatedS: curWeight, exclusive: false });
+    curFiles = [];
+    curWeight = 0;
+  };
+
+  for (const f of fast) {
+    const w = weightOf(f);
+    if (curFiles.length > 0 && (curFiles.length >= opts.batchSize || curWeight + w > opts.batchWeightS)) {
+      flush();
+    }
+    curFiles.push(f);
+    curWeight += w;
+  }
+  flush();
+
+  const parallel = [...slow, ...batches].sort((a, b) => b.estimatedS - a.estimatedS || a.label.localeCompare(b.label));
+  return { parallel, exclusive };
+}
+
+interface UnitResult {
+  unit: WorkUnit;
+  ok: boolean;
+  timedOut: boolean;
+  exitCode: number;
+  durationMs: number;
+  pass: number;
+  fail: number;
+  skip: number;
+  output: string;
+}
+
+function parseBunCounts(output: string): { pass: number; fail: number; skip: number } {
+  const pass = Number(/^\s*(\d+)\s+pass\b/m.exec(output)?.[1] ?? 0);
+  const fail = Number(/^\s*(\d+)\s+fail\b/m.exec(output)?.[1] ?? 0);
+  const skip = Number(/^\s*(\d+)\s+skip\b/m.exec(output)?.[1] ?? 0);
+  return { pass, fail, skip };
+}
+
+async function runUnit(unit: WorkUnit, workerSocket: string, timeoutMs: number): Promise<UnitResult> {
+  const start = performance.now();
+  const absFiles = unit.files.map((f) => path.resolve(REPO_ROOT, f));
+  const proc = Bun.spawn([process.execPath, "test", ...absFiles], {
+    cwd: REPO_ROOT,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: {
+      ...process.env,
+      AGETOR_TMUX_SOCKET: workerSocket,
+    },
+  });
+
+  let timedOut = false;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const watchdog = setTimeout(() => {
+    timedOut = true;
+    try { proc.kill("SIGTERM"); } catch { /* already dead */ }
+    killTimer = setTimeout(() => {
+      try { proc.kill("SIGKILL"); } catch { /* already dead */ }
+    }, 2_000);
+  }, timeoutMs);
+
+  const collectStream = (stream: ReadableStream<Uint8Array>) => {
+    const chunks: string[] = [];
+    const decoder = new TextDecoder();
+    const reader = stream.getReader();
+    const done = (async () => {
+      try {
+        while (true) {
+          const { done: eof, value } = await reader.read();
+          if (eof) break;
+          if (value) chunks.push(decoder.decode(value, { stream: true }));
+        }
+        const tail = decoder.decode();
+        if (tail) chunks.push(tail);
+      } catch {
+        // Pipe closed or cancelled after child exit.
+      } finally {
+        try { reader.releaseLock(); } catch { /* ignore */ }
+      }
+    })();
+    return {
+      done,
+      cancel: () => reader.cancel().catch(() => {}),
+      text: () => chunks.join(""),
+    };
+  };
+
+  const outReader = collectStream(proc.stdout);
+  const errReader = collectStream(proc.stderr);
+
+  const exitCode = await proc.exited;
+  clearTimeout(watchdog);
+  if (killTimer) clearTimeout(killTimer);
+
+  // Give pipes up to 2 s to flush after exit, then cancel so a grandchild that
+  // inherited stdout/stderr can never stall the runner waiting for EOF.
+  await Promise.race([
+    Promise.all([outReader.done, errReader.done]),
+    new Promise<void>((r) => setTimeout(r, 2_000)),
+  ]);
+  await Promise.all([outReader.cancel(), errReader.cancel()]);
+
+  const durationMs = performance.now() - start;
+  const output = [outReader.text(), errReader.text()].filter(Boolean).join("\n");
+  const counts = parseBunCounts(output);
+  return {
+    unit,
+    ok: !timedOut && exitCode === 0,
+    timedOut,
+    exitCode,
+    durationMs,
+    ...counts,
+    output,
+  };
+}
+
+function cleanupTmuxSockets(sockets: string[]): void {
+  if (Bun.which("tmux") === null) return;
+  for (const sock of sockets) {
+    try {
+      Bun.spawnSync(["tmux", "-L", sock, "kill-server"], { stdout: "ignore", stderr: "ignore" });
+    } catch {
+      /* best effort */
+    }
+  }
+}
+
+async function main(): Promise<void> {
+  const opts = parseCliArgs(process.argv.slice(2));
+  const allFiles = discoverTestFiles(REPO_ROOT);
+  const shards = partitionShards(allFiles, opts.shardTotal);
+  const shardFiles = shards[opts.shardIndex - 1]!;
+  const { parallel, exclusive } = planUnits(shardFiles, opts);
+
+  const estParallelSum = parallel.reduce((s, u) => s + u.estimatedS, 0);
+  const estExclusiveSum = exclusive.reduce((s, u) => s + u.estimatedS, 0);
+  console.log(
+    `[test-ci] shard ${opts.shardIndex}/${opts.shardTotal}: ${shardFiles.length}/${allFiles.length} files ` +
+      `(${parallel.length} parallel units across ${opts.workers} workers + ${exclusive.length} exclusive, ` +
+      `est ~${Math.round(estParallelSum / opts.workers + estExclusiveSum)}s)`,
+  );
+
+  if (opts.dryRun) {
+    console.log("Parallel units:");
+    for (const u of parallel) console.log(`  ~${u.estimatedS.toFixed(1).padStart(5)}s  ${u.label}`);
+    if (exclusive.length > 0) {
+      console.log("Exclusive units:");
+      for (const u of exclusive) console.log(`  ~${u.estimatedS.toFixed(1).padStart(5)}s  ${u.label}`);
+    }
+    return;
+  }
+
+  const t0 = performance.now();
+  const totalUnits = parallel.length + exclusive.length;
+  let completed = 0;
+  const results: UnitResult[] = [];
+  const usedSockets = new Set<string>();
+  const runId = `${process.pid}-${opts.shardIndex}`;
+
+  const record = (res: UnitResult) => {
+    completed++;
+    results.push(res);
+    const secs = (res.durationMs / 1000).toFixed(1).padStart(5);
+    const status = res.timedOut ? "TIMEOUT" : res.ok ? "PASS" : `FAIL(${res.exitCode})`;
+    console.log(`[${String(completed).padStart(String(totalUnits).length)}/${totalUnits}] ${status.padEnd(7)} ${secs}s  ${res.unit.label}`);
+    if (!res.ok) {
+      console.error(`\n--- ${status}: ${res.unit.files.join(", ")} ---`);
+      console.error(res.output.trimEnd());
+      console.error(`--- end ${status} ---\n`);
+    }
+  };
+
+  try {
+    let nextIdx = 0;
+    const workerCount = Math.min(opts.workers, Math.max(1, parallel.length));
+    const workerLoop = async (workerId: number) => {
+      const sock = `agetor-test-${runId}-w${workerId}`;
+      usedSockets.add(sock);
+      while (nextIdx < parallel.length) {
+        const unit = parallel[nextIdx++]!;
+        const res = await runUnit(unit, sock, opts.unitTimeoutMs);
+        record(res);
+      }
+    };
+    await Promise.all(Array.from({ length: workerCount }, (_, w) => workerLoop(w)));
+
+    const exclusiveSock = `agetor-test-${runId}-solo`;
+    if (exclusive.length > 0) usedSockets.add(exclusiveSock);
+    for (const unit of exclusive) {
+      const res = await runUnit(unit, exclusiveSock, opts.unitTimeoutMs);
+      record(res);
+    }
+  } finally {
+    cleanupTmuxSockets([...usedSockets]);
+  }
+
+  const wallS = ((performance.now() - t0) / 1000).toFixed(1);
+  const totalPass = results.reduce((s, r) => s + r.pass, 0);
+  const totalFail = results.reduce((s, r) => s + r.fail, 0);
+  const totalSkip = results.reduce((s, r) => s + r.skip, 0);
+  const failedUnits = results.filter((r) => !r.ok);
+
+  console.log(`\n[test-ci] shard ${opts.shardIndex}/${opts.shardTotal} finished in ${wallS}s: ${totalPass} pass, ${totalFail} fail, ${totalSkip} skip across ${shardFiles.length} files.`);
+  const slowest = [...results].sort((a, b) => b.durationMs - a.durationMs).slice(0, 10);
+  console.log("[test-ci] slowest units:");
+  for (const r of slowest) {
+    console.log(`  ${(r.durationMs / 1000).toFixed(1).padStart(5)}s  ${r.unit.label}`);
+  }
+
+  if (failedUnits.length > 0) {
+    console.error(`\n[test-ci] ${failedUnits.length} unit(s) failed:`);
+    for (const r of failedUnits) {
+      console.error(`  - ${r.timedOut ? "TIMEOUT" : `exit ${r.exitCode}`}: ${r.unit.files.join(", ")}`);
+    }
+    process.exit(1);
+  }
+}
+
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(`[test-ci] ${(err as Error).message}`);
+    process.exit(1);
+  });
+}

@@ -4,12 +4,12 @@
 <dict>
   <!-- __TEAM_ID__ is filled by scripts/build-keyhelper.ts from the signing identity's team at build time. It is never committed. -->
   <key>com.apple.application-identifier</key>
-  <string>__TEAM_ID__.sh.alamops.agetor.keyhelper</string>
+  <string>__TEAM_ID__.dev.agetor.mac.keyhelper</string>
   <key>com.apple.developer.team-identifier</key>
   <string>__TEAM_ID__</string>
   <key>keychain-access-groups</key>
   <array>
-    <string>__TEAM_ID__.sh.alamops.agetor.keyhelper</string>
+    <string>__TEAM_ID__.dev.agetor.mac.keyhelper</string>
   </array>
 </dict>
 </plist>

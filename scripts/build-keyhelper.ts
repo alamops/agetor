@@ -9,7 +9,13 @@
 //   ELECTROBUN_DEVELOPER_ID=<"Developer ID Application: … (TEAMID)">
 //     -> embeds the profile as Contents/embedded.provisionprofile, fills the entitlements template from the profile's team
 //        id (never committed) and signs with the hardened runtime and a timestamp.
-//   --adhoc, or no profile
+//   ELECTROBUN_DEVELOPER_ID alone (no profile)
+//     -> Developer ID signature with the hardened runtime and a timestamp, but no profile and no entitlements. Notarization
+//        accepts it (electrobun never re-signs Contents/Resources/app/bin, and an ad-hoc helper there fails notarization after a
+//        full build), but every keychain operation fails with `keychain-unavailable`, as ad hoc. A release refuses it: release.ts
+//        and verify-release.ts require the profile, and AGETOR_KEYHELPER_REQUIRE_PROFILE=1 (set by `release:build-only`) makes
+//        this script refuse it up front instead of after notarization.
+//   --adhoc, or no Developer ID
 //     -> ad-hoc signature, no entitlements: enough for `selftest-vectors`, but every keychain operation fails with
 //        `keychain-unavailable` (there is no login-keychain fallback, grill D3). Needs no secrets, so CI can run it.
 //
@@ -25,7 +31,7 @@ const SWIFT_FILES = ["main.swift", "Protocol.swift", "Keys.swift", "Revocation.s
 const PLIST = path.join(SRC_DIR, "Info.plist");
 const ENTITLEMENTS_TEMPLATE = path.join(SRC_DIR, "entitlements.plist.template");
 
-export const KEYHELPER_BUNDLE_ID = "sh.alamops.agetor.keyhelper";
+export const KEYHELPER_BUNDLE_ID = "dev.agetor.mac.keyhelper";
 
 /** The team id from a decoded provisioning profile plist (`security cms -D -i <profile>`). */
 export function parseTeamId(profilePlist: string): string | null {
@@ -42,6 +48,23 @@ export function teamIdFromIdentity(identity: string): string | null {
 export function fillEntitlements(template: string, teamId: string): string {
   if (!/^[A-Z0-9]{10}$/.test(teamId)) throw new Error("team id must be 10 characters");
   return template.replaceAll("__TEAM_ID__", teamId);
+}
+
+export type KeyHelperSigningMode = "signed" | "devid" | "adhoc";
+
+/**
+ * How the helper is signed. `signed` needs the profile and the identity together; an identity alone gives `devid` (notarizable, no
+ * keychain); nothing gives `adhoc`. `requireProfile` (a release) turns anything short of `signed` into an error message.
+ */
+export function keyHelperSigningMode(f: { forceAdhoc: boolean; hasProfile: boolean; hasDevId: boolean; requireProfile: boolean }): KeyHelperSigningMode | { error: string } {
+  const mode: KeyHelperSigningMode = f.forceAdhoc ? "adhoc" : f.hasProfile && f.hasDevId ? "signed" : f.hasDevId ? "devid" : "adhoc";
+  if (f.requireProfile && mode !== "signed") {
+    return {
+      error: "AGETOR_KEYHELPER_REQUIRE_PROFILE=1 (a release build) needs both ELECTROBUN_DEVELOPER_ID and AGETOR_KEYHELPER_PROFILE "
+        + "(the Developer ID .provisionprofile for dev.agetor.mac.keyhelper, kept outside the repo). See docs/architecture/remote-gateway.md.",
+    };
+  }
+  return mode;
 }
 
 function fail(msg: string): never {
@@ -83,21 +106,29 @@ async function main() {
 
   const profilePath = process.env.AGETOR_KEYHELPER_PROFILE;
   const devId = process.env.ELECTROBUN_DEVELOPER_ID;
-  let mode: "signed" | "adhoc" = "adhoc";
+  const picked = keyHelperSigningMode({
+    forceAdhoc,
+    hasProfile: !!profilePath,
+    hasDevId: !!devId,
+    requireProfile: process.env.AGETOR_KEYHELPER_REQUIRE_PROFILE === "1",
+  });
+  if (typeof picked !== "string") fail(picked.error);
+  const mode: KeyHelperSigningMode = picked;
   let teamId: string | null = null;
-  if (!forceAdhoc && profilePath && devId) {
+  if (mode === "signed") {
     if (!existsSync(profilePath)) fail(`AGETOR_KEYHELPER_PROFILE does not exist: ${profilePath}`);
     const decoded = await run(["security", "cms", "-D", "-i", profilePath]);
     teamId = parseTeamId(decoded);
     if (!teamId) fail("could not read the team id from the provisioning profile");
     const idTeam = teamIdFromIdentity(devId);
     if (idTeam && idTeam !== teamId) fail(`the profile's team (${teamId}) is not the signing identity's team (${idTeam})`);
-    mode = "signed";
-  } else if (!forceAdhoc && (profilePath || devId)) {
-    console.warn("[build-keyhelper] AGETOR_KEYHELPER_PROFILE and ELECTROBUN_DEVELOPER_ID must both be set to sign for real; building ad hoc.");
+  } else if (mode === "devid") {
+    console.warn("[build-keyhelper] ELECTROBUN_DEVELOPER_ID is set but AGETOR_KEYHELPER_PROFILE is not: signing with Developer ID and no profile.");
+  } else if (!forceAdhoc && profilePath) {
+    console.warn("[build-keyhelper] AGETOR_KEYHELPER_PROFILE is set but ELECTROBUN_DEVELOPER_ID is not; building ad hoc.");
   }
 
-  const stamp = mode === "signed" ? `${devId}|${profilePath}|${statSync(profilePath as string).mtimeMs}` : "adhoc";
+  const stamp = mode === "signed" ? `${devId}|${profilePath}|${statSync(profilePath as string).mtimeMs}` : mode === "devid" ? `devid|${devId}` : "adhoc";
   if (existsSync(exe) && existsSync(stampFile)) {
     const newest = Math.max(...sources.map((s) => statSync(s).mtimeMs), statSync(new URL(import.meta.url).pathname).mtimeMs);
     if (statSync(exe).mtimeMs >= newest && (await readFile(stampFile, "utf8")).trim() === stamp) {
@@ -133,6 +164,9 @@ async function main() {
     console.log(`[build-keyhelper] signing with ${devId} (hardened runtime, embedded profile)`);
     await run(["codesign", "--force", "--options", "runtime", "--timestamp", "--entitlements", entitlements, "--sign", devId as string, app]);
     await rm(entitlements, { force: true });
+  } else if (mode === "devid") {
+    console.warn("[build-keyhelper] no profile, no entitlements: notarizable, but keychain operations will fail (set AGETOR_KEYHELPER_PROFILE to pair).");
+    await run(["codesign", "--force", "--options", "runtime", "--timestamp", "--sign", devId as string, app]);
   } else {
     console.warn("[build-keyhelper] signing ad hoc with no entitlements: `selftest-vectors` works, keychain operations will fail.");
     console.warn("[build-keyhelper] set AGETOR_KEYHELPER_PROFILE and ELECTROBUN_DEVELOPER_ID for a helper that can pair.");

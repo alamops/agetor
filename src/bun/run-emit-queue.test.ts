@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { appendAndEmit, pendingRunQueues } from "./run-emit-queue.ts";
+import { appendAndEmit, appendAndEmitBatched, pendingRunQueues } from "./run-emit-queue.ts";
 
 /** Simulated insert latency (the worker round-trip); never followed by a timing assertion. */
 const latency = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -90,5 +90,58 @@ describe("appendAndEmit", () => {
     } finally {
       console.error = origError;
     }
+  });
+
+  test("appendAndEmitBatched coalesces synchronous bursts and preserves FIFO order with appendAndEmit", async () => {
+    const batchSizes: number[] = [];
+    const emitted: string[] = [];
+    const insertBatch = async (items: string[]) => {
+      batchSizes.push(items.length);
+      await latency(2);
+      return items.map((s) => `saved:${s}`);
+    };
+    const p1 = appendAndEmitBatched("r1", "a", insertBatch, (r) => emitted.push(r));
+    const p2 = appendAndEmitBatched("r1", "b", insertBatch, (r) => emitted.push(r));
+    const p3 = appendAndEmitBatched("r1", "c", insertBatch, (r) => emitted.push(r));
+    // Unbatched call seals the batch ahead of it and must emit strictly after "c".
+    const p4 = appendAndEmit("r1", async () => "saved:d", (r) => emitted.push(r));
+    const p5 = appendAndEmitBatched("r1", "e", insertBatch, (r) => emitted.push(r));
+    const p6 = appendAndEmitBatched("r1", "f", insertBatch, (r) => emitted.push(r));
+
+    const results = await Promise.all([p1, p2, p3, p4, p5, p6]);
+    expect(results).toEqual(["saved:a", "saved:b", "saved:c", "saved:d", "saved:e", "saved:f"]);
+    expect(emitted).toEqual(["saved:a", "saved:b", "saved:c", "saved:d", "saved:e", "saved:f"]);
+    expect(batchSizes).toEqual([3, 2]);
+    await nextTick();
+    expect(pendingRunQueues()).toBe(0);
+  });
+
+  test("appendAndEmitBatched falls back per-item when a batch insert throws", async () => {
+    const emitted: number[] = [];
+    const a = appendAndEmitBatched<number, number>(
+      "r2",
+      1,
+      async () => { throw new Error("batch-fail"); },
+      (r) => emitted.push(r),
+      async (n) => n,
+    );
+    const b = appendAndEmitBatched<number, number>(
+      "r2",
+      2,
+      async () => { throw new Error("batch-fail"); },
+      (r) => emitted.push(r),
+      async () => { throw new Error("item-2-bad"); },
+    );
+    const c = appendAndEmitBatched<number, number>(
+      "r2",
+      3,
+      async () => { throw new Error("batch-fail"); },
+      (r) => emitted.push(r),
+      async (n) => n,
+    );
+    expect(await a).toBe(1);
+    await expect(b).rejects.toThrow("item-2-bad");
+    expect(await c).toBe(3);
+    expect(emitted).toEqual([1, 3]);
   });
 });
