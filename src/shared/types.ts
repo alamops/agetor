@@ -978,8 +978,9 @@ export interface PipelineStep {
   agentProfileId: string | null;
   /** Canvas coordinates in the React Flow editor. Purely presentational. */
   position: { x: number; y: number };
-  /** Agent profiles this step's agent may delegate to as subagents, plus an
-   *  optional cap on how many it may spawn (`null` = no limit). */
+  /** The personas this step may delegate to (each runs as a helper task), plus
+   *  an optional cap on how many one execution may launch (`null` = no limit;
+   *  at most 8 run at once either way). */
   subagents: { profileIds: string[]; cap: number | null };
   /** After this step settles: `"choose"` — the agent's handoff `next` field
    *  picks exactly one outgoing edge (ignored when there's only one edge).

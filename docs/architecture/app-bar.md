@@ -17,7 +17,7 @@ The bar replaced a per-account chip strip. That **reverses** harness-stacks gril
 | `src/mainview/lib/app-bar-fit.ts` | the collapse ladder as arithmetic (pure) |
 | `src/mainview/lib/app-menu.ts`, `src/bun/app-menu.ts` | native-menu actions, webview and core sides |
 
-`App.tsx` keeps the data (`agents`, `harnesses`, `harnessStacks`, `harnessLimitStates`, `usage`, `tasks`) and the handlers, and renders `<AppBar>`. The bar adds no fetch, route, stream, preference or DB column.
+`App.tsx` keeps the data (`agents`, `harnesses`, `harnessStacks`, `harnessLimitStates`, `usage`, `tasks`) and the handlers, and renders `<AppBar>`. The bar adds no route, stream, preference or DB column; its one request is the on-demand usage read below.
 
 ## Layout and chrome
 
@@ -59,6 +59,7 @@ The widths come from a **ghost**: an `inert`, `aria-hidden`, invisible copy of t
 - **Failover badge and rows**: non-archived tasks whose `harnessState` has `pendingSwap` ("switching to X") or `allExhausted` ("waiting for quota until HH:MM"). They are listed under their stack and open on click (`openPipelineStep` for a hidden step, `openTask` otherwise); rows on a stack that isn't live go in "Other failover activity".
 - The panel lists live stacks first, then the other accounts ordered running → problem → DB order. Each row shows the status in words, so color is never the only signal.
 - **Clock**: `useBarClock` re-renders at the next instant the model changes on its own (a cooldown ends, a meter resets, a snapshot goes stale; clamped 1 s – 30 min) and every 30 s while the panel is open. One timer per bar. `now` is re-read when the data changes **and when the panel opens** (`AppBar`'s `onToggle` bumps the tick in the same batch as opening), so "updated N ago" and "resets in" are current on first paint even after an idle stretch.
+- **On-demand usage.** The background sweep skips `USAGE_ON_DEMAND_KINDS` (antigravity), so opening the panel asks once per open for each enabled account of those kinds (`onDemandUsageAsks`, `refreshHarnessUsage(id, { force: false })` → `POST /harnesses/:id/usage/refresh?force=0`, which keeps the poller's freshness floor; any value but `0`/`1` is a 400, a bare POST is forced). The answer arrives as a `harness_usage` event. Antigravity's meters name their model group and none is blocking, so they list in the panel but never feed the button's meter or "Out of quota".
 - Provider and CLI text (quota `reason`, a cooldown's `message`, a status `reason`/`authHelp`) renders only as React text children. There is no `dangerouslySetInnerHTML` under `components/app-bar/`.
 
 ## Escape, focus and ⌘F

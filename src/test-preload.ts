@@ -16,7 +16,7 @@ import { createRunTmpdir, removeRunTmpdir } from "./test-run-tmpdir.ts";
 process.env.AGETOR_OPENCODE_BIN ??= "/nonexistent/agetor-test-opencode";
 
 /**
- * Antigravity: the same rule, for a stronger reason. `agy` on a developer's
+ * Antigravity: the same rule, with more at stake. `agy` on a developer's
  * PATH is usually signed in (keyring) to a personal Google account, and a
  * built-in row started by a test (the app-token start/input cases, a
  * harness-status probe) would send real `session/prompt` and `agy models`

@@ -1,5 +1,6 @@
 /**
- * Pure helpers for the OpenCode permission and question cards: the request
+ * Pure helpers for the OpenCode permission and question cards (an Antigravity
+ * question is the same form card, with a Skip that takes no reason): the request
  * bodies for `POST /fx-permissions/:id/answer` and `POST /ask-questions/:id/answer`,
  * and the draft-state transitions that keep a single-select answer to an
  * option XOR typed text (the server refuses both with a 400).

@@ -100,6 +100,7 @@ export const USAGE: Record<string, string> = {
                      takes no reason.
     --skip           skip an OpenCode question (the agent continues without an
                      answer; add --reason to tell it why).
+  An Antigravity question takes --skip too, with no reason.
   A question that takes typed text has a '✎ Other' row.`,
 
   resume: `usage: agetor resume <task-id> [--cancel]

@@ -16,14 +16,30 @@ Within that rule an Antigravity harness is driven like any other kind, on every 
 
 The driver (`spawnAntigravityViaAcp`) runs this order, and ends the run before `session/prompt` on any failure:
 
-1. `initialize` — `clientInfo { name: "agetor", version: <app version> }`, no `elicitation`, no fs, no terminal capability (agy asks its questions in chat, and they are answered in the send box; question cards are planned, see below). The reply's `agentInfo.version` must be at least `ANTIGRAVITY_ACP_MIN_VERSION` (1.5.15): the replay/result ordering of `session/load` depends on it.
+1. `initialize` — `clientInfo { name: "agetor", version: <app version> }`, fs and terminal capabilities false, and `elicitation: { form: {} }` only when the caller can raise a question card (`onQuestion`); without it `agy` asks in chat. The reply's `agentInfo.version` must be at least `ANTIGRAVITY_ACP_MIN_VERSION` (1.5.15): the replay/result ordering of `session/load` depends on it.
 2. **Authenticate** — a Google account makes **no** `authenticate` call (agy reads its own login). An API-key harness sends `authenticate gemini-api-key`, an Enterprise one `authenticate agent-platform`; `oauth-personal` is never sent. A missing or blank `GEMINI_API_KEY`, a method the agy build doesn't list, or an `authenticate` error ends the run before `session/new` (fail closed).
 3. **Open the session** — with a stored id: `session/resume`, then `session/load`, then `session/new` plus the status line "previous Antigravity conversation not found — starting fresh". `session/load` replays the prior transcript as `session/update`s before its result, and `session/new` can emit updates during the handshake: every `session/update` is dropped until the open call's result line is seen (the gate opens on that line itself, so a later line in the same stdout chunk is this turn's own). An auth-shaped error (code `-32000`, or a message matching `/auth|sign.?in|log.?in|credential/i`) never falls through to a fresh session: the run fails with the hint `Sign in once with agy acp --login in a terminal.` The session id is stamped as `runs.antigravity_session_id` (`onSessionId`) and replayed on the next follow-up.
 4. **Mode** — Agetor's mode maps to an agy mode id (`antigravityAcpModeId`: `askAll → default`, `ask → accept-edits`, `plan → plan`, `auto → auto`; `yolo → none`, the skip flag). The session decides which modes an account has: if `availableModes` doesn't list the one asked for (an Enterprise account has no `auto`), the run is refused with a line saying to pick another mode, and so is a `session/set_mode` error. There is never a fallback to another mode. Full access sends no `set_mode`; a mode id with no agy equivalent is refused by `buildCommand`.
-5. **Model** — the composed `<base>-<effort>` id (`antigravityModelArg`) is checked against the session's `availableModels` (or the `model` config option): offered → `session/set_model`; only the base offered → `session/set_model` the base, then the thought-level config option; offered only as a config option → `session/set_config_option`; **not offered** → refused with a fix-it line. With no list at all, `session/set_model` is still sent and a refusal ends the run.
-6. `session/prompt` — `stopReason` settles the run: `end_turn` → exit 0; `cancelled`, `refusal`, `max_tokens` → failed with a status line.
+5. **Model** — the composed `<base>-<effort>` id (`antigravityModelArg`) is checked against the session's `availableModels` (or the `model` config option): offered → `session/set_model`; only the base offered → `session/set_model` the base, then the thought-level config option; offered only as a config option → `session/set_config_option`; **not offered** → refused with a fix-it line. With no list at all, `session/set_model` is still sent and a refusal ends the run. The one exception is a task with **no stored model** (`modelIsDefault`, so `DEFAULT_MODEL` was filled in): when that default isn't offered, or is refused with no list, and the session reports a current model, the run keeps that model and a status line names both. A picked model never falls back. This reach is narrow: `createTask` stores a model even when none was passed, so only a row without one gets it (for example one bound to a profile that names none), and a stored default the account doesn't offer is refused like any other. No code branches on the account's plan.
+6. `session/prompt` — `stopReason` settles the run: `end_turn` → exit 0; `cancelled`, `refusal`, `max_tokens`, `max_turn_requests` → failed with a status line. `agy` ends a turn silently after a rejected permission (`end_turn`, no reply): the run still succeeds, with the status line "A permission was rejected, and Antigravity ended the turn without a reply."
 
-**A turn is a fresh child.** There is no mid-turn reattach: if the core dies the child sees stdin EOF and exits, boot reconciliation orphans the run (`reconcileOrphans`), and the next follow-up resumes through `session/resume`. A follow-up sent mid-turn is queued (`antigravityTurnQueue`) and runs as its own run after the active one settles, resuming the stored id. Stop sends `session/cancel`, then closes stdin, then SIGTERM, then SIGKILL after a grace; open permission cards are answered `cancelled`.
+**A turn is a fresh child.** There is no mid-turn reattach: if the core dies the child sees stdin EOF and exits, boot reconciliation orphans the run (`reconcileOrphans`), and the next follow-up resumes through `session/resume`. A follow-up sent mid-turn steers the running turn when it can (below). Stop sends `session/cancel`, then closes stdin, then SIGTERM, then SIGKILL after a grace; open permission cards are answered `cancelled` and open question forms `cancel`.
+
+## Mid-turn steering
+
+A follow-up sent while a turn runs is a second `session/prompt` on the same session (`steer` on the driver's handle, `ActiveRun.steerAcked` in `sendAntigravityTurn`). The user bubble lands on the active run and no new run row is created. It steers only when nothing is already queued ahead of it; otherwise it joins `antigravityTurnQueue` and runs as its own run after the active one settles, resuming the stored id. A message over 64 KB (`STEER_MAX_BYTES`) is never steered.
+
+`agy` does not interrupt the running generation: it takes the new text at its next model step. When a second prompt arrives it answers the earlier one at once, with `end_turn` and **no `usage`**, while output keeps streaming, and the turn ends with the later prompt's reply. So only an `end_turn` without `usage` means "superseded"; a reply carrying `usage` ends the turn even with a steer still unanswered (`agy` never took that one).
+
+**A steer has no deadline.** It stays pending until `agy` takes it, refuses it, or the turn ends. What happens next:
+
+| Outcome | Where the text goes |
+| --- | --- |
+| taken, and the turn completes | it was part of the turn |
+| refused, or the turn ended without taking it | back on `antigravityTurnQueue` in send order, with a status line; it runs as the next turn |
+| taken, then the turn failed or was stopped | the backlog tray, with a status line; never sent again, because part of it may already have run (skipped when the task is being torn down or is archived) |
+
+Each text comes back through at most one of these paths, and the driver settles every steer before `done` resolves.
 
 ## Events
 
@@ -33,9 +49,10 @@ The driver (`spawnAntigravityViaAcp`) runs this order, and ends the run before `
 | `agent_thought_chunk` | `thinking`, same id scheme |
 | `tool_call` / `tool_call_update` | `tool_use` (`tool_call:<id>:started`, **rewritten in place** when `rawInput` grows) and one `tool_result` (`tool_call:<id>:completed`, `isError` on `failed`) |
 | `plan` | a synthetic `TodoWrite` `tool_use` (full list each time, so the last one wins in `todo-progress.ts`) |
-| `usage_update`, `available_commands_update`, `current_mode_update`, `config_option_update`, `session_info_update`, unknown | nothing |
+| `usage_update` | the context chip: a `FX_USAGE_STATUS_PREFIX` status with `{used, size}`. `used: 0`, which `agy` sends right after `session/new`, draws nothing |
+| `available_commands_update`, `current_mode_update`, `config_option_update`, `session_info_update`, unknown | nothing |
 
-Any other agent→client request (fs, terminal, elicitation) is answered `-32601`.
+An `elicitation/create` request becomes a question card (below). Any other agent→client request (fs, terminal, and elicitation when it was not advertised) is answered `-32601`.
 
 ## Permissions are cards
 
@@ -50,6 +67,16 @@ Every `session/request_permission` becomes a card through `registerFxPermission(
 | `yolo` | Full access | `--dangerously-skip-permissions` |
 
 A null mode resolves through `antigravityDefaultMode(class)`: `auto` on a Google account (`ANTIGRAVITY_GOOGLE_DEFAULT_MODE`, also `AGENT_OPTIONS.antigravity.modes[0]`), `yolo` on an API-key or Enterprise class (so a pipeline doesn't stall on a card). Where the harness is known, ask `defaultModeForHarness`, not `defaultModeFor`. Code/Plan is `{ code: that default, plan: "plan" }` per class.
+
+## Questions are cards
+
+`agy` asks through an `elicitation/create` form. The driver turns its schema into fields (a `oneOf`/`anyOf`/`enum` string becomes options, an array is a multi-select, a boolean is Yes/No, and `agy`'s `<q>_other` string folds into that question's free-text answer) and `registerAntigravityAskQuestions` (`interactions.ts`) raises one card (`source: "antigravity"`, `delivery: "live"`, no reason box). It is the OpenCode form card, answered on `POST /ask-questions/:id/answer` with the same body (`{answers}`, or `{skip: true}`, which replies `cancel`); a `message` is a 400 "this question takes no reason", and an unknown card id stays `200 {ok: false}` like the other sources. The reply carries only what the user picked or typed.
+
+Each request is answered exactly once, with `cancel` when the turn ends first or the card can't be raised (a status line says so for the latter). A form that can't be shown (another mode, nested fields, or over the caps: 8 questions, 50 options each, 4000 characters of text, 500 of a name) is answered `decline` with a status line. Cards are in memory only: the awaiter is the turn's own child.
+
+## Subagent tabs
+
+`agy` reports its own subagents only as an `invoke_subagent` tool call: the launch, with no child text and no child-done signal. Each becomes a `subagents` row (`parentKind: "antigravity_subagent"`, id `ag-<runId>-<toolCallId>`) whose tab holds the prompt it was given and its lifecycle, nothing of its work. The title (the call's `Role`, else `TypeName`) is capped at 100 characters and the prompt at 100 KB. A row finishes when the turn ends (completed on a successful turn, else failed), or at once when the launch itself failed. Rows still open when the run settles are retired as `orphaned`, and boot reconciliation and an agent switch orphan an antigravity task's rows too, since only the turn's own sink can settle them.
 
 ## The sign-in class
 
@@ -73,15 +100,19 @@ The built-in row now follows the other kinds: `antigravity` is in `AUTO_ENABLE_K
 
 ## Usage, tier and models
 
-Everything agetor asks about an account goes through the `agy` binary, never a Google endpoint: requests made outside Google's own services can get an account flagged. Today the driver sends only `ALLOWED_OUTGOING_METHODS` (`initialize`, `authenticate`, `session/new|resume|load|set_mode|set_model|set_config_option|prompt|cancel`), ignores `usage_update` and never reads `_meta.antigravity.tier`; the kind is not in `USAGE_SUPPORTED_KINDS` (no usage poller provider, no usage chip) and not in `HARNESS_STACK_KINDS` (no limit classifier, cooldown or limit retry, and that one stays). `src/bun/antigravity-no-usage-checks.test.ts` and the method-allowlist test in `antigravity-acp.test.ts` pin it.
+Everything agetor asks about an account goes through the `agy` binary, never a Google endpoint: requests made outside Google's own services can get an account flagged. The driver sends only `ALLOWED_OUTGOING_METHODS` (`initialize`, `authenticate`, `session/new|resume|load|set_mode|set_model|set_config_option|prompt|cancel`), and the only `_meta` it reads is `_meta.antigravity.tier.name`. `src/bun/antigravity-no-usage-checks.test.ts` (static checks of that boundary) and the method-allowlist test in `antigravity-acp.test.ts` pin it.
 
-`agy models` is not yet run unattended: the boot sweep and the 15-minute periodic sweep skip it (`refreshAllModels` passes `background: true` to `refreshDiscoveredModels`, which hands `discoverAntigravity` a `skip`). It runs on a manual refresh (`POST /agent-models`), a per-harness refresh (`POST /agent-models?harness=`), or a harness status change (install, CLI version, login), all through `refreshHarnessModels`. Between those the held catalog stays, and on a first launch with no stored catalog the picker shows the curated rows. There is no sign-in probe either: `loggedIn` stays `null`, and the status only carries the sign-in hint.
+**Usage** is `agy usage --json` (`src/bun/usage/antigravity-usage.ts`), run with the harness's env and `HOME`, in the data dir, with a 20 s budget and a 256 KB cap. It needs `ANTIGRAVITY_USAGE_MIN_VERSION` (1.5.22); an older `agy` answers "unavailable" with an update hint. Every failure is a fixed sentence, never the CLI's own text. Each model group's buckets become meters (Weekly, Session (5h)) carrying the group name as `scope`; none is marked blocking, so the Harnesses panel shows them all while the app bar's headroom stays empty and never says "Out of quota". The plan name is not in that output: it comes from the tier a session of the harness reported (`noteAntigravityTier`), held in memory.
 
-**Planned in `docs/plans/antigravity-tos-update.md`**, none of it built yet: usage read through `agy usage --json`, `agy models` on the boot and periodic sweeps, the tier read, question cards from ACP elicitation, mid-turn steering, the context chip, and agy's own subagents.
+**It is read on demand only.** The kind is in `USAGE_SUPPORTED_KINDS` and `USAGE_ON_DEMAND_KINDS`, so `pollAllUsage`'s background sweep skips it. The three triggers are the Refresh button (forced), the Harnesses panel opening (`?force=0`, once per open and account, [app-bar.md](app-bar.md)), and the settle of each antigravity turn (not forced, not awaited). Unforced reads keep the poller's freshness floor.
+
+The kind is not in `HARNESS_STACK_KINDS`: no limit classifier, cooldown or limit retry.
+
+**`agy models`** runs on boot, on the 15-minute sweep, on a manual or per-harness refresh and on a status change, like the other kinds' listings. A signed-out `agy` exits 1 with no list, which leaves the held catalog in place; with none stored the picker shows the curated rows. There is no sign-in probe, because `agy` has no offline status command: `loggedIn` stays `null`, and the status only carries the sign-in hint.
 
 ## Verified facts and what is still proven only by the stub
 
-Proven live (agy 1.5.22 on a signed-in Google AI Pro account, 2026-12-02; shapes in `docs/plans/antigravity-acp-compliance-spike/results/VERDICTS.md`): `availableModes` is `default`, `accept-edits`, `auto`, `plan`; model ids carry the effort as a suffix; not signed in is `-32000 Authentication required` from `session/new`; and the resume, load, stream and permission shapes. `initialize` does **not** say whether the user is signed in. Not run live, so still proven only by the stub (`src/bun/fixtures/antigravity/agy-acp-stub.ts`): resuming an `agy -p` conversation id, and the key-class `authenticate` calls.
+Proven live (agy 1.5.22 on a signed-in Google AI Pro account, 2026-12-02; shapes in `docs/plans/antigravity-acp-compliance-spike/results/VERDICTS.md`): `availableModes` is `default`, `accept-edits`, `auto`, `plan`; model ids carry the effort as a suffix; not signed in is `-32000 Authentication required` from `session/new`; and the resume, load, stream, permission, question-form, steering, `invoke_subagent`, tier and `agy usage --json` shapes. `initialize` does **not** say whether the user is signed in. Not observed: a free account's tier, a steer during a tool call or two steers at once, a free-text or declined question form. Pipeline delegation over HTTP MCP is unproven for `agy`, so its steps delegate with a block ([pipelines.md](pipelines.md)); the driver sends `mcpServers: []`. Not run live, so still proven only by the stub (`src/bun/fixtures/antigravity/agy-acp-stub.ts`): resuming an `agy -p` conversation id, and the key-class `authenticate` calls.
 
 ## Env seams and misc
 

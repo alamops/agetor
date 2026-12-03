@@ -3,7 +3,7 @@
  * `AGETOR_ANTIGRAVITY_BIN` says otherwise.
  *
  * `agy` on a developer's PATH is usually signed in to a personal Google
- * account, and agetor must never send it unattended traffic. Under
+ * account, and a test must never spend it. Under
  * `NODE_ENV=test` the PATH fallback therefore fails closed: a test file that
  * deletes the variable `src/test-preload.ts` pins (and forgets to restore it)
  * resolves to a path that cannot exist, not to the real CLI

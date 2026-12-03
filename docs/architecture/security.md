@@ -5,7 +5,7 @@
 The browser ↔ main connection is intentionally a localhost HTTP API (`Bun.serve` on `AGETOR_API_PORT`, default `4317`), not Electrobun's RPC.
 
 **The API binds to `127.0.0.1` by default** — the desktop app always does; only the headless core (`headless.ts`) honors `AGETOR_API_HOST`, validated by `resolveApiHost()` in `api-config.ts` to `127.0.0.1`/`localhost`, `0.0.0.0` or `::` (anything else refuses to start, because every client — webview, CLI, creds probes
-— connects over `127.0.0.1`, which `localhost`/`::1` (IPv6-only under Bun on macOS) or a specific interface IP would break), and passed to `startApiServer({ hostname })`, which logs a one-line plain-HTTP/cleartext-token warning for a wildcard bind — and gates every route (except `/health`) on one of **two per-launch random tokens** from `src/bun/api-config.ts`, compared in constant time (`timingSafeEqual` in `route-policy.ts`'s `resolveCaller`) since a wildcard bind makes them network-reachable (`docs/plans/master-token-agent-read.md`, which holds the rationale and decisions D1–D26).
+— connects over `127.0.0.1`, which `localhost`/`::1` (IPv6-only under Bun on macOS) or a specific interface IP would break), and passed to `startApiServer({ hostname })`, which logs a one-line plain-HTTP/cleartext-token warning for a wildcard bind — and gates every route (except `/health`) on one of **two per-launch random tokens** from `src/bun/api-config.ts`, compared in constant time (`timingSafeEqual` in `route-policy.ts`'s `resolveCaller`) since a wildcard bind makes them network-reachable (`docs/plans/master-token-agent-read.md`, which holds the rationale and decisions D1–D26). One route takes neither token: a pipeline step's MCP endpoint takes only that step's own token ([Pipeline MCP endpoint](#pipeline-mcp-endpoint)).
 
 **Why two:** any program running as the user — an agent included — can read `~/.agetor/agetor-core.json`, so a token in that file can't also be the app's own authority.
 The **master token** (`API_TOKEN`) lives in memory only: it reaches the webview through the `preload` script (`window.__AGETOR`) and, on the Vite dev path, the `#api=…&token=…` hash fragment (**not** query string — the bundled `views://` scheme handler treats anything after the scheme as a literal file path and would otherwise look for a file named `mainview/index.html?api=…`); e2e and local debugging set it with `AGETOR_API_TOKEN`, which `api-config.ts` **deletes from `process.env` as it reads it** so no child inherits it.
@@ -385,3 +385,28 @@ An Antigravity task is driven like any other kind's, on every sign-in class and 
 
 No `ROUTE_POLICY` entry differs for Antigravity: every route above stays `app+cli`.
 
+## Pipeline MCP endpoint
+
+A pipeline step's agent can ask for helpers over MCP ([pipelines.md](pipelines.md#delegation)). It gets a credential of its own, because handing an agent the CLI token would give it every `app+cli` route.
+
+**The route.** `/mcp/pipeline/:stepTaskId` is the only `callers: "step"` entry of `ROUTE_POLICY`, with `remote: "none"`. `applyRoutePolicy` throws at startup if a `step` policy sits on any other path, has no `verifyStepToken`, or sets `headless501`, `legacyQueryToken`, `pathParams` or `pathParamsExempt`. The `step` branch accepts only a Bearer step token minted for the id in the path: the master and CLI tokens are refused (401), `?token=` is never read, a device gets `403 not-remote`, and no other route accepts a step token (`resolveCaller` only knows the other two). `POST` answers one plain JSON reply (the non-streaming subset of streamable HTTP: no session id, no server stream); `GET` and `DELETE` are 405 behind the same token. The body is capped at 256 KB (413) and a batch at 16 messages, and the connection's idle timeout is lifted only once the body is in, because `delegate` answers after the helpers have started. The handler acts on the verified path id, never on one from the body.
+
+**The token** is derived, not stored: `hex(HMAC-SHA256(key, "pipeline-step\0" + stepTaskId))`, so it survives a core restart under a live session and is good for one step. The key is 32 random bytes in `<dataDir>/pipeline-mcp.key` (0600), read no-follow on every use: deleting the file revokes every token at once. A symlink or non-regular file is refused and never replaced; a file of the wrong size, or readable by group or others, is replaced; a new one is created complete or not at all (an exclusive 0600 sibling, then a link). Minted and verified tokens are registered with the log redactor (a token that merely failed to verify is not, so unauthenticated requests can't grow that set).
+
+**What it reaches.** `delegate` launches helpers running personas that this step's frozen snapshot lists, within the delegation limits, and only while the step is the active, running one; `helper_status` reports this step's helpers.
+
+**Launch files** (`src/bun/pipeline-mcp-registration.ts`). Only a pipeline step's task whose frozen step lists a persona, on a kind that delegates over MCP (claude-code, codex, fx), gets a registration; a helper never does. The files live in `<dataDir>/pipeline-mcp/` (0700, and it must be a real directory), each 0600, written to a temporary name and renamed:
+
+| Kind | How the token reaches the CLI |
+| --- | --- |
+| claude-code | `<stepTaskId>.claude.json`, passed as `--mcp-config <path>` |
+| codex | `<stepTaskId>.codex.env`, sourced by the launch shell and removed before `codex` starts (a failed launch removes it too); argv names only the variable, `PIPELINE_MCP_TOKEN` |
+| fx | the ACP `mcpServers` entry on the child's stdin, sent only when fx advertises HTTP MCP; the driver replaces the token with `[redacted]` in everything it emits |
+
+The token is never in argv, a URL or a `tmux -e`. Codex's own shell tools may inherit `PIPELINE_MCP_TOKEN`. Both files of a step are removed when it hands off, is advanced past, is stopped, interrupted or failed, when the run is stopped, and when its task is archived or deleted.
+
+**Accepted exposure.**
+
+- Any program running as the user, an agent included, can read the key file and derive any step's token. That is accepted: the same program can already read the CLI token, which reaches far more.
+- `delegate` and `helper_status` are pre-approved on claude-code (`--allowedTools`) and codex (`default_tools_approval_mode="approve"`) in every mode, and claude still loads the user's own MCP servers (no `--strict-mcp-config`).
+- **A helper runs in its persona's own mode** (owner decision, 2026-12-02): a step in a Plan or Ask mode may delegate to a persona in a full-access mode, as long as that persona's agent offers the mode. A stored mode the agent doesn't offer refuses the request with a reason; it never falls back to the default.

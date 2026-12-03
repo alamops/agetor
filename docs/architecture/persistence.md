@@ -219,9 +219,21 @@ members. It does not snapshot `harness_swap_events` itself (a test that writes
 history should clean up after itself). Model:
 [harness-stacks.md](harness-stacks.md).
 
-## Pull requests and the base branch (migration 092)
+## Pipeline helpers (migration 099)
+
+`099_pipeline_helpers.sql` adds three `tasks` columns and the partial index `idx_tasks_helper_of`; the feature is [pipelines.md](pipelines.md#delegation).
+
+- `helper_of_task_id` (the step task served), `helper_round` (the delegation round) and `helper_profile_id` (the snapshot profile it runs as). A helper also carries `pipeline_parent_id`, with `pipeline_step_id` NULL.
+- All three are **server-managed**: written only by `tasks.insert`, skipped by the generic `tasks.update`, not in `ALLOWED_PATCH_FIELDS`, never bumping `updated_at`. Additive, no backfill, and no new revision trigger (093's `tasks` triggers fire on any column).
+- The rounds themselves are not columns: they live in the parent's `pipeline_run` JSON, as `history[].delegations` (absent on an execution that never delegated). The parser (`db-core/task-parsers.ts`) drops a round without a `seq` or a `nonce` and reads an unknown helper status as `failed`, so one bad field never loses track of launched helpers. `responseKind` gains `delegate`.
+- No schema change goes with Antigravity's subagent tabs: they are `subagents` rows with parent kind `antigravity_subagent`.
+
+## Antigravity over ACP (migration 098)
 
 **Migration 098 (`098_antigravity_acp.sql`, authored as 095 and kept as an alias) is one-way and changes data only (no schema)** ([harness-antigravity.md](harness-antigravity.md)). Kind-joined on `harnesses.kind = 'antigravity'`, it clears a non-Gemini model on tasks (a profile's `model` is NOT NULL, so a profile takes `gemini-4-neon`), turns a stored `auto` mode into `ask` on tasks and profiles, deletes the matching `lastModel` / `lastEffort` / `lastMode` preferences, folds flat `gemini-4-neon-<effort>` ids into base + effort (the 094 contract), switches the built-in `antigravity` harness row **off** on an install with no Antigravity task, run or additional account, and otherwise inserts the one-time `antigravityAcpNotice = 'pending'` preference. It never touches `tasks.updated_at` or the frozen `agent_profile` / `pipeline_run` snapshots, and is idempotent (`INSERT OR IGNORE`, predicates no row matches after the first pass). An older build reads `ask` and a null model fine, and would run them as accept-edits on the default model.
+The current build offers every mode and model again, and auto-enable turns a switched-off built-in row on once `agy` is found ([harnesses.md](harnesses.md)); the rewrites are not undone, and nothing reads the notice preference.
+
+## Pull requests and the base branch (migration 092)
 
 Migration 092 (`092_task_base_branch_and_prs.sql`) adds two `tasks` columns; the feature is [multi-repo-tasks.md](multi-repo-tasks.md#pull-requests-titles-bodies-and-bases).
 
