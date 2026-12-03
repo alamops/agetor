@@ -319,10 +319,13 @@ export async function loadMultiScopeListing(
   const results = await mapWithConcurrency(scopes, MULTI_SCOPE_CONCURRENCY, async (scope) => {
     const thisScope = { dir: scope.dir, ref: scope.ref };
     const key = cacheKey(thisScope);
+    // The snapshot is only the failure fallback; the freshness shortcut serves
+    // the live entry, which another consumer may have refreshed since.
     const cached = snapshot.get(scope);
     if (!isCurrent()) return { scope, entry: null, cached, error: null };
-    if (maxAgeMs !== null && cached && !inflight.has(key) && scopeListingIsFresh(thisScope, maxAgeMs)) {
-      return { scope, entry: cached, cached, error: null };
+    const current = cache.get(key);
+    if (maxAgeMs !== null && current && !inflight.has(key) && scopeListingIsFresh(thisScope, maxAgeMs)) {
+      return { scope, entry: current, cached, error: null };
     }
     const result = await fetchEntry(thisScope);
     if (!result.error) setCachedEntry(key, result.entry);

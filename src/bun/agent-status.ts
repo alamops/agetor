@@ -123,17 +123,34 @@ async function probeVersion(bin: string, env: Record<string, string>): Promise<s
     env: { ...process.env, ...env },
   }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
 
-  const timer = setTimeout(() => {
-    try { proc.kill(); } catch { /* already gone */ }
-  }, VERSION_PROBE_TIMEOUT_MS);
-
-  try {
+  // The deadline bounds the whole probe, reads included: a grandchild that
+  // keeps the pipe open would otherwise hang the read (and every caller
+  // sharing this probe's in-flight promise) after the child is killed.
+  return withProbeDeadline(proc, async () => {
     const code = await proc.exited;
     if (code !== 0) return null;
     const out = await new Response(proc.stdout).text();
     return out.trim().split("\n")[0]?.trim() || null;
-  } catch {
-    return null;
+  });
+}
+
+/** Run `work` against `proc`, resolving `null` if it throws or the
+ *  `VERSION_PROBE_TIMEOUT_MS` deadline passes first; the child is killed at
+ *  the deadline. */
+async function withProbeDeadline<T>(
+  proc: { kill: () => void },
+  work: () => Promise<T | null>,
+): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      try { proc.kill(); } catch { /* already gone */ }
+      resolve(null);
+    }, VERSION_PROBE_TIMEOUT_MS);
+  });
+  const run = work().catch(() => null);
+  try {
+    return await Promise.race([run, deadline]);
   } finally {
     clearTimeout(timer);
   }
@@ -163,22 +180,14 @@ async function probeHelp(bin: string, env: Record<string, string>): Promise<stri
     env: { ...process.env, ...env },
   }) as Bun.Subprocess<"ignore", "pipe", "pipe">;
 
-  const timer = setTimeout(() => {
-    try { proc.kill(); } catch { /* already gone */ }
-  }, VERSION_PROBE_TIMEOUT_MS);
-
-  try {
+  return withProbeDeadline(proc, async () => {
     await proc.exited;
     const [out, err] = await Promise.all([
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
     ]);
     return `${out}\n${err}`;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
+  });
 }
 
 /**
@@ -672,7 +681,10 @@ async function getCachedVersion(
     return hit.value;
   }
   const flightKey = `${key}:${statKey}:${envKey}`;
-  const existing = versionInFlight.get(flightKey);
+  // Ordinary polls share an in-flight probe; a fresh one never joins it (it
+  // may have started before the upgrade the caller must see) and never
+  // replaces it as the shared one.
+  const existing = opts?.fresh ? undefined : versionInFlight.get(flightKey);
   if (existing) {
     const res = await existing;
     return res ?? (opts?.fallbackToStale ? (hit?.value ?? null) : null);
@@ -688,25 +700,32 @@ async function getCachedVersion(
       });
     }
     return value;
-  })().finally(() => {
-    versionInFlight.delete(flightKey);
-  });
-  versionInFlight.set(flightKey, p);
+  })();
+  if (!opts?.fresh) {
+    const shared = p.finally(() => {
+      if (versionInFlight.get(flightKey) === shared) versionInFlight.delete(flightKey);
+    });
+    versionInFlight.set(flightKey, shared);
+    // Callers that join `shared` see a rejection themselves; this copy alone
+    // must not surface as unhandled when nobody joins.
+    shared.catch(() => {});
+  }
   const value = await p;
   if (value !== null) return value;
   return opts?.fallbackToStale ? (hit?.value ?? null) : null;
 }
 
 /**
- * Memoized `--help` probe for fx's wrong-binary identity check. Invalidated
- * immediately when the binary's `(mtimeMs, size)` changes on disk.
+ * Memoized `--help` probe for fx's wrong-binary identity check, keyed by the
+ * probe env too (like the version cache). Invalidated immediately when the
+ * binary's `(mtimeMs, size)` changes on disk.
  */
 async function getCachedHelp(
   harness: Harness,
   binPath: string,
   env: Record<string, string>,
 ): Promise<string | null> {
-  const key = `${harness.id}:${binPath}`;
+  const key = `${harness.id}:${binPath}:${probeEnvKey(env)}`;
   const statKey = binStatKey(binPath);
   const hit = helpCache.get(key);
   if (hit && hit.expiresAt > Date.now() && hit.statKey === statKey) {

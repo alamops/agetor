@@ -16164,4 +16164,7 @@ export const __testing = {
   hasPendingPostTurnHibernateForTest,
   schedulePostTurnHibernateForTest: schedulePostTurnHibernate,
   tryPostTurnHibernateForTest: tryPostTurnHibernate,
+  /** True once a claude follow-up for `taskId` has been admitted by
+   *  `sendClaudeTurn` (and, if a teardown is registered, is waiting on it). */
+  claudeSendAdmittedForTest: (taskId: string): boolean => claudeSendsInFlight.has(taskId),
 };

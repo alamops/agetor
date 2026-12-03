@@ -1172,6 +1172,22 @@ describe("cachedCliVersion", () => {
     expect(versionCalls()).toBe(1);
   });
 
+  test("the probe deadline bounds the stdout read: a grandchild holding the pipe open can't stall it or later callers", async () => {
+    // The CLI exits at once, but its background child keeps stdout open, so a
+    // read bounded only by the child's exit would wait the full 20 s.
+    const bin = path.join(dir, "held-pipe");
+    writeFileSync(bin, "#!/bin/sh\necho 9.9.9\nsleep 20 &\nexit 0\n", { mode: 0o755 });
+    const harness = opencodeHarness(bin, "held-pipe");
+    const started = Date.now();
+    expect(await cachedCliVersion(harness)).toBeNull();
+    expect(Date.now() - started).toBeLessThan(5_000);
+    // The stalled probe left no in-flight entry behind: the next caller starts
+    // its own probe and is bounded the same way.
+    const again = Date.now();
+    expect(await cachedCliVersion(harness)).toBeNull();
+    expect(Date.now() - again).toBeLessThan(5_000);
+  }, 15_000);
+
   test("a missing binary or a failed probe is null and not cached", async () => {
     expect(await cachedCliVersion(opencodeHarness("definitely-not-a-real-binary-xyz123"))).toBeNull();
     const bin = path.join(dir, "flaky");

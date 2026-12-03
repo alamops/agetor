@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -32,7 +32,9 @@ process.env.AGETOR_CLAUDE_ARGS = "";
  *  gone, which `/bin/echo` (every session alive forever) can never do. A `#!`
  *  script, so control mode never picks it up. While `<dir>/pause-kill` exists
  *  the conditional kill touches `<dir>/kill-started` and waits (up to ~10 s),
- *  so a test can act in the middle of a teardown. */
+ *  so a test can act in the middle of a teardown. Every `send-keys` and
+ *  `paste-buffer` is logged to `<dir>/input`, so a test can prove nothing was
+ *  typed into a session. */
 function fakeTmuxRememberingKills(dir: string): string {
   const bin = path.join(dir, "tmux");
   writeFileSync(
@@ -48,6 +50,7 @@ case "$1" in
       exit 1
     fi ;;
   kill-session) echo "\${3#=}" >> "$killed" ;;
+  send-keys|paste-buffer) echo "$@" >> "${dir}/input" ;;
   if-shell)
     if [ -f "${dir}/pause-kill" ]; then
       : > "${dir}/kill-started"
@@ -318,7 +321,7 @@ test("after a reap, a follow-up routes through the resume path (new run, not a l
 });
 
 test("a follow-up sent while a reap is tearing the session down waits for it and resumes, never pasting into the dying session", async () => {
-  const { startTask, sendInput, reapIdleSessions } = await import("./orchestrator.ts");
+  const { startTask, sendInput, reapIdleSessions, __testing } = await import("./orchestrator.ts");
   const { db } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
   const { IDLE_SESSION_REAP_MS } = await import("../shared/types.ts");
@@ -345,8 +348,21 @@ test("a follow-up sent while a reap is tearing the session down waits for it and
     // Mid-teardown: the kill is in flight and the in-memory state is still
     // there, the exact window a follow-up used to paste into.
     expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+    const inputLog = path.join(FAKE_TMUX_DIR, "input");
+    rmSync(inputLog, { force: true });
     const send = sendInput(originalRunId, "still there?");
-    await new Promise((r) => setTimeout(r, 50));
+    // Checkpoint: release the kill only once the send has been admitted by
+    // `sendClaudeTurn`, so it is provably waiting on this teardown.
+    const admitDeadline = Date.now() + 10_000;
+    while (!__testing.claudeSendAdmittedForTest(taskId)) {
+      if (Date.now() > admitDeadline) throw new Error("the follow-up never reached sendClaudeTurn");
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    // Still paused: nothing has been typed or pasted into the dying session.
+    const sessionName = claudeTmux.sessionNameFor(taskId);
+    const typedWhilePaused = existsSync(inputLog) ? readFileSync(inputLog, "utf8") : "";
+    expect(typedWhilePaused).not.toContain(sessionName);
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
     rmSync(pause, { force: true });
 
     expect((await reap).reaped).toContain(taskId);
@@ -355,6 +371,8 @@ test("a follow-up sent while a reap is tearing the session down waits for it and
     if (!sent.delivered) return;
     // A new run row is the resume path; the paste path reuses the old run.
     expect(sent.runId).not.toBe(originalRunId);
+    // And at no point did the follow-up reach the killed session's pane.
+    expect(existsSync(inputLog) ? readFileSync(inputLog, "utf8") : "").not.toContain(sessionName);
     await new Promise((r) => setTimeout(r, 80));
   } finally {
     rmSync(pause, { force: true });
