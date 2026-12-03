@@ -6,7 +6,7 @@
 | Source | Pipeline goal "Antigravity ToS update"; investigation `docs/plans/antigravity-tos-update-investigation.md`; grill record `docs/plans/antigravity-tos-update-grill.md` (local, git-excluded, cited below as "owner (grill #N)"); delegation design `docs/plans/pipeline-subagents-v2.md`; spec `docs/specs/antigravity-acp-compliance.md` plus the amendment task T00 adds |
 | Flags | none |
 | Gates | Grilled (2 rounds, 33 decisions). Handed to the pipeline's Implementing step with "apply all changes with no follow ups". Changes under "Plan changes made while implementing" are the implementer's and **unratified**. |
-| Status | W0 done (T00 `51feaa6b`, T01, T02, T03). W1 done: T10-T19, T1D, TE1; reviewed (1 must-fix, 3 should-fix, all fixed); `bun test` 16 049 pass, its 8 failures re-run green or fixed; e2e `antigravity-acp` 12/12 Chromium+WebKit. W2 done: T20-T27, TE2; reviewed (2 should-fix, fixed); `bun test` 16 163 pass, its 14 failures all re-run green (218/218 in their 8 files) after a test-isolation fix; both Antigravity e2e specs 26/26. W3 done: T30-T32; reviewed (1 must-fix, 3 should-fix, fixed, plus the quoted-block rule made symmetric); `bun test` 16 274 pass, its 19 failures (a stalled run) all re-run green; 5 313 wave-related tests, typecheck and lint:async green W4 done: T40-T47, TI1, TE3; reviewed (2 must-fix, 4 should-fix, all fixed); `bun test` 16 419 pass, 32 skip, 9 fail (8 pass when their files run alone, 1 order-dependent test fixed); `pipelines-delegation` 14/14 Chromium+WebKit; `pipelines-run` and `pipelines-editor` green in Chromium; `pipelines-editor` has one WebKit failure that also happens with the wave 3 sources. W5 done: T50, T51, stale comments. |
+| Status | W0 done (T00 `51feaa6b`, T01, T02, T03). W1 done: T10-T19, T1D, TE1; reviewed (1 must-fix, 3 should-fix, all fixed); `bun test` 16 049 pass, its 8 failures re-run green or fixed; e2e `antigravity-acp` 12/12 Chromium+WebKit. W2 done: T20-T27, TE2; reviewed (2 should-fix, fixed); `bun test` 16 163 pass, its 14 failures all re-run green (218/218 in their 8 files) after a test-isolation fix; both Antigravity e2e specs 26/26. W3 done: T30-T32; reviewed (1 must-fix, 3 should-fix, fixed, plus the quoted-block rule made symmetric); `bun test` 16 274 pass, its 19 failures (a stalled run) all re-run green; 5 313 wave-related tests, typecheck and lint:async green W4 done: T40-T47, TI1, TE3; reviewed (2 must-fix, 4 should-fix, all fixed); `bun test` 16 419 pass, 32 skip, 9 fail (8 pass when their files run alone, 1 order-dependent test fixed); `pipelines-delegation` 14/14 Chromium+WebKit; `pipelines-run` and `pipelines-editor` green in Chromium; `pipelines-editor` has one WebKit failure that also happens with the wave 3 sources. W5 done: T50, T51, stale comments. W6 done except the owner's live smoke (T60 (5), **not run**): see §10. |
 | Branch | `feature/agetor-antigravity-integration-update` (already cut) |
 | Base SHA | `8195fbbd` (`main` at 2026-12-02, checked with `git ls-remote origin refs/heads/main`) |
 
@@ -770,3 +770,28 @@ Expect three or more review rounds, and re-run TE1–TE3 after every fix wave (m
 | `clientInfo.name` stays `agetor` (not a prompt, never spoofed) | Unchanged by decision | owner (grill #4) |
 | The E1 WebKit flake from #321 (root cause unknown) | In this run, if it reproduces after TE1's rewrite; otherwise noted as a known flake in the PR | TE1 |
 | `agetor harness shell` 403 has no test | In this run (a row in T11's test; the rule is kept) | T11 |
+
+## 10. Implementation record (2026-12-02)
+
+For the PR body.
+
+**Gate (T60 (1)).** `typecheck` and `lint:async` clean. `bun test`: 16 426 pass, 32 skip, 2 fail (both `subagent-watcher-tick` timing tests; the file is untouched here and passes 8/8 alone). `test:scripts` 19/19 and `test:remote-protocol` 134/134, run on their own because the two failures stop the `check` chain.
+
+**E2e (T60 (2)), the §5 list.** `pipelines-run`, `pipelines-editor` and `usage-tracker` aren't in the config's WebKit project, so they were run in WebKit with a temporary config.
+
+- Green in Chromium, after re-running load flakes serially (two `pipelines-run` cases, each 2/2).
+- Green in WebKit **except two `pipelines-editor` cases that fail the same way on the base commit `8195fbbd`**: "build a 3-step graph" (line 226) and "Delete/Backspace inside a dialog" (line 605). Not fixed here; whether each is a product bug or a test weakness is not determined.
+- WebKit flakes, green on re-run: the `pipelines-delegation` block-channel case (2/2) and `pipelines-run` "cancelling the discard confirm opens nothing" (failed 1 of 2, then 6/6; 4/4 on the base).
+
+**Greps (T60 (3)).** Empty. Wiring gate: 122 new exports, none unreached.
+
+**To ratify.** U1–U5 (§7), PC1–PC23 (§2.6) except PC23, which the owner decided. The ones that change behavior a user sees: PC22 (8 running helpers; Retry doesn't reset the cap), U5 (the delegate tools are auto-approved), and codex receiving the step token in its environment.
+
+**Not verified.** No real agent CLI ran any delegation or Antigravity path after the W0 spikes. The owner's live smoke (T60 (5)) is still open.
+
+**Known gaps, not fixed.**
+
+- Steps and tasks don't check that a persona's stored mode is offered by its agent; only helpers do (PC23).
+- A step's inlined handoff is still `@`-expanded when the next step launches (pre-existing; helpers and results messages are not expanded).
+- A results message that ends up in the backlog tray after an account limit would be `@`-expanded if sent from there.
+- A CLI-token caller can change the `bin` of a harness that holds a key (pre-existing, untested).
