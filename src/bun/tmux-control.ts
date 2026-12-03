@@ -283,6 +283,7 @@ function supportsNoStartFlag(resolvedBin: string): boolean {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       env: tmuxEnv(resolvedBin),
+      timeout: 5_000,
     });
     if (res.status !== 0) return false;
     const text = String(res.stdout ?? "").trim();
@@ -990,6 +991,12 @@ registerTmuxSourceChangeHook(() => {
 registerTmuxServerLiveHook((sessionName) => {
   notifyTmuxServerLive(sessionName);
 });
+
+// Expose a lazy teardown hook for `src/test-preload.ts` without forcing the
+// preload to import `tmux-control.ts` (which transitively loads `db.ts`).
+(globalThis as Record<symbol, (() => Promise<void>) | undefined>)[
+  Symbol.for("agetor.closeTmuxControlClient")
+] = () => closeTmuxControlClient({ killControlIfSole: true });
 
 /**
  * Close the active control-mode connection (e.g. on shutdown or when switching
