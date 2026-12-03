@@ -312,11 +312,15 @@ export async function loadMultiScopeListing(
   if (opts.awaitReady) await opts.awaitReady();
   if (!isCurrent()) return null;
   const maxAgeMs = opts.maxAgeMs ?? null;
+  // Every scope's last-known entry, taken before any worker runs: a sibling's
+  // successful listing can evict an entry from the bounded LRU before a later
+  // worker starts, and a failed scope must still fall back to it.
+  const snapshot = new Map(scopes.map((scope) => [scope, cache.get(cacheKey(scope))] as const));
   const results = await mapWithConcurrency(scopes, MULTI_SCOPE_CONCURRENCY, async (scope) => {
     const thisScope = { dir: scope.dir, ref: scope.ref };
     const key = cacheKey(thisScope);
-    if (!isCurrent()) return { scope, entry: null, cached: undefined, error: null };
-    const cached = cache.get(key);
+    const cached = snapshot.get(scope);
+    if (!isCurrent()) return { scope, entry: null, cached, error: null };
     if (maxAgeMs !== null && cached && !inflight.has(key) && scopeListingIsFresh(thisScope, maxAgeMs)) {
       return { scope, entry: cached, cached, error: null };
     }
@@ -331,8 +335,8 @@ export async function loadMultiScopeListing(
   for (const { scope, entry, cached: priorCached, error: err } of results) {
     if (err || !entry) {
       if (err) anyError ??= err;
-      // Keep whatever this scope last cached — falling back to the worker's
-      // captured entry in case a sibling scope evicted it from the bounded LRU.
+      // Keep whatever this scope last cached: the live entry if it survived,
+      // else the snapshot taken before the workers ran.
       const fallback = cache.get(cacheKey(scope)) ?? priorCached;
       if (fallback) merged.push(...fallback.files.map((f) => `${scope.name}/${f}`));
       if (fallback?.truncated) anyTruncated = true;

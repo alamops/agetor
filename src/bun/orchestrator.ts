@@ -12678,7 +12678,28 @@ async function sendClaudeTurn(
   rawLine?: string,
   onlyIfIdle = false,
 ): Promise<ClaudeTurnResult | null> {
-  cancelPostTurnHibernate(taskId);
+  // Admission is marked before the first await (see `claudeSendsInFlight`).
+  claudeSendsInFlight.set(taskId, (claudeSendsInFlight.get(taskId) ?? 0) + 1);
+  try {
+    cancelPostTurnHibernate(taskId);
+    // A teardown that committed before this send was admitted finishes first;
+    // the route below then sees the session gone and resumes it.
+    const teardown = claudeSessionTeardowns.get(taskId);
+    if (teardown) await teardown.catch(() => {});
+    return await sendClaudeTurnAdmitted(taskId, line, rawLine, onlyIfIdle);
+  } finally {
+    const n = (claudeSendsInFlight.get(taskId) ?? 1) - 1;
+    if (n > 0) claudeSendsInFlight.set(taskId, n);
+    else claudeSendsInFlight.delete(taskId);
+  }
+}
+
+async function sendClaudeTurnAdmitted(
+  taskId: string,
+  line: string,
+  rawLine: string | undefined,
+  onlyIfIdle: boolean,
+): Promise<ClaudeTurnResult | null> {
   if (!await tasks.get(taskId)) return null;
 
   // Route to the live-session paste path unless we're SURE the session is
@@ -15541,9 +15562,23 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
         const freshDbIdleMs = freshNow - fresh.updatedAt;
         if (reason === "idle" && freshDbIdleMs < IDLE_SESSION_REAP_MS) continue;
       }
+      // In-memory session: its idle clock is re-read here, after the last
+      // await, so activity that landed during the probes above (a new turn, a
+      // keystroke) keeps it warm. Synchronous with the teardown below.
+      const lastIdleInfo = sessionIdleInfo(taskId);
+      if (lastIdleInfo) {
+        const threshold = reason === "idle" ? IDLE_SESSION_REAP_MS : WARM_IDLE_MIN_AGE_MS;
+        if (lastIdleInfo.idleMs < threshold) continue;
+      } else if (freshIdleInfo) {
+        continue; // its in-memory state was torn down meanwhile
+      }
+      if (claudeSendsInFlight.has(taskId) || claudeSessionTeardowns.has(taskId)) continue;
 
       cancelPostTurnHibernate(taskId);
-      const dropped = await dropSession(taskId, { skipIfAttached: true });
+      const dropped = await runClaudeSessionTeardown(
+        taskId,
+        () => dropSession(taskId, { skipIfAttached: true }),
+      );
       if (!dropped) continue;
       reaped.push(taskId);
 
@@ -15598,6 +15633,28 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
 
 const postTurnHibernateTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const postTurnHibernateInFlight = new Set<string>();
+/** Claude follow-ups between entry and settle, per task (a count: two can
+ *  overlap). Set synchronously on entry to `sendClaudeTurn`, before its first
+ *  await, so a hibernation or reap whose final check runs after a send was
+ *  admitted never kills the session that send is pasting into. */
+const claudeSendsInFlight = new Map<string, number>();
+/** A committed idle-session teardown (post-turn hibernation or the reaper),
+ *  registered synchronously right after its final check and before
+ *  `dropSession`'s first await. `sendClaudeTurn` waits for it before choosing
+ *  a route, so a follow-up that arrives mid-teardown resumes the session
+ *  (`--resume`) instead of pasting into one that is being killed. */
+const claudeSessionTeardowns = new Map<string, Promise<unknown>>();
+
+/** Run `teardown` as the task's registered session teardown (see
+ *  `claudeSessionTeardowns`). Call synchronously after the final check. */
+function runClaudeSessionTeardown<T>(taskId: string, teardown: () => Promise<T>): Promise<T> {
+  const p = teardown();
+  const tracked = p.finally(() => {
+    if (claudeSessionTeardowns.get(taskId) === tracked) claudeSessionTeardowns.delete(taskId);
+  });
+  claudeSessionTeardowns.set(taskId, tracked);
+  return p;
+}
 let postTurnHibernateDelayMs = POST_TURN_HIBERNATE_DELAY_MS;
 
 function cancelPostTurnHibernate(taskId: string): void {
@@ -15697,11 +15754,16 @@ async function tryPostTurnHibernate(taskId: string): Promise<boolean> {
       || freshSnap.held
       || freshSnap.runningSubagents
       || countPendingForTask(taskId) > 0
+      || claudeSendsInFlight.has(taskId)
+      || claudeSessionTeardowns.has(taskId)
     ) {
       return false;
     }
 
-    const dropped = await dropSession(taskId, { skipIfAttached: true });
+    const dropped = await runClaudeSessionTeardown(
+      taskId,
+      () => dropSession(taskId, { skipIfAttached: true }),
+    );
     if (!dropped) return false;
 
     const recent = (await runs.listForTask(taskId))[0];

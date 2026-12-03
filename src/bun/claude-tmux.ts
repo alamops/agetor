@@ -8331,6 +8331,8 @@ async function scrapeOnce(state: SessionState): Promise<void> {
     && state.scrapeLastCapturedAtSec > 0
     && state.scrapeLastFingerprint === null
     && state.scrapeUnparsableStreak === 0
+    && state.askGrowAttempts === 0
+    && !state.askCollecting
     && pendingPrompts.length === 0
     && state.askCardId === null
     && state.pendingSlashToken === null
@@ -11830,11 +11832,11 @@ export async function killTaskSessionIfUnattached(taskId: string): Promise<boole
     "#{==:#{session_attached},0}",
     `kill-session -t =${name}`,
   ]);
-  // Only a session that is actually gone counts as killed: one still listed
-  // (attached, or unattached because the kill itself failed) keeps its
-  // in-memory state so the next sweep can retry.
-  const after = await probeSessionActivity(taskId);
-  return after === null;
+  // Only a session tmux confirms is gone counts as killed (`sessionLiveness`'s
+  // exact-name `has-session`). Alive (a client attached, or the kill failed)
+  // and unreachable (a probe failure says nothing) keep the in-memory state
+  // so the next sweep can retry.
+  return (await sessionLiveness(name)) === "gone";
 }
 
 /**

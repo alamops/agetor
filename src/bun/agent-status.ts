@@ -717,9 +717,10 @@ async function getCachedHelp(
   if (existing) return existing;
   const p = (async () => {
     const value = await probeHelp(binPath, env);
-    // Never cache failed/timed-out (null or empty) help probes so checkHarness
-    // retries on the next call instead of sticking on a transient failure.
-    if (value !== null && value.length > 0) {
+    // Never cache failed/timed-out help probes so checkHarness retries on the
+    // next call. `probeHelp` joins stdout and stderr with a newline, so an
+    // empty answer is whitespace, not "": test the trimmed text.
+    if (value !== null && value.trim().length > 0) {
       helpCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness), statKey });
     }
     return value;

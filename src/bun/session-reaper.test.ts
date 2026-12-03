@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -20,8 +20,48 @@ process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-reap-test-
 // tmux socket.
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
+const FAKE_TMUX_DIR = mkdtempSync(path.join(tmpdir(), "agetor-reap-tmux-"));
+process.env.AGETOR_TMUX_BIN = fakeTmuxRememberingKills(FAKE_TMUX_DIR);
 process.env.AGETOR_CLAUDE_ARGS = "";
+
+/** A tmux stand-in that answers every command like `/bin/echo` (exit 0, args
+ *  echoed) but remembers the sessions it was asked to kill (`kill-session`,
+ *  or the reaper's conditional `if-shell -F -t =<name>: … kill-session`) and
+ *  then answers `has-session` for them the way tmux does for a missing one.
+ *  The kill path only counts a session as killed once tmux confirms it is
+ *  gone, which `/bin/echo` (every session alive forever) can never do. A `#!`
+ *  script, so control mode never picks it up. While `<dir>/pause-kill` exists
+ *  the conditional kill touches `<dir>/kill-started` and waits (up to ~10 s),
+ *  so a test can act in the middle of a teardown. */
+function fakeTmuxRememberingKills(dir: string): string {
+  const bin = path.join(dir, "tmux");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+killed="${dir}/killed"
+while [ "$1" = "-L" ] || [ "$1" = "-S" ] || [ "$1" = "-f" ]; do shift 2; done
+case "$1" in
+  has-session)
+    name="\${3#=}"
+    if [ -f "$killed" ] && grep -qxF "$name" "$killed"; then
+      echo "can't find session: =$name" >&2
+      exit 1
+    fi ;;
+  kill-session) echo "\${3#=}" >> "$killed" ;;
+  if-shell)
+    if [ -f "${dir}/pause-kill" ]; then
+      : > "${dir}/kill-started"
+      i=0
+      while [ -f "${dir}/pause-kill" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+    fi
+    t="\${4#=}"; echo "\${t%:}" >> "$killed" ;;
+esac
+echo "$@"
+`,
+    { mode: 0o755 },
+  );
+  return bin;
+}
 
 /** Create a claude-code task with worktree isolation off, so no real git
  *  branch/worktree is materialized in the repo running the test suite (see
@@ -272,6 +312,53 @@ test("after a reap, a follow-up routes through the resume path (new run, not a l
     // from under its ~20ms timer.
     await new Promise((r) => setTimeout(r, 80));
   } finally {
+    claudeTmux.__forTest.uninstallSession(taskId);
+    db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
+  }
+});
+
+test("a follow-up sent while a reap is tearing the session down waits for it and resumes, never pasting into the dying session", async () => {
+  const { startTask, sendInput, reapIdleSessions } = await import("./orchestrator.ts");
+  const { db } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+  const { IDLE_SESSION_REAP_MS } = await import("../shared/types.ts");
+
+  const task = await createClaudeTask("follow-up during reap teardown");
+  const taskId = task.id;
+  const started = await startTask(taskId);
+  if (!("runId" in started)) throw new Error("expected the run to start");
+  const originalRunId = started.runId;
+  await new Promise((r) => setTimeout(r, 80)); // let the turn resolve, clearing `active`
+
+  await installIdleSession(taskId, IDLE_SESSION_REAP_MS + 5_000);
+  const pause = path.join(FAKE_TMUX_DIR, "pause-kill");
+  const startedMarker = path.join(FAKE_TMUX_DIR, "kill-started");
+  rmSync(startedMarker, { force: true });
+  writeFileSync(pause, "");
+  try {
+    const reap = reapIdleSessions();
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(startedMarker)) {
+      if (Date.now() > deadline) throw new Error("the reap never reached its kill");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    // Mid-teardown: the kill is in flight and the in-memory state is still
+    // there, the exact window a follow-up used to paste into.
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+    const send = sendInput(originalRunId, "still there?");
+    await new Promise((r) => setTimeout(r, 50));
+    rmSync(pause, { force: true });
+
+    expect((await reap).reaped).toContain(taskId);
+    const sent = await send;
+    expect(sent.delivered).toBe(true);
+    if (!sent.delivered) return;
+    // A new run row is the resume path; the paste path reuses the old run.
+    expect(sent.runId).not.toBe(originalRunId);
+    await new Promise((r) => setTimeout(r, 80));
+  } finally {
+    rmSync(pause, { force: true });
+    rmSync(startedMarker, { force: true });
     claudeTmux.__forTest.uninstallSession(taskId);
     db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
   }
