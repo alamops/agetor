@@ -35,6 +35,7 @@ import {
   sweepArchivedTeardowns,
   reapIdleSessions,
   stopFxAutoResumeTimers,
+  stopPostTurnHibernateTimers,
   subscribeGlobal,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
@@ -849,6 +850,7 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
 // about letting the process exit at all; it touches no persisted
 // `fxRecovery` row — `rearmFxAutoResumes()` re-arms from the DB on next boot.
 process.on("exit", stopFxAutoResumeTimers);
+process.on("exit", stopPostTurnHibernateTimers);
 // Same for the harness-stack all-exhausted retry timers: the persisted
 // schedules stay, and the next boot re-arms them.
 process.on("exit", () => {

@@ -533,3 +533,135 @@ test("parseAllSessionActivities parses batched tmux list-sessions output and ign
   expect(map.get("agetor-aaa111")).toEqual({ attached: false, activityAt: 1785511908 * 1000 });
   expect(map.get("agetor-bbb222")).toEqual({ attached: true, activityAt: 1785512000 * 1000 });
 });
+
+test("post-turn auto-hibernate drops idle Claude session once grace elapses (with saved claudeSessionId) and follow-up transparently resumes it", async () => {
+  const { startTask, sendInput, __testing } = await import("./orchestrator.ts");
+  const { db, runs } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+
+  const prevDelay = __testing.setPostTurnHibernateDelayMsForTest(30);
+  const task = await createClaudeTask("post-turn hibernate resume");
+  const taskId = task.id;
+  try {
+    const started = await startTask(taskId);
+    if (!("runId" in started)) throw new Error("expected run to start");
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Persist a resumable claude_session_id and install an idle session.
+    const savedId = "11111111-2222-3333-4444-555555555555";
+    db.run(`UPDATE runs SET claude_session_id = ? WHERE id = ?`, [savedId, started.runId]);
+    await installIdleSession(taskId, 200);
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+
+    // Schedule post-turn hibernate and wait past the 30ms test grace window.
+    __testing.schedulePostTurnHibernateForTest(taskId);
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(claudeTmux.hasSessionState(taskId)).toBe(false);
+    const hibernated = runs.eventsForTask(taskId).find(
+      (e) => e.stream === "status" && e.data === "session hibernated after turn — next message will resume it",
+    );
+    expect(hibernated).toBeDefined();
+
+    // Sending a follow-up transparently resumes via `claude --resume <savedId>`.
+    const followUp = await sendInput(started.runId, "continue work");
+    expect(followUp.delivered).toBe(true);
+    if (!followUp.delivered) throw new Error("expected follow-up to be delivered");
+    expect(followUp.runId).toBeTruthy();
+    expect(followUp.runId).not.toBe(started.runId);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const resumed = runs.eventsForTask(taskId).find(
+      (e) => e.stream === "status" && e.data.includes(`resuming claude session ${savedId.slice(0, 8)}`),
+    );
+    expect(resumed).toBeDefined();
+  } finally {
+    __testing.setPostTurnHibernateDelayMsForTest(prevDelay);
+    claudeTmux.__forTest.uninstallSession(taskId);
+    db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
+  }
+});
+
+test("post-turn auto-hibernate refuses to drop a session without a saved claudeSessionId", async () => {
+  const { startTask, __testing } = await import("./orchestrator.ts");
+  const { db } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+
+  const prevDelay = __testing.setPostTurnHibernateDelayMsForTest(20);
+  const task = await createClaudeTask("post-turn hibernate no session id");
+  const taskId = task.id;
+  try {
+    const started = await startTask(taskId);
+    if (!("runId" in started)) throw new Error("expected run to start");
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Ensure no claude_session_id is stored for this task.
+    db.run(`UPDATE runs SET claude_session_id = NULL WHERE task_id = ?`, [taskId]);
+    await installIdleSession(taskId, 200);
+
+    const dropped = await __testing.tryPostTurnHibernateForTest(taskId);
+    expect(dropped).toBe(false);
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+  } finally {
+    __testing.setPostTurnHibernateDelayMsForTest(prevDelay);
+    claudeTmux.__forTest.uninstallSession(taskId);
+    db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
+  }
+});
+
+test("post-turn auto-hibernate skips when a pending interaction or live tool shell is active, and cancels when a follow-up starts", async () => {
+  const { startTask, sendInput, __testing } = await import("./orchestrator.ts");
+  const { db } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+  const interactions = await import("./interactions.ts");
+  const toolShells = await import("./claude-tool-shells.ts");
+
+  const prevDelay = __testing.setPostTurnHibernateDelayMsForTest(50);
+  const task = await createClaudeTask("post-turn hibernate guards");
+  const taskId = task.id;
+  let pendingId: string | null = null;
+  try {
+    const started = await startTask(taskId);
+    if (!("runId" in started)) throw new Error("expected run to start");
+    await new Promise((r) => setTimeout(r, 80));
+
+    db.run(`UPDATE runs SET claude_session_id = ? WHERE id = ?`, ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", started.runId]);
+    await installIdleSession(taskId, 500);
+
+    // Guard 1: pending prompt blocks hibernation.
+    const reg = interactions.registerTmuxPrompt({
+      taskId,
+      runId: started.runId,
+      paneText: "Allow bash?",
+      choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }],
+      cursorIndex: 0,
+      nav: "vertical",
+      fingerprint: "fp-post-turn-guard",
+    });
+    pendingId = reg.id;
+    expect(await __testing.tryPostTurnHibernateForTest(taskId)).toBe(false);
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+    interactions.answerTmuxPrompt(reg.id, { key: "__external__" });
+    pendingId = null;
+
+    // Guard 2: live tool shell blocks hibernation.
+    toolShells.__testing.setProbe(async (id) =>
+      id === taskId ? { toolShellPids: [99999], liveOutputIds: new Set(["b1"]) } : null,
+    );
+    expect(await __testing.tryPostTurnHibernateForTest(taskId)).toBe(false);
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+    toolShells.__testing.setProbe(null);
+
+    // Guard 3: scheduling a timer and sending a follow-up cancels the pending timer.
+    __testing.schedulePostTurnHibernateForTest(taskId, 10_000);
+    expect(__testing.hasPendingPostTurnHibernateForTest(taskId)).toBe(true);
+    await sendInput(started.runId, "keep going");
+    expect(__testing.hasPendingPostTurnHibernateForTest(taskId)).toBe(false);
+  } finally {
+    toolShells.__testing.setProbe(null);
+    if (pendingId) interactions.answerTmuxPrompt(pendingId, { key: "__external__" });
+    __testing.setPostTurnHibernateDelayMsForTest(prevDelay);
+    claudeTmux.__forTest.uninstallSession(taskId);
+    db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
+  }
+});

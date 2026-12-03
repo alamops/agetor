@@ -57,6 +57,7 @@ import {
   FX_RECOVERY_STATUS_PREFIX,
   IDLE_SESSION_REAP_MS,
   MAX_WARM_IDLE_CLAUDE_SESSIONS,
+  POST_TURN_HIBERNATE_DELAY_MS,
   WARM_IDLE_MIN_AGE_MS,
   MODEL_MIN_CLI_VERSION,
   OPENCODE_SERVER_MODES,
@@ -192,6 +193,7 @@ import {
   sessionIdleInfo,
   sessionLiveness,
   sessionNameFor,
+  probeSessionActivity,
   probeAllSessionActivities,
   jsonlPathFor,
   interruptTaskSession,
@@ -1400,6 +1402,9 @@ async function maybeReleaseHeldTask(taskId: string): Promise<void> {
   // still running (an API error) is never held in `running`, yet its switch
   // waited for the same agents, and this edge is the only one left to apply it.
   settleWaitingScheduledSwitch(taskId);
+  // Once background agents have settled and no new turn took over, schedule
+  // post-turn hibernation so the idle Claude REPL + MCP tree isn't left resident.
+  if (hasSessionState(taskId)) schedulePostTurnHibernate(taskId);
 }
 
 /**
@@ -2373,6 +2378,7 @@ export async function freezeLaunches(): Promise<void> {
   } catch (err) {
     console.warn("[agetor] stopping fx auto-resume timers failed:", err);
   }
+  stopPostTurnHibernateTimers();
   try {
     stopAllAutoRetryTimers();
   } catch (err) {
@@ -4274,6 +4280,7 @@ function registerActiveRun(
   // used as if it were the resolved agent).
   agent: SpawnedAgent,
 ): void {
+  cancelPostTurnHibernate(taskId);
   registeredRunTasks.set(taskId, { agent: task.agent, mode: task.mode });
   active.set(runId, {
     taskId,
@@ -7150,6 +7157,7 @@ async function endTurnSettle(runId: string, taskId: string): Promise<void> {
   } catch (err) {
     console.warn(`[agetor] settling a waiting account switch for ${taskId} failed:`, err);
   }
+  if (hasSessionState(taskId)) schedulePostTurnHibernate(taskId);
 }
 
 /**
@@ -12670,6 +12678,7 @@ async function sendClaudeTurn(
   rawLine?: string,
   onlyIfIdle = false,
 ): Promise<ClaudeTurnResult | null> {
+  cancelPostTurnHibernate(taskId);
   if (!await tasks.get(taskId)) return null;
 
   // Route to the live-session paste path unless we're SURE the session is
@@ -14257,6 +14266,7 @@ function enqueueArchiveTeardown(
     // docs/plans/fix-archive-teardown-queue.md, still load-bearing now that
     // "complete" means "the awaited promise settled" rather than "the
     // synchronous call returned".
+    cancelPostTurnHibernate(cur.id);
     if (kind === "claude-code") await dropSession(cur.id);
     else if (kind === "codex") await dropCodexSession(cur.id);
     else if (kind === "cursor") await dropCursorSession(cur.id);
@@ -15157,6 +15167,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     // the worktree. A live shell still sitting in the worktree dir would
     // block `git worktree remove`, so both kills must land before it.
     await killTerminalsForTask(taskId);
+    cancelPostTurnHibernate(taskId);
     if (deleteKind === "claude-code") await dropSession(taskId);
     else if (deleteKind === "codex") await dropCodexSession(taskId);
     else if (deleteKind === "cursor") await dropCursorSession(taskId);
@@ -15514,6 +15525,7 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
       if (!isReapable(freshSnap)) continue;
       const fresh = freshSnap.task;
 
+      cancelPostTurnHibernate(taskId);
       await dropSession(taskId);
       reaped.push(taskId);
 
@@ -15550,6 +15562,141 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
     return { reaped };
   } finally {
     reapInFlight = false;
+  }
+}
+
+/* ────────────────────────────────────────────────────────────────────────── *
+ * Automatic post-turn Claude session hibernation.
+ *
+ * Interactive Claude Code REPLs (+ their MCP node servers) hold 300–600 MB
+ * each while sitting idle between turns. Once a turn settles (or its last
+ * background agent finishes), we arm a short grace timer
+ * (`POST_TURN_HIBERNATE_DELAY_MS`, 30s) and then drop the idle tmux session
+ * — ONLY when a resumable `claudeSessionId` is persisted in SQLite and no
+ * turn, subagent, tool shell, pending prompt, or attached terminal is active.
+ * The next user follow-up transparently relaunches interactive
+ * `claude --resume <sessionId>` through `sendClaudeTurn` -> `spawnResumedSession`.
+ * ────────────────────────────────────────────────────────────────────────── */
+
+const postTurnHibernateTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const postTurnHibernateInFlight = new Set<string>();
+let postTurnHibernateDelayMs = POST_TURN_HIBERNATE_DELAY_MS;
+
+function cancelPostTurnHibernate(taskId: string): void {
+  const t = postTurnHibernateTimers.get(taskId);
+  if (t) {
+    clearTimeout(t);
+    postTurnHibernateTimers.delete(taskId);
+  }
+}
+
+/** Clear every pending post-turn hibernation timer (called on shutdown / handoff). */
+export function stopPostTurnHibernateTimers(): void {
+  for (const t of postTurnHibernateTimers.values()) clearTimeout(t);
+  postTurnHibernateTimers.clear();
+}
+
+function schedulePostTurnHibernate(taskId: string, delayOverrideMs?: number): void {
+  cancelPostTurnHibernate(taskId);
+  if (launchesFrozenFlag || deletingTaskIds.has(taskId)) return;
+  const delayMs = delayOverrideMs ?? postTurnHibernateDelayMs;
+  const timer = setTimeout(() => {
+    postTurnHibernateTimers.delete(taskId);
+    void tryPostTurnHibernate(taskId).catch((err) => {
+      console.warn(`[agetor] post-turn hibernate failed for task ${taskId}:`, err);
+    });
+  }, delayMs);
+  timer.unref?.();
+  postTurnHibernateTimers.set(taskId, timer);
+}
+
+async function tryPostTurnHibernate(taskId: string): Promise<boolean> {
+  if (postTurnHibernateInFlight.has(taskId)) return false;
+  if (launchesFrozenFlag || deletingTaskIds.has(taskId)) return false;
+  if (!hasSessionState(taskId)) return false;
+  if (
+    startingTaskIds.has(taskId)
+    || isTurnSettling(taskId)
+    || accountSwitchTaskIds.has(taskId)
+    || swapWindowTaskIds.has(taskId)
+    || harnessRetriesInFlight.has(taskId)
+  ) {
+    return false;
+  }
+
+  // If the session showed fresh activity (e.g. terminal typing, modal answer,
+  // or JSONL append) inside the grace window, defer for the remainder instead
+  // of cutting off active work.
+  const idleInfo = sessionIdleInfo(taskId);
+  if (!idleInfo) return false;
+  if (idleInfo.idleMs < postTurnHibernateDelayMs) {
+    schedulePostTurnHibernate(taskId, Math.max(50, postTurnHibernateDelayMs - idleInfo.idleMs));
+    return false;
+  }
+
+  postTurnHibernateInFlight.add(taskId);
+  try {
+    const snap = await readTaskSnapshot(taskId);
+    const task = snap.task;
+    if (!task || task.archivedAt != null) return false;
+    const harness = await resolveHarness(task.agent);
+    if (harness?.kind !== "claude-code") return false;
+    if (task.runId && active.has(task.runId)) return false;
+    if (snap.held || snap.runningSubagents) return false;
+    if (countPendingForTask(taskId) > 0) return false;
+
+    // Never auto-hibernate after a turn without a saved `claudeSessionId` in
+    // SQLite — guaranteeing the next follow-up transparently resumes context.
+    const savedSessionId = await lastSessionIdForTask(task, "claude_session_id");
+    if (!savedSessionId) return false;
+
+    // Do not tear down a session a user is actively attached to (Terminal.app
+    // or Companion phone terminal). `reapIdleSessions` will catch it after detach.
+    const activity = await probeSessionActivity(taskId);
+    if (activity?.attached) return false;
+
+    // Do not kill background commands/tests running under Claude's pane.
+    if (hasLiveToolShells(await probeClaudeToolShells(taskId))) return false;
+
+    // Final re-check immediately before dropping the session to close any race
+    // across the awaits above.
+    if (
+      launchesFrozenFlag
+      || deletingTaskIds.has(taskId)
+      || !hasSessionState(taskId)
+      || startingTaskIds.has(taskId)
+      || isTurnSettling(taskId)
+      || accountSwitchTaskIds.has(taskId)
+      || swapWindowTaskIds.has(taskId)
+      || harnessRetriesInFlight.has(taskId)
+    ) {
+      return false;
+    }
+    const freshSnap = await readTaskSnapshot(taskId);
+    const fresh = freshSnap.task;
+    if (
+      !fresh
+      || fresh.archivedAt != null
+      || (fresh.runId && active.has(fresh.runId))
+      || freshSnap.held
+      || freshSnap.runningSubagents
+      || countPendingForTask(taskId) > 0
+    ) {
+      return false;
+    }
+
+    await dropSession(taskId);
+
+    const recent = (await runs.listForTask(taskId))[0];
+    if (recent) {
+      const data = "session hibernated after turn — next message will resume it";
+      if (await runs.lastEventData(recent.id) !== data) {
+        await saveAndEmit({ runId: recent.id, taskId, stream: "status", data });
+      }
+    }
+    return true;
+  } finally {
+    postTurnHibernateInFlight.delete(taskId);
   }
 }
 
@@ -15919,4 +16066,23 @@ function holdSwitchClaimForTest(taskId: string): boolean {
   accountSwitchTaskIds.add(taskId);
   return true;
 }
-export const __testing = { spawnFxRun, pendingFxAutoResume, noteFxRunSettled, registerActiveRunForTest, dropActiveRunForTest, holdSwitchClaimForTest };
+function setPostTurnHibernateDelayMsForTest(ms: number): number {
+  const prev = postTurnHibernateDelayMs;
+  postTurnHibernateDelayMs = ms;
+  return prev;
+}
+function hasPendingPostTurnHibernateForTest(taskId: string): boolean {
+  return postTurnHibernateTimers.has(taskId);
+}
+export const __testing = {
+  spawnFxRun,
+  pendingFxAutoResume,
+  noteFxRunSettled,
+  registerActiveRunForTest,
+  dropActiveRunForTest,
+  holdSwitchClaimForTest,
+  setPostTurnHibernateDelayMsForTest,
+  hasPendingPostTurnHibernateForTest,
+  schedulePostTurnHibernateForTest: schedulePostTurnHibernate,
+  tryPostTurnHibernateForTest: tryPostTurnHibernate,
+};

@@ -13,6 +13,7 @@ import {
   rearmFxAutoResumes,
   reapIdleSessions,
   stopFxAutoResumeTimers,
+  stopPostTurnHibernateTimers,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
@@ -191,6 +192,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   // not touch any persisted `fxRecovery` row — `rearmFxAutoResumes()` re-arms
   // them from the DB on the next boot.
   stopFxAutoResumeTimers();
+  stopPostTurnHibernateTimers();
   // Harness-stack all-exhausted retry timers likewise (`freezeLaunches` above
   // already stopped them; this keeps the teardown explicit). The persisted
   // schedules stay; the next boot re-arms them.

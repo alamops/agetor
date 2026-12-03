@@ -2704,10 +2704,18 @@ export type WorktreeStaleReason = "orphaned" | "archived" | "inactive";
  *  `"inactive"` — 7 days. */
 export const WORKTREE_STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
+/** Grace delay after a Claude turn settles (or its last background agent
+ *  finishes) before Agetor automatically hibernates the idle Claude tmux
+ *  session (reclaiming the ~300–600 MB REPL + MCP node process tree). Only
+ *  fires when a resumable `claudeSessionId` is persisted in SQLite and no
+ *  subagents, tool shells, pending interactions, or attached terminals exist;
+ *  the next follow-up transparently relaunches `claude --resume <sessionId>`. */
+export const POST_TURN_HIBERNATE_DELAY_MS = 30 * 1000; // 30 seconds
+
 /** How long a claude session must sit idle (no in-flight turn, no pending
- *  interaction, no session activity) before the idle-session reaper kills its
- *  tmux session to reclaim the REPL's memory. Follow-ups after a reap resume
- *  via `claude --resume` (spawnResumedSession) instead of a live paste. */
+ *  interaction, no session activity) before the fallback idle-session reaper
+ *  kills its tmux session to reclaim the REPL's memory (covers sessions that
+ *  survived a restart or were skipped while attached / running tool shells). */
 export const IDLE_SESSION_REAP_MS = 10 * 60 * 1000; // 10 minutes
 
 /** Maximum number of idle Claude REPL sessions kept warm in memory at once.
