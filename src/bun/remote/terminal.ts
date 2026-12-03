@@ -265,8 +265,12 @@ export function createLiveTerminalDeps(): Pick<TerminalDeps, "task" | "sessionNa
     sessionAlive: sessionExistsByName,
     spawnClient(name, size, onData) {
       const proc = coreSpawn([resolveTmuxBin(), ...tmuxSocketArgs(), "attach-session", "-t", "=" + name], {
-        // The live env (PATH, LANG for a UTF-8 client) minus the master token, like every other child.
-        env: childEnv({ TERM: "xterm-256color" }),
+        // The live env (PATH, LANG for a UTF-8 client) minus the master token, like every other child,
+        // and minus TMUX/TMUX_PANE: a core started from a shell inside tmux has them set, and an attach
+        // that sees TMUX refuses with "sessions should be nested with care" whenever this fresh PTY's
+        // device number matches the tty of a pane on our server (a reused number, so it comes and goes).
+        // This client is never inside one of those panes.
+        env: childEnv({ TERM: "xterm-256color", TMUX: undefined, TMUX_PANE: undefined }),
         terminal: { cols: size.cols, rows: size.rows, data: (_t: unknown, data: Uint8Array) => onData(new Uint8Array(data)) },
       });
       const term = proc.terminal!;
