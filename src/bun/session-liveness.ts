@@ -67,6 +67,16 @@ export interface DeathProbeOptions {
    *  can't. Called at most once per `authoritativeEveryMs`. Async for the same
    *  reason as `authoritative`. */
   resolvePid: (sessionName: string) => number | null | Promise<number | null>;
+  /** Optional push-synced control-mode liveness hint (`isControlSessionAlive`):
+   *    - `true`: control client is live and tmux's `%sessions-changed` list
+   *      contains this session — short-circuits straight to `"alive"` with zero
+   *      forks and zero `has-session`/`list-panes` queries.
+   *    - `false`: control client is live and the session is absent from tmux's
+   *      session list — bypasses the cached PID fast path so `authoritative`
+   *      confirms death immediately.
+   *    - `null`: control client not active/synced — fall back to PID + periodic
+   *      authoritative probing. */
+  controlKnownAlive?: (sessionName: string) => boolean | null;
   /** Injectable for tests; defaults to the real `kill(pid, 0)`. Deliberately
    *  stays synchronous — it's a bare `kill(pid, 0)` syscall, not a subprocess,
    *  and is the whole point of the fast path this module exists to provide. */
@@ -97,11 +107,14 @@ export function createDeathProbe(opts: DeathProbeOptions): DeathProbe {
   return {
     pid: () => pid,
     async probe(): Promise<SessionLiveness> {
+      const controlHint = opts.controlKnownAlive?.(opts.sessionName) ?? null;
+      if (controlHint === true) return "alive";
       const t = now();
       const due = t - lastAuthoritativeAt >= every;
       // Fast path: a known pid that still answers, inside the validation
-      // window. No fork, no tmux round-trip.
-      if (pid !== null && !due && isAlive(pid)) return "alive";
+      // window. Skip when control mode explicitly saw the session disappear so
+      // death confirmation begins immediately.
+      if (controlHint !== false && pid !== null && !due && isAlive(pid)) return "alive";
       // Slow path: the pid is unknown, has vanished, or re-validation is due.
       const liveness = await opts.authoritative(opts.sessionName);
       lastAuthoritativeAt = t;
@@ -124,4 +137,118 @@ export function createDeathProbe(opts: DeathProbeOptions): DeathProbe {
       return liveness;
     },
   };
+}
+
+/** Safety backstop interval when tmux control mode is actively tracking a
+ *  session via `%sessions-changed` push notifications (eliminating the 400 ms
+ *  steady-state polling loop while preserving an upper bound on recovery). */
+export const DEATH_CONTROL_BACKSTOP_MS = 15_000;
+
+export type AdaptiveDeathTickResult = "ok" | "fast" | "stop";
+
+export interface AdaptiveDeathWatchHandle {
+  stop(): void;
+}
+
+export interface AdaptiveDeathWatchOptions {
+  sessionName: string;
+  pollMs: number;
+  controlBackstopMs?: number;
+  controlKnownAlive: (sessionName: string) => boolean | null;
+  subscribeSessionGone: (sessionName: string, onGoneOrDisconnect: () => void) => () => void;
+  /** Run one tick. Return:
+   *   - `"stop"` when death fired (watch tears itself down),
+   *   - `"fast"` when caller wants the next tick at `pollMs` (e.g., confirming
+   *     consecutive `gone` misses, or waiting for a log file `fs.watch` to attach),
+   *   - `"ok"` when healthy — backs off to `controlBackstopMs` while control
+   *     mode confirms the session is alive, else stays at `pollMs`. */
+  onTick: () => Promise<AdaptiveDeathTickResult>;
+}
+
+/**
+ * Push-aware death-watch scheduler shared by all tmux-hosted drivers.
+ *
+ * When the persistent `tmux -C` control client is connected and confirms the
+ * session is live, the watch suspends its 400 ms poll loop in favor of a 15 s
+ * safety backstop + an immediate push wake via `subscribeSessionGone` whenever
+ * tmux emits `%sessions-changed` or the control pipe disconnects. When control
+ * mode is unavailable (fake tmux in tests, disabled via env, or server down),
+ * it runs at `pollMs` identically to the original `setInterval`.
+ */
+export function createAdaptiveDeathWatch(opts: AdaptiveDeathWatchOptions): AdaptiveDeathWatchHandle {
+  const backstopMs = opts.controlBackstopMs ?? DEATH_CONTROL_BACKSTOP_MS;
+  let stopped = false;
+  let tickInFlight = false;
+  let wakeRequested = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const schedule = (delayMs: number) => {
+    if (stopped) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      runTick();
+    }, delayMs);
+    timer.unref?.();
+  };
+
+  const runTick = () => {
+    if (stopped) return;
+    if (tickInFlight) {
+      wakeRequested = true;
+      return;
+    }
+    tickInFlight = true;
+    wakeRequested = false;
+    void opts
+      .onTick()
+      .then((res) => {
+        if (stopped) return;
+        if (res === "stop") {
+          stop();
+          return;
+        }
+        if (wakeRequested) {
+          wakeRequested = false;
+          schedule(0);
+          return;
+        }
+        const canBackoff = res === "ok" && opts.controlKnownAlive(opts.sessionName) === true;
+        schedule(canBackoff ? backstopMs : opts.pollMs);
+      })
+      .catch(() => {
+        if (!stopped) schedule(opts.pollMs);
+      })
+      .finally(() => {
+        tickInFlight = false;
+      });
+  };
+
+  const unsub = opts.subscribeSessionGone(opts.sessionName, () => {
+    if (stopped) return;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+      runTick();
+    } else if (tickInFlight) {
+      wakeRequested = true;
+    }
+  });
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    unsub();
+  };
+
+  // Always run the first tick after `pollMs` so drivers that attach a log
+  // watcher inside `onTick` can return `"fast"` until the file appears, then
+  // back off to `backstopMs` once healthy.
+  schedule(opts.pollMs);
+
+  return { stop };
 }

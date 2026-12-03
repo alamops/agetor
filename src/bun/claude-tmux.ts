@@ -29,7 +29,19 @@ import {
 } from "./interactions.ts";
 import { resolveTmuxBin, tmuxSocketArgs, ensureDisclaimedServer, tmuxEnv } from "./tmux-resolution.ts";
 import { coreSpawn } from "./core-spawn.ts";
-import { createDeathProbe } from "./session-liveness.ts";
+import {
+  createAdaptiveDeathWatch,
+  createDeathProbe,
+  type AdaptiveDeathWatchHandle,
+} from "./session-liveness.ts";
+import {
+  CONTROL_SESSION_NAME,
+  getControlSessionWindowActivitySec,
+  isControlSessionAlive,
+  notifyTmuxServerLive,
+  runViaTmuxControlClient,
+  subscribeSessionGone,
+} from "./tmux-control.ts";
 import { detectAskModal, isLossyAskPane, parseModalPane, type AskModalKind, type DriveStep, type NavKey, type ParsedQuestionPane } from "./claude-questions.ts";
 
 /**
@@ -1716,6 +1728,12 @@ interface RunResult {
  *  not run with Agetor's TCC identity; `childEnv()` also keeps the master API
  *  token out of the client's env. */
 async function tmux(args: string[], opts: { stdinText?: string } = {}): Promise<RunResult> {
+  // Fast zero-fork path via the persistent `tmux -C` control-mode client.
+  // Returns `null` when the command/binary isn't eligible (e.g. `new-session`,
+  // `load-buffer` with stdin, fake test scripts, or no live server yet), in
+  // which case we fall through transparently to one-shot `coreSpawn`.
+  const viaControl = await runViaTmuxControlClient(args, opts);
+  if (viaControl !== null) return viaControl;
   try {
     const bin = resolveTmuxBin();
     const proc = coreSpawn([bin, ...tmuxSocketArgs(), ...args], {
@@ -1733,6 +1751,14 @@ async function tmux(args: string[], opts: { stdinText?: string } = {}): Promise<
       new Response(proc.stderr).text(),
     ]);
     const exitCode = await proc.exited;
+    if (exitCode === 0) {
+      let createdSession: string | undefined;
+      if (args[0] === "new-session") {
+        const sIdx = args.indexOf("-s");
+        if (sIdx >= 0 && sIdx + 1 < args.length) createdSession = args[sIdx + 1];
+      }
+      notifyTmuxServerLive(createdSession);
+    }
     return {
       ok: exitCode === 0,
       stdout: stdout.trim(),
@@ -1918,6 +1944,7 @@ export function parseAllSessionActivities(
     const tab = line.indexOf("\t");
     if (tab <= 0) continue;
     const name = line.slice(0, tab);
+    if (name === CONTROL_SESSION_NAME) continue;
     const parsed = parseSessionActivityLine(line.slice(tab + 1));
     if (parsed) map.set(name, parsed);
   }
@@ -3323,7 +3350,11 @@ interface SessionState {
    *  next boot's `reconcileOrphans`. Armed in `attachTailer`, cleared by
    *  `disposeSessionState` and by `signalSessionDeath` itself (one-shot —
    *  a dead session never revives). */
-  deathTimer: ReturnType<typeof setInterval> | null;
+  deathTimer: AdaptiveDeathWatchHandle | null;
+  /** Epoch seconds of the most recent successful `captureScrapePane` call —
+   *  compared against tmux's `window_activity` via control mode so an idle
+   *  session with zero pane writes skips redundant `capture-pane` reads. */
+  scrapeLastCapturedAtSec: number;
   /** Last fingerprint the scraper saw; an entry must match the previous
    *  scrape (i.e. two consecutive ticks) before we register a real
    *  TmuxPromptRequest. Suppresses false positives where a numbered list
@@ -3827,6 +3858,7 @@ function makeSessionState(o: MakeSessionStateOpts): SessionState {
     pollTimer: null,
     scrapeTimer: null,
     deathTimer: null,
+    scrapeLastCapturedAtSec: 0,
     // "Initialize at spawn/reattach" — every construction site (fresh spawn,
     // reattach, rebuild, the test helper) routes through here, so stamping
     // "now" here covers all of them uniformly.
@@ -8230,8 +8262,10 @@ function normalizePaneForActivity(tail: string): string {
  * notice (and the rest of the scrape path) can be driven without a real
  * claude session or tmux server. Mirrors `captureConfirmPane`/`captureModePane`.
  */
-let captureScrapePane: (state: SessionState) => Promise<RunResult> =
+const defaultCaptureScrapePane: (state: SessionState) => Promise<RunResult> =
   (state) => tmux(["capture-pane", "-p", "-t", state.sessionName]);
+
+let captureScrapePane: (state: SessionState) => Promise<RunResult> = defaultCaptureScrapePane;
 
 /** Run a single scrape tick. Idempotent: registers at most one new
  *  TmuxPromptRequest per call, auto-cancels any pending one whose
@@ -8278,12 +8312,34 @@ async function scrapeOnce(state: SessionState): Promise<void> {
     return;
   }
 
+  // Idle control-mode fast skip: when this tick is an idle scrape on the real
+  // tmux pane (not a test-injected capturer), we already have a baseline
+  // capture, nothing is pending, and tmux's `window_activity` proves zero
+  // bytes have been written to the pane since at least 2 seconds before our
+  // last capture (avoiding 1-second timestamp-granularity races), skip
+  // `capture-pane` altogether.
+  if (
+    tick.stampIdle
+    && captureScrapePane === defaultCaptureScrapePane
+    && state.scrapeLastPaneText !== null
+    && state.scrapeLastCapturedAtSec > 0
+    && pendingPrompts.length === 0
+    && state.askCardId === null
+    && state.pendingSlashToken === null
+  ) {
+    const winActSec = await getControlSessionWindowActivitySec(state.sessionName);
+    if (winActSec !== null && winActSec < state.scrapeLastCapturedAtSec - 1) {
+      return;
+    }
+  }
+
   const cap = await captureScrapePane(state);
   if (!cap.ok) {
     // Session vanished — let `disposeSessionState` clean us up the next
     // time the orchestrator notices. Don't churn here.
     return;
   }
+  state.scrapeLastCapturedAtSec = Math.floor(Date.now() / 1000);
   const lines = cap.stdout.split("\n");
   const tailLines = lines.slice(Math.max(0, lines.length - SCRAPE_TAIL_LINES));
   // Masked once, before any matcher cuts its card window out of it: a typed
@@ -9275,54 +9331,47 @@ function startDeathWatch(state: SessionState): void {
   // is never wrongly blocked. Reset on any tick where the session is alive/
   // unreachable, the JSONL was just written, or no turn is running (and the
   // task isn't held open for background agents).
-  // Fork-free liveness: a `kill(pid, 0)` on the pane's process per tick, with
-  // the `has-session` fork reserved for confirming a dead pid and for the
-  // periodic re-validation that bounds pid reuse (see `createDeathProbe`).
-  // One probe per watch — it lives exactly as long as this interval does.
+  // Push-aware liveness: when the persistent `tmux -C` control client tracks
+  // the session via `%sessions-changed`, we back off to a 15s safety backstop
+  // and wake immediately on session exit; otherwise we fall back to `kill(pid, 0)`
+  // + periodic authoritative probing at `DEATH_POLL_MS`.
   const probe = createDeathProbe({
     sessionName: state.sessionName,
     authoritative: sessionLiveness,
     resolvePid: panePidFor,
+    controlKnownAlive: isControlSessionAlive,
   });
   let misses = 0;
-  // Guards a tick against overlapping the previous one now that the
-  // authoritative probe is awaited (no timeout — an owner decision, see
-  // docs/plans/fix-task-details-load-delay.md §8): without it, a stalled
-  // tmux round-trip could let a second 400ms tick start concurrently and
-  // double-count a `wait` outcome. Mirrors codex/cursor/gemini-tmux's own
-  // death watch, which converted to this same shape for the same reason.
-  // The decision logic itself is unchanged.
-  let tickInFlight = false;
-  state.deathTimer = setInterval(() => {
-    if (tickInFlight) return;
-    if (!turnInFlight(state) && !heldProbeSafe(state.taskId)) { misses = 0; return; } // idle & not held — skip the poll
-    tickInFlight = true;
-    void (async () => {
-      try {
-        // Compute the log-recency veto lazily — it only matters for a `gone`
-        // probe, and `gone` is the rare tick, so we skip a statSync on every
-        // `alive` poll.
-        const liveness = await probe.probe();
-        const outcome = deathTickOutcome({
-          liveness,
-          logFresh: liveness === "gone" && fileWrittenWithin(state.jsonlPath, DEATH_JSONL_QUIET_MS),
-          misses,
-          threshold: DEATH_MISS_THRESHOLD,
-        });
-        if (outcome === "reset") { misses = 0; return; }
-        if (outcome === "wait") { misses++; return; }
-        if (state.deathTimer) { clearInterval(state.deathTimer); state.deathTimer = null; }
-        setTimeout(() => {
-          flushSync(state);
-          signalSessionDeath(state);
-        }, DEATH_GRACE_MS);
-      } catch {
-        /* never crash the watch */
-      } finally {
-        tickInFlight = false;
+  state.deathTimer = createAdaptiveDeathWatch({
+    sessionName: state.sessionName,
+    pollMs: DEATH_POLL_MS,
+    controlKnownAlive: isControlSessionAlive,
+    subscribeSessionGone,
+    onTick: async () => {
+      if (!turnInFlight(state) && !heldProbeSafe(state.taskId)) {
+        misses = 0;
+        return "ok";
       }
-    })();
-  }, DEATH_POLL_MS);
+      // Compute the log-recency veto lazily — it only matters for a `gone`
+      // probe, and `gone` is the rare tick, so we skip a statSync on every
+      // `alive` poll.
+      const liveness = await probe.probe();
+      const outcome = deathTickOutcome({
+        liveness,
+        logFresh: liveness === "gone" && fileWrittenWithin(state.jsonlPath, DEATH_JSONL_QUIET_MS),
+        misses,
+        threshold: DEATH_MISS_THRESHOLD,
+      });
+      if (outcome === "reset") { misses = 0; return "ok"; }
+      if (outcome === "wait") { misses++; return "fast"; }
+      state.deathTimer = null;
+      setTimeout(() => {
+        flushSync(state);
+        signalSessionDeath(state);
+      }, DEATH_GRACE_MS);
+      return "stop";
+    },
+  });
 }
 
 /** Backstop poll cadence while the session has shown life within the last
@@ -11820,7 +11869,7 @@ function disposeSessionState(state: SessionState | undefined, orphanSubagents = 
   state.pollTimer = null;
   if (state.scrapeTimer) clearInterval(state.scrapeTimer);
   state.scrapeTimer = null;
-  if (state.deathTimer) clearInterval(state.deathTimer);
+  if (state.deathTimer) state.deathTimer.stop();
   state.deathTimer = null;
   clearContinuationWatchdog(state);
   state.scrapeLastFingerprint = null;

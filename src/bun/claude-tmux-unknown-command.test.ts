@@ -189,7 +189,8 @@ test("signalUnknownCommand: does NOT clear scrape/death timers (session stays al
   // signalUnknownCommand must leave them untouched so the session keeps
   // being polled/scraped for the NEXT turn.
   const scrapeTimer = setInterval(() => {}, 1_000_000);
-  const deathTimer = setInterval(() => {}, 1_000_000);
+  const rawDeathTimer = setInterval(() => {}, 1_000_000);
+  const deathTimer = { stop: () => clearInterval(rawDeathTimer) };
   state.scrapeTimer = scrapeTimer;
   state.deathTimer = deathTimer;
   try {
@@ -202,7 +203,7 @@ test("signalUnknownCommand: does NOT clear scrape/death timers (session stays al
     expect(state.deathTimer).toBe(deathTimer);
   } finally {
     clearInterval(scrapeTimer);
-    clearInterval(deathTimer);
+    clearInterval(rawDeathTimer);
     __forTest.uninstallSession(taskId);
   }
 });

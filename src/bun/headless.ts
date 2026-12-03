@@ -22,6 +22,7 @@ import { startLagMonitor, stopLagMonitor } from "./event-loop-lag.ts";
 import { scheduleRetention, stopRetentionTimers } from "./retention.ts";
 import { requestPreviewTwinSweep } from "./preview-twins.ts";
 import { ensureDisclaimedServer } from "./tmux-resolution.ts";
+import { closeTmuxControlClient } from "./tmux-control.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { startApiServer, attachedClientCount } from "./server.ts";
@@ -211,6 +212,9 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   // OpenCode: detach the turns and close the hub streams. The servers and their
   // turns live on in their own tmux sessions for the next core (a handoff is not a quit).
   stopOpencodeServerDriver();
+  const closingTmuxControl = closeTmuxControlClient({
+    killControlIfSole: Boolean(opts.realStop),
+  }).catch(() => undefined);
   // Remove the creds file only when it is still ours: the pid check also
   // covers a successor (the app taking over) that already rewrote it.
   if (ownsCreds && readCoreCreds(dataDir)?.pid === process.pid) {
@@ -223,7 +227,10 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   // Last: drain core.log and close the db worker before the exit, bounded so a
   // stuck worker can never hold the shutdown. `process.exit` is the only way out.
   // The freeze's backlog writes land first (bounded too).
-  void Promise.race([freezing, Bun.sleep(SHUTDOWN_FREEZE_WAIT_MS)])
+  void Promise.race([
+    Promise.all([freezing, closingTmuxControl]),
+    Bun.sleep(SHUTDOWN_FREEZE_WAIT_MS),
+  ])
     .then(() => drainCoreForQuit())
     .finally(() => process.exit(code));
 }

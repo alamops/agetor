@@ -71,9 +71,27 @@ export function getTmuxSource(): TmuxSource {
   return "system";
 }
 
+const tmuxSourceChangeHooks = new Set<() => void>();
+const tmuxServerLiveHooks = new Set<(sessionName?: string) => void>();
+
+/** Register a listener invoked whenever `setTmuxSource` changes the binary
+ *  preference (used by `tmux-control.ts` without introducing a cycle). */
+export function registerTmuxSourceChangeHook(fn: () => void): void {
+  tmuxSourceChangeHooks.add(fn);
+}
+
+/** Register a listener invoked whenever `spawnTmuxNewSession` starts a session
+ *  successfully (used by `tmux-control.ts` without introducing a cycle). */
+export function registerTmuxServerLiveHook(fn: (sessionName?: string) => void): void {
+  tmuxServerLiveHooks.add(fn);
+}
+
 export async function setTmuxSource(source: TmuxSource): Promise<void> {
   // The cache moves first so a tmux command issued meanwhile uses the new binary.
   cachedSource = source;
+  for (const fn of tmuxSourceChangeHooks) {
+    try { fn(); } catch { /* best-effort */ }
+  }
   await preferences.set(TMUX_SOURCE_KEY, source);
 }
 
@@ -358,6 +376,14 @@ export async function spawnTmuxNewSession(
       new Response(proc.stderr).text(),
     ]);
     const status = await proc.exited;
+    if (status === 0) {
+      // Extract `-s <name>` when present so control mode tracks the new session.
+      const sIdx = args.indexOf("-s");
+      const created = sIdx >= 0 && sIdx + 1 < args.length ? args[sIdx + 1] : undefined;
+      for (const fn of tmuxServerLiveHooks) {
+        try { fn(created); } catch { /* best-effort */ }
+      }
+    }
     return { status, stderr: stderr.trim() };
   } catch (e) {
     return { status: null, stderr: (e as Error).message };
