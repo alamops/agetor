@@ -51,23 +51,26 @@ type Mode = "nav" | "compose" | "answer";
 const COLUMN_ORDER = ["running", "blocked", "review", "ready", "backlog", "done"];
 
 /** One board row: the task plus its nesting depth — `1` for a pipeline step
- *  task listed under its expanded parent, `0` for everything else. */
+ *  task listed under its expanded parent, `2` for a helper task listed under
+ *  the step that asked for it, `0` for everything else. */
 export interface DashboardRow {
   task: Task;
-  depth: 0 | 1;
+  depth: 0 | 1 | 2;
 }
 
 /**
  * Pure board-row builder for the dashboard's task list (L-CLI10). Archived
- * tasks are dropped; hidden pipeline step tasks (`pipelineParentId` set,
+ * tasks are dropped; hidden pipeline tasks (`pipelineParentId` set,
  * docs/plans/pipelines.md D11) are dropped too UNLESS their parent's id is
- * in `expandedParents` — then they render right under that parent, at
- * `depth: 1`, in creation order, so a step can be selected and its
- * transcript streamed (a parent never has a transcript of its own). Top-
- * level rows keep the actionable-columns-first `COLUMN_ORDER` sort; a step
- * row's own column never reorders it away from its parent. Orphaned steps
- * (parent row gone) stay hidden — there is no parent row to expand them
- * under; `agetor ls --steps` still lists them.
+ * in `expandedParents` — then they render right under that parent: step tasks
+ * at `depth: 1` in creation order, each followed by its helper tasks
+ * (`helperOfTaskId`) at `depth: 2`, so either can be selected and its
+ * transcript streamed (a parent never has a transcript of its own). A helper
+ * whose step row isn't listed comes after the steps. Top-level rows keep the
+ * actionable-columns-first `COLUMN_ORDER` sort; a hidden row's own column
+ * never reorders it away from its parent. Orphans (parent row gone) stay
+ * hidden — there is no parent row to expand them under; `agetor ls --steps`
+ * still lists them.
  */
 export function dashboardRows(tasks: Task[], expandedParents: ReadonlySet<string>): DashboardRow[] {
   const live = tasks.filter((t) => t.archivedAt == null);
@@ -78,10 +81,18 @@ export function dashboardRows(tasks: Task[], expandedParents: ReadonlySet<string
   for (const t of top) {
     rows.push({ task: t, depth: 0 });
     if (t.pipelineId && expandedParents.has(t.id)) {
-      const steps = live
+      const hidden = live
         .filter((s) => s.pipelineParentId === t.id)
         .sort((a, b) => a.createdAt - b.createdAt);
-      for (const s of steps) rows.push({ task: s, depth: 1 });
+      const steps = hidden.filter((s) => !s.helperOfTaskId);
+      const helpers = hidden.filter((s) => s.helperOfTaskId);
+      for (const step of steps) {
+        rows.push({ task: step, depth: 1 });
+        for (const h of helpers) if (h.helperOfTaskId === step.id) rows.push({ task: h, depth: 2 });
+      }
+      for (const h of helpers) {
+        if (!steps.some((step) => step.id === h.helperOfTaskId)) rows.push({ task: h, depth: 2 });
+      }
     }
   }
   return rows;
@@ -119,10 +130,10 @@ export function Dashboard({
   const { exit } = useApp();
   const { tasks, onTasksChanged } = useTasks(client);
   const { stacks, limitStates } = useHarnessStacks(client);
-  // Pipeline parents whose step rows are currently shown inline (`p`
-  // toggles) — hidden by default, same as the board and `agetor ls`, since
-  // steps are an implementation detail of the parent (D11); expanding one
-  // is the only way to reach a step's transcript from the TUI.
+  // Pipeline parents whose step and helper rows are currently shown inline
+  // (`p` toggles) — hidden by default, same as the board and `agetor ls`,
+  // since they are an implementation detail of the parent (D11); expanding one
+  // is the only way to reach their transcripts from the TUI.
   const [expandedParents, setExpandedParents] = useState<ReadonlySet<string>>(() => new Set());
   const boardRows = useMemo(() => dashboardRows(tasks, expandedParents), [tasks, expandedParents]);
   const sorted = useMemo(() => boardRows.map((r) => r.task), [boardRows]);
@@ -146,9 +157,9 @@ export function Dashboard({
   // so runId / pendingInteractionCount stay fresh but the task can't change.
   const [targetId, setTargetId] = useState<string | null>(null);
   const target = targetId ? sorted.find((t) => t.id === targetId) ?? null : null;
-  // Hidden pipeline step tasks (D11, docs/plans/pipelines.md) — same tasks
-  // `sorted` already filters off the board — so a step succeeding/failing/
-  // blocking mid-pipeline never pops a toast naming a task id the user has
+  // Hidden pipeline step and helper tasks (D11, docs/plans/pipelines.md) —
+  // same tasks `sorted` already filters off the board — so one succeeding/
+  // failing/blocking mid-pipeline never pops a toast naming a task id the user has
   // no way to find; the parent's own column transitions still toast.
   const hiddenTaskIds = useMemo(
     () => new Set(tasks.filter((t) => t.pipelineParentId != null).map((t) => t.id)),
@@ -503,8 +514,8 @@ export function Dashboard({
       return;
     }
     if (input === "p" && selected) {
-      // Toggle a pipeline parent's step rows (L-CLI10). On a step row, `p`
-      // collapses its parent and moves the cursor back onto it.
+      // Toggle a pipeline parent's step and helper rows (L-CLI10). On one of
+      // them, `p` collapses its parent and moves the cursor back onto it.
       if (selected.pipelineId) {
         const id = selected.id;
         setExpandedParents((prev) => {
@@ -748,6 +759,9 @@ function Header({ core, count }: { core: CoreInfo; count: number }) {
   );
 }
 
+/** Lead-in per row depth (see {@link DashboardRow}). */
+const ROW_INDENT: Record<DashboardRow["depth"], string> = { 0: "", 1: "↳ ", 2: "  ↳ helper " };
+
 const TaskRow = memo(function TaskRow({
   task,
   depth = 0,
@@ -757,16 +771,17 @@ const TaskRow = memo(function TaskRow({
   width,
 }: {
   task: Task;
-  /** `1` for a pipeline step row shown under its expanded parent — rendered
-   *  with a `↳ ` lead-in (two single-width cells, budgeted below). */
-  depth?: 0 | 1;
+  /** `1` for a pipeline step row shown under its expanded parent, `2` for a
+   *  helper row under its step — each rendered with its `ROW_INDENT` lead-in
+   *  (single-width cells, budgeted below). */
+  depth?: DashboardRow["depth"];
   active: boolean;
   frame: string;
   now: number;
   width: number;
 }) {
   const id = task.id.slice(0, 6);
-  const indent = depth === 1 ? "↳ " : "";
+  const indent = ROW_INDENT[depth];
   const needs = task.pendingInteractionCount;
   // fx-pause hint (`docs/plans/fx-recovery-follow-ups.md` §2/T6), same gate
   // as the board card badge and `agetor ls`'s "needs" column: `⏸ paused (r)`
@@ -836,7 +851,7 @@ function Detail({
   task: Task;
   events: RunEvent[];
   now: number;
-  /** Whether this (pipeline parent) task's step rows are currently shown. */
+  /** Whether this (pipeline parent) task's step and helper rows are shown. */
   expanded: boolean;
   /** Harness-account stacks for the active-account line (`label · 2/3`). */
   stacks: readonly HarnessStack[];
@@ -860,8 +875,9 @@ function Detail({
   // notice text (or `null`) already resolved, so `EventLine`'s memo isn't
   // defeated by handing it a Map reference that's fresh every flush.
   const recoveryLines = useMemo(() => buildFxRecoveryLines(events), [events]);
-  // A hidden pipeline STEP task (`pipelineParentId` set — the same signal the
-  // CLI's `agetor logs` uses, formatted-handoff K10/D19) prints its handoff
+  // A hidden pipeline step or helper task (`pipelineParentId` set — the same
+  // signal the CLI's `agetor logs` uses, formatted-handoff K10/D19) prints
+  // its handoff
   // as a one-line digest and collapses the untrusted-handoff spans in its
   // prompt. Primitive per event / one boolean, for the same memo reasons as
   // `sentLines`.
@@ -917,14 +933,14 @@ function Detail({
       <Box flexDirection="column" marginTop={1}>
         {task.pipelineId ? (
           // A pipeline parent never runs an agent of its own — its steps
-          // do — so instead of a silent "no events yet" pane, say where the
+          // and their helpers do — so instead of a silent "no events yet" pane, say where the
           // transcripts live (the TUI mirror of `agetor logs`'s
           // `pipelineLogsHint`, L-CLI10).
           <Text dimColor wrap="wrap">
             pipeline task — {task.pipelineRun ? `${escapeControlChars(pipelineStepProgress(task.pipelineRun).label)} · ` : ""}
             {expanded
-              ? "select a ↳ step row below it to watch that step's transcript (p hides them)"
-              : "press p to list its step tasks, then select one to watch its transcript"}
+              ? "select a ↳ step row below it (or a ↳ helper row) to watch that transcript (p hides them)"
+              : "press p to list its step tasks (and their helpers), then select one to watch its transcript"}
           </Text>
         ) : events.length === 0 ? (
           <Text dimColor>no events yet</Text>

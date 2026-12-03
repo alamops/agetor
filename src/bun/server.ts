@@ -56,7 +56,7 @@ import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, detachPhoneTerminal, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, deleteOrphanWorktree, deleteTask, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, deleteOrphanWorktree, deleteTask, hiddenTaskNoun, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -70,7 +70,8 @@ import {
   requestRetentionPass,
   runArchivedHistoryRetentionPass,
 } from "./retention.ts";
-import { advancePipeline, cancelPipelineRun, isPipelineStepTask, retryPipelineStep, reviewHumanStep, startPipelineRun } from "./pipeline-runner.ts";
+import { advancePipeline, cancelPipelineRun, helperStatus, isPipelineStepTask, requestDelegation, retryPipelineStep, reviewHumanStep, startPipelineRun } from "./pipeline-runner.ts";
+import { handlePipelineMcp, MAX_BODY_BYTES, verifyStepToken, type PipelineMcpDeps } from "./pipeline-mcp.ts";
 import { effectiveContent, planSlug } from "./task-plans.ts";
 import { checkAllHarnesses } from "./agent-status.ts";
 import { claudeJsonDirFor, effectiveHome, expandHomePath, harnessStacks, StackChangedError, StackInputError, validateInput as validateStackInput } from "./harness-stacks.ts";
@@ -1153,6 +1154,14 @@ async function withPipelineTaskCount(p: Pipeline): Promise<Pipeline> {
 async function withPipelineTaskCounts(list: Pipeline[]): Promise<Pipeline[]> {
   const counts = await pipelines.taskCounts();
   return list.map((p) => ({ ...p, taskCount: counts.get(p.id) ?? 0 }));
+}
+
+const pipelineMcpDeps: PipelineMcpDeps = { requestDelegation, helperStatus };
+
+/** `GET` and `DELETE` on the MCP route: it offers no server stream and keeps no
+ *  session to end (docs/architecture/security.md). */
+function mcpMethodNotAllowed(req: Request): Response {
+  return new Response(null, { status: 405, headers: { ...corsHeaders(req), allow: "POST" } });
 }
 
 /** Most bytes of a refused request body read and thrown away before the
@@ -6650,10 +6659,11 @@ export function startApiServer(
           // different column would desync the parent's `pipelineRun` state
           // from what the board actually shows. Every OTHER field
           // (title/prompt/etc.) stays patchable on a step task exactly like
-          // any other task — RunPanel edits it unchanged (D1).
+          // any other task — RunPanel edits it unchanged (D1). A helper task
+          // is held to the same rules.
           if (isPipelineStepTask(before) && "column" in patch) {
             return json(
-              { error: "step task's column is managed by its pipeline" },
+              { error: `${hiddenTaskNoun(before)}'s column is managed by its pipeline` },
               { status: 409, headers: corsHeaders(req) },
             );
           }
@@ -6930,7 +6940,7 @@ export function startApiServer(
           const existing = await tasks.get(req.params.id);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
-              { error: "step task belongs to a pipeline — act on the pipeline task" },
+              { error: `${hiddenTaskNoun(existing)} belongs to a pipeline — act on the pipeline task` },
               { status: 409, headers: corsHeaders(req) },
             );
           }
@@ -7019,7 +7029,7 @@ export function startApiServer(
           const existing = await tasks.get(req.params.id);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
-              { error: "step task is managed by its pipeline — retry the pipeline task instead" },
+              { error: `${hiddenTaskNoun(existing)} is managed by its pipeline — retry the pipeline task instead` },
               { status: 409, headers: corsHeaders(req) },
             );
           }
@@ -7177,7 +7187,7 @@ export function startApiServer(
           const existing = await tasks.get(req.params.id);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
-              { error: "step task belongs to a pipeline — act on the pipeline task" },
+              { error: `${hiddenTaskNoun(existing)} belongs to a pipeline — act on the pipeline task` },
               { status: 409, headers: corsHeaders(req) },
             );
           }
@@ -7236,7 +7246,7 @@ export function startApiServer(
           const existing = await tasks.get(req.params.id);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
-              { error: "step task belongs to a pipeline — act on the pipeline task" },
+              { error: `${hiddenTaskNoun(existing)} belongs to a pipeline — act on the pipeline task` },
               { status: 409, headers: corsHeaders(req) },
             );
           }
@@ -7271,6 +7281,9 @@ export function startApiServer(
       // way `GET /tasks`/`GET /tasks/:id` are (`withRunningSubagents`), so
       // the run view can render step nodes with the same "N background
       // agents"/stalled-since decorations any other task card would show.
+      // `steps` also holds the helper tasks a step delegated to: those have
+      // `pipelineStepId: null` and carry `helperOfTaskId`, `helperRound` and
+      // `helperProfileId`.
       // 400s for a task that was never bound to a pipeline (`pipelineId`
       // null) — the run view has no business asking for one.
       "/tasks/:id/pipeline": {
@@ -7473,6 +7486,28 @@ export function startApiServer(
             ? json({ error: result.error }, { status: 409, headers: corsHeaders(req) })
             : json(result, { headers: corsHeaders(req) });
         }),
+      },
+
+      // MCP endpoint of one pipeline step (`delegate`, `helper_status`). The
+      // walker lets in only the step token of `:stepTaskId`, so the handler
+      // acts on that id and never on one from the body. The reply is one plain
+      // JSON response, never a stream.
+      "/mcp/pipeline/:stepTaskId": {
+        POST: authed(async (req) => {
+          const body = await readBodyCapped(req, MAX_BODY_BYTES);
+          if (body === null) {
+            return json(
+              { jsonrpc: "2.0", id: null, error: { code: -32600, message: "request body too large" } },
+              { status: 413, headers: corsHeaders(req) },
+            );
+          }
+          // `delegate` answers after the helpers have started, which can pass
+          // the idle timeout. Opted out only once the body is in.
+          server.timeout(req, 0);
+          return handlePipelineMcp(body, { stepTaskId: req.params.stepTaskId }, pipelineMcpDeps);
+        }),
+        GET: authed(mcpMethodNotAllowed),
+        DELETE: authed(mcpMethodNotAllowed),
       },
 
       // Every agetor-managed git worktree materialized on disk, with staleness
@@ -10227,6 +10262,7 @@ export function startApiServer(
       cors: corsHeaders,
       gate: gateCallerPath,
       notAvailableHeadless,
+      verifyStepToken,
     }), deps.ready, native ? BOOT_GATE_EXEMPT_ALWAYS : [...BOOT_GATE_EXEMPT_ALWAYS, ...BOOT_GATE_EXEMPT_HEADLESS]) as unknown as ServedRoutes;
   setServedRoutes(servedRoutesObject);
 

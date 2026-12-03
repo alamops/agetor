@@ -131,7 +131,9 @@ export interface PipelineMcpDeps {
   helperStatus(stepTaskId: string, helperIds?: string[]): Promise<DelegationHelper[] | { error: string }>;
 }
 
-const MAX_BODY_BYTES = 256 * 1024;
+/** Most bytes of an MCP request body. The route stops reading there; the
+ *  handler refuses longer text. */
+export const MAX_BODY_BYTES = 256 * 1024;
 /** Messages in one JSON-RPC batch; each `delegate` in it launches helpers. */
 const MAX_BATCH = 16;
 /** Newest first: an unknown requested version is answered with the first. */

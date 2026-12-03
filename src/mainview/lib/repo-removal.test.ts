@@ -40,7 +40,19 @@ describe("removeRepositoryBlockReason", () => {
   test("a pipeline step points at its pipeline task", () => {
     expect(
       removeRepositoryBlockReason({ column: "review", runId: null, repositories: two, pipelineParentId: "p1" }),
-    ).toContain("pipeline");
+    ).toStartWith("This is a pipeline step;");
+  });
+
+  test("a helper of a step is not called a step", () => {
+    expect(
+      removeRepositoryBlockReason({
+        column: "review",
+        runId: null,
+        repositories: two,
+        pipelineParentId: "p1",
+        helperOfTaskId: "s1",
+      }),
+    ).toStartWith("This is a helper of a pipeline step;");
   });
 
   test("the last repository can't be removed", () => {

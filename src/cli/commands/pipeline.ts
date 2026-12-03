@@ -19,6 +19,7 @@ import type {
   Pipeline,
   PipelineGraph,
   PipelineRunState,
+  PipelineStepRecord,
   Task,
 } from "../../shared/types.ts";
 
@@ -218,12 +219,13 @@ export async function cmdPipeline(args: string[], flags: Flags): Promise<void> {
  *  task — shared by the four task-scoped subcommands below. */
 async function resolvePipelineTask(client: AgetorClient, ref: string): Promise<Task> {
   const task = await resolveTask(client, ref);
-  // A hidden step task's id is the one most likely to be pasted here (it's
-  // what `agetor logs`/`show` print) — point at the parent instead of the
+  // A hidden step or helper task's id is the one most likely to be pasted here
+  // (it's what `agetor logs`/`show` print) — point at the parent instead of the
   // opaque "not a pipeline task" (L-CLI8).
   if (task.pipelineParentId) {
+    const kind = task.helperOfTaskId ? "helper" : "step";
     throw new Error(
-      `"${ref}" is a step task of pipeline task ${task.pipelineParentId.slice(0, 8)} — target that id instead`,
+      `"${ref}" is a ${kind} task of pipeline task ${task.pipelineParentId.slice(0, 8)} — target that id instead`,
     );
   }
   if (!task.pipelineId) throw new Error(`task "${ref}" is not a pipeline task`);
@@ -560,10 +562,12 @@ export function pipelineShowLines(p: Pipeline, profiles: AgentProfile[] | null =
  * pipeline task's overall status/progress, every blocked entry, every
  * currently-active step execution (with its own task's live column), and
  * the full step history (oldest first, matching `PipelineRunState.history`'s
- * `seq` order). `steps` is the parent's hidden step tasks (from
- * `GET /tasks/:id/pipeline`), consulted only to show an active execution's
- * live column — history rows show just the recorded outcome, since a
- * settled step task's own column may have moved on (e.g. archived).
+ * `seq` order), each execution followed by the helpers it asked for. `steps`
+ * is the parent's hidden step and helper tasks (from
+ * `GET /tasks/:id/pipeline`), consulted only for the live column of an active
+ * execution or a running helper — history rows show just the recorded
+ * outcome, since a settled step task's own column may have moved on (e.g.
+ * archived).
  */
 export function pipelineStatusLines(task: Task, steps: Task[]): string[] {
   const lines: string[] = [];
@@ -632,10 +636,29 @@ export function pipelineStatusLines(task: Task, steps: Task[]): string[] {
           h.taskId ? h.taskId.slice(0, 8) : "(human)",
         )}`,
       );
+      lines.push(...helperLines(h, steps));
     }
   }
 
   return lines;
+}
+
+/** One line per helper a step execution asked for, oldest round first. The
+ *  round entry is the status of record; a helper it still calls running also
+ *  shows its task's column when that says otherwise (`blocked` on a pending
+ *  question). */
+function helperLines(record: PipelineStepRecord, steps: Task[]): string[] {
+  return (record.delegations ?? []).flatMap((round) =>
+    round.helpers.map((h) => {
+      const column = h.status === "running" ? steps.find((s) => s.id === h.taskId)?.column : undefined;
+      const columnNote = column && column !== "running" ? `  ${c.dim(column)}` : "";
+      const status = h.status === "running" ? c.cyan(h.status) : historyGlyph(h.status);
+      return (
+        `       ↳ helper ${safe(h.persona || h.profileId)}  ${status}  ` +
+        `${c.dim(safe(h.taskId.slice(0, 8)))}${columnNote}`
+      );
+    }),
+  );
 }
 
 /** `<name> (<id>)` for a live profile, `<id> (missing)` when the id no longer

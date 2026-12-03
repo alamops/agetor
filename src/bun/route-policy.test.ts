@@ -1468,6 +1468,12 @@ describe("the step caller kind in the real table", () => {
     expect(stepKeys(ROUTE_POLICY).filter((k) => k !== PIPELINE_MCP_ROUTE)).toEqual([]);
   });
 
+  it(`the real ${PIPELINE_MCP_ROUTE} entry takes only the step token on POST, GET and DELETE, never from a phone`, () => {
+    const step = { callers: "step", remote: "none" };
+    expect(ROUTE_POLICY[PIPELINE_MCP_ROUTE]).toEqual({ POST: step, GET: step, DELETE: step } as never);
+    expect(SERVER_ROUTES.find((r) => r.key === PIPELINE_MCP_ROUTE)?.methods.sort()).toEqual(["DELETE", "GET", "POST"]);
+  });
+
   it("no other route of the real table lets a step token in, whatever the verifier says", async () => {
     const standIn: Record<string, unknown> = {};
     for (const [key, entry] of Object.entries(ROUTE_POLICY)) {

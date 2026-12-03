@@ -54,6 +54,9 @@ export function AnswerOverlay({
   onCancel: () => void;
 }) {
   const [req, setReq] = useState<AnyRequest | null>(null);
+  // What the card's owner is when it isn't `taskId`; "task" until the lookup
+  // answers, and for good when it fails.
+  const [ownerNoun, setOwnerNoun] = useState<"step task" | "helper task" | "task">("task");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [qIndex, setQIndex] = useState(0);
@@ -83,6 +86,13 @@ export function AnswerOverlay({
         }
         setReq(pending[0]);
         setLoading(false);
+        const ownerId = pending[0].taskId;
+        if (ownerId === taskId) return;
+        // Wording only: the card is answerable while this is still in flight.
+        void (async () => {
+          const owner = (await client.getPipelineRun(taskId)).steps.find((t) => t.id === ownerId);
+          if (alive && owner) setOwnerNoun(owner.helperOfTaskId ? "helper task" : "step task");
+        })().catch(() => {});
       })
       .catch((e) => {
         if (alive) onDone(`! ${(e as Error).message}`);
@@ -396,10 +406,10 @@ export function AnswerOverlay({
         {req.kind === "ask_questions"
           ? `Question ${qIndex + 1}/${req.questions.length}`
           : "Prompt"}
-        {/* A pipeline parent's pending list aggregates its hidden step
-            tasks' cards — name the step task when it isn't the one the
+        {/* A pipeline parent's pending list aggregates the cards of its hidden
+            step and helper tasks — name that task when it isn't the one the
             user pressed `g` on. */}
-        {req.taskId !== taskId ? <Text dimColor> ↳ on step task {req.taskId.slice(0, 8)}</Text> : null}
+        {req.taskId !== taskId ? <Text dimColor> ↳ on {ownerNoun} {req.taskId.slice(0, 8)}</Text> : null}
       </Text>
       {req.kind === "ask_questions" ? (
         <Text wrap="truncate-end">{shown(req, req.questions[qIndex]?.question ?? "")}</Text>

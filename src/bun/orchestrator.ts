@@ -90,7 +90,14 @@ import {
   parseFxAutoResumePrefs,
   parseFxRecoveryPayload,
 } from "../shared/fx-recovery.ts";
-import { resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
+import { delegationChannelFor, resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
+import { stepTokenFor } from "./pipeline-mcp.ts";
+import {
+  PIPELINE_MCP_SETUP_FAILED_STATUS,
+  pipelineMcpRegistration,
+  pipelineMcpUrl,
+  releasePipelineMcp,
+} from "./pipeline-mcp-registration.ts";
 import { HARNESS_LIMIT_STATUS_PREFIX, HARNESS_SWAP_STATUS_PREFIX, type HarnessLimitSignal, type HarnessMemberReason, type HarnessStack, type HarnessStackMember, type HarnessSwapEvent, type HarnessSwapNotice, type SwitchAccountRefusal, type SwitchAccountResult, type TaskHarnessState } from "../shared/types.ts";
 import { classifyHarnessLimitSignal, parseHarnessLimitSignal } from "../shared/harness-limits.ts";
 import {
@@ -1228,6 +1235,12 @@ export async function isOrphanedPipelineStep(task: Task): Promise<boolean> {
   return task.pipelineParentId != null && await tasks.get(task.pipelineParentId) == null;
 }
 
+/** What a refusal calls a pipeline's hidden task: a helper a step delegated to
+ *  carries `pipelineParentId` like a step does, but is not one. */
+export function hiddenTaskNoun(task: Pick<Task, "helperOfTaskId">): "helper task" | "step task" {
+  return task.helperOfTaskId ? "helper task" : "step task";
+}
+
 /**
  * A task is "held" when its terminal run already succeeded but background
  * agents are still running. Derived purely from the DB (not the in-memory
@@ -2040,6 +2053,37 @@ function autoTrustDirectoriesFor(
 }
 
 /**
+ * The `pipeline` MCP registration of one spawn, or undefined when it gets none.
+ * Only a pipeline step's own task gets one — never a helper, which can't
+ * delegate — and only when its frozen step lists a persona and the harness
+ * being spawned delegates over MCP (`delegationChannelFor`, the function the
+ * step prompt is composed from). The step token is minted and its file written
+ * here, on every launch.
+ *
+ * A registration that fails leaves the launch without the tool and says so in
+ * the transcript: the step prompt also names the `<delegate>` block.
+ */
+async function pipelineMcpFor(
+  args: SpawnAgentArgs,
+): Promise<NonNullable<SpawnAgentArgs["opts"]>["pipelineMcp"]> {
+  const kind = args.harness.kind;
+  if (delegationChannelFor(kind) !== "mcp") return undefined;
+  const task = await tasks.get(args.taskId);
+  if (!task?.pipelineParentId || !task.pipelineStepId || task.helperOfTaskId) return undefined;
+  const snapshot = (await tasks.get(task.pipelineParentId))?.pipelineRun?.snapshot;
+  const step = snapshot?.graph.steps.find((s) => s.id === task.pipelineStepId);
+  if (!step?.subagents.profileIds.some((id) => snapshot?.profiles[id])) return undefined;
+  try {
+    const mcp = { url: pipelineMcpUrl(task.id), token: stepTokenFor(task.id), stepTaskId: task.id };
+    return { ...mcp, ...pipelineMcpRegistration(kind, mcp) };
+  } catch (err) {
+    console.warn(`[agetor] could not register the pipeline server for step task ${task.id}:`, err);
+    args.onChunk("status", PIPELINE_MCP_SETUP_FAILED_STATUS);
+    return undefined;
+  }
+}
+
+/**
  * Wraps `spawnAgent` so a failure inside it — either a *synchronous* throw
  * before a process is ever spawned (`buildCommand` can throw on gemini's
  * argv-size cap, "model is required", …) or an *async rejection* partway
@@ -2080,7 +2124,9 @@ async function spawnAgentOrFail(
   opts: SpawnAgentOrFailOptions = {},
 ): Promise<{ agent: LaunchedAgent; message?: undefined } | { agent: null; message: string }> {
   try {
-    const baseOpts = await withTaskRepositoryRoots(args.taskId, args.opts);
+    const rootedOpts = await withTaskRepositoryRoots(args.taskId, args.opts);
+    const pipelineMcp = await pipelineMcpFor(args);
+    const baseOpts = pipelineMcp ? { ...rootedOpts, pipelineMcp } : rootedOpts;
     // Claude's pane usage-limit notice only settles a turn when the task is
     // on a stack WITH a backup; a lone account keeps claude's own
     // auto-continue (plan §2.2). One central injection keeps every spawn path
@@ -2477,6 +2523,17 @@ async function consumePendingCancel(
 export async function effectiveAgentProfile(
   task: Task,
 ): Promise<{ profile: AgentProfileSnapshot; source: "live" | "snapshot" } | null> {
+  // A pipeline helper runs one of its step's personas, frozen: the copy on its
+  // own row, else that persona in the parent's run snapshot. Never the live
+  // profile.
+  if (task.helperOfTaskId && task.helperProfileId) {
+    const frozen = task.agentProfile
+      ?? (task.pipelineParentId
+        ? (await tasks.get(task.pipelineParentId))?.pipelineRun?.snapshot?.profiles[task.helperProfileId]
+        : undefined);
+    return frozen ? { profile: frozen, source: "snapshot" } : null;
+  }
+
   if (!task.agentProfileId && !task.agentProfile) return null;
 
   // Pipeline step tasks are frozen at launch (D8, docs/plans/pipelines.md):
@@ -2932,7 +2989,7 @@ async function startTaskInner(
   // never reaches the worktree-creation branch for it at all — that's not
   // a missing worktree, it's the correct shape for that isolation mode.
   if (task.pipelineParentId && task.isolation === "worktree" && stepCheckoutMissing(task)) {
-    return { error: "step task's worktree is missing — run the pipeline task instead" };
+    return { error: `${hiddenTaskNoun(task)}'s worktree is missing — run the pipeline task instead` };
   }
 
   // Pass the branches other tasks have pinned. If materializing this task's
@@ -2980,11 +3037,11 @@ async function startTaskInner(
   // its own cwd can't use `@x` to make the core probe a protected path under
   // the core's TCC identity. Injected as a parameter (rather than imported by
   // project-files.ts) to avoid an import cycle.
-  const { text: expandedPrompt, unresolved: unresolvedRefs } = await expandAtReferencesDetailedAsync(
-    task.prompt,
-    prepared.cwd,
-    resolveAtPathsInTaskDir,
-  );
+  // A pipeline helper's prompt is never expanded: it carries another agent's
+  // task text, whose `@` tokens must not make the core resolve paths.
+  const { text: expandedPrompt, unresolved: unresolvedRefs } = task.helperOfTaskId
+    ? { text: task.prompt, unresolved: [] as string[] }
+    : await expandAtReferencesDetailedAsync(task.prompt, prepared.cwd, resolveAtPathsInTaskDir);
   // Budget-check the fully expanded + reffed prompt against what the RAW
   // (pre-expansion) prompt would already have needed. Expansion can turn a
   // handful of short `@tokens` into long absolute paths and push a prompt
@@ -8971,7 +9028,9 @@ export async function cancelLiveRunOfTask(taskId: string): Promise<boolean> {
  * time this resolves, so the caller doesn't need to do anything further with
  * the text itself, just tell the user their message didn't reach the agent.
  * `savedToBacklog` reports that re-stash truthfully: `false` when it was
- * skipped because the task was deleted or archived underneath the send. A genuine tmux subprocess failure (not a modal
+ * skipped because the task was deleted or archived underneath the send, and
+ * always for a verbatim send, which is never stashed ({@link SendInputOptions}).
+ * A genuine tmux subprocess failure (not a modal
  * withhold) keeps this plain `{ delivered: false, reason }` shape with no
  * `withheld`/`savedToBacklog` flags.
  *
@@ -9008,14 +9067,15 @@ export type SendInputResult =
 
 /**
  * `SendInputResult.busy` — set ONLY by an idle-only send (`opts.onlyIfIdle`
- * on {@link sendInput}) that was refused because the task still had a live
- * run (or, for claude, a turn in flight / queued / awaiting a continuation's
- * content). A busy refusal has no side effects: no run row, no `user` event,
- * no queue entry, no steer, no backlog stash, no un-archive. It is the
- * pipeline runner's handoff reminder that asks for this (a reminder pasted
- * into a working session is folded into a turn that would have produced the
- * handoff anyway, or splits it); every other caller omits the option and
- * keeps its fold/queue/steer behavior.
+ * or `opts.verbatim` on {@link sendInput}) that was refused because the task
+ * still had a live run (or, for claude, a turn in flight / queued / awaiting a
+ * continuation's content), or, verbatim only, because an account switch would
+ * have held it. A busy refusal has no side effects: no run row, no `user` event,
+ * no queue entry, no steer, no backlog stash, no un-archive. The pipeline
+ * runner asks for this for its handoff reminder (a reminder pasted into a
+ * working session is folded into a turn that would have produced the handoff
+ * anyway, or splits it), its Resume Return and its helper results; every other
+ * caller omits the option and keeps its fold/queue/steer behavior.
  */
 const IDLE_ONLY_BUSY_REASON = "the agent is busy with a turn — not sent";
 function idleOnlyBusyResult(): SendInputResult {
@@ -9139,21 +9199,43 @@ function isCursorTurnMiss(value: unknown): value is CursorTurnMiss {
  *
  * Idle-only (opt-in, `opts.onlyIfIdle`): refuse with `{ delivered: false,
  * busy: true }` instead of folding/queueing/steering when the task still has
- * a live run — see {@link SendInputResult}. Only the pipeline runner's
- * handoff reminder passes it (docs/plans/handoff-identification-fix.md RC4/
- * D6); the HTTP route, cursor plan approval and the ask-card fallback do not.
+ * a live run — see {@link SendInputResult}. Only the pipeline runner passes it
+ * (docs/plans/handoff-identification-fix.md RC4/D6); the HTTP route, cursor
+ * plan approval and the ask-card fallback do not.
  * Checked twice: a cheap early pre-check at the top of `sendInputInner`
  * (before the un-archive, teardown wait and worktree restore, so a refusal
  * never causes those side effects), and the authoritative one inside each
  * kind's `send*Turn` helper, in the same synchronous section as its busy/idle
  * decision.
+ *
+ * Verbatim (`opts.verbatim`): the text reaches the agent exactly as given,
+ * with no `@`-token expansion — see {@link SendInputOptions}.
  */
 export async function sendInput(
   runId: string,
   line: string,
-  opts: { bounded?: boolean; onlyIfIdle?: boolean } = {},
+  opts: SendInputOptions = {},
 ): Promise<SendInputResult> {
   return sendInputWith(runId, line, opts, {});
+}
+
+/** Options of {@link sendInput}. Set by code in this process only: no route
+ *  forwards any of them from a request. */
+export interface SendInputOptions {
+  /** Answer within `SPAWN_RESPONSE_BUDGET_MS`, with `pending: true`. */
+  bounded?: boolean;
+  /** Refuse (`busy`) instead of folding into, queueing behind or steering a
+   *  live turn. */
+  onlyIfIdle?: boolean;
+  /**
+   * For a message composed from agent-written text (the pipeline runner's
+   * helper results): nothing in it may be resolved on the agent's behalf, so
+   * no `@`-token is expanded. A copy kept for later would come back through an
+   * ordinary send, which does expand, so a verbatim send is also idle-only,
+   * never held through an account switch, never answered `pending` and never
+   * stashed in the backlog tray. Its sender sends it again.
+   */
+  verbatim?: boolean;
 }
 
 /**
@@ -9174,16 +9256,18 @@ interface SendInputInternal {
 async function sendInputWith(
   runId: string,
   line: string,
-  opts: { bounded?: boolean; onlyIfIdle?: boolean },
+  opts: SendInputOptions,
   internal: SendInputInternal,
 ): Promise<SendInputResult> {
+  const verbatim = opts.verbatim === true;
+  const onlyIfIdle = opts.onlyIfIdle === true || verbatim;
   const run = await runs.get(runId);
   if (!run) return { delivered: false, reason: "run not found" };
   const row = { task_id: run.taskId, agent: run.agent };
 
   const task = await tasks.get(row.task_id);
   if (!task) return { delivered: false, reason: "task not found" };
-  if (launchesFrozenFlag) return frozenSendResult(opts.onlyIfIdle === true);
+  if (launchesFrozenFlag) return frozenSendResult(onlyIfIdle);
   // Only agetor's own swap sends may produce the hidden continuation value;
   // every follow-up path (webview, CLI, tray, ask-card answers) funnels here
   // (review S1).
@@ -9207,13 +9291,13 @@ async function sendInputWith(
   // tray item was saved with, which is what the re-stash dedupes against.
   const rawLine = line;
   const sendStartedAt = Date.now();
-  const inner = sendInputInner(row, task, line, opts.onlyIfIdle === true, internal.bypassSwapHold === true).catch(
+  const inner = sendInputInner(row, task, line, { onlyIfIdle, verbatim, bypassSwapHold: internal.bypassSwapHold === true }).catch(
     (err): SendInputResult => ({
       delivered: false,
       reason: err instanceof Error ? err.message : String(err),
     }),
   );
-  if (!opts.bounded) return inner;
+  if (!opts.bounded || verbatim) return inner;
   const raced = await raceSpawnBudget(inner, SPAWN_RESPONSE_BUDGET_MS);
   if (raced.settled) return raced.value;
   void inner.then((result) => settleLateSend(row.task_id, rawLine, result)).catch((err) => {
@@ -9277,8 +9361,7 @@ async function sendInputInner(
   row: { task_id: string; agent: string },
   task: Task,
   line: string,
-  onlyIfIdle: boolean,
-  bypassSwapHold = false,
+  { onlyIfIdle, verbatim, bypassSwapHold }: { onlyIfIdle: boolean; verbatim: boolean; bypassSwapHold: boolean },
 ): Promise<SendInputResult> {
   // The claim column, not the JSON blob. Migration 070 (and 078 for
   // OpenCode) leaves a duplicate's losing row with the provenance set and
@@ -9313,6 +9396,8 @@ async function sendInputInner(
   // message. Declining is honest: nothing was delivered and the send can be
   // retried once the switch settles (review S3).
   if (switchNowTaskIds.has(row.task_id) && !bypassSwapHold) {
+    // A held message is delivered, or stashed, as a typed one.
+    if (verbatim) return idleOnlyBusyResult();
     // The claim belongs to "Switch to next account" (idle or at turn end):
     // hold the message like a swap window does and deliver it after the move
     // (a pipeline handoff reminder must not be refused and block its step).
@@ -9339,6 +9424,7 @@ async function sendInputInner(
   // Writing one here too (on the OLD/displaced run) duplicated the message
   // once the drain sent it on the successor.
   if (swapWindowTaskIds.has(row.task_id) && !bypassSwapHold) {
+    if (verbatim) return idleOnlyBusyResult();
     const heldRunId = (await tasks.get(row.task_id))?.runId ?? task.runId;
     if (!heldRunId) return { delivered: false, reason: "the task is starting" };
     // Only agetor's own hidden remainder can arrive here wrapped (the S1
@@ -9413,7 +9499,7 @@ async function sendInputInner(
   // (`prepareWorkdir`'s materialize branch) instead of the shared one; only
   // the pipeline task's own Run/Retry re-materializes it.
   if (task.pipelineParentId && task.isolation === "worktree" && stepCheckoutMissing(task)) {
-    return { delivered: false, reason: "step task's worktree is missing — run the pipeline task instead" };
+    return { delivered: false, reason: `${hiddenTaskNoun(task)}'s worktree is missing — run the pipeline task instead` };
   }
 
   // A follow-up only reaches a task that already has a run, so its
@@ -9441,7 +9527,8 @@ async function sendInputInner(
   // webview sends, the backlog tray, the diff composer, ask-card free-text
   // answers, and the CLI all funnel through `sendInput`, so expanding here
   // once — rather than in each per-kind `send*Turn` below — covers all of
-  // them with no per-caller change. Re-read the task (rather than reuse the
+  // them with no per-caller change. A verbatim send is the one that is not
+  // expanded. Re-read the task (rather than reuse the
   // `task` fetched above) because the worktree-restore branch just above may
   // have materialized `worktreePath` for the first time; a stale read would
   // expand against a cwd that didn't exist yet.
@@ -9455,11 +9542,9 @@ async function sendInputInner(
   // retried (R2, code review).
   const rawLine = line;
   // Resolved through the disclaimed task-dir helper (D25), same as `startTask`.
-  const expanded = await expandAtReferencesDetailedAsync(
-    line,
-    cwdTask.worktreePath ?? cwdTask.workdir,
-    resolveAtPathsInTaskDir,
-  );
+  const expanded = verbatim
+    ? { text: line, unresolved: [] }
+    : await expandAtReferencesDetailedAsync(line, cwdTask.worktreePath ?? cwdTask.workdir, resolveAtPathsInTaskDir);
   line = expanded.text;
   const unresolvedRefs = expanded.unresolved;
 
@@ -9511,7 +9596,7 @@ async function sendInputInner(
   if (launchesFrozenFlag) return frozenSendResult(onlyIfIdle);
 
   if (kind === "claude-code") {
-    const result = await sendClaudeTurn(row.task_id, line, rawLine, onlyIfIdle);
+    const result = await sendClaudeTurn(row.task_id, line, rawLine, onlyIfIdle, verbatim);
     if (!result) return { delivered: false, reason: "internal: task lookup failed" };
     if (!result.delivered) {
       if ("busy" in result) return idleOnlyBusyResult();
@@ -9520,7 +9605,9 @@ async function sendInputInner(
           delivered: false,
           withheld: true,
           savedToBacklog: result.savedToBacklog,
-          reason: result.savedToBacklog
+          reason: verbatim
+            ? "claude is waiting on a prompt"
+            : result.savedToBacklog
             ? "claude is waiting on a prompt — your message was saved to the backlog tray"
             : "claude is waiting on a prompt — your message was not delivered, and the task was archived or deleted before it could be saved to the backlog tray",
         };
@@ -11473,6 +11560,22 @@ const fxAutoResumeTimers = new Map<string, ReturnType<typeof setTimeout>>();
  * both spawn a continue-recovery run against fx's single checkpoint.
  */
 const resumingTaskIds = new Set<string>();
+/** Tasks whose auto-resume timer has claimed its schedule and not yet started
+ *  (or failed to start) the resume. */
+const fxFiringTaskIds = new Set<string>();
+
+/**
+ * Whether a paused fx response of this task may still be continued on its own:
+ * a turn is settling (that is when a resume gets scheduled), or one is
+ * scheduled or starting. The pipeline runner asks before it reads a failed
+ * helper run as the helper's result.
+ */
+export async function mayAutoResumeFx(taskId: string): Promise<boolean> {
+  const task = await tasks.get(taskId);
+  if (!task || (await resolveHarness(task.agent))?.kind !== "fx") return false;
+  if (isTurnSettling(taskId) || fxFiringTaskIds.has(taskId) || resumingTaskIds.has(taskId)) return true;
+  return (await tasks.get(taskId))?.fxRecovery?.autoResume != null;
+}
 
 /**
  * Read the fx auto-resume preference pair, with the `AGETOR_FX_AUTO_RESUME_
@@ -12093,6 +12196,21 @@ async function fireFxAutoResume(taskId: string, at: number): Promise<void> {
   // Compare-and-set against the state just validated: a Cancel (or anything
   // else) that changed the schedule since that read wins, and this firing
   // stands down instead of resuming a pause the user cancelled.
+  fxFiringTaskIds.add(taskId);
+  try {
+    await resumeClaimedFxPause(taskId, rec, attempt, max);
+  } finally {
+    fxFiringTaskIds.delete(taskId);
+  }
+}
+
+/** The rest of {@link fireFxAutoResume}, while its firing mark is held. */
+async function resumeClaimedFxPause(
+  taskId: string,
+  rec: TaskFxRecovery,
+  attempt: number,
+  max: number,
+): Promise<void> {
   const claimed = await op("orchestrator.fxRecoveryCas", [
     taskId,
     JSON.stringify(rec),
@@ -12599,6 +12717,7 @@ async function sendClaudeTurn(
   line: string,
   rawLine?: string,
   onlyIfIdle = false,
+  verbatim = false,
 ): Promise<ClaudeTurnResult | null> {
   if (!await tasks.get(taskId)) return null;
 
@@ -12623,7 +12742,7 @@ async function sendClaudeTurn(
   // task itself, in the same synchronous section as its fold/mint decision,
   // so a continuation adopted DURING the `has-session` fork is seen.
   if (hasSessionState(taskId) && (await sessionLiveness(sessionNameFor(taskId))) !== "gone") {
-    return sendTurnInExistingSession(taskId, line, rawLine, { onlyIfIdle });
+    return sendTurnInExistingSession(taskId, line, rawLine, { onlyIfIdle, verbatim });
   }
   // Dead/no session: about to mint a brand-new run. Re-read the task (the
   // liveness await above may have let it change) and claim the unified
@@ -12676,8 +12795,10 @@ async function sendTurnInExistingSession(
   taskId: string,
   line: string,
   rawLine?: string,
-  opts: { onlyIfIdle?: boolean } = {},
+  opts: { onlyIfIdle?: boolean; verbatim?: boolean } = {},
 ): Promise<ClaudeTurnResult> {
+  // What a withheld paste puts in the backlog tray; a verbatim send keeps nothing.
+  const stashText = opts.verbatim ? null : rawLine ?? line;
   // The fold-vs-mint decision below is ONE synchronous section (no `await`
   // until `pasteFollowUp` / the claim + run insert): drain whatever the
   // session's JSONL has gained that the tailer hasn't dispatched yet, THEN
@@ -12740,7 +12861,7 @@ async function sendTurnInExistingSession(
     // before the paste's real outcome is known.
     const pasted = await pasteFollowUp(taskId, line, {
       onPasteFailure: (outcome) => {
-        stashed = handlePasteWithheldQuietly(taskId, activeRunId, rawLine ?? line, outcome);
+        stashed = handlePasteWithheldQuietly(taskId, activeRunId, stashText, outcome);
       },
     });
     // `pasteFollowUp` returns `false` only when no live session exists (falls
@@ -12837,7 +12958,7 @@ async function sendTurnInExistingSession(
     let stashed: Promise<boolean> | null = null;
     const agent = await sendTurn(taskId, line, onChunk, {
       onPasteFailure: (outcome) => {
-        stashed = handlePasteWithheldQuietly(taskId, newRunId, rawLine ?? line, outcome);
+        stashed = handlePasteWithheldQuietly(taskId, newRunId, stashText, outcome);
       },
       harnessFailover: await harnessFailoverEnabledFor(await tasks.get(taskId)),
     });
@@ -12931,10 +13052,13 @@ async function sendTurnInExistingSession(
  * match an expanded absolute-path re-stash against it, producing a duplicate
  * entry every time the same withheld message is retried.
  *
- * Returns whether the text is now in the backlog tray (`false` when the
- * re-stash was skipped for a gone/archived task) — threaded into
- * `SendInputResult.savedToBacklog` so no surface claims a save that didn't
- * happen.
+ * A null `text` (a verbatim send, {@link SendInputOptions}) is never stashed:
+ * the run only says the message wasn't delivered.
+ *
+ * Returns whether the text is now in the backlog tray (`false` for a null
+ * `text`, or when the re-stash was skipped for a gone/archived task) —
+ * threaded into `SendInputResult.savedToBacklog` so no surface claims a save
+ * that didn't happen.
  */
 /** {@link handlePasteWithheld} from claude-tmux's synchronous `onPasteFailure`
  *  hook: the re-stash starts at once, its promise is what the send's outcome
@@ -12942,7 +13066,7 @@ async function sendTurnInExistingSession(
 function handlePasteWithheldQuietly(
   taskId: string,
   runId: string,
-  text: string,
+  text: string | null,
   outcome: { ok: false; op: string; phase?: "pre-paste" | "pre-enter" | "composer-dirty"; stderr: string },
 ): Promise<boolean> {
   return handlePasteWithheld(taskId, runId, text, outcome).catch((err: unknown) => {
@@ -12954,9 +13078,18 @@ function handlePasteWithheldQuietly(
 async function handlePasteWithheld(
   taskId: string,
   runId: string,
-  text: string,
+  text: string | null,
   outcome: { ok: false; op: string; phase?: "pre-paste" | "pre-enter" | "composer-dirty"; stderr: string },
 ): Promise<boolean> {
+  if (text === null) {
+    const why = outcome.op !== "modal-guard"
+      ? outcome.stderr || "the paste to claude's session failed"
+      : outcome.phase === "composer-dirty"
+      ? "claude's input box still holds an earlier message"
+      : "claude is waiting on a prompt";
+    await saveAndEmit({ runId, taskId, stream: "status", data: `message not delivered — ${why}` });
+    return false;
+  }
   let data: string;
   let saved: boolean;
   if (outcome.op !== "modal-guard") {
@@ -14182,6 +14315,8 @@ function enqueueArchiveTeardown(
     else if (kind === "opencode") await dropOpencodeTask(cur.id, "the task was archived"); // graceful C-c, then kill (D-10)
     else if (kind === "copilot") await dropCopilotSession(cur.id);
     else if (kind === "fx") dropFxSession(cur.id); // fx has no tmux session — stays sync
+    // After the session is gone: nothing is left to read the step's token files.
+    if (cur.pipelineStepId) await releasePipelineMcp(cur.id);
     // Pipeline step rows share the parent's worktree (D2, docs/plans/pipelines.md)
     // — a step's own archive teardown must never detach it out from under
     // the parent (or any sibling step still using it). The parent's own
@@ -14294,7 +14429,7 @@ export async function archiveTask(
   // no pipeline task left to "act on instead", so refusing here would leave
   // it permanently unarchivable.
   if (task.pipelineParentId && !opts?.fromPipeline && !await isOrphanedPipelineStep(task)) {
-    return { error: `step task belongs to a pipeline — act on the pipeline task ${task.pipelineParentId} instead` };
+    return { error: `${hiddenTaskNoun(task)} belongs to a pipeline — act on the pipeline task ${task.pipelineParentId} instead` };
   }
   if (task.column !== "done" && !opts?.force) {
     return { error: "only tasks in Done can be archived" };
@@ -14591,7 +14726,7 @@ async function repositoryRemovalRefusal(
     return {
       status: 409,
       code: "pipeline-step",
-      error: "step task shares its pipeline's checkouts — remove the repository on the pipeline task",
+      error: `${hiddenTaskNoun(task)} shares its pipeline's checkouts — remove the repository on the pipeline task`,
     };
   }
   if (!isMultiRepoTask(task)) {
@@ -14991,7 +15126,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     throw err;
   })) {
     refuse();
-    console.warn(`[agetor] refusing to delete pipeline step task ${taskId} directly — delete the pipeline task ${task.pipelineParentId} instead`);
+    console.warn(`[agetor] refusing to delete pipeline ${hiddenTaskNoun(task)} ${taskId} directly — delete the pipeline task ${task.pipelineParentId} instead`);
     return;
   }
   // Delete ends failover. The copied provider-session files are removed at the
@@ -15073,6 +15208,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     else if (deleteKind === "opencode") await dropOpencodeTask(taskId, "the task was deleted"); // graceful C-c, then kill (D-10)
     else if (deleteKind === "copilot") await dropCopilotSession(taskId);
     else if (deleteKind === "fx") dropFxSession(taskId); // fx has no tmux session — stays sync
+    if (task.pipelineStepId) await releasePipelineMcp(taskId);
     // A step task's worktree is the shared parent's (D2) — never remove it
     // out from under the parent (or any sibling step) just because one step
     // row is being deleted as part of the parent's own cascade.
@@ -15802,4 +15938,17 @@ function releaseSwitchClaimForTest(taskId: string): void {
   startingTaskIds.delete(taskId);
   accountSwitchTaskIds.delete(taskId);
 }
-export const __testing = { spawnFxRun, pendingFxAutoResume, noteFxRunSettled, registerActiveRunForTest, dropActiveRunForTest, holdSwitchClaimForTest, releaseSwitchClaimForTest };
+/** Test seam: raise one of the two marks under which `sendInput` holds a
+ *  message for an account switch. Returns the release, which also forgets what
+ *  was held. */
+function holdSendsForTest(taskId: string, mark: "swap-window" | "switch-now"): () => HeldFollowUp[] {
+  const set = mark === "swap-window" ? swapWindowTaskIds : switchNowTaskIds;
+  set.add(taskId);
+  return () => {
+    set.delete(taskId);
+    const held = swapFollowUps.get(taskId) ?? [];
+    swapFollowUps.delete(taskId);
+    return held;
+  };
+}
+export const __testing = { pipelineMcpFor, spawnFxRun, pendingFxAutoResume, noteFxRunSettled, registerActiveRunForTest, dropActiveRunForTest, holdSwitchClaimForTest, releaseSwitchClaimForTest, holdSendsForTest };

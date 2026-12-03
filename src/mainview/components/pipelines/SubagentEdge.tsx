@@ -7,9 +7,9 @@ import type { SubagentFlowEdge, SubagentVisualState } from "@/lib/pipelines";
  * The dashed "delegate" link from a step's bottom handle down to one of its
  * {@link SubagentNode} satellites. Purely decorative in the editor; in the
  * run view its dashes march (the same `animate-pipeline-dash` keyframes a
- * flowing step edge uses) while that persona's subagent is working, and it
- * turns success-coloured once it finished. Never selectable, never
- * deletable — it exists exactly as long as the step lists that persona.
+ * flowing step edge uses) while a helper of that persona is running, and it
+ * turns success-coloured once every one of them succeeded. Never selectable,
+ * never deletable — it exists exactly as long as the step lists that persona.
  */
 const STROKE_CLASSES: Record<SubagentVisualState, string> = {
   idle: "!stroke-muted-foreground/60",

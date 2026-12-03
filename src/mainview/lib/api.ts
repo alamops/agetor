@@ -889,10 +889,12 @@ export const api = {
       { method: "POST", body: JSON.stringify({ text, options, planFingerprint }) },
       { retry: false },
     ),
-  /** A pipeline TASK's live run: the parent task plus every hidden step
-   *  task belonging to it (`GET /tasks/:id/pipeline`) — what
-   *  `PipelineRunView` needs in one round-trip. 404 unknown task, 400 the
-   *  task isn't a pipeline task. */
+  /** A pipeline TASK's live run: the parent task plus every hidden task
+   *  belonging to it (`GET /tasks/:id/pipeline`) — what `PipelineRunView`
+   *  needs in one round-trip. `steps` holds the step tasks and, beside them,
+   *  the helper tasks they delegated to (`helperOfTaskId` set,
+   *  `pipelineStepId` null). 404 unknown task, 400 the task isn't a pipeline
+   *  task. */
   getPipelineRun: (taskId: string) =>
     j<{ task: Task; steps: Task[] }>(`/tasks/${encodeURIComponent(taskId)}/pipeline`),
   /** Manually advance a blocked (or just-settled) pipeline execution: start

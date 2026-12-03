@@ -145,6 +145,30 @@ test("answerFx (via cmdAnswer): picking an option posts { optionId }", async () 
   expect(calls).toEqual([{ id: "fx1", body: { optionId: "opt-allow" } }]);
 });
 
+test("a pipeline parent's cards say whether a step task or a helper task asks", async () => {
+  outputs.length = 0;
+  const { client } = makeClient(fxReq());
+  currentClient = {
+    ...client,
+    pendingInteractions: async () => [
+      fxReq({ id: "a", taskId: "step-task-1" }),
+      fxReq({ id: "b", taskId: "helper-task-1" }),
+      fxReq({ id: "c", taskId: "unlisted-task-1" }),
+    ],
+    getPipelineRun: async () => ({
+      task: { id: "t1" },
+      steps: [{ id: "step-task-1" }, { id: "helper-task-1", helperOfTaskId: "step-task-1" }],
+    }),
+  } as unknown as AgetorClient;
+  selectImpl = async (opts) => opts.options[0]!.value;
+  await cmdAnswer(["t1"], flags);
+  expect(outputs.filter((line) => line.startsWith("↳ on"))).toEqual([
+    "↳ on step task step-tas",
+    "↳ on helper task helper-t",
+    "↳ on task unlisted",
+  ]);
+});
+
 test("answerFx (via cmdAnswer): picking Dismiss posts { cancel: true }", async () => {
   outputs.length = 0;
   const req = fxReq();

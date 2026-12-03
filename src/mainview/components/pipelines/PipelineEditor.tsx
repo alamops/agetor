@@ -522,10 +522,9 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
   // content signature) so an unchanged satellite keeps its node object
   // across renders — React Flow re-measures a node whose object identity
   // changes. ----
-  const profileNameById = useCallback((id: string) => profileById.get(id)?.name ?? null, [profileById]);
   const satellites = useMemo<SubagentSatellite[]>(
-    () => nodes.flatMap((n) => subagentSatellites(n.data.step, [], profileNameById)),
-    [nodes, profileNameById],
+    () => nodes.flatMap((n) => subagentSatellites(n.data.step)),
+    [nodes],
   );
   const satelliteNodeMemory = useRef(new Map<string, { key: string; item: SubagentFlowNode }>());
   const satelliteEdgeMemory = useRef(new Map<string, { key: string; item: SubagentFlowEdge }>());

@@ -454,9 +454,9 @@ export interface ClaudeLaunchOptions {
   /**
    * Agetor permission mode for this task (see AGENT_OPTIONS in
    * shared/types.ts). Drives `--permission-mode` / `--dangerously-skip-
-   * permissions` on the claude launch argv. (agetor no longer installs any
-   * PreToolUse hook or MCP server, so this no longer influences settings
-   * installation — see `ensureInstalledForCwd` in hook-installer.ts.)
+   * permissions` on the claude launch argv. (agetor installs no PreToolUse
+   * hook and writes no MCP server into settings, so this no longer influences
+   * settings installation — see `ensureInstalledForCwd` in hook-installer.ts.)
    */
   mode: string | null;
   /**
@@ -9550,9 +9550,10 @@ async function spawnClaudeViaTmuxInner(opts: ClaudeLaunchOptions): Promise<Spawn
 
   // Clean up any stale agetor settings before tmux starts so claude reads a
   // tidy `.claude/settings.local.json` on launch. agetor is non-invasive: it
-  // installs no PreToolUse hook and no MCP server. This call only STRIPS a
-  // stale agetor PreToolUse entry / `mcpServers.agetor` key a previous build
-  // wrote (so claude doesn't error launching a deleted MCP launcher) and
+  // installs no PreToolUse hook and writes no MCP server into settings (a
+  // pipeline step's server is named on argv, `--mcp-config`). This call only
+  // STRIPS a stale agetor PreToolUse entry / `mcpServers.agetor` key a previous
+  // build wrote (so claude doesn't error launching a deleted MCP launcher) and
   // self-heals permission rules in owned worktrees. Owned worktrees get a
   // self-heal-safe pass; user-repo cwds (isolation=none) get a merge pass
   // that preserves all existing user config.

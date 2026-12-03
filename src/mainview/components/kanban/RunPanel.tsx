@@ -78,6 +78,7 @@ import { fxUsageChipText, fxUsageTitle, mergeFxUsage, parseFxUsage } from "@/lib
 import { useCountdown, useNowTicker } from "@/lib/fx-auto-resume";
 import { renderLinkified } from "@/lib/linkify";
 import { subscribePipelineGlobalEvents } from "@/lib/pipeline-events";
+import { helperStripNames } from "@/lib/pipelines";
 import {
   FX_RESUME_UNSUPPORTED_TEXT,
   fxRecoveryNoticeText,
@@ -272,10 +273,11 @@ type StreamEvent = RunEvent & { id: number; dbId?: number };
 
 /**
  * Resolved display data for the pipeline strip (`run-panel-pipeline-strip`)
- * a step task's panel renders under its header — the pipeline's name plus
- * this step's name, fetched from the parent pipeline task via
- * `api.getPipelineRun`. See `RunPanelBody`'s `pipelineStripCacheRef` /
- * `pipelineStrip` state for how this is fetched and cached.
+ * a step or helper task's panel renders under its header, fetched from the
+ * parent pipeline task via `api.getPipelineRun`. See `RunPanelBody`'s
+ * `pipelineStripCacheRef` / `pipelineStrip` state for how this is fetched and
+ * cached. A helper names the step that asked for it and the persona it runs
+ * as ({@link helperStripNames}); it is not a step of the graph itself.
  *
  * `stepIndex`/`stepTotal` back the D7 "(k/N)" suffix (`docs/plans/
  * pipelines.md` line 209): `stepTotal` is the frozen graph's step count,
@@ -285,11 +287,43 @@ type StreamEvent = RunEvent & { id: number; dbId?: number };
  * like "(7/3)" for a step's 7th execution in a 3-step graph. `null` when the
  * step id can't be found in the graph (or there's no graph yet).
  */
-interface PipelineStripInfo {
-  pipelineName: string;
-  stepName: string;
-  stepIndex: number | null;
-  stepTotal: number;
+export type PipelineStripInfo =
+  | { kind: "step"; pipelineName: string; stepName: string; stepIndex: number | null; stepTotal: number }
+  | { kind: "helper"; stepName: string; personaName: string };
+
+/** The words of a step or helper task's pipeline strip, resolved or not. */
+export function PipelineStripText({
+  state,
+  helper,
+}: {
+  state: PipelineStripInfo | "loading" | "error" | "missing" | null;
+  /** Whether the open task is a helper — what the unresolved wordings say. */
+  helper: boolean;
+}) {
+  if (state === "missing") {
+    return <>{helper ? "Helper for a pipeline whose task no longer exists" : "Part of a pipeline whose task no longer exists"}</>;
+  }
+  // The second half: the panel is one instance and resets this state in an
+  // effect, so the first render after a task switch still holds the previous
+  // task's strip, which must not caption a helper as a step or the reverse.
+  if (!state || state === "loading" || state === "error" || (state.kind === "helper") !== helper) {
+    return <>{helper ? "Helper for a pipeline step" : "Part of a pipeline"}</>;
+  }
+  if (state.kind === "helper") {
+    return (
+      <>
+        Helper for step <strong className="font-semibold">{state.stepName}</strong> · persona{" "}
+        <strong className="font-semibold">{state.personaName}</strong>
+      </>
+    );
+  }
+  return (
+    <>
+      Part of pipeline <strong className="font-semibold">{state.pipelineName}</strong> · step{" "}
+      <strong className="font-semibold">{state.stepName}</strong>
+      {state.stepIndex !== null && state.stepTotal > 0 ? ` (${state.stepIndex}/${state.stepTotal})` : null}
+    </>
+  );
 }
 
 interface Props {
@@ -365,19 +399,6 @@ interface Props {
    *  `docs/plans/pipelines.md`). Defaults to a no-op so `RunPanel` compiles
    *  and renders standalone before `App.tsx` threads the real handler. */
   onOpenPipeline?: (parentTaskId: string) => void;
-  /** One-shot request to land on a specific subagent's tab once the panel
-   *  knows that subagent (the pipeline run view's "Open transcript" on a
-   *  satellite's helper). `nonce` makes each request distinct so the same
-   *  id can be re-requested; the panel honours a request exactly once and
-   *  never re-forces the tab on later polls. Also keeps the tab strip
-   *  visible for that helper even after everything has finished. */
-  focusSubagent?: { id: string; nonce: number; consumed?: boolean } | null;
-  /** Called with the request's `nonce` the moment the panel has actually
-   *  selected that helper's tab. App flips the request's `consumed` flag
-   *  in ITS state in response — the "already honoured" bookkeeping lives
-   *  there, not in a ref inside `RunPanelBody`, so a body remount can never
-   *  replay a nonce (M-A2). */
-  onFocusSubagentConsumed?: (nonce: number) => void;
 }
 
 /** No-op default for `Props.onOpenPipeline` — module-level so it's a stable
@@ -484,7 +505,7 @@ export function runStatusSentinels(events: readonly RunEvent[], kind: AgentKind)
  * the kanban behind it stays visible but de-emphasized. The panel keeps the
  * last task mounted during the exit animation so the slide-out doesn't snap.
  */
-export function RunPanel({ task, stickyUserMessages, agents, harnesses, stacks = [], limitStates = [], onOpenSettingsHarnesses, profiles, onOpenSettingsAgents, onRunTask, agentModels, harnessModels, onRefreshModels, homeDir, onTaskFieldsChanged, onClose, onShowDiff, onArchive, onUnarchive, onOpenPullRequest, onViewPullRequest, onViewIssue, onOpenPipeline = noOpOpenPipeline, focusSubagent = null, onFocusSubagentConsumed }: Props) {
+export function RunPanel({ task, stickyUserMessages, agents, harnesses, stacks = [], limitStates = [], onOpenSettingsHarnesses, profiles, onOpenSettingsAgents, onRunTask, agentModels, harnessModels, onRefreshModels, homeDir, onTaskFieldsChanged, onClose, onShowDiff, onArchive, onUnarchive, onOpenPullRequest, onViewPullRequest, onViewIssue, onOpenPipeline = noOpOpenPipeline }: Props) {
   // `mountedTask` lags behind `task` so that when the parent sets task → null
   // we keep rendering the old contents while the exit animation plays.
   const [mountedTask, setMountedTask] = useState<Task | null>(task);
@@ -715,8 +736,6 @@ export function RunPanel({ task, stickyUserMessages, agents, harnesses, stacks =
           onViewPullRequest={onViewPullRequest}
           onViewIssue={onViewIssue}
           onOpenPipeline={onOpenPipeline}
-          focusSubagent={focusSubagent}
-          onFocusSubagentConsumed={onFocusSubagentConsumed}
         />
       </aside>
     </>
@@ -753,8 +772,6 @@ function RunPanelBody({
   onViewPullRequest,
   onViewIssue,
   onOpenPipeline,
-  focusSubagent,
-  onFocusSubagentConsumed,
 }: {
   task: Task;
   stickyUserMessages: boolean;
@@ -793,10 +810,6 @@ function RunPanelBody({
    *  on the outer `RunPanel` component. Always a function by the time it
    *  reaches here (defaulted at the `RunPanel` call site). */
   onOpenPipeline: (parentTaskId: string) => void;
-  /** See `Props.focusSubagent` on the outer `RunPanel`. */
-  focusSubagent: { id: string; nonce: number; consumed?: boolean } | null;
-  /** See `Props.onFocusSubagentConsumed` on the outer `RunPanel`. */
-  onFocusSubagentConsumed: ((nonce: number) => void) | undefined;
 }) {
   const archived = task.archivedAt != null;
   const kind = harnessKindOf(task.agent, harnesses);
@@ -875,13 +888,14 @@ function RunPanelBody({
   const [activeStream, setActiveStream] = useState<string>("main");
   /** Formatted handoff cards render (and search indexes handoff field values
    *  instead of the raw JSON — `docs/plans/formatted-handoff.md` D10) only on
-   *  a pipeline step task's Main stream, on a harness whose assistant events
+   *  a pipeline step task's Main stream (not a helper's: its handoff has no
+   *  next step and no history record), on a harness whose assistant events
    *  carry whole messages (K2: gemini delta streams stay raw).
    *  Derived from primitives up here so the search memo below can read it;
    *  the full `handoffView` context value is built further down, next to the
    *  roots and the parent's run it also needs. */
   const handoffCardsOn = handoffCardsEnabled({
-    isStepTask: task.pipelineParentId != null,
+    isStepTask: task.pipelineParentId != null && task.helperOfTaskId == null,
     kind,
     mainStream: activeStream === "main",
   });
@@ -2423,17 +2437,9 @@ function RunPanelBody({
   // `shouldShowSubagentTabs`). Logic is extracted + unit-tested in
   // lib/subagent-tabs.ts (the repo has no DOM test harness).
   const parentRunRunning = useMemo(() => runs.some((r) => r.status === "running"), [runs]);
-  // A focus request for a helper this task actually has keeps the strip
-  // visible even once everything finished — otherwise a satellite's "Open
-  // transcript" on a done run would land on a collapsed strip and be forced
-  // straight back to Main by `resolveActiveStream`. Consumed or not, the
-  // request keeps the strip open for as long as App holds it — App clears it
-  // (→ `null`, and this stops force-showing the strip) the moment the panel
-  // closes or switches to another task (M-A2).
-  const focusedSubagentKnown = !!focusSubagent && subagentList.some((sub) => sub.id === focusSubagent.id);
   const showSubagentTabs = useMemo(
-    () => shouldShowSubagentTabs(subagentList, parentRunRunning) || focusedSubagentKnown,
-    [subagentList, parentRunRunning, focusedSubagentKnown],
+    () => shouldShowSubagentTabs(subagentList, parentRunRunning),
+    [subagentList, parentRunRunning],
   );
 
   // When the strip collapses (or the active subagent disappears), fall back to
@@ -2442,24 +2448,6 @@ function RunPanelBody({
     const resolved = resolveActiveStream(activeStream, showSubagentTabs, subagentList);
     if (resolved !== activeStream) setActiveStream(resolved);
   }, [showSubagentTabs, subagentList, activeStream]);
-
-  // Honour a `focusSubagent` request exactly once — as soon as the polled
-  // list knows the id (a freshly-opened panel may not have it on the first
-  // render). The "already honoured" flag is the request's own `consumed`
-  // field, flipped by App via `onFocusSubagentConsumed` — NOT a ref in this
-  // body: `RunPanelBody` can remount (the panel's open/close animation, a
-  // stream re-issue) and a ref would reset with it and replay the nonce
-  // (M-A2). The local ref is only a belt-and-braces guard for a consumer
-  // that passes no callback, so a later poll (or the user switching back to
-  // Main) still never re-forces the tab.
-  const consumedFocusNonceRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!focusSubagent || focusSubagent.consumed || consumedFocusNonceRef.current === focusSubagent.nonce) return;
-    if (!subagentList.some((sub) => sub.id === focusSubagent.id)) return;
-    consumedFocusNonceRef.current = focusSubagent.nonce;
-    setActiveStream(focusSubagent.id);
-    onFocusSubagentConsumed?.(focusSubagent.nonce);
-  }, [focusSubagent, subagentList, onFocusSubagentConsumed]);
 
   // Two separate affordances:
   //   • `canControl` — Stop button is only meaningful when there's an in-flight
@@ -3125,7 +3113,9 @@ function RunPanelBody({
 
   // Pipeline strip (T9, docs/plans/pipelines.md D7) — resolves a step
   // task's pipeline name + step name (+ "(k/N)" progress) for the "Part of
-  // pipeline …" strip rendered directly under the header. A step task
+  // pipeline …" strip rendered directly under the header, or a helper task's
+  // step + persona (never painted from the cache: which step asked is only in
+  // the run's history). A step task
   // (`pipelineParentId` set) doesn't carry its own pipeline name, so this
   // fetches the PARENT pipeline task via `api.getPipelineRun` and reads
   // `pipelineRun.pipelineName` plus `stepNameById`/history against the
@@ -3188,6 +3178,7 @@ function RunPanelBody({
     const parentId = task.pipelineParentId;
     if (!parentId) return;
     const stepId = task.pipelineStepId;
+    const isHelper = task.helperOfTaskId != null;
     const buildInfo = (pipelineName: string, graph: PipelineGraph | null): PipelineStripInfo => {
       const stepName = graph && stepId ? stepNameById(graph, stepId) : (stepId ?? "this step");
       const stepTotal = graph?.steps.length ?? 0;
@@ -3196,11 +3187,11 @@ function RunPanelBody({
         const pos = graph.steps.findIndex((s) => s.id === stepId);
         if (pos >= 0) stepIndex = pos + 1;
       }
-      return { pipelineName, stepName, stepIndex, stepTotal };
+      return { kind: "step", pipelineName, stepName, stepIndex, stepTotal };
     };
 
     const cached = pipelineStripCacheRef.current.get(parentId);
-    if (cached) {
+    if (cached && !isHelper) {
       // Immediate first paint from the cache — identical shape to the
       // background refetch below since `stepIndex` is derived purely from
       // the (frozen, cacheable) graph, not the ever-changing history.
@@ -3219,7 +3210,7 @@ function RunPanelBody({
         const pipelineName = run?.pipelineName || parentTask.title || "pipeline";
         pipelineStripCacheRef.current.set(parentId, { pipelineName, graph });
         if (cancelled) return;
-        setPipelineStrip(buildInfo(pipelineName, graph));
+        setPipelineStrip(isHelper ? { kind: "helper", ...helperStripNames(task, run) } : buildInfo(pipelineName, graph));
         applyStepPipelineRun(runSeq, stripTaskId, run);
       } catch (e) {
         if (cancelled) return;
@@ -3230,11 +3221,11 @@ function RunPanelBody({
           applyStepPipelineRun(runSeq, stripTaskId, null);
           return;
         }
-        if (!cached) setPipelineStrip("error");
+        if (isHelper || !cached) setPipelineStrip("error");
       }
     })();
     return () => { cancelled = true; };
-  }, [task.id, task.pipelineParentId, task.pipelineStepId]);
+  }, [task.id, task.pipelineParentId, task.pipelineStepId, task.helperOfTaskId]);
 
   // Keep `stepPipelineRun` live while a step task is open (K7): every
   // `pipeline` global event for this step's parent (the runner persisted —
@@ -4624,29 +4615,18 @@ function RunPanelBody({
           task (normally never opened here — App routes those straight to
           the run view — but reachable e.g. via the Worktrees dialog) gets
           the same banner pointed at itself instead. The two are mutually
-          exclusive: a task is either a step (`pipelineParentId` set) or a
-          parent (`pipelineId` set), never both. */}
+          exclusive: a task is either a step or helper (`pipelineParentId`
+          set) or a parent (`pipelineId` set), never both. */}
       {task.pipelineParentId ? (
         <div
           data-testid="run-panel-pipeline-strip"
+          data-strip-kind={task.helperOfTaskId != null ? "helper" : "step"}
           className="flex items-center justify-between gap-2 border-b border-border/60 bg-info/10 px-3 py-1.5 text-xs text-info"
         >
           <span className="flex min-w-0 items-center gap-1.5">
             <Workflow className="size-3.5 shrink-0" aria-hidden />
-            <span className="truncate">
-              {pipelineStrip && pipelineStrip !== "loading" && pipelineStrip !== "error" && pipelineStrip !== "missing" ? (
-                <>
-                  Part of pipeline <strong className="font-semibold">{pipelineStrip.pipelineName}</strong> · step{" "}
-                  <strong className="font-semibold">{pipelineStrip.stepName}</strong>
-                  {pipelineStrip.stepIndex !== null && pipelineStrip.stepTotal > 0
-                    ? ` (${pipelineStrip.stepIndex}/${pipelineStrip.stepTotal})`
-                    : null}
-                </>
-              ) : pipelineStrip === "missing" ? (
-                "Part of a pipeline whose task no longer exists"
-              ) : (
-                "Part of a pipeline"
-              )}
+            <span className="truncate" data-testid="run-panel-pipeline-strip-text">
+              <PipelineStripText state={pipelineStrip} helper={task.helperOfTaskId != null} />
             </span>
           </span>
           <Button
@@ -8830,8 +8810,8 @@ function TaskDetails({
                       Unknown agent
                     </span>
                   )}
-                  {/* A step task's profile is frozen — the parent pipeline
-                      snapshotted it at run start (D8/D9,
+                  {/* A step or helper task's profile is frozen — the parent
+                      pipeline snapshotted it at run start (D8/D9,
                       docs/plans/pipelines.md), and there's no live task for
                       the user to re-edit afterward, so Detach is hidden
                       rather than offered and disabled. */}

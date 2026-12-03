@@ -7,8 +7,10 @@ import { gotoApp, injectSseFrame, installSseInjector } from "./helpers";
  * E2e coverage for actually RUNNING a pipeline (docs/plans/pipelines.md
  * §5 row E2): New Task's Pipeline picker, the board's pipeline badge,
  * the full-page run view (node/edge visual states, history, blocked +
- * manual advance, Stop + Retry, fan-out/join, per-step subagent delegation
- * guidance in the composed step prompt), clicking a step node to open
+ * manual advance, Stop + Retry, fan-out/join, per-step delegation guidance in
+ * the composed step prompt and what the persona satellites follow;
+ * `e2e/pipelines-delegation.spec.ts` owns the delegation flows themselves),
+ * clicking a step node to open
  * its RunPanel with the pipeline strip, Settings' pipelines link, and the
  * step-attention highlight + "attention" landings
  * (docs/plans/pipeline-blocked-step-highlight.md, the "step attention"
@@ -46,12 +48,14 @@ const FAKE_CLAUDE_HANDOFF_PROMPT_MARKER = "__agetor_fake_claude_handoff__";
 const FAKE_CLAUDE_SENT_FILES_PROMPT_MARKER = "__agetor_fake_claude_sent_files__";
 // Mirrors `FAKE_CLAUDE_SUBAGENT_PROMPT_MARKER` in `src/bun/agents.ts` (literal
 // copy — see that constant's doc comment): inside a fake handoff turn, spawn
-// one subagent row for `:<ms>` described as `[<text>]`, then hand off.
+// one harness subagent row for `:<ms>` described as `[<text>]`, then hand off.
 const FAKE_CLAUDE_SUBAGENT_PROMPT_MARKER = "__agetor_fake_claude_subagent__";
-// Long enough that the run view's 2s poll (+ its per-active-step
-// `listSubagents` fetch) reliably observes the satellite in its "working"
-// state before the fake subagent settles, even under load.
-const SUBAGENT_RUN_MS = 6000;
+// Long enough that the run view's 2s poll reliably delivers the step row with
+// its harness subagent still running, even under load.
+const SUBAGENT_RUN_MS = 8000;
+// Mirrors `FAKE_CLAUDE_DELEGATE_PROMPT_MARKER`: the turn carrying
+// `[<persona>:<task>]` ends with a `<delegate>` block, the results turn hands off.
+const FAKE_CLAUDE_DELEGATE_PROMPT_MARKER = "__agetor_fake_claude_delegate__";
 // Wide enough that a step's "active" visual is observable at all — the fake
 // driver's default (~30ms) resolves before the run view could even poll it.
 // Tests that assert on "active" additionally open the run view BEFORE
@@ -417,23 +421,21 @@ test.describe("pipelines run: executing a run", () => {
     await expect(boardCard(page, title)).toBeVisible();
   });
 
-  // Per-step subagent delegation is prompt-injected guidance only (agetor
-  // never controls a harness's real subagents — docs/plans/pipelines.md
-  // D6): the step task's composed prompt carries a `## Delegation` section
-  // naming each allowed profile (name / harness / model / effort /
-  // instructions / skills) and the cap, and no Delegation section at all
-  // when the step has no preset agents (no presets is not a subagent ban).
-  // The composed prompt is what `startTask`'s prompt echo renders as the
-  // step task's first user bubble, so opening a step's RunPanel from the
-  // run view is the one surface that proves what the agent was actually
-  // told.
-  test("step subagents: the step task's prompt carries the injected Delegation guidance (allowed profiles + cap), and none for a step without delegates", async ({
+  // A step's preset agents are its delegation list: the composed prompt carries
+  // a `## Delegation` section naming each persona (name / harness / model /
+  // effort / instructions / skills), the cap and how to ask (claude-code: the
+  // `delegate` tool), and none at all when the step has no preset agents. The
+  // composed prompt is what `startTask`'s prompt echo renders as the step
+  // task's first user bubble, so opening a step's RunPanel from the run view is
+  // the one surface that proves what the agent was actually told. The persona
+  // satellites follow the helper tasks the step launched.
+  test("step delegation: the step task's prompt names its personas, cap and channel, none for a step without delegates; satellites follow the helper tasks", async ({
     page,
     freshBackend,
   }) => {
-    // Several 20s converge waits plus a subagent turn. Under a full-suite
+    // Several 20s converge waits plus a delegation round. Under a full-suite
     // worker the default 30s expires while the step strip is still loading.
-    test.setTimeout(60_000);
+    test.setTimeout(90_000);
     const backend = freshBackend;
     const profileId = await createProfileRest(backend, "Runner");
     const helperOneId = await createProfileRest(backend, "Helper One", {
@@ -445,10 +447,9 @@ test.describe("pipelines run: executing a run", () => {
       id: randomUUID(),
       name: "A",
       agentProfileId: profileId,
-      // A's own instructions also make the fake driver "spawn" one subagent
-      // whose description names Helper One — the run view attributes it to
-      // that persona's satellite.
-      instructions: `${FAKE_CLAUDE_SUBAGENT_PROMPT_MARKER}:${SUBAGENT_RUN_MS}[Helper One: review the tests]`,
+      // A's own instructions make the fake driver ask for one Helper One
+      // helper, whose task scripts a clean handoff.
+      instructions: `${FAKE_CLAUDE_DELEGATE_PROMPT_MARKER}[Helper One:review the tests ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done]`,
       subagents: { profileIds: [helperOneId, helperTwoId], cap: 2 },
     });
     const B = makeStep({ id: randomUUID(), name: "B", agentProfileId: profileId });
@@ -467,14 +468,15 @@ test.describe("pipelines run: executing a run", () => {
     const helperOneNode = page.locator(`[data-testid="pipeline-subagent-node"][data-profile-id="${helperOneId}"]`);
     const helperTwoNode = page.locator(`[data-testid="pipeline-subagent-node"][data-profile-id="${helperTwoId}"]`);
     await expect(helperOneNode).toHaveAttribute("data-step-id", A.id);
+    await expect(helperOneNode).toHaveAttribute("data-visual", "idle");
     await expect(helperTwoNode).toHaveAttribute("data-visual", "idle");
     await expect(page.locator(`[data-testid="pipeline-subagent-node"][data-step-id="${B.id}"]`)).toHaveCount(0);
     await expect(page.locator('[data-testid="pipeline-subagent-edge"]')).toHaveCount(2);
     await startTaskRest(backend, task.id);
 
-    // While A's fake subagent runs, Helper One's satellite (and only that
-    // one) animates as working — its edge marches too — then reads done
-    // once the subagent settled, and stays done after the whole run ends.
+    // While A's helper task runs, Helper One's satellite (and only that one)
+    // animates as working — its edge marches too — then reads done once the
+    // helper handed off, and stays done after the whole run ends.
     await expect(helperOneNode).toHaveAttribute("data-visual", "working", { timeout: CONVERGE_TIMEOUT });
     await expect(helperTwoNode).toHaveAttribute("data-visual", "idle");
     await expect(
@@ -487,8 +489,8 @@ test.describe("pipelines run: executing a run", () => {
     await expect(helperTwoNode).toHaveAttribute("data-visual", "idle");
 
     // Clicking a satellite opens that persona's details: its profile, the
-    // step that delegates to it, and every helper spawned for it — here the
-    // one fake helper, finished — each openable on its own transcript tab.
+    // step that delegates to it, and every helper launched for it — here one,
+    // finished, openable as its own task.
     await helperOneNode.click({ force: true });
     const details = page.getByTestId("subagent-details-dialog");
     await expect(details).toBeVisible();
@@ -497,19 +499,15 @@ test.describe("pipelines run: executing a run", () => {
     await expect(details).toContainText("at most 2 subagents");
     const instance = details.locator('[data-testid="subagent-details-instance"]');
     await expect(instance).toHaveCount(1);
-    await expect(instance).toHaveAttribute("data-status", "completed");
-    await expect(instance).toContainText("Helper One: review the tests");
-    const helperSubagentId = await instance.getAttribute("data-subagent-id");
+    await expect(instance).toHaveAttribute("data-status", "succeeded");
+    await expect(instance).toContainText("review the tests");
     await details.getByTestId("subagent-details-open-transcript").click();
     await expect(details).toBeHidden();
-    // The step task's panel opens ON that helper's tab (kept visible even
-    // though everything has finished), not on the Main stream.
-    let helperPanel = page.locator("aside").last();
-    await expect(helperPanel.getByTestId("run-panel-pipeline-strip")).toContainText("A", {
-      timeout: CONVERGE_TIMEOUT,
-    });
-    const helperTab = helperPanel.locator(`[data-testid="subagent-tab"][data-subagent-id="${helperSubagentId}"]`);
-    await expect(helperTab).toHaveAttribute("aria-selected", "true", { timeout: CONVERGE_TIMEOUT });
+    const helperPanel = page.locator("aside").last();
+    await expect(helperPanel.getByTestId("run-panel-pipeline-strip")).toContainText(
+      "Helper for step A · persona Helper One",
+      { timeout: CONVERGE_TIMEOUT },
+    );
     await helperPanel.getByTestId("run-panel-open-pipeline").click();
     await expect(page.getByTestId("pipeline-run-view")).toBeVisible();
 
@@ -525,41 +523,42 @@ test.describe("pipelines run: executing a run", () => {
     // subagents either), and none of A's helper names leak into B's prompt.
     await stepNode(page, B.id).click();
     let panel = page.locator("aside").last();
-    await expect(panel.getByTestId("run-panel-pipeline-strip")).toContainText("B", {
+    await expect(panel.getByTestId("run-panel-pipeline-strip")).toContainText("step B", {
       timeout: CONVERGE_TIMEOUT,
     });
     let log = panel.getByTestId("transcript-log");
     await expect(log).toContainText("Handoff (required)", { timeout: CONVERGE_TIMEOUT });
     // (The handoff warning names the Delegation section in passing, so
     // check for the section's content rather than the word.)
-    await expect(log).not.toContainText("delegate to subagents");
-    await expect(log).not.toContainText("Do not spawn subagents");
+    await expect(log).not.toContainText("You may delegate");
     await expect(log).not.toContainText("Helper One");
     await panel.getByTestId("run-panel-open-pipeline").click();
     await expect(page.getByTestId("pipeline-run-view")).toBeVisible();
 
-    // A: the cap line plus one row per allowed profile, with Helper One's
-    // instructions and skill rendered so the step can brief its subagents.
+    // A: the cap line, one row per persona with Helper One's instructions and
+    // skill rendered, and the tool channel claude-code was given.
     await stepNode(page, A.id).click();
     panel = page.locator("aside").last();
-    await expect(panel.getByTestId("run-panel-pipeline-strip")).toContainText("A", {
+    await expect(panel.getByTestId("run-panel-pipeline-strip")).toContainText("step A", {
       timeout: CONVERGE_TIMEOUT,
     });
     log = panel.getByTestId("transcript-log");
-    await expect(log).toContainText("Delegation", { timeout: CONVERGE_TIMEOUT });
-    await expect(log).toContainText("You may delegate to subagents. Limit: 2 subagent(s).");
+    const limit = "Limit: 2 helper(s) for this step, in total.";
+    await expect(log).toContainText("You may delegate parts of this step to helpers.", { timeout: CONVERGE_TIMEOUT });
+    await expect(log).toContainText(limit);
     await expect(log).toContainText("Helper One");
     await expect(log).toContainText("Helper Two");
     await expect(log).toContainText("Review every test file twice before reporting.");
     await expect(log).toContainText("/code-review");
-    await expect(log).not.toContainText("Do not spawn subagents");
+    await expect(log).toContainText(/call the\s+delegate\s+tool of the MCP server named\s+pipeline/);
+    await expect(log).toContainText("Do not write the handoff block while you are waiting for helpers");
 
     // Leave the guidance on screen for the end-of-test screenshot: expand
     // the (long) prompt bubble if it's folded, then scroll the section into
     // view.
     const showMore = log.getByRole("button", { name: "Show more", exact: true });
     if ((await showMore.count()) > 0) await showMore.first().click();
-    await log.getByText("You may delegate to subagents. Limit: 2 subagent(s).").scrollIntoViewIfNeeded();
+    await log.getByText(limit).first().scrollIntoViewIfNeeded();
   });
 
   // Fixed regression (was `test.fixme`) — same "Maximum update depth
@@ -982,14 +981,11 @@ test.describe("pipelines run: executing a run", () => {
     expect(finalTask.pipelineRun?.history.filter((h) => h.stepId === D.id)).toHaveLength(1);
   });
 
-  // A running helper whose description names NO configured persona renders
-  // as a transient `kind="live"` satellite (labelled from its own
-  // description) for as long as it runs, then disappears — the configured
-  // persona it did NOT match stays idle throughout.
-  test("a running subagent matching no persona renders as a transient live satellite, gone once it finishes", async ({
-    page,
-    freshBackend,
-  }) => {
+  // A subagent the step's own harness spawns is not a helper: the satellites
+  // follow helper tasks only, even when the subagent's description names a
+  // persona, and it gets no node of its own.
+  test("a harness's own subagent lights no satellite and adds none", async ({ page, freshBackend }) => {
+    test.setTimeout(60_000);
     const backend = freshBackend;
     const profileId = await createProfileRest(backend, "Runner");
     const helperOneId = await createProfileRest(backend, "Helper One");
@@ -997,13 +993,11 @@ test.describe("pipelines run: executing a run", () => {
       id: randomUUID(),
       name: "A",
       agentProfileId: profileId,
-      // "Scout" is nobody's persona name — the attribution must fail and
-      // fall through to a live satellite rather than claim Helper One.
-      instructions: `${FAKE_CLAUDE_SUBAGENT_PROMPT_MARKER}:${SUBAGENT_RUN_MS}[Scout: look around the repo]`,
+      instructions: `${FAKE_CLAUDE_SUBAGENT_PROMPT_MARKER}:${SUBAGENT_RUN_MS}[Helper One: review the tests]`,
       subagents: { profileIds: [helperOneId], cap: null },
     });
-    const pipelineId = await createPipelineRest(backend, "Live Satellite Pipeline", [A], []);
-    const title = `Live Satellite Run ${randomUUID()}`;
+    const pipelineId = await createPipelineRest(backend, "Own Subagent Pipeline", [A], []);
+    const title = `Own Subagent Run ${randomUUID()}`;
     const task = await createPipelineTaskRest(
       backend,
       title,
@@ -1011,22 +1005,34 @@ test.describe("pipelines run: executing a run", () => {
       `Do the thing. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done`,
     );
     await openPipelineRunFromBoard(page, backend, title);
+    const satellites = page.locator('[data-testid="pipeline-subagent-node"]');
     const helperOneNode = page.locator(`[data-testid="pipeline-subagent-node"][data-profile-id="${helperOneId}"]`);
     await expect(helperOneNode).toHaveAttribute("data-visual", "idle");
+
+    // Positive control: the run view itself has been told the step runs a
+    // subagent before "no satellite moved" is asserted.
+    const viewSawSubagent = page.waitForResponse(
+      async (res) => {
+        if (new URL(res.url()).pathname !== `/tasks/${task.id}/pipeline` || !res.ok()) return false;
+        const body = (await res.json()) as { steps: { runningSubagents?: number }[] };
+        return body.steps.some((step) => (step.runningSubagents ?? 0) > 0);
+      },
+      { timeout: CONVERGE_TIMEOUT },
+    );
     await startTaskRest(backend, task.id);
-
-    const live = page.locator(`[data-testid="pipeline-subagent-node"][data-kind="live"][data-step-id="${A.id}"]`);
-    await expect(live).toHaveCount(1, { timeout: CONVERGE_TIMEOUT });
-    await expect(live).toHaveAttribute("data-visual", "working");
-    await expect(live).toContainText("Scout: look around the repo");
-    await expect(page.locator('[data-testid="pipeline-subagent-edge"][data-visual="working"]')).toHaveCount(1);
+    await viewSawSubagent;
+    // The view never overlaps its fetches, so its next request means that
+    // response has been applied to what is on screen.
+    await page.waitForRequest((req) => new URL(req.url()).pathname === `/tasks/${task.id}/pipeline`);
+    await expect(stepNode(page, A.id)).toHaveAttribute("data-visual", "active");
+    await expect(satellites).toHaveCount(1);
     await expect(helperOneNode).toHaveAttribute("data-visual", "idle");
+    await expect(helperOneNode).toHaveAttribute("data-instance-count", "0");
+    await expect(page.locator('[data-testid="pipeline-subagent-edge"][data-visual="working"]')).toHaveCount(0);
 
-    // Finished unmatched helpers aren't shown — nothing to attribute them to.
-    await expect(live).toHaveCount(0, { timeout: CONVERGE_TIMEOUT });
     await expect(page.getByTestId("pipeline-run-status")).toHaveText("Done", { timeout: CONVERGE_TIMEOUT });
+    await expect(satellites).toHaveCount(1);
     await expect(helperOneNode).toHaveAttribute("data-visual", "idle");
-    await expect(live).toHaveCount(0);
   });
 
   test("Stop cancels the run; Retry re-runs the same step task and it finishes", async ({ page, freshBackend }) => {

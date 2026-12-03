@@ -9,7 +9,7 @@ import type {
   TmuxPromptRequest,
   FxPermissionRequest,
 } from "../../bun/interactions.ts";
-import type { TmuxPromptAnswerBody } from "../../shared/types.ts";
+import type { Task, TmuxPromptAnswerBody } from "../../shared/types.ts";
 import {
   answerFlagsError,
   buildAskAnswer,
@@ -38,6 +38,24 @@ import { cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromVal
 
 const CURSOR_SKIP = "__cursor_skip__";
 
+/** A pipeline task's hidden step and helper tasks, or none when the lookup
+ *  fails — answering never depends on it. */
+async function hiddenTasksOf(client: AgetorClient, parentId: string): Promise<Task[]> {
+  try {
+    return (await client.getPipelineRun(parentId)).steps;
+  } catch {
+    return [];
+  }
+}
+
+/** `step task <id>` or `helper task <id>`; just `task <id>` for one the lookup
+ *  didn't return, which could be either. */
+function hiddenTaskText(hidden: Task[], taskId: string): string {
+  const owner = hidden.find((t) => t.id === taskId);
+  const noun = !owner ? "task" : owner.helperOfTaskId ? "helper task" : "step task";
+  return `${noun} ${taskId.slice(0, 8)}`;
+}
+
 export async function cmdAnswer(args: string[], flags: Flags): Promise<void> {
   const opts = parseAnswerArgs(args);
   if (!opts.ref) throw usageError("answer");
@@ -55,11 +73,12 @@ export async function cmdAnswer(args: string[], flags: Flags): Promise<void> {
   const flagError = answerFlagsError(pending, opts);
   if (flagError) throw new Error(flagError);
 
+  const hidden = pending.some((req) => req.taskId !== task.id) ? await hiddenTasksOf(client, task.id) : [];
   for (const req of pending) {
-    // A pipeline parent's pending list aggregates its hidden step tasks'
-    // cards — say which step task this one belongs to when it isn't the
-    // task the user named.
-    if (req.taskId !== task.id) out(c.dim(`↳ on step task ${req.taskId.slice(0, 8)}`));
+    // A pipeline parent's pending list aggregates its hidden step and helper
+    // tasks' cards — say which one this belongs to when it isn't the task the
+    // user named.
+    if (req.taskId !== task.id) out(c.dim(`↳ on ${hiddenTaskText(hidden, req.taskId)}`));
     if (isFormAsk(req)) {
       const ok = await answerFormAsk(client, req, opts);
       if (!ok) return;

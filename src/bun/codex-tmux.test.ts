@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -228,4 +228,75 @@ test("spawnCodexViaTmux's new-session argv pins -x 200 -y 50 (fixed size, never 
     if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
     else process.env.AGETOR_TMUX_BIN = prevBin;
   }
+});
+
+// ── the env file (a secret codex reads from its environment) ──
+
+const STEP_TOKEN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/** A fake tmux that logs its argv, records the env file's mode, optionally runs
+ *  the launch's `sh -c` script as tmux would, then fails so the driver returns. */
+function fakeEnvTmuxBin(envFile: string, runInner: boolean): { bin: string; logPath: string } {
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-codex-env-tmux-"));
+  const logPath = path.join(dir, "argv.jsonl");
+  const bin = path.join(dir, "tmux");
+  writeFileSync(
+    bin,
+    `#!${process.execPath}\n`
+      + `import { appendFileSync, existsSync, statSync } from "node:fs";\n`
+      + `const argv = process.argv.slice(2);\n`
+      + `if (argv.includes("new-session")) {\n`
+      + `  const mode = existsSync(${JSON.stringify(envFile)}) ? statSync(${JSON.stringify(envFile)}).mode & 0o777 : null;\n`
+      + `  appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ argv, mode }) + "\\n");\n`
+      + (runInner ? `  Bun.spawnSync(argv.slice(argv.indexOf("--") + 1), { env: { PATH: "/usr/bin:/bin" } });\n` : "")
+      + `}\n`
+      + `process.exit(1);\n`,
+  );
+  chmodSync(bin, 0o755);
+  return { bin, logPath };
+}
+
+async function launchWithEnvFile(runInner: boolean) {
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-codex-env-"));
+  const envFile = path.join(dir, "step.codex.env");
+  writeFileSync(envFile, `export PIPELINE_MCP_TOKEN='${STEP_TOKEN}'\n`, { mode: 0o600 });
+  const { bin, logPath } = fakeEnvTmuxBin(envFile, runInner);
+  const prevBin = process.env.AGETOR_TMUX_BIN;
+  process.env.AGETOR_TMUX_BIN = bin;
+  const runId = `run-codexenv-${randomUUID()}`;
+  try {
+    await spawnCodexViaTmux({
+      taskId: `task-codexenv-${randomUUID()}`,
+      runId,
+      // Stands in for codex: print the variable it was launched with, and
+      // whether the env file was still there when it started.
+      argv: ["/bin/sh", "-c", 'printf "%s " "$PIPELINE_MCP_TOKEN"; test -e "$1" && printf present || printf gone', "sh", envFile],
+      env: {},
+      cwd: "/tmp",
+      promptText: "hello",
+      onChunk: () => {},
+      envFile,
+    });
+  } finally {
+    if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
+    else process.env.AGETOR_TMUX_BIN = prevBin;
+  }
+  const entry = JSON.parse(readFileSync(logPath, "utf8").split("\n").filter(Boolean)[0]!) as { argv: string[]; mode: number };
+  return { envFile, runId, entry };
+}
+
+test("spawnCodexViaTmux: the launching sh sources the env file and deletes it; no token reaches argv or tmux -e", async () => {
+  const { envFile, runId, entry } = await launchWithEnvFile(true);
+  expect(entry.mode).toBe(0o600);
+  expect(entry.argv.join("\u0000")).not.toContain(STEP_TOKEN);
+  expect(entry.argv.some((a) => a.startsWith("PIPELINE_MCP_TOKEN="))).toBe(false);
+  // The program the script exec'd saw the variable, with the file already
+  // deleted (its stdout is the run log).
+  expect(readFileSync(codexLogPath(runId), "utf8")).toBe(`${STEP_TOKEN} gone`);
+  expect(existsSync(envFile)).toBe(false);
+});
+
+test("spawnCodexViaTmux: a launch tmux refuses deletes the env file", async () => {
+  const { envFile } = await launchWithEnvFile(false);
+  expect(existsSync(envFile)).toBe(false);
 });

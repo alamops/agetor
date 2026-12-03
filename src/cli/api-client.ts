@@ -949,8 +949,10 @@ export class AgetorClient {
 
   /** `GET /tasks/:id/pipeline` — `id` is a pipeline (parent) task's id; 404
    *  unknown task, 400 the task isn't a pipeline task. Returns the parent
-   *  task (with its live `pipelineRun`) plus every hidden step task
-   *  (`pipelineParentId === id`) it has launched so far. */
+   *  task (with its live `pipelineRun`) plus, in `steps`, every hidden task
+   *  (`pipelineParentId === id`) it has launched so far: step tasks
+   *  (`pipelineStepId` set) and the helper tasks they delegated to
+   *  (`helperOfTaskId` set, `pipelineStepId` null). */
   getPipelineRun(taskId: string): Promise<{ task: Task; steps: Task[] }> {
     return this.req("GET", `/tasks/${encodeURIComponent(taskId)}/pipeline`);
   }

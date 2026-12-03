@@ -56,6 +56,7 @@ const {
   FAKE_OPENCODE_SUBAGENT_PROMPT_MARKER,
   FAKE_OPENCODE_ERROR_PROMPT_MARKER,
   FAKE_OPENCODE_RESUME_FAIL_PROMPT_MARKER,
+  FAKE_CLAUDE_MCP_DELEGATE_PROMPT_MARKER,
   fakeOpencodeChildSessionId,
   opencodeTransportOfTurn,
   OPENCODE_ASK_NEEDS_V2_STATUS,
@@ -3681,4 +3682,136 @@ test("Speed: claude adds the per-run fast setting only for a discovered fast mod
   withDiscovered({ scope: "harness", kind: "codex", harnessId: "codex" }, [{ id: "gpt-6.1-sol", fast: true, fastTier: 'x"; rm -rf' }], () => {
     expect(codex("gpt-6.1-sol", "fast").some((a) => a.includes("service_tier"))).toBe(false);
   });
+});
+
+// ── the `pipeline` MCP server of a pipeline step's launch ──
+
+const MCP_TOKEN = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+const MCP = { url: "http://127.0.0.1:4317/mcp/pipeline/step-1", token: MCP_TOKEN, stepTaskId: "step-1" };
+const mcpFor = (extra: Record<string, string>) => ({ ...MCP, ...extra });
+const launchText = (built: { cmd: string[]; env?: Record<string, string> }) => JSON.stringify([built.cmd, built.env ?? {}]);
+const claudeOpts = { model: "opus-4.8", effort: "high" };
+const codexOpts = { model: "gpt-5.5", effort: "high" };
+
+test("claude launch with a pipeline server: --mcp-config and the two tools allowed, before the prompt, no strict flag", () => {
+  const built = buildCommand(builtin("claude-code"), "do it", {
+    ...claudeOpts,
+    extraDirectories: ["/r/one"],
+    pipelineMcp: mcpFor({ claudeConfigPath: "/d/pipeline-mcp/step-1.claude.json" }),
+  });
+  const at = built.cmd.indexOf("--mcp-config");
+  expect(built.cmd.slice(at, at + 5)).toEqual([
+    "--mcp-config",
+    "/d/pipeline-mcp/step-1.claude.json",
+    "--allowedTools",
+    "mcp__pipeline__delegate",
+    "mcp__pipeline__helper_status",
+  ]);
+  expect(at).toBeGreaterThan(built.cmd.indexOf("--add-dir"));
+  // Both flags are variadic: the next argument has to be the terminator.
+  expect(built.cmd[at + 5]).toBe("--");
+  expect(built.cmd[built.cmd.length - 1]).toBe("do it");
+  expect(built.cmd).not.toContain("--strict-mcp-config");
+  expect(launchText(built)).not.toContain(MCP_TOKEN);
+});
+
+test("claude resume keeps the pipeline server flags", () => {
+  const built = buildCommand(builtin("claude-code"), "again", {
+    ...claudeOpts,
+    resumeSessionId: "sess-1",
+    pipelineMcp: mcpFor({ claudeConfigPath: "/d/c.json" }),
+  });
+  expect(built.cmd).toContain("--mcp-config");
+  expect(built.cmd).toContain("--resume");
+});
+
+test("codex launch with a pipeline server: the three -c overrides precede resume, and carry no token", () => {
+  const built = buildCommand(builtin("codex"), "do it", {
+    ...codexOpts,
+    resumeSessionId: "thread-1",
+    pipelineMcp: mcpFor({ envFile: "/d/pipeline-mcp/step-1.codex.env" }),
+  });
+  const overrides = [
+    'mcp_servers.pipeline.url="http://127.0.0.1:4317/mcp/pipeline/step-1"',
+    'mcp_servers.pipeline.bearer_token_env_var="PIPELINE_MCP_TOKEN"',
+    'mcp_servers.pipeline.default_tools_approval_mode="approve"',
+  ];
+  for (const value of overrides) {
+    const at = built.cmd.indexOf(value);
+    expect(built.cmd[at - 1]).toBe("-c");
+    expect(at).toBeLessThan(built.cmd.indexOf("resume"));
+  }
+  expect(launchText(built)).not.toContain(MCP_TOKEN);
+});
+
+test("without the file a kind reads the token from, claude and codex argv are unchanged", () => {
+  for (const [kind, opts] of [["claude-code", claudeOpts], ["codex", codexOpts]] as const) {
+    expect(buildCommand(builtin(kind), "p", { ...opts, pipelineMcp: MCP }).cmd)
+      .toEqual(buildCommand(builtin(kind), "p", opts).cmd);
+  }
+});
+
+test("a kind that delegates with the block ignores pipelineMcp in argv and env", () => {
+  for (const [kind, opts] of [
+    ["gemini", { model: "gemini-2.5-pro" }],
+    ["cursor", { model: "auto" }],
+  ] as const) {
+    const plain = buildCommand(builtin(kind), "p", opts);
+    const built = buildCommand(builtin(kind), "p", { ...opts, pipelineMcp: mcpFor({ claudeConfigPath: "/d/c.json", envFile: "/d/e" }) });
+    expect(built.cmd).toEqual(plain.cmd);
+    expect(launchText(built)).not.toContain(MCP_TOKEN);
+  }
+});
+
+test("fx launch options carry the one HTTP server entry, and none without pipelineMcp", () => {
+  expect(fxLaunch(builtin("fx"), { ...fxDefaults, pipelineMcp: MCP }).mcpServers).toEqual([
+    { type: "http", name: "pipeline", url: MCP.url, headers: [{ name: "Authorization", value: `Bearer ${MCP_TOKEN}` }] },
+  ]);
+  expect(fxLaunch(builtin("fx"), { ...fxDefaults }).mcpServers).toBeUndefined();
+});
+
+test("the fake MCP delegate turn calls the registered server with its token, and fails when none was registered", async () => {
+  const seen: Array<{ auth: string | null; body: any }> = [];
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      seen.push({ auth: req.headers.get("authorization"), body: await req.json() });
+      return Response.json({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "accepted" }], isError: false } });
+    },
+  });
+  const prevDriver = process.env.AGETOR_CLAUDE_DRIVER;
+  process.env.AGETOR_CLAUDE_DRIVER = "fake";
+  const run = async (pipelineMcp?: typeof MCP) => {
+    const chunks: Array<{ stream: string; data: string }> = [];
+    const handle = await spawnAgent({
+      taskId: "task-fake-mcp",
+      runId: `run-fake-mcp-${chunks.length}-${Math.random()}`,
+      harness: builtin("claude-code"),
+      prompt: `${FAKE_CLAUDE_MCP_DELEGATE_PROMPT_MARKER}[Reviewer:check [these] files]`,
+      cwd: "/tmp",
+      onChunk: (stream, data) => { chunks.push({ stream, data }); },
+      opts: { ...claudeOpts, ...(pipelineMcp ? { pipelineMcp } : {}) },
+    });
+    return { code: await handle.done, chunks };
+  };
+  try {
+    const ok = await run({ ...MCP, url: `http://127.0.0.1:${server.port}/mcp/pipeline/step-1` });
+    expect(ok.code).toBe(0);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.auth).toBe(`Bearer ${MCP_TOKEN}`);
+    expect(seen[0]!.body.params).toEqual({
+      name: "delegate",
+      arguments: { requests: [{ persona: "Reviewer", task: "check [these] files" }] },
+    });
+    expect(ok.chunks.map((c) => c.data).join("\n")).not.toContain(MCP_TOKEN);
+
+    const none = await run();
+    expect(none.code).toBe(1);
+    expect(seen).toHaveLength(1);
+  } finally {
+    await server.stop(true);
+    if (prevDriver === undefined) delete process.env.AGETOR_CLAUDE_DRIVER;
+    else process.env.AGETOR_CLAUDE_DRIVER = prevDriver;
+  }
 });

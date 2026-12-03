@@ -153,6 +153,8 @@ const APP: RoutePolicy = { callers: "app", remote: "none" };
 const CLI: RoutePolicy = { callers: "app+cli", remote: "none" };
 /** Either token; the CLI one also accepted as `?token=` for old CLIs (P6). */
 const SSE_LEGACY: RoutePolicy = { callers: "app+cli", remote: "none", legacyQueryToken: true };
+/** Only the step token of the path's `:stepTaskId`; see {@link PIPELINE_MCP_ROUTE}. */
+const STEP: RoutePolicy = { callers: "step", remote: "none" };
 
 function app(extra: Pick<RoutePolicy, "headless501" | "conditional">): RoutePolicy {
   return { ...APP, ...extra };
@@ -469,6 +471,9 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/tasks/:id/pipeline/retry": { POST: CLI },
   "/tasks/:id/pipeline/cancel": { POST: remote("respond", "none", "stop") },
   "/tasks/:id/pipeline/restart": { POST: CLI },
+  // A pipeline step's own agent asking for helpers (MCP). GET and DELETE only
+  // answer 405, behind the same token.
+  "/mcp/pipeline/:stepTaskId": { POST: STEP, GET: STEP, DELETE: STEP },
   "/worktrees": { GET: CLI },
   "/worktrees/:id": { DELETE: CLI },
   "/worktrees/:id/git-status": { GET: CLI },

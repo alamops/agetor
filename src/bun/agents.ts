@@ -18,7 +18,8 @@ import {
 } from "../shared/opencode.ts";
 import { compactionStatusLine } from "../shared/compaction.ts";
 import { fxRecoverySummaryLine } from "../shared/fx-recovery.ts";
-import { HANDOFF_TAG } from "../shared/pipeline.ts";
+import { DELEGATE_TAG, HANDOFF_TAG, PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS } from "../shared/pipeline.ts";
+import { acpMcpServer, claudeMcpArgs, codexMcpArgs } from "./pipeline-mcp-registration.ts";
 import { GEMINI_PROMPT_ARGV_MAX_BYTES } from "../shared/prompt-limits.ts";
 import { attachSubagentWatcher, settleSubagentById, type SubagentWatcherHandle } from "./claude-subagents.ts";
 import {
@@ -297,6 +298,15 @@ export interface AgentRunOptions {
    * fails closed. Every other kind ignores it.
    */
   modelIsDefault?: boolean;
+  /**
+   * claude-code, codex and fx: register the `pipeline` MCP server for this
+   * launch, so a pipeline step can ask for helpers. Set only by the
+   * orchestrator's spawn choke point, after `pipelineMcpRegistration` wrote the
+   * file the kind reads the token from (`claudeConfigPath` for claude-code,
+   * `envFile` for codex; fx takes the token in its ACP session params). The
+   * token never goes in argv or env. Every other kind ignores it.
+   */
+  pipelineMcp?: { url: string; token: string; stepTaskId: string; claudeConfigPath?: string; envFile?: string };
 }
 
 // Friendly claude-code model ids (`opus-5.5`) and the exact strings the CLI
@@ -782,7 +792,7 @@ export function buildCommand(
     //     explicitly works too, but omitting it matches the prior
     //     behavior so the launch transcript is unchanged.
     //
-    // agetor installs no PreToolUse hook and no MCP server, so the mode
+    // agetor installs no PreToolUse hook, so the mode
     // only drives these launch flags — claude's own permission engine and
     // its TUI prompts (surfaced through the tmux pane scraper) handle every
     // tool call. claude's TUI prompts are invisible in detached tmux, so
@@ -799,6 +809,8 @@ export function buildCommand(
     }
 
     for (const dir of opts.extraDirectories ?? []) args.push("--add-dir", dir);
+    // No `--strict-mcp-config`: the user's own MCP servers stay.
+    if (opts.pipelineMcp?.claudeConfigPath) args.push(...claudeMcpArgs(opts.pipelineMcp.claudeConfigPath));
     // Speed → Fast mode, for this process only: `fastMode` in the `--settings`
     // layer (verified: `initialize` reports `fast_mode_state: "on"`), never a
     // write to the user's `~/.claude/settings.json`. Only on a model the CLI
@@ -1256,6 +1268,8 @@ export function buildCommand(
     }
 
     for (const dir of opts.extraDirectories ?? []) args.push("--add-dir", dir);
+    // Only with the env file that carries the token the server asks for.
+    if (opts.pipelineMcp?.envFile) args.push(...codexMcpArgs(opts.pipelineMcp.url));
     args.push(...extra);
 
     // Multi-turn: parent flags MUST precede the `resume` subcommand (codex
@@ -1647,9 +1661,8 @@ const FAKE_CLAUDE_HANDOFF_SUFFIX_RE = new RegExp(`${FAKE_CLAUDE_HANDOFF_PROMPT_M
  * `completed`, and only THEN emits the handoff and resolves the turn (the
  * orchestrator's `subagents.hasRunning` hold would otherwise keep the step
  * `running` past the turn). The optional `[<description>]` sets the row's
- * `description` — the run view attributes a live subagent to a configured
- * persona by name (`matchSubagentToProfile`), so a test names the persona
- * there: `__agetor_fake_claude_subagent__:4500[Helper One: review tests]`.
+ * `description`, which names its tab in the run panel:
+ * `__agetor_fake_claude_subagent__:4500[Helper One: review tests]`.
  * Exported for `e2e/pipelines-run.spec.ts`, which keeps a literal copy.
  */
 export const FAKE_CLAUDE_SUBAGENT_PROMPT_MARKER = "__agetor_fake_claude_subagent__";
@@ -2674,6 +2687,93 @@ const FAKE_CLAUDE_LONG_REPLY_MAX_COUNT = 5000;
 export const FAKE_CLAUDE_DONE_REJECT_PROMPT_MARKER = "__agetor_fake_claude_done_reject__";
 
 /**
+ * Delegation scenario, block channel: `__agetor_fake_claude_delegate__[<persona>:<task>]`.
+ * The turn whose prompt carries it ends with a `<delegate>` block asking for one
+ * helper per marker (identical ones collapse); every later turn of that task
+ * (the results turn) ends with a terminal handoff. Checked ahead of the hang and
+ * handoff markers, so a `<task>` may carry either one for its helper. Works for
+ * every kind that shares this fake. `<task>` may hold balanced `[...]`.
+ */
+export const FAKE_CLAUDE_DELEGATE_PROMPT_MARKER = "__agetor_fake_claude_delegate__";
+/** Same grammar and results turn as {@link FAKE_CLAUDE_DELEGATE_PROMPT_MARKER},
+ *  but the first turn calls the `delegate` tool on the launch's registered MCP
+ *  server (`opts.pipelineMcp`) with its token. Fails the run when the launch
+ *  registered none or the call is refused. */
+export const FAKE_CLAUDE_MCP_DELEGATE_PROMPT_MARKER = "__agetor_fake_claude_mcp_delegate__";
+/** The turn stays open until it is stopped: a helper for the cascade tests. */
+export const FAKE_HELPER_HANG_MARKER = "__agetor_fake_helper_hang__";
+
+/** Every `<marker>[<persona>:<task>]` in `prompt`. */
+function parseFakeDelegateRequests(prompt: string, marker: string): { persona: string; task: string }[] {
+  const out = new Map<string, { persona: string; task: string }>();
+  const open = `${marker}[`;
+  for (let at = prompt.indexOf(open); at !== -1; at = prompt.indexOf(open, at + open.length)) {
+    const start = at + open.length;
+    let depth = 1;
+    let end = start;
+    for (; end < prompt.length; end++) {
+      if (prompt[end] === "[") depth++;
+      else if (prompt[end] === "]" && --depth === 0) break;
+    }
+    if (depth !== 0) continue;
+    const inner = prompt.slice(start, end);
+    const colon = inner.indexOf(":");
+    if (colon === -1) continue;
+    const persona = inner.slice(0, colon).trim();
+    const task = inner.slice(colon + 1).trim();
+    if (persona && task) out.set(inner, { persona, task });
+  }
+  return [...out.values()];
+}
+
+type FakeDelegateTurn =
+  | { phase: "delegate"; channel: "block" | "mcp"; requests: { persona: string; task: string }[] }
+  | { phase: "results" };
+
+/** Which half of the delegation scenario this turn is: the one carrying the
+ *  marker delegates, a marker-less follow-up of the same task hands off. */
+function resolveFakeDelegateTurn(prompt: string, stored: string | undefined): FakeDelegateTurn | null {
+  const markers = [
+    { marker: FAKE_CLAUDE_DELEGATE_PROMPT_MARKER, channel: "block" as const },
+    { marker: FAKE_CLAUDE_MCP_DELEGATE_PROMPT_MARKER, channel: "mcp" as const },
+  ];
+  for (const { marker, channel } of markers) {
+    const requests = parseFakeDelegateRequests(prompt, marker);
+    if (requests.length > 0) return { phase: "delegate", channel, requests };
+  }
+  return markers.some(({ marker }) => stored?.includes(`${marker}[`)) ? { phase: "results" } : null;
+}
+
+/** The fake agent's own MCP `tools/call delegate`. Resolves with the tool's
+ *  text; throws when the server or the tool refuses. */
+async function callFakeDelegateTool(
+  mcp: { url: string; token: string },
+  requests: { persona: string; task: string }[],
+): Promise<string> {
+  const res = await fetch(mcp.url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${mcp.token}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name: PIPELINE_MCP_TOOLS.delegate.name, arguments: { requests } },
+    }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const body = (await res.json().catch(() => null)) as
+    | { result?: { content?: { text?: string }[]; isError?: boolean }; error?: { message?: string } }
+    | null;
+  const text = body?.result?.content?.[0]?.text ?? body?.error?.message ?? "no reply";
+  if (!res.ok || !body?.result || body.result.isError) throw new Error(`HTTP ${res.status}: ${text}`);
+  return text;
+}
+
+/**
  * A real, valid 1×1 transparent PNG (not just arbitrary bytes with a `.png`
  * extension) — small, but enough for `/files/preview` and an `<img>` tile to
  * actually decode and render it. Module-scope so both the sent-files and the
@@ -2703,6 +2803,7 @@ async function makeFakeAgent(
     configDir?: string | null;
     onSessionId?: (id: string) => void;
     resumeSessionId?: string | null;
+    pipelineMcp?: AgentRunOptions["pipelineMcp"];
   } = {},
 ): Promise<SpawnedAgent> {
   // The task's stored (turn-1) prompt, read once: the marker resolvers below
@@ -2740,6 +2841,8 @@ async function makeFakeAgent(
   // `kill()` returns, since `answerFxPermission` there just settles the
   // registry entry — it doesn't synchronously flush this driver's `.then`).
   let killed = false;
+  // Read once, ahead of the branch chain below.
+  const delegateTurn = resolveFakeDelegateTurn(prompt, storedPrompt);
   // Set only by the FAKE_CLAUDE_REAL_WATCHER scenario: the real watcher this
   // turn attached, so `kill()` (Stop/delete) can detach it.
   let realWatcherHandle: SubagentWatcherHandle | undefined;
@@ -2925,6 +3028,54 @@ async function makeFakeAgent(
         }
       })();
     });
+  } else if (delegateTurn?.phase === "delegate" && delegateTurn.channel === "block") {
+    // See FAKE_CLAUDE_DELEGATE_PROMPT_MARKER. Ahead of the hang and handoff
+    // branches: a delegated task may carry their markers for its helper.
+    const body = JSON.stringify({ requests: delegateTurn.requests });
+    after(5, () => onChunk("assistant", `Delegating.\n<${DELEGATE_TAG}>\n${body}\n</${DELEGATE_TAG}>`));
+    after(30, () => {
+      onChunk("status", "turn complete");
+      resolveDone(0);
+    });
+  } else if (delegateTurn?.phase === "delegate") {
+    // See FAKE_CLAUDE_MCP_DELEGATE_PROMPT_MARKER.
+    const { requests } = delegateTurn;
+    const mcp = fakeOpts.pipelineMcp;
+    after(5, () => {
+      void (async () => {
+        try {
+          if (!mcp) throw new Error("this launch registered no pipeline server");
+          onChunk(
+            "tool_use",
+            JSON.stringify({ id: "fake-delegate-1", name: `mcp__${PIPELINE_MCP_SERVER_NAME}__${PIPELINE_MCP_TOOLS.delegate.name}`, input: { requests }, serverSide: false }),
+            `fake-delegate-tu-${fakeOpts.runId ?? taskId}`,
+          );
+          const reply = await callFakeDelegateTool(mcp, requests);
+          if (killed) return;
+          onChunk(
+            "tool_result",
+            JSON.stringify({ toolUseId: "fake-delegate-1", content: reply, isError: false }),
+            `fake-delegate-tr-${fakeOpts.runId ?? taskId}`,
+          );
+          onChunk("assistant", "Delegated; waiting for the helpers.");
+          onChunk("status", "turn complete");
+          resolveDone(0);
+        } catch (e) {
+          if (killed) return;
+          onChunk("stderr", `fake delegate call failed: ${(e as Error).message}`);
+          resolveDone(1);
+        }
+      })();
+    });
+  } else if (delegateTurn?.phase === "results") {
+    after(5, () => onChunk("assistant", fakeTerminalHandoffText("fake summary after delegation")));
+    after(30, () => {
+      onChunk("status", "turn complete");
+      resolveDone(0);
+    });
+  } else if (prompt.includes(FAKE_HELPER_HANG_MARKER) || storedPrompt?.includes(FAKE_HELPER_HANG_MARKER)) {
+    // See FAKE_HELPER_HANG_MARKER: only `kill()` below resolves this turn.
+    after(5, () => onChunk("status", "fake: working until stopped"));
   } else if (resolveFakeHandoffPromptSource(prompt, storedPrompt) !== null) {
     // Test hook: simulate a pipeline step's turn ending with a `<handoff>`
     // block (see docs/plans/pipelines.md D3, `src/shared/pipeline.ts`'s
@@ -4318,6 +4469,7 @@ export function buildFxLaunchOptions(args: SpawnAgentArgs, built: AgentCommand):
     speed: opts.speed ?? null,
     profileMcpServers: harness.profileMcpServers !== false,
     model: opts.model ?? undefined,
+    ...(opts.pipelineMcp ? { mcpServers: [acpMcpServer(opts.pipelineMcp.url, opts.pipelineMcp.token)] } : {}),
     onChunk,
     onSessionId,
     onSteerDropped,
@@ -4511,6 +4663,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
         configDir: fakeTranscriptDirFor(harness),
         onSessionId,
         resumeSessionId: opts.resumeSessionId ?? null,
+        pipelineMcp: opts.pipelineMcp,
       });
     }
     // Pre-generate a session uuid when we're not resuming. The driver will
@@ -4730,6 +4883,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
         model: opts.model ?? undefined,
         speed: opts.speed ?? null,
         onSteerDropped: args.onSteerDropped,
+        pipelineMcp: opts.pipelineMcp,
       });
     }
     const built = buildCommand(harness, prompt, { ...opts, runId });
@@ -4800,6 +4954,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
         cwd,
         kind: harness.kind,
         resumeSessionId: opts.resumeSessionId ?? null,
+        pipelineMcp: opts.pipelineMcp,
       });
     }
     // Resolve git dirs outside the cwd (the source repo's `.git` for a linked
@@ -4821,6 +4976,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       promptText: prompt,
       onChunk,
       onSessionId,
+      ...(opts.pipelineMcp?.envFile ? { envFile: opts.pipelineMcp.envFile } : {}),
     });
   }
 

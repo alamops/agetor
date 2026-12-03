@@ -84,7 +84,8 @@ export async function cmdLs(
   // as the guard for an older core that ignores `archived`.
   let tasks = await client.listTasks({ archived: f.archived ? "only" : f.all ? "include" : "exclude" });
   // `GET /tasks` also returns hidden pipeline step tasks (D11,
-  // docs/plans/pipelines.md) — hidden from `ls` by default, same as the
+  // docs/plans/pipelines.md) and the helper tasks a step delegated to — both
+  // carry `pipelineParentId` and are hidden from `ls` by default, same as the
   // board and the TUI, since they're an implementation detail of the
   // pipeline's parent task; --steps opts back in.
   if (!f.steps) tasks = tasks.filter((t) => t.pipelineParentId == null);
@@ -142,9 +143,10 @@ export async function cmdLs(
   out(table(["", "id", "title", "agent", "profile", "column", "needs"], rows));
 }
 
-/** Title column: a hidden pipeline step task (only ever listed under
- *  `--steps`) is prefixed `↳ ` so it reads as belonging to the parent row
- *  above it, mirroring the TUI's expanded step rows (L-CLI11). */
+/** Title column: a hidden pipeline step or helper task (only ever listed under
+ *  `--steps`) is prefixed `↳ ` so it reads as belonging to a pipeline,
+ *  mirroring the TUI's expanded step rows (L-CLI11). The needs column says
+ *  which of the two it is. */
 function titleCell(t: Task): string {
   // Truncate the raw title, then escape: cutting the escaped text could
   // split a `\uXXXX` escape in half.
@@ -229,8 +231,11 @@ function needsCell(t: Task): string {
     parts.push(c.cyan(`pipeline review · ${gates} gate${gates === 1 ? "" : "s"}`));
   }
   // A step task (listed only under `--steps`) names its parent here so the
-  // row is actionable — `agetor pipeline status <parent>` / `agetor show`.
-  if (t.pipelineParentId) parts.push(c.dim(`step of ${t.pipelineParentId.slice(0, 8)}`));
+  // row is actionable — `agetor pipeline status <parent>` / `agetor show`. A
+  // helper task also carries `pipelineParentId` but is not a step: it names
+  // the step task it works for.
+  if (t.helperOfTaskId) parts.push(c.dim(`helper of ${escapeControlChars(t.helperOfTaskId.slice(0, 8))}`));
+  else if (t.pipelineParentId) parts.push(c.dim(`step of ${t.pipelineParentId.slice(0, 8)}`));
   // Multi-repository task (issue #291): the card has no single workdir line,
   // so name the count here.
   // A multi task left with one repository still says so ("1 repo").

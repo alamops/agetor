@@ -1794,6 +1794,47 @@ test("dashboardRows: hides step rows by default, and lists them under their pare
   expect(expanded.map((r) => `${r.task.id}:${r.depth}`)).toEqual(["parent:0", "stepA:1", "stepB:1", "plain:0"]);
 });
 
+const helperTask = (id: string, stepId: string, over: Partial<Task> = {}) =>
+  stepTask(id, { title: `helper ${id}`, pipelineStepId: null, helperOfTaskId: stepId, ...over });
+
+test("dashboardRows: a helper sits under its step at depth 2, whatever was created in between; one with no listed step comes last", () => {
+  const tasks = [
+    parentTask(),
+    stepTask("stepA", { createdAt: 1 }),
+    stepTask("stepB", { createdAt: 2 }),
+    helperTask("h2", "stepA", { createdAt: 4 }),
+    helperTask("h1", "stepA", { createdAt: 3 }),
+    helperTask("stray", "archived-step", { createdAt: 0 }),
+  ];
+  expect(dashboardRows(tasks, new Set(["parent"])).map((r) => `${r.task.id}:${r.depth}`)).toEqual([
+    "parent:0",
+    "stepA:1",
+    "h1:2",
+    "h2:2",
+    "stepB:1",
+    "stray:2",
+  ]);
+  expect(dashboardRows(tasks, new Set()).map((r) => r.task.id)).toEqual(["parent"]);
+});
+
+test("an expanded helper row is marked `↳ helper`; a step row is not", async () => {
+  const client = {
+    listTasks: async () => [parentTask(), stepTask("stepA"), helperTask("h1", "stepA", { createdAt: 2 })],
+  } as unknown as AgetorClient;
+  const { stdin, lastFrame, unmount } = render(
+    <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
+  );
+  await wait(90);
+  stdin.write("p");
+  await wait(80);
+  const frame = lastFrame() ?? "";
+  const lineWith = (text: string) => frame.split("\n").find((l) => l.includes(text)) ?? "";
+  expect(lineWith("stepA")).toContain("↳");
+  expect(lineWith("stepA")).not.toContain("↳ helper");
+  expect(lineWith(" h1 ")).toContain("↳ helper");
+  unmount();
+});
+
 test("dashboardRows: an expanded id that isn't a pipeline parent expands nothing; an orphaned step (parent gone) stays hidden", () => {
   const tasks = [task({ id: "plain" }), stepTask("orphan", { pipelineParentId: "gone" })];
   expect(dashboardRows(tasks, new Set(["plain", "gone"])).map((r) => r.task.id)).toEqual(["plain"]);
