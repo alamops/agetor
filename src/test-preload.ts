@@ -58,6 +58,18 @@ process.env.AGETOR_ANTIGRAVITY_BIN ??= "/nonexistent/agetor-test-agy";
  * would hide every fixture session under the root.
  * `AGETOR_TEST_RETAIN_TMPDIR=1` keeps this run's root for inspection.
  */
+const CLOSE_TMUX_CONTROL_HOOK = Symbol.for("agetor.closeTmuxControlClient");
+
+async function closeActiveTmuxControlClient(): Promise<void> {
+  const close = (globalThis as Record<symbol, (() => Promise<void>) | undefined>)[CLOSE_TMUX_CONTROL_HOOK];
+  if (!close) return;
+  try {
+    await close();
+  } catch {
+    /* best-effort test teardown */
+  }
+}
+
 if (process.env.AGETOR_TEST_KEEP_TMPDIR !== "1") {
   let base = tmpdir();
   if (
@@ -71,8 +83,16 @@ if (process.env.AGETOR_TEST_KEEP_TMPDIR !== "1") {
   if (process.env.AGETOR_TEST_RETAIN_TMPDIR !== "1") {
     // `bun test` fires neither `exit` nor `beforeExit` (Bun 1.3.10); an
     // `afterAll` registered in a preload runs once, after every file, even
-    // when tests fail. The `exit` hook covers a runtime that does fire it.
-    afterAll(() => removeRunTmpdir(runRoot));
+    // when tests fail. Close any live tmux control client first so `_agetor-ctl`
+    // doesn't leave an orphan tmux server behind when the run ends.
+    afterAll(async () => {
+      await closeActiveTmuxControlClient();
+      removeRunTmpdir(runRoot);
+    });
     process.on("exit", () => removeRunTmpdir(runRoot));
+  } else {
+    afterAll(closeActiveTmuxControlClient);
   }
+} else {
+  afterAll(closeActiveTmuxControlClient);
 }

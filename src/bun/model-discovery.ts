@@ -61,7 +61,10 @@ const PER_HARNESS_KINDS: ReadonlySet<AgentKind> = new Set<PerHarnessKind>(["fx",
 function isPerHarnessKind(kind: AgentKind): kind is PerHarnessKind {
   return PER_HARNESS_KINDS.has(kind);
 }
-const DEFAULT_PERIODIC_MS = 15 * 60_000;
+/** Periodic background model-discovery interval (60 min). Catalogs also
+ *  refresh immediately at boot, on harness enable/edit, on CLI version/status
+ *  transitions (`noteHarnessStatuses`), and on manual Refresh. */
+const DEFAULT_PERIODIC_MS = 60 * 60_000;
 
 /**
  * Every *enabled* fx, codex or opencode harness, as a `HarnessTarget` (its own
@@ -461,10 +464,12 @@ function probeCwd(): string | undefined {
  * Resolved inside the enqueued sweep so it reflects the harness rows at run
  * time.
  */
-async function kindTargets(opts: { sweep?: boolean } = {}): Promise<Partial<Record<AgentKind, KindProbeTarget>>> {
+async function kindTargets(opts: { sweep?: boolean; background?: boolean } = {}): Promise<Partial<Record<AgentKind, KindProbeTarget>>> {
   const out: Partial<Record<AgentKind, KindProbeTarget>> = {};
   const cwd = probeCwd();
-  const claude = await harnesses.get("claude-code");
+  const allHarnesses = await harnesses.list();
+  const enabledKinds = new Set(allHarnesses.filter((h) => h.enabled !== false).map((h) => h.kind));
+  const claude = allHarnesses.find((h) => h.id === "claude-code") ?? (await harnesses.get("claude-code"));
   if (claude && claude.enabled !== false) {
     let skip = false;
     try {
@@ -475,7 +480,7 @@ async function kindTargets(opts: { sweep?: boolean } = {}): Promise<Partial<Reco
     }
     out["claude-code"] = { env: harnessEnv(claude), bin: resolveBin(claude), ...(cwd ? { cwd } : {}), skip };
   }
-  const copilot = await harnesses.get("copilot");
+  const copilot = allHarnesses.find((h) => h.id === "copilot") ?? (await harnesses.get("copilot"));
   if (copilot && copilot.enabled !== false) {
     // A boot or periodic sweep never re-opens an ACP session for a catalog
     // it already holds: `session/new` can leave a record under the user's
@@ -507,9 +512,20 @@ async function kindTargets(opts: { sweep?: boolean } = {}): Promise<Partial<Reco
   }
   // `agy models` runs signed in as an account: only as one the user has On, and
   // not at all while every antigravity harness is Off.
-  const antigravityOn = (await harnesses.list()).filter((h) => h.kind === "antigravity" && h.enabled !== false);
+  const antigravityOn = allHarnesses.filter((h) => h.kind === "antigravity" && h.enabled !== false);
   const probeAs = antigravityOn.find((h) => h.id === "antigravity") ?? antigravityOn[0];
   out.antigravity = probeAs ? { env: harnessEnv(probeAs), bin: resolveBin(probeAs) } : { env: {}, skip: true };
+  // During background boot/periodic sweeps, skip probing kinds that have zero
+  // enabled harnesses (e.g. a user who never enabled cursor/gemini/fx/opencode
+  // shouldn't pay Node/CLI spawns for them). Enabling a harness triggers its
+  // own targeted `refreshHarnessModels` immediately.
+  if (opts.sweep && opts.background) {
+    for (const kind of ["codex", "cursor", "gemini", "fx", "opencode"] as const) {
+      if (!enabledKinds.has(kind)) {
+        out[kind] = { env: {}, bin: "", skip: true };
+      }
+    }
+  }
   return out;
 }
 
@@ -535,7 +551,7 @@ function installSettleHook(): void {
  * meantime, rather than pruning it from a stale snapshot taken at enqueue
  * time.
  */
-export async function refreshAllModels(): Promise<void> {
+export async function refreshAllModels(opts: { manual?: boolean } = {}): Promise<void> {
   try {
     installSettleHook();
     // The persisted catalog is served as soon as it is read, before the probes run.
@@ -543,7 +559,7 @@ export async function refreshAllModels(): Promise<void> {
     await refreshHarnessCache();
     await refreshDiscoveredModels({
       fxHarnesses: discoveryTargets,
-      kindTargets: () => kindTargets({ sweep: true }),
+      kindTargets: () => kindTargets({ sweep: true, background: !opts.manual }),
     });
     await publishIfChanged();
   } catch (err) {

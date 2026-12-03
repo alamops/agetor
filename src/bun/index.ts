@@ -35,6 +35,7 @@ import {
   sweepArchivedTeardowns,
   reapIdleSessions,
   stopFxAutoResumeTimers,
+  stopPostTurnHibernateTimers,
   subscribeGlobal,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
@@ -51,6 +52,7 @@ import { beginLagLabel, startLagMonitor, stopLagMonitor } from "./event-loop-lag
 import { scheduleRetention, stopRetentionTimers } from "./retention.ts";
 import { requestPreviewTwinSweep } from "./preview-twins.ts";
 import { ensureDisclaimedServer } from "./tmux-resolution.ts";
+import { closeTmuxControlClient, terminateTmuxControlClientSync } from "./tmux-control.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { coreSpawn } from "./core-spawn.ts";
@@ -767,6 +769,10 @@ const quitSequencer = createQuitSequencer({
         } catch (err) {
           console.warn("[agetor] stopping idle OpenCode servers on quit failed:", err);
         }
+        await Promise.race([
+          closeTmuxControlClient({ killControlIfSole: completely || !backgroundArmed }),
+          Bun.sleep(500),
+        ]).catch(() => undefined);
         removeCoreCreds(dataDir);
       },
     }),
@@ -844,6 +850,7 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
 // about letting the process exit at all; it touches no persisted
 // `fxRecovery` row — `rearmFxAutoResumes()` re-arms from the DB on next boot.
 process.on("exit", stopFxAutoResumeTimers);
+process.on("exit", stopPostTurnHibernateTimers);
 // Same for the harness-stack all-exhausted retry timers: the persisted
 // schedules stay, and the next boot re-arms them.
 process.on("exit", () => {
@@ -856,6 +863,7 @@ process.on("exit", stopOpencodeServerDriver);
 // chunks; trimmed rows stay trimmed and the next boot resumes) and the lag
 // sampler.
 process.on("exit", () => {
+  terminateTmuxControlClientSync();
   stopRetentionTimers();
   stopLagMonitor();
 });

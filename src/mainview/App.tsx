@@ -937,20 +937,23 @@ function AppInner() {
         // its interval has elapsed (15 s with the global stream connected,
         // 2 s without; the push does the real work while connected).
         taskDeltaRef.current!.poll();
-        // Same guard, its own ref — a slow `/projects` fetch must not stack
-        // with the next 2s tick either.
+      }
+    }, 2000);
+    const a = setInterval(() => {
+      if (!document.hidden) {
+        if (!refreshAgentsPollInFlightRef.current) {
+          refreshAgentsPollInFlightRef.current = true;
+          void refreshAgents().finally(() => { refreshAgentsPollInFlightRef.current = false; });
+        }
+        // Projects rarely change outside user actions (which refresh
+        // immediately) or window return (`onVisible`), so a 60s backstop
+        // replaces the former unconditional 2s `/projects` poll.
         if (!refreshProjectsPollInFlightRef.current) {
           refreshProjectsPollInFlightRef.current = true;
           void refreshProjects().finally(() => { refreshProjectsPollInFlightRef.current = false; });
         }
       }
-    }, 2000);
-    const a = setInterval(() => {
-      if (!document.hidden && !refreshAgentsPollInFlightRef.current) {
-        refreshAgentsPollInFlightRef.current = true;
-        void refreshAgents().finally(() => { refreshAgentsPollInFlightRef.current = false; });
-      }
-    }, 15_000);
+    }, 60_000);
     const onVisible = () => {
       if (document.hidden) return;
       // The controller coalesces a focus/visibility refresh landing mid-fetch
@@ -2820,6 +2823,20 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
     }
   }, [start, stopFromBoard, markDone, archive, unarchive, openInFinder, viewPullRequest, viewIssue, markRead, markUnread, copyToClipboard, del, openPipelineRun, reviewPipelineFromBoard]);
 
+  const handleCloseRunPanel = useCallback(() => {
+    setSelected(null);
+  }, []);
+
+  const handleOpenPullRequest = useCallback((prefill: GitHubPullPrefill) => {
+    setGithubPullPrefill(prefill);
+    setGithubItemDetailPrefill(null);
+    setGithubOpen(true);
+  }, []);
+
+  const handleCloseDiffDialog = useCallback(() => {
+    setDiffTask(null);
+  }, []);
+
   // Maps `buildTaskContextMenu`'s pure entries onto the primitive's
   // `ContextMenuItem[]`, inserting a separator whenever the group changes
   // (per the entries' own ordering — see `TaskMenuGroup`'s doc comment).
@@ -3186,24 +3203,22 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         onRefreshModels={onRefreshModels}
         homeDir={homeDir}
         onTaskFieldsChanged={mergeTaskFields}
-        onClose={() => setSelected(null)}
+        onClose={handleCloseRunPanel}
         onShowDiff={setDiffTask}
         onArchive={archive}
         onUnarchive={unarchive}
-        onOpenPullRequest={(prefill) => {
-          setGithubPullPrefill(prefill);
-          setGithubItemDetailPrefill(null);
-          setGithubOpen(true);
-        }}
+        onOpenPullRequest={handleOpenPullRequest}
         onViewPullRequest={viewPullRequest}
         onViewIssue={viewIssue}
-        onOpenPipeline={(parentTaskId) => openPipelineRun(parentTaskId)}
+        onOpenPipeline={openPipelineRun}
       />
-      <DiffDialog
-        open={!!diffTask}
-        task={diffTask ? (tasks.find((t) => t.id === diffTask.id) ?? diffTask) : null}
-        onClose={() => setDiffTask(null)}
-      />
+      {diffTask && (
+        <DiffDialog
+          open
+          task={tasks.find((t) => t.id === diffTask.id) ?? diffTask}
+          onClose={handleCloseDiffDialog}
+        />
+      )}
       <ContextMenu
         open={taskMenu != null}
         x={taskMenu?.x ?? 0}

@@ -21,7 +21,7 @@ import {
   type AppendedEvent,
   isHiddenContinuationUserText as dbIsHiddenContinuationUserText,
 } from "./db-async.ts";
-import { appendAndEmit } from "./run-emit-queue.ts";
+import { appendAndEmit, appendAndEmitBatched } from "./run-emit-queue.ts";
 import type { ColumnMoveGuard, TaskSnapshot } from "./db-core/ops/orchestrator-ops.ts";
 import { markStalled, clearStalled } from "./stall-registry.ts";
 // File READERS (JSONL paths, tailers, watchers) resolve the account's config
@@ -57,6 +57,9 @@ import {
   FX_AUTO_RESUME_MAX,
   FX_RECOVERY_STATUS_PREFIX,
   IDLE_SESSION_REAP_MS,
+  MAX_WARM_IDLE_CLAUDE_SESSIONS,
+  POST_TURN_HIBERNATE_DELAY_MS,
+  WARM_IDLE_MIN_AGE_MS,
   MODEL_MIN_CLI_VERSION,
   OPENCODE_SERVER_MODES,
   SESSION_DIED_STATUS_PREFIX,
@@ -203,6 +206,7 @@ import {
   sessionLiveness,
   sessionNameFor,
   probeSessionActivity,
+  probeAllSessionActivities,
   jsonlPathFor,
   interruptTaskSession,
   setContinuationRunFactory,
@@ -388,6 +392,9 @@ import { isSpeed } from "../shared/speed.ts";
 
 type Listener = (e: RunEvent) => void;
 const listeners = new Set<Listener>();
+/** Task-indexed event listeners so `emit()` delivers to task streams in O(1)
+ *  instead of scanning every open task subscription on every chunk. */
+const taskListeners = new Map<string, Set<Listener>>();
 
 type GlobalListener = (e: GlobalEvent) => void;
 const globalListeners = new Set<GlobalListener>();
@@ -671,6 +678,22 @@ export function subscribe(fn: Listener): () => void {
   return () => listeners.delete(fn);
 }
 
+/** Task-scoped variant of {@link subscribe}: O(1) dispatch by `taskId`. */
+export function subscribeTask(taskId: string, fn: Listener): () => void {
+  let set = taskListeners.get(taskId);
+  if (!set) {
+    set = new Set();
+    taskListeners.set(taskId, set);
+  }
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+    if (set.size === 0 && taskListeners.get(taskId) === set) {
+      taskListeners.delete(taskId);
+    }
+  };
+}
+
 /**
  * Fan an event out to the `/tasks/:id/events` subscribers.
  *
@@ -686,6 +709,10 @@ export function subscribe(fn: Listener): () => void {
  */
 function emit(e: RunEvent) {
   for (const fn of listeners) fn(e);
+  const scoped = taskListeners.get(e.taskId);
+  if (scoped) {
+    for (const fn of scoped) fn(e);
+  }
 }
 
 type SaveAndEmitArgs = {
@@ -713,17 +740,37 @@ function saveAndEmit(
   onlyIf?: () => Promise<boolean>,
 ): Promise<AppendedEvent | null> {
   const { runId, taskId, stream, data, lineUuid, subagentId } = args;
-  // The insert never rejects inside the queue: a failure is carried out and
-  // rethrown to this caller only, so the queue does not log a run deleted
-  // under a settling turn (the quiet variant decides what to log). `onlyIf`
-  // decides inside the row's slot whether it is written at all (null when
-  // not), so a line whose condition needs a read keeps its place in order.
+  // Unconditional live appends ride `appendAndEmitBatched` so bursts of chunks
+  // coalesce into a single `runs.appendEvents` worker hop and SQLite commit
+  // while preserving strict per-run id/emit ordering.
+  if (!onlyIf) {
+    return appendAndEmitBatched(
+      runId,
+      { stream, data, lineUuid: lineUuid ?? null, subagentId: subagentId ?? null },
+      (items) => runs.appendEvents(runId, items),
+      (row) => {
+        if (!row) return;
+        emit({
+          runId,
+          taskId,
+          stream,
+          data,
+          ts: row.ts,
+          id: row.id,
+          ...(subagentId ? { subagentId } : {}),
+        });
+      },
+      (it) => runs.appendEvent(runId, it.stream, it.data, it.lineUuid, it.subagentId),
+    );
+  }
+  // Conditional writes keep their own slot via `appendAndEmit` (sealing any
+  // open batch ahead of them) so `onlyIf` observes every prior write.
   type Outcome = { row: AppendedEvent | null } | { error: unknown };
   const queued = appendAndEmit<Outcome>(
     runId,
     async () => {
       try {
-        if (onlyIf && !(await onlyIf())) return { row: null };
+        if (!(await onlyIf())) return { row: null };
         return { row: await runs.appendEvent(runId, stream, data, lineUuid, subagentId) };
       } catch (error) {
         return { error };
@@ -863,14 +910,38 @@ setLagStallSink((stall) => {
 // starts the next one (one in flight per task): a hold is seen one tick (400 ms)
 // after it begins, and an idle task costs the same one indexed lookup per tick
 // it always did. Only "held" answers are kept, so the set holds held tasks only.
+// Negative answers (`held === false`, the steady state of every idle session)
+// are cached for `HELD_PROBE_FALSE_TTL_MS` and invalidated immediately on turn
+// settle, column changes, and background-task notifications — eliminating the
+// 2.5 DB worker RPCs/s per idle Claude session while keeping `held === true`
+// polling live so release transitions are still observed on the next tick.
+const HELD_PROBE_FALSE_TTL_MS = 15_000;
 const heldProbeAnswers = new Set<string>();
+const heldProbeFalseAt = new Map<string, number>();
 const heldProbeInFlight = new Map<string, Promise<void>>();
+
+function invalidateHeldProbe(taskId: string): void {
+  heldProbeFalseAt.delete(taskId);
+}
+
 function heldSessionProbe(taskId: string): boolean {
+  const cachedHeld = heldProbeAnswers.has(taskId);
+  if (!cachedHeld) {
+    const falseAt = heldProbeFalseAt.get(taskId);
+    if (falseAt !== undefined && Date.now() - falseAt < HELD_PROBE_FALSE_TTL_MS) {
+      return false;
+    }
+  }
   if (!heldProbeInFlight.has(taskId)) {
     const refresh = backgroundAgentsHoldTask(taskId)
       .then((held) => {
-        if (held) heldProbeAnswers.add(taskId);
-        else heldProbeAnswers.delete(taskId);
+        if (held) {
+          heldProbeAnswers.add(taskId);
+          heldProbeFalseAt.delete(taskId);
+        } else {
+          heldProbeAnswers.delete(taskId);
+          heldProbeFalseAt.set(taskId, Date.now());
+        }
       }, (err: unknown) => {
         heldProbeAnswers.delete(taskId);
         console.warn(`[agetor] held-task probe failed for task ${taskId}:`, err);
@@ -880,7 +951,7 @@ function heldSessionProbe(taskId: string): boolean {
       });
     heldProbeInFlight.set(taskId, refresh);
   }
-  return heldProbeAnswers.has(taskId);
+  return cachedHeld;
 }
 setHeldSessionProbe(heldSessionProbe);
 
@@ -1359,6 +1430,9 @@ async function maybeReleaseHeldTask(taskId: string): Promise<void> {
   // still running (an API error) is never held in `running`, yet its switch
   // waited for the same agents, and this edge is the only one left to apply it.
   settleWaitingScheduledSwitch(taskId);
+  // Once background agents have settled and no new turn took over, schedule
+  // post-turn hibernation so the idle Claude REPL + MCP tree isn't left resident.
+  if (hasSessionState(taskId)) schedulePostTurnHibernate(taskId);
 }
 
 /**
@@ -2400,6 +2474,7 @@ export async function freezeLaunches(): Promise<void> {
   } catch (err) {
     console.warn("[agetor] stopping fx auto-resume timers failed:", err);
   }
+  stopPostTurnHibernateTimers();
   try {
     stopAllAutoRetryTimers();
   } catch (err) {
@@ -3515,14 +3590,148 @@ async function maybeUpdateTodoProgress(taskId: string): Promise<void> {
  *    relative to parsing a potentially large result body, and results in
  *    exactly one `tasks.get` either way (reused below, not re-fetched).
  */
+/**
+ * Per-task in-memory cache of whether `task.plans` currently has a `pending`
+ * Claude plan. Avoids calling `await tasks.get(taskId)` (DB worker hop +
+ * `TASKS_SELECT` join + 14 JSON column parses + structured clone) on every
+ * single `tool_result` chunk during a Claude run.
+ *
+ * Three states:
+ *   - absent (`undefined`): cold — check DB once on the first `tool_result`
+ *     and cache the boolean;
+ *   - `false`: confirmed no pending plan — return immediately in O(1);
+ *   - `true`: pending plan exists — parse the `tool_result` and run
+ *     `orchestrator.applyPlanChange`, invalidating on resolution.
+ *
+ * Cleared on turn settle, archive, delete, and HTTP plan approval.
+ */
+const pendingClaudePlanCache = new Map<string, boolean>();
+
+export function invalidatePendingClaudePlanCache(taskId: string): void {
+  pendingClaudePlanCache.delete(taskId);
+}
+
+/**
+ * Coalesces `tasks.noteAssistantEvent` writes during rapid streaming so
+ * 50 chunks/s per task doesn't execute 50 `UPDATE tasks` commits and 50
+ * `task_revs` trigger storms per second.
+ *
+ * The FIRST assistant chunk of a run (or first after `markSeen`) writes
+ * immediately (0 ms delay for flipping `unread` from false -> true). Further
+ * chunks within `ASSISTANT_NOTE_COALESCE_MS` buffer only the highest eventId
+ * and flush when the window expires, on turn settle, or right before
+ * `POST /tasks/:id/seen` / `DELETE /tasks/:id/seen`.
+ */
+const ASSISTANT_NOTE_COALESCE_MS = 2_500;
+interface AssistantNoteState {
+  lastWrittenAt: number;
+  pendingId: number | null;
+  timer: ReturnType<typeof setTimeout> | null;
+  inFlight: Promise<void> | null;
+}
+const assistantNoteState = new Map<string, AssistantNoteState>();
+
+async function writeAssistantNote(taskId: string, state: AssistantNoteState, eventId: number): Promise<void> {
+  const prev = state.inFlight ?? Promise.resolve();
+  const next = prev.then(async () => {
+    try {
+      await tasks.noteAssistantEvent(taskId, eventId);
+    } catch {
+      // Never let unread-watermark tracking break run settlement.
+    }
+  });
+  state.inFlight = next;
+  try {
+    await next;
+  } finally {
+    if (state.inFlight === next) state.inFlight = null;
+  }
+}
+
+async function noteAssistantEventCoalesced(taskId: string, eventId: number): Promise<void> {
+  let state = assistantNoteState.get(taskId);
+  if (!state) {
+    state = { lastWrittenAt: 0, pendingId: null, timer: null, inFlight: null };
+    assistantNoteState.set(taskId, state);
+  }
+  const now = Date.now();
+  if (state.lastWrittenAt === 0 || now - state.lastWrittenAt >= ASSISTANT_NOTE_COALESCE_MS) {
+    if (state.timer) {
+      clearTimeout(state.timer);
+      state.timer = null;
+    }
+    const idToWrite = Math.max(state.pendingId ?? 0, eventId);
+    state.pendingId = null;
+    state.lastWrittenAt = now;
+    await writeAssistantNote(taskId, state, idToWrite);
+    return;
+  }
+  state.pendingId = Math.max(state.pendingId ?? 0, eventId);
+  if (!state.timer) {
+    const delay = Math.max(10, ASSISTANT_NOTE_COALESCE_MS - (now - state.lastWrittenAt));
+    const timer = setTimeout(() => {
+      const cur = assistantNoteState.get(taskId);
+      if (!cur || cur.timer !== timer) return;
+      cur.timer = null;
+      const pending = cur.pendingId;
+      if (pending == null) return;
+      cur.pendingId = null;
+      cur.lastWrittenAt = Date.now();
+      void writeAssistantNote(taskId, cur, pending);
+    }, delay);
+    timer.unref?.();
+    state.timer = timer;
+  }
+}
+
+export async function flushPendingAssistantNote(
+  taskId: string,
+  opts?: { markedSeen?: boolean; cleanup?: boolean },
+): Promise<void> {
+  const state = assistantNoteState.get(taskId);
+  if (!state) return;
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  const pending = state.pendingId;
+  state.pendingId = null;
+  if (pending != null) {
+    state.lastWrittenAt = Date.now();
+    await writeAssistantNote(taskId, state, pending);
+  } else if (state.inFlight) {
+    await state.inFlight;
+  }
+  if (opts?.markedSeen) {
+    state.lastWrittenAt = 0;
+  }
+  if (opts?.cleanup && state.pendingId === null && state.timer === null && state.inFlight === null) {
+    assistantNoteState.delete(taskId);
+  }
+}
+
+function dropPendingAssistantNote(taskId: string): void {
+  const state = assistantNoteState.get(taskId);
+  if (!state) return;
+  if (state.timer) {
+    clearTimeout(state.timer);
+    state.timer = null;
+  }
+  state.pendingId = null;
+  assistantNoteState.delete(taskId);
+}
+
 async function maybeTrackClaudePlan(taskId: string, runId: string, stream: RunEvent["stream"], data: string): Promise<void> {
-  let task: Task | null;
   if (stream === "tool_use") {
     if (!data.includes('"name":"ExitPlanMode"')) return;
-    task = null; // fetched below, after confirming the parse is worthwhile
   } else if (stream === "tool_result") {
-    task = await tasks.get(taskId);
-    if (!task || !task.plans.some((p) => p.status === "pending")) return;
+    let hasPending = pendingClaudePlanCache.get(taskId);
+    if (hasPending === undefined) {
+      const task = await tasks.get(taskId);
+      hasPending = Boolean(task?.plans.some((p) => p.status === "pending"));
+      pendingClaudePlanCache.set(taskId, hasPending);
+    }
+    if (!hasPending) return;
   } else {
     return;
   }
@@ -3547,12 +3756,12 @@ async function maybeTrackClaudePlan(taskId: string, runId: string, stream: RunEv
 
     // Read, transform and written in one transaction (a concurrent edit is
     // never overwritten with a stale array).
-    await op("orchestrator.applyPlanChange", [taskId, { kind: "exit-plan-mode", toolCallId, runId, content: plan, now: Date.now() }]);
+    const changed = await op("orchestrator.applyPlanChange", [taskId, { kind: "exit-plan-mode", toolCallId, runId, content: plan, now: Date.now() }]);
+    if (changed) pendingClaudePlanCache.set(taskId, true);
+    else pendingClaudePlanCache.delete(taskId);
     return;
   }
 
-  // tool_result — `task` was already fetched (and confirmed to have a
-  // pending plan) by the pre-filter above.
   const toolUseId = chunk.toolUseId;
   if (typeof toolUseId !== "string" || toolUseId.length === 0) return;
   const content = chunk.content;
@@ -3565,7 +3774,8 @@ async function maybeTrackClaudePlan(taskId: string, runId: string, stream: RunEv
       : "";
   if (!resultText) return;
 
-  await op("orchestrator.applyPlanChange", [taskId, { kind: "resolve-claude", toolUseId, resultText, now: Date.now() }]);
+  const changed = await op("orchestrator.applyPlanChange", [taskId, { kind: "resolve-claude", toolUseId, resultText, now: Date.now() }]);
+  if (changed) pendingClaudePlanCache.delete(taskId);
 }
 
 /** Literal envelope substring for a `SendUserFile` tool_use chunk (see
@@ -4046,11 +4256,7 @@ function makeChunkHandlerInner(
       // write itself is monotonic (one guarded UPDATE), so no ordering of
       // these calls can move it backwards.
       if (stream === "assistant" && eventId != null) {
-        try {
-          await tasks.noteAssistantEvent(taskId, eventId);
-        } catch {
-          // Never let unread-watermark tracking break run settlement.
-        }
+        await noteAssistantEventCoalesced(taskId, eventId);
       }
       // Claude plan history: ExitPlanMode tool_use/tool_result pairs, claude
       // only — cursor's plan detection stays exclusively in `detectCursorPlan`
@@ -4177,6 +4383,7 @@ function registerActiveRun(
   // used as if it were the resolved agent).
   agent: LaunchedAgent,
 ): void {
+  cancelPostTurnHibernate(taskId);
   registeredRunTasks.set(taskId, { agent: task.agent, mode: task.mode });
   active.set(runId, {
     taskId,
@@ -6811,6 +7018,10 @@ function attachDoneHandler(
       // `blocked` flip, the unread watermark) has landed before this settle
       // reads the run's state or writes its final status.
       await runChunksSettled(runId);
+      await flushPendingAssistantNote(taskId, { cleanup: true });
+      pendingClaudePlanCache.delete(taskId);
+      clearStalled(taskId);
+      invalidateHeldProbe(taskId);
       if (declinedContinuationRuns.delete(runId)) {
         // A continuation whose task was gone or archived when its row was
         // due: no row was written, so there is nothing to settle.
@@ -7006,6 +7217,10 @@ function attachDoneHandler(
       settlingTurnRuns.set(runId, taskId);
       followUpDrainPendingRuns.add(runId);
       await runChunksSettled(runId);
+      await flushPendingAssistantNote(taskId, { cleanup: true });
+      pendingClaudePlanCache.delete(taskId);
+      clearStalled(taskId);
+      invalidateHeldProbe(taskId);
       if (declinedContinuationRuns.delete(runId)) return;
       const wasOpencodeServerRun = await forgetOpencodeServerTurn(runId);
       pendingSentFilesByRun.delete(runId);
@@ -7128,6 +7343,7 @@ async function endTurnSettle(runId: string, taskId: string): Promise<void> {
   } catch (err) {
     console.warn(`[agetor] settling a waiting account switch for ${taskId} failed:`, err);
   }
+  if (hasSessionState(taskId)) schedulePostTurnHibernate(taskId);
 }
 
 /**
@@ -9991,7 +10207,7 @@ export async function minCliVersionError(
     let probedForCatalog: HarnessStatus | undefined = status;
     if (CLI_AUTHORITATIVE_CATALOG_KINDS.has(harness.kind)) {
       if (getPreflightCatalog(harness).length > 0) {
-        probedForCatalog = status ?? await checkHarness(harness);
+        probedForCatalog = status ?? await checkHarness(harness, { freshVersion: true });
         // Judged only when the catalog was probed under the CLI version that is
         // installed now; after an upgrade it says nothing until the refresh lands.
         const catalog = preflightCatalogFor(harness, probedForCatalog.version ?? null);
@@ -10010,7 +10226,7 @@ export async function minCliVersionError(
     }
     const floor = MODEL_MIN_CLI_VERSION[harness.kind]?.[modelId];
     if (floor === undefined) return null;
-    const probed = probedForCatalog ?? await checkHarness(harness);
+    const probed = probedForCatalog ?? await checkHarness(harness, { freshVersion: true });
     if (cliVersionSatisfies(probed.version, floor) !== false) return null;
     const modelLabel = AGENT_OPTIONS[harness.kind]?.models.find((m) => m.id === modelId)?.label ?? modelId;
     return formatMinCliVersionError({
@@ -12876,6 +13092,29 @@ async function sendClaudeTurn(
   onlyIfIdle = false,
   verbatim = false,
 ): Promise<ClaudeTurnResult | null> {
+  // Admission is marked before the first await (see `claudeSendsInFlight`).
+  claudeSendsInFlight.set(taskId, (claudeSendsInFlight.get(taskId) ?? 0) + 1);
+  try {
+    cancelPostTurnHibernate(taskId);
+    // A teardown that committed before this send was admitted finishes first;
+    // the route below then sees the session gone and resumes it.
+    const teardown = claudeSessionTeardowns.get(taskId);
+    if (teardown) await teardown.catch(() => {});
+    return await sendClaudeTurnAdmitted(taskId, line, rawLine, onlyIfIdle, verbatim);
+  } finally {
+    const n = (claudeSendsInFlight.get(taskId) ?? 1) - 1;
+    if (n > 0) claudeSendsInFlight.set(taskId, n);
+    else claudeSendsInFlight.delete(taskId);
+  }
+}
+
+async function sendClaudeTurnAdmitted(
+  taskId: string,
+  line: string,
+  rawLine: string | undefined,
+  onlyIfIdle: boolean,
+  verbatim: boolean,
+): Promise<ClaudeTurnResult | null> {
   if (!await tasks.get(taskId)) return null;
 
   // Route to the live-session paste path unless we're SURE the session is
@@ -14464,6 +14703,7 @@ function enqueueArchiveTeardown(
     // docs/plans/fix-archive-teardown-queue.md, still load-bearing now that
     // "complete" means "the awaited promise settled" rather than "the
     // synchronous call returned".
+    cancelPostTurnHibernate(cur.id);
     if (kind === "claude-code") await dropSession(cur.id);
     else if (kind === "codex") await dropCodexSession(cur.id);
     else if (kind === "cursor") await dropCursorSession(cur.id);
@@ -14686,6 +14926,11 @@ export async function archiveTask(
   // An archived task's session is torn down below: nothing is tailed for it
   // any more, so nothing may adopt a continuation for it.
   registeredRunTasks.delete(taskId);
+  dropPendingAssistantNote(taskId);
+  pendingClaudePlanCache.delete(taskId);
+  clearStalled(taskId);
+  heldProbeAnswers.delete(taskId);
+  heldProbeFalseAt.delete(taskId);
   // An archived step's cards are cancelled above, so drop its cached parent
   // (interactions.ts); an unarchived step re-learns it through the fallback
   // lookup, which also nudges the parent's badge.
@@ -15321,7 +15566,11 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   cancelPendingForTask(taskId, "task deleted");
   forgetPipelineParent(taskId);
   registeredRunTasks.delete(taskId);
+  dropPendingAssistantNote(taskId);
+  pendingClaudePlanCache.delete(taskId);
+  clearStalled(taskId);
   heldProbeAnswers.delete(taskId);
+  heldProbeFalseAt.delete(taskId);
   // Kill the task's tmux session before tearing down the worktree so we don't
   // leave an orphaned session behind. For claude it outlives individual runs;
   // for codex/cursor/gemini it only exists during an in-flight turn —
@@ -15357,6 +15606,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     // the worktree. A live shell still sitting in the worktree dir would
     // block `git worktree remove`, so both kills must land before it.
     await killTerminalsForTask(taskId);
+    cancelPostTurnHibernate(taskId);
     if (deleteKind === "claude-code") await dropSession(taskId);
     else if (deleteKind === "codex") await dropCodexSession(taskId);
     else if (deleteKind === "cursor") await dropCursorSession(taskId);
@@ -15599,7 +15849,7 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
   reapInFlight = true;
   try {
     const reaped: string[] = [];
-    const all = await tasks.list();
+    const all = await tasks.list({ archived: "exclude" });
     // Every distinct harness of the board resolved in one hop, not one per task.
     const agents = [...new Set(all.map((t) => t.agent))];
     const kinds = new Map(
@@ -15608,11 +15858,15 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
     const candidateIds = all
       .filter(
         (t) =>
-          t.archivedAt == null
-          && kinds.get(t.agent) === "claude-code"
+          kinds.get(t.agent) === "claude-code"
           && (hasSessionState(t.id) || t.runId != null),
       )
       .map((t) => t.id);
+
+    // One batched `tmux list-sessions` spawn for all candidates without an
+    // in-memory SessionState, instead of spawning tmux once per past task.
+    const needsTmuxSnapshot = candidateIds.some((id) => !hasSessionState(id));
+    const allActivities = needsTmuxSnapshot ? await probeAllSessionActivities() : null;
 
     // Decided from one read of the task (its hold included) plus the
     // in-memory run and interaction state, with nothing awaited in between.
@@ -15636,7 +15890,18 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
       return true;
     };
 
+    const toReap: Array<{ taskId: string; reason: "idle" | "lru" }> = [];
+    const warmIdle: Array<{ taskId: string; idleMs: number }> = [];
+    const now = Date.now();
+
     for (const taskId of candidateIds) {
+      const idleInfo = sessionIdleInfo(taskId);
+      const tmuxActivity = idleInfo ? null : allActivities?.get(sessionNameFor(taskId)) ?? null;
+      // No in-memory SessionState and no live tmux session on our socket:
+      // skip before even hitting the DB worker for a snapshot.
+      if (!idleInfo && !tmuxActivity) continue;
+      if (tmuxActivity?.attached) continue;
+
       // Yield between candidates — see the perf-properties doc above. Safe
       // because every guard is re-checked against a fresh row immediately
       // before the kill below.
@@ -15646,35 +15911,44 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
       if (!isReapable(snap)) continue;
       const task = snap.task;
 
-      const idleInfo = sessionIdleInfo(taskId);
+      let idleMs: number;
       let idleLongEnough: boolean;
       if (idleInfo) {
-        idleLongEnough = idleInfo.idleMs >= IDLE_SESSION_REAP_MS;
+        idleMs = idleInfo.idleMs;
+        idleLongEnough = idleMs >= IDLE_SESSION_REAP_MS;
       } else {
         // No in-memory SessionState — e.g. a done/review task whose session
-        // survived a restart (boot reconciliation only reattaches `running`
-        // rows). Probe tmux directly for the session's own activity clock
-        // (`#{session_activity}`) instead of the previous `task.updatedAt`
-        // heuristic, which could read stale on a task nobody touched through
-        // agetor but that's still being used interactively in its terminal.
-        // `null` means the session is already gone (or unreachable) — nothing
-        // to reap. `attached === true` means a human has the pane open right
-        // now — never reap that regardless of how long it's been idle by the
-        // clock. Otherwise require BOTH tmux's activity clock AND the task
-        // row's `updatedAt` past the threshold before reaping a session we
-        // have no in-memory visibility into — the extra-conservative choice
-        // called out in the review: a session could be driven by something
-        // other than agetor (a human at the tmux client) bumping tmux's
-        // activity clock without ever updating our DB row, or vice versa.
-        const activity = await probeSessionActivity(taskId);
-        if (!activity) continue;
-        if (activity.attached) continue;
+        // survived a restart. Require BOTH tmux's activity clock AND the task
+        // row's `updatedAt` past the threshold before reaping.
+        const tmuxIdleMs = now - tmuxActivity!.activityAt;
+        const dbIdleMs = now - task.updatedAt;
+        idleMs = Math.min(tmuxIdleMs, dbIdleMs);
         idleLongEnough =
-          Date.now() - activity.activityAt >= IDLE_SESSION_REAP_MS
-          && Date.now() - task.updatedAt >= IDLE_SESSION_REAP_MS;
+          tmuxIdleMs >= IDLE_SESSION_REAP_MS
+          && dbIdleMs >= IDLE_SESSION_REAP_MS;
       }
-      if (!idleLongEnough) continue;
+      if (idleLongEnough) {
+        toReap.push({ taskId, reason: "idle" });
+      } else {
+        warmIdle.push({ taskId, idleMs });
+      }
+    }
 
+    // Enforce the warm idle REPL cap (LRU): keep the `MAX_WARM_IDLE_CLAUDE_SESSIONS`
+    // most recently active idle sessions warm and hibernate older excess ones
+    // once they pass `WARM_IDLE_MIN_AGE_MS`.
+    if (warmIdle.length > MAX_WARM_IDLE_CLAUDE_SESSIONS) {
+      warmIdle.sort((a, b) => a.idleMs - b.idleMs);
+      for (let i = MAX_WARM_IDLE_CLAUDE_SESSIONS; i < warmIdle.length; i++) {
+        const entry = warmIdle[i]!;
+        if (entry.idleMs >= WARM_IDLE_MIN_AGE_MS) {
+          toReap.push({ taskId: entry.taskId, reason: "lru" });
+        }
+      }
+    }
+
+    const idleMins = Math.round(IDLE_SESSION_REAP_MS / 60_000);
+    for (const { taskId, reason } of toReap) {
       // A quiet session is not an idle one while its claude still runs a
       // tool shell: a background test suite writing to its own log, or a
       // subagent blocked on a long command, shows no transcript or pane
@@ -15684,21 +15958,59 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
       // `ps` unreadable) keeps the clock-only decision.
       if (hasLiveToolShells(await probeClaudeToolShells(taskId))) continue;
 
-      // Re-check immediately before the kill against a fresh row — closes
-      // the window between the idle check above (which may itself have
-      // awaited a yield or a tmux probe) and the kill below.
+      // Re-check immediately before the kill against a fresh row AND a fresh
+      // keyed tmux activity probe — closes the window between the batched
+      // discovery snapshot above (and the yields/tool-shell probe) and the
+      // kill below, protecting attached terminals for BOTH in-memory and
+      // non-in-memory sessions.
+      const freshActivity = await probeSessionActivity(taskId);
+      if (freshActivity?.attached) continue;
+      const freshNow = Date.now();
+      const freshIdleInfo = sessionIdleInfo(taskId);
+      if (!freshIdleInfo) {
+        if (!freshActivity) continue;
+        const freshTmuxIdleMs = freshNow - freshActivity.activityAt;
+        if (reason === "idle" && freshTmuxIdleMs < IDLE_SESSION_REAP_MS) continue;
+        if (reason === "lru" && freshTmuxIdleMs < WARM_IDLE_MIN_AGE_MS) continue;
+      }
+
       const freshSnap = await readTaskSnapshot(taskId);
       if (!isReapable(freshSnap)) continue;
       const fresh = freshSnap.task;
+      if (!freshIdleInfo) {
+        const freshDbIdleMs = freshNow - fresh.updatedAt;
+        if (reason === "idle" && freshDbIdleMs < IDLE_SESSION_REAP_MS) continue;
+      }
+      // In-memory session: its idle clock is re-read here, after the last
+      // await, so activity that landed during the probes above (a new turn, a
+      // keystroke) keeps it warm. Synchronous with the teardown below.
+      const lastIdleInfo = sessionIdleInfo(taskId);
+      if (lastIdleInfo) {
+        const threshold = reason === "idle" ? IDLE_SESSION_REAP_MS : WARM_IDLE_MIN_AGE_MS;
+        if (lastIdleInfo.idleMs < threshold) continue;
+      } else if (freshIdleInfo) {
+        continue; // its in-memory state was torn down meanwhile
+      }
+      if (claudeSendsInFlight.has(taskId) || claudeSessionTeardowns.has(taskId)) continue;
 
-      await dropSession(taskId);
+      cancelPostTurnHibernate(taskId);
+      const dropped = await runClaudeSessionTeardown(
+        taskId,
+        () => dropSession(taskId, { skipIfAttached: true }),
+      );
+      if (!dropped) continue;
       reaped.push(taskId);
 
       const recent = (await runs.listForTask(taskId))[0];
       if (recent) {
-        const data = await lastSessionIdForTask(fresh, "claude_session_id")
-          ? "session hibernated after 30m idle — next message will resume it"
-          : "session hibernated after 30m idle — no saved session id, next message starts a fresh context";
+        const hasSavedId = Boolean(await lastSessionIdForTask(fresh, "claude_session_id"));
+        const prefix =
+          reason === "idle"
+            ? `session hibernated after ${idleMins}m idle`
+            : `session hibernated to free memory (more than ${MAX_WARM_IDLE_CLAUDE_SESSIONS} idle sessions)`;
+        const data = hasSavedId
+          ? `${prefix} — next message will resume it`
+          : `${prefix} — no saved session id, next message starts a fresh context`;
         // Idempotence backstop: a re-reap regression (e.g. the tmux 3.6a
         // `display-message` exact-match bug worked around in
         // `probeSessionActivity`, which made every probe look like "never
@@ -15722,6 +16034,167 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
     return { reaped };
   } finally {
     reapInFlight = false;
+  }
+}
+
+/* ────────────────────────────────────────────────────────────────────────── *
+ * Automatic post-turn Claude session hibernation.
+ *
+ * Interactive Claude Code REPLs (+ their MCP node servers) hold 300–600 MB
+ * each while sitting idle between turns. Once a turn settles (or its last
+ * background agent finishes), we arm a short grace timer
+ * (`POST_TURN_HIBERNATE_DELAY_MS`, 30s) and then drop the idle tmux session
+ * — ONLY when a resumable `claudeSessionId` is persisted in SQLite and no
+ * turn, subagent, tool shell, pending prompt, or attached terminal is active.
+ * The next user follow-up transparently relaunches interactive
+ * `claude --resume <sessionId>` through `sendClaudeTurn` -> `spawnResumedSession`.
+ * ────────────────────────────────────────────────────────────────────────── */
+
+const postTurnHibernateTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const postTurnHibernateInFlight = new Set<string>();
+/** Claude follow-ups between entry and settle, per task (a count: two can
+ *  overlap). Set synchronously on entry to `sendClaudeTurn`, before its first
+ *  await, so a hibernation or reap whose final check runs after a send was
+ *  admitted never kills the session that send is pasting into. */
+const claudeSendsInFlight = new Map<string, number>();
+/** A committed idle-session teardown (post-turn hibernation or the reaper),
+ *  registered synchronously right after its final check and before
+ *  `dropSession`'s first await. `sendClaudeTurn` waits for it before choosing
+ *  a route, so a follow-up that arrives mid-teardown resumes the session
+ *  (`--resume`) instead of pasting into one that is being killed. */
+const claudeSessionTeardowns = new Map<string, Promise<unknown>>();
+
+/** Run `teardown` as the task's registered session teardown (see
+ *  `claudeSessionTeardowns`). Call synchronously after the final check. */
+function runClaudeSessionTeardown<T>(taskId: string, teardown: () => Promise<T>): Promise<T> {
+  const p = teardown();
+  const tracked = p.finally(() => {
+    if (claudeSessionTeardowns.get(taskId) === tracked) claudeSessionTeardowns.delete(taskId);
+  });
+  claudeSessionTeardowns.set(taskId, tracked);
+  return p;
+}
+let postTurnHibernateDelayMs = POST_TURN_HIBERNATE_DELAY_MS;
+
+function cancelPostTurnHibernate(taskId: string): void {
+  const t = postTurnHibernateTimers.get(taskId);
+  if (t) {
+    clearTimeout(t);
+    postTurnHibernateTimers.delete(taskId);
+  }
+}
+
+/** Clear every pending post-turn hibernation timer (called on shutdown / handoff). */
+export function stopPostTurnHibernateTimers(): void {
+  for (const t of postTurnHibernateTimers.values()) clearTimeout(t);
+  postTurnHibernateTimers.clear();
+}
+
+function schedulePostTurnHibernate(taskId: string, delayOverrideMs?: number): void {
+  cancelPostTurnHibernate(taskId);
+  if (launchesFrozenFlag || deletingTaskIds.has(taskId)) return;
+  const delayMs = delayOverrideMs ?? postTurnHibernateDelayMs;
+  const timer = setTimeout(() => {
+    postTurnHibernateTimers.delete(taskId);
+    void tryPostTurnHibernate(taskId).catch((err) => {
+      console.warn(`[agetor] post-turn hibernate failed for task ${taskId}:`, err);
+    });
+  }, delayMs);
+  timer.unref?.();
+  postTurnHibernateTimers.set(taskId, timer);
+}
+
+async function tryPostTurnHibernate(taskId: string): Promise<boolean> {
+  if (postTurnHibernateInFlight.has(taskId)) return false;
+  if (launchesFrozenFlag || deletingTaskIds.has(taskId)) return false;
+  if (!hasSessionState(taskId)) return false;
+  if (
+    startingTaskIds.has(taskId)
+    || isTurnSettling(taskId)
+    || accountSwitchTaskIds.has(taskId)
+    || swapWindowTaskIds.has(taskId)
+    || harnessRetriesInFlight.has(taskId)
+  ) {
+    return false;
+  }
+
+  // If the session showed fresh activity (e.g. terminal typing, modal answer,
+  // or JSONL append) inside the grace window, defer for the remainder instead
+  // of cutting off active work.
+  const idleInfo = sessionIdleInfo(taskId);
+  if (!idleInfo) return false;
+  if (idleInfo.idleMs < postTurnHibernateDelayMs) {
+    schedulePostTurnHibernate(taskId, Math.max(50, postTurnHibernateDelayMs - idleInfo.idleMs));
+    return false;
+  }
+
+  postTurnHibernateInFlight.add(taskId);
+  try {
+    const snap = await readTaskSnapshot(taskId);
+    const task = snap.task;
+    if (!task || task.archivedAt != null) return false;
+    const harness = await resolveHarness(task.agent);
+    if (harness?.kind !== "claude-code") return false;
+    if (task.runId && active.has(task.runId)) return false;
+    if (snap.held || snap.runningSubagents) return false;
+    if (countPendingForTask(taskId) > 0) return false;
+
+    // Never auto-hibernate after a turn without a saved `claudeSessionId` in
+    // SQLite — guaranteeing the next follow-up transparently resumes context.
+    const savedSessionId = await lastSessionIdForTask(task, "claude_session_id");
+    if (!savedSessionId) return false;
+
+    // Do not kill background commands/tests running under Claude's pane.
+    if (hasLiveToolShells(await probeClaudeToolShells(taskId))) return false;
+
+    // Do not tear down a session a user is actively attached to (Terminal.app
+    // or Companion phone terminal). Checked right before the final snapshot +
+    // atomic unattached kill (`dropSession(..., { skipIfAttached: true })`).
+    const activity = await probeSessionActivity(taskId);
+    if (activity?.attached) return false;
+
+    const freshSnap = await readTaskSnapshot(taskId);
+    const fresh = freshSnap.task;
+    // Final synchronous re-check AFTER every await, immediately before
+    // `dropSession`, so a follow-up claim (`startingTaskIds`) or state flip
+    // that landed during `readTaskSnapshot` prevents hibernation.
+    if (
+      launchesFrozenFlag
+      || deletingTaskIds.has(taskId)
+      || !hasSessionState(taskId)
+      || startingTaskIds.has(taskId)
+      || isTurnSettling(taskId)
+      || accountSwitchTaskIds.has(taskId)
+      || swapWindowTaskIds.has(taskId)
+      || harnessRetriesInFlight.has(taskId)
+      || !fresh
+      || fresh.archivedAt != null
+      || (fresh.runId && active.has(fresh.runId))
+      || freshSnap.held
+      || freshSnap.runningSubagents
+      || countPendingForTask(taskId) > 0
+      || claudeSendsInFlight.has(taskId)
+      || claudeSessionTeardowns.has(taskId)
+    ) {
+      return false;
+    }
+
+    const dropped = await runClaudeSessionTeardown(
+      taskId,
+      () => dropSession(taskId, { skipIfAttached: true }),
+    );
+    if (!dropped) return false;
+
+    const recent = (await runs.listForTask(taskId))[0];
+    if (recent) {
+      const data = "session hibernated after turn — next message will resume it";
+      if (await runs.lastEventData(recent.id) !== data) {
+        await saveAndEmit({ runId: recent.id, taskId, stream: "status", data });
+      }
+    }
+    return true;
+  } finally {
+    postTurnHibernateInFlight.delete(taskId);
   }
 }
 
@@ -16108,4 +16581,31 @@ function holdSendsForTest(taskId: string, mark: "swap-window" | "switch-now"): (
     return held;
   };
 }
-export const __testing = { pipelineMcpFor, spawnFxRun, pendingFxAutoResume, noteFxRunSettled, registerActiveRunForTest, dropActiveRunForTest, holdSwitchClaimForTest, releaseSwitchClaimForTest, holdSendsForTest, reconcilesSettledForTest, replayLeftoverWindowStop };
+function setPostTurnHibernateDelayMsForTest(ms: number): number {
+  const prev = postTurnHibernateDelayMs;
+  postTurnHibernateDelayMs = ms;
+  return prev;
+}
+function hasPendingPostTurnHibernateForTest(taskId: string): boolean {
+  return postTurnHibernateTimers.has(taskId);
+}
+export const __testing = {
+  spawnFxRun,
+  pendingFxAutoResume,
+  noteFxRunSettled,
+  registerActiveRunForTest,
+  dropActiveRunForTest,
+  holdSwitchClaimForTest,
+  releaseSwitchClaimForTest,
+  holdSendsForTest,
+  reconcilesSettledForTest,
+  replayLeftoverWindowStop,
+  pipelineMcpFor,
+  setPostTurnHibernateDelayMsForTest,
+  hasPendingPostTurnHibernateForTest,
+  schedulePostTurnHibernateForTest: schedulePostTurnHibernate,
+  tryPostTurnHibernateForTest: tryPostTurnHibernate,
+  /** True once a claude follow-up for `taskId` has been admitted by
+   *  `sendClaudeTurn` (and, if a teardown is registered, is waiting on it). */
+  claudeSendAdmittedForTest: (taskId: string): boolean => claudeSendsInFlight.has(taskId),
+};

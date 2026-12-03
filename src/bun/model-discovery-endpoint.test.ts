@@ -1,5 +1,5 @@
 import { test, expect, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, writeFileSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { AppEvent } from "../shared/types.ts";
@@ -202,6 +202,11 @@ test(
     //    `status --json` auth cache) — fx's own reported `--version` — and
     //    change the catalog behind it in the same beat.
     writeFileSync(fxVersionFile, "0.0.7-fake\n");
+    // Bump the stub binary's mtime to model a real CLI upgrade on disk so
+    // `agent-status.ts`'s mtime-validated `--version` cache invalidates
+    // immediately instead of waiting out its 60s TTL.
+    const nextTime = new Date(Date.now() + 2_000);
+    utimesSync(fxBin, nextTime, nextTime);
     writeFileSync(fxCatalogFile, JSON.stringify({ ids: CATALOG_V2 }));
 
     // 4. Second GET /harnesses: checkAllHarnesses() reprobes fx, observes a

@@ -24,6 +24,7 @@ process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
 process.env.AGETOR_CODEX_DRIVER = "fake";
+process.env.AGETOR_CODEX_BIN = "/bin/echo";
 process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 beforeAll(async () => {

@@ -14,7 +14,15 @@ export type TmuxSource = "system" | "bundled";
  * so callers get a deterministic, debuggable error ("ENOENT <expected path>")
  * instead of a generic "tmux: command not found".
  */
+let cachedBundledTmuxKey: string | null = null;
+let cachedBundledTmuxValue = "";
+
 export function bundledTmuxPath(): string {
+  const key = `${process.execPath}\0${process.cwd()}`;
+  if (cachedBundledTmuxKey === key && existsSync(cachedBundledTmuxValue)) {
+    return cachedBundledTmuxValue;
+  }
+  cachedBundledTmuxKey = null;
   const packaged = path.join(
     path.dirname(process.execPath),
     "..",
@@ -23,9 +31,17 @@ export function bundledTmuxPath(): string {
     "bin",
     "tmux",
   );
-  if (existsSync(packaged)) return packaged;
+  if (existsSync(packaged)) {
+    cachedBundledTmuxKey = key;
+    cachedBundledTmuxValue = packaged;
+    return packaged;
+  }
   const dev = path.join(process.cwd(), "vendor", "tmux", "arm64", "tmux");
-  if (existsSync(dev)) return dev;
+  if (existsSync(dev)) {
+    cachedBundledTmuxKey = key;
+    cachedBundledTmuxValue = dev;
+    return dev;
+  }
   return packaged;
 }
 
@@ -60,9 +76,27 @@ export function getTmuxSource(): TmuxSource {
   return "system";
 }
 
+const tmuxSourceChangeHooks = new Set<() => void>();
+const tmuxServerLiveHooks = new Set<(sessionName?: string) => void>();
+
+/** Register a listener invoked whenever `setTmuxSource` changes the binary
+ *  preference (used by `tmux-control.ts` without introducing a cycle). */
+export function registerTmuxSourceChangeHook(fn: () => void): void {
+  tmuxSourceChangeHooks.add(fn);
+}
+
+/** Register a listener invoked whenever `spawnTmuxNewSession` starts a session
+ *  successfully (used by `tmux-control.ts` without introducing a cycle). */
+export function registerTmuxServerLiveHook(fn: (sessionName?: string) => void): void {
+  tmuxServerLiveHooks.add(fn);
+}
+
 export async function setTmuxSource(source: TmuxSource): Promise<void> {
   // The cache moves first so a tmux command issued meanwhile uses the new binary.
   cachedSource = source;
+  for (const fn of tmuxSourceChangeHooks) {
+    try { fn(); } catch { /* best-effort */ }
+  }
   await preferences.set(TMUX_SOURCE_KEY, source);
 }
 
@@ -78,11 +112,25 @@ export async function setTmuxSource(source: TmuxSource): Promise<void> {
  * spawn will then surface the same "Executable not found in $PATH" error
  * the user would have seen, but from a deterministic codepath.
  */
+let cachedSystemTmuxPathEnv: string | undefined;
+let cachedSystemTmuxBin: string | null = null;
+
 export function resolveTmuxBin(): string {
   const override = process.env.AGETOR_TMUX_BIN;
   if (override) return override;
   if (getTmuxSource() === "bundled") return bundledTmuxPath();
-  return Bun.which("tmux", { PATH: process.env.PATH }) ?? "tmux";
+  const pathEnv = process.env.PATH;
+  if (cachedSystemTmuxBin !== null && cachedSystemTmuxPathEnv === pathEnv) {
+    if (existsSync(cachedSystemTmuxBin)) return cachedSystemTmuxBin;
+    cachedSystemTmuxBin = null;
+  }
+  const found = Bun.which("tmux", { PATH: pathEnv });
+  if (found) {
+    cachedSystemTmuxPathEnv = pathEnv;
+    cachedSystemTmuxBin = found;
+    return found;
+  }
+  return "tmux";
 }
 
 /** True when the bundled binary is actually present on disk. */
@@ -334,6 +382,14 @@ export async function spawnTmuxNewSession(
       new Response(proc.stderr).text(),
     ]);
     const status = await proc.exited;
+    if (status === 0) {
+      // Extract `-s <name>` when present so control mode tracks the new session.
+      const sIdx = args.indexOf("-s");
+      const created = sIdx >= 0 && sIdx + 1 < args.length ? args[sIdx + 1] : undefined;
+      for (const fn of tmuxServerLiveHooks) {
+        try { fn(created); } catch { /* best-effort */ }
+      }
+    }
     return { status, stderr: stderr.trim() };
   } catch (e) {
     return { status: null, stderr: (e as Error).message };

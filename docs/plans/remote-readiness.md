@@ -253,7 +253,7 @@ export function postDeviceNotification(n: { deviceId: string; title: string; bod
 
 | `cmd` | args | result | Notes |
 | --- | --- | --- | --- |
-| `status` | — | `{version, secureEnclave: true, corePub, registryPub}` | Creates the X25519 core key (data-protection keychain, access group `<TEAM>.sh.alamops.agetor.keyhelper`) and the Secure Enclave P-256 registry key (`.userPresence`) on first use. Fails `no-secure-enclave` / `keychain-unavailable` (no fallback, D3). |
+| `status` | — | `{version, secureEnclave: true, corePub, registryPub}` | Creates the X25519 core key (data-protection keychain, access group `<TEAM>.dev.agetor.mac.keyhelper`) and the Secure Enclave P-256 registry key (`.userPresence`) on first use. Fails `no-secure-enclave` / `keychain-unavailable` (no fallback, D3). |
 | `dh` | `{peerPub}` | `{shared}` | One X25519 with the core static key. The private key never leaves. |
 | `revoked` | — | `{ids}` | Reads the helper's own append-only list. |
 | `revoke` | `{id}` | `{ids}` | Append-only. There is no remove command. |
@@ -470,7 +470,7 @@ Owns:
 Acceptance:
 - `bun scripts/build-keyhelper.ts` builds `vendor/keyhelper/AgetorKeyHelper.app`, hand-assembled with `swiftc` like `build-notifier.ts`:
   - `LSUIElement`;
-  - bundle id `sh.alamops.agetor.keyhelper`;
+  - bundle id `dev.agetor.mac.keyhelper`;
   - arm64.
 - Signing:
   - **with** `AGETOR_KEYHELPER_PROFILE` (a path outside the repo) and a Developer ID identity: embeds the profile as `Contents/embedded.provisionprofile`, fills the entitlements template's `keychain-access-groups` and application identifier from the signing identity's team id (read at build time, never committed), and signs with the hardened runtime and a timestamp;

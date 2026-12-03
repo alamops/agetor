@@ -1,5 +1,10 @@
 import { test, expect } from "bun:test";
-import { createDeathProbe, pidAlive, AUTHORITATIVE_EVERY_MS } from "./session-liveness.ts";
+import {
+  createAdaptiveDeathWatch,
+  createDeathProbe,
+  pidAlive,
+  AUTHORITATIVE_EVERY_MS,
+} from "./session-liveness.ts";
 import type { SessionLiveness } from "./claude-tmux.ts";
 
 /** Scripted collaborators + call counters, so each test can assert exactly
@@ -119,4 +124,91 @@ test("an unresolvable pid degrades to the old one-fork-per-tick behaviour, plus 
 test("pidAlive: our own pid is alive; an impossible pid is not", () => {
   expect(pidAlive(process.pid)).toBe(true);
   expect(pidAlive(2 ** 22 - 1)).toBe(false);
+});
+
+test("controlKnownAlive=true fast-paths inside window, validates periodically on backstop ticks, and never trusts stale positive cache on refresh failure", async () => {
+  let controlHint: boolean | null = true;
+  let live: SessionLiveness = "alive";
+  let t = 1_000_000;
+  const calls = { authoritative: 0, resolve: 0, alive: 0 };
+  const probe = createDeathProbe({
+    sessionName: "agetor-ctl-test",
+    authoritative: () => { calls.authoritative++; return live; },
+    resolvePid: () => { calls.resolve++; return 4242; },
+    controlKnownAlive: () => controlHint,
+    pidAlive: () => { calls.alive++; return true; },
+    authoritativeEveryMs: 10_000,
+    now: () => t,
+  });
+
+  // First tick validates authoritatively (no resolvePid needed while controlHint=true).
+  expect(await probe.probe()).toBe("alive");
+  expect(calls).toEqual({ authoritative: 1, resolve: 0, alive: 0 });
+
+  // Inside the 10s window, controlHint=true fast-paths with zero authoritative/resolvePid/pidAlive calls.
+  for (let i = 0; i < 5; i++) {
+    t += 1_000;
+    expect(await probe.probe()).toBe("alive");
+  }
+  expect(calls).toEqual({ authoritative: 1, resolve: 0, alive: 0 });
+
+  // Once the 10s validation window elapses (backstop tick), validate authoritatively.
+  t += 5_000;
+  expect(await probe.probe()).toBe("alive");
+  expect(calls).toEqual({ authoritative: 2, resolve: 0, alive: 0 });
+
+  // If a backstop refresh reports gone (missed push) or unreachable, never return stale "alive".
+  t += 10_000;
+  live = "unreachable";
+  expect(await probe.probe()).toBe("unreachable");
+  live = "gone";
+  expect(await probe.probe()).toBe("gone");
+
+  // Control mode drops out -> learns pid via normal path.
+  controlHint = null;
+  live = "alive";
+  t += 400;
+  expect(await probe.probe()).toBe("alive");
+  expect(calls.resolve).toBe(1);
+
+  // Control mode explicitly reports session absent (false): bypasses cached
+  // pid even inside the 10s window so death confirms immediately.
+  controlHint = false;
+  live = "gone";
+  t += 400;
+  expect(await probe.probe()).toBe("gone");
+  expect(probe.pid()).toBeNull();
+});
+
+test("createAdaptiveDeathWatch backs off while control mode confirms alive and wakes immediately on session gone push", async () => {
+  let controlAlive: boolean | null = true;
+  const pushBox: { cb: (() => void) | null } = { cb: null };
+  let ticks = 0;
+
+  const watch = createAdaptiveDeathWatch({
+    sessionName: "agetor-push",
+    pollMs: 25,
+    controlBackstopMs: 5_000,
+    controlKnownAlive: () => controlAlive,
+    subscribeSessionGone: (_name, cb) => {
+      pushBox.cb = cb;
+      return () => { pushBox.cb = null; };
+    },
+    onTick: async () => {
+      ticks++;
+      return controlAlive ? "ok" : "stop";
+    },
+  });
+
+  // First tick runs after pollMs (25ms), then backs off to 5000ms.
+  await Bun.sleep(90);
+  expect(ticks).toBe(1);
+
+  // Simulate `%sessions-changed` push -> wakes immediately without waiting 5s.
+  controlAlive = false;
+  pushBox.cb?.();
+  await Bun.sleep(25);
+  expect(ticks).toBe(2);
+  expect(pushBox.cb).toBeNull(); // stopped cleanly on "stop"
+  watch.stop();
 });

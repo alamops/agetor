@@ -8,7 +8,7 @@
   <string>Agetor Key Helper</string>
   <!-- Must stay stable: the keychain access group, the embedded provisioning profile and the App ID all name it. -->
   <key>CFBundleIdentifier</key>
-  <string>sh.alamops.agetor.keyhelper</string>
+  <string>dev.agetor.mac.keyhelper</string>
   <key>CFBundleExecutable</key>
   <string>keyhelper</string>
   <key>CFBundlePackageType</key>

@@ -58,7 +58,14 @@ export function setDisclaimSwitch(on: boolean): void {
  * instead of a generic "command not found". Mirrors
  * src/bun/tmux-resolution.ts:bundledTmuxPath().
  */
-export function bundledDisclaimPath(): string {
+let cachedBundledDisclaimKey: string | null = null;
+let cachedBundledDisclaim: { path: string; exists: boolean } | null = null;
+
+function resolveBundledDisclaim(): { path: string; exists: boolean } {
+  const key = `${process.execPath}\0${process.cwd()}`;
+  if (cachedBundledDisclaim && cachedBundledDisclaimKey === key) {
+    return cachedBundledDisclaim;
+  }
   const packaged = path.join(
     path.dirname(process.execPath),
     "..",
@@ -67,10 +74,20 @@ export function bundledDisclaimPath(): string {
     "bin",
     "disclaim",
   );
-  if (existsSync(packaged)) return packaged;
-  const dev = path.join(process.cwd(), "vendor", "disclaim", "disclaim");
-  if (existsSync(dev)) return dev;
-  return packaged;
+  let result: { path: string; exists: boolean };
+  if (existsSync(packaged)) {
+    result = { path: packaged, exists: true };
+  } else {
+    const dev = path.join(process.cwd(), "vendor", "disclaim", "disclaim");
+    result = existsSync(dev) ? { path: dev, exists: true } : { path: packaged, exists: false };
+  }
+  cachedBundledDisclaimKey = key;
+  cachedBundledDisclaim = result;
+  return result;
+}
+
+export function bundledDisclaimPath(): string {
+  return resolveBundledDisclaim().path;
 }
 
 /**
@@ -92,7 +109,7 @@ export function disclaimAvailable(): boolean {
   // AGETOR_DISCLAIM_BIN override (the branch above), mirroring tmux-resolution's
   // NODE_ENV socket handling. Production/dev discovery is unaffected.
   if (process.env.NODE_ENV === "test") return false;
-  return existsSync(bundledDisclaimPath());
+  return resolveBundledDisclaim().exists;
 }
 
 /**

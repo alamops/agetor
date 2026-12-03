@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -20,8 +20,51 @@ process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-reap-test-
 // tmux socket.
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
+const FAKE_TMUX_DIR = mkdtempSync(path.join(tmpdir(), "agetor-reap-tmux-"));
+process.env.AGETOR_TMUX_BIN = fakeTmuxRememberingKills(FAKE_TMUX_DIR);
 process.env.AGETOR_CLAUDE_ARGS = "";
+
+/** A tmux stand-in that answers every command like `/bin/echo` (exit 0, args
+ *  echoed) but remembers the sessions it was asked to kill (`kill-session`,
+ *  or the reaper's conditional `if-shell -F -t =<name>: … kill-session`) and
+ *  then answers `has-session` for them the way tmux does for a missing one.
+ *  The kill path only counts a session as killed once tmux confirms it is
+ *  gone, which `/bin/echo` (every session alive forever) can never do. A `#!`
+ *  script, so control mode never picks it up. While `<dir>/pause-kill` exists
+ *  the conditional kill touches `<dir>/kill-started` and waits (up to ~10 s),
+ *  so a test can act in the middle of a teardown. Every `send-keys` and
+ *  `paste-buffer` is logged to `<dir>/input`, so a test can prove nothing was
+ *  typed into a session. */
+function fakeTmuxRememberingKills(dir: string): string {
+  const bin = path.join(dir, "tmux");
+  writeFileSync(
+    bin,
+    `#!/bin/sh
+killed="${dir}/killed"
+while [ "$1" = "-L" ] || [ "$1" = "-S" ] || [ "$1" = "-f" ]; do shift 2; done
+case "$1" in
+  has-session)
+    name="\${3#=}"
+    if [ -f "$killed" ] && grep -qxF "$name" "$killed"; then
+      echo "can't find session: =$name" >&2
+      exit 1
+    fi ;;
+  kill-session) echo "\${3#=}" >> "$killed" ;;
+  send-keys|paste-buffer) echo "$@" >> "${dir}/input" ;;
+  if-shell)
+    if [ -f "${dir}/pause-kill" ]; then
+      : > "${dir}/kill-started"
+      i=0
+      while [ -f "${dir}/pause-kill" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i + 1)); done
+    fi
+    t="\${4#=}"; echo "\${t%:}" >> "$killed" ;;
+esac
+echo "$@"
+`,
+    { mode: 0o755 },
+  );
+  return bin;
+}
 
 /** Create a claude-code task with worktree isolation off, so no real git
  *  branch/worktree is materialized in the repo running the test suite (see
@@ -89,7 +132,7 @@ test("reaps a claude task whose in-memory session has been idle past the thresho
       (e) => e.stream === "status" && e.data.includes("hibernated"),
     );
     expect(hibernated).toBeDefined();
-    expect(hibernated?.data).toContain("30m idle");
+    expect(hibernated?.data).toContain(`${Math.round(IDLE_SESSION_REAP_MS / 60_000)}m idle`);
   } finally {
     claudeTmux.__forTest.uninstallSession(taskId);
     db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
@@ -272,6 +315,68 @@ test("after a reap, a follow-up routes through the resume path (new run, not a l
     // from under its ~20ms timer.
     await new Promise((r) => setTimeout(r, 80));
   } finally {
+    claudeTmux.__forTest.uninstallSession(taskId);
+    db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
+  }
+});
+
+test("a follow-up sent while a reap is tearing the session down waits for it and resumes, never pasting into the dying session", async () => {
+  const { startTask, sendInput, reapIdleSessions, __testing } = await import("./orchestrator.ts");
+  const { db } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+  const { IDLE_SESSION_REAP_MS } = await import("../shared/types.ts");
+
+  const task = await createClaudeTask("follow-up during reap teardown");
+  const taskId = task.id;
+  const started = await startTask(taskId);
+  if (!("runId" in started)) throw new Error("expected the run to start");
+  const originalRunId = started.runId;
+  await new Promise((r) => setTimeout(r, 80)); // let the turn resolve, clearing `active`
+
+  await installIdleSession(taskId, IDLE_SESSION_REAP_MS + 5_000);
+  const pause = path.join(FAKE_TMUX_DIR, "pause-kill");
+  const startedMarker = path.join(FAKE_TMUX_DIR, "kill-started");
+  rmSync(startedMarker, { force: true });
+  writeFileSync(pause, "");
+  try {
+    const reap = reapIdleSessions();
+    const deadline = Date.now() + 10_000;
+    while (!existsSync(startedMarker)) {
+      if (Date.now() > deadline) throw new Error("the reap never reached its kill");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    // Mid-teardown: the kill is in flight and the in-memory state is still
+    // there, the exact window a follow-up used to paste into.
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+    const inputLog = path.join(FAKE_TMUX_DIR, "input");
+    rmSync(inputLog, { force: true });
+    const send = sendInput(originalRunId, "still there?");
+    // Checkpoint: release the kill only once the send has been admitted by
+    // `sendClaudeTurn`, so it is provably waiting on this teardown.
+    const admitDeadline = Date.now() + 10_000;
+    while (!__testing.claudeSendAdmittedForTest(taskId)) {
+      if (Date.now() > admitDeadline) throw new Error("the follow-up never reached sendClaudeTurn");
+      await new Promise((r) => setTimeout(r, 5));
+    }
+    // Still paused: nothing has been typed or pasted into the dying session.
+    const sessionName = claudeTmux.sessionNameFor(taskId);
+    const typedWhilePaused = existsSync(inputLog) ? readFileSync(inputLog, "utf8") : "";
+    expect(typedWhilePaused).not.toContain(sessionName);
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+    rmSync(pause, { force: true });
+
+    expect((await reap).reaped).toContain(taskId);
+    const sent = await send;
+    expect(sent.delivered).toBe(true);
+    if (!sent.delivered) return;
+    // A new run row is the resume path; the paste path reuses the old run.
+    expect(sent.runId).not.toBe(originalRunId);
+    // And at no point did the follow-up reach the killed session's pane.
+    expect(existsSync(inputLog) ? readFileSync(inputLog, "utf8") : "").not.toContain(sessionName);
+    await new Promise((r) => setTimeout(r, 80));
+  } finally {
+    rmSync(pause, { force: true });
+    rmSync(startedMarker, { force: true });
     claudeTmux.__forTest.uninstallSession(taskId);
     db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
   }
@@ -470,6 +575,197 @@ test("does not reap an idle session whose claude still runs a tool shell (a quie
     expect(second.reaped).toContain(taskId);
   } finally {
     toolShells.__testing.setProbe(null);
+    claudeTmux.__forTest.uninstallSession(taskId);
+    db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
+  }
+});
+
+test("enforces MAX_WARM_IDLE_CLAUDE_SESSIONS (LRU): keeps the newest 3 warm idle sessions and hibernates older excess ones past WARM_IDLE_MIN_AGE_MS", async () => {
+  const { startTask, reapIdleSessions } = await import("./orchestrator.ts");
+  const { db, runs } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+  const { MAX_WARM_IDLE_CLAUDE_SESSIONS, WARM_IDLE_MIN_AGE_MS } = await import("../shared/types.ts");
+
+  const total = MAX_WARM_IDLE_CLAUDE_SESSIONS + 2;
+  const createdIds: string[] = [];
+  for (let i = 0; i < total; i++) {
+    const t = await createClaudeTask(`lru warm ${i}`);
+    createdIds.push(t.id);
+    const started = await startTask(t.id);
+    if (!("runId" in started)) throw new Error("expected run to start");
+  }
+  await new Promise((r) => setTimeout(r, 80));
+
+  // All 5 are well below IDLE_SESSION_REAP_MS (10m), but past WARM_IDLE_MIN_AGE_MS (1m).
+  // Index 0 is newest (most recently active); index total-1 is oldest.
+  for (let i = 0; i < total; i++) {
+    await installIdleSession(createdIds[i]!, WARM_IDLE_MIN_AGE_MS + (i + 1) * 15_000);
+  }
+
+  try {
+    const { reaped } = await reapIdleSessions();
+    // Newest MAX_WARM_IDLE_CLAUDE_SESSIONS stay warm; oldest 2 are hibernated.
+    for (let i = 0; i < MAX_WARM_IDLE_CLAUDE_SESSIONS; i++) {
+      expect(reaped).not.toContain(createdIds[i]!);
+      expect(claudeTmux.hasSessionState(createdIds[i]!)).toBe(true);
+    }
+    for (let i = MAX_WARM_IDLE_CLAUDE_SESSIONS; i < total; i++) {
+      expect(reaped).toContain(createdIds[i]!);
+      expect(claudeTmux.hasSessionState(createdIds[i]!)).toBe(false);
+      const ev = runs.eventsForTask(createdIds[i]!).find(
+        (e) => e.stream === "status" && e.data.includes("hibernated to free memory"),
+      );
+      expect(ev).toBeDefined();
+    }
+  } finally {
+    for (const id of createdIds) {
+      claudeTmux.__forTest.uninstallSession(id);
+      db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
+    }
+  }
+});
+
+test("parseAllSessionActivities parses batched tmux list-sessions output and ignores malformed lines", async () => {
+  const { parseAllSessionActivities } = await import("./claude-tmux.ts");
+  const map = parseAllSessionActivities([
+    "agetor-aaa111\t0:1785511908",
+    "agetor-bbb222\t1:1785512000",
+    "malformed-no-tab",
+    "agetor-ccc333\t:",
+    "",
+  ].join("\n"));
+  expect(map.size).toBe(2);
+  expect(map.get("agetor-aaa111")).toEqual({ attached: false, activityAt: 1785511908 * 1000 });
+  expect(map.get("agetor-bbb222")).toEqual({ attached: true, activityAt: 1785512000 * 1000 });
+});
+
+test("post-turn auto-hibernate drops idle Claude session once grace elapses (with saved claudeSessionId) and follow-up transparently resumes it", async () => {
+  const { startTask, sendInput, __testing } = await import("./orchestrator.ts");
+  const { db, runs } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+
+  const prevDelay = __testing.setPostTurnHibernateDelayMsForTest(30);
+  const task = await createClaudeTask("post-turn hibernate resume");
+  const taskId = task.id;
+  try {
+    const started = await startTask(taskId);
+    if (!("runId" in started)) throw new Error("expected run to start");
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Persist a resumable claude_session_id and install an idle session.
+    const savedId = "11111111-2222-3333-4444-555555555555";
+    db.run(`UPDATE runs SET claude_session_id = ? WHERE id = ?`, [savedId, started.runId]);
+    await installIdleSession(taskId, 200);
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+
+    // Schedule post-turn hibernate and wait past the 30ms test grace window.
+    __testing.schedulePostTurnHibernateForTest(taskId);
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(claudeTmux.hasSessionState(taskId)).toBe(false);
+    const hibernated = runs.eventsForTask(taskId).find(
+      (e) => e.stream === "status" && e.data === "session hibernated after turn — next message will resume it",
+    );
+    expect(hibernated).toBeDefined();
+
+    // Sending a follow-up transparently resumes via `claude --resume <savedId>`.
+    const followUp = await sendInput(started.runId, "continue work");
+    expect(followUp.delivered).toBe(true);
+    if (!followUp.delivered) throw new Error("expected follow-up to be delivered");
+    expect(followUp.runId).toBeTruthy();
+    expect(followUp.runId).not.toBe(started.runId);
+    await new Promise((r) => setTimeout(r, 80));
+
+    const resumed = runs.eventsForTask(taskId).find(
+      (e) => e.stream === "status" && e.data.includes(`resuming claude session ${savedId.slice(0, 8)}`),
+    );
+    expect(resumed).toBeDefined();
+  } finally {
+    __testing.setPostTurnHibernateDelayMsForTest(prevDelay);
+    claudeTmux.__forTest.uninstallSession(taskId);
+    db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
+  }
+});
+
+test("post-turn auto-hibernate refuses to drop a session without a saved claudeSessionId", async () => {
+  const { startTask, __testing } = await import("./orchestrator.ts");
+  const { db } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+
+  const prevDelay = __testing.setPostTurnHibernateDelayMsForTest(20);
+  const task = await createClaudeTask("post-turn hibernate no session id");
+  const taskId = task.id;
+  try {
+    const started = await startTask(taskId);
+    if (!("runId" in started)) throw new Error("expected run to start");
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Ensure no claude_session_id is stored for this task.
+    db.run(`UPDATE runs SET claude_session_id = NULL WHERE task_id = ?`, [taskId]);
+    await installIdleSession(taskId, 200);
+
+    const dropped = await __testing.tryPostTurnHibernateForTest(taskId);
+    expect(dropped).toBe(false);
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+  } finally {
+    __testing.setPostTurnHibernateDelayMsForTest(prevDelay);
+    claudeTmux.__forTest.uninstallSession(taskId);
+    db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
+  }
+});
+
+test("post-turn auto-hibernate skips when a pending interaction or live tool shell is active, and cancels when a follow-up starts", async () => {
+  const { startTask, sendInput, __testing } = await import("./orchestrator.ts");
+  const { db } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+  const interactions = await import("./interactions.ts");
+  const toolShells = await import("./claude-tool-shells.ts");
+
+  const prevDelay = __testing.setPostTurnHibernateDelayMsForTest(50);
+  const task = await createClaudeTask("post-turn hibernate guards");
+  const taskId = task.id;
+  let pendingId: string | null = null;
+  try {
+    const started = await startTask(taskId);
+    if (!("runId" in started)) throw new Error("expected run to start");
+    await new Promise((r) => setTimeout(r, 80));
+
+    db.run(`UPDATE runs SET claude_session_id = ? WHERE id = ?`, ["aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", started.runId]);
+    await installIdleSession(taskId, 500);
+
+    // Guard 1: pending prompt blocks hibernation.
+    const reg = interactions.registerTmuxPrompt({
+      taskId,
+      runId: started.runId,
+      paneText: "Allow bash?",
+      choices: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }],
+      cursorIndex: 0,
+      nav: "vertical",
+      fingerprint: "fp-post-turn-guard",
+    });
+    pendingId = reg.id;
+    expect(await __testing.tryPostTurnHibernateForTest(taskId)).toBe(false);
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+    interactions.answerTmuxPrompt(reg.id, { key: "__external__" });
+    pendingId = null;
+
+    // Guard 2: live tool shell blocks hibernation.
+    toolShells.__testing.setProbe(async (id) =>
+      id === taskId ? { toolShellPids: [99999], liveOutputIds: new Set(["b1"]) } : null,
+    );
+    expect(await __testing.tryPostTurnHibernateForTest(taskId)).toBe(false);
+    expect(claudeTmux.hasSessionState(taskId)).toBe(true);
+    toolShells.__testing.setProbe(null);
+
+    // Guard 3: scheduling a timer and sending a follow-up cancels the pending timer.
+    __testing.schedulePostTurnHibernateForTest(taskId, 10_000);
+    expect(__testing.hasPendingPostTurnHibernateForTest(taskId)).toBe(true);
+    await sendInput(started.runId, "keep going");
+    expect(__testing.hasPendingPostTurnHibernateForTest(taskId)).toBe(false);
+  } finally {
+    toolShells.__testing.setProbe(null);
+    if (pendingId) interactions.answerTmuxPrompt(pendingId, { key: "__external__" });
+    __testing.setPostTurnHibernateDelayMsForTest(prevDelay);
     claudeTmux.__forTest.uninstallSession(taskId);
     db.run(`DELETE FROM tasks WHERE id = ?`, [taskId]);
   }

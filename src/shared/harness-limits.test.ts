@@ -42,12 +42,17 @@ describe("classifyHarnessLimitSignal", () => {
   });
 
   test("Codex 'try again at <time>' is parsed as the reset", () => {
+    // Pick a wall-clock hour 3 hours ahead so the test never lands inside the
+    // 1-hour "just passed → null" guard window (e.g. 15:00–15:59 UTC for 3:00 PM).
+    const targetHour24 = (new Date().getHours() + 3) % 24;
+    const hour12 = targetHour24 % 12 === 0 ? 12 : targetHour24 % 12;
+    const ampm = targetHour24 >= 12 ? "PM" : "AM";
     const signal = classifyHarnessLimitSignal("codex", {
-      text: "You've hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at 3:00 PM.",
+      text: `You've hit your usage limit. Upgrade to Plus to continue using Codex (https://chatgpt.com/explore/plus), or try again at ${hour12}:00 ${ampm}.`,
     });
     expect(signal?.resetAtMs).not.toBeNull();
     const at = new Date(signal!.resetAtMs!);
-    expect(at.getHours()).toBe(15);
+    expect(at.getHours()).toBe(targetHour24);
     expect(at.getMinutes()).toBe(0);
     expect(signal!.resetAtMs! - Date.now()).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
     // No time → no reset (the caller uses its default backoff).

@@ -699,7 +699,7 @@ test("tmux card: a refusal exits nonzero and stops before the next card; an in-f
     expect(outputs.some((l) => l.includes("already being answered elsewhere"))).toBe(true);
     expect(outputs.some((l) => l.includes("the prompt changed"))).toBe(false);
   } finally {
-    process.exitCode = savedExit;
+    process.exitCode = savedExit ?? 0;
   }
 });
 
@@ -732,7 +732,7 @@ test("tmux card: a 409 says the prompt changed and a 400 on a code never echoes 
   expect(outputs.some((l) => l.includes("the code must be a single line"))).toBe(true);
   expect(outputs.join("\n")).not.toContain("secret-value");
   expect(process.exitCode).toBe(1);
-  process.exitCode = savedExit;
+  process.exitCode = savedExit ?? 0;
 });
 
 test("tmux card: pane text is printed through the terminal-text escaper and a held card says so", async () => {

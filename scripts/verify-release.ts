@@ -187,7 +187,7 @@ export async function verifyBackgroundLayout(app: string): Promise<LayoutCheck[]
 
 /** Where the key helper lives in the inner bundle: with the other nested helpers, never in Contents/MacOS (electrobun would re-sign it). */
 const KEYHELPER_REL = "Contents/Resources/app/bin/AgetorKeyHelper.app";
-const KEYHELPER_GROUP_SUFFIX = "sh.alamops.agetor.keyhelper";
+const KEYHELPER_GROUP_SUFFIX = "dev.agetor.mac.keyhelper";
 
 type RunFn = (cmd: string[]) => Promise<{ code: number; out: string }>;
 

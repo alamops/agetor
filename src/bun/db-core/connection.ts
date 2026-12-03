@@ -7,6 +7,10 @@ import type { Database } from "bun:sqlite";
 export const SQLITE_CACHE_KIB = 65_536;
 /** Most of the database file SQLite reads through a memory map (256 MiB). */
 export const DB_MMAP_SIZE_BYTES = 256 * 1024 * 1024;
+/** Cap the retained `-wal` file size after checkpoints (64 MiB) so a large
+ *  retention pass or burst doesn't leave a multi-GB `-wal` file pinned on disk
+ *  until clean shutdown or manual Compact. */
+export const DB_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 
 export function applyConnectionPragmas(conn: Database, busyTimeoutMs = 5000): void {
   conn.exec("PRAGMA journal_mode = WAL;");
@@ -21,6 +25,7 @@ export function applyConnectionPragmas(conn: Database, busyTimeoutMs = 5000): vo
   // up is that a kernel panic mid-stream may roll back the final commit(s).
   conn.exec("PRAGMA synchronous = NORMAL;");
   conn.exec("PRAGMA foreign_keys = ON;");
+  conn.exec(`PRAGMA journal_size_limit = ${DB_JOURNAL_SIZE_LIMIT_BYTES};`);
   // 64 MiB page cache (negative = KiB) instead of SQLite's 2 MiB default, and a
   // 256 MiB memory map: the board's projection and the run-events reads stay in
   // memory instead of re-reading pages (docs/architecture/persistence.md). The

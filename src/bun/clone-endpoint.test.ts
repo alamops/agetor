@@ -17,7 +17,10 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.AGETOR_API_PORT = "4437";
 // The auto-created ELI5 task is started for real — route it into the fake
 // claude driver so no tmux session or claude binary is involved.
+const savedClaudeDriver = process.env.AGETOR_CLAUDE_DRIVER;
+const savedClaudeBin = process.env.AGETOR_CLAUDE_BIN;
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
+process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 
 const BASE = "http://127.0.0.1:4437";
 
@@ -97,6 +100,10 @@ beforeAll(async () => {
 
 afterAll(() => {
   delete process.env.AGETOR_CLONE_SOURCE_OVERRIDE;
+  if (savedClaudeDriver === undefined) delete process.env.AGETOR_CLAUDE_DRIVER;
+  else process.env.AGETOR_CLAUDE_DRIVER = savedClaudeDriver;
+  if (savedClaudeBin === undefined) delete process.env.AGETOR_CLAUDE_BIN;
+  else process.env.AGETOR_CLAUDE_BIN = savedClaudeBin;
   if (savedSshBin === undefined) delete process.env.AGETOR_SSH_BIN;
   else process.env.AGETOR_SSH_BIN = savedSshBin;
   clearApiHostCacheForTest?.();

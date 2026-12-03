@@ -24,8 +24,21 @@ export function useNowTicker(active: boolean, resetKey?: unknown): number {
   useEffect(() => {
     setNow(Date.now());
     if (!active) return;
-    const id = setInterval(() => setNow(Date.now()), 1000);
-    return () => clearInterval(id);
+    const id = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) setNow(Date.now());
+    }, 1000);
+    const onVisible = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisible);
+    }
+    return () => {
+      clearInterval(id);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisible);
+      }
+    };
   }, [active, resetKey]);
   return now;
 }

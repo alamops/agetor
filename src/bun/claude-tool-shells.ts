@@ -141,9 +141,11 @@ export async function probeToolShellsOfPid(claudePid: number): Promise<ToolShell
   const toolShellPids = children.filter((r) => isToolShellCommand(r.command)).map((r) => r.pid);
   let liveOutputIds = new Set<string>();
   if (children.length > 0) {
-    // `-a` ANDs the selections; `-w` drops warnings; `-F n` prints one
-    // `n<path>` record per open file.
-    const lsof = await runBounded([lsofBin, "-w", "-a", "-p", children.map((r) => r.pid).join(","), "-F", "n"]);
+    // `-a` ANDs the selections; `-w` drops warnings; `-d 1,2` restricts to
+    // stdout/stderr (where Claude redirects `tasks/<id>.output`), avoiding
+    // scanning hundreds of sockets, dylibs and open files on MCP servers;
+    // `-F n` prints one `n<path>` record per open file.
+    const lsof = await runBounded([lsofBin, "-w", "-a", "-d", "1,2", "-p", children.map((r) => r.pid).join(","), "-F", "n"]);
     liveOutputIds = parseLsofTaskOutputs(lsof.stdout);
   }
   return { toolShellPids, liveOutputIds };
