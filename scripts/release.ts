@@ -112,7 +112,7 @@ async function preflight(): Promise<void> {
   const profile = process.env.AGETOR_KEYHELPER_PROFILE;
   if (!profile) {
     fail(
-      "AGETOR_KEYHELPER_PROFILE is not set — point it at the Developer ID .provisionprofile for sh.alamops.agetor.keyhelper "
+      "AGETOR_KEYHELPER_PROFILE is not set — point it at the Developer ID .provisionprofile for dev.agetor.mac.keyhelper "
         + "(created in the Apple Developer portal, kept outside the repo) in .env.local. See docs/architecture/remote-gateway.md § Release.",
     );
   }

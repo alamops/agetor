@@ -7,9 +7,9 @@ import Security
 /// fallback (grill D3): when the entitlement or the Secure Enclave is missing, the helper answers `keychain-unavailable` or
 /// `no-secure-enclave` and pairing is refused.
 enum Keychain {
-    static let coreService = "sh.alamops.agetor.keyhelper.core-key"
-    static let registryService = "sh.alamops.agetor.keyhelper.registry-key"
-    static let listService = "sh.alamops.agetor.keyhelper.lists"
+    static let coreService = "dev.agetor.mac.keyhelper.core-key"
+    static let registryService = "dev.agetor.mac.keyhelper.registry-key"
+    static let listService = "dev.agetor.mac.keyhelper.lists"
 
     private static func query(_ service: String, _ account: String) -> [String: Any] {
         [

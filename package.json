@@ -24,7 +24,7 @@
     "build:stable:steps": "bun run vendor:tmux && bun run vendor:notifier && bun run vendor:keyhelper && bun run vendor:disclaim && bun run vendor:login-item && bun run vendor:daemon && bun run verify:vendor && vite build && electrobun build --env=stable && bun scripts/rename-dmg.ts",
     "build:cli": "bun scripts/build-cli.ts",
     "release": "bun scripts/release.ts",
-    "release:build-only": "bun run build:stable && bun scripts/verify-release.ts",
+    "release:build-only": "AGETOR_KEYHELPER_REQUIRE_PROFILE=1 bun run build:stable && bun scripts/verify-release.ts",
     "release:upload-only": "bun scripts/upload-release.ts",
     "lint:async": "node --max-old-space-size=4096 node_modules/eslint/bin/eslint.js --no-warn-ignored -c eslint.config.js \"src/bun/**/*.ts\" \"src/cli/**/*.{ts,tsx}\" \"src/shared/**/*.ts\" \"packages/remote-protocol/src/**/*.ts\"",
     "measure:core": "bun scripts/measure-core-responsiveness.ts",
