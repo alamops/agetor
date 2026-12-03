@@ -15518,15 +15518,33 @@ export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
       // `ps` unreadable) keeps the clock-only decision.
       if (hasLiveToolShells(await probeClaudeToolShells(taskId))) continue;
 
-      // Re-check immediately before the kill against a fresh row — closes
-      // the window between the idle check above (which may itself have
-      // awaited a yield or a tmux probe) and the kill below.
+      // Re-check immediately before the kill against a fresh row AND a fresh
+      // keyed tmux activity probe — closes the window between the batched
+      // discovery snapshot above (and the yields/tool-shell probe) and the
+      // kill below, protecting attached terminals for BOTH in-memory and
+      // non-in-memory sessions.
+      const freshActivity = await probeSessionActivity(taskId);
+      if (freshActivity?.attached) continue;
+      const freshNow = Date.now();
+      const freshIdleInfo = sessionIdleInfo(taskId);
+      if (!freshIdleInfo) {
+        if (!freshActivity) continue;
+        const freshTmuxIdleMs = freshNow - freshActivity.activityAt;
+        if (reason === "idle" && freshTmuxIdleMs < IDLE_SESSION_REAP_MS) continue;
+        if (reason === "lru" && freshTmuxIdleMs < WARM_IDLE_MIN_AGE_MS) continue;
+      }
+
       const freshSnap = await readTaskSnapshot(taskId);
       if (!isReapable(freshSnap)) continue;
       const fresh = freshSnap.task;
+      if (!freshIdleInfo) {
+        const freshDbIdleMs = freshNow - fresh.updatedAt;
+        if (reason === "idle" && freshDbIdleMs < IDLE_SESSION_REAP_MS) continue;
+      }
 
       cancelPostTurnHibernate(taskId);
-      await dropSession(taskId);
+      const dropped = await dropSession(taskId, { skipIfAttached: true });
+      if (!dropped) continue;
       reaped.push(taskId);
 
       const recent = (await runs.listForTask(taskId))[0];
@@ -15650,16 +15668,20 @@ async function tryPostTurnHibernate(taskId: string): Promise<boolean> {
     const savedSessionId = await lastSessionIdForTask(task, "claude_session_id");
     if (!savedSessionId) return false;
 
-    // Do not tear down a session a user is actively attached to (Terminal.app
-    // or Companion phone terminal). `reapIdleSessions` will catch it after detach.
-    const activity = await probeSessionActivity(taskId);
-    if (activity?.attached) return false;
-
     // Do not kill background commands/tests running under Claude's pane.
     if (hasLiveToolShells(await probeClaudeToolShells(taskId))) return false;
 
-    // Final re-check immediately before dropping the session to close any race
-    // across the awaits above.
+    // Do not tear down a session a user is actively attached to (Terminal.app
+    // or Companion phone terminal). Checked right before the final snapshot +
+    // atomic unattached kill (`dropSession(..., { skipIfAttached: true })`).
+    const activity = await probeSessionActivity(taskId);
+    if (activity?.attached) return false;
+
+    const freshSnap = await readTaskSnapshot(taskId);
+    const fresh = freshSnap.task;
+    // Final synchronous re-check AFTER every await, immediately before
+    // `dropSession`, so a follow-up claim (`startingTaskIds`) or state flip
+    // that landed during `readTaskSnapshot` prevents hibernation.
     if (
       launchesFrozenFlag
       || deletingTaskIds.has(taskId)
@@ -15669,13 +15691,7 @@ async function tryPostTurnHibernate(taskId: string): Promise<boolean> {
       || accountSwitchTaskIds.has(taskId)
       || swapWindowTaskIds.has(taskId)
       || harnessRetriesInFlight.has(taskId)
-    ) {
-      return false;
-    }
-    const freshSnap = await readTaskSnapshot(taskId);
-    const fresh = freshSnap.task;
-    if (
-      !fresh
+      || !fresh
       || fresh.archivedAt != null
       || (fresh.runId && active.has(fresh.runId))
       || freshSnap.held
@@ -15685,7 +15701,8 @@ async function tryPostTurnHibernate(taskId: string): Promise<boolean> {
       return false;
     }
 
-    await dropSession(taskId);
+    const dropped = await dropSession(taskId, { skipIfAttached: true });
+    if (!dropped) return false;
 
     const recent = (await runs.listForTask(taskId))[0];
     if (recent) {

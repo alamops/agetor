@@ -470,7 +470,7 @@ export const CLAUDE_LOGIN_HINT =
 
 type ClaudeAuthResult = { loggedIn: boolean | null; authHelp: string | null };
 const CLAUDE_AUTH_UNKNOWN: ClaudeAuthResult = { loggedIn: null, authHelp: null };
-const claudeAuthCache = new Map<string, { value: ClaudeAuthResult; expiresAt: number }>();
+const claudeAuthCache = new Map<string, { value: ClaudeAuthResult; expiresAt: number; enabled: boolean }>();
 /** Per-key probe generation: only the latest probe started for a key may write
  *  its answer back, so a slow older probe can never overwrite a newer one. */
 const claudeAuthProbeGen = new Map<string, number>();
@@ -577,15 +577,16 @@ async function getCachedClaudeAuth(
   opts: { freshAuth?: boolean } | undefined,
 ): Promise<ClaudeAuthResult> {
   const key = claudeAuthKey(harness, path, env);
+  const enabled = harness.enabled !== false;
   if (!opts?.freshAuth) {
     const cached = claudeAuthCache.get(key);
-    if (cached && cached.expiresAt > Date.now()) return cached.value;
+    if (cached && cached.expiresAt > Date.now() && cached.enabled === enabled) return cached.value;
   }
   const gen = (claudeAuthProbeGen.get(key) ?? 0) + 1;
   claudeAuthProbeGen.set(key, gen);
   const value = await probeClaudeAuth(harness, path, env);
   if (claudeAuthProbeGen.get(key) === gen) {
-    claudeAuthCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness) });
+    claudeAuthCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness), enabled });
   }
   return value;
 }
@@ -600,7 +601,10 @@ export function peekClaudeLoggedIn(harness: Harness): boolean | null {
   const path = resolveBinPath(resolveBin(harness));
   if (!path) return null;
   const cached = claudeAuthCache.get(claudeAuthKey(harness, path, probeEnvFor(harness)));
-  return cached && cached.expiresAt > Date.now() ? cached.value.loggedIn : null;
+  const enabled = harness.enabled !== false;
+  return cached && cached.expiresAt > Date.now() && cached.enabled === enabled
+    ? cached.value.loggedIn
+    : null;
 }
 
 /**
@@ -642,7 +646,7 @@ export async function refreshClaudeAuth(
  */
 const versionCache = new Map<string, { value: string; expiresAt: number; statKey: string; envKey: string }>();
 const versionInFlight = new Map<string, Promise<string | null>>();
-const helpCache = new Map<string, { value: string | null; expiresAt: number; statKey: string }>();
+const helpCache = new Map<string, { value: string; expiresAt: number; statKey: string }>();
 const helpInFlight = new Map<string, Promise<string | null>>();
 
 /**
@@ -710,7 +714,11 @@ async function getCachedHelp(
   if (existing) return existing;
   const p = (async () => {
     const value = await probeHelp(binPath, env);
-    helpCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness), statKey });
+    // Never cache failed/timed-out (null or empty) help probes so checkHarness
+    // retries on the next call instead of sticking on a transient failure.
+    if (value !== null && value.length > 0) {
+      helpCache.set(key, { value, expiresAt: Date.now() + probeTtlFor(harness), statKey });
+    }
     return value;
   })().finally(() => {
     helpInFlight.delete(flightKey);

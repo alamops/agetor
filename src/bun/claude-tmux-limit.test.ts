@@ -530,7 +530,7 @@ describe("claude pane usage-limit notice", () => {
     }
   });
 
-  test("scrapeOnce skips captureScrapePane while claude is actively writing JSONL and no prompt/card/slash is live", async () => {
+  test("scrapeOnce skips captureScrapePane while claude is actively writing JSONL and resets pending stability streaks", async () => {
     let captures = 0;
     previousCapture = __forTest.setCaptureScrapePane(async () => {
       captures++;
@@ -538,9 +538,13 @@ describe("claude pane usage-limit notice", () => {
     });
     const { state } = paneState("t-skip-writing", true);
     state.lastJsonlAppendAt = Date.now();
+    state.scrapeLastFingerprint = "prior-fp";
+    state.scrapeUnparsableStreak = 2;
     try {
       await __forTest.scrapeOnce(state);
       expect(captures).toBe(0);
+      expect(state.scrapeLastFingerprint).toBeNull();
+      expect(state.scrapeUnparsableStreak).toBe(0);
     } finally {
       __forTest.uninstallSession("t-skip-writing");
     }

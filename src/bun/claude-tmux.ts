@@ -1709,6 +1709,10 @@ interface RunResult {
   ok: boolean;
   stdout: string;
   stderr: string;
+  /** Set by the control-mode path when a mutation (`paste-buffer`,
+   *  `send-keys`, …) was written but its acknowledgement was lost: the
+   *  outcome is unknown, so callers must not replay it (see tmux-control.ts). */
+  unacknowledged?: boolean;
 }
 
 /** Run a one-shot tmux command. Never throws — callers check `ok`. Always
@@ -8307,6 +8311,8 @@ async function scrapeOnce(state: SessionState): Promise<void> {
     && state.askCardId === null
     && state.pendingSlashToken === null
   ) {
+    state.scrapeLastFingerprint = null;
+    state.scrapeUnparsableStreak = 0;
     state.scrapeIdleSettleStreak = 0;
     state.scrapeBackgroundViewStreak = 0;
     return;
@@ -8314,15 +8320,17 @@ async function scrapeOnce(state: SessionState): Promise<void> {
 
   // Idle control-mode fast skip: when this tick is an idle scrape on the real
   // tmux pane (not a test-injected capturer), we already have a baseline
-  // capture, nothing is pending, and tmux's `window_activity` proves zero
-  // bytes have been written to the pane since at least 2 seconds before our
-  // last capture (avoiding 1-second timestamp-granularity races), skip
-  // `capture-pane` altogether.
+  // capture, nothing is pending or awaiting stability confirmation, and tmux's
+  // `window_activity` proves zero bytes have been written to the pane since at
+  // least 2 seconds before our last capture (avoiding 1-second granularity
+  // races), skip `capture-pane` altogether.
   if (
     tick.stampIdle
     && captureScrapePane === defaultCaptureScrapePane
     && state.scrapeLastPaneText !== null
     && state.scrapeLastCapturedAtSec > 0
+    && state.scrapeLastFingerprint === null
+    && state.scrapeUnparsableStreak === 0
     && pendingPrompts.length === 0
     && state.askCardId === null
     && state.pendingSlashToken === null
@@ -8333,13 +8341,17 @@ async function scrapeOnce(state: SessionState): Promise<void> {
     }
   }
 
+  // Record timestamp BEFORE issuing `capture-pane` and assign it only if the
+  // capture succeeds, so writes occurring during or after the capture second
+  // can never be mistakenly treated as older than the snapshot.
+  const captureStartedAtSec = Math.floor(Date.now() / 1000);
   const cap = await captureScrapePane(state);
   if (!cap.ok) {
     // Session vanished — let `disposeSessionState` clean us up the next
     // time the orchestrator notices. Don't churn here.
     return;
   }
-  state.scrapeLastCapturedAtSec = Math.floor(Date.now() / 1000);
+  state.scrapeLastCapturedAtSec = captureStartedAtSec;
   const lines = cap.stdout.split("\n");
   const tailLines = lines.slice(Math.max(0, lines.length - SCRAPE_TAIL_LINES));
   // Masked once, before any matcher cuts its card window out of it: a typed
@@ -11804,11 +11816,42 @@ export function cycleToMode(taskId: string, targetAgetorMode: string): Promise<C
   return run;
 }
 
+/** Kill a task's tmux session ONLY if no terminal client is currently attached
+ *  to it. Uses tmux's server-side format `if-shell -F` (no shell spawned) so
+ *  the `session_attached == 0` check and `kill-session` execute atomically
+ *  inside the tmux server, closing any race between probing and killing.
+ *  Returns `false` if the session stayed alive because a client attached. */
+export async function killTaskSessionIfUnattached(taskId: string): Promise<boolean> {
+  const before = await probeSessionActivity(taskId);
+  if (before?.attached) return false;
+  const name = sessionNameFor(taskId);
+  await tmux([
+    "if-shell", "-F", "-t", `=${name}:`,
+    "#{==:#{session_attached},0}",
+    `kill-session -t =${name}`,
+  ]);
+  // Only a session that is actually gone counts as killed: one still listed
+  // (attached, or unattached because the kill itself failed) keeps its
+  // in-memory state so the next sweep can retry.
+  const after = await probeSessionActivity(taskId);
+  return after === null;
+}
+
 /**
  * Tear down per-task state for `taskId` and kill the tmux session. Used by
- * deleteTask and reconcileOrphans.
+ * deleteTask, reconcileOrphans, and hibernation. When `opts.skipIfAttached`
+ * is true (hibernation / idle reaping), the kill is conditional on the session
+ * still being unattached so an attached user terminal can never be killed;
+ * returns `false` (leaving in-memory state intact) if a client is attached.
  */
-export async function dropSession(taskId: string): Promise<void> {
+export async function dropSession(
+  taskId: string,
+  opts?: { skipIfAttached?: boolean },
+): Promise<boolean> {
+  if (opts?.skipIfAttached) {
+    const killed = await killTaskSessionIfUnattached(taskId);
+    if (!killed) return false;
+  }
   const state = sessions.get(taskId);
   if (state) {
     // `orphanSubagents: true` — this task's session is being torn down for
@@ -11824,7 +11867,10 @@ export async function dropSession(taskId: string): Promise<void> {
     detachWatcherFor(taskId);
     await orphanRunningSubagents(taskId);
   }
-  await killTaskSession(taskId);
+  if (!opts?.skipIfAttached) {
+    await killTaskSession(taskId);
+  }
+  return true;
 }
 
 /**

@@ -70,6 +70,7 @@ async function runProbe(
   let proc: Subprocess<"ignore", "pipe", "ignore"> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let killTimer: ReturnType<typeof setTimeout> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
     // coreSpawn: the probed CLI (or anything earlier on PATH) is
     // agent-plantable, so it must not inherit Agetor's macOS identity (P2/P3).
@@ -79,6 +80,32 @@ async function runProbe(
       stderr: "ignore",
       ...(env ? { env: { ...process.env, ...env } } : {}),
     }) as Subprocess<"ignore", "pipe", "ignore">;
+    reader = proc.stdout.getReader();
+    const readStdout = async (): Promise<string> => {
+      const decoder = new TextDecoder();
+      let out = "";
+      try {
+        while (true) {
+          const { done, value } = await reader!.read();
+          if (done) break;
+          if (value) out += decoder.decode(value, { stream: true });
+        }
+        out += decoder.decode();
+        return out;
+      } catch {
+        return out;
+      } finally {
+        try { reader?.releaseLock(); } catch { /* already released */ }
+      }
+    };
+    // Clear SIGKILL escalation only once the child actually exits (never in
+    // `finally` on timeout, which would cancel escalation before it fires).
+    void proc.exited.finally(() => {
+      if (killTimer) {
+        clearTimeout(killTimer);
+        killTimer = undefined;
+      }
+    });
     let timedOut = false;
     const timeoutPromise = new Promise<null>((resolve) => {
       timer = setTimeout(() => {
@@ -86,26 +113,35 @@ async function runProbe(
         try { proc?.kill(); } catch { /* already exited */ }
         // Escalate to SIGKILL if the child ignores SIGTERM so periodic
         // discovery never leaves hung Node/CLI processes behind.
-        killTimer = setTimeout(() => {
-          try { proc?.kill("SIGKILL"); } catch { /* already exited */ }
-        }, 500);
-        killTimer.unref?.();
-        try { void proc?.stdout.cancel(); } catch { /* already locked/closed */ }
+        // Arm only while the child is still running: if it already exited
+        // (a grandchild holding stdout kept the read open), `proc.exited`'s
+        // cleanup has run and nothing would clear this timer.
+        if (proc?.exitCode === null && proc.signalCode === null) {
+          killTimer = setTimeout(() => {
+            killTimer = undefined;
+            try { proc?.kill("SIGKILL"); } catch { /* already exited */ }
+          }, 500);
+          killTimer.unref?.();
+        }
+        void reader?.cancel().catch(() => {});
         resolve(null);
       }, timeoutMs);
     });
     const completed = Promise.all([
-      new Response(proc.stdout).text(),
+      readStdout(),
       proc.exited,
     ]).then(([stdout, code]) => ({ stdout, code }));
+    // Prevent an unhandled rejection if `completed` settles after timeout.
+    void completed.catch(() => {});
     const res = await Promise.race([completed, timeoutPromise]);
     if (timedOut || res === null) return { ok: false, stdout: "" };
     return { ok: res.code === 0, stdout: res.stdout };
   } catch {
+    void reader?.cancel().catch(() => {});
+    try { reader?.releaseLock(); } catch { /* already released */ }
     return { ok: false, stdout: "" };
   } finally {
     if (timer) clearTimeout(timer);
-    if (killTimer) clearTimeout(killTimer);
   }
 }
 

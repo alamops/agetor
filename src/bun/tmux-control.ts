@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import path from "node:path";
-import { coreSpawn } from "./core-spawn.ts";
+import { coreSpawn, coreSpawnSync } from "./core-spawn.ts";
 import {
   registerTmuxServerLiveHook,
   registerTmuxSourceChangeHook,
@@ -54,7 +54,8 @@ const RECONNECT_BACKOFF_MS = 10_000;
  *  sessions (one zero-fork `list-panes -a` shared by every task). */
 const WINDOW_ACTIVITY_TTL_MS = 1_500;
 
-/** Commands that must stay on one-shot `coreSpawn` (lifecycle / stdin / huge argv). */
+/** Commands that must stay on one-shot `coreSpawn` (lifecycle / stdin / huge argv /
+ *  multi-block control commands like `if-shell`). */
 const DISALLOWED_CONTROL_COMMANDS = new Set([
   "new-session",
   "new",
@@ -69,17 +70,48 @@ const DISALLOWED_CONTROL_COMMANDS = new Set([
   "kill-server",
   "start-server",
   "start",
+  "if-shell",
+  "if",
+]);
+
+/** Read-only commands safe to automatically replay via one-shot `coreSpawn` if
+ *  the control pipe disconnects or times out after the command was written.
+ *  Mutations (e.g. `send-keys`, `paste-buffer`, `set-buffer`, `delete-buffer`,
+ *  `kill-session`) MUST NOT be replayed on lost acknowledgement. */
+const SAFE_RETRY_CONTROL_COMMANDS = new Set([
+  "has-session",
+  "has",
+  "list-sessions",
+  "ls",
+  "list-panes",
+  "lsp",
+  "capture-pane",
+  "capturep",
+  "show-buffer",
+  "showb",
+  "display-message",
+  "display",
+  "list-buffers",
+  "lsb",
 ]);
 
 export interface TmuxControlResult {
   ok: boolean;
   stdout: string;
   stderr: string;
+  /** True when a non-read-only command was already written to the control pipe
+   *  before the connection closed or timed out — outcome is unknown and callers
+   *  must NOT blindly replay the mutation. */
+  unacknowledged?: boolean;
+  /** True when the control-mode attempt hit the caller's deadline/timeout. */
+  timedOut?: boolean;
 }
 
 export interface TmuxControlRunOptions {
   stdinText?: string;
   timeoutMs?: number;
+  /** Absolute epoch-ms deadline shared across connect + command execution. */
+  deadlineMs?: number;
 }
 
 /**
@@ -116,8 +148,19 @@ export function formatTmuxControlCommand(args: readonly string[]): string | null
   if (args.length === 0) return null;
   const cmd = args[0]!;
   if (DISALLOWED_CONTROL_COMMANDS.has(cmd)) return null;
+  const isSendKeys = cmd === "send-keys" || cmd === "send";
   const quoted: string[] = [];
-  for (const arg of args) {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    // Reject tmux command-chain separators (`;` or `\;` as standalone argv tokens):
+    // a chained command emits multiple `%begin`/`%end` blocks and would desync
+    // the 1-response-per-request FIFO queue.
+    if (arg === ";" || arg === "\\;") return null;
+    // `escapeTypedTrailingSemicolon` in claude-tmux escapes a trailing `;` as
+    // `\;` for tmux's argv parser, which strips one `\` before trailing `;`.
+    // Inside control-mode single quotes `\;` would be sent literally, breaking
+    // typed answers ending in `;` — keep those rare calls on the one-shot path.
+    if (isSendKeys && arg.endsWith("\\;")) return null;
     const q = quoteTmuxArg(arg);
     if (q === null) return null;
     quoted.push(q);
@@ -230,10 +273,35 @@ export class TmuxControlParser {
 const binEligibilityCache = new Map<string, { mtimeMs: number; size: number; ok: boolean }>();
 
 /**
- * True when `bin` looks like a real compiled `tmux` binary suitable for `-C`
- * control mode. Skips fake shell/bun scripts (`#!`) and non-tmux shims (like
- * `/bin/echo`) used in unit tests without spawning them, so test logs and fake
- * stdout contracts remain completely untouched.
+ * Parse `tmux -V` (e.g. `"tmux 3.6a"`, `"tmux next-3.7"`) to check whether the
+ * installed binary supports `-N` (no-start server flag, added in tmux 3.2).
+ * Only used for compiled `tmux` binaries so fake test scripts are never spawned.
+ */
+function supportsNoStartFlag(resolvedBin: string): boolean {
+  try {
+    const res = coreSpawnSync(resolvedBin, ["-V"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      env: tmuxEnv(resolvedBin),
+    });
+    if (res.status !== 0) return false;
+    const text = String(res.stdout ?? "").trim();
+    const match = /(\d+)\.(\d+)/.exec(text);
+    if (!match) return false;
+    const major = Number(match[1]);
+    const minor = Number(match[2]);
+    return major > 3 || (major === 3 && minor >= 2);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * True when `bin` looks like a real compiled `tmux` binary (version >= 3.2,
+ * supporting `-N` no-start) suitable for `-C` control mode. Skips fake
+ * shell/bun scripts (`#!`) and non-tmux shims (like `/bin/echo`) used in unit
+ * tests without spawning them, so test logs and fake stdout contracts remain
+ * completely untouched.
  *
  * Override via `AGETOR_TMUX_CONTROL_MODE=0` (disable) or `=1` (force enable).
  */
@@ -256,17 +324,19 @@ export function isControlModeEligible(bin: string): boolean {
       return cached.ok;
     }
     const fd = openSync(resolved, "r");
+    let isCompiled = false;
     try {
       const header = Buffer.alloc(2);
       const n = readSync(fd, header, 0, 2, 0);
       // Reject `#!` scripts (test fake scripts). Compiled Mach-O / ELF binaries
       // never start with `#!`.
-      const ok = n === 2 && !(header[0] === 0x23 && header[1] === 0x21);
-      binEligibilityCache.set(resolved, { mtimeMs: st.mtimeMs, size: st.size, ok });
-      return ok;
+      isCompiled = n === 2 && !(header[0] === 0x23 && header[1] === 0x21);
     } finally {
       closeSync(fd);
     }
+    const ok = isCompiled && supportsNoStartFlag(resolved);
+    binEligibilityCache.set(resolved, { mtimeMs: st.mtimeMs, size: st.size, ok });
+    return ok;
   } catch {
     return false;
   }
@@ -279,6 +349,9 @@ export function isControlModeEligible(bin: string): boolean {
 interface PendingCommand {
   resolve: (result: TmuxControlResult | null) => void;
   timer: ReturnType<typeof setTimeout> | null;
+  safeToRetry: boolean;
+  sent: boolean;
+  timedOut: boolean;
 }
 
 class TmuxControlConnection {
@@ -313,6 +386,10 @@ class TmuxControlConnection {
     return !this.closed && this.ready && this.proc !== null;
   }
 
+  isClosed(): boolean {
+    return this.closed;
+  }
+
   /** Known live-session status from push-synced `%sessions-changed` state,
    *  or `null` when control mode isn't ready / hasn't synced yet. */
   isSessionKnownAlive(sessionName: string): boolean | null {
@@ -326,26 +403,51 @@ class TmuxControlConnection {
     if (this.liveSessions) this.liveSessions.add(sessionName);
   }
 
-  /** Connect (single-flight). Returns true once the `-C` handshake succeeds. */
-  connect(): Promise<boolean> {
+  /** Connect (single-flight). Returns true once the `-C` handshake succeeds.
+   *  An optional `timeoutMs` bounds the caller's wait without truncating a
+   *  shared handshake started by another caller with a larger budget. */
+  connect(timeoutMs?: number): Promise<boolean> {
     if (this.closed) return Promise.resolve(false);
     if (this.ready) return Promise.resolve(true);
-    if (this.connectPromise) return this.connectPromise;
-
-    this.connectPromise = this.doConnect().finally(() => {
-      this.connectPromise = null;
+    if (!this.connectPromise) {
+      const handshakeTimeoutMs = timeoutMs !== undefined
+        ? Math.max(1, Math.min(CONNECT_TIMEOUT_MS, timeoutMs))
+        : CONNECT_TIMEOUT_MS;
+      this.connectPromise = this.doConnect(handshakeTimeoutMs).finally(() => {
+        this.connectPromise = null;
+      });
+    }
+    if (timeoutMs === undefined) return this.connectPromise;
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const t = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve(false);
+        }
+      }, Math.max(1, timeoutMs));
+      t.unref?.();
+      void this.connectPromise!.then((ok) => {
+        if (!settled) {
+          settled = true;
+          clearTimeout(t);
+          resolve(ok);
+        }
+      });
     });
-    return this.connectPromise;
   }
 
-  private async doConnect(): Promise<boolean> {
+  private async doConnect(handshakeTimeoutMs: number): Promise<boolean> {
     try {
       // Spawn via coreSpawn so disclaim + scrubbed tmuxEnv apply.
+      // `-N` (no-start, tmux >= 3.2) guarantees attaching the control client
+      // can NEVER start a new tmux server if the server died meanwhile.
       // `sleep 0.5` exits cleanly after 500ms while `remain-on-exit on` keeps
       // `_agetor-ctl` alive with ZERO child processes.
       const proc = coreSpawn(
         [
           this.bin,
+          "-N",
           ...this.socketArgs,
           "-C",
           "new-session", "-A", "-s", CONTROL_SESSION_NAME, "sleep 0.5",
@@ -372,7 +474,7 @@ class TmuxControlConnection {
 
       // Handshake: disable `%output` flood on the control session and wait for
       // tmux to echo the matching `flags === 1` `%end` response.
-      const res = await this.sendRaw("refresh-client -f no-output", CONNECT_TIMEOUT_MS, true);
+      const res = await this.sendRaw("refresh-client -f no-output", handshakeTimeoutMs, true, true);
       if (!res || !res.ok || this.closed) {
         this.teardown();
         return false;
@@ -450,7 +552,7 @@ class TmuxControlConnection {
     try {
       do {
         this.sessionRefreshPending = false;
-        const res = await this.sendRaw("list-sessions -F '#{session_name}'", 2_000, false);
+        const res = await this.sendRaw("list-sessions -F '#{session_name}'", 2_000, false, true);
         if (!res || !res.ok || this.closed) break;
         const next = new Set<string>();
         for (const raw of res.stdout.split("\n")) {
@@ -492,6 +594,7 @@ class TmuxControlConnection {
       "list-panes -a -F '#{session_name}\t#{window_activity}'",
       2_000,
       false,
+      true,
     );
     if (!res || !res.ok) return null;
     const map = new Map<string, number>();
@@ -512,24 +615,39 @@ class TmuxControlConnection {
   }
 
   /** Run a pre-formatted control-mode command line over stdin. Returns `null`
-   *  if the connection broke or timed out so callers can fall back cleanly. */
-  sendCommand(line: string, timeoutMs?: number): Promise<TmuxControlResult | null> {
+   *  when the command was not sent or is read-only and the connection broke
+   *  (safe for callers to fall back to one-shot `coreSpawn`), or an
+   *  `{ ok: false, unacknowledged: true }` result when a mutating command was
+   *  already written before the pipe broke so callers never replay it. */
+  sendCommand(
+    line: string,
+    safeToRetry: boolean,
+    timeoutMs?: number,
+  ): Promise<TmuxControlResult | null> {
     if (!this.isAlive()) return Promise.resolve(null);
-    return this.sendRaw(line, timeoutMs, false);
+    return this.sendRaw(line, timeoutMs, false, safeToRetry);
   }
 
   private sendRaw(
     line: string,
     timeoutMs: number | undefined,
     allowBeforeReady: boolean,
+    safeToRetry: boolean,
   ): Promise<TmuxControlResult | null> {
     if (this.closed || !this.proc || (!this.ready && !allowBeforeReady)) {
       return Promise.resolve(null);
     }
     return new Promise<TmuxControlResult | null>((resolve) => {
-      const entry: PendingCommand = { resolve, timer: null };
+      const entry: PendingCommand = {
+        resolve,
+        timer: null,
+        safeToRetry,
+        sent: false,
+        timedOut: false,
+      };
       if (timeoutMs !== undefined && timeoutMs > 0) {
         entry.timer = setTimeout(() => {
+          entry.timedOut = true;
           // A wedged command desyncs the FIFO queue if we leave the pipe open,
           // so tear down this connection and let the caller handle timeout/fallback.
           this.teardown();
@@ -540,7 +658,10 @@ class TmuxControlConnection {
       try {
         void this.proc!.stdin.write(`${line}\n`);
         void this.proc!.stdin.flush();
+        entry.sent = true;
       } catch {
+        // Write failed synchronously before bytes left for tmux: `entry.sent`
+        // remains `false`, so teardown resolves `null` (safe to fall back).
         this.teardown();
       }
     });
@@ -555,7 +676,7 @@ class TmuxControlConnection {
       try {
         let shouldKillCtl = false;
         if (opts.killControlIfSole) {
-          const res = await this.sendRaw("list-sessions -F '#{session_name}'", 500, false);
+          const res = await this.sendRaw("list-sessions -F '#{session_name}'", 500, false, true);
           if (res && res.ok) {
             const others = res.stdout
               .split("\n")
@@ -597,7 +718,22 @@ class TmuxControlConnection {
     this.queue = [];
     for (const item of pending) {
       if (item.timer) clearTimeout(item.timer);
-      item.resolve(null);
+      if (item.sent && !item.safeToRetry) {
+        // Mutation was already written to stdin before the pipe dropped or
+        // timed out: outcome is unknown, so surface a non-null error instead
+        // of `null` so callers do NOT replay `send-keys` / `paste-buffer`.
+        item.resolve({
+          ok: false,
+          stdout: "",
+          stderr: item.timedOut
+            ? "tmux control command timed out before acknowledgement (it may already have run; not retried)"
+            : "tmux control connection lost before command acknowledgement (it may already have run; not retried)",
+          unacknowledged: true,
+          ...(item.timedOut ? { timedOut: true } : {}),
+        });
+      } else {
+        item.resolve(null);
+      }
     }
     const proc = this.proc;
     this.proc = null;
@@ -657,11 +793,23 @@ function handleSessionsSnapshot(prev: Set<string> | null, next: Set<string>): vo
   }
 }
 
+function recordConnectFailure(key: string): void {
+  backoffKey = key;
+  backoffUntil = Date.now() + RECONNECT_BACKOFF_MS;
+}
+
+function isBackedOff(key: string): boolean {
+  return backoffKey === key && Date.now() < backoffUntil;
+}
+
 /**
  * Inform the control-mode manager that a tmux server is currently alive on the
  * active `(bin, socket)` (e.g. after `new-session` or a successful one-shot
  * command). Optionally passes `createdSession` so `isSessionKnownAlive` knows
  * about it immediately before `%sessions-changed` round-trips.
+ *
+ * Deliberately preserves any active connect-failure backoff for `key` so a
+ * broken control handshake doesn't get re-attempted on every one-shot query.
  */
 export function notifyTmuxServerLive(createdSession?: string): void {
   const { key, bin, socketArgs } = currentTarget();
@@ -671,16 +819,13 @@ export function notifyTmuxServerLive(createdSession?: string): void {
     void stale.close({ killControlIfSole: true });
   }
   liveServerKey = key;
-  if (backoffKey === key) {
-    backoffKey = null;
-    backoffUntil = 0;
-  }
   if (createdSession && activeConn?.key === key) {
     activeConn.noteSessionCreated(createdSession);
   }
   // Eagerly warm up the control client in the background once we know a server
-  // exists, so even the first death-watch / scraper tick avoids forking.
-  if (!activeConn && isControlModeEligible(bin)) {
+  // exists (unless currently backed off after a handshake failure), so even the
+  // first death-watch / scraper tick avoids forking.
+  if (!activeConn && !isBackedOff(key) && isControlModeEligible(bin)) {
     const conn = new TmuxControlConnection(
       key,
       bin,
@@ -690,11 +835,12 @@ export function notifyTmuxServerLive(createdSession?: string): void {
     );
     activeConn = conn;
     void conn.connect().then((ok) => {
-      if (!ok && activeConn === conn) {
-        activeConn = null;
-        backoffKey = key;
-        backoffUntil = Date.now() + RECONNECT_BACKOFF_MS;
-      } else if (ok && createdSession && activeConn === conn) {
+      if (!ok) {
+        if (activeConn === conn) activeConn = null;
+        // Always record backoff against the attempted target even when
+        // `teardown()` already cleared `activeConn` before this `.then` ran.
+        recordConnectFailure(key);
+      } else if (createdSession && activeConn === conn) {
         conn.noteSessionCreated(createdSession);
       }
     });
@@ -705,7 +851,9 @@ export function notifyTmuxServerLive(createdSession?: string): void {
  * Execute a tmux command through the persistent control-mode client if
  * available and eligible. Returns `null` whenever the caller should fall back
  * to one-shot `coreSpawn` (ineligible command/binary, no live server yet,
- * backoff, or pipe disconnect).
+ * backoff, or pipe disconnect on a read-only/unsent command). Returns a
+ * non-null `{ ok: false, unacknowledged: true }` result if a mutating command
+ * was already sent when the pipe broke, preventing duplicate replay.
  */
 export async function runViaTmuxControlClient(
   args: readonly string[],
@@ -718,6 +866,14 @@ export async function runViaTmuxControlClient(
   const { key, bin, socketArgs } = currentTarget();
   if (!isControlModeEligible(bin)) return null;
 
+  const deadline = opts.deadlineMs !== undefined
+    ? opts.deadlineMs
+    : opts.timeoutMs !== undefined
+      ? Date.now() + opts.timeoutMs
+      : undefined;
+  const remainingMs = () => (deadline === undefined ? undefined : deadline - Date.now());
+  const safeToRetry = SAFE_RETRY_CONTROL_COMMANDS.has(args[0]!);
+
   // Binary or socket changed (e.g. user toggled bundled/system tmux, or a
   // test changed AGETOR_TMUX_SOCKET) — close the stale client cleanly.
   if (activeConn && activeConn.key !== key) {
@@ -728,12 +884,21 @@ export async function runViaTmuxControlClient(
 
   // Fast path: already connected.
   if (activeConn && activeConn.isAlive()) {
-    return activeConn.sendCommand(line, opts.timeoutMs);
+    const rem = remainingMs();
+    if (rem !== undefined && rem <= 0) {
+      return { ok: false, stdout: "", stderr: "tmux control command timed out", timedOut: true };
+    }
+    return activeConn.sendCommand(line, safeToRetry, rem);
   }
 
   // Never auto-start a tmux server if we have no evidence one is running.
   if (liveServerKey !== key) return null;
-  if (backoffKey === key && Date.now() < backoffUntil) return null;
+  if (isBackedOff(key)) return null;
+
+  const connectRem = remainingMs();
+  if (connectRem !== undefined && connectRem <= 0) {
+    return { ok: false, stdout: "", stderr: "tmux control connect timed out", timedOut: true };
+  }
 
   let conn = activeConn;
   if (!conn) {
@@ -747,14 +912,24 @@ export async function runViaTmuxControlClient(
     activeConn = conn;
   }
 
-  const ok = await conn.connect();
+  const ok = await conn.connect(connectRem);
   if (!ok) {
-    if (activeConn === conn) activeConn = null;
-    backoffKey = key;
-    backoffUntil = Date.now() + RECONNECT_BACKOFF_MS;
+    if (conn.isClosed()) {
+      if (activeConn === conn) activeConn = null;
+      recordConnectFailure(key);
+    }
+    const afterConnectRem = remainingMs();
+    if (afterConnectRem !== undefined && afterConnectRem <= 0) {
+      return { ok: false, stdout: "", stderr: "tmux control connect timed out", timedOut: true };
+    }
     return null;
   }
-  return conn.sendCommand(line, opts.timeoutMs);
+
+  const sendRem = remainingMs();
+  if (sendRem !== undefined && sendRem <= 0) {
+    return { ok: false, stdout: "", stderr: "tmux control command timed out", timedOut: true };
+  }
+  return conn.sendCommand(line, safeToRetry, sendRem);
 }
 
 /**
@@ -851,10 +1026,14 @@ export function __tmuxControlDebugState(): {
   connected: boolean;
   key: string | null;
   liveServerKey: string | null;
+  backoffKey: string | null;
+  backoffUntil: number;
 } {
   return {
     connected: activeConn?.isAlive() ?? false,
     key: activeConn?.key ?? null,
     liveServerKey,
+    backoffKey,
+    backoffUntil,
   };
 }

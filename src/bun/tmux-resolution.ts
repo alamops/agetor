@@ -19,7 +19,10 @@ let cachedBundledTmuxValue = "";
 
 export function bundledTmuxPath(): string {
   const key = `${process.execPath}\0${process.cwd()}`;
-  if (cachedBundledTmuxKey === key) return cachedBundledTmuxValue;
+  if (cachedBundledTmuxKey === key && existsSync(cachedBundledTmuxValue)) {
+    return cachedBundledTmuxValue;
+  }
+  cachedBundledTmuxKey = null;
   const packaged = path.join(
     path.dirname(process.execPath),
     "..",
@@ -28,16 +31,18 @@ export function bundledTmuxPath(): string {
     "bin",
     "tmux",
   );
-  let resolved = packaged;
   if (existsSync(packaged)) {
-    resolved = packaged;
-  } else {
-    const dev = path.join(process.cwd(), "vendor", "tmux", "arm64", "tmux");
-    if (existsSync(dev)) resolved = dev;
+    cachedBundledTmuxKey = key;
+    cachedBundledTmuxValue = packaged;
+    return packaged;
   }
-  cachedBundledTmuxKey = key;
-  cachedBundledTmuxValue = resolved;
-  return resolved;
+  const dev = path.join(process.cwd(), "vendor", "tmux", "arm64", "tmux");
+  if (existsSync(dev)) {
+    cachedBundledTmuxKey = key;
+    cachedBundledTmuxValue = dev;
+    return dev;
+  }
+  return packaged;
 }
 
 // Cache the resolved source between writes. `resolveTmuxBin()` fires from inside
@@ -116,7 +121,8 @@ export function resolveTmuxBin(): string {
   if (getTmuxSource() === "bundled") return bundledTmuxPath();
   const pathEnv = process.env.PATH;
   if (cachedSystemTmuxBin !== null && cachedSystemTmuxPathEnv === pathEnv) {
-    return cachedSystemTmuxBin;
+    if (existsSync(cachedSystemTmuxBin)) return cachedSystemTmuxBin;
+    cachedSystemTmuxBin = null;
   }
   const found = Bun.which("tmux", { PATH: pathEnv });
   if (found) {

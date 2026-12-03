@@ -40,9 +40,10 @@ const lastScanAt = new Map<string, number>();
  * Per-pass byte budget. Bun.serve is single-threaded, so an unbounded first
  * pass over a large history (100MB+ of JSONL is normal) would hold every
  * concurrent request for seconds. The budget caps one pass; cursors carry the
- * progress, so the 15s `/harnesses` poll converges on the full history within
- * a few polls and every later pass is just appended bytes. Not a silent cap:
- * `budgetExhausted` reports it.
+ * progress, and a budget-exhausted pass bypasses the 60s throttle so the next
+ * `/harnesses` poll or Settings drill-down continues immediately until the
+ * full history converges (while completed passes stay throttled to 60s).
+ * Not a silent cap: `budgetExhausted` reports it.
  */
 const SCAN_BUDGET_BYTES = 16 * 1024 * 1024;
 
@@ -300,9 +301,15 @@ async function scanThrottled(configDir: string): Promise<void> {
   const last = lastScanAt.get(configDir) ?? 0;
   if (Date.now() - last < MIN_SCAN_INTERVAL_MS) return;
   lastScanAt.set(configDir, Date.now());
-  const pass = scanAccountUsage(configDir).catch((err) => {
-    console.error("[agetor] account usage scan failed:", err);
-  });
+  const pass = scanAccountUsage(configDir)
+    .then((res) => {
+      // Allow another pass without waiting the full 60s interval when this
+      // pass hit its byte budget so large histories still converge promptly.
+      if (res.budgetExhausted) lastScanAt.delete(configDir);
+    })
+    .catch((err) => {
+      console.error("[agetor] account usage scan failed:", err);
+    });
   scansInFlight.set(configDir, pass);
   try {
     await pass;

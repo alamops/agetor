@@ -126,7 +126,7 @@ test("pidAlive: our own pid is alive; an impossible pid is not", () => {
   expect(pidAlive(2 ** 22 - 1)).toBe(false);
 });
 
-test("controlKnownAlive=true short-circuits without authoritative or resolvePid calls; false forces immediate confirmation", async () => {
+test("controlKnownAlive=true fast-paths inside window, validates periodically on backstop ticks, and never trusts stale positive cache on refresh failure", async () => {
   let controlHint: boolean | null = true;
   let live: SessionLiveness = "alive";
   let t = 1_000_000;
@@ -141,18 +141,34 @@ test("controlKnownAlive=true short-circuits without authoritative or resolvePid 
     now: () => t,
   });
 
-  // While control mode confirms the session is alive, zero probes/resolves run.
+  // First tick validates authoritatively (no resolvePid needed while controlHint=true).
+  expect(await probe.probe()).toBe("alive");
+  expect(calls).toEqual({ authoritative: 1, resolve: 0, alive: 0 });
+
+  // Inside the 10s window, controlHint=true fast-paths with zero authoritative/resolvePid/pidAlive calls.
   for (let i = 0; i < 5; i++) {
-    t += 15_000;
+    t += 1_000;
     expect(await probe.probe()).toBe("alive");
   }
-  expect(calls).toEqual({ authoritative: 0, resolve: 0, alive: 0 });
+  expect(calls).toEqual({ authoritative: 1, resolve: 0, alive: 0 });
 
-  // Control mode temporarily drops out -> learns pid via normal path.
+  // Once the 10s validation window elapses (backstop tick), validate authoritatively.
+  t += 5_000;
+  expect(await probe.probe()).toBe("alive");
+  expect(calls).toEqual({ authoritative: 2, resolve: 0, alive: 0 });
+
+  // If a backstop refresh reports gone (missed push) or unreachable, never return stale "alive".
+  t += 10_000;
+  live = "unreachable";
+  expect(await probe.probe()).toBe("unreachable");
+  live = "gone";
+  expect(await probe.probe()).toBe("gone");
+
+  // Control mode drops out -> learns pid via normal path.
   controlHint = null;
+  live = "alive";
   t += 400;
   expect(await probe.probe()).toBe("alive");
-  expect(calls.authoritative).toBe(1);
   expect(calls.resolve).toBe(1);
 
   // Control mode explicitly reports session absent (false): bypasses cached
@@ -161,7 +177,6 @@ test("controlKnownAlive=true short-circuits without authoritative or resolvePid 
   live = "gone";
   t += 400;
   expect(await probe.probe()).toBe("gone");
-  expect(calls.authoritative).toBe(2);
   expect(probe.pid()).toBeNull();
 });
 

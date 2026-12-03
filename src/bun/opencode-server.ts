@@ -603,8 +603,17 @@ async function runBounded(
 }
 
 async function tmuxQuery(args: string[]): Promise<BoundedResult> {
-  const viaControl = await runViaTmuxControlClient(args, { timeoutMs: tmuxTimeoutMs });
+  const deadline = Date.now() + tmuxTimeoutMs;
+  const viaControl = await runViaTmuxControlClient(args, { deadlineMs: deadline });
   if (viaControl !== null) {
+    if (viaControl.timedOut) {
+      return {
+        code: null,
+        stdout: "",
+        stderr: `tmux timed out after ${tmuxTimeoutMs} ms`,
+        timedOut: true,
+      };
+    }
     return {
       code: viaControl.ok ? 0 : 1,
       stdout: viaControl.stdout,
@@ -612,8 +621,17 @@ async function tmuxQuery(args: string[]): Promise<BoundedResult> {
       timedOut: false,
     };
   }
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) {
+    return {
+      code: null,
+      stdout: "",
+      stderr: `tmux timed out after ${tmuxTimeoutMs} ms`,
+      timedOut: true,
+    };
+  }
   const bin = resolveTmuxBin();
-  const res = await runBounded([bin, ...tmuxSocketArgs(), ...args], tmuxTimeoutMs, tmuxEnv(bin));
+  const res = await runBounded([bin, ...tmuxSocketArgs(), ...args], remaining, tmuxEnv(bin));
   if (res.code === 0) notifyTmuxServerLive();
   return res;
 }

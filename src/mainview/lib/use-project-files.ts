@@ -315,27 +315,27 @@ export async function loadMultiScopeListing(
   const results = await mapWithConcurrency(scopes, MULTI_SCOPE_CONCURRENCY, async (scope) => {
     const thisScope = { dir: scope.dir, ref: scope.ref };
     const key = cacheKey(thisScope);
-    if (!isCurrent()) return { scope, entry: null, error: null };
+    if (!isCurrent()) return { scope, entry: null, cached: undefined, error: null };
     const cached = cache.get(key);
     if (maxAgeMs !== null && cached && !inflight.has(key) && scopeListingIsFresh(thisScope, maxAgeMs)) {
-      return { scope, entry: cached, error: null };
+      return { scope, entry: cached, cached, error: null };
     }
     const result = await fetchEntry(thisScope);
     if (!result.error) setCachedEntry(key, result.entry);
-    return { scope, entry: result.error ? null : result.entry, error: result.error };
+    return { scope, entry: result.error ? null : result.entry, cached, error: result.error };
   });
   if (!isCurrent()) return null;
   const merged: string[] = [];
   let anyError: string | null = null;
   let anyTruncated = false;
-  for (const { scope, entry, error: err } of results) {
+  for (const { scope, entry, cached: priorCached, error: err } of results) {
     if (err || !entry) {
       if (err) anyError ??= err;
-      // Keep whatever this scope last cached so a transient failure doesn't
-      // blank a repository that was listing fine a moment ago.
-      const cached = cache.get(cacheKey(scope));
-      if (cached) merged.push(...cached.files.map((f) => `${scope.name}/${f}`));
-      if (cached?.truncated) anyTruncated = true;
+      // Keep whatever this scope last cached — falling back to the worker's
+      // captured entry in case a sibling scope evicted it from the bounded LRU.
+      const fallback = cache.get(cacheKey(scope)) ?? priorCached;
+      if (fallback) merged.push(...fallback.files.map((f) => `${scope.name}/${f}`));
+      if (fallback?.truncated) anyTruncated = true;
       continue;
     }
     merged.push(...entry.files.map((f) => `${scope.name}/${f}`));

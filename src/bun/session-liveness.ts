@@ -108,9 +108,24 @@ export function createDeathProbe(opts: DeathProbeOptions): DeathProbe {
     pid: () => pid,
     async probe(): Promise<SessionLiveness> {
       const controlHint = opts.controlKnownAlive?.(opts.sessionName) ?? null;
-      if (controlHint === true) return "alive";
       const t = now();
       const due = t - lastAuthoritativeAt >= every;
+      // Fast path while control mode confirms the session is alive inside the
+      // periodic validation window. Once `due` (e.g., on the 15s backstop tick),
+      // run an authoritative exact-name check so a stale positive cache can
+      // never mask a missed `%sessions-changed` notification.
+      if (controlHint === true && !due) return "alive";
+      if (controlHint === true && due) {
+        const verified = await opts.authoritative(opts.sessionName);
+        if (verified === "alive") {
+          lastAuthoritativeAt = t;
+          return "alive";
+        }
+        // Refresh failed or session disappeared: never fall back to a stale
+        // positive cache; drop any cached pid on `gone`.
+        if (verified === "gone") pid = null;
+        return verified;
+      }
       // Fast path: a known pid that still answers, inside the validation
       // window. Skip when control mode explicitly saw the session disappear so
       // death confirmation begins immediately.

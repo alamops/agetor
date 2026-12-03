@@ -38,12 +38,18 @@ describe("quoteTmuxArg & formatTmuxControlCommand", () => {
     expect(quoteTmuxArg("has\0nul")).toBeNull();
   });
 
-  test("rejects disallowed subcommands and oversized lines", () => {
+  test("rejects disallowed subcommands, command-chain separators, trailing escaped semicolons, and oversized lines", () => {
     expect(formatTmuxControlCommand([])).toBeNull();
     expect(formatTmuxControlCommand(["new-session", "-d", "-s", "x"])).toBeNull();
     expect(formatTmuxControlCommand(["load-buffer", "-b", "b1", "-"])).toBeNull();
     expect(formatTmuxControlCommand(["attach-session", "-t", "x"])).toBeNull();
     expect(formatTmuxControlCommand(["kill-server"])).toBeNull();
+    expect(formatTmuxControlCommand(["if-shell", "-F", "#{==:1,1}", "kill-session"])).toBeNull();
+    expect(formatTmuxControlCommand(["has-session", "-t", "=a", ";", "list-sessions"])).toBeNull();
+    expect(formatTmuxControlCommand(["has-session", "-t", "=a", "\\;", "list-sessions"])).toBeNull();
+    // `escapeTypedTrailingSemicolon` produces `foo\;` for argv parser; must stay on one-shot path.
+    expect(formatTmuxControlCommand(["send-keys", "-t", "s", "-l", "--", "foo\\;"])).toBeNull();
+    expect(formatTmuxControlCommand(["send-keys", "-t", "s", "-l", "--", "foo;bar"])).toBe("send-keys -t s -l -- 'foo;bar'");
     expect(formatTmuxControlCommand(["has-session", "-t", "=agetor-1"])).toBe("has-session -t =agetor-1");
     expect(formatTmuxControlCommand(["send-keys", "-t", "x", "a".repeat(CONTROL_MAX_COMMAND_BYTES + 1)])).toBeNull();
   });
@@ -133,6 +139,44 @@ describe("isControlModeEligible", () => {
     process.env.AGETOR_TMUX_CONTROL_MODE = "0";
     expect(isControlModeEligible(fakeTmux)).toBe(false);
   });
+  test("records backoff on failed handshake even after teardown clears activeConn, and notifyTmuxServerLive does not reset backoff", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "agetor-tmux-backoff-"));
+    tmpDirs.push(dir);
+    const badTmux = path.join(dir, "tmux");
+    writeFileSync(badTmux, "#!/bin/sh\nexit 1\n");
+    chmodSync(badTmux, 0o755);
+
+    const prevBin = process.env.AGETOR_TMUX_BIN;
+    const prevSock = process.env.AGETOR_TMUX_SOCKET;
+    try {
+      process.env.AGETOR_TMUX_BIN = badTmux;
+      process.env.AGETOR_TMUX_SOCKET = `agetor-backoff-${randomUUID().slice(0, 8)}`;
+      process.env.AGETOR_TMUX_CONTROL_MODE = "1";
+      await closeTmuxControlClient({ killControlIfSole: false });
+
+      notifyTmuxServerLive();
+      const backoffDeadline = Date.now() + 2_000;
+      while (!__tmuxControlDebugState().backoffKey && Date.now() < backoffDeadline) {
+        await Bun.sleep(20);
+      }
+      const afterFail = __tmuxControlDebugState();
+      expect(afterFail.connected).toBe(false);
+      expect(afterFail.backoffKey).toContain(badTmux);
+      expect(afterFail.backoffUntil).toBeGreaterThan(Date.now());
+
+      const prevUntil = afterFail.backoffUntil;
+      notifyTmuxServerLive();
+      const afterNotify = __tmuxControlDebugState();
+      expect(afterNotify.backoffKey).toBe(afterFail.backoffKey);
+      expect(afterNotify.backoffUntil).toBe(prevUntil);
+    } finally {
+      await closeTmuxControlClient({ killControlIfSole: false });
+      if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
+      else process.env.AGETOR_TMUX_BIN = prevBin;
+      if (prevSock === undefined) delete process.env.AGETOR_TMUX_SOCKET;
+      else process.env.AGETOR_TMUX_SOCKET = prevSock;
+    }
+  });
 });
 
 describe("parseAllSessionActivities filters internal control session", () => {
@@ -177,8 +221,13 @@ describe("real tmux -C integration", () => {
       stderr: "pipe",
     });
     if (probe.exitCode !== 0) {
-      // Sandboxed test run without unix-socket access — skip live integration cleanly.
-      return;
+      const stderr = probe.stderr.toString("utf8").trim();
+      // Sandboxed test run without unix-socket access — skip live integration cleanly;
+      // any other setup failure must fail the test rather than silently passing.
+      if (/operation not permitted|permission denied/i.test(stderr)) {
+        return;
+      }
+      throw new Error(`tmux setup probe failed (exit ${probe.exitCode}): ${stderr}`);
     }
 
     process.env.AGETOR_TMUX_SOCKET = privateSocket;
