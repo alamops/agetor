@@ -308,9 +308,7 @@ Limits of one request (`DELEGATION_LIMITS`): 8 requests, 8000 characters of `tas
 
 **Refusals and limits.** `requestDelegation` (the tool) and the settle path that reads a `<delegate>` block refuse a step that is not active or was stopped, and `requestDelegation` also refuses a tool call with no live run. The rest are judged in `openDelegationRound` alone:
 
-- the step's `subagents.cap` is **enforced**, counting every helper ever launched for the execution;
-- at most 20 rounds per execution. The cap and the round limit are the execution's: a Retry resets neither, and the reason says so;
-- at most 8 helpers of one execution running at once, whatever the cap;
+- the step's `subagents.cap` is **enforced**, counting every helper ever launched for the execution. The cap is the execution's: a Retry doesn't reset it, and the reason says so. There is no limit on rounds or on helpers running at once (owner decision, 2026-12-03): an uncapped step launches whatever it asks for, so a step that keeps writing a malformed block keeps getting it reported back;
 - a persona's mode must be one its agent offers, or the request is rejected ("edit the agent's mode") and never runs on a default. A helper runs in its persona's own mode even when the step is in Plan or Ask (owner decision, [security.md](security.md#pipeline-mcp-endpoint));
 - a task too long for the persona's argv cap (gemini).
 

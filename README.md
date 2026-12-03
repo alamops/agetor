@@ -257,7 +257,7 @@ A step ends its turn with a block like this. The last block in the turn wins. A 
 - A helper runs with its own Agent's settings, including its mode, so it can have more access than the step: a step in *Plan* can delegate to a *Full access* Agent.
 - Helpers can't delegate. Each ends with its own `<handoff>`, and one that ends without it counts as failed.
 - When every helper from one `delegate` call or block has finished, the step is resumed with one message holding their results.
-- The cap is enforced across the step's whole execution (a Retry doesn't reset it), and at most 8 of a step's helpers run at once.
+- The cap is enforced across the step's whole execution (a Retry doesn't reset it). Without a cap, a step can launch as many helpers as it asks for.
 - A step that hands off while helpers are still running cancels them, and so do Stop, Retry, Advance and Restart.
 - `agetor pipeline status <id>` and `agetor ls --steps` list the helpers.
 

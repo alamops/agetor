@@ -3726,7 +3726,7 @@ test("claude resume keeps the pipeline server flags", () => {
   expect(built.cmd).toContain("--resume");
 });
 
-test("codex launch with a pipeline server: the three -c overrides precede resume, and carry no token", () => {
+test("codex launch with a pipeline server: the four -c overrides precede resume, and carry no token", () => {
   const built = buildCommand(builtin("codex"), "do it", {
     ...codexOpts,
     resumeSessionId: "thread-1",
@@ -3736,6 +3736,8 @@ test("codex launch with a pipeline server: the three -c overrides precede resume
     'mcp_servers.pipeline.url="http://127.0.0.1:4317/mcp/pipeline/step-1"',
     'mcp_servers.pipeline.bearer_token_env_var="PIPELINE_MCP_TOKEN"',
     'mcp_servers.pipeline.default_tools_approval_mode="approve"',
+    // The step's own shell commands get the variable blanked.
+    'shell_environment_policy.set.PIPELINE_MCP_TOKEN=""',
   ];
   for (const value of overrides) {
     const at = built.cmd.indexOf(value);

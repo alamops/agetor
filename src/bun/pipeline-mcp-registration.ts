@@ -83,7 +83,14 @@ export function claudeMcpArgs(configPath: string): string[] {
 }
 
 /** codex argv (before `resume`). Without the approval override `codex exec`,
- *  which cannot ask, denies the call outside full access. */
+ *  which cannot ask, denies the call outside full access.
+ *
+ *  codex reads the token from its own environment for the MCP connection, but
+ *  hands its environment to every command it runs. The `shell_environment_policy`
+ *  override blanks the variable in those commands only, so the step's shell
+ *  tools never see the token; a dotted `set` key adds to the user's own `set`
+ *  table rather than replacing it, as an `exclude` list would (checked on
+ *  codex 0.166.0, the floor for this tool). */
 export function codexMcpArgs(url: string): string[] {
   const key = `mcp_servers.${PIPELINE_MCP_SERVER_NAME}`;
   return [
@@ -91,6 +98,7 @@ export function codexMcpArgs(url: string): string[] {
     "-c", `${key}.url=${JSON.stringify(url)}`,
     "-c", `${key}.bearer_token_env_var="${PIPELINE_MCP_TOKEN_ENV}"`,
     "-c", `${key}.default_tools_approval_mode="approve"`,
+    "-c", `shell_environment_policy.set.${PIPELINE_MCP_TOKEN_ENV}=""`,
   ];
 }
 

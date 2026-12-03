@@ -81,8 +81,8 @@ describe("StepPanel and Google-account Antigravity agents", () => {
   });
 });
 
-// The cap counts every helper the step launches, while at most 8 run at once
-// whatever it says, so the switch calls an uncapped step "No total limit".
+// The cap counts every helper the step launches, so the switch calls an
+// uncapped step "No total limit".
 describe("StepPanel subagent cap", () => {
   const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
 

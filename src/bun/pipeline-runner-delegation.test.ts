@@ -1102,18 +1102,15 @@ test("Stop on a helper paused on an fx auto-resume records it cancelled and the 
   expect(await resultMessages(s.stepTaskId)).toHaveLength(1);
 }, 60_000);
 
-test("only 8 helpers of a step run at once, across rounds; the next one is told to wait", async () => {
+test("an uncapped step has no limit on helpers running at once: a ninth starts beside eight working ones", async () => {
   const { requestDelegation } = await import("./pipeline-runner.ts");
   const s = await startStep({
     instructions: (p) => `Do A. ${Array.from({ length: 8 }, (_, i) => delegate(p, `t${i} ${HANG}`)).join(" ")}`,
   });
   await waitFor(() => roundsSync(s.parentId, s.stepTaskId)[0]?.helpers.length === 8);
   const ninth = await requestDelegation(s.stepTaskId, [{ persona: s.personaName, task: `t8 ${HANG}` }], "block");
-  expect(ninth).toMatchObject({
-    ok: true,
-    accepted: [],
-    rejected: [{ reason: "8 helpers are already running: wait for their results before asking for more" }],
-  });
+  expect(ninth).toMatchObject({ ok: true, rejected: [] });
+  expect(ninth.ok && ninth.accepted).toHaveLength(1);
 }, 60_000);
 
 test("a delegate call during a launch freeze is refused without naming the product", async () => {

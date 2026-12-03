@@ -4476,11 +4476,6 @@ async function handleColumnChange(
 // meaning nothing more will be sent.
 // ---------------------------------------------------------------------------
 
-/** How many rounds one execution may open. A malformed `<delegate>` block opens
- *  a round too (its error is what gets delivered), so without a bound an agent
- *  that keeps repeating one would never stop. */
-const MAX_ROUNDS_PER_EXECUTION = 20;
-
 /** What one round stores of agent-written text: it all lives inside the
  *  parent's `pipeline_run`, which every poll reads. */
 const ROUND_LIMITS = {
@@ -4492,8 +4487,6 @@ const ROUND_LIMITS = {
   rejected: 8,
   personaChars: 200,
   reasonChars: 300,
-  /** Helpers of one execution working at the same time. */
-  runningHelpers: 8,
   /** Summaries, artifacts and open questions of one execution's helpers. */
   executionResultBytes: 512 * 1024,
 } as const;
@@ -4717,16 +4710,10 @@ async function openDelegationRound(
   const personas = stepPersonas(run, step.id);
   if (personas.length === 0) return { ok: false, error: "this step has no helpers to delegate to" };
   const rounds = historyEntry.delegations ?? [];
-  // Both limits are the execution's (D18): a Retry does not reset them, and
-  // the refusal says so once one has happened.
+  // The cap is the execution's (D18, owner decision): a Retry does not reset
+  // it, and the refusal says so once one has happened. There is no limit on
+  // rounds or on helpers running at once (owner decision, 2026-12-03).
   const sinceRetry = historyEntry.attemptStartedAt;
-  if (rounds.length >= MAX_ROUNDS_PER_EXECUTION) {
-    const before = sinceRetry && rounds.some((r) => r.requestedAt < sinceRetry) ? ", counting before the Retry" : "";
-    return {
-      ok: false,
-      error: `this step already delegated ${MAX_ROUNDS_PER_EXECUTION} times${before}: finish it yourself`,
-    };
-  }
 
   const roundSeq = (rounds.at(-1)?.seq ?? 0) + 1;
   // Every helper ever launched for this execution counts, ended ones included.
@@ -4735,7 +4722,6 @@ async function openDelegationRound(
   const capReason = sinceRetry && rounds.some((r) => r.requestedAt < sinceRetry && r.helpers.length > 0)
     ? "cap reached (it counts helpers launched before the Retry)"
     : "cap reached";
-  const running = rounds.reduce((n, r) => n + r.helpers.filter((h) => h.status === "running").length, 0);
   const rejected: DelegationRound["rejected"] = parsed.ok ? [] : [{ persona: "", reason: parsed.error }];
   const accepted: { helper: DelegationHelper; profile: AgentProfileSnapshot; prompt: string }[] = [];
   for (const request of parsed.ok ? parsed.requests : []) {
@@ -4753,13 +4739,6 @@ async function openDelegationRound(
     }
     if (cap !== null && launched + accepted.length >= cap) {
       rejected.push({ persona: request.persona, reason: capReason });
-      continue;
-    }
-    if (running + accepted.length >= ROUND_LIMITS.runningHelpers) {
-      rejected.push({
-        persona: request.persona,
-        reason: `${ROUND_LIMITS.runningHelpers} helpers are already running: wait for their results before asking for more`,
-      });
       continue;
     }
     const prompt = composeHelperPrompt({
