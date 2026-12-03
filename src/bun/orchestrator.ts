@@ -9892,7 +9892,7 @@ export async function minCliVersionError(
     let probedForCatalog: HarnessStatus | undefined = status;
     if (CLI_AUTHORITATIVE_CATALOG_KINDS.has(harness.kind)) {
       if (getPreflightCatalog(harness).length > 0) {
-        probedForCatalog = status ?? await checkHarness(harness);
+        probedForCatalog = status ?? await checkHarness(harness, { freshVersion: true });
         // Judged only when the catalog was probed under the CLI version that is
         // installed now; after an upgrade it says nothing until the refresh lands.
         const catalog = preflightCatalogFor(harness, probedForCatalog.version ?? null);
@@ -9911,7 +9911,7 @@ export async function minCliVersionError(
     }
     const floor = MODEL_MIN_CLI_VERSION[harness.kind]?.[modelId];
     if (floor === undefined) return null;
-    const probed = probedForCatalog ?? await checkHarness(harness);
+    const probed = probedForCatalog ?? await checkHarness(harness, { freshVersion: true });
     if (cliVersionSatisfies(probed.version, floor) !== false) return null;
     const modelLabel = AGENT_OPTIONS[harness.kind]?.models.find((m) => m.id === modelId)?.label ?? modelId;
     return formatMinCliVersionError({

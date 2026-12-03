@@ -659,13 +659,16 @@ async function getCachedVersion(
   harness: Harness,
   binPath: string,
   env: Record<string, string>,
-  opts?: { fallbackToStale?: boolean },
+  opts?: { fallbackToStale?: boolean; fresh?: boolean },
 ): Promise<string | null> {
   const key = `${harness.id}:${binPath}`;
   const statKey = binStatKey(binPath);
   const envKey = probeEnvKey(env);
   const hit = versionCache.get(key);
-  if (hit && hit.expiresAt > Date.now() && hit.statKey === statKey && hit.envKey === envKey) {
+  // `fresh` skips the read (a run-minting gate must judge the CLI installed
+  // now, and a version-manager shim can switch versions without its own
+  // mtime/size changing) but still refreshes the entry for the polls.
+  if (!opts?.fresh && hit && hit.expiresAt > Date.now() && hit.statKey === statKey && hit.envKey === envKey) {
     return hit.value;
   }
   const flightKey = `${key}:${statKey}:${envKey}`;
@@ -996,8 +999,17 @@ async function claudeAccountFields(
  * to `STATUS_CACHE_TTL_MS` — self-healing on the next post-expiry poll, and
  * never hit by `startTask` itself since that call always passes
  * `freshAuth: true`.
+ *
+ * `opts.freshVersion` (implied by `freshAuth`) bypasses the memoized
+ * `--version` for this call. The per-model CLI floor (`minCliVersionError`)
+ * passes it at every run-minting seam, so a Start or follow-up right after a
+ * CLI upgrade is judged against the version installed now, as it was before
+ * the version cache existed.
  */
-export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolean }): Promise<HarnessStatus> {
+export async function checkHarness(
+  harness: Harness,
+  opts?: { freshAuth?: boolean; freshVersion?: boolean },
+): Promise<HarnessStatus> {
   const bin = resolveBin(harness);
   const path = resolveBinPath(bin);
   const accountFields = await claudeAccountFields(harness);
@@ -1046,7 +1058,9 @@ export async function checkHarness(harness: Harness, opts?: { freshAuth?: boolea
 
   const env = probeEnvFor(harness);
   // Started now, awaited below: the OpenCode credential probe overlaps it.
-  const versionProbe = getCachedVersion(harness, path, env);
+  const versionProbe = getCachedVersion(harness, path, env, {
+    fresh: opts?.freshAuth === true || opts?.freshVersion === true,
+  });
   const authProbe = harness.kind === "opencode" ? getCachedOpencodeAuth(harness, path, env, versionProbe) : null;
   const version = await versionProbe;
 
