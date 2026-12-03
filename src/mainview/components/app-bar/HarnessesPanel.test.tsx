@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentStatus, Harness, HarnessLimitState, HarnessStack, Task } from "../../../shared/types.ts";
 import { buildHarnessBarModel } from "@/lib/harness-bar";
-import { HarnessesPanel, HarnessesPanelBody, onDemandUsageAsks } from "./HarnessesPanel.tsx";
+import { askInOrder, HarnessesPanel, HarnessesPanelBody, onDemandUsageAsks } from "./HarnessesPanel.tsx";
 
 const NOW = 1_800_000_000_000;
 const HOUR = 3_600_000;
@@ -180,4 +180,29 @@ describe("onDemandUsageAsks", () => {
     expect(onDemandUsageAsks(false, mixed(rows.slice(0, 2)), asked)).toEqual([]);
     expect(onDemandUsageAsks(true, mixed(rows.slice(0, 2)), asked)).toEqual(["acct-agy"]);
   });
+});
+
+test("on-demand usage asks go one at a time, and a failed one doesn't stop the rest", async () => {
+  const started: string[] = [];
+  const gates = new Map<string, PromiseWithResolvers<void>>();
+  const ask = (id: string) => {
+    started.push(id);
+    const gate = Promise.withResolvers<void>();
+    gates.set(id, gate);
+    return gate.promise;
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 0));
+  const first = askInOrder(Promise.resolve(), ["a", "b"], ask);
+  // A second open queues behind the first.
+  const second = askInOrder(first, ["c"], ask);
+  await settle();
+  expect(started).toEqual(["a"]);
+  gates.get("a")!.reject(new Error("synthetic"));
+  await settle();
+  expect(started).toEqual(["a", "b"]);
+  gates.get("b")!.resolve();
+  await settle();
+  expect(started).toEqual(["a", "b", "c"]);
+  gates.get("c")!.resolve();
+  await second;
 });

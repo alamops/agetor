@@ -519,6 +519,9 @@
         },
         "pending": {
           "$ref": "#/definitions/PipelinePendingLaunch"
+        },
+        "delivery": {
+          "type": "boolean"
         }
       },
       "required": [

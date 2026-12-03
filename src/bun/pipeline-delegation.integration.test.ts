@@ -171,15 +171,13 @@ async function pipelineDone(parentId: string): Promise<void> {
   }, "the pipeline to finish");
 }
 
-const registrationFiles = (taskId: string): string[] => {
-  const dir = path.join(dataDir, "pipeline-mcp");
-  return existsSync(dir) ? readdirSync(dir).filter((f) => f.startsWith(taskId)) : [];
-};
+const registrationFiles = (taskId: string): string[] =>
+  readdirSync(dataDir).filter((f) => f.startsWith(`pipeline-mcp.${taskId}.`));
 
 /** What a claude step's agent was handed: the server entry in its
  *  `--mcp-config` file. */
 function claudeRegistration(stepTaskId: string): { url: string; authorization: string; mode: number } {
-  const file = path.join(dataDir, "pipeline-mcp", `${stepTaskId}.claude.json`);
+  const file = path.join(dataDir, `pipeline-mcp.${stepTaskId}.claude.json`);
   const server = (JSON.parse(readFileSync(file, "utf8")) as {
     mcpServers: { pipeline: { url: string; headers: { Authorization: string } } };
   }).mcpServers.pipeline;
@@ -198,8 +196,10 @@ async function helperStatusOverHttp(url: string, authorization: string) {
   return {
     status: res.status,
     isError: body?.result.isError,
+    // One heading per helper: `### Helper <id> — <persona>: <status>`.
     helpers: body && !body.result.isError
-      ? (JSON.parse(body.result.content[0]!.text) as { helpers: Array<{ helperId: string; status: string }> }).helpers
+      ? [...body.result.content[0]!.text.matchAll(/^### Helper (\S+) — .*: (\S+)$/gm)]
+        .map((m) => ({ helperId: m[1]!, status: m[2]! }))
       : null,
   };
 }
@@ -458,4 +458,59 @@ describe("a core killed while a round is running", () => {
       expect(registrationFiles(stepTaskId)).toEqual([]);
     }, 240_000);
   }
+});
+
+describe("while a step's helper results are on their way", () => {
+  test("Advance and Retry over HTTP answer 409 and change nothing", async () => {
+    const s = await createRun({
+      lead: "claude-code",
+      personaHarness: "codex",
+      instructions: (p) => `Do A. ${viaBlock(p, `Review the change ${HANDOFF}`)}`,
+    });
+    const { __forTest } = await import("./pipeline-runner.ts");
+    const { sendInput } = await import("./orchestrator.ts");
+    const gate = Promise.withResolvers<void>();
+    const reached = Promise.withResolvers<void>();
+    __forTest.setResultsSend(async (runId, line, opts) => {
+      reached.resolve();
+      await gate.promise;
+      return sendInput(runId, line, opts);
+    });
+    const post = (action: string, body: unknown) =>
+      fetch(`http://127.0.0.1:${PORT}/tasks/${s.parentId}/pipeline/${action}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${cliToken}`, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    const refusal = { error: "helper results are being sent to this step — try again in a moment" };
+    let stepTaskId = "";
+    try {
+      await client.startTask(s.parentId);
+      await reached.promise;
+      stepTaskId = stepsOf(s.parentId).find((t) => t.pipelineStepId === s.stepId)!.id;
+
+      const advance = await post("advance", { nextStepIds: null, fromTaskId: stepTaskId });
+      expect(advance.status).toBe(409);
+      expect(await advance.json()).toEqual(refusal);
+      expect(parentRun(s.parentId)!.active.map((a) => a.taskId)).toEqual([stepTaskId]);
+      expect(parentRun(s.parentId)!.history[0]!.outcome).toBeNull();
+
+      // Retry takes a stopped (or blocked) run.
+      expect((await post("cancel", {})).status).toBe(200);
+      const retry = await post("retry", { taskId: stepTaskId });
+      expect(retry.status).toBe(409);
+      expect(await retry.json()).toEqual(refusal);
+      expect(parentRun(s.parentId)!.status).toBe("cancelled");
+      expect(runsOf(stepTaskId)).toHaveLength(1);
+    } finally {
+      gate.resolve();
+      __forTest.setResultsSend(null);
+    }
+    // The Stop closed the round: the turn the send started is cancelled.
+    await waitFor(
+      () => runsOf(stepTaskId).length === 2 && runsOf(stepTaskId).every((r) => r.status !== "running"),
+      "the results turn to be stopped",
+    );
+    expect(parentRun(s.parentId)!.status).toBe("cancelled");
+  }, 180_000);
 });

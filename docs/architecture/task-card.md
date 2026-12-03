@@ -40,6 +40,7 @@ actions       primary button(s) + ⋯
 |---|---|---|
 | archived | Open | Unarchive, Diff, Delete… |
 | pipeline gate pending | Review · Open | Stop (confirms), Diff, Delete… |
+| blocked pipeline whose helpers still work, no pending interaction | Stop | Stop & archive…, Diff, Delete… |
 | awaiting (pending interactions or `blocked`) | `Answer (N)` / `Answer` / `Review` (Answer drops its trailing arrow when `Done` shares the row, an awaiting task in Review: the row is 8 px too wide in WebKit with it) | Stop when stoppable, Stop & archive…, Diff, Delete… |
 | stoppable | Stop | Stop & archive…, Diff, Delete… |
 | openable or imported | Open | Diff, Delete… |

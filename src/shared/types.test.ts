@@ -25,6 +25,7 @@ import {
   supportedEfforts,
   supportedModes,
   antigravityModelArg,
+  tightenedModeForHarnessMove,
   type AgentKind,
   type GlobalEvent,
 } from "./types.ts";
@@ -798,6 +799,57 @@ test("defaultModeForHarness: antigravity follows the sign-in class, every other 
   expect(defaultModeForHarness(h("fx"))).toBe("yolo");
   // Another kind's env never moves its default.
   expect(defaultModeForHarness(h("codex", "/tmp/codex-home", { GEMINI_API_KEY: "k" }))).toBe("auto");
+});
+
+/* ── tightenedModeForHarnessMove (docs/architecture/harness-antigravity.md) ── */
+
+// A stored `yolo` that was only the old harness's default must not follow onto
+// an Antigravity account whose default asks. Each refusing row below has every
+// other input set so the rule would fire without the one condition it names.
+test("tightenedModeForHarnessMove: each condition of the decision table, isolated", () => {
+  type Row = { kind: AgentKind; home: string | null; env: Record<string, string> };
+  const h = (kind: AgentKind, home: string | null = null, env: Record<string, string> = {}): Row => ({ kind, home, env });
+  const google = h("antigravity");
+  const google2 = h("antigravity", "/tmp/agy-google-2");
+  const key = h("antigravity", "/tmp/agy-key", { GEMINI_API_KEY: "k" });
+  const ent = h("antigravity", "/tmp/agy-ent", { AGY_ADC_AUTH: "true" });
+  const rows: [what: string, mode: string | null, from: Row, to: Row, want: string | null][] = [
+    // Fires: the stored `yolo` was the old account's (or kind's) default.
+    ["key → Google", "yolo", key, google, "auto"],
+    ["Enterprise → Google", "yolo", ent, google, "auto"],
+    ["fx → Google", "yolo", h("fx"), google, "auto"],
+    ["key → a Google account with its own home", "yolo", key, google2, "auto"],
+    // Only `yolo` moves: from a yolo-default account onto one that asks.
+    ["a stored ask is the user's pick", "ask", key, google, null],
+    ["a stored askAll is the user's pick", "askAll", key, google, null],
+    ["a stored plan is the user's pick", "plan", key, google, null],
+    ["a stored auto is the user's pick", "auto", key, google, null],
+    ["an unset mode stays unset", null, key, google, null],
+    // Only onto an Antigravity account: the destination's default asks too.
+    ["key → claude-code", "yolo", key, h("claude-code"), null],
+    ["fx → codex", "yolo", h("fx"), h("codex"), null],
+    // Only when `yolo` was the old default: a Google account's `yolo` was picked.
+    ["Google → another Google account", "yolo", google, google2, null],
+    ["claude-code → Google", "yolo", h("claude-code"), google, null],
+    // Never raised: a destination whose own default is `yolo` keeps it.
+    ["key → Enterprise", "yolo", key, ent, null],
+    ["fx → key", "yolo", h("fx"), key, null],
+  ];
+  for (const [what, mode, from, to, want] of rows) {
+    expect({ what, got: tightenedModeForHarnessMove(mode, from, to) }).toEqual({ what, got: want });
+  }
+
+  // Over every pair and mode, it only ever tightens to the destination default.
+  const all = [google, google2, key, ent, h("fx"), h("claude-code"), h("codex")];
+  for (const mode of ["ask", "askAll", "plan", "auto", "yolo", null]) {
+    for (const from of all) {
+      for (const to of all) {
+        const got = tightenedModeForHarnessMove(mode, from, to);
+        if (got !== null) expect([got, got === defaultModeForHarness(to)]).toEqual([got, true]);
+        expect(got).not.toBe("yolo");
+      }
+    }
+  }
 });
 
 test("defaultModeFor: always equals AGENT_OPTIONS[kind].modes[0].id — the single source of truth it's defined against", () => {

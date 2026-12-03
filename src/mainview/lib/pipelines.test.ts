@@ -724,6 +724,31 @@ describe("stepHelpers", () => {
     expect(ids(stepHelpers(rows, run, "a"))).toEqual(["old-asking", "new"]);
   });
 
+  test("after a Retry, rounds asked for before the new attempt are the earlier one's", () => {
+    // A Retry reuses the record: it only stamps `attemptStartedAt`.
+    const run = makeRun({
+      active: [{ stepId: "a", taskId: "exec-1", seq: 1 }],
+      history: [makeRecord({
+        stepId: "a",
+        taskId: "exec-1",
+        attemptStartedAt: 100,
+        delegations: [
+          round([helper("stopped", { status: "cancelled" }), helper("asking", { status: "cancelled" })], { requestedAt: 50 }),
+          round([helper("again", { status: "succeeded" })], { seq: 2, requestedAt: 150 }),
+        ],
+      })],
+    });
+    const rows = [stepRow("exec-1"), helperRow("stopped", "exec-1"), helperRow("asking", "exec-1"), helperRow("again", "exec-1")];
+    expect(ids(stepHelpers(rows, run, "a"))).toEqual(["again"]);
+    const step = makeStep({ id: "a", subagents: { profileIds: ["p1"], cap: null } });
+    const [satellite] = subagentSatellites(step, stepHelpers(rows, run, "a"));
+    expect(satellite!.visual).toBe("done");
+    expect(satelliteStatusText(satellite!)).toBe("Finished — 1 helper ran for this persona in this execution.");
+    // A pending question keeps an earlier attempt's helper answerable.
+    const pending = rows.map((r) => (r.id === "asking" ? { ...r, pendingInteractionCount: 1 } : r));
+    expect(ids(stepHelpers(pending, run, "a"))).toEqual(["asking", "again"]);
+  });
+
   test("a step task re-run by a Return shows only its latest record's helpers", () => {
     const run = makeRun({
       active: [{ stepId: "a", taskId: "exec-1", seq: 2 }],

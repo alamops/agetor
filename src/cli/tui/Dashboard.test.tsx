@@ -62,6 +62,13 @@ afterAll(() => {
 
 const ENTER = "\r";
 const wait = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+// The first poll selects the running task and opens its /events
+// subscription. A fixed sleep before driving the stream raced it under load
+// (`onTaskEvents` still null), so the stream tests wait for the subscription.
+async function taskEventsSubscribed(ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!onTaskEvents && Date.now() < end) await wait(10);
+}
 // The footer's right-hand status text lives beside a hint string
 // (`↑/↓ select · s run · x stop · m msg · c commit · g answer · r resume ·
 // q quit`) inside ink-testing-library's fixed 100-column fake stdout — a
@@ -242,6 +249,7 @@ test("event stream: an fx_permission interaction renders generically, sentinel s
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90); // first poll selects taskA and opens the /tasks/taskA/events subscription
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const base = { runId: "runA", taskId: "taskA" };
@@ -274,6 +282,7 @@ test("event stream: a harness-swap notice renders as a formatted divider, malfor
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const base = { runId: "runA", taskId: "taskA" };
@@ -312,6 +321,7 @@ test("event stream: a harness label in a generic status line is escaped, never p
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
   onTaskEvents!({
     runId: "runA",
@@ -339,6 +349,7 @@ test("event stream: a snapshot replay_meta replaces the visible lines with the d
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
   expect(onTaskNamed).toBeDefined();
 
@@ -377,6 +388,7 @@ test("event stream: a resumed replay_meta keeps the lines and adds only rows new
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const row = (id: number, data: string, ts = id): RunEvent => ({
@@ -416,6 +428,7 @@ test("event stream: a SendUserFile tool_use renders 📎 sending…, then folds 
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const base = { runId: "runA", taskId: "taskA" };
@@ -575,6 +588,7 @@ test("event stream: fx-recovery — the detail pane shows only the LATEST active
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const push = onTaskEvents!;
@@ -614,6 +628,7 @@ test("event stream: a resumable paused fx-recovery sentinel on the newest run sh
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   onTaskEvents!(fxRecoveryEvent("runA", { state: "paused", requiredAction: "continue_later", message: "⚠ Rate limited" }, 1));
@@ -632,6 +647,7 @@ test("event stream: the resume hint is hidden while the task is running, even wi
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   onTaskEvents!(fxRecoveryEvent("runA", { state: "paused", requiredAction: "continue_later", message: "⚠ Rate limited" }, 1));
@@ -650,6 +666,7 @@ test("event stream: the resume hint is hidden on a 'review' task even with a res
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   onTaskEvents!(fxRecoveryEvent("runA", { state: "paused", requiredAction: "continue_later", message: "⚠ Rate limited" }, 1));
@@ -671,6 +688,7 @@ test("event stream: the resume hint is hidden once the newest run's last recover
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const push = onTaskEvents!;
@@ -1650,6 +1668,7 @@ test("event stream: an ordinary user event still renders you› <text>, unchange
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   onTaskEvents!({ runId: "runA", taskId: "taskA", stream: "user", data: "hello there", ts: 1 });
@@ -1669,6 +1688,7 @@ test("event stream: a forked-skill-launch user event renders cmd›/skill› lin
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const data =
@@ -1694,6 +1714,7 @@ test("event stream: a bash-input/bash-stdout/bash-stderr pair renders sh›/err�
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const base = { runId: "runA", taskId: "taskA" };
@@ -1722,6 +1743,7 @@ test("event stream: a user-typed <context> tag renders context› followed by yo
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   onTaskEvents!({
@@ -2074,6 +2096,7 @@ test("event stream: a compaction_summary event renders one summary› digest lin
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const body = "Summary first line\n\nHidden second paragraph\n" + "y".repeat(1500);
@@ -2097,6 +2120,7 @@ test("event stream: fx internal tool_use/tool_result rows are skipped; visible a
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const push = onTaskEvents!;
@@ -2174,6 +2198,7 @@ test("event stream: a step task renders prose + handoff› digest line; a non-st
   await wait(60);
   stdin.write("j");
   await wait(80);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
   onTaskEvents!({ runId: "runS", taskId: "taskS", stream: "assistant", data: HANDOFF_MESSAGE, ts: 1 });
   await wait(80);
@@ -2192,6 +2217,7 @@ test("event stream: a non-step task prints a handoff block as raw text, as befor
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
   onTaskEvents!({ runId: "runP", taskId: "taskP", stream: "assistant", data: "<handoff>raw-marker</handoff>", ts: 1 });
   await wait(80);
@@ -2214,6 +2240,7 @@ test("event stream: a step task's you› prompt collapses an untrusted-handoff s
   await wait(60);
   stdin.write("j");
   await wait(80);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
   const prompt = [
     "intro",
@@ -2238,6 +2265,7 @@ test("event stream: askQuestionToolCall prints the question instead of only the 
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   onTaskEvents!({
     runId: "runA", taskId: "taskA", stream: "tool_use",
     data: JSON.stringify({
@@ -2284,6 +2312,7 @@ test("event stream: a same-timestamp askQuestionToolCall revision replaces the p
   expect(eventKey({ runId: "runA", taskId: "taskA", stream: "tool_use", data: partial, ts: 5 })).not.toBe(
     eventKey({ runId: "runA", taskId: "taskA", stream: "tool_use", data: full, ts: 5 }),
   );
+  await taskEventsSubscribed();
   onTaskEvents!({ runId: "runA", taskId: "taskA", stream: "tool_use", data: partial, ts: 5 });
   onTaskEvents!({ runId: "runA", taskId: "taskA", stream: "tool_use", data: full, ts: 5 });
   await wait(80);

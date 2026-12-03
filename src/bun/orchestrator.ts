@@ -26,7 +26,7 @@ import type { ColumnMoveGuard, TaskSnapshot } from "./db-core/ops/orchestrator-o
 import { markStalled, clearStalled } from "./stall-registry.ts";
 // File READERS (JSONL paths, tailers, watchers) resolve the account's config
 // dir through `claudeConfigDirFor`; only the spawn pins the override (CR1).
-import { claudeConfigDirFor } from "./harness-config-root.ts";
+import { claudeConfigDirFor, codexHomeFor } from "./harness-config-root.ts";
 import {
   spawnAgent,
   toClaudeModelArg,
@@ -90,9 +90,11 @@ import {
   parseFxAutoResumePrefs,
   parseFxRecoveryPayload,
 } from "../shared/fx-recovery.ts";
-import { delegationChannelFor, resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
+import { delegationChannelFor, PIPELINE_MCP_SERVER_NAME, resolveStartStep, validatePipelineGraph } from "../shared/pipeline.ts";
 import { stepTokenFor } from "./pipeline-mcp.ts";
 import {
+  codexConfigDefinesPipelineServer,
+  PIPELINE_MCP_MIN_CLI_VERSION,
   PIPELINE_MCP_SETUP_FAILED_STATUS,
   pipelineMcpRegistration,
   pipelineMcpUrl,
@@ -380,7 +382,7 @@ import {
 import { appendReferences } from "../shared/refs.ts";
 import { promptByteOverage } from "../shared/prompt-limits.ts";
 import { expandAtReferencesDetailedAsync } from "./project-files.ts";
-import { resolveAtPathsInTaskDir } from "./task-dir-fs.ts";
+import { readTaskDirFile, resolveAtPathsInTaskDir } from "./task-dir-fs.ts";
 import { snapshotFromProfile } from "../shared/agent-profile.ts";
 import { isSpeed } from "../shared/speed.ts";
 
@@ -1022,6 +1024,13 @@ async function reportHeldStepStopped(taskId: string): Promise<void> {
   } catch (err) {
     console.warn(`[agetor] held step stop report failed for task ${taskId}:`, err);
   }
+}
+
+/** {@link reportHeldStepStopped} for a pipeline helper only: a Stop that ends
+ *  its pending continuation is its outcome, while a step in the same state has
+ *  already settled. */
+async function reportHelperStopped(taskId: string): Promise<void> {
+  if ((await tasks.get(taskId))?.helperOfTaskId) await reportHeldStepStopped(taskId);
 }
 
 /** Report a displaced step run's settle to the pipeline runner (if one is
@@ -2052,6 +2061,33 @@ function autoTrustDirectoriesFor(
   });
 }
 
+/** Largest codex `config.toml` read to look for a server-name clash. */
+const CODEX_CONFIG_MAX_BYTES = 1024 * 1024;
+
+/**
+ * Why this launch must not register the `pipeline` server, or null. Fails open:
+ * an unreadable version or config says nothing (codex itself reads the same
+ * files and reports its own errors). The config text is only parsed, never
+ * logged: it can hold other servers' secrets.
+ */
+async function pipelineMcpBlocker(args: SpawnAgentArgs): Promise<string | null> {
+  const { harness } = args;
+  const floor = PIPELINE_MCP_MIN_CLI_VERSION[harness.kind];
+  if (floor && cliVersionSatisfies(await cachedCliVersion(harness).catch(() => null), floor) === false) {
+    return `the pipeline tool needs version ${floor} or later of this agent's CLI`;
+  }
+  if (harness.kind !== "codex") return null;
+  // Both through `readTaskDirFile`: either file can be a symlink (a user's own
+  // dotfile, or one an agent planted), which only a disclaimed child may follow.
+  for (const dir of [codexHomeFor(harness), join(args.cwd, ".codex")]) {
+    const config = await readTaskDirFile(join(dir, "config.toml"), CODEX_CONFIG_MAX_BYTES);
+    if (config.kind === "ok" && codexConfigDefinesPipelineServer(config.text)) {
+      return `the codex config already defines an MCP server named "${PIPELINE_MCP_SERVER_NAME}", so the pipeline tool wasn't added`;
+    }
+  }
+  return null;
+}
+
 /**
  * The `pipeline` MCP registration of one spawn, or undefined when it gets none.
  * Only a pipeline step's own task gets one — never a helper, which can't
@@ -2060,8 +2096,9 @@ function autoTrustDirectoriesFor(
  * step prompt is composed from). The step token is minted and its file written
  * here, on every launch.
  *
- * A registration that fails leaves the launch without the tool and says so in
- * the transcript: the step prompt also names the `<delegate>` block.
+ * A registration that fails, or that {@link pipelineMcpBlocker} refuses, leaves
+ * the launch without the tool and says so in the transcript: the step prompt
+ * also names the `<delegate>` block.
  */
 async function pipelineMcpFor(
   args: SpawnAgentArgs,
@@ -2073,6 +2110,11 @@ async function pipelineMcpFor(
   const snapshot = (await tasks.get(task.pipelineParentId))?.pipelineRun?.snapshot;
   const step = snapshot?.graph.steps.find((s) => s.id === task.pipelineStepId);
   if (!step?.subagents.profileIds.some((id) => snapshot?.profiles[id])) return undefined;
+  const blocker = await pipelineMcpBlocker(args);
+  if (blocker) {
+    args.onChunk("status", `${blocker}; delegate with a block instead`);
+    return undefined;
+  }
   try {
     const mcp = { url: pipelineMcpUrl(task.id), token: stepTokenFor(task.id), stepTaskId: task.id };
     return { ...mcp, ...pipelineMcpRegistration(kind, mcp) };
@@ -5895,12 +5937,16 @@ async function handleHarnessLimitSettlement(args: {
   } finally {
     try {
       swapWindowTaskIds.delete(taskId);
-      // A Stop recorded in this window but never consumed (the settlement ended
-      // on a path that does not spawn, e.g. an archived deletion) must not leak
-      // into a later, unrelated swap. A successor's limit deferred behind this
-      // window consumes the Stop itself.
-      if (!deferredLimitSettlements.has(taskId)) swapCancelRequested.delete(taskId);
+      // A Stop recorded in this window but never consumed (one pressed after
+      // the settlement's last check, as the card turns blocked and the
+      // countdown arms, or on a path that does not spawn) must not leak into a
+      // later, unrelated swap, nor be lost: it is replayed once the claim is
+      // released. A successor's limit deferred behind this window consumes
+      // the Stop itself.
+      const stopLeft = takeLeftoverWindowStop(taskId);
+      const stopTarget = stopLeft ? await leftoverStopTarget(taskId) : null;
       await releaseStartingClaim(taskId);
+      await replayLeftoverWindowStop(taskId, stopTarget);
       // A passthrough hands the held messages to the normal settle's drain;
       // every handled ending without a live successor stashes them now (M6).
       // Mid-turn follow-ups Claude never read go to the tray too unless the
@@ -6661,8 +6707,9 @@ async function spawnSwapContinuation(args: {
   if (!agent) {
     pendingCancelRunIds.delete(newRunId);
     // A Stop that landed during the failed spawn still belongs to THIS swap;
-    // leaving it in the set would cancel the next, unrelated swap.
-    swapCancelRequested.delete(taskId);
+    // leaving it in the set would cancel the next, unrelated swap. A firing
+    // retry replays it once its window closes.
+    if (!harnessRetriesInFlight.has(taskId)) swapCancelRequested.delete(taskId);
     // Keep the retry marker for `fireHarnessAutoRetryInner`: a failed retry
     // spawn spends its attempt and re-arms through `planExhausted` right
     // after this returns. `blockStackTask` (a terminal hard block) and the
@@ -7273,6 +7320,25 @@ async function dropQueuedFollowUpsAfterPendingCancel(taskId: string, runId: stri
 }
 
 /**
+ * What a move to another agent kind resets: the mode, model and effort ids
+ * belong to the old kind's option set. The mode is the DESTINATION harness's
+ * default (an Antigravity account's follows its sign-in class), and the
+ * OpenCode server option goes back to its default too (D-4).
+ * `PATCH /tasks/:id` writes these in the same update as `agent`, for every
+ * field its body doesn't name.
+ */
+export function crossKindPickReset(to: Pick<Harness, "kind" | "home" | "env">): Pick<Task, "mode" | "model" | "effort" | "speed" | "maxMode" | "opencodeServer"> {
+  return {
+    mode: defaultModeForHarness(to),
+    model: null,
+    effort: null,
+    speed: "off",
+    maxMode: false,
+    opencodeServer: "shared",
+  };
+}
+
+/**
  * Apply inline config edits to a live tmux session where possible — keeps
  * the claude conversation alive (and its accumulated context) across
  * mode/model/effort changes. Called by the PATCH /tasks/:id route after the
@@ -7303,7 +7369,25 @@ async function dropQueuedFollowUpsAfterPendingCancel(taskId: string, runId: stri
  *   • Anything else (codex, cursor, gemini; no live session): no-op — the
  *     change just persists for the next spawn.
  */
-export async function reconcileTaskSession(
+export function reconcileTaskSession(
+  ...args: Parameters<typeof reconcileTaskSessionNow>
+): Promise<void> {
+  const done = reconcileTaskSessionNow(...args);
+  pendingReconciles.add(done);
+  const forget = () => { pendingReconciles.delete(done); };
+  void done.then(forget, forget);
+  return done;
+}
+
+/** Reconciles in flight. `PATCH /tasks/:id` answers before its own ends, so a
+ *  test that asserts what it left alone waits here. */
+const pendingReconciles = new Set<Promise<void>>();
+
+async function reconcilesSettledForTest(): Promise<void> {
+  await Promise.allSettled([...pendingReconciles]);
+}
+
+async function reconcileTaskSessionNow(
   taskId: string,
   before: Task,
   after: Task,
@@ -7311,7 +7395,12 @@ export async function reconcileTaskSession(
    *  action (`manual` = idle request, `scheduled` = applied at turn end), not a
    *  picker/CLI edit: it records `lastMove.reason = "switch-now"` and the
    *  matching history trigger. */
-  opts: { switchNow?: "manual" | "scheduled" } = {},
+  opts: {
+    switchNow?: "manual" | "scheduled";
+    /** The caller wrote {@link crossKindPickReset} with the move itself: don't
+     *  reset again over a pick it named. */
+    picksReset?: boolean;
+  } = {},
 ): Promise<void> {
   const beforeKind = (await resolveHarness(before.agent))?.kind ?? null;
   const afterHarness = await resolveHarness(after.agent);
@@ -7490,25 +7579,11 @@ export async function reconcileTaskSession(
       // the old fx session, and the new agent (fx or otherwise) has nothing to
       // resume (plan §3 T2 item 8). Harmless no-op when there was none.
       await clearFxRecovery(taskId);
-      // Cross-kind switches (e.g. claude-code → codex alias) leave mode/
-      // model/effort ids that belong to the old kind's option set; the
-      // next spawn would error or fall through to verbatim flags. Reset
-      // them server-side so direct API edits get the same safety the
-      // RunPanel's `onAgentChange` already applies client-side. Same-kind
-      // alias swaps keep the picks — those ids stay valid. The OpenCode
-      // server option goes back to its default too (D-4).
-      if (afterHarness && beforeKind !== afterKind) {
-        // The destination HARNESS's default, not just its kind's: an
-        // antigravity account's default follows its sign-in class.
-        const nextMode = defaultModeForHarness(afterHarness);
-        await tasks.update(taskId, {
-          mode: nextMode,
-          model: null,
-          effort: null,
-          speed: "off",
-          maxMode: false,
-          opencodeServer: "shared",
-        });
+      // Cross-kind switches (e.g. claude-code → codex alias) leave ids the
+      // next spawn would reject or pass through verbatim. Same-kind alias
+      // swaps keep the picks — those ids stay valid.
+      if (afterHarness && beforeKind !== afterKind && !opts.picksReset) {
+        await tasks.update(taskId, crossKindPickReset(afterHarness));
       }
       return;
     } finally {
@@ -8110,8 +8185,10 @@ async function releaseBootSwapClaim(taskId: string): Promise<void> {
     accountSwitchTaskIds.delete(taskId);
     switchStopRequested.delete(taskId);
     swapWindowTaskIds.delete(taskId);
-    if (!deferredLimitSettlements.has(taskId)) swapCancelRequested.delete(taskId);
+    const stopLeft = takeLeftoverWindowStop(taskId);
+    const stopTarget = stopLeft ? await leftoverStopTarget(taskId) : null;
     await releaseStartingClaim(taskId);
+    await replayLeftoverWindowStop(taskId, stopTarget);
     await stashHeldFollowUpsUnlessLive(taskId);
   } finally {
     // A successor that limited while this claim was held settles now.
@@ -8458,6 +8535,48 @@ async function recoverFailedHarnessAutoRetry(taskId: string): Promise<void> {
 }
 
 /**
+ * A Stop recorded on a swap or retry window (`swapCancelRequested`, because
+ * `cancelRun` saw the window) that no exit of that window read. It must not
+ * outlive the window: a later, unrelated limit would read it as "cancelled by
+ * user" and skip its failover (review R-S14). It is not dropped either: the
+ * exits that never read it (a deferral for live background agents, a
+ * successor that failed to launch, a re-plan or a limit settlement that armed
+ * a countdown, a failed move) would leave the task as if the Stop had never
+ * been pressed (review R-S28). Taken while the claim is still held, call
+ * after `swapWindowTaskIds.delete` and before `releaseStartingClaim`: the
+ * Stop is marked on the claim too, so the release drops a waiting scheduled
+ * account switch as stopped, as a Stop anywhere else does (review R-S2). A
+ * deferred limit settlement consumes its own Stop. Returns whether one was
+ * taken; {@link leftoverStopTarget} then names its run and
+ * {@link replayLeftoverWindowStop} applies it.
+ */
+function takeLeftoverWindowStop(taskId: string): boolean {
+  if (deferredLimitSettlements.has(taskId) || !swapCancelRequested.delete(taskId)) return false;
+  pendingCancelTaskIds.add(taskId);
+  return true;
+}
+
+/** The run a leftover window Stop was pressed against, read while the claim
+ *  is still held so a start that follows the release cannot become it. */
+async function leftoverStopTarget(taskId: string): Promise<string | null> {
+  return (await tasks.get(taskId))?.runId ?? (await runs.latestForTask(taskId))?.id ?? null;
+}
+
+/**
+ * After the claim's release: apply a leftover window Stop as if it were
+ * pressed now (it ends an armed countdown, stops held background agents).
+ * Skipped when something claimed the task or minted a new run after the
+ * release: that start came after the Stop and is not what the user stopped
+ * (review R-S1).
+ */
+async function replayLeftoverWindowStop(taskId: string, target: string | null): Promise<void> {
+  if (!target) return;
+  const current = (await tasks.get(taskId))?.runId ?? null;
+  if (startingTaskIds.has(taskId) || (current != null && current !== target)) return;
+  await cancelRun(target);
+}
+
+/**
  * The all-exhausted timer's handler. Re-picks a usable account (the current
  * one when its reset has expired), transfers the conversation when needed and
  * starts the retry run. The attempt cap counts only runs that actually start.
@@ -8479,14 +8598,14 @@ async function fireHarnessAutoRetry(taskId: string): Promise<void> {
     await recoverFailedHarnessAutoRetry(taskId);
   } finally {
     swapWindowTaskIds.delete(taskId);
-    // A Stop recorded against this retry's window (`cancelRun` saw the swap
-    // window) that nothing consumed must not outlive it: a later, unrelated
-    // limit would read it as "cancelled by user" and skip its failover
-    // (review R-S14). A deferred limit settlement consumes its own.
-    if (!deferredLimitSettlements.has(taskId)) swapCancelRequested.delete(taskId);
+    // A Stop recorded against this retry's window that nothing consumed is
+    // replayed once the claim is released (review R-S14, R-S28).
+    const stopLeft = takeLeftoverWindowStop(taskId);
     harnessRetriesInFlight.delete(taskId);
     try {
+      const stopTarget = stopLeft ? await leftoverStopTarget(taskId) : null;
       await releaseStartingClaim(taskId);
+      await replayLeftoverWindowStop(taskId, stopTarget);
       // Messages typed during the retry window drain on a live successor;
       // otherwise (re-armed, blocked, capped, stopped) they go to the tray now
       // (review M6).
@@ -8496,6 +8615,15 @@ async function fireHarnessAutoRetry(taskId: string): Promise<void> {
       runDeferredLimitSettlement(taskId);
     }
   }
+}
+
+/** A Stop the firing retry consumed before it had a successor: the countdown
+ *  ends and the card stays where it is. No run will settle `cancelled` for it,
+ *  so a pipeline helper is told here, before the countdown goes. */
+async function endFiringRetryForStop(taskId: string, runId: string | undefined): Promise<void> {
+  await reportHelperStopped(taskId);
+  await cancelHarnessRetryForTask(taskId);
+  if (runId) await saveStatusLineQuietly(runId, taskId, "cancelled by user during the account retry");
 }
 
 async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
@@ -8537,9 +8665,7 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
   // on would re-arm it (a wait or none-usable plan). Settle it like the Stop
   // `beforeCommit` catches: the countdown ends, the card stays blocked.
   if (swapCancelRequested.delete(taskId)) {
-    await cancelHarnessRetryForTask(taskId);
-    const stoppedRun = await runs.latestForTask(taskId);
-    if (stoppedRun) await saveStatusLineQuietly(stoppedRun.id, taskId, "cancelled by user during the account retry");
+    await endFiringRetryForStop(taskId, (await runs.latestForTask(taskId))?.id);
     return;
   }
   // The login probe awaited: a Stop, a column move, an archive or a manual
@@ -8663,8 +8789,7 @@ async function fireHarnessAutoRetryInner(taskId: string): Promise<void> {
       // Settle like a user Stop on a blocked card with an armed retry: the
       // countdown and its exhausted state end, held messages go to the tray,
       // the card stays where it is and the task keeps its account.
-      await cancelHarnessRetryForTask(taskId);
-      if (lastRun) await saveStatusLineQuietly(lastRun.id, taskId, "cancelled by user during the account retry");
+      await endFiringRetryForStop(taskId, lastRun?.id);
       return;
     }
     if (!launchesFrozenFlag) cancelAutoRetry(taskId);
@@ -8910,10 +9035,16 @@ export async function cancelRun(runId: string): Promise<boolean> {
         return true;
       }
       // Before the interrupt: the runner queues its record of the stop
-      // ahead of the settle the hold's release triggers. Only a held
-      // SUCCEEDED step is still unsettled for the runner; a failed turn
-      // already settled its step.
-      if (await isHeldByBackgroundAgents(taskId)) await reportHeldStepStopped(taskId);
+      // ahead of the settle the hold's release triggers. A held SUCCEEDED
+      // step is still unsettled for the runner. A failed turn already settled
+      // its step, but not a helper whose continuation is still pending: this
+      // Stop is that helper's outcome, as in the branches below.
+      if (await isHeldByBackgroundAgents(taskId)) {
+        await reportHeldStepStopped(taskId);
+      } else if (fxAutoResumeTimers.has(taskId)
+        || (await hasPendingHarnessRetry(taskId) && !await runs.hasRunning(taskId))) {
+        await reportHelperStopped(taskId);
+      }
       await stopHeldTask(taskId, "cancelled by user");
       // A failed turn can also have left an armed all-exhausted retry or an
       // fx auto-resume: the Stop ends those too, as it would without agents.
@@ -8944,12 +9075,18 @@ export async function cancelRun(runId: string): Promise<boolean> {
     // pending auto-resume timer is what's left to act on (plan §3 T2 item 8):
     // cancel the schedule rather than reporting failure.
     if (fxAutoResumeTimers.has(taskId)) {
+      // A pipeline helper has no run left to settle `cancelled`: tell the
+      // runner it was stopped, before the schedule goes, so that is what its
+      // round records.
+      await reportHelperStopped(taskId);
       return await cancelFxAutoResume(taskId, "stopped") || endedLinger;
     }
     // A blocked stack task waiting on an armed all-exhausted retry has no run
     // to kill either: Stop cancels the countdown, so nothing starts after the
     // user asked for silence (review M5). The card stays where it is.
     if (await hasPendingHarnessRetry(taskId) && !await runs.hasRunning(taskId)) {
+      // As for the fx schedule above, before the countdown goes.
+      await reportHelperStopped(taskId);
       return (await cancelHarnessRetryForTask(taskId)) || endedLinger;
     }
     // Bounded-spawn pending window: the run is the task's current run and
@@ -9232,8 +9369,11 @@ export interface SendInputOptions {
    * helper results): nothing in it may be resolved on the agent's behalf, so
    * no `@`-token is expanded. A copy kept for later would come back through an
    * ordinary send, which does expand, so a verbatim send is also idle-only,
-   * never held through an account switch, never answered `pending` and never
-   * stashed in the backlog tray. Its sender sends it again.
+   * never held through an account switch and never stashed in the backlog
+   * tray. Its sender sends it again. It skips the `bounded` race, but a send
+   * that has to start a new claude session can still answer `pending` (that
+   * spawn is always bounded); a spawn that then fails settles its run failed
+   * like any turn's.
    */
   verbatim?: boolean;
 }
@@ -12287,6 +12427,23 @@ export async function hasPendingHarnessRetry(taskId: string): Promise<boolean> {
   const exhausted = (await tasks.get(taskId))?.harnessState?.allExhausted;
   if (!exhausted) return false;
   return exhausted.inFlight === true || exhausted.nextAttemptAt > 0;
+}
+
+/**
+ * True while the task may still continue on its harness stack: a limit
+ * settlement, account swap or retry window still owns it, or a retry is armed
+ * ({@link hasPendingHarnessRetry}). The window counts because its outcome is
+ * not written yet: an exhausted train marks the run `failed` and moves the card
+ * to `blocked` BEFORE it arms the retry. So a caller must read the run row
+ * first and ask here second: a limit's `failed` row is written from inside the
+ * window, so by then either the window is still open or its state is saved.
+ *
+ * Whatever raises the window also holds the start claim, so a caller that has
+ * already asked {@link isAnyRunOfTaskLive} waits through it there. The window
+ * check here is a second layer, for the answer to stand on its own.
+ */
+export async function mayContinueOnHarnessStack(taskId: string): Promise<boolean> {
+  return swapWindowTaskIds.has(taskId) || await hasPendingHarnessRetry(taskId);
 }
 
 /**
@@ -15951,4 +16108,4 @@ function holdSendsForTest(taskId: string, mark: "swap-window" | "switch-now"): (
     return held;
   };
 }
-export const __testing = { pipelineMcpFor, spawnFxRun, pendingFxAutoResume, noteFxRunSettled, registerActiveRunForTest, dropActiveRunForTest, holdSwitchClaimForTest, releaseSwitchClaimForTest, holdSendsForTest };
+export const __testing = { pipelineMcpFor, spawnFxRun, pendingFxAutoResume, noteFxRunSettled, registerActiveRunForTest, dropActiveRunForTest, holdSwitchClaimForTest, releaseSwitchClaimForTest, holdSendsForTest, reconcilesSettledForTest, replayLeftoverWindowStop };

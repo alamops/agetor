@@ -663,7 +663,9 @@ export interface StepHelper {
  * The helpers behind one step's satellites: those of its current execution(s)
  * — every `run.active` entry of the step, else its latest execution — plus any
  * helper of an earlier one that still has a question pending, so an `Answer`
- * card always has a satellite to land on. `steps` is the run payload's list,
+ * card always has a satellite to land on. A Retry keeps the execution's record,
+ * so a round asked for before the current attempt (`attemptStartedAt`) counts
+ * as an earlier one too. `steps` is the run payload's list,
  * which carries helper rows (`helperOfTaskId`) beside the step rows; a status
  * comes from the runner's round entry, never the helper's board column.
  */
@@ -689,20 +691,23 @@ export function stepHelpers(
   const listed = new Set<string>();
   for (const record of records) {
     const isCurrent = current.has(record.taskId as string) && latestRecord.get(record.taskId as string) === record;
-    for (const helper of (record.delegations ?? []).flatMap((round) => round.helpers)) {
-      listed.add(helper.taskId);
-      const task = rows.get(helper.taskId) ?? null;
-      const pendingCount = task?.pendingInteractionCount ?? 0;
-      if (!isCurrent && pendingCount === 0) continue;
-      out.push({
-        taskId: helper.taskId,
-        profileId: helper.profileId,
-        status: helper.status,
-        request: helper.task,
-        error: helper.error ?? null,
-        pendingCount,
-        task,
-      });
+    for (const round of record.delegations ?? []) {
+      const thisAttempt = isCurrent && round.requestedAt >= (record.attemptStartedAt ?? 0);
+      for (const helper of round.helpers) {
+        listed.add(helper.taskId);
+        const task = rows.get(helper.taskId) ?? null;
+        const pendingCount = task?.pendingInteractionCount ?? 0;
+        if (!thisAttempt && pendingCount === 0) continue;
+        out.push({
+          taskId: helper.taskId,
+          profileId: helper.profileId,
+          status: helper.status,
+          request: helper.task,
+          error: helper.error ?? null,
+          pendingCount,
+          task,
+        });
+      }
     }
   }
   // A helper launched a moment ago can be in `steps` before its round is: show

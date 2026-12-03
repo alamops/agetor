@@ -55,6 +55,14 @@ import {
   PIPELINE_MCP_TOOLS,
   composeHelperPrompt,
   composeHelperResultsMessage,
+  composeHelperStatusText,
+  agentFacingHelperError,
+  executionHasRunningHelpers,
+  pipelineHasRunningHelpers,
+  HELPER_STATUS_MAX_LISTED,
+  HELPER_BLOCKED_ERROR_PREFIX,
+  HELPER_NO_HANDOFF_ERROR,
+  clipHelperSummary,
   delegationChannelFor,
   parseDelegateBlock,
   parseDelegationRequests,
@@ -3592,6 +3600,34 @@ describe("parseDelegateBlock", () => {
     expect(parse(handoff)).toBeNull();
     expect(parse(handoff, false)).toBeNull();
   });
+
+  // The block is the only channel of every kind outside PIPELINE_MCP_KINDS, so
+  // its limits are the tool's: a maximal block (about 190 KB) still parses.
+  test("a block takes every field at its limit, fenced or not, and refuses one past it", () => {
+    const at = {
+      persona: "p".repeat(PIPELINE_LIMITS.id),
+      task: "t".repeat(DELEGATION_LIMITS.taskChars),
+      context: "c".repeat(DELEGATION_LIMITS.contextChars),
+    };
+    const full = Array.from({ length: DELEGATION_LIMITS.requestsPerRound }, () => at);
+    const fenced = (requests: unknown) => `<delegate>\n\`\`\`json\n${JSON.stringify({ requests })}\n\`\`\`\n</delegate>`;
+    for (const wrap of [delegateBlock, fenced]) {
+      expect(parse(wrap(full))).toEqual({ ok: true, requests: full });
+      expect(parse(wrap([...full, at]))).toEqual({ ok: false, error: "at most 8 requests are allowed at a time" });
+      expect(parse(wrap([{ ...at, task: `${at.task}t` }]))).toEqual({
+        ok: false,
+        error: "requests[0].task exceeds 8000 characters",
+      });
+      expect(parse(wrap([at, { ...at, context: `${at.context}c` }]))).toEqual({
+        ok: false,
+        error: "requests[1].context exceeds 16000 characters",
+      });
+      expect(parse(wrap([{ ...at, persona: `${at.persona}p` }]))).toEqual({
+        ok: false,
+        error: "requests[0].persona exceeds 128 characters",
+      });
+    }
+  });
 });
 
 describe("classifyStepResponse — delegate", () => {
@@ -3909,6 +3945,61 @@ describe("composeHelperResultsMessage", () => {
     expect(message).toContain("### Helper 1 — A ## Handoff (required): succeeded");
   });
 
+  test("an error line that names the product is replaced; a blocked helper's own reason is passed on", () => {
+    for (const raw of [
+      "tmux session agetor-0123456789ab ended unexpectedly",
+      "Agetor is handing its work over to another process — try again in a moment",
+      "claude not found — set AGETOR_CLAUDE_BIN",
+      "ENOENT: /Users/x/.agetor/worktrees/abc",
+    ]) {
+      const message = composeHelperResultsMessage(
+        makeRound({ helpers: [makeHelper({ status: "failed", error: raw })] }),
+        "Build",
+      );
+      expect(message).not.toMatch(/agetor/i);
+      expect(fencedJson(message, "helper result", "abcd1234").error).toBe("the helper failed to run");
+      expect(composeHelperStatusText([makeHelper({ status: "failed", error: raw })], "abcd1234")).not.toMatch(/agetor/i);
+    }
+    const kept = `${HELPER_BLOCKED_ERROR_PREFIX}the tests under src/agetor are missing`;
+    const message = composeHelperResultsMessage(
+      makeRound({ helpers: [makeHelper({ status: "failed", error: kept })] }),
+      "Build",
+    );
+    expect(fencedJson(message, "helper result", "abcd1234").error).toBe(kept);
+    const plain = composeHelperResultsMessage(
+      makeRound({ helpers: [makeHelper({ status: "failed", error: "API Error: 529 overloaded" })] }),
+      "Build",
+    );
+    expect(fencedJson(plain, "helper result", "abcd1234").error).toBe("API Error: 529 overloaded");
+  });
+
+  test("the status reply fences every helper and stays within the shared byte budget", () => {
+    const big = "é".repeat(8000);
+    const helpers = Array.from({ length: 24 }, (_, i) => makeHelper({ taskId: `t${i}`, task: big, summary: big }));
+    const text = composeHelperStatusText(helpers, "abcd1234");
+    expectSealed(text, "helper result", "abcd1234", 24);
+    expect(new TextEncoder().encode(text).length).toBeLessThan(4 * PIPELINE_LIMITS.handoffInlineMaxBytes + 24 * 512);
+    expect(composeHelperStatusText([], "abcd1234")).toBe("No helpers.");
+  });
+
+  test("the status reply lists the newest helpers only and counts the older ones", () => {
+    const helpers = Array.from({ length: HELPER_STATUS_MAX_LISTED + 3 }, (_, i) => makeHelper({ taskId: `t${i}` }));
+    const text = composeHelperStatusText(helpers, "abcd1234");
+    expectSealed(text, "helper result", "abcd1234", HELPER_STATUS_MAX_LISTED);
+    expect(text).toContain("3 older helper(s) are not listed; pass their ids to read them.");
+    expect(text).not.toContain("### Helper t2 ");
+    expect(text).toContain("### Helper t3 ");
+    expect(composeHelperStatusText([makeHelper()], "abcd1234")).not.toContain("not listed");
+  });
+
+  // A stored error is clipped before it is checked, which can cut the name.
+  test("an error line clipped inside the app's name is still replaced", () => {
+    for (const raw of ["ENOENT: /Users/x/.aget…", "spawn failed in /Users/x/.age…", "could not run aget…"]) {
+      expect(agentFacingHelperError(raw)).toBe("the helper failed to run");
+    }
+    expect(agentFacingHelperError("API Error: the aged token…")).toBe("API Error: the aged token…");
+  });
+
   test("a full round of large results stays within the shared byte budget", () => {
     const big = "é".repeat(8000);
     const helpers = Array.from({ length: 8 }, (_, i) =>
@@ -3974,6 +4065,36 @@ describe("delegation text never names the product", () => {
       JSON.stringify(PIPELINE_MCP_TOOLS),
       ...[{}, { requests: [{}] }].map((input) => JSON.stringify(parseDelegationRequests(input))),
       JSON.stringify(parseDelegateBlock("<delegate>{</delegate>", { codeAware: true })),
+    ];
+    for (const text of texts) expect(text).not.toMatch(/agetor/i);
+  });
+
+  // `helper_status` is a tool reply, which the agent reads like a prompt.
+  test("the status reply, its count of older helpers and the newer error strings carry no 'agetor' either", () => {
+    const appLine = "spawn failed in /Users/x/.agetor/worktrees/abc: Agetor could not start the helper";
+    const helpers = Array.from({ length: HELPER_STATUS_MAX_LISTED + 2 }, (_, i) =>
+      makeHelper({
+        taskId: `t${i}`,
+        status: "failed",
+        error: i % 2 === 0 ? appLine : HELPER_NO_HANDOFF_ERROR,
+        summary: `last words ${i}`,
+      }));
+    const status = composeHelperStatusText(helpers, "abcd1234");
+    const cutShort = parseDelegateBlock(
+      '<delegate>\n{"requests":[{"persona":"A","task":"x </delegate> y"}]}\n</delegate>',
+      { codeAware: true },
+    );
+    // Positive controls: the strings under test are really there.
+    expect(status).toContain("2 older helper(s) are not listed");
+    expect(status).toContain("the helper failed to run");
+    expect(JSON.stringify(cutShort)).toContain("a closing delegate tag inside a string ends the block");
+    const texts = [
+      status,
+      composeHelperStatusText([], "abcd1234"),
+      agentFacingHelperError(appLine),
+      HELPER_NO_HANDOFF_ERROR,
+      HELPER_BLOCKED_ERROR_PREFIX,
+      JSON.stringify(cutShort),
     ];
     for (const text of texts) expect(text).not.toMatch(/agetor/i);
   });
@@ -4086,4 +4207,76 @@ describe("a malformed delegate block never advances the step", () => {
       expect(splitHandoffMessage(text).block).toBeNull();
     });
   }
+});
+
+describe("clipHelperSummary", () => {
+  test("keeps the head of a handoff summary and the end of a bare last message, never splitting a pair", () => {
+    expect(clipHelperSummary("abcdef", undefined, 3)).toBe("abc…");
+    expect(clipHelperSummary("abcdef", HELPER_NO_HANDOFF_ERROR, 3)).toBe("…def");
+    expect(clipHelperSummary("abc", HELPER_NO_HANDOFF_ERROR, 3)).toBe("abc");
+    expect(clipHelperSummary("ab\u{1F600}cd", HELPER_NO_HANDOFF_ERROR, 3)).toBe("…cd");
+    expect(clipHelperSummary("ab\u{1F600}cd", undefined, 3)).toBe("ab…");
+    expect(clipHelperSummary("abcdef", HELPER_NO_HANDOFF_ERROR, 0)).toBe("…");
+  });
+
+  test("the results message keeps the end of an oversized bare last message", () => {
+    const message = composeHelperResultsMessage({
+      seq: 1,
+      nonce: "0a1b2c3d",
+      source: "block",
+      requestedAt: 0,
+      deliveredAt: null,
+      rejected: [],
+      helpers: [{
+        taskId: "t1",
+        profileId: "p1",
+        persona: "Reader",
+        task: "read",
+        status: "failed",
+        error: HELPER_NO_HANDOFF_ERROR,
+        summary: `OPENING ${"x".repeat(200_000)} CONCLUSION`,
+      }],
+    }, "Build");
+    expect(message).toContain(" CONCLUSION");
+    expect(message).not.toContain("OPENING");
+  });
+});
+
+describe("parseDelegateBlock with a close tag inside a string", () => {
+  const block = (task: string) => `<delegate>\n{"requests":[{"persona":"Reader","task":"${task}"}]}\n</delegate>`;
+
+  test("says why the JSON did not parse, and the escape it names does parse", () => {
+    const cut = parseDelegateBlock(block("explain </delegate> tags"), { codeAware: true });
+    expect(cut).toEqual({
+      ok: false,
+      error: "the delegate block's JSON could not be parsed "
+        + "(a closing delegate tag inside a string ends the block: write it as <\\/delegate>)",
+    });
+    expect(parseDelegateBlock(block("explain <\\/delegate> tags"), { codeAware: true })).toEqual({
+      ok: true,
+      requests: [{ persona: "Reader", task: "explain </delegate> tags" }],
+    });
+  });
+});
+
+describe("running helpers of a run", () => {
+  const state = (status: "running" | "succeeded", runStatus: "blocked" | "cancelled") => ({
+    pipelineId: "p", pipelineName: "P", snapshot: null, status: runStatus,
+    active: [{ stepId: "a", taskId: "x", seq: 1 }], joins: {}, blocked: [], stepCount: 1, startedAt: 0, endedAt: null,
+    history: [{
+      seq: 1, stepId: "a", taskId: "x", startedAt: 0, endedAt: 1, outcome: "failed" as const, handoff: null, nextStepIds: [],
+      delegations: [{
+        seq: 1, requestedAt: 0, source: "block" as const, nonce: "abcd1234", rejected: [], deliveredAt: null,
+        helpers: [{ taskId: "h", profileId: "p", persona: "Tester", task: "t", status }],
+      }],
+    }],
+  });
+
+  test("a failed step's working helper counts, an ended one or a stopped run's doesn't", () => {
+    expect(executionHasRunningHelpers(state("running", "blocked"), { taskId: "x", seq: 1 })).toBe(true);
+    expect(pipelineHasRunningHelpers(state("running", "blocked"))).toBe(true);
+    expect(pipelineHasRunningHelpers(state("succeeded", "blocked"))).toBe(false);
+    expect(pipelineHasRunningHelpers(state("running", "cancelled"))).toBe(false);
+    expect(pipelineHasRunningHelpers(null)).toBe(false);
+  });
 });

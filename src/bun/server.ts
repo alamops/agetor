@@ -56,7 +56,7 @@ import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, detachPhoneTerminal, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, deleteOrphanWorktree, deleteTask, hiddenTaskNoun, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, hiddenTaskNoun, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -288,6 +288,7 @@ import {
   normalizeArchivedHistoryRetentionValue,
   parseArchivedHistoryRetentionDays,
   supportedEfforts,
+  tightenedModeForHarnessMove,
   validateBranchConfig,
   isArchiveUncommittedChanges,
 } from "../shared/types.ts";
@@ -305,6 +306,7 @@ import type {
   GitHubReactionSubject,
   GlobalEvent,
   Handoff,
+  Harness,
   Pipeline,
   PipelineInput,
   PipelineJoinArrival,
@@ -1670,12 +1672,53 @@ function validateHarnessEnv(env: Record<string, string>): { env: Record<string, 
   return { env: { ...env } };
 }
 
-/** True when `next` adds or changes a Gemini or Google API key relative to
- *  `prev`. On an Antigravity account that is a key write, which only the app
- *  may make, whether or not it changes the sign-in class
- *  (docs/architecture/security.md). Removing a key is not a write. */
-function writesAntigravityKey(next: Record<string, string>, prev: Record<string, string>): boolean {
-  return ["GEMINI_API_KEY", "GOOGLE_API_KEY"].some((k) => next[k] !== undefined && next[k] !== prev[k]);
+/** The env variables that pick which credential an Antigravity turn spends:
+ *  the two API keys, and the two that turn on and point at Application Default
+ *  Credentials. */
+const ANTIGRAVITY_CREDENTIAL_ENV_KEYS = [
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "AGY_ADC_AUTH",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+] as const;
+
+/** True when `next` adds or changes a credential variable relative to `prev`.
+ *  On an Antigravity account that is a credential write, which only the app may
+ *  make, whether or not it changes the sign-in class: the built-in row and any
+ *  account without a `home` stay `google-account` by class while `agy` still
+ *  receives these variables (docs/architecture/security.md). Removing one is
+ *  not a write. */
+function writesAntigravityCredential(next: Record<string, string>, prev: Record<string, string>): boolean {
+  return ANTIGRAVITY_CREDENTIAL_ENV_KEYS.some((k) => next[k] !== undefined && next[k] !== prev[k]);
+}
+
+/** Where `agy` and Application Default Credentials look credentials up, besides
+ *  the account's `home`. */
+const ANTIGRAVITY_CREDENTIAL_LOCATION_KEYS = [
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "CLOUDSDK_CONFIG",
+  "HOME",
+  "XDG_CONFIG_HOME",
+] as const;
+
+/** True when an account that carries a credential variable is pointed somewhere
+ *  else for it: its `home` or a location variable added, changed or removed.
+ *  Removing `GOOGLE_APPLICATION_CREDENTIALS` counts, as the lookup then falls to
+ *  whatever the home holds. App-only, like writing the credential itself. */
+function repointsAntigravityCredentials(
+  next: Pick<Harness, "home" | "env">,
+  prev: Pick<Harness, "home" | "env">,
+): boolean {
+  if (!ANTIGRAVITY_CREDENTIAL_ENV_KEYS.some((k) => prev.env[k] !== undefined)) return false;
+  return (next.home ?? null) !== (prev.home ?? null)
+    || ANTIGRAVITY_CREDENTIAL_LOCATION_KEYS.some((k) => next.env[k] !== prev.env[k]);
+}
+
+/** {@link tightenedModeForHarnessMove} for two harness refs as stored. */
+async function modeAfterHarnessMove(mode: string | null, fromRef: string, toRef: string): Promise<string | null> {
+  if (mode !== "yolo" || fromRef === toRef) return null;
+  const [from, to] = await Promise.all([harnesses.getByIdOrKind(fromRef), harnesses.getByIdOrKind(toRef)]);
+  return from && to ? tightenedModeForHarnessMove(mode, from, to) : null;
 }
 
 function gateRefusalResponse(req: Request, refusal: { status: 403; error: string; code: string }): Response {
@@ -4997,7 +5040,7 @@ export function startApiServer(
           if (
             callerOf(req) !== "app"
             && body.kind === "antigravity"
-            && (writesAntigravityKey(env, {})
+            && (writesAntigravityCredential(env, {})
               || antigravitySignInClass({ kind: "antigravity", home: homeNorm ? homeNorm.value : null, env }) !== "google-account")
           ) {
             return desktopOnlyResponse(req, corsHeaders);
@@ -5357,21 +5400,26 @@ export function startApiServer(
             patch.env = envNorm.env;
           }
           // Same rule as add: the CLI token can't write a key on an Antigravity
-          // account, nor change its sign-in class, by `env` or by `home` alone
-          // (the class reads both), so the class is judged on the whole
-          // resulting row.
+          // account, change its sign-in class (by `env` or by `home` alone, as
+          // the class reads both) or point a credential somewhere else, so all
+          // three are judged on the whole resulting row.
           if (
             callerOf(req) !== "app"
             && current.kind === "antigravity"
             && (patch.home !== undefined || patch.env !== undefined)
-            && (writesAntigravityKey(patch.env ?? current.env, current.env)
-              || antigravitySignInClass({
-                ...current,
-                home: patch.home !== undefined ? patch.home : current.home,
-                env: patch.env !== undefined ? patch.env : current.env,
-              }) !== antigravitySignInClass(current))
           ) {
-            return desktopOnlyResponse(req, corsHeaders);
+            const next = {
+              ...current,
+              home: patch.home !== undefined ? patch.home : current.home,
+              env: patch.env !== undefined ? patch.env : current.env,
+            };
+            if (
+              writesAntigravityCredential(next.env, current.env)
+              || antigravitySignInClass(next) !== antigravitySignInClass(current)
+              || repointsAntigravityCredentials(next, current)
+            ) {
+              return desktopOnlyResponse(req, corsHeaders);
+            }
           }
           // A stack member may not be re-pointed at another member's config
           // root (realpath compare): a later swap would copy a transcript
@@ -5711,7 +5759,10 @@ export function startApiServer(
                 harness: harnessId,
                 model,
                 effort: "effort" in body ? agentProfileOptionalField(body.effort) : source.effort,
-                mode: "mode" in body ? agentProfileOptionalField(body.mode) : source.mode,
+                mode: "mode" in body
+                  ? agentProfileOptionalField(body.mode)
+                  // A copy onto another account follows the PATCH rule.
+                  : await modeAfterHarnessMove(source.mode, source.harness, harnessId) ?? source.mode,
                 speed: speedInput.speed ?? source.speed,
                 maxMode: "maxMode" in body ? body.maxMode === true : source.maxMode,
                 opencodeServer: opencodeServer ?? source.opencodeServer,
@@ -5794,6 +5845,10 @@ export function startApiServer(
           }
           if (speedInput.speed !== undefined) patch.speed = speedInput.speed;
           if ("maxMode" in body) patch.maxMode = body.maxMode === true;
+          if (patch.harness !== undefined && patch.harness !== current.harness && !("mode" in body)) {
+            const mode = await modeAfterHarnessMove(current.mode, current.harness, patch.harness);
+            if (mode) patch.mode = mode;
+          }
           const opencodeServer = parseOpencodeServerInput(body.opencodeServer);
           if (typeof opencodeServer === "object") {
             return json({ error: opencodeServer.error }, { status: 400, headers: corsHeaders(req) });
@@ -6747,6 +6802,27 @@ export function startApiServer(
               { status: 400, headers: corsHeaders(req) },
             );
           }
+          // What a move resets or tightens is written in the same update as
+          // `agent`, not by the reconcile that runs after the response: the
+          // reply and a Run sent right after it must both see it. A field named
+          // in this body wins. The reset is kept apart from `patch`: the checks
+          // below judge what the caller asked for, and refuse a cleared model.
+          let pickReset: Partial<ReturnType<typeof crossKindPickReset>> | null = null;
+          if (typeof patch.agent === "string" && patch.agent !== before.agent) {
+            const [from, to] = await Promise.all([
+              harnesses.getByIdOrKind(before.agent),
+              harnesses.getByIdOrKind(patch.agent),
+            ]);
+            if (to && from?.kind !== to.kind) {
+              const named = new Set(Object.keys(patch));
+              pickReset = Object.fromEntries(
+                Object.entries(crossKindPickReset(to)).filter(([key]) => !named.has(key)),
+              );
+            } else if (!("mode" in patch)) {
+              const mode = await modeAfterHarnessMove(before.mode, before.agent, patch.agent);
+              if (mode) patch.mode = mode;
+            }
+          }
           // A manual switch BETWEEN accounts of the same stack preserves the
           // conversation, so it must not kill a live run under the user — ask
           // them to stop first. A switch outside the stack keeps today's
@@ -6863,7 +6939,7 @@ export function startApiServer(
             await beginManualAccountSwitch(before.id, before.agent, patch.agent);
           }
           try {
-            const updated = await tasks.update(req.params.id, patch);
+            const updated = await tasks.update(req.params.id, { ...patch, ...pickReset });
             if (!updated) {
               await clearManualAccountSwitch(before.id);
               return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
@@ -6912,7 +6988,7 @@ export function startApiServer(
                 console.error("reconcileTaskSession failed:", err);
               }
             } else {
-              reconcileTaskSession(req.params.id, before, updated).catch((err: unknown) => {
+              reconcileTaskSession(req.params.id, before, updated, { picksReset: pickReset !== null }).catch((err: unknown) => {
                 console.error("reconcileTaskSession failed:", err);
               });
             }
@@ -7295,7 +7371,17 @@ export function startApiServer(
           if (!task.pipelineId) {
             return json({ error: "task is not a pipeline task" }, { status: 400, headers: corsHeaders(req) });
           }
-          const steps = await tasks.stepsForParent(task.id);
+          // A Restart leaves the replaced run's helpers archived and named by
+          // no round; this is polled every 2 s, so they are left out. A helper
+          // the current run names stays listed even when archived: unarchiving
+          // a pipeline restores only the parent row.
+          const named = new Set(
+            (task.pipelineRun?.history ?? [])
+              .flatMap((h) => h.delegations ?? [])
+              .flatMap((r) => r.helpers.map((helper) => helper.taskId)),
+          );
+          const steps = (await tasks.stepsForParent(task.id))
+            .filter((t) => !t.helperOfTaskId || t.archivedAt == null || named.has(t.id));
           return json(
             { task: await withRunningSubagents(task), steps: await Promise.all(steps.map(withRunningSubagents)) },
             { headers: corsHeaders(req) },
@@ -8432,10 +8518,13 @@ export function startApiServer(
               askAnswersInFlight.delete(req.params.id);
             }
           }
+          // A card that closed meanwhile: there is nothing to validate a body
+          // against (a Skip carries no answers), and the UI drops the card.
+          if (!pending) return json({ ok: false }, { headers: corsHeaders(req) });
           if (sanitised.length === 0) {
             return json({ error: "answers required" }, { status: 400, headers: corsHeaders(req) });
           }
-          if (pending && pending.source === "scraper") {
+          if (pending.source === "scraper") {
             // Claimed synchronously, before the first answer-delivery await: a
             // second request for the same card must not send keys or a
             // message. The loser gets a 409 here, before touching anything

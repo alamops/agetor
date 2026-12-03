@@ -345,7 +345,7 @@ The owner has not approved these. Each is the narrowest reading that makes the p
 | D10 | **The boundary test is rewritten in place** (`antigravity-no-usage-checks.test.ts` keeps its name). It allows exactly these:<br>• antigravity in `USAGE_SUPPORTED_KINDS` and in `USAGE_ON_DEMAND_KINDS`;<br>• under `usage/`, the text `antigravity` or `agy` only in `antigravity-usage.ts` and in the poller's `USAGE_PROVIDERS` entry and on-demand skip, and the argv `usage --json` only in `antigravity-usage.ts`;<br>• `_meta` in the driver only on the tier read and the elicitation capability, if V4 needs `_meta`.<br>It still bans, and pins:<br>• Google endpoint names;<br>• internal flags;<br>• quota, usage and tier ACP methods in `ALLOWED_OUTGOING_METHODS`;<br>• antigravity in `HARNESS_STACK_KINDS`;<br>• a non-null limit signal;<br>• `systemPrompt` use (out of scope).<br>It also pins "`pollAllUsage` never calls the antigravity provider". | owner (grill #15, #16) |
 | D11 | **Delegation channel per kind.** Add `PIPELINE_MCP_KINDS: ReadonlySet<AgentKind>` to `shared/pipeline.ts`, filled from the V11 and V9 verdicts. Expected: claude-code, codex, fx, cursor and antigravity get MCP; gemini, copilot and opencode get the block. For OpenCode, server-level MCP would expose one step's token to every session on that harness's shared server, so it gets the block unless V11 proves per-session registration. The step prompt describes **one** channel (v2 §3.1). The runner parses a `<delegate>` block on every step settle whatever the channel, so an agent whose MCP fails at run time can still fall back to text. | v2 design; reasoning for OpenCode |
 | D12 | **MCP auth.**<br>• The route `POST /mcp/pipeline/:stepTaskId` takes a new `ROUTE_POLICY` caller kind, `"step"`, and a new `ApiCaller` value `"step"`.<br>• In `wrapHandler`, a `step` route reads `Authorization: Bearer <t>`. It answers 401 when `t` is the master or CLI token or doesn't verify; there is no fallthrough to `resolveCaller`.<br>• Token: `stepToken(id) = hex(HMAC-SHA256(key, "pipeline-step\0" + id))`. The key is 32 random bytes in `<dataDir>/pipeline-mcp.key`: created 0600 with `O_EXCL`, read no-follow, regenerated if missing. Verification is constant-time (export `tokenMatches`). The derivation survives core restarts, so a live Claude REPL keeps a valid token.<br>• `remote: "none"`.<br>• Every minted token goes through `registerLogSecret`.<br>Option (a), handling the route in `fetch()` like the WebSocket, was rejected: it leaves the table, the startup coverage check and the boot gate. | reasoning; **unratified U1–U3 (§8)** |
-| D13 | **Token delivery per kind, never in argv or `tmux -e`.**<br>• Claude: a 0600 `<dataDir>/pipeline-mcp/<stepTaskId>.claude.json` holding `{mcpServers:{pipeline:{type:"http",url,headers:{Authorization}}}}`, passed with `--mcp-config <path>`. No `--strict-mcp-config`, so the user's own servers stay.<br>• Codex: `-c mcp_servers.pipeline.url="…" -c mcp_servers.pipeline.bearer_token_env_var="PIPELINE_MCP_TOKEN"`. The variable comes from a 0600 env file the inner `sh -c` sources and deletes.<br>• ACP kinds (fx, cursor, antigravity): `{type:"http", name:"pipeline", url, headers:[{name:"Authorization", value}]}` on `session/new`, `load` and `resume`, sent only when `agentCapabilities.mcpCapabilities.http === true`; otherwise a status line.<br>• Each file is rewritten at every launch and removed when the step's execution settles or is cascaded.<br>The exact flags follow V11. A kind V11 doesn't prove goes to the block channel (D11). | security.md:82 precedent; V11 |
+| D13 | **Token delivery per kind, never in argv or `tmux -e`.**<br>• Claude: a 0600 `<dataDir>/pipeline-mcp/<stepTaskId>.claude.json` holding `{mcpServers:{pipeline:{type:"http",url,headers:{Authorization}}}}`, passed with `--mcp-config <path>`. No `--strict-mcp-config`, so the user's own servers stay. (Location superseded in the third fix round, §10: the file is `<dataDir>/pipeline-mcp.<stepTaskId>.claude.json`, with no folder of its own.)<br>• Codex: `-c mcp_servers.pipeline.url="…" -c mcp_servers.pipeline.bearer_token_env_var="PIPELINE_MCP_TOKEN"`. The variable comes from a 0600 env file the inner `sh -c` sources and deletes.<br>• ACP kinds (fx, cursor, antigravity): `{type:"http", name:"pipeline", url, headers:[{name:"Authorization", value}]}` on `session/new`, `load` and `resume`, sent only when `agentCapabilities.mcpCapabilities.http === true`; otherwise a status line.<br>• Each file is rewritten at every launch and removed when the step's execution settles or is cascaded.<br>The exact flags follow V11. A kind V11 doesn't prove goes to the block channel (D11). | security.md:82 precedent; V11 |
 | D14 | **Results delivery.** When every helper in a round has settled, the runner composes one message (`composeHelperResultsMessage`, nonce-fenced untrusted content per helper). It sends it with `sendInput(currentRunRow(step).id, text, { onlyIfIdle: true })`, reusing the reminder's busy-recheck scheduling. A withheld or busy send leaves `deliveredAt: null` and is retried on the next settle or recheck. There is no one-shot cap. | v2 design; current `deliverHandoffReminder` (`:3271`) |
 | D15 | **Settle classification for a step.** In `settleStepRun`, after the hold and live checks (`:3815/3826`) and before step (8) (`:3967`):<br>(a) a valid `<handoff>` wins: running helpers are cancelled with a status line, then the normal advance;<br>(b) else a valid `<delegate>` block → `StepResponseKind "delegate"`, launch the round, stay active, no reminder;<br>(c) else an undelivered round in this execution → stay active, no reminder (the results turn resumes it);<br>(d) else the existing step (8).<br>A malformed `<delegate>` block is reported in the next turn as a rejected round. It never fails the step. | v2 §3.3, adapted to `:3772` |
 | D16 | **Helper lifecycle.**<br>• A helper with a valid `<handoff>` maps `status: done` → `succeeded` and `blocked` → `failed`.<br>• No handoff → `failed` ("ended without a handoff"), with the last assistant message (2 KB) as the fenced summary.<br>• A non-zero exit → `failed`. Its own Stop → `cancelled`.<br>• Helpers get no handoff reminder.<br>• Helpers can't delegate. Their prompt has no Delegation section and no MCP registration. The endpoint refuses a task with `helperOfTaskId != null`, and a launch with one never registers MCP. | owner (grill #26) |
@@ -771,27 +771,65 @@ Expect three or more review rounds, and re-run TE1–TE3 after every fix wave (m
 | The E1 WebKit flake from #321 (root cause unknown) | In this run, if it reproduces after TE1's rewrite; otherwise noted as a known flake in the PR | TE1 |
 | `agetor harness shell` 403 has no test | In this run (a row in T11's test; the rule is kept) | T11 |
 
-## 10. Implementation record (2026-12-02)
+## 10. Implementation record (2026-12-02, review fix rounds 2026-12-03)
 
 For the PR body.
 
-**Gate (T60 (1)).** `typecheck` and `lint:async` clean. `bun test`: 16 426 pass, 32 skip, 2 fail (both `subagent-watcher-tick` timing tests; the file is untouched here and passes 8/8 alone). `test:scripts` 19/19 and `test:remote-protocol` 134/134, run on their own because the two failures stop the `check` chain.
+**Gate (T60 (1)), after the second fix round.** `typecheck` and `lint:async` clean. `bun test`: 16 458 pass, 32 skip, 0 fail. `test:scripts` and `test:remote-protocol` were last run in the first fix round (both green); the second round touches neither.
 
-**E2e (T60 (2)), the §5 list.** `pipelines-run`, `pipelines-editor` and `usage-tracker` aren't in the config's WebKit project, so they were run in WebKit with a temporary config.
+**E2e (T60 (2)).** Second fix round: `pipelines-delegation`, `pipelines-run` and `antigravity-integration`, 58 passed in one clean run. The rest of the §5 list was last run before that round:
 
-- Green in Chromium, after re-running load flakes serially (two `pipelines-run` cases, each 2/2).
-- Green in WebKit **except two `pipelines-editor` cases that fail the same way on the base commit `8195fbbd`**: "build a 3-step graph" (line 226) and "Delete/Backspace inside a dialog" (line 605). Not fixed here; whether each is a product bug or a test weakness is not determined.
-- WebKit flakes, green on re-run: the `pipelines-delegation` block-channel case (2/2) and `pipelines-run` "cancelling the discard confirm opens nothing" (failed 1 of 2, then 6/6; 4/4 on the base).
+- Green in Chromium, after re-running load flakes serially.
+- Green in WebKit **except two `pipelines-editor` cases that fail the same way on the base commit `8195fbbd`**: "build a 3-step graph" (line 226) and "Delete/Backspace inside a dialog" (line 605). Not fixed here; whether each is a product bug or a test weakness is not determined. `pipelines-run`, `pipelines-editor` and `usage-tracker` aren't in the config's WebKit project, so they were run in WebKit with a temporary config.
 
-**Greps (T60 (3)).** Empty. Wiring gate: 122 new exports, none unreached.
+**Gate after the third fix round.** `typecheck` and `lint:async` clean. `bun test`: 16 472 pass, 32 skip, 0 fail. E2e (`pipelines-delegation`, `pipelines-run`, `pipelines-human-step`, `antigravity-integration`, `antigravity-acp`, `task-card-bounds`, `task-card-stop`, `launch-behaviors`): 91 passed and 3 failed under load, and those 3 passed twice each when re-run serially.
 
-**To ratify.** U1–U5 (§7), PC1–PC23 (§2.6) except PC23, which the owner decided. The ones that change behavior a user sees: PC22 (8 running helpers; Retry doesn't reset the cap), U5 (the delegate tools are auto-approved), and codex receiving the step token in its environment.
+**Greps (T60 (3)).** Empty at W6. Wiring gate then: 122 new exports, none unreached.
 
-**Not verified.** No real agent CLI ran any delegation or Antigravity path after the W0 spikes. The owner's live smoke (T60 (5)) is still open.
+**Changed by the review fix rounds** (on top of the plan):
+
+- A stored `yolo` that was only a key or Enterprise account's default (or fx's) no longer follows a task or Agent onto an Antigravity account whose default asks: task PATCH, Agent PATCH, Agent duplicate and the Agent form. Within one kind no move raises a mode; a mode named in the request wins. A task moved from another kind gets the destination account's default (owner decision, third fix round: Full access on a key or Enterprise account).
+- Advance and Retry answer 409 while a step's helper results are being sent to it.
+- `GET /tasks/:id/pipeline` leaves out archived helpers no round of the current run names (a Restart's replaced run).
+- A launch skips the `pipeline` tool, with a status line, below claude 2.0.0 or codex 0.166.0, or when a codex `config.toml` already defines a server named `pipeline`. claude needs no clash check: `--mcp-config` replaces a same-named server (checked on 2.1.335).
+- `helper_status` output is fenced and size-capped; helper error lines carry no product name; a long final message keeps its end.
+- Adding or changing an Antigravity ADC variable is app-only, like a key.
+- A steer `agy` has not read is cancelled when the turn settles; a Stop that crosses a steer's acknowledgement puts the text in the backlog tray.
+- `agy models` is not run while every Antigravity harness is Off; a usage probe that times out kills its process group; boot sweeps leftover `pipeline-mcp` token files.
+
+**Third fix round (2026-12-03).**
+
+- A helper settles when its card turns `blocked`; one waiting on an account retry is rechecked, and Stop on it records it `cancelled`.
+- A failed step's working helpers keep Stop on the run view, the card and its menu.
+- Retry of a block that is only a failed results send sends the results again; Retry cancels helpers only once the new attempt started; the results claim is held until a stale turn is cancelled.
+- The launch panel's Antigravity mode follows the account even with a mode remembered.
+- On an account holding a credential variable, changing `home` or a credential location variable is app-only.
+- The `pipeline` launch files moved from `<dataDir>/pipeline-mcp/` into the data dir itself (`pipeline-mcp.<step>.…`), so no folder can be swapped for a link.
+- A cross-kind task move writes the new account's defaults in the PATCH itself; `agy models` runs as an account that is On; usage asks go one at a time; `helper_status` lists the newest helpers only.
+- No dedicated test: the `<delegate>` parse cache (behaviour unchanged) and a run-level Retry skipping only the execution whose results are being sent.
+
+**Fourth fix round (2026-12-03).**
+
+- The runner and the pipeline Stop ask one harness-stack question, `mayContinueOnHarnessStack` (settlement window or armed retry). No behavior change for the window: a settlement holds the start claim, which both already counted as a live run, so the window check is a second layer.
+- Stop on an fx-paused helper records it `cancelled`.
+- A blocked pipeline whose helpers still work shows Stop on the card face; a pending question keeps Answer.
+- Retry of a results-send block sends a finished round even while another round works.
+
+**Fifth fix round (2026-12-03).**
+
+- Stop on a helper whose account retry is armed (or fx auto-resume scheduled) records it `cancelled` even while its background agents still run; it was recorded `failed`.
+- Stop while a helper's account retry is firing, before its successor run exists, records it `cancelled` too; it was recorded `failed`.
+
+**To ratify.** U1–U5 (§7), PC1–PC23 (§2.6) except PC23, which the owner decided. The ones that change behavior a user sees: PC20 (a failed step's helper results are never delivered and Retry cancels them), PC22 (8 running helpers; Retry doesn't reset the cap), U5 (the delegate tools are auto-approved), and codex receiving the step token in its environment.
+
+**Not verified.** No real agent CLI ran any delegation or Antigravity path after the W0 spikes, apart from the offline claude and codex checks of how a same-named MCP server resolves. In particular, whether real `agy` honours the `session/cancel` for an unread steer is unknown. The owner's live smoke (T60 (5)) is still open.
 
 **Known gaps, not fixed.**
 
+- A bundle import keeps each Agent's mode from the file, so a `yolo` saved on a key account can land on a Google account; the file doesn't say what class it came from.
+- Editing an account so its sign-in class changes (removing its key) leaves the `yolo` stored on its tasks and Agents.
 - Steps and tasks don't check that a persona's stored mode is offered by its agent; only helpers do (PC23).
 - A step's inlined handoff is still `@`-expanded when the next step launches (pre-existing; helpers and results messages are not expanded).
 - A results message that ends up in the backlog tray after an account limit would be `@`-expanded if sent from there.
 - A CLI-token caller can change the `bin` of a harness that holds a key (pre-existing, untested).
+- Kept by decision: the log-redaction set grows (step tokens never expire), the shared locator ends a block at the first close tag, and gemini keeps its Markdown-blind delta scan.

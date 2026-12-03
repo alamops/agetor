@@ -58,7 +58,7 @@ import {
   type SubagentFlowNode,
   type SubagentSatellite,
 } from "@/lib/pipelines";
-import { pipelineRunHeaderText, pipelineStepProgress, stepNameById } from "../../../shared/pipeline.ts";
+import { pipelineHasRunningHelpers, pipelineRunHeaderText, pipelineStepProgress, stepNameById } from "../../../shared/pipeline.ts";
 import type {
   Handoff,
   PipelineBlockKind,
@@ -197,13 +197,15 @@ function formatDuration(ms: number): string {
 }
 
 /** Any execution's step task is actively running, blocked with a genuinely
- *  pending interaction, or waiting for its helpers — used to decide whether
- *  Stop should be offered. A `blocked` column with nothing pending (e.g. it already got
+ *  pending interaction, waiting for its helpers, or still has one working (a
+ *  failed step keeps its helpers) — used to decide whether Stop should be
+ *  offered. A `blocked` column with nothing pending (e.g. it already got
  *  answered and is between ticks) has nothing left to stop. Distinct from
  *  `run.status === "running"`: a run can be mid-block on one branch while
  *  another branch is still actively executing. */
 function hasLiveExecution(steps: Task[], run: PipelineRunState | null): boolean {
   if (!run) return false;
+  if (pipelineHasRunningHelpers(run)) return true;
   return run.active.some((entry) => {
     if (executionAwaitingHelpers(run, entry.taskId)) return true;
     const stepTask = steps.find((t) => t.id === entry.taskId);

@@ -39,7 +39,7 @@ A follow-up sent while a turn runs is a second `session/prompt` on the same sess
 | refused, or the turn ended without taking it | back on `antigravityTurnQueue` in send order, with a status line; it runs as the next turn |
 | taken, then the turn failed or was stopped | the backlog tray, with a status line; never sent again, because part of it may already have run (skipped when the task is being torn down or is archived) |
 
-Each text comes back through at most one of these paths, and the driver settles every steer before `done` resolves.
+Each text comes back through at most one of these paths, and the driver settles every steer before `done` resolves. A Stop that crosses `agy`'s acknowledgement counts as taken. When a turn ends by itself with a steer still unanswered, the driver sends `session/cancel` first, so `agy` can't run it as a turn of its own while agetor sends it again, and maps no `session/update` after settling.
 
 ## Events
 
@@ -66,7 +66,7 @@ Every `session/request_permission` becomes a card through `registerFxPermission(
 | `plan` | Plan only | `plan` |
 | `yolo` | Full access | `--dangerously-skip-permissions` |
 
-A null mode resolves through `antigravityDefaultMode(class)`: `auto` on a Google account (`ANTIGRAVITY_GOOGLE_DEFAULT_MODE`, also `AGENT_OPTIONS.antigravity.modes[0]`), `yolo` on an API-key or Enterprise class (so a pipeline doesn't stall on a card). Where the harness is known, ask `defaultModeForHarness`, not `defaultModeFor`. Code/Plan is `{ code: that default, plan: "plan" }` per class.
+A stored `yolo` that was only the old harness's default (an API-key or Enterprise account, fx) never follows a move onto an antigravity account whose default asks (`tightenedModeForHarnessMove`): `PATCH /tasks/:id` (`agent`), `PATCH /agent-profiles/:id` (`harness`) and profile duplicate write the new default in the same update, unless the body names a `mode`; the profile form applies the same rule, since it always sends one. A task moved **from another kind** keeps none of its picks: `PATCH /tasks/:id` writes the destination account's default mode (so Full access on an API-key or Enterprise account, by owner decision) and clears model, effort, speed and Max in that one update, and every field the body names is kept (`crossKindPickReset`). Within one kind a move never raises a mode. A null mode resolves through `antigravityDefaultMode(class)`: `auto` on a Google account (`ANTIGRAVITY_GOOGLE_DEFAULT_MODE`, also `AGENT_OPTIONS.antigravity.modes[0]`), `yolo` on an API-key or Enterprise class (so a pipeline doesn't stall on a card). Where the harness is known, ask `defaultModeForHarness`, not `defaultModeFor`. Code/Plan is `{ code: that default, plan: "plan" }` per class.
 
 ## Questions are cards
 
@@ -82,7 +82,7 @@ Each request is answered exactly once, with `cancel` when the turn ends first or
 
 `antigravitySignInClass(harness)` (`src/shared/antigravity-gate.ts`) derives how an account signs in **from config only**: `enterprise` for a harness with its own `home` and `env.AGY_ADC_AUTH === "true"`; `api-key` for an own `home` and a non-blank `env.GEMINI_API_KEY`; otherwise `google-account` — including the built-in row (`home: null`) whatever its env holds, and an `oauth-business` login. The class decides the `authenticate` call (step 2) and the default mode; it limits no mode, model or caller.
 
-The class is exposed to clients as the response-only `Harness.antigravitySignIn`. A CLI-token caller reads every env value redacted, so it must use that field: classifying a redacted row from `env` gets it wrong (`defaultModeForHarness` is for rows with real values). Keys stay fail-closed: the CLI token can't add an Antigravity account with a key or Enterprise setting, change an account's class, or read the shell env of one holding a key ([security.md](security.md)).
+The class is exposed to clients as the response-only `Harness.antigravitySignIn`. A CLI-token caller reads every env value redacted, so it must use that field: classifying a redacted row from `env` gets it wrong (`defaultModeForHarness` is for rows with real values). Keys stay fail-closed: the CLI token can't add an Antigravity account with a key or Enterprise setting (`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH`, `GOOGLE_APPLICATION_CREDENTIALS`, with or without a `home`), change an account's class, or read the shell env of one holding a key ([security.md](security.md)).
 
 ## Models
 
@@ -102,13 +102,13 @@ The built-in row now follows the other kinds: `antigravity` is in `AUTO_ENABLE_K
 
 Everything agetor asks about an account goes through the `agy` binary, never a Google endpoint: requests made outside Google's own services can get an account flagged. The driver sends only `ALLOWED_OUTGOING_METHODS` (`initialize`, `authenticate`, `session/new|resume|load|set_mode|set_model|set_config_option|prompt|cancel`), and the only `_meta` it reads is `_meta.antigravity.tier.name`. `src/bun/antigravity-no-usage-checks.test.ts` (static checks of that boundary) and the method-allowlist test in `antigravity-acp.test.ts` pin it.
 
-**Usage** is `agy usage --json` (`src/bun/usage/antigravity-usage.ts`), run with the harness's env and `HOME`, in the data dir, with a 20 s budget and a 256 KB cap. It needs `ANTIGRAVITY_USAGE_MIN_VERSION` (1.5.22); an older `agy` answers "unavailable" with an update hint. Every failure is a fixed sentence, never the CLI's own text. Each model group's buckets become meters (Weekly, Session (5h)) carrying the group name as `scope`; none is marked blocking, so the Harnesses panel shows them all while the app bar's headroom stays empty and never says "Out of quota". The plan name is not in that output: it comes from the tier a session of the harness reported (`noteAntigravityTier`), held in memory.
+**Usage** is `agy usage --json` (`src/bun/usage/antigravity-usage.ts`), run with the harness's env and `HOME`, in the data dir, with a 20 s budget and a 256 KB cap (past either, its whole process group is killed). It needs `ANTIGRAVITY_USAGE_MIN_VERSION` (1.5.22); an older `agy` answers "unavailable" with an update hint. Every failure is a fixed sentence, never the CLI's own text. Each model group's buckets become meters (Weekly, Session (5h)) carrying the group name as `scope`; none is marked blocking, so the Harnesses panel shows them all while the app bar's headroom stays empty and never says "Out of quota". The plan name is not in that output: it comes from the tier a session of the harness reported (`noteAntigravityTier`), held in memory.
 
 **It is read on demand only.** The kind is in `USAGE_SUPPORTED_KINDS` and `USAGE_ON_DEMAND_KINDS`, so `pollAllUsage`'s background sweep skips it. The three triggers are the Refresh button (forced), the Harnesses panel opening (`?force=0`, once per open and account, [app-bar.md](app-bar.md)), and the settle of each antigravity turn (not forced, not awaited). Unforced reads keep the poller's freshness floor.
 
 The kind is not in `HARNESS_STACK_KINDS`: no limit classifier, cooldown or limit retry.
 
-**`agy models`** runs on boot, on the 15-minute sweep, on a manual or per-harness refresh and on a status change, like the other kinds' listings. A signed-out `agy` exits 1 with no list, which leaves the held catalog in place; with none stored the picker shows the curated rows. There is no sign-in probe, because `agy` has no offline status command: `loggedIn` stays `null`, and the status only carries the sign-in hint.
+**`agy models`** runs on boot, on the 15-minute sweep, on a manual or per-harness refresh and on a status change, like the other kinds' listings, except that it is not run while every antigravity harness is Off (`agy` is signed in as the user). It runs with the env and binary of an account that is On, the built-in row first, and is skipped when those can't be resolved. A signed-out `agy` exits 1 with no list, which leaves the held catalog in place; with none stored the picker shows the curated rows. There is no sign-in probe, because `agy` has no offline status command: `loggedIn` stays `null`, and the status only carries the sign-in hint.
 
 ## Verified facts and what is still proven only by the stub
 

@@ -382,8 +382,10 @@ describe("what the tools do to a run", () => {
 
     const status = await callTool(running.step.id, "helper_status", {});
     expect(status.isError).toBe(false);
-    const { helpers } = JSON.parse(status.content[0]!.text) as { helpers: Array<{ helperId: string; status: string }> };
-    expect(helpers.map((h) => h.helperId)).toEqual([helperId]);
+    // One heading per helper, its output fenced below it.
+    const listed = [...status.content[0]!.text.matchAll(/^### Helper (\S+) /gm)].map((m) => m[1]);
+    expect(listed).toEqual([helperId]);
+    expect(status.content[0]!.text).toContain("BEGIN untrusted helper result");
     const nestedStatus = await callTool(helperId, "helper_status", {});
     expect(nestedStatus.isError).toBe(true);
     expect(nestedStatus.content[0]!.text).toContain("only a pipeline step can delegate");

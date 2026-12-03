@@ -453,9 +453,11 @@ function probeCwd(): string | undefined {
 }
 
 /**
- * The claude-code and copilot kind-level probe targets: the built-in
+ * The kind-level probe targets. claude-code and copilot: the built-in
  * harness's own env and binary. A disabled harness gets no target (nothing
  * is probed); a missing CLI or a logged-out claude is `skip` (no spawn).
+ * antigravity: the env and binary of an account that is On (the built-in row
+ * first), or `skip` when none is.
  * Resolved inside the enqueued sweep so it reflects the harness rows at run
  * time.
  */
@@ -503,6 +505,11 @@ async function kindTargets(opts: { sweep?: boolean } = {}): Promise<Partial<Reco
       ...(skip ? { skip: true } : {}),
     };
   }
+  // `agy models` runs signed in as an account: only as one the user has On, and
+  // not at all while every antigravity harness is Off.
+  const antigravityOn = (await harnesses.list()).filter((h) => h.kind === "antigravity" && h.enabled !== false);
+  const probeAs = antigravityOn.find((h) => h.id === "antigravity") ?? antigravityOn[0];
+  out.antigravity = probeAs ? { env: harnessEnv(probeAs), bin: resolveBin(probeAs) } : { env: {}, skip: true };
   return out;
 }
 
@@ -573,9 +580,10 @@ export async function refreshHarnessModels(harnessId: string): Promise<void> {
         env: harnessEnv(harness),
         bin: resolveBin(harness),
       });
-    } else if (harness.kind === "claude-code" || harness.kind === "copilot") {
+    } else if (harness.kind === "claude-code" || harness.kind === "copilot" || harness.kind === "antigravity") {
       // Probed with the built-in harness's own env/binary (one kind-level
-      // list), whichever claude/copilot harness changed.
+      // list), whichever claude/copilot harness changed. Antigravity's is an
+      // account that is On.
       await refreshKindModels(harness.kind, (await kindTargets())[harness.kind]);
     } else {
       await refreshKindModels(harness.kind);

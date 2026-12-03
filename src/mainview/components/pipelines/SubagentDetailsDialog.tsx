@@ -158,7 +158,7 @@ export function SubagentDetailsDialog({
             <dt className="text-muted-foreground">Delegated by</dt>
             <dd className="min-w-0">
               <span className="font-medium">{stepName}</span>
-              <span className="text-muted-foreground"> · {cap == null ? "no limit on subagents" : `at most ${cap} subagent${cap === 1 ? "" : "s"}`}</span>
+              <span className="text-muted-foreground"> · {cap == null ? "no total limit on subagents" : `at most ${cap} subagent${cap === 1 ? "" : "s"}`}</span>
             </dd>
             <dt className="text-muted-foreground">Harness</dt>
             <dd className="min-w-0">{harnessLabel ?? "—"}</dd>

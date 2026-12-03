@@ -1578,3 +1578,33 @@ test("POST /tasks/:id/pipeline/review accepts a real gate → 200 with the updat
   });
   expect(again.status).toBe(409);
 });
+
+test("GET /tasks/:id/pipeline lists the current run's archived helpers and leaves out a replaced run's", async () => {
+  const profile = await createProfile();
+  const pipeline = await createPipeline(profile.id);
+  const parent = await createTask({ pipelineId: pipeline.id });
+  const step = await createTask();
+  const current = await createTask();
+  const replaced = await createTask();
+  db.run("UPDATE tasks SET pipeline_parent_id = ? WHERE id IN (?, ?, ?)", [parent.id, step.id, current.id, replaced.id]);
+  db.run("UPDATE tasks SET helper_of_task_id = ? WHERE id IN (?, ?)", [step.id, current.id, replaced.id]);
+  // What `GET` reads of a run: the helpers its rounds name.
+  const round = { seq: 1, nonce: "n", helpers: [{ taskId: current.id }] };
+  const run = { ...parent.pipelineRun!, history: [{ seq: 1, stepId: "s", taskId: step.id, startedAt: 1, delegations: [round] }] };
+  db.run("UPDATE tasks SET pipeline_run = ? WHERE id = ?", [JSON.stringify(run), parent.id]);
+  const ids = async () => {
+    const body = (await (await call(`/tasks/${parent.id}/pipeline`)).json()) as { steps: Task[] };
+    return body.steps.map((t) => t.id).sort();
+  };
+  const listed = [step.id, current.id].sort();
+
+  // A live parent: only the replaced run's archived helper is left out.
+  db.run("UPDATE tasks SET archived_at = ? WHERE id IN (?, ?)", [1, step.id, replaced.id]);
+  expect(await ids()).toEqual(listed);
+
+  // Archiving the pipeline archives every row; unarchiving restores only the parent.
+  db.run("UPDATE tasks SET archived_at = ? WHERE id IN (?, ?, ?, ?)", [1, parent.id, step.id, current.id, replaced.id]);
+  expect(await ids()).toEqual(listed);
+  db.run("UPDATE tasks SET archived_at = NULL WHERE id = ?", [parent.id]);
+  expect(await ids()).toEqual(listed);
+});

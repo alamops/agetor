@@ -16,6 +16,7 @@ import {
 } from "../shared/types.ts";
 import { FX_FAILED_SUMMARY_SUFFIX, FX_PAUSED_SUMMARY_SUFFIX } from "../shared/fx-recovery.ts";
 import { AGY_INTERNAL_FLAGS } from "../shared/antigravity-gate.ts";
+import { delegationChannelFor } from "../shared/pipeline.ts";
 
 // agents.ts imports codex-tmux.ts/gemini-tmux.ts, both of which import
 // dataDir from db.ts — db.ts opens its sqlite connection at module-load
@@ -3761,6 +3762,47 @@ test("a kind that delegates with the block ignores pipelineMcp in argv and env",
     expect(built.cmd).toEqual(plain.cmd);
     expect(launchText(built)).not.toContain(MCP_TOKEN);
   }
+});
+
+// Every kind, from the table a new kind must join (not a list kept here): what
+// a launch handed a step's server puts in its argv, env and launch options.
+// The server reaches a kind exactly when its step prompt names the tool.
+test("every kind: only claude and codex argv gain the server's flags, only fx's launch options carry its entry, and no build holds the token", async () => {
+  const { claudeMcpArgs, codexMcpArgs } = await import("./pipeline-mcp-registration.ts");
+  const defaults: Record<AgentKind, Record<string, unknown>> = {
+    "claude-code": claudeDefaults,
+    codex: codexDefaults,
+    cursor: cursorDefaults,
+    gemini: geminiDefaults,
+    fx: fxDefaults,
+    antigravity: antigravityDefaults,
+    copilot: { mode: "auto", model: "gpt-5", runId: "run-1", sessionId: "sess-1" },
+    opencode: opencodeDefaults,
+  };
+  const full = { ...MCP, claudeConfigPath: "/d/pipeline-mcp.step-1.claude.json", envFile: "/d/pipeline-mcp.step-1.codex.env" };
+  const flags: Partial<Record<AgentKind, string[]>> = {
+    "claude-code": claudeMcpArgs(full.claudeConfigPath),
+    codex: codexMcpArgs(full.url),
+  };
+  /** `cmd` with the run `seq` taken out once. */
+  const without = (cmd: string[], seq: string[]) => {
+    const at = seq.length ? cmd.findIndex((_, i) => seq.every((arg, j) => cmd[i + j] === arg)) : -1;
+    return at < 0 ? cmd : [...cmd.slice(0, at), ...cmd.slice(at + seq.length)];
+  };
+  const kinds = Object.keys(AGENT_OPTIONS) as AgentKind[];
+  const rows: Array<{ kind: AgentKind; carried: boolean }> = [];
+  for (const kind of kinds) {
+    const plain = buildCommand(builtin(kind), "p", defaults[kind]);
+    const built = buildCommand(builtin(kind), "p", { ...defaults[kind], pipelineMcp: full });
+    // Everything the build returns: argv, env and any per-driver launch fields.
+    expect(JSON.stringify(built), kind).not.toContain(MCP_TOKEN);
+    // The flags are the only change to argv.
+    expect(without(built.cmd, flags[kind] ?? []), kind).toEqual(plain.cmd);
+    const inArgv = built.cmd.length > plain.cmd.length;
+    const inOptions = kind === "fx" && (fxLaunch(builtin(kind), { ...defaults[kind], pipelineMcp: full }).mcpServers?.length ?? 0) > 0;
+    rows.push({ kind, carried: inArgv || inOptions });
+  }
+  expect(rows).toEqual(kinds.map((kind) => ({ kind, carried: delegationChannelFor(kind) === "mcp" })));
 });
 
 test("fx launch options carry the one HTTP server entry, and none without pipelineMcp", () => {

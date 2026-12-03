@@ -22,6 +22,7 @@ import {
   DELEGATION_LIMITS,
   PIPELINE_MCP_SERVER_NAME,
   PIPELINE_MCP_TOOLS,
+  composeHelperStatusText,
   parseDelegationRequests,
 } from "../shared/pipeline.ts";
 import type { DelegationHelper, DelegationRequest } from "../shared/types.ts";
@@ -212,14 +213,7 @@ async function callHelperStatus(args: Record<string, unknown>, stepTaskId: strin
   }
   const helpers = await deps.helperStatus(stepTaskId, ids as string[] | undefined);
   if (!Array.isArray(helpers)) return toolText(helpers.error, true);
-  return toolText(
-    JSON.stringify({
-      helpers: helpers.map(({ taskId, persona, task, status, summary, artifacts, openQuestions, error }) => ({
-        helperId: taskId, persona, task, status, summary, artifacts, openQuestions, error,
-      })),
-    }),
-    false,
-  );
+  return toolText(composeHelperStatusText(helpers), false);
 }
 
 async function callTool(id: RpcId, params: unknown, stepTaskId: string, deps: PipelineMcpDeps): Promise<RpcReply> {

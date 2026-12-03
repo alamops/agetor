@@ -441,7 +441,17 @@ A Stop during an all-exhausted retry's mirror/transfer aborts the account move
 and settles like a Stop on an armed retry ("cancelled by user during the
 account retry"; the card stays blocked, the account does not change), and a
 Stop recorded during a retry is cleared when that retry ends, so it can never
-cancel a later, unrelated failover. When a launch freeze already left the swap
+cancel a later, unrelated failover. Cleared is not dropped: a Stop recorded on
+a limit settlement's, a retry's or a boot swap's window that no exit of that
+window read (one pressed as the card turns blocked and the countdown arms, a
+retry deferred for live background agents, a successor that failed to launch,
+a re-plan that re-armed) is taken while the claim is still held, marked on the
+claim so the release drops a waiting scheduled switch as stopped, and replayed
+through `cancelRun` once the claim is released, as if pressed then: the
+countdown ends, held background agents stop. The replay is skipped when a
+start claimed the task or minted a new run after the release
+(`takeLeftoverWindowStop` / `replayLeftoverWindowStop` in `orchestrator.ts`;
+reviews R-S1–R-S3, R-S28). When a launch freeze already left the swap
 for the next owner, a Stop clears `pendingSwap` and records the run
 `cancelled`, so the next owner does not finish it.
 The post-transfer step also re-reads the task, so an archive/stack delete during

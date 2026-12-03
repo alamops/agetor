@@ -1170,6 +1170,10 @@ export interface PipelineBlock {
    *  it would launch with, and the Return fields preserve a human decision
    *  across the hold. */
   pending?: PipelinePendingLaunch;
+  /** The block is only a results message that never reached the step: its
+   *  helpers are done, so a Retry sends the message again instead of re-running
+   *  the step. */
+  delivery?: boolean;
 }
 
 /**
@@ -5282,6 +5286,23 @@ export function defaultModeFor(kind: AgentKind): string {
  *  instead. */
 export function defaultModeForHarness(h: Pick<Harness, "kind" | "home" | "env">): string {
   return h.kind === "antigravity" ? antigravityDefaultMode(antigravitySignInClass(h)) : defaultModeFor(h.kind);
+}
+
+/** The mode to store when a record moves from one harness to another without
+ *  naming a mode, or null to keep the stored one. A stored "yolo" that was only
+ *  the old harness's default (an Antigravity API-key or Enterprise account, fx)
+ *  must not follow onto an Antigravity account whose default asks, where it
+ *  would run with every permission check off. Only ever tightens: no move
+ *  raises a record to "yolo". Needs real `env` values, like
+ *  {@link defaultModeForHarness}. */
+export function tightenedModeForHarnessMove(
+  mode: string | null,
+  from: Pick<Harness, "kind" | "home" | "env">,
+  to: Pick<Harness, "kind" | "home" | "env">,
+): string | null {
+  if (mode !== "yolo" || to.kind !== "antigravity" || defaultModeForHarness(from) !== "yolo") return null;
+  const next = defaultModeForHarness(to);
+  return next === "yolo" ? null : next;
 }
 
 export const AGENT_OPTIONS: Record<AgentKind, AgentOptions> = {

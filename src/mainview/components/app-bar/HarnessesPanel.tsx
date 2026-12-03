@@ -119,6 +119,15 @@ export interface HarnessesPanelProps extends HarnessesPanelBodyProps {
 }
 
 /**
+ * Sends each on-demand usage ask after the one before it has settled, behind
+ * `tail`, and resolves when the last one has. Each ask waits on a CLI read (up
+ * to 20 s), and the webview has about six connections for everything.
+ */
+export function askInOrder(tail: Promise<void>, ids: readonly string[], ask: (id: string) => Promise<unknown>): Promise<void> {
+  return ids.reduce((chain, id) => chain.then(() => ask(id)).then(() => {}, () => {}), tail);
+}
+
+/**
  * The portaled Harnesses panel. It renders nothing while closed. Open, it is
  * a non-modal `role="dialog"` fixed under the button, portaled to
  * `document.body` (a `fixed` descendant of RunPanel's transformed `<aside>`
@@ -147,12 +156,15 @@ export function HarnessesPanel({ open, anchor, panelId, onClose, ...body }: Harn
   }, [open]);
 
   const askedRef = useRef(new Set<string>());
+  const askTailRef = useRef(Promise.resolve());
   useEffect(() => {
-    for (const id of onDemandUsageAsks(open, body.model, askedRef.current)) {
-      // Best-effort: the snapshot arrives over the `harness_usage` event, and
-      // the row's Refresh button and the next open are the retries.
-      api.refreshHarnessUsage(id, { force: false }).catch(() => {});
-    }
+    // Best-effort: the snapshot arrives over the `harness_usage` event, and the
+    // row's Refresh button and the next open are the retries.
+    askTailRef.current = askInOrder(
+      askTailRef.current,
+      onDemandUsageAsks(open, body.model, askedRef.current),
+      (id) => api.refreshHarnessUsage(id, { force: false }),
+    );
   }, [open, body.model]);
 
   // Place under the anchor once the panel has a measured box. Focus waits for

@@ -246,6 +246,15 @@ test("a grandchild holding stdout open does not outlast the budget", async () =>
     const quota = await usage.fetchAntigravityQuota(stub.harness);
     expect(Date.now() - started).toBeLessThan(10_000);
     expect(quota.status).toBe("error");
+    // The budget kills the whole group, not just the direct child.
+    const grandchild = Number(stub.read("grandchild"));
+    expect(grandchild).toBeGreaterThan(0);
+    const deadline = Date.now() + 5_000;
+    const alive = () => {
+      try { process.kill(grandchild, 0); return true; } catch { return false; }
+    };
+    while (alive() && Date.now() < deadline) await Bun.sleep(20);
+    expect(alive()).toBe(false);
   } finally {
     try { process.kill(Number(stub.read("grandchild"))); } catch { /* already gone */ }
   }

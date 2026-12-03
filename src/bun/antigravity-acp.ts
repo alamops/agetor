@@ -675,6 +675,16 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): AntigravityS
       /* a chunk handler must not keep the turn alive */
     }
     for (const toolCallId of subagents.keys()) finishSubagent(toolCallId, code === 0 ? "completed" : "failed");
+    // A steer agy hasn't answered may still be unread. Without a cancel it
+    // could run as a turn of its own before stdin closes, while the caller
+    // sends the same text again as the next turn. (A Stop already cancelled.)
+    if (!killed && sessionId && prompts.some((p) => p.steer && p.state === "open")) {
+      try {
+        writeLine({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
+      } catch {
+        /* stdin already closed */
+      }
+    }
     settleSteers();
     // Before stdin closes, so agy reads the replies.
     cancelOpenForms();
@@ -1009,7 +1019,8 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): AntigravityS
       return;
     }
     if (msg.method === "session/update" && isRecord(msg.params)) {
-      if (!acceptSessionUpdates) return;
+      // Once settled, anything agy still sends belongs to no turn of ours.
+      if (!acceptSessionUpdates || settled) return;
       const update = isRecord(msg.params.update) ? msg.params.update : msg.params;
       onUpdate(update);
     }
@@ -1333,9 +1344,13 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): AntigravityS
     const stop = isRecord(result) ? asString(result.stopReason) : undefined;
     const stopped = killed || userCancelled;
     const superseded = stop === "end_turn" && !(isRecord(result) && result.usage !== undefined);
-    const next = superseded && !stopped
+    const later = superseded
       ? prompts.slice(prompts.indexOf(entry) + 1).find((p) => p.state === "open")
       : undefined;
+    // A Stop can cross the acknowledgement: agy took the text all the same, so
+    // it counts as taken (and then dropped with the turn), never as unread.
+    if (later && stopped) resolveSteer(later, true);
+    const next = stopped ? undefined : later;
     const cancelled = !next && (stopped || stop === "cancelled");
     if (!cancelled) {
       entry.delivered = true;

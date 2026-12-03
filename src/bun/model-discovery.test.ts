@@ -1244,9 +1244,17 @@ test("antigravity: the boot sweep and the periodic timer run `agy models`; a fai
     AGETOR_CURSOR_BIN: "/nonexistent/agetor-test-cursor",
     AGETOR_GEMINI_BIN: "/nonexistent/agetor-test-gemini",
     AGETOR_FX_BIN: "/nonexistent/agetor-test-fx",
+    AGETOR_CLAUDE_BIN: "/nonexistent/agetor-test-claude",
+    AGETOR_COPILOT_BIN: "/nonexistent/agetor-test-copilot",
+    AGETOR_OPENCODE_BIN: "/nonexistent/agetor-test-opencode",
   };
   const prev = Object.fromEntries(Object.keys(bins).map((k) => [k, process.env[k]]));
   Object.assign(process.env, bins);
+  // Every antigravity row, not only the built-in one: another file in this
+  // process may have left an account behind, and any enabled one counts.
+  const antigravityRows = harnesses.list()
+    .filter((h) => h.kind === "antigravity")
+    .map((h) => ({ id: h.id, enabled: h.enabled !== false }));
   const grouped = [
     {
       id: "gemini-9-test",
@@ -1256,6 +1264,28 @@ test("antigravity: the boot sweep and the periodic timer run `agy models`; a fai
     },
   ];
   try {
+    // Off: agy is signed in as the user, so nothing runs it.
+    for (const row of antigravityRows) harnesses.setEnabled(row.id, false);
+    await scheduler.refreshAllModels();
+    await scheduler.refreshHarnessModels("antigravity");
+    expect(calls()).toEqual([]);
+
+    // Only an additional account is On: `agy` is run as that account.
+    const home = path.join(dir, "account-home");
+    harnesses.insert({ id: "agy-md-account", kind: "antigravity", label: "a", home, bin, env: { AGY_MD_MARK: "account" } });
+    try {
+      harnesses.setEnabled("agy-md-account", true);
+      const target = (await scheduler.__testing.kindTargets()).antigravity;
+      expect([target?.skip, target?.bin, target?.env.AGY_MD_MARK, target?.env.HOME]).toEqual([undefined, bin, "account", home]);
+    } finally {
+      harnesses.delete("agy-md-account");
+    }
+
+    // Targets that can't be resolved say nothing about which accounts are On.
+    await discovery.refreshDiscoveredModels({ kindTargets: async () => { throw new Error("synthetic"); } });
+    expect(calls()).toEqual([]);
+    harnesses.setEnabled("antigravity", true);
+
     // Boot (index.ts / headless.ts call it bare): one `agy models`.
     await scheduler.refreshAllModels();
     expect(calls()).toEqual(["models"]);
@@ -1291,6 +1321,7 @@ test("antigravity: the boot sweep and the periodic timer run `agy models`; a fai
     expect(discovery.getDiscoveredModels("antigravity")).toEqual([]);
   } finally {
     scheduler.stopPeriodicDiscovery();
+    for (const row of antigravityRows) harnesses.setEnabled(row.id, row.enabled);
     for (const [k, v] of Object.entries(prev)) {
       if (v === undefined) delete process.env[k];
       else process.env[k] = v;
@@ -1300,6 +1331,75 @@ test("antigravity: the boot sweep and the periodic timer run `agy models`; a fai
     resetAll();
   }
 }, 60_000);
+
+// `agy` runs signed in as an account, so the sweep starts it as one the user
+// has On: with that account's own binary and env (its HOME), and the built-in
+// row ahead of any other.
+test("antigravity: `agy models` runs as an account that is On, with its binary and env, the built-in row first", async () => {
+  resetAll();
+  preferences.delete("modelCatalog:kind:antigravity");
+  const dir = mkdtempSync(path.join("/tmp", "agetor-md-agy-as-"));
+  const log = path.join(dir, "calls.log");
+  const plant = (name: string): string => {
+    const bin = path.join(dir, name);
+    writeFileSync(
+      bin,
+      ["#!/bin/sh", `echo "${name} $* home=$HOME mark=$AGY_MD_MARK" >> '${log}'`, "echo 'gemini-9-test-high Gemini 9 Test'", ""].join("\n"),
+      { mode: 0o755 },
+    );
+    return bin;
+  };
+  const builtinBin = plant("agy-builtin");
+  const accountBin = plant("agy-account");
+  const calls = (): string[] => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+  const bins = {
+    AGETOR_ANTIGRAVITY_BIN: builtinBin,
+    AGETOR_CODEX_BIN: "/nonexistent/agetor-test-codex",
+    AGETOR_CURSOR_BIN: "/nonexistent/agetor-test-cursor",
+    AGETOR_GEMINI_BIN: "/nonexistent/agetor-test-gemini",
+    AGETOR_FX_BIN: "/nonexistent/agetor-test-fx",
+    AGETOR_CLAUDE_BIN: "/nonexistent/agetor-test-claude",
+    AGETOR_COPILOT_BIN: "/nonexistent/agetor-test-copilot",
+    AGETOR_OPENCODE_BIN: "/nonexistent/agetor-test-opencode",
+  };
+  const prev = Object.fromEntries(Object.keys(bins).map((k) => [k, process.env[k]]));
+  Object.assign(process.env, bins);
+  const antigravityRows = harnesses.list()
+    .filter((h) => h.kind === "antigravity")
+    .map((h) => ({ id: h.id, enabled: h.enabled !== false }));
+  const home = path.join(dir, "account-home");
+  try {
+    for (const row of antigravityRows) harnesses.setEnabled(row.id, false);
+    harnesses.insert({ id: "agy-md-as", kind: "antigravity", label: "a", home, bin: accountBin, env: { AGY_MD_MARK: "account" } });
+    harnesses.setEnabled("agy-md-as", true);
+    const asAccount = `agy-account models home=${home} mark=account`;
+
+    // Only the account is On: the sweep, and a refresh of the account, run
+    // its binary with its env.
+    await scheduler.refreshAllModels();
+    expect(calls()).toEqual([asAccount]);
+    await scheduler.refreshHarnessModels("agy-md-as");
+    expect(calls()).toEqual([asAccount, asAccount]);
+    expect(discovery.getDiscoveredModels("antigravity").map((m) => m.id)).toEqual(["gemini-9-test"]);
+
+    // With the built-in row On too, that row is the one `agy` runs as.
+    harnesses.setEnabled("antigravity", true);
+    await scheduler.refreshAllModels();
+    expect(calls()).toHaveLength(3);
+    expect(calls()[2]).toStartWith("agy-builtin models home=");
+    expect(calls()[2]).not.toContain("mark=account");
+  } finally {
+    harnesses.delete("agy-md-as");
+    for (const row of antigravityRows) harnesses.setEnabled(row.id, row.enabled);
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    preferences.delete("modelCatalog:kind:antigravity");
+    rmSync(dir, { recursive: true, force: true });
+    resetAll();
+  }
+}, 30_000);
 
 test("antigravity: hydrating a legacy flat modelCatalog:kind:antigravity preference normalizes it into grouped base + efforts", async () => {
   resetAll();

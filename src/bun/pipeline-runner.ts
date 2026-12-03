@@ -56,10 +56,10 @@ import {
   cancelRun,
   defaultEffortFor,
   deleteTask,
-  hasPendingHarnessRetry,
   hiddenTaskNoun,
   isAnyRunOfTaskLive,
   isHeldByBackgroundAgents,
+  mayContinueOnHarnessStack,
   isTaskRunCancelling,
   mayAutoResumeFx,
   isTaskRunLive,
@@ -83,6 +83,9 @@ import {
   composeHandoffReminder,
   composeHelperPrompt,
   composeHelperResultsMessage,
+  HELPER_BLOCKED_ERROR_PREFIX,
+  HELPER_NO_HANDOFF_ERROR,
+  clipHelperSummary,
   composeStepPrompt,
   delegationChannelFor,
   deriveRunStatus,
@@ -96,6 +99,8 @@ import {
   nextRunSeq,
   normalizeHandoff,
   outgoingSteps,
+  agentFacingHelperError,
+  executionHasRunningHelpers,
   parseDelegateBlock,
   pendingHumanSteps,
   randomHandoffNonce,
@@ -109,7 +114,7 @@ import {
   type DelegationParseResult,
 } from "../shared/pipeline.ts";
 import type { PipelineMcpDeps } from "./pipeline-mcp.ts";
-import { releasePipelineMcp } from "./pipeline-mcp-registration.ts";
+import { releasePipelineMcp, sweepPipelineMcpFiles } from "./pipeline-mcp-registration.ts";
 import { promptByteOverage } from "../shared/prompt-limits.ts";
 import { appendReferences } from "../shared/refs.ts";
 import { composeRunPrompt, type PromptRepositorySet } from "../shared/launch-prompt.ts";
@@ -565,45 +570,65 @@ interface HandoffSupplier {
  *  re-applies the live interaction count on a hit. `maxEventId` guards the
  *  entry: a run whose events grew since (a JSONL rebuild, a late tailer
  *  line) is parsed again. */
-interface ParsedRunResponse {
+interface CachedRunParse<T> {
   maxEventId: number;
-  parsed: ClassifiedResponse;
+  parsed: T;
 }
 
 const PARSED_RESPONSE_CACHE_MAX = 256;
-const parsedResponseCache = new Map<string, ParsedRunResponse>();
+const parsedResponseCache = new Map<string, CachedRunParse<ClassifiedResponse>>();
+/** The same cache for a finished run's `<delegate>` block (`null` = it wrote
+ *  none), which every settle of a delegating step asks about again. */
+const parsedDelegateCache = new Map<string, CachedRunParse<DelegationParseResult | null>>();
 
-/** The parse of `runId`'s final response with no pending interactions,
- *  from the cache when the run has finished and gained no events since. */
-async function parsedRunResponse(runId: string): Promise<ClassifiedResponse> {
+/** `parse` over `runId`'s events, from `cache` when the run has finished and
+ *  gained no events since. `parse` gets the run row (null when it is gone). */
+async function cachedRunParse<T>(
+  cache: Map<string, CachedRunParse<T>>,
+  runId: string,
+  parse: (row: Run | null) => Promise<T>,
+): Promise<T> {
   const row = await runs.get(runId);
   const finished = row != null && row.status !== "running" && row.endedAt != null;
   const maxEventId = finished ? await runs.maxEventIdForRun(runId) : -1;
   if (finished) {
-    const hit = parsedResponseCache.get(runId);
+    const hit = cache.get(runId);
     if (hit && hit.maxEventId === maxEventId) {
       // Refresh recency so the cap evicts the least recently read run.
-      parsedResponseCache.delete(runId);
-      parsedResponseCache.set(runId, hit);
+      cache.delete(runId);
+      cache.set(runId, hit);
       return hit.parsed;
     }
   }
-  const parsed = classifyStepResponse({
+  const parsed = await parse(row);
+  if (finished) {
+    cache.delete(runId);
+    cache.set(runId, { maxEventId, parsed });
+    while (cache.size > PARSED_RESPONSE_CACHE_MAX) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }
+  return parsed;
+}
+
+/** The parse of `runId`'s final response with no pending interactions. */
+async function parsedRunResponse(runId: string): Promise<ClassifiedResponse> {
+  return cachedRunParse(parsedResponseCache, runId, async (row) => classifyStepResponse({
     runStatus: "succeeded",
     assistantText: assistantSegmentsFrom(await mainStreamEventsForRun(runId)),
     codeAware: handoffScanIsCodeAware(row ? (await harnesses.getByIdOrKind(row.agent))?.kind : undefined),
     pendingInteractions: 0,
-  });
-  if (finished) {
-    parsedResponseCache.delete(runId);
-    parsedResponseCache.set(runId, { maxEventId, parsed });
-    while (parsedResponseCache.size > PARSED_RESPONSE_CACHE_MAX) {
-      const oldest = parsedResponseCache.keys().next().value;
-      if (oldest === undefined) break;
-      parsedResponseCache.delete(oldest);
-    }
-  }
-  return parsed;
+  }));
+}
+
+/** The `<delegate>` block `runId` ended on, or null. */
+async function parsedRunDelegateBlock(runId: string): Promise<DelegationParseResult | null> {
+  return cachedRunParse(parsedDelegateCache, runId, async (row) => parseDelegateBlock(
+    assistantSegmentsFrom(await mainStreamEventsForRun(runId)),
+    { codeAware: handoffScanIsCodeAware(row ? (await harnesses.getByIdOrKind(row.agent))?.kind : undefined) },
+  ));
 }
 
 /** Classify a SUCCEEDED run's final response, at most once per `cache`. A
@@ -893,9 +918,9 @@ function clearStepTimers(taskId: string): void {
   busyRecheckTimers.delete(taskId);
   busyRefusals.delete(taskId);
   clearDeliveryRetry(taskId);
-  const fxWait = fxResumeRechecks.get(taskId);
-  if (fxWait !== undefined) clearTimeout(fxWait);
-  fxResumeRechecks.delete(taskId);
+  const resumeWait = selfResumeRechecks.get(taskId);
+  if (resumeWait !== undefined) clearTimeout(resumeWait);
+  selfResumeRechecks.delete(taskId);
 }
 
 /**
@@ -1639,6 +1664,22 @@ async function launchTarget(
 // and retryPipelineStep)
 // ---------------------------------------------------------------------------
 
+/**
+ * The current run of an execution whose only problem is that its finished
+ * helper results never got through (a `delivery` block), or null when a Retry
+ * has to re-run the step.
+ */
+async function undeliveredResultsRunId(run: PipelineRunState, execution: PipelineActiveStep): Promise<string | null> {
+  if (!run.blocked.some((b) => b.taskId === execution.taskId && b.delivery)) return null;
+  const historyEntry = run.history.find((h) => h.taskId === execution.taskId && h.seq === execution.seq);
+  if (!historyEntry || historyEntry.outcome !== null || historyEntry.stoppedAt != null) return null;
+  // Any finished open round can go out, as `claimDelivery` sends them: another
+  // round still working does not hold it back.
+  if (!openRounds(historyEntry).some(isRoundComplete)) return null;
+  const row = await currentRunRow(execution.taskId);
+  return row?.status === "succeeded" ? row.id : null;
+}
+
 /** `startTask`'s two "this task is busy" refusals (L-R2) — its own
  *  double-start guards, not failures: a retry that hits either must skip
  *  the execution as live rather than block on it. Matched on the exact
@@ -1680,13 +1721,28 @@ async function retryActiveExecutions(
     return historyEntry?.outcome === "failed" || historyEntry?.outcome === "cancelled";
   });
   if (targets.length === 0) return { error: "nothing to retry" };
+  // As for Advance: the send is outside this lock and has no run yet, so a
+  // relaunch now would race it. A run-level retry leaves that one execution
+  // alone and retries the rest.
+  const retryable = targets.filter((t) => !deliveriesInFlight.has(t.taskId));
+  if (retryable.length === 0) return { error: RESULTS_SENDING_ERROR };
 
   let first: { runId: string; pending?: true } | null = null;
-  for (const t of targets) {
+  for (const t of retryable) {
+    const owedRunId = await undeliveredResultsRunId(run, t);
+    if (owedRunId !== null) {
+      // Only the send failed: the round is finished, so send it again instead
+      // of restarting the step and dropping what its helpers did. The settle
+      // takes the parent lock once this retry releases it.
+      removeBlockedFor(run, t.taskId);
+      clearDeliveryRetry(t.taskId);
+      void resettleCurrentRun(t.taskId).catch((err) => {
+        console.warn(`[agetor] pipeline runner failed resending helper results to task ${t.taskId}:`, err);
+      });
+      first ??= { runId: owedRunId, pending: true };
+      continue;
+    }
     run.blocked = run.blocked.filter((b) => b.taskId !== t.taskId);
-    // The new attempt starts without the old one's helpers: cancelled and
-    // their rounds closed before the relaunch, so no stale result reaches it.
-    await cancelHelpersOf(parent.id, run, t.taskId, "the step was retried");
     // D11: the attempt window starts here. Taken just BEFORE `startTask` (the
     // new run's `startedAt` is therefore at or after it) and recorded only on
     // a successful start below, so a live-refusal skip never moves the window
@@ -1704,6 +1760,10 @@ async function retryActiveExecutions(
       if (isStartTaskLiveRefusal(started.error)) continue;
       upsertBlocked(run, { taskId: t.taskId, stepId: t.stepId, kind: "step-failed", message: started.error });
     } else {
+      // The new attempt starts without the old one's helpers. Only now that it
+      // did start: a refusal above must leave a live turn its results. Nothing
+      // can reach the new turn meanwhile, as delivery takes this lock.
+      await cancelHelpersOf(parent.id, run, t.taskId, "the step was retried");
       const retried = run.history.find((h) => h.taskId === t.taskId && h.seq === t.seq);
       if (retried) {
         retried.attemptStartedAt = attemptAt;
@@ -2008,8 +2068,8 @@ export async function startPipelineRun(
     // it. The explicit `cancelRun` on `restartTargets` is folded into this
     // — `archiveTask({stopRun})` is exactly the Stop button's own path.
     if (opts?.restart) {
-      // Also drops what a helper has queued (a retry, an auto-resume), which
-      // archiving alone would leave armed.
+      // First, so each working helper's transcript says why it stopped:
+      // archiving alone would end its run without a word.
       await cancelHelpersOf(fresh.id, run, undefined, "the pipeline was restarted");
       for (const step of await tasks.list()) {
         if (step.pipelineParentId !== fresh.id || step.archivedAt != null) continue;
@@ -2217,6 +2277,11 @@ export async function advancePipeline(
     if (await isAnyRunOfTaskLive(targetTaskId)) {
       return { error: "step is still running — stop it before advancing", status: 409 as const };
     }
+    // The send is outside this lock and has no run yet: advancing now would
+    // let it restart the step that was just left behind.
+    if (deliveriesInFlight.has(targetTaskId)) {
+      return { error: RESULTS_SENDING_ERROR, status: 409 as const };
+    }
 
     if (opts.nextStepIds !== null) {
       for (const id of opts.nextStepIds) {
@@ -2355,7 +2420,9 @@ export async function cancelPipelineRun(parentId: string): Promise<{ task: Task 
       else if (
         hasPendingStepDecision(a.taskId)
         || isWaitingOnHelpers(run, a)
-        || await hasPendingHarnessRetry(a.taskId)
+        // A failed step keeps its helpers, paused ones included, until a Stop.
+        || executionHasRunningHelpers(run, a)
+        || await mayContinueOnHarnessStack(a.taskId)
       ) decidingTargets.push(a);
     }
     // A pending human gate is something to stop too: there is no live work,
@@ -4239,10 +4306,12 @@ async function handleColumnChange(
   if (!task || !parentId) return;
   // L-R1: same bail as `handleRunStatus`.
   if (tombstonedPipelineParents.has(parentId)) return;
-  // A helper's `blocked` column is followed by its run's own settle.
+  // `blocked` settles too: a stack that runs out of accounts reports no other
+  // status the runner takes (`harness-exhausted`), and `settleHelper` waits on
+  // its own while a turn or a retry is still pending.
   if (task.helperOfTaskId) {
     if (column === "running") await handleHelperRunning(parentId, taskId);
-    else if (column === "ready" || column === "review") await settleHelper(parentId, taskId);
+    else if (column === "ready" || column === "review" || column === "blocked") await settleHelper(parentId, taskId);
     return;
   }
 
@@ -4429,6 +4498,11 @@ const ROUND_LIMITS = {
   executionResultBytes: 512 * 1024,
 } as const;
 
+/** Delegation's own wording for a launch freeze: the reply goes to the step's
+ *  agent, so it must not be {@link LAUNCHES_FROZEN_REASON}, which names the
+ *  product. */
+const DELEGATION_FROZEN_REASON = "no new helpers can start right now: try again in a moment";
+
 /** The last message of a helper that ended without a handoff (D16). */
 const HELPER_LAST_MESSAGE_MAX = 2_048;
 
@@ -4442,6 +4516,11 @@ function clipList(items: string[]): string[] {
 
 function openRounds(historyEntry: PipelineStepRecord | undefined): DelegationRound[] {
   return (historyEntry?.delegations ?? []).filter((r) => r.deliveredAt === null);
+}
+
+/** Every helper of the round has ended, so its results can be sent. */
+function isRoundComplete(round: DelegationRound): boolean {
+  return round.helpers.every((h) => h.status !== "running");
 }
 
 /** An active execution that is owed a results message: its helpers are still
@@ -4757,7 +4836,7 @@ export const requestDelegation: PipelineMcpDeps["requestDelegation"] = async (st
   if (!isDelegatingStepTask(step)) return { ok: false, error: NOT_A_STEP };
   const parentId = step.pipelineParentId;
   const outcome = await runExclusive(parentId, async (): Promise<DelegationOutcome> => {
-    if (launchesFrozen()) return { ok: false, error: LAUNCHES_FROZEN_REASON };
+    if (launchesFrozen()) return { ok: false, error: DELEGATION_FROZEN_REASON };
     const parent = await tasks.get(parentId);
     const run = parent?.pipelineRun;
     if (tombstonedPipelineParents.has(parentId) || !parent || parent.archivedAt != null || !run) {
@@ -4818,9 +4897,7 @@ async function pendingDelegateBlock(
     const usedTool = rounds.some((r) =>
       r.source === "mcp" && r.requestedAt >= row.startedAt && r.requestedAt <= (row.endedAt as number));
     if (usedTool) continue;
-    const parsed = parseDelegateBlock(assistantSegmentsFrom(await mainStreamEventsForRun(id)), {
-      codeAware: handoffScanIsCodeAware((await harnesses.getByIdOrKind(row.agent))?.kind),
-    });
+    const parsed = await parsedRunDelegateBlock(id);
     if (parsed) return parsed;
   }
   return null;
@@ -4851,7 +4928,7 @@ async function helperOutcome(
       artifacts: clipList(handoff.artifacts),
       openQuestions: clipList(handoff.openQuestions),
       ...(blocked
-        ? { error: clip(`reported it is blocked: ${handoff.reason.trim() || "no reason given"}`, ROUND_LIMITS.errorChars) }
+        ? { error: clip(`${HELPER_BLOCKED_ERROR_PREFIX}${handoff.reason.trim() || "no reason given"}`, ROUND_LIMITS.errorChars) }
         : {}),
     };
   }
@@ -4859,14 +4936,14 @@ async function helperOutcome(
   const last = assistantSegmentsFrom(await mainStreamEventsForRun(runId)).at(-1);
   return {
     status: "failed",
-    error: "ended without a handoff",
-    ...(last ? { summary: clip(last, HELPER_LAST_MESSAGE_MAX) } : {}),
+    error: HELPER_NO_HANDOFF_ERROR,
+    ...(last ? { summary: clipHelperSummary(last, HELPER_NO_HANDOFF_ERROR, HELPER_LAST_MESSAGE_MAX) } : {}),
   };
 }
 
 /** `outcome` cut to what the execution's other helper results left of its
  *  budget: they all live in the parent's `pipeline_run`. */
-function withinResultBudget<T extends Pick<DelegationHelper, "summary" | "artifacts" | "openQuestions">>(
+function withinResultBudget<T extends Pick<DelegationHelper, "summary" | "error" | "artifacts" | "openQuestions">>(
   historyEntry: PipelineStepRecord,
   outcome: T,
 ): T {
@@ -4880,25 +4957,48 @@ function withinResultBudget<T extends Pick<DelegationHelper, "summary" | "artifa
   if (bytes(outcome) <= left) return outcome;
   return {
     ...outcome,
-    ...(outcome.summary ? { summary: clip(outcome.summary, Math.max(0, Math.floor(left / 3))) } : {}),
+    ...(outcome.summary
+      ? { summary: clipHelperSummary(outcome.summary, outcome.error, Math.max(0, Math.floor(left / 3))) }
+      : {}),
     ...(outcome.artifacts ? { artifacts: [] } : {}),
     ...(outcome.openQuestions ? { openQuestions: [] } : {}),
   };
 }
 
-/** Helper task id → the pending look at whether its fx auto-resume is over. A
- *  cancelled or unstartable one reports nothing the runner hears. */
-const fxResumeRechecks = new Map<string, ReturnType<typeof setTimeout>>();
-const FX_RESUME_RECHECK_MS = 500;
+/** Helper task id → the pending look at whether it is still going to continue
+ *  by itself (an fx auto-resume, a harness-stack retry). One that is cancelled,
+ *  capped or cannot start reports nothing the runner hears. */
+const selfResumeRechecks = new Map<string, ReturnType<typeof setTimeout>>();
+/** The gaps between looks: a continuation can be hours away, so they widen
+ *  to the last one. */
+const SELF_RESUME_RECHECK_DELAYS_MS = [500, 1_000, 2_000, 5_000];
 
-function scheduleFxResumeRecheck(parentId: string, helperTaskId: string): void {
-  if (fxResumeRechecks.has(helperTaskId)) return;
-  const timer = setTimeout(() => {
-    fxResumeRechecks.delete(helperTaskId);
-    void settleHelper(parentId, helperTaskId);
-  }, FX_RESUME_RECHECK_MS);
-  timer.unref?.();
-  fxResumeRechecks.set(helperTaskId, timer);
+/** The look itself runs outside the parent lock (it only reads the helper's
+ *  row); the lock is taken once the schedule is gone, to settle. */
+function scheduleSelfResumeRecheck(parentId: string, helperTaskId: string): void {
+  if (selfResumeRechecks.has(helperTaskId)) return;
+  const probe = (attempt: number): void => {
+    const delay = SELF_RESUME_RECHECK_DELAYS_MS[Math.min(attempt, SELF_RESUME_RECHECK_DELAYS_MS.length - 1)]!;
+    const timer = setTimeout(() => {
+      void (async () => {
+        const pending = await mayAutoResumeFx(helperTaskId) || await mayContinueOnHarnessStack(helperTaskId);
+        // The read yielded: a cancel or a newer probe may own the slot now.
+        if (selfResumeRechecks.get(helperTaskId) !== timer) return;
+        if (pending) {
+          probe(attempt + 1);
+          return;
+        }
+        selfResumeRechecks.delete(helperTaskId);
+        await settleHelper(parentId, helperTaskId);
+      })().catch((err: unknown) => {
+        selfResumeRechecks.delete(helperTaskId);
+        console.warn(`[agetor] pipeline runner resume recheck failed for helper task ${helperTaskId}:`, err);
+      });
+    }, delay);
+    timer.unref?.();
+    selfResumeRechecks.set(helperTaskId, timer);
+  };
+  probe(0);
 }
 
 /**
@@ -4920,14 +5020,20 @@ async function settleHelper(parentId: string, helperTaskId: string, claim?: () =
       scheduleWaitRecheck(helperTaskId);
       return;
     }
-    // Paused on a provider limit with a retry armed: not over yet.
-    if (await hasPendingHarnessRetry(helperTaskId)) return;
+    // The run row is read BEFORE the stack is asked (see
+    // `mayContinueOnHarnessStack`): a `blocked` card can be handled before the
+    // retry is armed. Nothing is emitted if that retry is then cancelled or
+    // given up, so look again.
     const row = await currentRunRow(helperTaskId);
+    if (await mayContinueOnHarnessStack(helperTaskId)) {
+      scheduleSelfResumeRecheck(parentId, helperTaskId);
+      return;
+    }
     const status = row ? terminalRunStatus(row.status) : null;
     if (!row || !status) return;
     // A paused fx response that continues itself is not over either.
     if (status === "failed" && await mayAutoResumeFx(helperTaskId)) {
-      scheduleFxResumeRecheck(parentId, helperTaskId);
+      scheduleSelfResumeRecheck(parentId, helperTaskId);
       return;
     }
     const outcome = await helperOutcome(helperTaskId, row.id, status);
@@ -4991,6 +5097,8 @@ interface PendingDelivery {
 /** Step tasks with a results message being sent: the claim that keeps a round
  *  from being delivered twice. */
 const deliveriesInFlight = new Set<string>();
+/** Why Advance and Retry refuse a step whose results message is on its way. */
+const RESULTS_SENDING_ERROR = "helper results are being sent to this step — try again in a moment";
 /** Backoff of a results message that didn't get through, by step task id. */
 const deliveryRetries = new Map<string, { attempts: number; timer: ReturnType<typeof setTimeout> | null }>();
 let resultsSend: typeof sendInput | null = null;
@@ -5022,26 +5130,33 @@ function scheduleDeliveryRetry(parentId: string, taskId: string): boolean {
 }
 
 /** The results message, cut down step by step for a harness that takes its
- *  prompt on argv (gemini's cap). */
+ *  prompt on argv (gemini's cap). The last step also collapses the rejected
+ *  requests into a count, so no run of long names can keep it over. */
 function resultsMessageFor(round: DelegationRound, stepName: string, kind: AgentKind): string {
   let text = composeHelperResultsMessage(round, stepName);
-  for (const max of [1000, 300, 100, 0]) {
-    if (!promptByteOverage(kind, text)) break;
-    text = composeHelperResultsMessage({
+  const cut = (max: number, persona: number, rejected: DelegationRound["rejected"]): string =>
+    composeHelperResultsMessage({
       ...round,
       helpers: round.helpers.map((h) => ({
         taskId: h.taskId,
         profileId: h.profileId,
-        persona: h.persona,
+        persona: clip(h.persona, persona),
         task: clip(h.task, max),
         status: h.status,
-        ...(h.summary ? { summary: clip(h.summary, max) } : {}),
-        ...(h.error ? { error: clip(h.error, max) } : {}),
+        ...(h.summary ? { summary: clipHelperSummary(h.summary, h.error, max) } : {}),
+        ...(h.error ? { error: clip(agentFacingHelperError(h.error), max) } : {}),
       })),
-      rejected: round.rejected.map((r) => ({ persona: clip(r.persona, 40), reason: clip(r.reason, 80) })),
-    }, stepName);
+      rejected,
+    }, clip(stepName, 80));
+  const rejected = round.rejected.map((r) => ({ persona: clip(r.persona, 40), reason: clip(r.reason, 80) }));
+  for (const max of [1000, 300, 100, 0]) {
+    if (!promptByteOverage(kind, text)) return text;
+    text = cut(max, 40, rejected);
   }
-  return text;
+  if (!promptByteOverage(kind, text)) return text;
+  return cut(0, 12, rejected.length > 0
+    ? [{ persona: "", reason: `${rejected.length} requests were rejected` }]
+    : []);
 }
 
 /**
@@ -5058,7 +5173,7 @@ async function claimDelivery(parentId: string, taskId: string): Promise<PendingD
   const activeEntry = run.active.find((a) => a.taskId === taskId);
   const historyEntry = activeEntry && run.history.find((h) => h.taskId === taskId && h.seq === activeEntry.seq);
   if (!activeEntry || !historyEntry || historyEntry.outcome !== null || historyEntry.stoppedAt != null) return null;
-  const round = openRounds(historyEntry).find((r) => r.helpers.every((h) => h.status !== "running"));
+  const round = openRounds(historyEntry).find(isRoundComplete);
   if (!round) return null;
   if (await isAnyRunOfTaskLive(taskId) || await isHeldByBackgroundAgents(taskId)) return null;
   if (listPendingForTask(taskId).length > 0) return null;
@@ -5079,6 +5194,10 @@ async function claimDelivery(parentId: string, taskId: string): Promise<PendingD
  *  for a message that got through. The send is verbatim: the message carries
  *  agent-written text, so nothing in it is expanded and a refused one is left
  *  nowhere but here, to be sent again. */
+/** Test seam: runs just before a delivered turn with nothing to work for is
+ *  cancelled. */
+let beforeStaleCancel: (() => Promise<void>) | null = null;
+
 async function sendDelivery(p: PendingDelivery): Promise<void> {
   let sent: Awaited<ReturnType<typeof sendInput>>;
   try {
@@ -5088,8 +5207,7 @@ async function sendDelivery(p: PendingDelivery): Promise<void> {
   }
   let stopRun: string | null = null;
   let resettleRun: string | null = null;
-  await runExclusive(p.parentId, async () => {
-    deliveriesInFlight.delete(p.taskId);
+  const record = () => runExclusive(p.parentId, async () => {
     const run = tombstonedPipelineParents.has(p.parentId) ? null : (await tasks.get(p.parentId))?.pipelineRun;
     const historyEntry = run?.history.find((h) => h.taskId === p.taskId && h.seq === p.seq);
     const round = historyEntry?.delegations?.find((r) => r.seq === p.roundSeq);
@@ -5115,18 +5233,31 @@ async function sendDelivery(p: PendingDelivery): Promise<void> {
       stepId: activeEntry.stepId,
       kind: "step-blocked",
       message: `could not send the helper results to step "${stepNameById(run.snapshot.graph, activeEntry.stepId)}"`
-        + (sent.reason ? `: ${sent.reason}` : ""),
+        + (sent.reason ? `: ${sent.reason}` : "") + " — retry to send them again",
+      delivery: true,
     });
     await persist(p.parentId, run);
   });
-  const row = stopRun || resettleRun ? await runs.get(stopRun ?? resettleRun!) : null;
-  if (!row) return;
-  // Only that run: a newer turn of the step must not be caught by this.
-  if (stopRun && row.status === "running") await cancelRun(row.id);
+  // The claim marks the results turn as the runner's own (`turnStartedByUser`
+  // and the running-column handler), so it is held until a turn that has
+  // nothing to work for is cancelled: released earlier, that turn would read as
+  // the user resuming a stopped step.
+  try {
+    await record();
+    const stale = stopRun ? await runs.get(stopRun) : null;
+    // Only that run: a newer turn of the step must not be caught by this.
+    if (stale?.status === "running") {
+      await beforeStaleCancel?.();
+      await cancelRun(stale.id);
+    }
+  } finally {
+    deliveriesInFlight.delete(p.taskId);
+  }
   // The results turn can end before the stamp; its settle then saw the round
   // still open and left the step waiting.
-  const status = resettleRun ? terminalRunStatus(row.status) : null;
-  if (status) await handleRunStatus(p.taskId, row.id, status);
+  const row = resettleRun ? await runs.get(resettleRun) : null;
+  const status = row ? terminalRunStatus(row.status) : null;
+  if (row && status) await handleRunStatus(p.taskId, row.id, status);
 }
 
 async function attemptDelivery(parentId: string, taskId: string): Promise<void> {
@@ -5163,11 +5294,14 @@ async function reconcileHelpers(parentId: string): Promise<{ count: number; owed
       for (const helper of rounds.flatMap((r) => r.helpers)) {
         if (helper.status !== "running") continue;
         if (await isAnyRunOfTaskLive(helper.taskId) || await isHeldByBackgroundAgents(helper.taskId)) continue;
-        if (await hasPendingHarnessRetry(helper.taskId)) continue;
         const row = await currentRunRow(helper.taskId);
+        if (await mayContinueOnHarnessStack(helper.taskId)) {
+          scheduleSelfResumeRecheck(parentId, helper.taskId);
+          continue;
+        }
         const status = row ? terminalRunStatus(row.status) : null;
         if (status === "failed" && await mayAutoResumeFx(helper.taskId)) {
-          scheduleFxResumeRecheck(parentId, helper.taskId);
+          scheduleSelfResumeRecheck(parentId, helper.taskId);
           continue;
         }
         const outcome = row && status
@@ -5275,6 +5409,7 @@ export async function reconcilePipelineRuns(): Promise<number> {
     }
     for (const taskId of owed) queueDelivery(parent.id, taskId);
   }
+  await sweepPipelineMcpFiles(isAnyRunOfTaskLive);
   return count;
 }
 
@@ -5506,6 +5641,10 @@ export const __forTest = {
   },
   parsedRunResponse,
   resultsMessageFor,
+  helperOutcome,
+  setBeforeStaleCancel(hook: (() => Promise<void>) | null): void {
+    beforeStaleCancel = hook;
+  },
   /** Stubs the helper results' `sendInput`. `null` restores the real one. */
   setResultsSend(fn: typeof sendInput | null): void {
     resultsSend = fn;

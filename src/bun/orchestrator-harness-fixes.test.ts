@@ -1001,6 +1001,258 @@ describe("a Stop during an all-exhausted retry (R-S14)", () => {
   }, 20_000);
 });
 
+// A Stop pressed while the retry holds its window is recorded for the retry
+// (`cancelRun` sees the window and returns true). When the retry then ends on
+// a path that never reads it, the Stop must still do what it does outside the
+// window: end the countdown, and stop the background agents it would have
+// stopped. It must not be dropped while the retry re-arms.
+describe("a Stop the firing retry records but never reads (R-S28)", () => {
+  test("a Stop while the retry waits on background agents stops them and ends the countdown", async () => {
+    const [a, b] = ids("deferstop", 2);
+    alias(a);
+    alias(b);
+    const stack = await stacks.harnessStacks.create({ label: "deferstop", kind: "claude-code", members: [a, b] });
+    const task = makeTask(a, "p");
+    const lastRun = insertRun(task.id, a, { status: "failed", exitCode: -1 });
+    db.tasks.update(task.id, { runId: lastRun, column: "blocked" });
+    // A background shell the failed turn left running: the retry defers for it.
+    const subagentId = `agent-${randomUUID()}`;
+    db.subagents.insertIfAbsent({
+      id: subagentId,
+      taskId: task.id,
+      runId: lastRun,
+      parentKind: "subagent",
+      agentType: "general-purpose",
+      description: "background shell",
+      spawnDepth: 1,
+      sourcePath: path.join(DATA_DIR, `${subagentId}.jsonl`),
+      status: "running",
+      startedAt: Date.now() - 1_000,
+      endedAt: null,
+    } as never);
+    expect(await orch.backgroundAgentsHoldTask(task.id)).toBe(true);
+    const at = Date.now();
+    db.tasks.setHarnessState(task.id, {
+      stackId: stack.id, position: 0, count: 2, tried: [a], pendingSwap: null, lastMove: null,
+      allExhausted: exhausted(at, { attempts: 1, nextAttemptAt: at }),
+    });
+    // The retry claims the task and opens its window before its first await,
+    // so a Stop pressed as the handler returns lands inside that window.
+    let stop: Promise<boolean> | null = null;
+    let agentsRunningWhenStopReturned = null as boolean | null;
+    const original = failover.setHarnessFailoverHooks(null)!;
+    failover.setHarnessFailoverHooks({
+      ...original,
+      onAutoRetry: (taskId) => {
+        const firing = original.onAutoRetry(taskId);
+        if (taskId === task.id && !stop) {
+          stop = orch.cancelRun(lastRun).then((ok) => {
+            agentsRunningWhenStopReturned = db.subagents.hasRunning(task.id);
+            return ok;
+          });
+        }
+        return firing;
+      },
+    });
+    try {
+      failover.armAutoRetry(task.id, at);
+      await waitFor(() => stop !== null);
+      expect(await stop!).toBe(true);
+      // Positive control: the Stop was recorded for the firing retry, which
+      // had not acted on it yet. A Stop after the window would have stopped
+      // the agents before returning.
+      expect(agentsRunningWhenStopReturned).toBe(true);
+      await waitFor(() => !db.subagents.hasRunning(task.id)
+        && db.tasks.get(task.id)!.harnessState?.allExhausted == null
+        && !failover.hasArmedAutoRetry(task.id));
+    } finally {
+      failover.setHarnessFailoverHooks(original);
+      failover.cancelAutoRetry(task.id);
+    }
+    // What the same Stop does outside the window: the background shell is
+    // stopped, the countdown ends, nothing ran, the card stays where it is.
+    expect(db.subagents.hasRunning(task.id)).toBe(false);
+    expect(db.tasks.get(task.id)!.harnessState?.allExhausted ?? null).toBeNull();
+    expect(failover.hasArmedAutoRetry(task.id)).toBe(false);
+    expect(db.runs.listForTask(task.id)).toHaveLength(1);
+    expect(db.tasks.get(task.id)!.column).toBe("blocked");
+    await stacks.harnessStacks.delete(stack.id);
+  }, 20_000);
+
+  test("a Stop while the retry's successor fails to launch ends the countdown instead of re-arming it", async () => {
+    const [a, b] = ids("spawnstop", 2);
+    alias(a);
+    alias(b);
+    const stack = await stacks.harnessStacks.create({ label: "spawnstop", kind: "claude-code", members: [a, b] });
+    // A is still cooling, so the retry moves to B.
+    await stacks.harnessStacks.setLimitState(a, { reason: "quota", resetAtMs: Date.now() + 600_000, message: "x", source: "claude-pane" });
+    // No effort on a model that takes one: the successor's launch is refused.
+    const task = makeTask(a, "p", { effort: null } as Partial<Task>);
+    const lastRun = insertRun(task.id, a, { status: "failed", exitCode: -1 });
+    db.tasks.update(task.id, { runId: lastRun, column: "blocked" });
+    const at = Date.now();
+    db.tasks.setHarnessState(task.id, {
+      stackId: stack.id, position: 0, count: 2, tried: [a], pendingSwap: null, lastMove: null,
+      allExhausted: exhausted(at, { attempts: 0, nextAttemptAt: at }),
+    });
+    // The successor's chunk handler is made just before its launch, after the
+    // checks that read a Stop recorded on the swap: press Stop there, on the
+    // run the card now shows.
+    let stop: Promise<boolean> | null = null;
+    const prevTap = orch.__setChunkHandlerTapForTest((runId, taskId) => {
+      if (taskId !== task.id || stop) return;
+      stop = orch.cancelRun(runId);
+    });
+    try {
+      failover.armAutoRetry(task.id, at);
+      await waitFor(() => stop !== null);
+      expect(await stop!).toBe(true);
+      await waitFor(() => {
+        const rows = db.runs.listForTask(task.id);
+        return rows.length === 2
+          && rows.every((r) => r.status !== "running")
+          && db.tasks.get(task.id)!.harnessState?.allExhausted == null
+          && !failover.hasArmedAutoRetry(task.id);
+      });
+    } finally {
+      orch.__setChunkHandlerTapForTest(prevTap);
+      failover.cancelAutoRetry(task.id);
+      await stacks.harnessStacks.clearLimitState(a);
+    }
+    const rows = sortedRuns(task.id);
+    expect(rows).toHaveLength(2);
+    // The successor really failed to launch, and no check before or after
+    // the launch consumed the Stop.
+    expect(statusLines(rows[1]!.id).some((l) => l.includes("could not start the turn"))).toBe(true);
+    expect(statusLines(rows[1]!.id).some((l) => l.includes("cancelled by user during the account switch"))).toBe(false);
+    // The Stop ends the countdown: no retry is armed and none will start.
+    expect(db.tasks.get(task.id)!.harnessState?.allExhausted ?? null).toBeNull();
+    expect(failover.hasArmedAutoRetry(task.id)).toBe(false);
+    await stacks.harnessStacks.delete(stack.id);
+  }, 20_000);
+});
+
+describe("a leftover window Stop is replayed, and only on what it stopped (R-S1, R-S2, R-S3)", () => {
+  test("a Stop pressed as the limit settlement blocks the card ends the countdown it arms (R-S3)", async () => {
+    const [a, b] = ids("limitstop", 2);
+    alias(a);
+    alias(b);
+    const stack = await stacks.harnessStacks.create({ label: "limitstop", kind: "claude-code", members: [a, b] });
+    // B is cooling too: the limit on A exhausts the stack and arms a countdown.
+    await stacks.harnessStacks.setLimitState(b, { reason: "quota", resetAtMs: Date.now() + 120_000, message: "x", source: "claude-pane" });
+    const task = makeTask(a, `limit ${FAKE_CLAUDE_LIMIT_PROMPT_MARKER}`);
+    // The card turns blocked after the settlement's last Stop check, while its
+    // window is still open: press Stop right there, on the limited run.
+    let stop: Promise<boolean> | null = null;
+    const unsubscribe = orch.subscribeGlobal((e) => {
+      if (e.kind !== "run-status" || e.taskId !== task.id || e.reason !== "harness-exhausted" || stop) return;
+      stop = orch.cancelRun(e.runId);
+    });
+    try {
+      await orch.startTask(task.id);
+      await waitFor(() => stop !== null);
+      expect(await stop!).toBe(true);
+      await waitFor(() => db.tasks.get(task.id)?.column === "blocked"
+        && db.tasks.get(task.id)!.harnessState?.allExhausted == null
+        && !failover.hasArmedAutoRetry(task.id));
+    } finally {
+      unsubscribe();
+      failover.cancelAutoRetry(task.id);
+      await stacks.harnessStacks.clearLimitState(b);
+    }
+    // The Stop ends the countdown it would otherwise have left armed: nothing
+    // will start on the user's behalf, and the card stays where it is.
+    expect(db.tasks.get(task.id)!.harnessState?.allExhausted ?? null).toBeNull();
+    expect(failover.hasArmedAutoRetry(task.id)).toBe(false);
+    expect(db.tasks.get(task.id)!.column).toBe("blocked");
+    expect(db.runs.listForTask(task.id)).toHaveLength(1);
+    await stacks.harnessStacks.delete(stack.id);
+  }, 20_000);
+
+  test("a Stop the firing retry leaves behind drops a scheduled account switch instead of performing it (R-S2)", async () => {
+    const [a, b] = ids("switchstop", 2);
+    alias(a);
+    alias(b);
+    const stack = await stacks.harnessStacks.create({ label: "switchstop", kind: "claude-code", members: [a, b] });
+    await stacks.harnessStacks.setLimitState(a, { reason: "quota", resetAtMs: Date.now() + 600_000, message: "x", source: "claude-pane" });
+    // No effort on a model that takes one: the retry's successor is refused.
+    const task = makeTask(a, "p", { effort: null } as Partial<Task>);
+    const lastRun = insertRun(task.id, a, { status: "failed", exitCode: -1 });
+    db.tasks.update(task.id, { runId: lastRun, column: "blocked" });
+    const at = Date.now();
+    db.tasks.setHarnessState(task.id, {
+      stackId: stack.id, position: 0, count: 2, tried: [a], pendingSwap: null, lastMove: null,
+      allExhausted: exhausted(at, { attempts: 0, nextAttemptAt: at }),
+      // "Switch to next account" asked for while the card waited.
+      scheduledSwitch: { requestedAt: at - 1_000 },
+    });
+    let stop: Promise<boolean> | null = null;
+    const prevTap = orch.__setChunkHandlerTapForTest((runId, taskId) => {
+      if (taskId !== task.id || stop) return;
+      stop = orch.cancelRun(runId);
+    });
+    try {
+      failover.armAutoRetry(task.id, at);
+      await waitFor(() => stop !== null);
+      expect(await stop!).toBe(true);
+      await waitFor(() => db.tasks.get(task.id)!.harnessState?.scheduledSwitch == null
+        && db.tasks.get(task.id)!.harnessState?.allExhausted == null
+        && !failover.hasArmedAutoRetry(task.id));
+    } finally {
+      orch.__setChunkHandlerTapForTest(prevTap);
+      failover.cancelAutoRetry(task.id);
+      await stacks.harnessStacks.clearLimitState(a);
+    }
+    const lines = db.runs.listForTask(task.id).flatMap((r) => statusLines(r.id));
+    // The switch is dropped as a Stop anywhere else drops it, and the task
+    // stays on the account the retry moved it to.
+    expect(lines).toContain("scheduled account switch cancelled (stopped)");
+    expect(db.tasks.get(task.id)!.harnessState?.scheduledSwitch ?? null).toBeNull();
+    expect(db.tasks.get(task.id)!.agent).toBe(b);
+    await stacks.harnessStacks.delete(stack.id);
+  }, 20_000);
+
+  test("the replay never stops a run that replaced the one the Stop was pressed on (R-S1)", async () => {
+    const [a, b] = ids("replaytarget", 2);
+    alias(a);
+    alias(b);
+    const stack = await stacks.harnessStacks.create({ label: "replaytarget", kind: "claude-code", members: [a, b] });
+    const task = makeTask(a, "p");
+    const stopped = insertRun(task.id, a, { status: "failed", exitCode: -1 });
+    // A start after the window closed minted its own run.
+    const newer = insertRun(task.id, a, { status: "failed", exitCode: -1 });
+    db.tasks.update(task.id, { runId: newer, column: "blocked" });
+    const at = Date.now() + 600_000;
+    db.tasks.setHarnessState(task.id, {
+      stackId: stack.id, position: 0, count: 2, tried: [a], pendingSwap: null, lastMove: null,
+      allExhausted: exhausted(at, { nextAttemptAt: at }),
+    });
+    failover.armAutoRetry(task.id, at);
+    try {
+      await orch.__testing.replayLeftoverWindowStop(task.id, stopped);
+      // Not applied: what the task shows now is not what the user stopped.
+      expect(failover.hasArmedAutoRetry(task.id)).toBe(true);
+      expect(db.tasks.get(task.id)!.harnessState?.allExhausted).not.toBeNull();
+      // A start holding the claim is spared too.
+      expect(orch.__testing.holdSwitchClaimForTest(task.id)).toBe(true);
+      try {
+        await orch.__testing.replayLeftoverWindowStop(task.id, newer);
+      } finally {
+        orch.__testing.releaseSwitchClaimForTest(task.id);
+      }
+      expect(failover.hasArmedAutoRetry(task.id)).toBe(true);
+      // Positive control: on the run it was pressed on, with no claim, the
+      // replay is the Stop: the countdown ends.
+      await orch.__testing.replayLeftoverWindowStop(task.id, newer);
+      expect(failover.hasArmedAutoRetry(task.id)).toBe(false);
+      expect(db.tasks.get(task.id)!.harnessState?.allExhausted ?? null).toBeNull();
+    } finally {
+      failover.cancelAutoRetry(task.id);
+      await stacks.harnessStacks.delete(stack.id);
+    }
+  });
+});
+
 describe("Codex limit settle and the retry timer at the orchestrator (R-S16)", () => {
   test("a recovered 429 on a turn that completes settles succeeded: no swap, no cooldown", async () => {
     const [a, b] = ids("recovered", 2);

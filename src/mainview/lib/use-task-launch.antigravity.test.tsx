@@ -134,6 +134,35 @@ describe("useTaskLaunch: Antigravity", () => {
     expect(ref.launch.mode).toBe("askAll");
   });
 
+  // With a mode remembered, the account default Code lands on after Plan must
+  // still not ride along to another account, nor replace what is remembered.
+  test("Code after Plan on a key account carries no Full access over to a Google account when a mode is remembered", async () => {
+    prefs = { defaultHarness: "agy-key", "lastMode:antigravity": "askAll" };
+    const ref = await mountPanel();
+    await pickMode(ref, "plan");
+    await pickMode(ref, ref.launch.codeMode);
+    expect(ref.launch.mode).toBe("yolo");
+    ref.launch.rememberPicks();
+    expect(written.map(([k]) => k)).not.toContain("lastMode:antigravity");
+    await switchTo(ref, "antigravity");
+    await until(() => ref.launch.mode === "askAll", "the remembered mode");
+  });
+
+  // Choosing Auto over Ask on a Google account is worth remembering on that
+  // launch, but the choice stays with that account: the key account the panel
+  // moves to shows its own default, which nobody chose.
+  test("a default chosen on one account is not remembered after a move to another", async () => {
+    const ref = await mountPanel();
+    await switchTo(ref, "antigravity");
+    await pickMode(ref, "ask");
+    await pickMode(ref, "auto");
+    await switchTo(ref, "agy-key");
+    expect(ref.launch.mode).toBe("yolo");
+    ref.launch.rememberPicks();
+    expect(written.map(([k]) => k)).toContain("lastModel:antigravity");
+    expect(written.map(([k]) => k)).not.toContain("lastMode:antigravity");
+  });
+
   // `lastMode:antigravity` is shared by every sign-in class.
   test("a remembered Full access never preselects on a Google account", async () => {
     prefs = { defaultHarness: "antigravity", "lastMode:antigravity": "yolo" };
@@ -232,5 +261,42 @@ describe("useTaskLaunch: Antigravity", () => {
     const unset = mount({ initial: { ...initial, mode: null } });
     await until(() => unset.launch.kind === "antigravity", "the null-mode record");
     expect(unset.launch.mode).toBe("yolo");
+  });
+
+  // The agent profile form edits a stored record and always sends its mode, so
+  // the server's rule for a move that names none is applied here.
+  test("a record's default Full access does not follow it onto a Google account", async () => {
+    const record = { model: "gemini-4-neon", effort: "high", speed: "off" as const, maxMode: false };
+    const edit = async (agent: string, mode: string) => {
+      const ref = mount({ initial: { ...record, agent, mode } });
+      await until(() => ref.launch.agent === agent && !ref.launch.loading && ref.launch.harnesses.length > 0, "the record");
+      expect(ref.launch.mode).toBe(mode);
+      return ref;
+    };
+
+    const key = await edit("agy-key", "yolo");
+    await switchTo(key, "antigravity");
+    expect(key.launch.mode).toBe("auto");
+
+    // Through another kind, where the Antigravity picks are stashed and restored.
+    const roundTrip = await edit("agy-key", "yolo");
+    await switchTo(roundTrip, "claude-code");
+    await switchTo(roundTrip, "antigravity");
+    expect(roundTrip.launch.mode).toBe("auto");
+
+    // Picked again on the Google account: it is the user's now.
+    await pickMode(roundTrip, "yolo");
+    await switchTo(roundTrip, "agy-key");
+    await switchTo(roundTrip, "antigravity");
+    expect(roundTrip.launch.mode).toBe("yolo");
+
+    // A move never raises a stored asking mode, and a Google account's own Full access stays.
+    const asking = await edit("antigravity", "auto");
+    await switchTo(asking, "agy-key");
+    expect(asking.launch.mode).toBe("auto");
+    const own = await edit("antigravity", "yolo");
+    await switchTo(own, "agy-key");
+    await switchTo(own, "antigravity");
+    expect(own.launch.mode).toBe("yolo");
   });
 });

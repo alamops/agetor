@@ -347,6 +347,9 @@ export function useTaskLaunch(
   const modelTouched = useRef<Partial<Record<AgentKind, boolean>>>({});
   // True while the Antigravity mode is the user's own (see the class-default effect).
   const antigravityModePicked = useRef(false);
+  // True once the user chose the class's own default over another code mode:
+  // not their own across accounts, but worth remembering on this launch.
+  const antigravityDefaultChosen = useRef(false);
   // True once the remembered picks have been read (or failed to read): the
   // pending-seed effect re-runs on it, because the catalog can land BEFORE the
   // preferences do.
@@ -517,7 +520,12 @@ export function useTaskLaunch(
           const nextKind: AgentKind = nextHarness?.kind ?? "claude-code";
           setAgent(initial.agent);
           // A stored Antigravity mode is the record's own: the class default never replaces it.
-          antigravityModePicked.current = nextKind === "antigravity" && initial.mode !== null;
+          // Except a stored Full access that is only this account's default: it follows the
+          // harness, so it doesn't survive a move onto an account that asks (the server's
+          // `tightenedModeForHarnessMove`). No stored asking mode is ever raised this way.
+          const nextClass = antigravityClassOf(nextHarness);
+          antigravityModePicked.current = nextClass !== null && initial.mode !== null
+            && !(initial.mode === "yolo" && antigravityDefaultMode(nextClass) === "yolo");
           applyPicks({
             mode: initial.mode ?? initialMode(nextKind),
             model: initial.model,
@@ -535,6 +543,7 @@ export function useTaskLaunch(
         pendingSeed.current = seeded.pending;
         modelTouched.current = {};
         antigravityModePicked.current = false;
+        antigravityDefaultChosen.current = false;
         const want = prefs.defaultHarness;
         const nextAgent =
           want && enabled.some((h) => h.id === want)
@@ -678,14 +687,16 @@ export function useTaskLaunch(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [kind, model]);
   // The Antigravity default is per harness (Auto on a Google account, Full access on an
-  // API key or Enterprise) while the pick slot is per kind. A mode that is only a default
-  // therefore follows the selected harness, so an account's Full access default never
-  // carries over to a Google account. A remembered asking mode (`rememberedMode`), a hand
-  // pick other than the default and an edited record's own mode all stay.
+  // API key or Enterprise) while the pick slot is per kind. A mode the user didn't make
+  // their own therefore follows the selected harness: a remembered asking mode
+  // (`rememberedMode`, never for an edited record), else that account's default. So an
+  // account's Full access default never carries over to a Google account, whatever mode
+  // is remembered. A hand pick other than a default and an edited record's own mode stay.
   useEffect(() => {
-    if (!antigravityClass) return;
-    if (antigravityModePicked.current || rememberedMode("antigravity", prefsRef.current)) return;
-    setMode(antigravityDefaultMode(antigravityClass));
+    if (!antigravityClass || antigravityModePicked.current) return;
+    antigravityDefaultChosen.current = false;
+    const remembered = initial ? undefined : rememberedMode("antigravity", prefsRef.current);
+    setMode(remembered ?? antigravityDefaultMode(antigravityClass));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [antigravityClass, agent, prefsLoaded, seedGeneration]);
 
@@ -704,7 +715,12 @@ export function useTaskLaunch(
   // The user-facing mode pick. Picking an Antigravity class's own default (Code
   // after Plan does) leaves the mode following the harness.
   const pickMode = (next: string) => {
-    if (antigravityClass) antigravityModePicked.current = next !== antigravityDefaultMode(antigravityClass);
+    if (antigravityClass) {
+      const isDefault = next === antigravityDefaultMode(antigravityClass);
+      antigravityModePicked.current = !isDefault;
+      // Code after Plan lands on the default without choosing it.
+      antigravityDefaultChosen.current = isDefault && mode !== CODE_PLAN_MODE[kind].plan;
+    }
     setMode(next);
   };
 
@@ -750,7 +766,9 @@ export function useTaskLaunch(
     pickCache.current[kind] = { ...picks, mode: modeForPrimary(kind, picks.mode, "code", codeModeOfHarness) ?? picks.mode };
     // An Antigravity default nobody changed is not remembered: it is the harness's pick,
     // not the user's, and `lastMode:antigravity` is shared by every sign-in class.
-    const unchosenMode = antigravityClass && !rememberedMode(kind, prefsRef.current)
+    // A default the user picked over another mode is a choice, so it replaces a
+    // remembered one.
+    const unchosenMode = antigravityClass && !antigravityModePicked.current && !antigravityDefaultChosen.current
       ? antigravityDefaultMode(antigravityClass)
       : undefined;
     for (const [key, value] of rememberPickPrefs(kind, picks, unchosenMode)) {

@@ -26,21 +26,29 @@ const OWN_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-pipeline-mcp-reg-")
 process.env.AGETOR_DATA_DIR = OWN_DATA_DIR;
 
 const {
+  PIPELINE_MCP_MIN_CLI_VERSION,
   PIPELINE_MCP_TOKEN_ENV,
+  codexConfigDefinesPipelineServer,
   acpMcpServer,
   claudeMcpArgs,
   codexMcpArgs,
   pipelineMcpRegistration,
   pipelineMcpUrl,
   releasePipelineMcp,
+  sweepPipelineMcpFiles,
 } = await import("./pipeline-mcp-registration.ts");
 const { dataDir } = await import("./db-path.ts");
 const { redactLogText } = await import("./core-log.ts");
 
-const dir = path.join(dataDir, "pipeline-mcp");
+const fileOf = (name: string) => path.join(dataDir, `pipeline-mcp.${name}`);
+/** Every launch file in the data dir (never the key), by its name after the prefix. */
+const launchFiles = () =>
+  readdirSync(dataDir)
+    .filter((f) => f.startsWith("pipeline-mcp.") && f !== "pipeline-mcp.key")
+    .map((f) => f.slice("pipeline-mcp.".length));
 
 afterAll(() => {
-  rmSync(dir, { recursive: true, force: true });
+  for (const name of launchFiles()) rmSync(fileOf(name), { force: true });
   rmTestDataDir(OWN_DATA_DIR);
 });
 
@@ -64,10 +72,9 @@ test("the URL is the core's loopback address on the port it serves", () => {
 });
 
 describe("per-kind pieces", () => {
-  test("claude-code: a 0600 config file in a 0700 directory, carrying the url and the bearer header", () => {
+  test("claude-code: a 0600 config file in the data dir, carrying the url and the bearer header", () => {
     const pieces = pipelineMcpRegistration("claude-code", mcp("step-claude"));
-    expect(pieces).toEqual({ claudeConfigPath: path.join(dir, "step-claude.claude.json") });
-    expect(mode(dir)).toBe(0o700);
+    expect(pieces).toEqual({ claudeConfigPath: fileOf("step-claude.claude.json") });
     expect(mode(pieces.claudeConfigPath!)).toBe(0o600);
     expect(JSON.parse(readFileSync(pieces.claudeConfigPath!, "utf8"))).toEqual({
       mcpServers: {
@@ -78,7 +85,7 @@ describe("per-kind pieces", () => {
 
   test("codex: a 0600 env file that sh can source, exporting the variable the -c override names", () => {
     const pieces = pipelineMcpRegistration("codex", mcp("step-codex", "quo'te $(x) token-value"));
-    expect(pieces).toEqual({ envFile: path.join(dir, "step-codex.codex.env") });
+    expect(pieces).toEqual({ envFile: fileOf("step-codex.codex.env") });
     expect(mode(pieces.envFile!)).toBe(0o600);
     const out = Bun.spawnSync(["sh", "-c", '. "$1" && printf %s "$PIPELINE_MCP_TOKEN"', "sh", pieces.envFile!]);
     expect(out.stdout.toString()).toBe("quo'te $(x) token-value");
@@ -87,7 +94,7 @@ describe("per-kind pieces", () => {
 
   test("fx writes no file; its entry carries the token in a header only", () => {
     expect(pipelineMcpRegistration("fx", mcp("step-fx"))).toEqual({});
-    expect(readdirSync(dir).filter((f) => f.startsWith("step-fx"))).toEqual([]);
+    expect(launchFiles().filter((f) => f.startsWith("step-fx"))).toEqual([]);
     const entry = acpMcpServer(mcp("step-fx").url, TOKEN);
     expect(entry).toEqual({
       type: "http",
@@ -98,16 +105,14 @@ describe("per-kind pieces", () => {
     expect(entry.url).not.toContain(TOKEN);
   });
 
-  test("no kind gets the token in what goes into argv", () => {
+  // What argv and env carry is pinned per kind in agents.test.ts; here, what a
+  // registration leaves on disk.
+  test("only claude's and codex's own file holds a launch's token; every other kind leaves nothing", () => {
+    const secret = "0ddba11-0ddba11-0ddba11-token-for-this-test-only";
     const kinds: AgentKind[] = ["claude-code", "codex", "cursor", "gemini", "fx", "antigravity", "copilot", "opencode"];
-    for (const kind of kinds) {
-      const pieces = pipelineMcpRegistration(kind, mcp(`step-argv-${kind}`));
-      const argv = [
-        ...(pieces.claudeConfigPath ? claudeMcpArgs(pieces.claudeConfigPath) : []),
-        ...(pieces.envFile ? codexMcpArgs(mcp(`step-argv-${kind}`).url) : []),
-      ];
-      expect(JSON.stringify([pieces, argv])).not.toContain(TOKEN);
-    }
+    for (const kind of kinds) pipelineMcpRegistration(kind, mcp(`step-disk-${kind}`, secret));
+    const holding = launchFiles().filter((f) => readFileSync(fileOf(f), "utf8").includes(secret));
+    expect(holding.sort()).toEqual(["step-disk-claude-code.claude.json", "step-disk-codex.codex.env"]);
   });
 
   test("the token is registered for log redaction", () => {
@@ -116,6 +121,56 @@ describe("per-kind pieces", () => {
     const line = redactLogText(`request failed for ${secret}.`);
     expect(line).toContain("request failed for");
     expect(line).not.toContain(secret);
+  });
+});
+
+describe("when a launch must not register", () => {
+  test("a codex config that already defines a server of our name, however it spells it", () => {
+    for (const text of [
+      '[mcp_servers.pipeline]\ncommand = "my-server"\n',
+      '[mcp_servers."pipeline"]\nurl = "http://x"\n',
+      '[mcp_servers.pipeline.env]\nA = "1"\n',
+      'mcp_servers.pipeline.command = "x"\n',
+      '[mcp_servers]\npipeline = { command = "x" }\n',
+      // Unparsable, but the table header is plain to see.
+      'broken = = 1\n[mcp_servers.pipeline]\n',
+    ]) {
+      expect({ text, clash: codexConfigDefinesPipelineServer(text) }).toEqual({ text, clash: true });
+    }
+    for (const text of [
+      "",
+      'model = "gpt-6"\n[mcp_servers.context7]\ncommand = "x"\n',
+      '[mcp_servers.pipeline-ci]\ncommand = "x"\n',
+      '# [mcp_servers.pipeline]\nmodel = "x"\n',
+    ]) {
+      expect({ text, clash: codexConfigDefinesPipelineServer(text) }).toEqual({ text, clash: false });
+    }
+  });
+
+  // `x = = 1` makes the whole file unreadable to the TOML parser, so these go
+  // through the spelled-out scan, which must still tell our name from others.
+  test("a config the parser can't read is scanned for the table or dotted key, and only our exact name counts", () => {
+    const broken = "x = = 1\n";
+    for (const text of [
+      'mcp_servers.pipeline.url = "http://x"\n',
+      '[ mcp_servers . "pipeline" ]\nurl = "http://x"\n',
+      "  [mcp_servers.'pipeline'.env]\nA = \"1\"\n",
+    ]) {
+      expect({ text, clash: codexConfigDefinesPipelineServer(broken + text) }).toEqual({ text, clash: true });
+    }
+    for (const text of [
+      '[mcp_servers.pipeline-ci]\ncommand = "x"\n',
+      '[mcp_servers.pipelines]\ncommand = "x"\n',
+      'mcp_servers.pipeline_ci.command = "x"\n',
+      '# [mcp_servers.pipeline]\n',
+      'note = "mcp_servers.pipeline"\n',
+    ]) {
+      expect({ text, clash: codexConfigDefinesPipelineServer(broken + text) }).toEqual({ text, clash: false });
+    }
+  });
+
+  test("only the kinds whose registration rides argv have a version floor", () => {
+    expect(Object.keys(PIPELINE_MCP_MIN_CLI_VERSION).sort()).toEqual(["claude-code", "codex"]);
   });
 });
 
@@ -132,7 +187,7 @@ describe("writes and removal", () => {
     expect(existsSync(second.claudeConfigPath!)).toBe(false);
     expect(existsSync(env)).toBe(false);
     expect(existsSync(other)).toBe(true);
-    expect(readdirSync(dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    expect(launchFiles().filter((f) => f.endsWith(".tmp"))).toEqual([]);
     await releasePipelineMcp("step-again");
   });
 
@@ -140,33 +195,58 @@ describe("writes and removal", () => {
     pipelineMcpRegistration("claude-code", mcp("step-seed"));
     const victim = path.join(OWN_DATA_DIR, "victim.txt");
     writeFileSync(victim, "untouched");
-    const target = path.join(dir, "step-link.claude.json");
+    const target = fileOf("step-link.claude.json");
     symlinkSync(victim, target);
     pipelineMcpRegistration("claude-code", mcp("step-link"));
     expect(readFileSync(victim, "utf8")).toBe("untouched");
     expect(lstatSync(target).isFile()).toBe(true);
   });
 
-  test("a linked directory is refused for writes and left alone by release", async () => {
+  // A folder of their own could be swapped for a link between a check and a
+  // write, so the files have none: a planted `pipeline-mcp` link is never used.
+  test("nothing goes through a folder: a planted pipeline-mcp link is neither written into nor emptied", async () => {
     const elsewhere = mkdtempSync(path.join(tmpdir(), "agetor-pipeline-mcp-elsewhere-"));
     const kept = path.join(elsewhere, "step-dir.claude.json");
     writeFileSync(kept, "keep");
-    rmSync(dir, { recursive: true, force: true });
-    symlinkSync(elsewhere, dir);
+    const planted = path.join(dataDir, "pipeline-mcp");
+    symlinkSync(elsewhere, planted);
     try {
-      expect(() => pipelineMcpRegistration("claude-code", mcp("step-dir"))).toThrow(/plain directory/);
+      const file = pipelineMcpRegistration("claude-code", mcp("step-dir")).claudeConfigPath!;
+      expect(path.dirname(file)).toBe(dataDir);
       await releasePipelineMcp("step-dir");
+      await sweepPipelineMcpFiles(async () => false);
+      expect(readdirSync(elsewhere)).toEqual(["step-dir.claude.json"]);
       expect(readFileSync(kept, "utf8")).toBe("keep");
     } finally {
-      rmSync(dir, { force: true });
+      rmSync(planted, { force: true });
       rmSync(elsewhere, { recursive: true, force: true });
     }
   });
 
   test("a step id that is not a file name is refused", async () => {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
     expect(() => pipelineMcpRegistration("claude-code", mcp("../escape"))).toThrow();
     expect(existsSync(path.join(dataDir, "escape.claude.json"))).toBe(false);
     await releasePipelineMcp("../escape");
   });
+});
+
+test("the boot sweep removes the token files of steps with no live run, and nothing else", async () => {
+  for (const id of ["sweep-live", "sweep-dead"]) {
+    pipelineMcpRegistration("claude-code", mcp(id, "sweep-token-synthetic-0123456789"));
+    pipelineMcpRegistration("codex", mcp(id, "sweep-token-synthetic-0123456789"));
+  }
+  writeFileSync(fileOf("sweep-dead.claude.json.0a1b2c3d4e5f.tmp"), "half-written");
+  const key = path.join(dataDir, "pipeline-mcp.key");
+  const hadKey = existsSync(key);
+  if (!hadKey) writeFileSync(key, "k");
+  writeFileSync(path.join(dataDir, "unrelated.txt"), "kept");
+
+  await sweepPipelineMcpFiles(async (id) => id === "sweep-live");
+
+  expect(launchFiles().filter((f) => f.startsWith("sweep-")).sort())
+    .toEqual(["sweep-live.claude.json", "sweep-live.codex.env"]);
+  expect(existsSync(key)).toBe(true);
+  expect(existsSync(path.join(dataDir, "unrelated.txt"))).toBe(true);
+  rmSync(path.join(dataDir, "unrelated.txt"));
+  if (!hadKey) rmSync(key);
 });

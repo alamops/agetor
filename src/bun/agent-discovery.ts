@@ -480,8 +480,9 @@ async function discoverCodex(env?: Record<string, string>, bin?: string): Promis
  * empty working directory for probes that start a session-like context
  * (claude, copilot ACP), and `skip` for "do not probe at all" (a logged-out
  * claude account; a copilot catalog a sweep has no reason to re-open a session
- * for). Built by `model-discovery.ts` from the built-in harness row —
- * this module never reads the database.
+ * for). Built by `model-discovery.ts` from a harness row (the built-in one;
+ * for antigravity, an account that is On) — this module never reads the
+ * database.
  */
 export interface KindProbeTarget {
   env: Record<string, string>;
@@ -537,13 +538,15 @@ function parseAntigravityModels(stdout: string): DiscoveredModel[] {
 /**
  * `agy models`, run by every sweep like the other kinds' listings: the
  * catalog is asked of the unmodified `agy` binary only
- * (docs/architecture/harness-antigravity.md). A signed-out `agy` exits 1 with
+ * (docs/architecture/harness-antigravity.md), signed in as the target's
+ * account. A signed-out `agy` exits 1 with
  * no list, which answers [] and so leaves a held catalog in place.
  */
-async function discoverAntigravity(): Promise<DiscoveredModel[]> {
+async function discoverAntigravity(target?: KindProbeTarget): Promise<DiscoveredModel[]> {
+  if (target?.skip) return [];
   const fallback = process.env.AGETOR_ANTIGRAVITY_BIN ?? antigravityFallbackBin();
-  const bin = Bun.which(fallback, { PATH: process.env.PATH }) ?? fallback;
-  const probe = await runProbe([bin, "models"]);
+  const bin = target?.bin ?? Bun.which(fallback, { PATH: process.env.PATH }) ?? fallback;
+  const probe = await runProbe([bin, "models"], target?.env);
   if (!probe.ok || !probe.stdout) return [];
   return parseAntigravityModels(probe.stdout);
 }
@@ -1546,7 +1549,9 @@ async function runRefresh(opts?: RefreshOptions): Promise<void> {
     // rows may change while a sweep waits in the queue.
     let kindTargets: Partial<Record<AgentKind, KindProbeTarget>> = {};
     if (opts?.kindTargets) {
-      try { kindTargets = await opts.kindTargets(); } catch { kindTargets = {}; }
+      // Unresolved targets say nothing about which accounts are On, so `agy`
+      // (which runs signed in) is left alone.
+      try { kindTargets = await opts.kindTargets(); } catch { kindTargets = { antigravity: { env: {}, skip: true } }; }
     }
     // Promise.allSettled, not Promise.all: every discoverer above is already
     // internally best-effort (probe failures resolve to []), but this is the
@@ -1564,7 +1569,7 @@ async function runRefresh(opts?: RefreshOptions): Promise<void> {
       discoverCursor(),
       discoverGemini(),
       discoverFx(),
-      discoverAntigravity(),
+      discoverAntigravity(kindTargets.antigravity),
       discoverOpencode(),
       discoverCopilot(kindTargets.copilot?.env, kindTargets.copilot?.bin, kindTargets.copilot?.cwd, kindTargets.copilot?.skip),
     ]);
@@ -1715,7 +1720,7 @@ async function runRefreshKind(kind: AgentKind, target?: KindProbeTarget): Promis
         models = await discoverFx();
         break;
       case "antigravity":
-        models = await discoverAntigravity();
+        models = await discoverAntigravity(target);
         break;
       case "opencode":
         models = await discoverOpencode();

@@ -44,12 +44,17 @@
  *     set-model-fail       session/set_model answers an error
  *     deltas               stream the answer as several small chunks
  *     ignore-cancel        never answer the prompt after session/cancel
+ *     late-update          once the client closes stdin, send a usage_update,
+ *                          a tool_call and a message chunk, then the stderr
+ *                          line `late updates sent`
  *     stop=<reason>        stopReason for a prompt (default end_turn)
  *     elicit               every prompt asks as `__stub_elicit__` does
  *     subagent             every prompt launches as `__stub_subagent__` does
  *     steer-error          a second prompt is answered with an error
  *     steer-ignore         a second prompt is never answered
  *     steer-late-ack       acknowledge a second prompt 300 ms after it arrives
+ *     steer-ack-at-cancel  acknowledge a second prompt only as session/cancel
+ *                          arrives (a Stop crossing the acknowledgement)
  *     steer-exit           acknowledge a second prompt, then exit
  *     steer-late-error     acknowledge a second prompt, then answer it an error
  *     models-fail          `models` exits 1
@@ -104,7 +109,7 @@ const BARE_FLAGS = new Set([
   "unauth", "no-auth-methods", "auth-fail", "no-resume", "no-load", "base-models", "no-models",
   "config-models", "set-mode-fail", "set-model-fail", "deltas", "ignore-cancel",
   "no-current", "mcp-http", "elicit", "subagent", "steer-error", "steer-ignore", "steer-exit",
-  "steer-late-error", "steer-late-ack", "models-fail", "usage-fail", "usage-hang",
+  "steer-late-error", "steer-late-ack", "steer-ack-at-cancel", "models-fail", "usage-fail", "usage-hang",
 ]);
 const flags: string[] = [];
 let inList = false;
@@ -455,7 +460,7 @@ async function runPrompt(running: Turn, text: string): Promise<void> {
       });
     }
     // The turn goes on a while, so a client can Stop it with the steer unanswered.
-    if (scenario.has("steer-ignore")) await Bun.sleep(600);
+    if (scenario.has("steer-ignore") || scenario.has("steer-ack-at-cancel")) await Bun.sleep(600);
     if (cancelled || scenario.has("steer-exit") || scenario.has("steer-late-error")) return;
     finishTurn(running, ["3 done counting"]);
     return;
@@ -470,6 +475,8 @@ async function runPrompt(running: Turn, text: string): Promise<void> {
   finishTurn(running, pieces);
 }
 
+let ackAtCancel: (() => void) | null = null;
+
 /** A prompt that arrives while one is open. */
 function steerTurn(running: Turn, id: unknown, text: string): void {
   running.arrived += 1;
@@ -482,7 +489,9 @@ function steerTurn(running: Turn, id: unknown, text: string): void {
     running.steers.push(text);
   };
   const fail = (): void => send({ jsonrpc: "2.0", id, error: { code: -32603, message: "the second prompt failed" } });
-  if (scenario.has("steer-error")) {
+  if (scenario.has("steer-ack-at-cancel")) {
+    ackAtCancel = acknowledge;
+  } else if (scenario.has("steer-error")) {
     fail();
   } else if (scenario.has("steer-late-ack")) {
     setTimeout(() => {
@@ -592,6 +601,8 @@ function handle(msg: Record<string, unknown>): void {
     case "session/cancel":
       cancelled = true;
       turn?.wake?.();
+      ackAtCancel?.();
+      ackAtCancel = null;
       if (turn && !scenario.has("ignore-cancel")) {
         send({ jsonrpc: "2.0", id: turn.replyTo, result: { stopReason: "cancelled" } });
         turn = null;
@@ -619,5 +630,20 @@ process.stdin.on("data", (chunk: string) => {
   }
 });
 process.stdin.on("end", () => {
+  if (scenario.has("late-update") && sessionId) {
+    // The client settled the turn and closed stdin, and agy still has
+    // something to say. The stderr line comes once those are on the pipe, so
+    // a test can wait for it before checking that none of them was mapped.
+    log("stub:late-update", {});
+    update({ sessionUpdate: "usage_update", used: 777, size: 1000 });
+    update({ sessionUpdate: "tool_call", toolCallId: "tc-late", title: "Run late", kind: "execute", status: "completed", rawInput: {} });
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "LATE AFTER SETTLE" } });
+    process.stdout.write("", () => {
+      setTimeout(() => {
+        process.stderr.write("late updates sent\n", () => process.exit(0));
+      }, 50);
+    });
+    return;
+  }
   process.exit(0);
 });

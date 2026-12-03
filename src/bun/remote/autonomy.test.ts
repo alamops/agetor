@@ -55,6 +55,20 @@ describe("which tasks run without asking", () => {
     expect(effectiveMode({ agent: "codex", mode: null }, null)).toBe("auto");
   });
 
+  test("every mode on every sign-in class: a stored mode is kept and judged as itself; an unset one is the class default", () => {
+    // Whether agy acts before asking a person, per mode (harness-antigravity.md).
+    const ACTS = { ask: true, askAll: false, plan: false, auto: true, yolo: true } as const;
+    const classes = [["google-account", GOOGLE, "auto"], ["api-key", API_KEY, "yolo"], ["enterprise", ENTERPRISE, "yolo"]] as const;
+    for (const [cls, h, unset] of classes) {
+      for (const mode of ["ask", "askAll", "plan", "auto", "yolo", null] as const) {
+        const shown = effectiveMode({ agent: "antigravity", mode }, h);
+        const acts: boolean | undefined = shown === null ? undefined : AUTONOMY.antigravity?.[shown];
+        expect({ cls, mode, shown, acts }).toEqual({ cls, mode, shown: mode ?? unset, acts: ACTS[mode ?? unset] });
+        if (mode) expect({ cls, mode, acts: runsWithoutAsking({ agent: "antigravity", mode }) }).toEqual({ cls, mode, acts: ACTS[mode] });
+      }
+    }
+  });
+
   test("the unlock verdict needs no harness row: on every sign-in class the default runs without asking, as the kind-only read says", () => {
     // The router decides the unlock window from the kind and the stored mode alone.
     for (const h of [GOOGLE, API_KEY, ENTERPRISE]) {

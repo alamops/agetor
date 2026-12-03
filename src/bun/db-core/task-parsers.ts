@@ -550,7 +550,14 @@ export const sanitizeBlock = (raw: unknown): PipelineBlock | null => {
   const stepId = typeof rec.stepId === "string" ? rec.stepId : null;
   const message = typeof rec.message === "string" ? rec.message : "";
   const pending = sanitizeBlockPending(rec.pending);
-  return { taskId, stepId, kind: kind as PipelineBlockKind, message, ...(pending ? { pending } : {}) };
+  return {
+    taskId,
+    stepId,
+    kind: kind as PipelineBlockKind,
+    message,
+    ...(pending ? { pending } : {}),
+    ...(rec.delivery === true ? { delivery: true } : {}),
+  };
 };
 
 export const STEP_RECORD_OUTCOMES = new Set<string>(["succeeded", "failed", "cancelled", "advanced-manually", "returned"]);

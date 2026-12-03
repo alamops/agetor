@@ -22,6 +22,9 @@ const MCP_DELEGATE = "__agetor_fake_claude_mcp_delegate__";
 const HELPER_HANG = "__agetor_fake_helper_hang__";
 const HANDOFF = "__agetor_fake_claude_handoff__";
 const FX_PERMISSION = "__agetor_fake_fx_permission__";
+/** `FAKE_CLAUDE_LIMIT_PROMPT_MARKER`: the turn hits an account limit. On a
+ *  lone account there is nothing to switch to, so the run fails. */
+const LIMIT = "__agetor_fake_claude_limit__";
 
 /** Long enough that a helper's `working` satellite is seen before it ends.
  *  Only the handoff scenario reads it, so a delegating turn stays quick. */
@@ -62,7 +65,14 @@ interface TaskRow {
   helperProfileId?: string | null;
   pipelineRun: {
     status: string;
-    history: { stepId: string; taskId: string; responseKind?: string | null; delegations?: Round[] }[];
+    history: {
+      stepId: string;
+      taskId: string;
+      outcome?: string | null;
+      responseKind?: string | null;
+      delegations?: Round[];
+    }[];
+    blocked?: { taskId: string | null; kind: string }[];
   } | null;
 }
 
@@ -474,6 +484,113 @@ test.describe("pipelines delegation", () => {
     await expect(log).toContainText("Delegating.", { timeout: CONVERGE_TIMEOUT });
     await expect(log).not.toContainText("Helper results for step");
     expect((await rest<unknown[]>(backend, "GET", `/tasks/${stepRow.id}/runs`)).length).toBe(1);
+  });
+
+  test("Retry after a Stop: the satellite counts only the new attempt's helpers, and the run finishes", async ({
+    page,
+    freshBackend: backend,
+  }) => {
+    const runner = await createProfile(backend, "Runner");
+    const helper = await createProfile(backend, "Slow Helper");
+    // Cap 1: the retried turn asks again, is told the cap is reached (it counts
+    // the helper launched before the Retry) and hands off, so the new attempt
+    // has no helper of its own.
+    const run = await createRun(backend, [
+      {
+        name: "A",
+        profileId: runner,
+        instructions: `${DELEGATE}[Slow Helper:${HELPER_HANG}]`,
+        personas: [helper],
+        cap: 1,
+      },
+    ]);
+    const [a] = run.stepIds as [string];
+    await openRunAndStart(page, backend, run);
+    await expect(satellite(page, helper)).toHaveAttribute("data-visual", "working", { timeout: CONVERGE_TIMEOUT });
+
+    await page.getByTestId("pipeline-run-stop").click();
+    const dialog = page.getByRole("dialog").filter({ hasText: "Stop this run?" });
+    await dialog.getByRole("button", { name: "Stop", exact: true }).click();
+    await expectRunStatus(page, "Cancelled");
+
+    await page.getByTestId("pipeline-run-retry").click();
+    await expectRunStatus(page, "Done");
+
+    const { task } = await pipelineView(backend, run.taskId);
+    const rounds = roundsOf(task, a);
+    expect(rounds.map((r) => r.helpers.map((h) => h.status))).toEqual([["cancelled"], []]);
+    // The earlier attempt's cancelled helper is not this attempt's.
+    await expect(satellite(page, helper)).toHaveAttribute("data-visual", "idle");
+    const details = await openDetails(page, helper);
+    await expect(details.getByTestId("subagent-details-instance")).toHaveCount(0);
+    await expect(details.getByTestId("subagent-details-status")).toHaveText(/^Available/);
+  });
+
+  // A failed step keeps its helpers until Retry or Stop, so the run is blocked
+  // with nothing to answer while a helper still works: Stop stays on the run
+  // view, and on the card face in place of Review.
+  test("a step that fails while its helper works keeps Stop on the run view and the card, and Stop cancels the helper", async ({
+    page,
+    freshBackend: backend,
+  }) => {
+    const runner = await createProfile(backend, "Runner");
+    const helper = await createProfile(backend, "Slow Helper");
+    const run = await createRun(backend, [
+      { name: "A", profileId: runner, instructions: `${DELEGATE}[Slow Helper:${HELPER_HANG}]`, personas: [helper] },
+    ]);
+    const [a] = run.stepIds as [string];
+    await openRunAndStart(page, backend, run);
+    await expect(satellite(page, helper)).toHaveAttribute("data-visual", "working", { timeout: CONVERGE_TIMEOUT });
+
+    const during = await pipelineView(backend, run.taskId);
+    const helperRow = during.steps.find((t) => t.helperOfTaskId)!;
+    const stepRow = during.steps.find((t) => t.pipelineStepId === a)!;
+    const runsOf = (id: string) => rest<{ id: string; status: string }[]>(backend, "GET", `/tasks/${id}/runs`);
+    const helperRunStatus = async () => (await runsOf(helperRow.id))[0]?.status;
+    await expect.poll(helperRunStatus, { timeout: CONVERGE_TIMEOUT }).toBe("running");
+    const record = async () => (await pipelineView(backend, run.taskId)).task.pipelineRun!.history.find((h) => h.stepId === a)!;
+
+    // The step's delegating turn is over. Its next turn, a message sent to the
+    // step, hits a limit on its only account and fails.
+    await expect.poll(async () => (await runsOf(stepRow.id))[0]?.status, { timeout: CONVERGE_TIMEOUT }).toBe("succeeded");
+    const [delegated] = await runsOf(stepRow.id);
+    await rest(backend, "POST", `/runs/${delegated!.id}/input`, { line: `keep going ${LIMIT}` });
+    await expectRunStatus(page, "Blocked");
+    await expect.poll(async () => (await record()).outcome, { timeout: CONVERGE_TIMEOUT }).toBe("failed");
+    expect((await record()).delegations!.flatMap((r) => r.helpers.map((h) => h.status))).toEqual(["running"]);
+    expect(await helperRunStatus()).toBe("running");
+
+    await expect(satellite(page, helper)).toHaveAttribute("data-visual", "working");
+    await expect(page.getByTestId("pipeline-run-stop")).toBeVisible();
+    const details = await openDetails(page, helper);
+    await expect(details.getByTestId("subagent-details-status")).toHaveText(
+      "Working now — 1 helper running for this persona.",
+    );
+    await expect(details).toContainText("no total limit on subagents");
+    await closeDetails(page);
+
+    await page.getByTestId("pipeline-run-back").click();
+    const card = boardCard(page, run.title);
+    const stop = card.getByRole("button", { name: "Stop", exact: true });
+    await expect(stop).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    await expect(card.getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
+
+    await stop.click();
+    await page.getByRole("dialog").filter({ hasText: "Stop this pipeline?" })
+      .getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(helperRunStatus, { timeout: CONVERGE_TIMEOUT }).toBe("cancelled");
+    await expect
+      .poll(async () => (await record()).delegations!.flatMap((r) => r.helpers.map((h) => h.status)), {
+        timeout: CONVERGE_TIMEOUT,
+      })
+      .toEqual(["cancelled"]);
+    // The failure is still the user's to deal with; nothing is left to stop.
+    await expect(card.getByRole("button", { name: "Review", exact: true })).toBeVisible({ timeout: CONVERGE_TIMEOUT });
+    await expect(stop).toHaveCount(0);
+    await card.click();
+    await expectRunStatus(page, "Blocked");
+    await expect(satellite(page, helper)).toHaveAttribute("data-visual", "idle", { timeout: CONVERGE_TIMEOUT });
+    await expect(page.getByTestId("pipeline-run-stop")).toHaveCount(0);
   });
 
   test("a helper that ends without a handoff reads failed, and the step still gets its results", async ({

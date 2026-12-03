@@ -533,6 +533,43 @@ describe("a follow-up sent mid-turn", () => {
     await expectSavedNotResent(stepLog, step, stepRun);
   });
 
+  // agy acknowledges the steer only as the Stop's `session/cancel` arrives: it
+  // took the text, so part of it may have run. It is never sent again.
+  test("a Stop that crosses agy's acknowledgement of a steer saves it to the backlog on an ordinary task", async () => {
+    const log = stubLog();
+    process.env.AGY_STUB_SCENARIO = "steer-ack-at-cancel";
+    const { sendInput, cancelRun } = await import("./orchestrator.ts");
+    const taskId = await newTask({ prompt: "__stub_hang__" });
+    const runId = await startInFlight(taskId, log);
+    expect(await sendInput(runId, TAKEN)).toMatchObject({ delivered: true, runId });
+    await waitFor(() => promptsOf(log).includes(TAKEN));
+    await cancelRun(runId);
+    await expectSavedNotResent(log, taskId, runId);
+  });
+
+  // The turn ends on its own with the steer unanswered: agy is told to drop it,
+  // so it can't run as a turn of its own while agetor sends it as the next one.
+  test("a steer agy never answered is cancelled when the turn ends, then runs once as the next turn", async () => {
+    const log = stubLog();
+    process.env.AGY_STUB_SCENARIO = "steer-ignore";
+    const { sendInput } = await import("./orchestrator.ts");
+    const { runs, tasks } = await import("./db.ts");
+    const taskId = await newTask({ prompt: "__stub_steerable__" });
+    const runId = await startInFlight(taskId, log);
+    expect(await sendInput(runId, "unread")).toMatchObject({ delivered: true, runId });
+    const first = await settled(taskId, runId);
+    const second = await nextRun(taskId, runId);
+    const cancel = await waitFor(() => log.calls().find((c) => c.method === "session/cancel"), 3000);
+    expect(cancel.params.sessionId).toBe(first.antigravitySessionId);
+    const methods = log.calls().map((c) => (c.method === "session/prompt" ? `prompt:${c.params.prompt[0].text}` : c.method));
+    expect(methods.indexOf("session/cancel")).toBeGreaterThan(methods.indexOf("prompt:unread"));
+    expect(log.calls().filter((c) => c.method === "session/cancel")).toHaveLength(1);
+    expect(promptsOf(log)).toEqual(["__stub_steerable__", "unread", "unread"]);
+    expect(runs.events(runId).filter((e) => e.data === STEER_DROPPED)).toHaveLength(1);
+    expect(await userLines(second.id)).toEqual([]);
+    expect(tasks.get(taskId)!.backlog).toEqual([]);
+  });
+
   test("an archived task keeps nothing of a taken steer, and nothing brings it back", async () => {
     const log = stubLog();
     const { cancelRun } = await import("./orchestrator.ts");

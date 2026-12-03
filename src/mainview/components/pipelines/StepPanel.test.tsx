@@ -53,8 +53,8 @@ const profile = (id: string, harnessId: string): AgentProfile =>
   ({ id, name: `${id}-agent`, harness: harnessId, model: "gemini-4-neon", effort: null, mode: null, speed: "off", maxMode: false, instructions: "", skills: [] }) as unknown as AgentProfile;
 const profiles = [profile("g", "antigravity"), profile("k", "agy-key"), profile("c", "claude-code")];
 
-function render(agentProfileId: string | null, subagentIds: string[]): string {
-  const step = newStep({ name: "A", agentProfileId, subagents: { profileIds: subagentIds, cap: null } });
+function render(agentProfileId: string | null, subagentIds: string[], cap: number | null = null): string {
+  const step = newStep({ name: "A", agentProfileId, subagents: { profileIds: subagentIds, cap } });
   const graph: PipelineGraph = { steps: [step], edges: [], startStepId: step.id };
   const noop = () => {};
   return renderToStaticMarkup(
@@ -78,5 +78,24 @@ describe("StepPanel and Google-account Antigravity agents", () => {
       expect(html).not.toContain("agy-warning");
       expect(html).not.toContain("Google account");
     }
+  });
+});
+
+// The cap counts every helper the step launches, while at most 8 run at once
+// whatever it says, so the switch calls an uncapped step "No total limit".
+describe("StepPanel subagent cap", () => {
+  const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+  test("uncapped: the switch reads No total limit and there is no number to type", () => {
+    const html = render("c", ["g"]);
+    expect(html).toContain('data-testid="pipeline-step-cap-unlimited"');
+    expect(text(html)).toContain("No total limit");
+    expect(html).not.toContain('data-testid="pipeline-step-cap"');
+  });
+
+  test("capped: the same label, and the cap in its field", () => {
+    const html = render("c", ["g"], 2);
+    expect(text(html)).toContain("No total limit");
+    expect(html).toMatch(/<input[^>]*data-testid="pipeline-step-cap"[^>]*value="2"|<input[^>]*value="2"[^>]*data-testid="pipeline-step-cap"/);
   });
 });

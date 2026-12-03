@@ -112,6 +112,8 @@ async function runUsage(h: Harness): Promise<string | null> {
       stderr: "ignore",
       cwd: dataDir,
       env: childEnv(harnessEnv(h)),
+      // Its own process group, so the budget takes down whatever `agy` started.
+      detached: true,
     }) as Subprocess<"ignore", "pipe", "ignore">;
   } catch {
     return null;
@@ -120,8 +122,11 @@ async function runUsage(h: Harness): Promise<string | null> {
   let aborted = false;
   const abort = (): void => {
     aborted = true;
+    // The group first: a grandchild outlives a direct child that already
+    // exited. `proc.kill` covers a group that is gone or was never made.
+    try { process.kill(-proc.pid, "SIGKILL"); } catch { /* no such group */ }
     try { proc.kill("SIGKILL"); } catch { /* already exited */ }
-    // A grandchild that inherited the pipe would otherwise hold the read open.
+    // A grandchild that left the group would otherwise hold the read open.
     void reader.cancel().catch(() => {});
   };
   const timer = setTimeout(abort, timeoutMs);

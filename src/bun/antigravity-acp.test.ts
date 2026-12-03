@@ -424,6 +424,18 @@ describe("event mapping", () => {
     const reply = r.log.calls().find((c) => c.method === "client-reply:fs/read_text_file")!.params;
     expect(reply.error.code).toBe(-32601);
   });
+
+  test("an update agy sends after the turn settled belongs to no turn and is never mapped", async () => {
+    const r = launch({ scenario: "late-update" });
+    expect(await r.agent.done).toBe(0);
+    const settledAt = r.chunks.length;
+    // Positive control: the stub sent its late updates, and the driver still
+    // reads the child's output (its stderr line arrives after them).
+    await waitFor(() => r.chunks.some((c) => c.stream === "stderr" && c.data === "late updates sent"));
+    expect(r.log.calls().some((c) => c.method === "stub:late-update")).toBe(true);
+    expect(r.chunks.slice(settledAt)).toEqual([{ stream: "stderr", data: "late updates sent" }]);
+    expect(r.chunks.some((c) => c.data.includes("LATE AFTER SETTLE") || c.data.includes("777") || c.data.includes("Run late"))).toBe(false);
+  });
 });
 
 describe("stop reasons and Stop", () => {
@@ -863,6 +875,8 @@ describe("steering", () => {
     expect(await r.agent.steer("no")).toBe(false);
     expect(await r.agent.done).toBe(0);
     expect(r.dropped).toEqual([]);
+    // Answered, so nothing is left to cancel.
+    expect(r.log.calls().map((c) => c.method)).not.toContain("session/cancel");
   });
 
   test("an ignored steer: the turn's own reply still ends it, and the line comes back before `done`", async () => {
@@ -871,6 +885,11 @@ describe("steering", () => {
     expect(await r.agent.done).toBe(0);
     expect(r.order).toEqual(["steer:false", "done"]);
     expect(r.dropped).toEqual([]);
+    // agy may not have read it yet: it is cancelled, so it can't run as a turn
+    // of its own while the caller sends it again.
+    await waitFor(() => r.log.calls().some((c) => c.method === "session/cancel"));
+    const methods = r.log.calls().map((c) => c.method);
+    expect(methods.indexOf("session/cancel")).toBeGreaterThan(methods.lastIndexOf("session/prompt"));
   });
 
   test("a late acknowledgement is still one: the turn runs on and the line isn't handed back", async () => {
@@ -912,6 +931,17 @@ describe("steering", () => {
     r.agent.kill();
     expect(await r.agent.done).toBe(1);
     expect(r.dropped).toEqual([["then stop"]]);
+  });
+
+  test("a Stop that crosses the acknowledgement counts the steer as taken", async () => {
+    const r = await steerable({ prompt: "__stub_hang__", scenario: "steer-ack-at-cancel" });
+    const pending = r.agent.steer("crossing");
+    void pending.then((ok) => r.order.push(`steer:${ok}`));
+    await waitFor(() => prompts(r).length === 2);
+    r.agent.kill();
+    expect(await r.agent.done).toBe(1);
+    expect(await pending).toBe(true);
+    expect(r.dropped).toEqual([["crossing"]]);
   });
 
   test("Stop with a steer still pending resolves it false before `done`, and doesn't report it twice", async () => {
@@ -1207,4 +1237,97 @@ describe("fake driver", () => {
     expect(await agent.done).toBe(1);
     expect(interactions.listPendingForTask(taskId)).toHaveLength(0);
   });
+});
+
+// Antigravity delegates with a `<delegate>` block, never over MCP (plan PC2):
+// even an `agy` that advertises HTTP MCP is handed no server, on any of the
+// three ways a session opens.
+describe("pipeline MCP: the driver hands agy no server", () => {
+  test("session/new, session/resume and session/load carry an empty mcpServers, with HTTP MCP advertised", async () => {
+    const opened = async (o: TurnOpts, method: string) => {
+      const r = await runTurn({ ...o, scenario: ["mcp-http", o.scenario].filter(Boolean).join(",") });
+      expect(r.code).toBe(0);
+      expect(r.methods).toContain("session/prompt");
+      return r.log.calls().filter((c) => c.method === method).map((c) => c.params.mcpServers);
+    };
+    expect(await opened({}, "session/new")).toEqual([[]]);
+    expect(await opened({ resume: "stub-mcp-1" }, "session/resume")).toEqual([[]]);
+    expect(await opened({ resume: "stub-mcp-2", scenario: "no-resume" }, "session/load")).toEqual([[]]);
+  });
+});
+
+// Every variant, from the harness row to the child: `spawnAgent` builds the
+// command (`buildCommand`) and hands it to this driver, which talks to the
+// stub. Each of the five modes, and an unset one, on each sign-in class.
+describe("every mode on every sign-in class reaches agy", () => {
+  // Logs the argv `agy` is started with, then runs the stub.
+  const argvWrapper = path.join(work, "agy-argv");
+  writeFileSync(argvWrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$AGY_ARGV_LOG"\nexec "${process.execPath}" "${STUB}" "$@"\n`);
+  chmodSync(argvWrapper, 0o755);
+
+  test("spawnAgent: set_mode, the skip flag and authenticate follow the mode and the class; an unset mode takes the class default", async () => {
+    const savedDriver = process.env.AGETOR_ANTIGRAVITY_DRIVER;
+    delete process.env.AGETOR_ANTIGRAVITY_DRIVER;
+    try {
+      const { spawnAgent } = await import("./agents.ts");
+      const { harnesses } = await import("./db.ts");
+      const builtIn = harnesses.get("antigravity")!;
+      const home = mkdtempSync(path.join(work, "agy-class-home-"));
+      const classes = [
+        { cls: "google-account", home: null, env: {}, auth: [] as string[], unset: "auto" },
+        { cls: "api-key", home, env: { GEMINI_API_KEY: "k-test" }, auth: ["gemini-api-key"], unset: "yolo" },
+        { cls: "enterprise", home, env: { AGY_ADC_AUTH: "true" }, auth: ["agent-platform"], unset: "yolo" },
+      ] as const;
+      const ACP_MODE: Record<string, string | null> = { ask: "accept-edits", askAll: "default", plan: "plan", auto: "auto", yolo: null };
+      for (const c of classes) {
+        for (const mode of ["ask", "askAll", "plan", "auto", "yolo", null] as const) {
+          const log = stubLog();
+          const argvLog = path.join(work, `argv-${seq++}.log`);
+          const harness = {
+            ...builtIn,
+            id: `agy-variant-${c.cls}`,
+            isBuiltin: false,
+            bin: argvWrapper,
+            home: c.home,
+            env: { ...c.env, AGY_STUB_LOG: log.path, AGY_ARGV_LOG: argvLog },
+          };
+          const launched = await spawnAgent({
+            taskId: `variant-${seq++}`,
+            runId: `variant-run-${seq++}`,
+            harness,
+            prompt: "hello",
+            cwd: work,
+            onChunk: () => {},
+            opts: { mode, model: "gemini-4-neon", effort: "high" },
+          });
+          const code = await launched.done;
+          const effective = mode ?? c.unset;
+          const calls = log.calls();
+          const argv = readFileSync(argvLog, "utf8").trim();
+          expect({
+            cls: c.cls,
+            mode,
+            code,
+            auth: calls.filter((x) => x.method === "authenticate").map((x) => x.params.methodId),
+            setMode: calls.filter((x) => x.method === "session/set_mode").map((x) => x.params.modeId),
+            skip: argv.split(" ").includes("--dangerously-skip-permissions"),
+            prompted: calls.some((x) => x.method === "session/prompt"),
+          }).toEqual({
+            cls: c.cls,
+            mode,
+            code: 0,
+            auth: [...c.auth],
+            setMode: ACP_MODE[effective] ? [ACP_MODE[effective]] : [],
+            skip: effective === "yolo",
+            prompted: true,
+          });
+          expect(argv.startsWith("acp")).toBe(true);
+          for (const flag of AGY_INTERNAL_FLAGS) expect(argv).not.toContain(flag);
+        }
+      }
+    } finally {
+      if (savedDriver === undefined) delete process.env.AGETOR_ANTIGRAVITY_DRIVER;
+      else process.env.AGETOR_ANTIGRAVITY_DRIVER = savedDriver;
+    }
+  }, 60_000);
 });

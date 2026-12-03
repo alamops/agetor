@@ -193,7 +193,7 @@ export function StepPanel({
                 onChange({ ...step, subagents: { ...step.subagents, cap: checked ? null : 1 } })
               }
             />
-            <span className="text-xs text-muted-foreground">No limit</span>
+            <span className="text-xs text-muted-foreground">No total limit</span>
             {!capUnlimited && (
               <Input
                 type="number"
