@@ -375,7 +375,7 @@
           {
             "id": "ad82f576-6332-45fa-b03e-a14fe09fdd47",
             "name": "Senior Engineer",
-            "instructions": "Review the fix against root-cause.md. Write .agent-artifacts/review.md; pass, or changes needed (next: Software Engineer).",
+            "instructions": "Review the fix against root-cause.md. Write .agent-artifacts/review.md. Pass → next: \"pass\". Changes needed → next: \"changes\", with the file:line findings in the handoff.",
             "agent": "senior-engineer",
             "position": {
               "x": 900,
@@ -477,7 +477,13 @@
             "id": "a2c97998-2072-4089-a92e-fd76b7d41bc3",
             "from": "ad82f576-6332-45fa-b03e-a14fe09fdd47",
             "to": "a9ba6b6b-d7cf-4ffc-8071-c61b9a6d61c0",
-            "label": ""
+            "label": "pass"
+          },
+          {
+            "id": "367c659e-a35d-46d0-9c3f-05a2d0ab4b34",
+            "from": "ad82f576-6332-45fa-b03e-a14fe09fdd47",
+            "to": "b3ab53e6-07d3-4779-bd57-55baa9163287",
+            "label": "changes"
           },
           {
             "id": "04d601f9-ebe4-4d22-bedd-c545bdf89f43",
@@ -632,7 +638,7 @@
           {
             "id": "d933c0d4-94f0-4549-ae57-bd4c5805ea5a",
             "name": "Software Engineer",
-            "instructions": "Change the pipeline, model config or prompt version as the spec says.",
+            "instructions": "Change the pipeline, model config or prompt version as the spec says. If the review sends work back, fix exactly what it lists.",
             "agent": "software-engineer",
             "position": {
               "x": 0,
@@ -681,7 +687,7 @@
           {
             "id": "69ed71f0-fd26-45ca-923f-10b1affb2eef",
             "name": "Senior Engineer",
-            "instructions": "Review the change. Write review.md.",
+            "instructions": "Review the change. Write review.md. Pass → next: \"pass\". Changes needed → next: \"changes\", with the file:line findings in the handoff.",
             "agent": "senior-engineer",
             "position": {
               "x": 900,
@@ -734,7 +740,13 @@
             "id": "ebce08b0-520b-429b-ad5e-f5222583d32e",
             "from": "69ed71f0-fd26-45ca-923f-10b1affb2eef",
             "to": "d2ecc70f-10eb-4d15-a78b-20514c32ecb5",
-            "label": ""
+            "label": "pass"
+          },
+          {
+            "id": "2478109e-3d24-4e8b-8c79-6606a7f56a05",
+            "from": "69ed71f0-fd26-45ca-923f-10b1affb2eef",
+            "to": "d933c0d4-94f0-4549-ae57-bd4c5805ea5a",
+            "label": "changes"
           }
         ],
         "startStepId": "d933c0d4-94f0-4549-ae57-bd4c5805ea5a"
@@ -1029,7 +1041,7 @@
           {
             "id": "002463d8-e990-415f-bd59-43a9f6472efe",
             "name": "Software Engineer",
-            "instructions": "Make the smallest change that stops the impact and passes the failing test. Nothing else; note the real fix as a follow-up.",
+            "instructions": "Make the smallest change that stops the impact and passes the failing test. Nothing else; note the real fix as a follow-up. If the review sends work back, fix exactly what it lists.",
             "agent": "software-engineer",
             "position": {
               "x": 600,
@@ -1062,7 +1074,7 @@
           {
             "id": "2f96d121-6335-4373-a0af-5db5c22c49ee",
             "name": "Senior Engineer",
-            "instructions": "Review the hotfix diff; it must be minimal and correct. Write review.md.",
+            "instructions": "Review the hotfix diff; it must be minimal and correct. Write review.md. Pass → next: \"pass\". Changes needed → next: \"changes\", with the file:line findings in the handoff.",
             "agent": "senior-engineer",
             "position": {
               "x": 1200,
@@ -1160,7 +1172,13 @@
             "id": "7d8affd3-82e5-49d3-ae36-c4a82adae50b",
             "from": "2f96d121-6335-4373-a0af-5db5c22c49ee",
             "to": "190c369b-f4d1-4ab8-a839-9ffdb5b47076",
-            "label": ""
+            "label": "pass"
+          },
+          {
+            "id": "d0821167-7a2c-460c-916f-5ac6462ef224",
+            "from": "2f96d121-6335-4373-a0af-5db5c22c49ee",
+            "to": "002463d8-e990-415f-bd59-43a9f6472efe",
+            "label": "changes"
           },
           {
             "id": "60d19068-8c0b-4075-8059-325c583006cb",
@@ -1470,7 +1488,7 @@
           {
             "id": "6a264612-99e1-4f5d-84a7-cb1eca4aeb22",
             "name": "Software Engineer",
-            "instructions": "Add characterisation tests first, then refactor with behaviour unchanged.",
+            "instructions": "Add characterisation tests first, then refactor with behaviour unchanged. If the review sends work back, fix exactly what it lists.",
             "agent": "software-engineer",
             "position": {
               "x": 900,
@@ -1486,7 +1504,7 @@
           {
             "id": "463a0328-0f5c-47d2-a761-0f2d44bd019f",
             "name": "Senior Engineer",
-            "instructions": "Confirm there is no change in behaviour. Write review.md.",
+            "instructions": "Confirm there is no change in behaviour. Write review.md. Pass → next: \"pass\". Changes needed → next: \"changes\", with the file:line findings in the handoff.",
             "agent": "senior-engineer",
             "position": {
               "x": 1200,
@@ -1577,7 +1595,13 @@
             "id": "85806d0d-1dac-4927-977e-d97901dc25a8",
             "from": "463a0328-0f5c-47d2-a761-0f2d44bd019f",
             "to": "c664114c-11f7-43df-9a91-4c531c8415fd",
-            "label": ""
+            "label": "pass"
+          },
+          {
+            "id": "da9eb8e4-b393-46cf-b082-ceeb738f8907",
+            "from": "463a0328-0f5c-47d2-a761-0f2d44bd019f",
+            "to": "6a264612-99e1-4f5d-84a7-cb1eca4aeb22",
+            "label": "changes"
           },
           {
             "id": "6406113f-bd0c-4d10-b617-8d8664580f41",
