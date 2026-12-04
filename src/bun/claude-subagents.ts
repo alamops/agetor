@@ -4319,6 +4319,79 @@ export function attachSubagentWatcher(opts: {
     ) {
       await scanLineForTaskNotification(line);
     }
+    if ((BG_SHELLS_ENABLED && bgShells.size > 0) || (MONITORS_ENABLED && monitors.size > 0)) {
+      await scanLineForTaskStop(line);
+    }
+  }
+
+  /**
+   * A `TaskStop` the model ran on a background shell or monitor. Claude writes
+   * no `<task-notification>` for a task it stopped this way, only the tool's
+   * own result, so without this the row stays `running` until its ceiling
+   * (30 min of silence for a shell) and holds the card — and a pipeline
+   * step's handoff — in `running` the whole time.
+   *
+   * Verified live shape (claude-code 2.1.332):
+   *   {"type":"user","message":{"content":[{"type":"tool_result",
+   *    "tool_use_id":…,"content":"{\"message\":\"Successfully stopped task:
+   *    <id> (<command>)\",\"task_id\":\"<id>\",\"task_type\":\"local_bash\",…}"}]},
+   *    "toolUseResult":{"message":"Successfully stopped task: <id> (…)",
+   *    "task_id":"<id>","task_type":"local_bash",…}}
+   *
+   * Only a SUCCESSFUL stop settles (the message must start with "Successfully
+   * stopped task"), and only an id this watcher tracks as a bg shell or a
+   * monitor. The stop is the harness's own word, so it settles as a receipt
+   * (`completed`, latching `receiptSettled` so later buffered output can't
+   * flip the row back). A replayed line for an already-settled row is a no-op.
+   */
+  async function scanLineForTaskStop(line: string): Promise<void> {
+    if (!line.includes("Successfully stopped task")) return;
+    let parsed: { type?: unknown; message?: { content?: unknown }; toolUseResult?: unknown };
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (parsed.type !== "user") return;
+    const ids = new Set<string>();
+    const consider = (v: unknown): void => {
+      if (!v || typeof v !== "object") return;
+      const r = v as { message?: unknown; task_id?: unknown };
+      if (typeof r.task_id === "string" && typeof r.message === "string" && r.message.startsWith("Successfully stopped task")) {
+        ids.add(r.task_id);
+      }
+    };
+    consider(parsed.toolUseResult);
+    // The structured `toolUseResult` names one stop; a coalesced line may
+    // carry several tool_result blocks, each with the same JSON as text.
+    const content = parsed.message?.content;
+    if (Array.isArray(content)) {
+      for (const block of content) {
+        if (!block || typeof block !== "object") continue;
+        const cb = block as { type?: unknown; content?: unknown; is_error?: unknown };
+        if (cb.type !== "tool_result" || cb.is_error === true || typeof cb.content !== "string") continue;
+        if (!cb.content.startsWith("{")) continue;
+        try {
+          consider(JSON.parse(cb.content));
+        } catch {
+          // Not the TaskStop JSON — ignore.
+        }
+      }
+    }
+    for (const id of ids) {
+      const b = bgShells.get(id);
+      if (b) {
+        b.receiptSettled = true;
+        b.settleFloor = null;
+        if (b.status === "running") await settleSubagentById(id, "completed", "receipt");
+        continue;
+      }
+      const mon = monitors.get(id);
+      if (mon) {
+        mon.receiptSettled = true;
+        if (mon.status === "running") await settleSubagentById(id, "completed", "receipt");
+      }
+    }
   }
 
   /** Coalescing window of a dir-watcher burst: every event inside it (and every

@@ -568,6 +568,85 @@ test("a <task-notification> for the backgroundTaskId settles the row, and replay
   w2.detach();
 });
 
+/** Main-JSONL `user` line carrying a `TaskStop` result — the verified live
+ *  shape (claude-code 2.1.332): the tool_result content is the same JSON as
+ *  the structured `toolUseResult`. No `<task-notification>` follows a stop. */
+function taskStopLine(opts: { toolUseId: string; taskId: string; message?: string; isError?: boolean }): string {
+  const result = {
+    message: opts.message ?? `Successfully stopped task: ${opts.taskId} (sleep 99)`,
+    task_id: opts.taskId,
+    task_type: "local_bash",
+    command: "sleep 99",
+  };
+  return JSON.stringify({
+    type: "user",
+    timestamp: new Date().toISOString(),
+    message: {
+      content: [{ type: "tool_result", tool_use_id: opts.toolUseId, content: JSON.stringify(result), is_error: opts.isError ?? false }],
+    },
+    toolUseResult: opts.isError ? `Error: ${opts.message ?? "no such task"}` : result,
+  }) + "\n";
+}
+
+test("a successful TaskStop of a tracked background shell settles it at once and releases the hold; a replay is a no-op", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentSettleHook } = await import("./claude-subagents.ts");
+  const { taskId, jsonlPath } = await seed();
+  const settleCalls: string[] = [];
+  setSubagentSettleHook((tid) => settleCalls.push(tid));
+
+  writeFileSync(
+    jsonlPath,
+    launchLine({ toolUseId: "toolu_a" }) + stubLine({ toolUseId: "toolu_a", backgroundTaskId: "bgstopA", outputPath: null }) +
+      launchLine({ toolUseId: "toolu_b" }) + stubLine({ toolUseId: "toolu_b", backgroundTaskId: "bgstopB", outputPath: null }),
+  );
+  const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+  await w.ready;
+  const t0 = Date.now();
+  await w.pump(t0);
+  expect(subagents.runningCountForTask(taskId)).toBe(2);
+
+  appendFileSync(jsonlPath, taskStopLine({ toolUseId: "toolu_s1", taskId: "bgstopA" }));
+  await w.pump(t0 + 1);
+  expect(subagents.get("bgstopA")!.status).toBe("completed");
+  expect(subagents.get("bgstopB")!.status).toBe("running");
+  expect(subagents.hasRunning(taskId)).toBe(true);
+
+  appendFileSync(jsonlPath, taskStopLine({ toolUseId: "toolu_s2", taskId: "bgstopB" }));
+  await w.pump(t0 + 2);
+  expect(subagents.hasRunning(taskId)).toBe(false);
+  expect(settleCalls).toEqual([taskId, taskId]);
+
+  // Reattach replays every line from offset 0: nothing is resurrected or settled twice.
+  w.detach();
+  settleCalls.length = 0;
+  const w2 = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+  await w2.ready;
+  await w2.pump(t0 + 3);
+  expect(subagents.hasRunning(taskId)).toBe(false);
+  expect(settleCalls.length).toBe(0);
+  w2.detach();
+});
+
+test("a failed TaskStop, or one naming an untracked id, leaves the background shell running", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher } = await import("./claude-subagents.ts");
+  const { taskId, jsonlPath } = await seed();
+
+  writeFileSync(
+    jsonlPath,
+    launchLine({ toolUseId: "toolu_c" }) + stubLine({ toolUseId: "toolu_c", backgroundTaskId: "bgstopC", outputPath: null }) +
+      taskStopLine({ toolUseId: "toolu_s3", taskId: "bgstopC", message: "No task found with ID: bgstopC", isError: true }) +
+      taskStopLine({ toolUseId: "toolu_s4", taskId: "someOtherTask" }),
+  );
+  const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+  await w.ready;
+  await w.pump(Date.now());
+  expect(subagents.get("bgstopC")!.status).toBe("running");
+  expect(subagents.get("someOtherTask")).toBeNull();
+  w.detach();
+});
+
 /* ────────────────────────────────────────────────────────────────────────── *
  * 8. Bounded ceiling: forward settle, flip-back within margin, receipt latch
  * ────────────────────────────────────────────────────────────────────────── */
