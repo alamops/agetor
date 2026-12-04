@@ -218,7 +218,7 @@ describe("adoptWorktreesRoot", () => {
 describe("setWorktreesRoot / loadWorktreesRoot", () => {
   test("defaults to <dataDir>/worktrees", async () => {
     const root = await import("./worktrees-root.ts");
-    expect(root.worktreesDir()).toBe(path.join(DATA_DIR, "worktrees"));
+    expect(root.worktreesDir()).toBe(root.DEFAULT_WORKTREES_DIR);
     expect(root.worktreesRootInfo()).toMatchObject({ isDefault: true, previous: [] });
   });
 
@@ -244,11 +244,11 @@ describe("setWorktreesRoot / loadWorktreesRoot", () => {
     expect((await root.setWorktreesRoot(first, { probe: noRepo })).ok).toBe(true);
     expect((await root.setWorktreesRoot(second, { probe: noRepo })).ok).toBe(true);
     expect(root.worktreesDir()).toBe(second);
-    expect(root.ownedWorktreesRoots()).toEqual([path.join(DATA_DIR, "worktrees"), second, first]);
+    expect(root.ownedWorktreesRoots()).toEqual([root.DEFAULT_WORKTREES_DIR, second, first]);
 
     const reset = await root.setWorktreesRoot(null, { probe: noRepo });
     expect(reset.ok && reset.info.isDefault).toBe(true);
-    expect(root.worktreesDir()).toBe(path.join(DATA_DIR, "worktrees"));
+    expect(root.worktreesDir()).toBe(root.DEFAULT_WORKTREES_DIR);
     expect(root.worktreesRootInfo().previous).toEqual([second, first]);
 
     // Picking an earlier folder again is allowed (no overlap with itself).
@@ -261,13 +261,13 @@ describe("setWorktreesRoot / loadWorktreesRoot", () => {
     const { preferences } = await import("./db.ts");
     const res = await root.setWorktreesRoot("relative/path", { probe: noRepo });
     expect(res.ok).toBe(false);
-    expect(root.worktreesDir()).toBe(path.join(DATA_DIR, "worktrees"));
+    expect(root.worktreesDir()).toBe(root.DEFAULT_WORKTREES_DIR);
     expect(preferences.get(root.WORKTREES_ROOT_PREF)).toBeNull();
   });
 
   test("the default path itself means 'use the default'", async () => {
     const root = await import("./worktrees-root.ts");
-    const res = await root.setWorktreesRoot(path.join(DATA_DIR, "worktrees"), { probe: noRepo });
+    const res = await root.setWorktreesRoot(root.DEFAULT_WORKTREES_DIR, { probe: noRepo });
     expect(res.ok && res.info.isDefault).toBe(true);
   });
 
@@ -280,7 +280,7 @@ describe("setWorktreesRoot / loadWorktreesRoot", () => {
     preferences.set(root.WORKTREES_ROOT_PREF, userFolder);
     const logs: string[] = [];
     await root.loadWorktreesRoot({ probe: noRepo, log: (m) => logs.push(m) });
-    expect(root.worktreesDir()).toBe(path.join(DATA_DIR, "worktrees"));
+    expect(root.worktreesDir()).toBe(root.DEFAULT_WORKTREES_DIR);
     expect(root.ownedWorktreesRoots()).not.toContain(userFolder);
     expect(logs.join("\n")).toContain("ignored");
 
@@ -300,11 +300,11 @@ describe("setWorktreesRoot / loadWorktreesRoot", () => {
     mkdirSync(unmarked);
     preferences.set(root.WORKTREES_ROOT_HISTORY_PREF, JSON.stringify([marked, unmarked, "/", "not json path"]));
     await root.loadWorktreesRoot({ probe: noRepo, log: () => {} });
-    expect(root.ownedWorktreesRoots()).toEqual([path.join(DATA_DIR, "worktrees"), marked]);
+    expect(root.ownedWorktreesRoots()).toEqual([root.DEFAULT_WORKTREES_DIR, marked]);
 
     preferences.set(root.WORKTREES_ROOT_HISTORY_PREF, "{not json");
     await root.loadWorktreesRoot({ probe: noRepo, log: () => {} });
-    expect(root.ownedWorktreesRoots()).toEqual([path.join(DATA_DIR, "worktrees")]);
+    expect(root.ownedWorktreesRoots()).toEqual([root.DEFAULT_WORKTREES_DIR]);
   });
 });
 
@@ -318,14 +318,14 @@ describe("ownership helpers", () => {
     expect(root.owningWorktreesRoot(custom, { allowRoot: true })).toBe(custom);
     expect(root.owningWorktreesRoot(path.join(custom, "..", "x"))).toBeNull();
     expect(root.owningWorktreesRoot(`${custom}-sibling/x`)).toBeNull();
-    expect(root.isInsideOwnedWorktreesRoot(path.join(DATA_DIR, "worktrees", "t"))).toBe(true);
+    expect(root.isInsideOwnedWorktreesRoot(path.join(root.DEFAULT_WORKTREES_DIR, "t"))).toBe(true);
   });
 
   test("withOwnedWorktreesRoots appends the owned roots once", async () => {
     const root = await import("./worktrees-root.ts");
     const custom = scratchDir("scan");
     root.__setWorktreesRootForTests({ root: custom });
-    const def = path.join(DATA_DIR, "worktrees");
+    const def = root.DEFAULT_WORKTREES_DIR;
     expect(root.withOwnedWorktreesRoots([def, "/elsewhere/worktrees"])).toEqual([def, "/elsewhere/worktrees", custom]);
   });
 });
@@ -458,7 +458,7 @@ describe("worktree.ts with a configured workspace folder", () => {
     const multi = { ...task, workdir: ws, worktreePath: ws };
     expect(workspacePathFor(multi)).toBe(ws);
     // A row pointing at a root itself is never adopted as a workspace.
-    expect(workspacePathFor({ ...task, workdir: old, worktreePath: old })).toBe(path.join(DATA_DIR, "worktrees", task.id));
+    expect(workspacePathFor({ ...task, workdir: old, worktreePath: old })).toBe(path.join(root.DEFAULT_WORKTREES_DIR, task.id));
   });
 });
 

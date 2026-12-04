@@ -759,7 +759,7 @@ test("worktrees root: PUT /worktrees-root and PUT /preferences/worktreesRoot ref
     const history = await putPref(master, root.WORKTREES_ROOT_HISTORY_PREF, JSON.stringify(["/"]));
     expect(history.status).toBe(403);
     expect(((await history.json()) as { code: string }).code).toBe("server-managed");
-    expect(root.worktreesDir()).toBe(path.join(DATA_DIR, "worktrees"));
+    expect(root.worktreesDir()).toBe(root.DEFAULT_WORKTREES_DIR);
 
     const bad = await putRoot(master, "relative/dir");
     expect(bad.status).toBe(400);
@@ -776,7 +776,7 @@ test("worktrees root: PUT /worktrees-root and PUT /preferences/worktreesRoot ref
 
     const reset = await putPref(master, root.WORKTREES_ROOT_PREF, "");
     expect(reset.status).toBe(204);
-    expect(root.worktreesDir()).toBe(path.join(DATA_DIR, "worktrees"));
+    expect(root.worktreesDir()).toBe(root.DEFAULT_WORKTREES_DIR);
   } finally {
     root.__setWorktreesRootForTests({ root: null, history: [] });
     mods.db.preferences.delete(root.WORKTREES_ROOT_PREF);
