@@ -601,7 +601,7 @@ function stackWarnings(
   if (processKey) {
     warnings.push({
       code: "process-provider-key",
-      message: `Agetor's own environment carries ${processKey}; every account inherits it, so a swap may not change the effective login.`,
+      message: `Agent Arena's own environment carries ${processKey}; every account inherits it, so a swap may not change the effective login.`,
     });
   }
   if (mirrorMode === "full") {

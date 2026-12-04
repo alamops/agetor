@@ -62,7 +62,7 @@ export function cursorAskCardHeading(
 ): string {
   if (delivery !== "restart-followup") return "Cursor is waiting";
   if (cause === "child-exit") return "Cursor's wait ended when the agent exited";
-  return "Cursor's wait ended when Agetor restarted";
+  return "Cursor's wait ended when Agent Arena restarted";
 }
 
 /** Waiting line under an unanswered `askQuestionToolCall` block. Tracks the
@@ -76,7 +76,7 @@ export function cursorAskToolBanner(
     return "Cursor's wait ended when the agent exited — answer it in the card above.";
   }
   if (delivery === "restart-followup") {
-    return "Cursor's wait ended when Agetor restarted — answer it in the card above.";
+    return "Cursor's wait ended when Agent Arena restarted — answer it in the card above.";
   }
   return "Cursor is waiting — answer it in the card above.";
 }

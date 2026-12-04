@@ -16,6 +16,13 @@ import type { HarnessQuota } from "../src/shared/types.ts";
 
 export interface GotoAppOptions {
   /**
+   * The left-nav tab the app opens on (`agetor:navTab`, src/mainview/lib/
+   * nav-tab.ts). Defaults to `"kanban"`: the app's own default is Home, but
+   * nearly every spec drives the board. Seeded only when the key is unset, so
+   * a reload keeps whatever tab the spec switched to.
+   */
+  navTab?: "home" | "tasks" | "kanban";
+  /**
    * Defaults to `true`: before the page loads, opens every launch section's
    * "More options" disclosure (`agetor:launch:<surface>:<section>:more`, see
    * src/mainview/lib/panel-collapse.ts), so a spec reaches the rarely-changed
@@ -67,7 +74,14 @@ function backendFromBootUrl(url: string): { apiBase: string; token: string } | n
  *  hash params, e.g. font-size.spec's `&fontSize=`). See `GotoAppOptions`
  *  for the default onboarding-dismissal seeding. */
 export async function gotoApp(page: Page, url: string, options: GotoAppOptions = {}): Promise<void> {
-  const { seedOnboardingDismissed = true, launchMoreOpen = true } = options;
+  const { seedOnboardingDismissed = true, launchMoreOpen = true, navTab = "kanban" } = options;
+  await page.addInitScript((tab) => {
+    try {
+      if (localStorage.getItem("agetor:navTab") === null) localStorage.setItem("agetor:navTab", tab);
+    } catch {
+      /* storage unavailable — the app then opens on Home */
+    }
+  }, navTab);
   if (launchMoreOpen) {
     await page.addInitScript(() => {
       try {

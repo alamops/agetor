@@ -879,7 +879,7 @@ describe("desktopOnlyResponse", () => {
     expect(res.status).toBe(403);
     expect(res.headers.get("x-cors")).toBe("1");
     expect(res.headers.get("content-type")).toBe("application/json");
-    expect(await res.json()).toEqual({ error: "only available in the Agetor app", code: "desktop-only" });
+    expect(await res.json()).toEqual({ error: "only available in the Agent Arena app", code: "desktop-only" });
   });
 });
 
@@ -1014,7 +1014,7 @@ describe("applyRoutePolicy: request handling", () => {
     const refused = await call(w["/desk"].POST, req("http://x/desk", { method: "POST", token: CLI_TOKEN }));
     expect(refused.status).toBe(403);
     expect(refused.headers.get("x-cors")).toBe("1");
-    expect(await refused.json()).toEqual({ error: "only available in the Agetor app", code: "desktop-only" });
+    expect(await refused.json()).toEqual({ error: "only available in the Agent Arena app", code: "desktop-only" });
     const allowed = await call(w["/desk"].POST, req("http://x/desk", { method: "POST", token: API_TOKEN }));
     expect(allowed.status).toBe(200);
   });

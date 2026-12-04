@@ -14,12 +14,12 @@ const summary = (items: MenuItem[]) =>
   );
 
 describe("buildAppMenu", () => {
-  test("top-level order: Agetor, Edit, Go, Window", () => {
-    expect(buildAppMenu().map((m) => ("label" in m ? m.label : null))).toEqual(["Agetor", "Edit", "Go", "Window"]);
+  test("top-level order: Agent Arena, Edit, Go, Window", () => {
+    expect(buildAppMenu().map((m) => ("label" in m ? m.label : null))).toEqual(["Agent Arena", "Edit", "Go", "Window"]);
   });
 
-  test("the Agetor menu keeps every existing item and adds Settings… ⌘, after About", () => {
-    expect(summary(menu("Agetor"))).toEqual([
+  test("the app menu keeps every existing item and adds Settings… ⌘, after About", () => {
+    expect(summary(menu("Agent Arena"))).toEqual([
       "role:about",
       "-",
       "Settings…[webview:settings] Cmd+,",
@@ -31,13 +31,13 @@ describe("buildAppMenu", () => {
       "role:showAll",
       "-",
       "role:quit Cmd+Q",
-      "Quit Agetor Completely[quit-completely] Cmd+Alt+Q",
+      "Quit Agent Arena Completely[quit-completely] Cmd+Alt+Q",
     ]);
   });
 
   test("with the Companion compiled in, Pair a Phone… sits right under Remote Access…; without it, the item is absent", () => {
-    expect(summary(menu("Agetor", { companion: true })).slice(4, 7)).toEqual(["Remote Access…[remote-access]", "Pair a Phone…[pair-phone]", "-"]);
-    expect(summary(menu("Agetor", { companion: false })).some((s) => s.includes("pair-phone"))).toBe(false);
+    expect(summary(menu("Agent Arena", { companion: true })).slice(4, 7)).toEqual(["Remote Access…[remote-access]", "Pair a Phone…[pair-phone]", "-"]);
+    expect(summary(menu("Agent Arena", { companion: false })).some((s) => s.includes("pair-phone"))).toBe(false);
     // the item is not a webview action: no webview target may be named by it
     expect(menuActionFromClick("pair-phone")).toBeNull();
   });

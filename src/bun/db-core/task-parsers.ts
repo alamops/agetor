@@ -1,3 +1,4 @@
+import { isAgentColor } from "../../shared/agent-color.ts";
 import path from "node:path";
 import { AGENT_OPTIONS, PIPELINE_LIMITS, type AgentKind, type AgentProfileSnapshot, type BacklogMessage, type DelegationHelper, type DelegationRound, type Handoff, type ImportedClaudeSession, type ImportedOpencodeSession, type OpencodeServerMode, OPENCODE_SERVER_MODES, type PipelineActiveStep, type PipelineBlock, type PipelineBlockKind, type PipelineGraph, type PipelineJoinArrival, type PipelinePendingLaunch, type PipelineRunSnapshot, type PipelineRunState, type PipelineRunStatus, type PipelineStepRecord, type SentFileEntry, type Task, type TaskDraft, type TaskPlan, type TaskReference, type Speed, type TaskRepository } from "../../shared/types.ts";
 import { isSpeed, speedFromFast } from "../../shared/speed.ts";
@@ -68,6 +69,9 @@ export type TaskRow = {
   helper_of_task_id: string | null;
   helper_round: number | null;
   helper_profile_id: string | null;
+  // Home chat marker (migration 100): 1 on a Home chat, written only by
+  // `tasks.insert`, never by the generic `update` SET clause.
+  home_chat: number;
   // Per-task harness-stack failover state (migration 084), `TaskHarnessState`
   // JSON. Written exclusively by `tasks.setHarnessState`'s targeted UPDATE —
   // never the generic `insert`/`update` paths below (same rationale as
@@ -444,6 +448,7 @@ export const sanitizeAgentProfileSnapshot = (parsed: unknown): AgentProfileSnaps
     ...(rec.opencodeServer !== undefined ? { opencodeServer: readOpencodeServer(rec.opencodeServer) } : {}),
     instructions: typeof instructions === "string" ? instructions : "",
     skills: sanitizeSkillsList(rec.skills),
+    ...(rec.color !== undefined ? { color: isAgentColor(rec.color) ? rec.color : null } : {}),
     capturedAt: typeof capturedAt === "number" ? capturedAt : 0,
   };
 };

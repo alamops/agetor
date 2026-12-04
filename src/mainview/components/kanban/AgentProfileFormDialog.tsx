@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { AGENT_PROFILE_LIMITS } from "../../../shared/agent-profile.ts";
 import type { AgentProfile } from "../../../shared/types.ts";
 import { SkillsPicker } from "./SkillsPicker";
+import { AgentColorPicker } from "@/components/ui/agent-color";
 import { TaskLaunchPickers, useTaskLaunch, type TaskLaunch } from "./TaskLaunchPickers";
 
 /** Local edit-buffer shape for the create/edit form — the two fields
@@ -26,9 +27,11 @@ interface FormState {
   name: string;
   instructions: string;
   skills: string[];
+  /** Palette key, or null for Auto (src/shared/agent-color.ts). */
+  color: string | null;
 }
 
-const EMPTY_FORM: FormState = { name: "", instructions: "", skills: [] };
+const EMPTY_FORM: FormState = { name: "", instructions: "", skills: [], color: null };
 
 export interface AgentProfileFormProps {
   /** `null` for a create form; an existing profile's id for an edit form —
@@ -208,7 +211,7 @@ function AgentProfileFormBody({
   const [copyTasks, setCopyTasks] = useState(false);
   const [form, setForm] = useState<FormState>(() =>
     editingProfile
-      ? { name: editingProfile.name, instructions: editingProfile.instructions, skills: editingProfile.skills }
+      ? { name: editingProfile.name, instructions: editingProfile.instructions, skills: editingProfile.skills, color: editingProfile.color ?? null }
       : EMPTY_FORM,
   );
   // What the form opened with — `editingProfile` is fixed for this body's
@@ -290,6 +293,7 @@ function AgentProfileFormBody({
         maxMode: launch.maxMode,
         instructions: form.instructions,
         skills: form.skills,
+        color: form.color,
       };
       let saved: AgentProfile;
       let copyErrors: { sourceTaskId: string; error: string }[] = [];
@@ -336,6 +340,16 @@ function AgentProfileFormBody({
           autoFocus={autoFocus}
         />
       </Field>
+
+      <div className="space-y-1.5">
+        <span className="block text-xs font-medium text-muted-foreground">Colour</span>
+        <AgentColorPicker
+          value={form.color}
+          onChange={(color) => setForm({ ...form, color })}
+          derivedFor={editingProfile?.id ?? (form.name || "new-agent")}
+          disabled={saving}
+        />
+      </div>
 
       <TaskLaunchPickers launch={trackedLaunch} layout="flat" hideProfilePicker />
 

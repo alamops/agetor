@@ -729,7 +729,7 @@ async function mirrorOne(
     const moved = movedRecordedFolder(recorded.primaryRoot, source.root);
     if (moved) {
       return refuse(
-        `skipped: the primary account's ${moved.what} is now ${moved.now}, but it was ${moved.was} on the last mirror and the account's settings did not change (Agetor was probably started with a different ${envName}); nothing is copied to or removed from this account until it resolves back. To use the new folder, give the primary account its own config folder`,
+        `skipped: the primary account's ${moved.what} is now ${moved.now}, but it was ${moved.was} on the last mirror and the account's settings did not change (Agent Arena was probably started with a different ${envName}); nothing is copied to or removed from this account until it resolves back. To use the new folder, give the primary account its own config folder`,
       );
     }
   }
@@ -737,7 +737,7 @@ async function mirrorOne(
     const moved = movedRecordedFolder(recorded.backupRoot, destination.root);
     if (moved) {
       return refuse(
-        `skipped: this account's ${moved.what} is now ${moved.now}, but it was ${moved.was} on the last mirror and its settings did not change (Agetor was probably started with a different ${envName}); nothing is copied to or removed from this account until it resolves back, so its mirror records are never applied to another folder. To use the new folder, give this account its own config folder`,
+        `skipped: this account's ${moved.what} is now ${moved.now}, but it was ${moved.was} on the last mirror and its settings did not change (Agent Arena was probably started with a different ${envName}); nothing is copied to or removed from this account until it resolves back, so its mirror records are never applied to another folder. To use the new folder, give this account its own config folder`,
       );
     }
   }
@@ -3526,7 +3526,7 @@ async function restoreOne(requestedId: string): Promise<MirrorRestoreResult> {
         refusedLines.add(moved.line);
         if (hasRows) {
           result.warnings.push(
-            `restore refused: this account's ${moved.what} is now ${moved.now}, but the mirror wrote into ${moved.was}; restoring here would put its saved originals into the wrong folder. Start Agetor with the environment that resolves the account to ${moved.was} (or give the account that folder) and restore again`,
+            `restore refused: this account's ${moved.what} is now ${moved.now}, but the mirror wrote into ${moved.was}; restoring here would put its saved originals into the wrong folder. Start Agent Arena with the environment that resolves the account to ${moved.was} (or give the account that folder) and restore again`,
           );
         }
       } else {

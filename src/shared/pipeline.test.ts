@@ -3948,7 +3948,11 @@ describe("composeHelperResultsMessage", () => {
   test("an error line that names the product is replaced; a blocked helper's own reason is passed on", () => {
     for (const raw of [
       "tmux session agetor-0123456789ab ended unexpectedly",
+      "Agent Arena is handing its work over to another process — try again in a moment",
+      // a line stored before the rename still names the product the old way
       "Agetor is handing its work over to another process — try again in a moment",
+      // the display name cut short by the length clip
+      "spawn failed: restart Agent Ar…",
       "claude not found — set AGETOR_CLAUDE_BIN",
       "ENOENT: /Users/x/.agetor/worktrees/abc",
     ]) {
@@ -3956,9 +3960,9 @@ describe("composeHelperResultsMessage", () => {
         makeRound({ helpers: [makeHelper({ status: "failed", error: raw })] }),
         "Build",
       );
-      expect(message).not.toMatch(/agetor/i);
+      expect(message).not.toMatch(/agetor|agent\s+ar/i);
       expect(fencedJson(message, "helper result", "abcd1234").error).toBe("the helper failed to run");
-      expect(composeHelperStatusText([makeHelper({ status: "failed", error: raw })], "abcd1234")).not.toMatch(/agetor/i);
+      expect(composeHelperStatusText([makeHelper({ status: "failed", error: raw })], "abcd1234")).not.toMatch(/agetor|agent\s+ar/i);
     }
     const kept = `${HELPER_BLOCKED_ERROR_PREFIX}the tests under src/agetor are missing`;
     const message = composeHelperResultsMessage(

@@ -276,6 +276,7 @@ describe("swap notice", () => {
       "Switched to Backup — usage limit reached. Continuing from the transferred conversation.",
     );
     expect(formatHarnessSwapNotice(notice)).not.toContain("Agetor");
+    expect(formatHarnessSwapNotice(notice)).not.toContain("Agent Arena");
   });
 
   test("the clean-retry copy never claims a transferred conversation", () => {
@@ -323,6 +324,7 @@ describe("hidden continuation tag", () => {
     expect(isHarnessStackContinuation(wrapped)).toBe(true);
     expect(wrapped).toContain("Continue the task");
     expect(wrapped).not.toContain("Agetor");
+    expect(wrapped).not.toContain("Agent Arena");
   });
 
   test("a user message that merely mentions the tag stays visible", () => {

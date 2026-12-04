@@ -199,15 +199,15 @@ describe("resolveInstalledAppNotifier", () => {
     delete process.env[ENV_VAR];
     const seen: string[] = [];
     const r = resolveInstalledAppNotifier({ home: "/Users/someone", exists: (p) => { seen.push(p); return true; } });
-    expect(r).toBe(`/Applications/Agetor.app/${SUFFIX}`);
-    expect(seen).toEqual([`/Applications/Agetor.app/${SUFFIX}`]);
+    expect(r).toBe(`/Applications/Agent Arena.app/${SUFFIX}`);
+    expect(seen).toEqual([`/Applications/Agent Arena.app/${SUFFIX}`]);
   });
 
-  test("falls back to ~/Applications/Agetor.app", () => {
+  test("falls back to ~/Applications/Agent Arena.app", () => {
     delete process.env[ENV_VAR];
     const home = "/Users/someone";
     const r = resolveInstalledAppNotifier({ home, exists: (p) => p.startsWith(`${home}/Applications/`) });
-    expect(r).toBe(`${home}/Applications/Agetor.app/${SUFFIX}`);
+    expect(r).toBe(`${home}/Applications/Agent Arena.app/${SUFFIX}`);
   });
 
   test("null when neither location holds the helper", () => {

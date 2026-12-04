@@ -1,4 +1,5 @@
 import { getClient, type Flags } from "../context.ts";
+import { isHomeChat } from "../../shared/home-chat.ts";
 import { c, out, printJson, table } from "../output.ts";
 import type { HarnessLimitState, HarnessStack, Task } from "../../shared/types.ts";
 import { COLUMNS } from "../../shared/types.ts";
@@ -89,6 +90,9 @@ export async function cmdLs(
   // board and the TUI, since they're an implementation detail of the
   // pipeline's parent task; --steps opts back in.
   if (!f.steps) tasks = tasks.filter((t) => t.pipelineParentId == null);
+  // Home chats (migration 100) are the Home page's conversations, not work
+  // items: never listed here (docs/architecture/home-page.md).
+  tasks = tasks.filter((t) => !isHomeChat(t));
   // Archive view: active-only by default (matches the app); --archived shows
   // only archived, --all shows both.
   if (f.archived) tasks = tasks.filter((t) => t.archivedAt != null);

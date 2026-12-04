@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
+import { HomeAgentSection } from "./HomeAgentSection";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useConfirm } from "@/components/ui/confirm";
@@ -833,6 +834,7 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
                       disclaimSpawnedAgents={disclaimSpawnedAgents}
                       onDisclaimSpawnedAgentsChange={onDisclaimSpawnedAgentsChange}
                       onClose={closeModal}
+                      onEditAgent={(id) => setView(openAgentEditor(id))}
                     />
                   );
                 case "harnesses":
@@ -1186,7 +1188,7 @@ function ArchivedHistorySection() {
         <>
           Rewrites the database file to give back unused space
           {fresh ? ` (about ${formatBytes(fresh.reclaimableBytes)} reclaimable)` : ""}. This takes about {estimateSec} s,
-          and Agetor won't respond while it runs. Compacting is refused while any task is running.
+          and Agent Arena won't respond while it runs. Compacting is refused while any task is running.
         </>
       ),
       confirmLabel: "Compact",
@@ -1247,7 +1249,7 @@ function ArchivedHistorySection() {
         >
           Compact database
         </Button>
-        <span className="text-[11px] text-muted-foreground">Reclaims unused space; pauses Agetor briefly.</span>
+        <span className="text-[11px] text-muted-foreground">Reclaims unused space; pauses Agent Arena briefly.</span>
       </div>
       {compactResult && (
         <p className="text-[11px] text-success" data-testid="settings-db-compact-result">
@@ -1271,7 +1273,7 @@ function ArchivedHistorySection() {
                 Compacting… ~{compacting?.estimateSec ?? 0} s
               </h2>
               <p className="text-xs text-muted-foreground">
-                Agetor won't respond until this finishes. Please don't quit.
+                Agent Arena won't respond until this finishes. Please don't quit.
               </p>
             </div>
           </div>
@@ -1303,6 +1305,7 @@ function GeneralSection({
   disclaimSpawnedAgents,
   onDisclaimSpawnedAgentsChange,
   onClose,
+  onEditAgent,
 }: {
   payload: HarnessesPayload;
   defaultHarness: string;
@@ -1314,6 +1317,8 @@ function GeneralSection({
   /** Closes the Settings dialog — used by "Show getting started guide" so the
    *  onboarding checklist underneath is visible after replaying it. */
   onClose: () => void;
+  /** Opens the Agents editor on one profile (the Home agent's "Edit agent"). */
+  onEditAgent: (profileId: string) => void;
 }) {
   // Disabled harnesses are excluded from the default-harness picker so a
   // soft-deleted harness can't silently become the default for new tasks.
@@ -1418,6 +1423,10 @@ function GeneralSection({
         </section>
       </SettingsGroup>
 
+      <SettingsGroup title="Home">
+        <HomeAgentSection onEditAgent={onEditAgent} />
+      </SettingsGroup>
+
       <SettingsGroup title="Tasks">
         <section className="space-y-1">
           <label className="text-xs text-muted-foreground">Default harness for new tasks</label>
@@ -1438,20 +1447,20 @@ function GeneralSection({
         <section className="space-y-1">
           <div className="flex items-center justify-between gap-4">
             <label htmlFor="disclaim-spawned-agents" className="text-xs text-muted-foreground">
-              Keep Agetor's macOS permissions away from agents (macOS)
+              Keep Agent Arena's macOS permissions away from agents (macOS)
             </label>
             <Switch
               id="disclaim-spawned-agents"
               checked={disclaimSpawnedAgents}
               // keep in sync with DISCLAIM_PREF_KEY in src/bun/disclaim.ts
               onCheckedChange={onDisclaimSpawnedAgentsChange}
-              aria-label="Keep Agetor's macOS permissions away from agents (macOS)"
+              aria-label="Keep Agent Arena's macOS permissions away from agents (macOS)"
             />
           </div>
           <p className="text-[11px] text-muted-foreground">
-            Agents and the programs Agetor runs in the background, such as git and harness checks, ask for macOS
-            permissions under their own name instead of Agetor's, so a grant sticks after you allow it once. Only this
-            switch can turn it off, and Agetor asks again at the next launch.
+            Agents and the programs Agent Arena runs in the background, such as git and harness checks, ask for macOS
+            permissions under their own name instead of Agent Arena's, so a grant sticks after you allow it once. Only this
+            switch can turn it off, and Agent Arena asks again at the next launch.
           </p>
         </section>
       </SettingsGroup>

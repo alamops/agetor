@@ -28,7 +28,7 @@ afterAll(() => {
  *  literal: it is the difference between "the user can read the error" and
  *  Terminal showing `[Process completed]` and closing (issue #298). */
 const STAY_OPEN_FALLBACK =
-  " || { echo; echo 'Agetor could not attach to the tmux session.'; echo 'Press Enter to close this window.'; read -r _; }";
+  " || { echo; echo 'Agent Arena could not attach to the tmux session.'; echo 'Press Enter to close this window.'; read -r _; }";
 
 /** The wrapper {@link buildTmuxAttachCommand} must apply: the inner POSIX
  *  command is handed to `/bin/sh`, so Terminal's `do script` only has to ask

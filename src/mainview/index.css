@@ -71,6 +71,21 @@
     --info-foreground: 0 0% 98%;
     --danger: 346.8 77.2% 49.8%; /* rose-600 */
     --danger-foreground: 0 0% 98%;
+    /* Agent colours (src/shared/agent-color.ts): Tailwind *-600 shades here,
+       *-400 in .dark, so an agent's dot and tint read in both themes. Used as
+       hsl(var(--agent-<key>)) via agentColorCss, never as Tailwind classes. */
+    --agent-slate: 215.3 19.3% 34.5%;
+    --agent-red: 0 72.2% 50.6%;
+    --agent-orange: 20.5 90.2% 48.2%;
+    --agent-amber: 32.1 94.6% 43.7%;
+    --agent-lime: 84.8 85.2% 34.5%;
+    --agent-green: 142.1 76.2% 36.3%;
+    --agent-teal: 175.3 77.4% 26.1%;
+    --agent-cyan: 191.6 91.4% 36.5%;
+    --agent-blue: 221.2 83.2% 53.3%;
+    --agent-indigo: 243.4 75.4% 58.6%;
+    --agent-violet: 262.1 83.3% 57.8%;
+    --agent-pink: 333.3 71.4% 50.6%;
     /* GitHub's own convention for a merged PR — purple, deliberately distinct
        from success/info so "merged" never reads as "open" or "passing". */
     --merged: 263.4 69.3% 42.2%; /* violet-800 */
@@ -130,6 +145,19 @@
     --info-foreground: 240 5.9% 10%;
     --danger: 351.3 94.5% 71.4%; /* rose-400 */
     --danger-foreground: 240 5.9% 10%;
+    /* Agent colours: Tailwind *-400 shades (see :root). */
+    --agent-slate: 215 20.2% 65.1%;
+    --agent-red: 0 90.6% 70.8%;
+    --agent-orange: 27 96% 61%;
+    --agent-amber: 43.3 96.4% 56.3%;
+    --agent-lime: 82.7 78% 55.5%;
+    --agent-green: 141.9 69.2% 58%;
+    --agent-teal: 172.5 66% 50.4%;
+    --agent-cyan: 187.9 85.7% 53.3%;
+    --agent-blue: 213.1 93.9% 67.8%;
+    --agent-indigo: 234.5 89.5% 73.9%;
+    --agent-violet: 255.1 91.7% 76.3%;
+    --agent-pink: 328.6 85.5% 70.2%;
     --merged: 255.1 91.7% 76.3%; /* violet-400 */
     --merged-foreground: 240 5.9% 10%;
     /* Reproduces TASK_TYPES' original literal (text-violet-500) exactly —

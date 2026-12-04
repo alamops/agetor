@@ -164,7 +164,7 @@ test("freezeLaunches: new starts, sends and fx resumes are refused; queued follo
   // The queued line is in the tray now, with a status line on the run.
   expect((tasks.get(taskId)?.backlog ?? []).map((b) => b.text)).toEqual(["queued before the freeze"]);
   const statusLines = runs.eventsForTask(taskId).filter((e) => e.stream === "status").map((e) => e.data);
-  expect(statusLines.some((d) => d.includes("queued message not sent — Agetor stopped before it could run"))).toBe(
+  expect(statusLines.some((d) => d.includes("queued message not sent — Agent Arena stopped before it could run"))).toBe(
     true,
   );
 

@@ -62,7 +62,7 @@ export function compactStatsLines(stats: DbStats): string[] {
     `${c.bold("database")}     ${formatBytes(total)} on disk ` +
       c.dim(`(file ${formatBytes(stats.fileBytes)} + wal ${formatBytes(stats.walBytes)})`),
     `${c.bold("reclaimable")}  ${formatBytes(stats.reclaimableBytes)}`,
-    `${c.bold("estimate")}     ~${estimate} s ${c.dim("— Agetor won't respond while it compacts")}`,
+    `${c.bold("estimate")}     ~${estimate} s ${c.dim("— Agent Arena won't respond while it compacts")}`,
     `${c.bold("active runs")}  ${stats.activeRunCount}`,
   ];
   if (stats.activeRunCount > 0) {
@@ -110,7 +110,7 @@ export async function askCompact(stats: DbStats, io: AskCompactIo = defaultAskCo
   let answer: boolean | symbol;
   try {
     answer = await io.confirm({
-      message: `Compact the database (~${Math.max(1, Math.round(stats.compactEstimateSec))} s, Agetor won't respond meanwhile)?`,
+      message: `Compact the database (~${Math.max(1, Math.round(stats.compactEstimateSec))} s, Agent Arena won't respond meanwhile)?`,
       initialValue: false,
     });
   } finally {

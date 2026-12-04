@@ -186,7 +186,7 @@ export function createPairing(deps: PairingDeps): Pairing {
     if (win?.closing) await win.closed;
     if (win) return { expiresAt: win.expiresAt, alreadyOpen: true };
     if (!deps.enabled()) throw new PairingError("disabled", "the Companion is not enabled in this build");
-    if (deps.mode() !== "app") throw new PairingError("not-app-core", "pairing needs the Agetor app");
+    if (deps.mode() !== "app") throw new PairingError("not-app-core", "pairing needs the Agent Arena app");
     const relayUrl = deps.relayUrl();
     if (!relayUrl) throw new PairingError("relay-not-configured", "no relay is configured");
     const expiresAt = now() + ttl;

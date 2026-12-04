@@ -148,6 +148,7 @@ export const bundleOps = {
           opencodeServer: a.opencodeServer,
           instructions: a.instructions,
           skills: a.skills,
+          ...(a.color ? { color: a.color } : {}),
         });
         idByKey.set(a.key, profile.id);
         created.push(profile);

@@ -460,7 +460,7 @@ function workerClient(
         // (or a restart of it) serve a call; a newer one would also have run its
         // migrations under this older core.
         const theirs = typeof msg.buildId === "string" ? msg.buildId : "unknown";
-        refusal = `core worker build mismatch: worker ${theirs}, main thread ${BUILD_ID}; restart Agetor`;
+        refusal = `core worker build mismatch: worker ${theirs}, main thread ${BUILD_ID}; restart Agent Arena`;
         down(w, refusal, false);
         return;
       }

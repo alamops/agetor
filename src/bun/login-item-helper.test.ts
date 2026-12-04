@@ -123,7 +123,7 @@ describe("resolveLoginItemHelperPath", () => {
     // changes to process.env.HOME, so the ~/Applications case runs in a child
     // process that starts with a temp HOME.
     const home = path.join(root, "home-cli");
-    const rel = path.join("Applications", "Agetor.app", "Contents", "MacOS", "agetor-login-item");
+    const rel = path.join("Applications", "Agent Arena.app", "Contents", "MacOS", "agetor-login-item");
     const systemWide = path.join("/", rel);
     const userLevel = path.join(home, rel);
     mkdirSync(home, { recursive: true });

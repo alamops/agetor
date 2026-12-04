@@ -6,6 +6,8 @@ export interface AgentProfileTextDraft {
   name: string;
   instructions: string;
   skills: string[];
+  /** Palette key or null ("Auto"); optional for drafts that don't carry it. */
+  color?: string | null;
 }
 
 /** Whether the form's text fields differ from the values it opened with.
@@ -14,6 +16,7 @@ export interface AgentProfileTextDraft {
 export function agentProfileTextDirty(draft: AgentProfileTextDraft, baseline: AgentProfileTextDraft): boolean {
   if (draft.name !== baseline.name) return true;
   if (draft.instructions !== baseline.instructions) return true;
+  if ((draft.color ?? null) !== (baseline.color ?? null)) return true;
   if (draft.skills.length !== baseline.skills.length) return true;
   return draft.skills.some((skill, i) => skill !== baseline.skills[i]);
 }

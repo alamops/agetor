@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { type AgentProfile, type OpencodeServerMode, OPENCODE_SERVER_MODES, type Speed } from "../../shared/types.ts";
 import { OPENCODE_SERVER_INPUT_ERROR } from "../../shared/opencode.ts";
 import { AGENT_PROFILE_LIMITS } from "../../shared/agent-profile.ts";
+import { agentColorInputError, isAgentColor } from "../../shared/agent-color.ts";
 import { AgentProfileNameError, isUniqueConstraintError } from "./errors.ts";
 import { readOpencodeServer, sanitizeSkillsList, speedFields } from "./task-parsers.ts";
 
@@ -20,6 +21,8 @@ export type AgentProfileRow = {
   opencode_server: string;
   instructions: string;
   skills_json: string;
+  // Migration 101: palette key or NULL (src/shared/agent-color.ts).
+  color: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -49,6 +52,7 @@ export const toAgentProfile = (r: AgentProfileRow): AgentProfile => ({
   opencodeServer: readOpencodeServer(r.opencode_server),
   instructions: r.instructions,
   skills: parseSkillsJson(r.skills_json),
+  color: isAgentColor(r.color) ? r.color : null,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -65,6 +69,8 @@ export interface AgentProfileInsertInput {
   opencodeServer?: OpencodeServerMode;
   instructions?: string;
   skills?: string[];
+  /** Palette key or null (src/shared/agent-color.ts). */
+  color?: string | null;
 }
 
 export interface AgentProfilePatch {
@@ -79,7 +85,16 @@ export interface AgentProfilePatch {
   opencodeServer?: OpencodeServerMode;
   instructions?: string;
   skills?: string[];
+  /** Palette key, null to clear, undefined to keep. */
+  color?: string | null;
 }
+
+/** The db-layer backstop for a colour (the routes 400 first). */
+const validateAgentColor = (v: unknown): string | null | undefined => {
+  const error = agentColorInputError(v);
+  if (error) throw new Error(error);
+  return v as string | null | undefined;
+};
 
 /** Validate + normalize the name/instructions fields shared by `insert` and
  *  `update`: trims the name, rejects empty or over `AGENT_PROFILE_LIMITS.name`
@@ -157,13 +172,13 @@ export function makeAgentProfiles(conn: Database) {
       try {
         conn.run(
           `INSERT INTO agent_profiles
-           (id, name, name_key, harness_id, model, effort, mode, speed, max_mode, opencode_server, instructions, skills_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (id, name, name_key, harness_id, model, effort, mode, speed, max_mode, opencode_server, instructions, skills_json, color, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             id, name, nameKey, input.harness, input.model,
             input.effort ?? null, input.mode ?? null,
             input.speed ?? "off", input.maxMode ? 1 : 0, opencodeServer,
-            instructions, JSON.stringify(skills), now, now,
+            instructions, JSON.stringify(skills), validateAgentColor(input.color) ?? null, now, now,
           ],
         );
       } catch (e) {
@@ -193,17 +208,18 @@ export function makeAgentProfiles(conn: Database) {
         maxMode: patch.maxMode ?? current.maxMode,
         opencodeServer: validateOpencodeServer(patch.opencodeServer) ?? current.opencodeServer,
         skills: patch.skills !== undefined ? sanitizeSkillsList(patch.skills) : current.skills,
+        color: patch.color !== undefined ? validateAgentColor(patch.color) ?? null : (current.color ?? null),
       };
 
       try {
         conn.run(
           `UPDATE agent_profiles SET
-           name = ?, name_key = ?, harness_id = ?, model = ?, effort = ?, mode = ?, speed = ?, max_mode = ?, opencode_server = ?, instructions = ?, skills_json = ?, updated_at = ?
+           name = ?, name_key = ?, harness_id = ?, model = ?, effort = ?, mode = ?, speed = ?, max_mode = ?, opencode_server = ?, instructions = ?, skills_json = ?, color = ?, updated_at = ?
          WHERE id = ?`,
           [
             name, nameKey, next.harness, next.model, next.effort, next.mode,
             next.speed, next.maxMode ? 1 : 0, next.opencodeServer, nextInstructions, JSON.stringify(next.skills),
-            Date.now(), id,
+            next.color, Date.now(), id,
           ],
         );
       } catch (e) {

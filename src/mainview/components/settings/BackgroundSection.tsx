@@ -134,7 +134,7 @@ export function BackgroundSection() {
     <section className="space-y-1" data-testid="background-section">
       <div className="flex items-center justify-between gap-4">
         <label htmlFor="background-toggle" className="text-xs text-muted-foreground">
-          Keep Agetor running in the background
+          Keep Agent Arena running in the background
         </label>
         <Switch
           id="background-toggle"
@@ -142,11 +142,11 @@ export function BackgroundSection() {
           checked={copy?.toggleChecked ?? false}
           disabled={!copy || !copy.toggleEnabled || busy}
           onCheckedChange={(on) => { void onToggle(on); }}
-          aria-label="Keep Agetor running in the background"
+          aria-label="Keep Agent Arena running in the background"
         />
       </div>
       <p className="text-[11px] text-muted-foreground">
-        Tasks keep running after you quit the app. Agetor adds itself to your Login Items so a small background core can take over.
+        Tasks keep running after you quit the app. Agent Arena adds itself to your Login Items so a small background core can take over.
       </p>
 
       <p
@@ -209,7 +209,7 @@ export function BackgroundSection() {
             >
               {status.remoteAccess
                 ? "On. Paired phones are listed under Remote access below."
-                : "Off. Turn it on from Agetor › Remote Access…"}
+                : "Off. Turn it on from Agent Arena › Remote Access…"}
             </div>
           </div>
           {status.remoteAccess && (

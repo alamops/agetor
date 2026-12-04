@@ -140,7 +140,7 @@ export function HarnessBehaviourSection({
             <option value="system">System tmux (from PATH)</option>
             <option value="bundled" disabled={!bundledTmuxAvailable}>
               {bundledTmuxAvailable
-                ? "Bundled tmux (shipped with Agetor)"
+                ? "Bundled tmux (shipped with Agent Arena)"
                 : "Bundled tmux — not available in this build"}
             </option>
           </Select>
@@ -165,7 +165,7 @@ export function HarnessBehaviourSection({
           </div>
           <p className="text-[11px] text-muted-foreground">
             When a task spans several repositories, Claude Code asks you to trust each checkout every time it starts or
-            resumes. With this on, Agetor answers "Yes, add it" for the checkouts it created for the task, for that
+            resumes. With this on, Agent Arena answers "Yes, add it" for the checkouts it created for the task, for that
             session only. Turn it off to be asked each time.
           </p>
         </div>
@@ -184,7 +184,7 @@ export function HarnessBehaviourSection({
             />
           </div>
           <p className="text-[11px] text-muted-foreground">
-            On startup, notice Claude Code and OpenCode sessions that were started outside Agetor so you can import them.
+            On startup, notice Claude Code and OpenCode sessions that were started outside Agent Arena so you can import them.
           </p>
         </div>
       </div>
@@ -205,7 +205,7 @@ export function HarnessBehaviourSection({
             />
           </div>
           <p className="text-[11px] text-muted-foreground">
-            When fx pauses after repeated Gateway 429s, Agetor resumes the response automatically, up to {FX_AUTO_RESUME_MAX} times per pause.
+            When fx pauses after repeated Gateway 429s, Agent Arena resumes the response automatically, up to {FX_AUTO_RESUME_MAX} times per pause.
           </p>
           <div className="flex items-center justify-between gap-4 pt-1">
             <label htmlFor="fx-auto-resume-delay" className="text-xs text-muted-foreground">

@@ -210,7 +210,7 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onMa
           <div className="min-w-0">
             <DialogTitle id="resolve-conflicts-dialog-title" className="flex items-center gap-2">
               <GitMerge className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-              Resolve with Agetor
+              Resolve with Agent Arena
             </DialogTitle>
             {context && (
               <DialogDescription className="truncate">

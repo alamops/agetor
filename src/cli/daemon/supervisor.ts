@@ -24,7 +24,7 @@ export async function ensureCore(opts: EnsureOptions = {}): Promise<CoreInfo> {
   if (existing) return existing;
   if (opts.noDaemon) {
     throw new Error(
-      "No Agetor core is running. Open the app, run `agetor daemon start`, or drop --no-daemon.",
+      "No Agent Arena core is running. Open the app, run `agetor daemon start`, or drop --no-daemon.",
     );
   }
   return spawnDaemon(opts);
@@ -56,7 +56,7 @@ export async function spawnDaemon(opts: EnsureOptions = {}): Promise<CoreInfo> {
   const core = await waitForCore(opts.dataDir, 15_000);
   if (!core) {
     throw new Error(
-      `Agetor daemon did not come up within 15s — see ${path.join(dataDir, "daemon.log")}`,
+      `Agent Arena daemon did not come up within 15s — see ${path.join(dataDir, "daemon.log")}`,
     );
   }
   return core;

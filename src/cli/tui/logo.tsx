@@ -1,24 +1,35 @@
 import { Box, Text } from "ink";
 
 /**
- * "AGETOR" wordmarks for the dashboard's empty state. Two variants so the logo
- * adapts to the detail pane's width; `logoFor` picks the widest that fits.
+ * "AGENT / ARENA" wordmarks for the dashboard's empty state, stacked on two
+ * words so the banner stays narrow. Two variants so the logo adapts to the
+ * detail pane's width; `logoFor` picks the widest that fits.
  *
  * Both use only block / half-block glyphs (█ ▀ ▄) + space — all unambiguously
  * one cell — so they can't trip the wide-glyph wrapping that bit the task rows
  * (emoji-presentation chars measure 1 in Ink but render 2 in the terminal).
+ * The separator row is a single space, not "", so Ink still renders it.
  */
 export const LOGO_WIDE = [
-  " █████  ██████ ███████ ████████  ██████  ██████",
-  "██   ██ ██     ██         ██    ██    ██ ██   ██",
-  "███████ ██  ██ █████      ██    ██    ██ ██████",
-  "██   ██ ██   ██ ██        ██    ██    ██ ██   ██",
-  "██   ██ ██████ ███████    ██     ██████  ██   ██",
+  " █████   ██████ ███████ ███  ██ ████████",
+  "██   ██ ██      ██      ████ ██    ██",
+  "███████ ██  ███ █████   ██ ████    ██",
+  "██   ██ ██   ██ ██      ██  ███    ██",
+  "██   ██  ██████ ███████ ██   ██    ██",
+  " ",
+  " █████  ██████  ███████ ███  ██  █████",
+  "██   ██ ██   ██ ██      ████ ██ ██   ██",
+  "███████ ██████  █████   ██ ████ ███████",
+  "██   ██ ██   ██ ██      ██  ███ ██   ██",
+  "██   ██ ██   ██ ███████ ██   ██ ██   ██",
 ];
 
 export const LOGO_COMPACT = [
-  "▄▀█ █▀▀ █▀▀ ▀█▀ █▀█ █▀█",
-  "█▀█ █▄█ █▄▄  █  █▄█ █▀▄",
+  "▄▀█ █▀▀ █▀▀ █▄ █ ▀█▀",
+  "█▀█ █▄█ ██▄ █ ▀█  █",
+  " ",
+  "▄▀█ █▀█ █▀▀ █▄ █ ▄▀█",
+  "█▀█ █▀▄ ██▄ █ ▀█ █▀█",
 ];
 
 const widthOf = (lines: string[]) => Math.max(...lines.map((l) => l.length));

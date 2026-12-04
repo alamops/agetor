@@ -140,7 +140,7 @@ final class PairingController: NSObject, NSWindowDelegate {
 
         let heading = NSTextField(labelWithString: "Pair a phone with \(cleanDeviceName(macName))")
         heading.font = .boldSystemFont(ofSize: 15)
-        let warning = NSTextField(wrappingLabelWithString: "Only continue if you chose Pair a Phone from Agetor's menu.")
+        let warning = NSTextField(wrappingLabelWithString: "Only continue if you chose Pair a Phone from Agent Arena's menu.")
         warning.textColor = .secondaryLabelColor
 
         qrView.image = Self.qrImage(qr)
@@ -284,7 +284,7 @@ final class PairingController: NSObject, NSWindowDelegate {
         ]
         let canonical = try Canonical.serialize(entry)
         try revocation.recordSigned(id: request.deviceId)
-        let signature = try keys.signRegistryEntry(Data(canonical.utf8), reason: "Add '\(request.name)' to Agetor")
+        let signature = try keys.signRegistryEntry(Data(canonical.utf8), reason: "Add '\(request.name)' to Agent Arena")
         return PairResult(level: level, entry: canonical, signature: signature)
     }
 

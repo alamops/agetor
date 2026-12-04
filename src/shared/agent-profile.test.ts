@@ -348,6 +348,7 @@ describe("snapshotFromProfile", () => {
       opencodeServer: "shared",
       instructions: "Be nice",
       skills: ["a", "b"],
+      color: null,
       capturedAt: 12345,
     });
   });

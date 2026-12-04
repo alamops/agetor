@@ -193,6 +193,7 @@ describe("harness-stack swap", () => {
     expect(notice?.toLabel).toBe(idB);
     expect(formatHarnessSwapNotice(notice!)).toContain("Switched to");
     expect(formatHarnessSwapNotice(notice!)).not.toContain("Agetor");
+    expect(formatHarnessSwapNotice(notice!)).not.toContain("Agent Arena");
 
     // The transcript really moved to the backup account.
     const { encodeProjectPath } = await import("./claude-tmux.ts");

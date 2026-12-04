@@ -72,7 +72,7 @@ function trustText(d: RemoteDeviceDto): string {
 }
 
 function printDevices(r: RemoteDevicesResult): void {
-  if (r.devices.length === 0) return out("No phones are paired. Pair one from Agetor › Remote Access › Pair a Phone…");
+  if (r.devices.length === 0) return out("No phones are paired. Pair one from Agent Arena › Remote Access › Pair a Phone…");
   out(
     table(
       ["ID", "NAME", "PLATFORM", "LEVEL", "TRUST", "LAST SEEN", "ONLINE"],

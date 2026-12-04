@@ -85,6 +85,7 @@ export const toTaskRow = (r: TaskRow, counts: TaskCounts | undefined, decor: Tas
   helperOfTaskId: r.helper_of_task_id ?? null,
   helperRound: r.helper_round ?? null,
   helperProfileId: r.helper_profile_id ?? null,
+  homeChat: r.home_chat === 1,
   harnessState: parseTaskHarnessState(r.harness_state),
   checkoutBranch: r.checkout_branch ?? null,
   // Multi-repository rows keep their stored set — one entry included, once
@@ -275,11 +276,12 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           agent_profile_id, agent_profile,
           pipeline_id, pipeline_run, pipeline_parent_id, pipeline_step_id,
           helper_of_task_id, helper_round, helper_profile_id,
+          home_chat,
           checkout_branch,
           repositories, issue_repo_path,
           last_assistant_event_id, last_seen_event_id,
           run_id, created_at, updated_at, archived_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           t.id, t.title, t.prompt, t.column, t.agent, t.workdir, t.isolation,
           t.taskType,
@@ -304,6 +306,7 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           t.helperOfTaskId ?? null,
           t.helperRound ?? null,
           t.helperProfileId ?? null,
+          t.homeChat ? 1 : 0,
           t.checkoutBranch ?? null,
           // Multi-repo rows store their set; single-repo rows store '[]' and
           // `toTask` derives the one entry from the scalar columns above. A
@@ -320,7 +323,7 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
       // Round-trip via `get` so the returned shape carries the computed
       // hasOpenableRun field (false for a brand-new task — but callers
       // that mutate t shouldn't accidentally get a stale shape).
-      return this.get(t.id) ?? { ...t, hasOpenableRun: false, pendingInteractionCount: 0, openTerminalCount: 0, todoProgress: t.todoProgress ?? null, sentFiles: null, fxRecovery: null, agentProfileId: t.agentProfileId ?? null, agentProfile: t.agentProfile ?? null, pipelineId: t.pipelineId ?? null, pipelineRun: t.pipelineRun ?? null, pipelineParentId: t.pipelineParentId ?? null, pipelineStepId: t.pipelineStepId ?? null, helperOfTaskId: t.helperOfTaskId ?? null, helperRound: t.helperRound ?? null, helperProfileId: t.helperProfileId ?? null, checkoutBranch: t.checkoutBranch ?? null, repositories: t.repositories ?? [], multiRepo: isMultiRepoTask(t), issueRepoPath: t.issueRepoPath ?? null, opencodeServer: readOpencodeServer(t.opencodeServer), importedClaude: null, importedOpencode: null, unread: false, hasAssistantMessages: false, archivedAt: null };
+      return this.get(t.id) ?? { ...t, hasOpenableRun: false, pendingInteractionCount: 0, openTerminalCount: 0, todoProgress: t.todoProgress ?? null, sentFiles: null, fxRecovery: null, agentProfileId: t.agentProfileId ?? null, agentProfile: t.agentProfile ?? null, pipelineId: t.pipelineId ?? null, pipelineRun: t.pipelineRun ?? null, pipelineParentId: t.pipelineParentId ?? null, pipelineStepId: t.pipelineStepId ?? null, helperOfTaskId: t.helperOfTaskId ?? null, helperRound: t.helperRound ?? null, helperProfileId: t.helperProfileId ?? null, homeChat: t.homeChat === true, checkoutBranch: t.checkoutBranch ?? null, repositories: t.repositories ?? [], multiRepo: isMultiRepoTask(t), issueRepoPath: t.issueRepoPath ?? null, opencodeServer: readOpencodeServer(t.opencodeServer), importedClaude: null, importedOpencode: null, unread: false, hasAssistantMessages: false, archivedAt: null };
     },
     /** `fast` is excluded from the patch type: it is only the derived echo of
      *  `speed` (the column migration 072 dropped), so a caller changes the tier
@@ -369,6 +372,8 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
       // join the same skip list: written only by `tasks.insert`, when a helper
       // task is created, and never changed. A generic PATCH must never turn an
       // ordinary task into a helper or detach one from its step.
+      // `home_chat` (migration 100) joins the same skip list: written only by
+      // `tasks.insert` when the Home page creates a chat, and never changed.
       // `checkout_branch` (migration 063) joins the same skip list: it's
       // written only by `tasks.insert` (create time) and
       // `tasks.setCheckoutBranch` below via its own targeted UPDATE. A generic

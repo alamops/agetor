@@ -283,8 +283,8 @@ describe("cursor ask copy and duplicate labels", () => {
   test("a dead agent does not reuse the restart heading or the waiting line", () => {
     expect(cursorAskCardHeading("live")).toBe("Cursor is waiting");
     expect(cursorAskCardHeading("restart-followup", "child-exit")).toBe("Cursor's wait ended when the agent exited");
-    expect(cursorAskCardHeading("restart-followup", "restart")).toBe("Cursor's wait ended when Agetor restarted");
-    expect(cursorAskCardHeading("restart-followup")).toBe("Cursor's wait ended when Agetor restarted");
+    expect(cursorAskCardHeading("restart-followup", "restart")).toBe("Cursor's wait ended when Agent Arena restarted");
+    expect(cursorAskCardHeading("restart-followup")).toBe("Cursor's wait ended when Agent Arena restarted");
     expect(cursorAskToolBanner("live")).toBe("Cursor is waiting — answer it in the card above.");
     expect(cursorAskToolBanner("restart-followup", "child-exit")).toBe(
       "Cursor's wait ended when the agent exited — answer it in the card above.",
@@ -296,7 +296,7 @@ describe("cursor ask copy and duplicate labels", () => {
       "Cursor's wait ended when the agent exited — answer it in the card above.",
     );
     expect(cursorAskToolFooter({ delivery: "restart-followup" })).toBe(
-      "Cursor's wait ended when Agetor restarted — answer it in the card above.",
+      "Cursor's wait ended when Agent Arena restarted — answer it in the card above.",
     );
   });
 

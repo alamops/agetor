@@ -244,7 +244,7 @@ export const USAGE: Record<string, string> = {
   model's); --model clears one model's only. Tasks waiting on the cooldown
   are re-armed.
   The provider may still refuse until its own reset; the cooldown only stops
-  Agetor skipping the account.`,
+  Agent Arena skipping the account.`,
 
   "harness restore": `usage: agetor harness restore <account> [--yes]
 
@@ -499,13 +499,13 @@ export const USAGE: Record<string, string> = {
 
   Control the headless core (used when the desktop app isn't open).
 
-  status            Print the core that owns the API port, plus the "Keep Agetor
+  status            Print the core that owns the API port, plus the "Keep Agent Arena
                     running in the background" state.
   start             Start a core; brings back a stopped background core.
   stop              Stop the core. A background core starts again at next login.
   background status Print the background state (works with no core running).
-  background off    Turn off "Keep Agetor running in the background". Only the
-                    Agetor app can turn it on.`,
+  background off    Turn off "Keep Agent Arena running in the background". Only the
+                    Agent Arena app can turn it on.`,
 
   remote: COMPANION_ENABLED
     ? `usage: agetor remote [status | off | devices | revoke <device> | revoke-all --yes | log [--limit N]]
@@ -518,12 +518,12 @@ export const USAGE: Record<string, string> = {
   key, so each phone must pair again; log prints the hash-chained audit log,
   newest first.
 
-  There is no \`on\` and no \`pair\`: only the Agetor app can turn remote access
-  on (Agetor › Remote Access…) and pair a phone (Agetor › Pair a Phone…).`
+  There is no \`on\` and no \`pair\`: only the Agent Arena app can turn remote access
+  on (Agent Arena › Remote Access…) and pair a phone (Agent Arena › Pair a Phone…).`
     : `usage: agetor remote [status | off]
 
   Remote access (preview). status prints on or off; off turns it off. Only the
-  Agetor app (Agetor › Remote Access…) can turn it on.`,
+  Agent Arena app (Agent Arena › Remote Access…) can turn it on.`,
 
   info: `usage: agetor info
 
@@ -542,7 +542,7 @@ export const USAGE: Record<string, string> = {
 
   sessions: `usage: agetor sessions [ls | import [id…]] [--kind claude|opencode] [--harness <id>] [--dry-run] [--yes]
 
-  List Claude Code and OpenCode sessions started outside Agetor, or import
+  List Claude Code and OpenCode sessions started outside Agent Arena, or import
   them as tasks. With no subcommand, lists. --kind limits both to one kind.
   import routes each id by its shape: an OpenCode id (ses_…) goes to the
   OpenCode import, any other id to the Claude import; with no ids it imports
@@ -557,7 +557,7 @@ export const USAGE: Record<string, string> = {
 
   Compact the core's SQLite database (VACUUM) to give freed pages back to the
   disk — the CLI view of Settings → General → "Compact database". It rewrites
-  the whole file on the core's main thread, so Agetor does not respond while it
+  the whole file on the core's main thread, so Agent Arena does not respond while it
   runs (roughly 7.5 s per GB). Prints the size on disk, what is reclaimable,
   the estimate and the running-task count first; refused (exit 1) while any
   task has a run in flight.

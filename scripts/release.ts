@@ -39,6 +39,8 @@
 import { accessSync, constants, existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 
+import { APP_FILE_NAME } from "../src/shared/app-name.ts";
+
 const PKG = "package.json";
 const CFG = "electrobun.config.ts";
 
@@ -269,8 +271,8 @@ async function main() {
   // Sanity check: the artifacts the auto-updater serves must end up where it
   // looks for them. We don't fetch them back — just point the user at the
   // release URL so they can eyeball it.
-  if (!existsSync("artifacts/Agetor-arm64.dmg")) {
-    console.warn("[release] note: artifacts/Agetor-arm64.dmg missing post-build — check rename-dmg output");
+  if (!existsSync(`artifacts/${APP_FILE_NAME}-arm64.dmg`)) {
+    console.warn(`[release] note: artifacts/${APP_FILE_NAME}-arm64.dmg missing post-build — check rename-dmg output`);
   }
   console.log(`\n✓ release v${to} published`);
   console.log(`  https://github.com/alamops/agetor/releases/tag/v${to}`);

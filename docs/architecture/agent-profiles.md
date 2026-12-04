@@ -66,3 +66,7 @@ separately; the prompt kind/model stay valid because stacks are same-kind. The
 PATCH guard that freezes a bound task's agent does not apply to the internal
 swap (it never goes through `PATCH /tasks/:id`). See
 [harness-stacks.md](harness-stacks.md).
+
+## Colour
+
+An agent has a colour (`src/shared/agent-color.ts`): one of twelve palette keys stored in `agent_profiles.color` (migration 101), or null for Auto, which shows a stable colour derived from the profile id (FNV-1a over the palette). Every key maps to `--agent-<key>`, an HSL triple defined in both `:root` (Tailwind *-600) and `.dark` (*-400) in `index.css`, used through `agentColorCss` as an inline style, never as a Tailwind class; `agent-color.test.ts` fails when a key misses either theme. `POST` / `PATCH /agent-profiles` and the duplicate route accept `color` (palette key or null; anything else is a 400, and the db module refuses it too); duplicate copies the source's colour unless the body sets one. `snapshotFromProfile` copies the colour into a task's snapshot (older snapshots lack it and derive it from the id). The bundle carries `color` only when one was picked, and an unknown value on import is dropped, not refused. UI: the swatch picker in the agent form (`AgentColorPicker`), and a dot (`AgentColorDot`) on the agent card, the task card's identity line, the Tasks table and Home's agent cards.

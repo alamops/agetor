@@ -106,5 +106,5 @@ export function autoEnabledToastText(harnessIds: readonly string[], labels: read
 
 /** Toast copy for `opencode_sessions_found`, mirroring the Claude one. */
 export function opencodeSessionsFoundText(count: number): string {
-  return `${count} OpenCode session${count === 1 ? "" : "s"} found outside Agetor — Review`;
+  return `${count} OpenCode session${count === 1 ? "" : "s"} found outside Agent Arena — Review`;
 }

@@ -652,7 +652,7 @@ async function commitOne(
   }
   if (record.liveness === "unknown") return { id, error: "session liveness is unknown — re-check first" };
   if (record.blockedReason === "no-harness" || !record.harnessId) {
-    return { id, error: `Account ${record.configDir} isn't set up in Agetor — Add it to import` };
+    return { id, error: `Account ${record.configDir} isn't set up in Agent Arena — Add it to import` };
   }
   if (record.continuedIn) return { id, error: `session was continued in ${record.continuedIn}` };
   const found = record;

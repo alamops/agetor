@@ -124,7 +124,7 @@ test("the webview never sends a token in a URL (SSE, images, terminal socket)", 
     requests.push({ url: wireUrl(r.url()), headers: r.allHeaders().catch(() => ({}) as Record<string, string>) });
   });
   // Vite's own HMR socket (`ws://localhost:5173/?token=…`) is the dev server's
-  // credential, not the API's — only sockets to the Agetor core are audited.
+  // credential, not the API's — only sockets to the Agent Arena core are audited.
   page.on("websocket", (ws) => {
     if (new URL(ws.url()).port === String(backend.apiPort)) sockets.push(ws.url());
   });

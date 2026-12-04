@@ -26,7 +26,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { api, ApiError, type AgentModelMap, type HarnessModelMap } from "@/lib/api";
-import { clampFontSizePercent, COLUMNS, describeArchiveUncommittedChanges, isArchiveUncommittedChanges, type AgentStatus, type AppMenuAction, type ColumnId, type GlobalEvent, type Harness, type HarnessLimitState, type HarnessQuota, type HarnessStack, type Project, type Task, type TaskListOptions, type TaskType } from "../shared/types.ts";
+import { clampFontSizePercent, COLUMNS, describeArchiveUncommittedChanges, isArchiveUncommittedChanges, type AgentStatus, type AppMenuAction, type ColumnId, type GlobalEvent, type Harness, type HarnessLimitState, type HarnessQuota, type HarnessStack, type Project, type Task, type TaskListOptions, type TaskType, type AgentProfile } from "../shared/types.ts";
 import { parseIssueUrl } from "../shared/issue-task.ts";
 import { Column } from "@/components/kanban/Column";
 import { ContextMenu, type ContextMenuItem, type ContextMenuLeafItem } from "@/components/ui/context-menu";
@@ -91,6 +91,13 @@ import { createTaskDeltaClient, type TaskDeltaClient } from "@/lib/task-delta-cl
 import { parseStickyUserMessagesPreference, STICKY_USER_MESSAGES_PREF } from "@/lib/user-message-display";
 import { FX_AUTO_RESUME_DELAY_PREF, FX_AUTO_RESUME_PREF } from "@/lib/fx-auto-resume-prefs";
 import { parseFxAutoResumePrefs } from "../shared/fx-recovery.ts";
+import { homeChats, homeChatTitle, isHiddenFromWorkViews } from "../shared/home-chat.ts";
+import { NavRail } from "@/components/nav/NavRail";
+import { ChatPage } from "@/components/chat/ChatPage";
+import { HomeDashboard } from "@/components/home/HomeDashboard";
+import { TasksPage } from "@/components/tasks/TasksPage";
+import { readNavTab, writeNavTab, type NavTab } from "@/lib/nav-tab";
+import { ensureHomeAgentProfile } from "@/lib/home-agent";
 
 /** The `pipelineParentId` a `GlobalEvent` carries when it concerns a hidden
  *  pipeline STEP task — the orchestrator stamps it on the `run-status`/
@@ -219,6 +226,12 @@ const ICON_BY_ACTION: Record<TaskMenuAction, LucideIcon> = {
  */
 type AppView =
   | { kind: "board" }
+  /** The Home page: token heat map + working agents (docs/architecture/home-page.md). */
+  | { kind: "home" }
+  /** The Chat page: chats with the general agent. */
+  | { kind: "chat" }
+  /** The Tasks page: every work task as a table. */
+  | { kind: "tasks" }
   | { kind: "pipelines"; pipelineId: string | null; editing: boolean }
   | {
       kind: "pipeline-run";
@@ -244,10 +257,47 @@ function viewMountKey(view: AppView): string {
   switch (view.kind) {
     case "board":
       return "board";
+    case "home":
+      return "home";
+    case "chat":
+      return "chat";
+    case "tasks":
+      return "tasks";
     case "pipelines":
       return view.editing ? `pipelines-editor-${view.pipelineId ?? "new"}` : "pipelines-list";
     case "pipeline-run":
       return `pipeline-run-${view.taskId}`;
+  }
+}
+
+/** The page a left-nav tab shows. */
+function viewForTab(tab: NavTab): AppView {
+  switch (tab) {
+    case "home":
+      return { kind: "home" };
+    case "chat":
+      return { kind: "chat" };
+    case "tasks":
+      return { kind: "tasks" };
+    case "kanban":
+      return { kind: "board" };
+  }
+}
+
+/** The left-nav tab a view belongs to; null for a page outside the rail
+ *  (Pipelines and its run view). */
+function tabForView(view: AppView): NavTab | null {
+  switch (view.kind) {
+    case "home":
+      return "home";
+    case "chat":
+      return "chat";
+    case "tasks":
+      return "tasks";
+    case "board":
+      return "kanban";
+    default:
+      return null;
   }
 }
 
@@ -291,7 +341,10 @@ function AppInner() {
   const [usage, setUsage] = useState<Record<string, HarnessQuota>>({});
   const [selected, setSelected] = useState<Task | null>(null);
   // Full-page view — see `AppView`'s doc comment above.
-  const [view, setView] = useState<AppView>({ kind: "board" });
+  // Opens on the remembered left-nav tab (lib/nav-tab.ts), Home by default.
+  const [view, setView] = useState<AppView>(() => viewForTab(readNavTab()));
+  // The last left-nav tab, so leaving Pipelines returns to it.
+  const lastTabRef = useRef<NavTab>(tabForView(view) ?? "kanban");
   const [diffTask, setDiffTask] = useState<Task | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
@@ -424,6 +477,13 @@ function AppInner() {
   // that assume a stable identity.
   const viewRef = useRef(view);
   useEffect(() => { viewRef.current = view; }, [view]);
+  // Remember the left-nav tab (lib/nav-tab.ts). Pipelines pages aren't tabs.
+  useEffect(() => {
+    const tab = tabForView(view);
+    if (!tab) return;
+    lastTabRef.current = tab;
+    writeNavTab(tab);
+  }, [view]);
   const pipelineEditorDirtyRef = useRef(pipelineEditorDirty);
   useEffect(() => { pipelineEditorDirtyRef.current = pipelineEditorDirty; }, [pipelineEditorDirty]);
   // Monotonic id for each "open this gate" request (see `AppView`'s
@@ -1350,7 +1410,7 @@ function AppInner() {
   // calling `onBack` (see `pipelineEditorDirty`'s doc comment above), so a
   // second guard here would double-prompt.
   useEffect(() => {
-    if (view.kind === "board") return;
+    if (view.kind === "board" || view.kind === "home" || view.kind === "chat" || view.kind === "tasks") return;
     if (view.kind === "pipelines" && view.editing) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -1361,7 +1421,7 @@ function AppInner() {
       // suppressor keys on.
       if (keepsNativeContextMenu(e.target)) return;
       if (document.querySelector('[role="dialog"][aria-modal="true"], [data-popover-open], [data-quote-open], [data-search-open]')) return;
-      navigate({ kind: "board" });
+      navigate(viewForTab(lastTabRef.current));
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -1385,7 +1445,7 @@ function AppInner() {
       }
       if (ev.type === "claude_sessions_found") {
         const n = ev.count;
-        toast(`${n} Claude Code session${n === 1 ? "" : "s"} found outside Agetor — Review`, {
+        toast(`${n} Claude Code session${n === 1 ? "" : "s"} found outside Agent Arena — Review`, {
           action: { label: "Review", onClick: () => setImportSessionsOpen(true) },
         });
         return;
@@ -1959,7 +2019,8 @@ function AppInner() {
   // silently inflate the total and spam the harness filter with ids the
   // user never picked.
   const nonStepTasks = useMemo(
-    () => tasks.filter((t) => t.pipelineParentId == null),
+    // Home chats are hidden the same way (docs/architecture/home-page.md).
+    () => tasks.filter((t) => !isHiddenFromWorkViews(t)),
     [tasks],
   );
 
@@ -1974,7 +2035,7 @@ function AppInner() {
       // pipeline run view, opened via the parent card's pipeline hat. `tasks`
       // state itself still holds them (the run panel's `selected`-sync
       // effect and `GET /tasks/:id/pipeline` both need the full list/row).
-      if (t.pipelineParentId != null) return false;
+      if (isHiddenFromWorkViews(t)) return false;
       if (q) {
         // A multi-repository task's branches live on its repositories
         // (`task.branch` is null), so the haystack folds them in.
@@ -2827,6 +2888,74 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
     setSelected(null);
   }, []);
 
+  // ── Left nav + Home (docs/architecture/home-page.md) ──────────────────────
+  /** A left-nav tab. A selected task that doesn't belong to the target page
+   *  closes: Chat shows only chats, the other pages never keep a chat open. */
+  const selectTab = useCallback((tab: NavTab) => {
+    const current = selected;
+    if (current && (tab === "chat") !== (current.homeChat === true)) setSelected(null);
+    navigate(viewForTab(tab));
+  }, [navigate, selected]);
+
+  const chatList = useMemo(() => homeChats(tasks), [tasks]);
+  const [homeAgent, setHomeAgent] = useState<AgentProfile | null>(null);
+  const [homeAgentError, setHomeAgentError] = useState<string | null>(null);
+  const [homeSending, setHomeSending] = useState(false);
+  // Resolve the general agent whenever Home shows, and again after Settings
+  // closes or the profile list changes (the user may have picked another
+  // agent or edited this one).
+  useEffect(() => {
+    if (view.kind !== "chat" || settingsOpen) return;
+    let cancelled = false;
+    ensureHomeAgentProfile()
+      .then(({ profile, created }) => {
+        if (cancelled) return;
+        setHomeAgent(profile);
+        setHomeAgentError(null);
+        if (created) void refreshProfiles();
+      })
+      .catch((e: unknown) => {
+        if (cancelled) return;
+        setHomeAgentError(`Couldn't load the general agent: ${e instanceof Error ? e.message : String(e)}`);
+      });
+    return () => { cancelled = true; };
+  }, [view.kind, settingsOpen, profiles, refreshProfiles]);
+
+  /** Start a new Home chat with its first message: a hidden task bound to the
+   *  general agent's profile, created and started, then opened in place. */
+  const sendHomeMessage = useCallback(async (text: string): Promise<boolean> => {
+    if (!homeAgent) return false;
+    setHomeSending(true);
+    try {
+      setError(null);
+      const created = await api.createTask({
+        title: homeChatTitle(text),
+        prompt: text,
+        agent: homeAgent.harness,
+        workdir: "",
+        isolation: "none",
+        agentProfileId: homeAgent.id,
+        homeChat: true,
+        column: "ready",
+      });
+      setSelected(created);
+      await start(created);
+      return true;
+    } catch (e) {
+      surfaceError(e);
+      return false;
+    } finally {
+      setHomeSending(false);
+    }
+  }, [homeAgent, start, surfaceError]);
+
+  const openHomeAgentSettings = useCallback(() => {
+    setSettingsInitialSection("general");
+    setSettingsInitialAgentId(null);
+    setSettingsInitialStackHistoryId(null);
+    setSettingsOpen(true);
+  }, []);
+
   const handleOpenPullRequest = useCallback((prefill: GitHubPullPrefill) => {
     setGithubPullPrefill(prefill);
     setGithubItemDetailPrefill(null);
@@ -2931,6 +3060,12 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         onRefreshUsage={refreshHarnessUsage}
       />
       <div className="flex min-h-0 flex-1">
+        {/* Left navigation: Home, Tasks, Kanban (docs/architecture/home-page.md). */}
+        <NavRail active={tabForView(view)} onSelect={selectTab} />
+        {/* The New Task sidebar belongs to the work pages; on Home the chat
+            composer is the way in. Hidden, not unmounted, so a draft and the
+            panel's width survive a trip to Home. */}
+        <div className={view.kind === "home" || view.kind === "chat" ? "hidden" : "contents"}>
         <NewTaskForm
         stacks={harnessStacks}
           agents={agents}
@@ -2974,6 +3109,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
             }
           }}
         />
+        </div>
         <main className="flex min-w-0 flex-1 flex-col">
           {/* Chrome that stays mounted regardless of `view` (D5,
               docs/plans/pipelines.md): update/tmux banners and the global
@@ -2992,6 +3128,68 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           <ErrorToast error={error} onDismiss={() => setError(null)} />
           <Toaster panelOpen={panelMounted} />
           <AnimatePresence mode="wait">
+            {view.kind === "home" && (
+              <motion.div
+                key="home"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.18 }}
+                className="flex min-h-0 flex-1 flex-col"
+              >
+                <HomeDashboard tasks={tasks} profiles={profilesLoaded ? profiles : []} harnesses={harnesses} onOpenTask={openTask} />
+              </motion.div>
+            )}
+
+            {view.kind === "chat" && (
+              <motion.div
+                key="chat"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.18 }}
+                className="flex min-h-0 flex-1 flex-col"
+              >
+                <ChatPage
+                  chats={chatList}
+                  selectedChatId={selected?.homeChat ? selected.id : null}
+                  agent={
+                    homeAgent
+                      ? {
+                          name: homeAgent.name,
+                          harnessLabel: harnesses.find((h) => h.id === homeAgent.harness)?.label ?? homeAgent.harness,
+                          model: homeAgent.model,
+                        }
+                      : null
+                  }
+                  agentError={homeAgentError}
+                  sending={homeSending}
+                  onSend={sendHomeMessage}
+                  onSelectChat={setSelected}
+                  onNewChat={handleCloseRunPanel}
+                  onOpenAgentSettings={openHomeAgentSettings}
+                />
+              </motion.div>
+            )}
+
+            {view.kind === "tasks" && (
+              <motion.div
+                key="tasks"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -8 }}
+                transition={{ duration: 0.18 }}
+                className="flex min-h-0 flex-1 flex-col"
+              >
+                <TasksPage
+                  tasks={tasks}
+                  harnesses={harnesses}
+                  selectedId={selected?.id ?? null}
+                  onOpenTask={openTask}
+                />
+              </motion.div>
+            )}
+
             {view.kind === "board" && (
               <motion.div
                 key="board"
@@ -3117,7 +3315,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                   // Through `navigate`, like every other view switch: an
                   // edited import preview on this page asks before it goes.
                   onOpenEditor={(id) => navigate({ kind: "pipelines", pipelineId: id, editing: true })}
-                  onBack={() => navigate({ kind: "board" })}
+                  onBack={() => navigate(viewForTab(lastTabRef.current))}
                   onImported={(result) => {
                     // A bundle import may enable a harness — refresh the
                     // header/picker harness state now, not on the next poll.
@@ -3179,7 +3377,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                   onMarkDone={markDone}
                   onOpenTask={setSelected}
                   onOpenSettingsAgents={openSettingsAgents}
-                  onBack={() => setView({ kind: "board" })}
+                  onBack={() => setView(viewForTab(lastTabRef.current))}
                   homeDir={homeDir || null}
                 />
               </motion.div>
@@ -3189,6 +3387,8 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
       </div>
       <RunPanel
         task={selected}
+        // An open Home chat fills the Home page; everything else slides over.
+        layout={view.kind === "chat" && selected?.homeChat ? "page" : "drawer"}
         stickyUserMessages={stickyUserMessages}
         agents={agents}
         harnesses={harnesses}

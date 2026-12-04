@@ -35,7 +35,7 @@ export function reasonFor(session: ListedSession): string | null {
   }
   if (session.blockedReason === "long-path") return LONG_PATH_IMPORT_ERROR;
   if (session.blockedReason === "live") return session.liveHint ?? "Close it in your terminal first";
-  if (session.blockedReason === "no-harness") return "Account isn't set up in Agetor — Add it to import";
+  if (session.blockedReason === "no-harness") return "Account isn't set up in Agent Arena — Add it to import";
   return "Couldn't tell if this session is still open";
 }
 

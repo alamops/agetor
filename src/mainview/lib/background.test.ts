@@ -87,9 +87,9 @@ describe("backgroundCopy — unavailable", () => {
     "not-macos": "Only available on macOS",
     "dev-build": "Unavailable in development builds",
     unsigned: "Unavailable in unsigned builds",
-    "not-in-applications": "Move Agetor to Applications first",
+    "not-in-applications": "Move Agent Arena to Applications first",
     "helper-missing": "This build has no login-item helper",
-    "other-install": "Another Agetor install owns the background core",
+    "other-install": "Another Agent Arena install owns the background core",
     "helper-failed": "Couldn't read the login-item status",
   };
 

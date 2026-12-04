@@ -1,4 +1,5 @@
 import { Badge } from "@/components/ui/badge";
+import { AgentColorDot } from "@/components/ui/agent-color";
 import { cn } from "@/lib/utils";
 import { agentProfileSummary } from "../../../shared/agent-profile.ts";
 import { modelDisplayName } from "../../../shared/model-display.ts";
@@ -82,6 +83,7 @@ export function AgentProfileCard({ profile, harnesses, variant, deleted, classNa
         title={title}
         className={cn("inline-flex min-w-0 max-w-full items-center gap-1.5 font-normal", className)}
       >
+        <AgentColorDot profile={profile} size={7} />
         <AgentIcon kind={kind} className="shrink-0" />
         <span className="min-w-0 truncate">{profile.name}</span>
         {deletedMarker}
@@ -103,6 +105,7 @@ export function AgentProfileCard({ profile, harnesses, variant, deleted, classNa
       <AgentIcon kind={kind} className="mt-0.5 size-4 shrink-0" />
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-center gap-1.5">
+          <AgentColorDot profile={profile} />
           <span className="truncate font-medium">{profile.name}</span>
           {deletedMarker}
         </div>

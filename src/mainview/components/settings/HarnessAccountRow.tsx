@@ -336,7 +336,7 @@ export function AccountRow(props: AccountRowProps) {
           data-testid="harness-fx-ask-hint"
           className="pl-6 text-[11px] text-muted-foreground"
         >
-          fx's own profile starts in Ask mode. Agetor sets each task's
+          fx's own profile starts in Ask mode. Agent Arena sets each task's
           mode itself; to change fx's default, run{" "}
           <code className="rounded bg-muted px-1">/permissions</code> inside fx.
         </div>

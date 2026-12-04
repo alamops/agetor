@@ -63,6 +63,7 @@ test("parseUsageLine extracts tokens, model, day, and the dedupe key", () => {
   expect(parsed).toEqual({
     key: "msg_a:req_9",
     day: "2026-08-14",
+    hour: "2026-08-14T10",
     model: "claude-opus-5",
     inputTokens: 10,
     outputTokens: 20,
@@ -282,4 +283,37 @@ test("a projects/ folder swapped for a symlink is never listed", async () => {
   writeFileSync(path.join(proj, "session-1.jsonl"), assistantLine({ id: "linked-m1" }));
   symlinkSync(elsewhere, path.join(configDir, "projects"));
   expect(await mod.scanAccountUsage(configDir)).toMatchObject({ filesScanned: 0, eventsCounted: 0 });
+});
+
+// --- hourly rollup (migration 102) ----------------------------------------------
+
+test("utcHourOf buckets an ISO timestamp by its UTC hour, normalising offsets", () => {
+  expect(mod.utcHourOf("2026-08-14T10:59:59.999Z")).toBe("2026-08-14T10");
+  expect(mod.utcHourOf("2026-08-14T23:30:00+02:00")).toBe("2026-08-14T21");
+});
+
+test("a scan fills the hourly rollup once per response, and a rewound cursor (the 102 backfill) adds hours without recounting days", async () => {
+  const { configDir, file } = makeAccount();
+  const hourTs = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  const hour = mod.utcHourOf(hourTs);
+  writeFileSync(file, assistantLine({ id: "h1", ts: hourTs, input: 7, output: 3 }) + assistantLine({ id: "h2", ts: hourTs, input: 1, output: 1 }));
+  await mod.scanAccountUsage(configDir);
+  const mine = async () => {
+    const { op } = await import("./db-async.ts");
+    const rows = (await op("usage.hoursSince", [hour])) as { hour: string; inputTokens: number; messageCount: number }[];
+    return rows.find((r) => r.hour === hour);
+  };
+  // Other tests' accounts share the db, so compare this account's delta.
+  const before = await mine();
+  expect(before?.messageCount).toBeGreaterThanOrEqual(2);
+  // Rescan from offset 0 (what migration 102 does to recent files): nothing new.
+  const { op } = await import("./db-async.ts");
+  await op("usage.putCursor", [file, configDir, 0, 0, 0]);
+  await mod.scanAccountUsage(configDir);
+  const after = await mine();
+  expect(after?.messageCount).toBe(before?.messageCount);
+  expect(after?.inputTokens).toBe(before?.inputTokens);
+  const heat = await mod.usageHeatmap(7);
+  expect(heat.hours.some((h) => h.hour === hour)).toBe(true);
+  expect(heat.accounts).toBeGreaterThanOrEqual(1);
 });

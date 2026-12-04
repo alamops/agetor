@@ -2,6 +2,8 @@ import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { toast } from "sonner";
+import { appendDictation } from "@/lib/dictation";
+import { DictationButton } from "@/components/ui/dictation-button";
 import {
   AlertTriangle, Archive, ArchiveRestore, ArrowDown, ArrowUp, BookmarkPlus, Bot, Check, ChevronDown, ChevronRight, ChevronUp, CircleDot, ClipboardList, CornerDownRight, Eye, FolderOpen, FileText, FilePenLine, FilePlus, Folder,  GitCommit, GitCompare, GitMerge, GitPullRequest, Globe, HelpCircle, Info, ListTodo, Loader2, Paperclip, Plug, Radar, RefreshCw, Search, Send, ShieldAlert, Slash, SquareSlash,
   Play, Sparkles, Square, Terminal, Trash2, Workflow, Wrench, X,
@@ -329,6 +331,14 @@ export function PipelineStripText({
 interface Props {
   /** When null, the panel slides off-screen and unmounts after the exit animation. */
   task: Task | null;
+  /**
+   * `drawer` (default): the right-hand slide-over with a scrim. `page`: the
+   * Home page's open chat (docs/architecture/home-page.md): no scrim, no
+   * resize handle, no Escape-to-close, placed over the Home chat slot through
+   * the `--home-chat-*` CSS variables. Either way this stays the app's one
+   * RunPanel instance, so switching layouts opens no second event stream.
+   */
+  layout?: "drawer" | "page";
   /** Pin the current user message while its response scrolls (default mode). */
   stickyUserMessages: boolean;
   agents: AgentStatus[];
@@ -505,7 +515,7 @@ export function runStatusSentinels(events: readonly RunEvent[], kind: AgentKind)
  * the kanban behind it stays visible but de-emphasized. The panel keeps the
  * last task mounted during the exit animation so the slide-out doesn't snap.
  */
-export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agents, harnesses, stacks = [], limitStates = [], onOpenSettingsHarnesses, profiles, onOpenSettingsAgents, onRunTask, agentModels, harnessModels, onRefreshModels, homeDir, onTaskFieldsChanged, onClose, onShowDiff, onArchive, onUnarchive, onOpenPullRequest, onViewPullRequest, onViewIssue, onOpenPipeline = noOpOpenPipeline }: Props) {
+export const RunPanel = memo(function RunPanel({ task, layout = "drawer", stickyUserMessages, agents, harnesses, stacks = [], limitStates = [], onOpenSettingsHarnesses, profiles, onOpenSettingsAgents, onRunTask, agentModels, harnessModels, onRefreshModels, homeDir, onTaskFieldsChanged, onClose, onShowDiff, onArchive, onUnarchive, onOpenPullRequest, onViewPullRequest, onViewIssue, onOpenPipeline = noOpOpenPipeline }: Props) {
   // `mountedTask` lags behind `task` so that when the parent sets task → null
   // we keep rendering the old contents while the exit animation plays.
   const [mountedTask, setMountedTask] = useState<Task | null>(task);
@@ -647,7 +657,8 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
-    if (!open) return;
+    // The page layout is a page, not a layer: Escape doesn't close a chat.
+    if (!open || layout === "page") return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (e.defaultPrevented) return;
@@ -657,13 +668,14 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [open]);
+  }, [open, layout]);
 
   if (!mountedTask) return null;
 
+  const page = layout === "page";
   return (
     <>
-      <button
+      {!page && <button
         type="button"
         aria-label="Close task panel"
         onClick={onClose}
@@ -677,19 +689,33 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
           "fixed inset-0 z-30 bg-background/50 transition-opacity duration-200",
           open ? "opacity-100" : "pointer-events-none opacity-0",
         )}
-      />
+      />}
       <aside
-        style={{ width }}
+        data-layout={layout}
+        style={
+          page
+            ? {
+                top: "var(--home-chat-top, 40px)",
+                left: "var(--home-chat-left, 0px)",
+                width: "var(--home-chat-width, 100vw)",
+                height: "var(--home-chat-height, calc(100vh - 40px))",
+              }
+            : { width }
+        }
         className={cn(
-          "fixed right-0 top-0 z-40 flex h-full max-w-[90vw] flex-col border-l border-border/60 bg-card shadow-2xl transition-transform duration-300 ease-out",
-          open ? "translate-x-0" : "translate-x-full",
+          page
+            ? "fixed z-20 flex flex-col bg-background"
+            : "fixed right-0 top-0 z-40 flex h-full max-w-[90vw] flex-col border-l border-border/60 bg-card shadow-2xl transition-transform duration-300 ease-out",
+          !page && (open ? "translate-x-0" : "translate-x-full"),
+          page && !open && "hidden",
         )}
       >
         {/* Resize handle on the panel's left edge. `touch-none` so pointer
             capture isn't hijacked by scroll gestures; `select-none` plus the
             pointerdown preventDefault keep a drag from starting a text
-            selection in the transcript underneath. */}
-        <div
+            selection in the transcript underneath. The page layout fills
+            its slot and has none. */}
+        {!page && <div
           role="separator"
           aria-orientation="vertical"
           aria-label="Resize task panel"
@@ -709,7 +735,7 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
             "hover:bg-primary/40 focus-visible:bg-primary/40",
             resizing && "bg-primary/50",
           )}
-        />
+        />}
         <RunPanelBody
           task={mountedTask}
           stickyUserMessages={stickyUserMessages}
@@ -5268,12 +5294,19 @@ function RunPanelBody({
             // therefore always rendered. Enter, Shift+Enter and Cmd/Ctrl+Enter
             // keep their meaning: see `onKeyDown` below, which is unchanged.
             toolbarEnd={
-              // Distinguish "live session exists" from "needs resume" — not
-              // "turn in flight". `liveRunId` (task.runId) stays set while the
-              // tmux session is alive (including between turns) and is only
-              // null once the session is gone (orphan-reconciled), which is the
-              // resume path. Keying off `canControl` here would mislabel the
-              // common "session alive, no turn in flight" state as a resume.
+              <>
+              {/* Dictation (lib/dictation.ts): speech lands in the box, never sent on its own. */}
+              <DictationButton
+                testId="send-dictation"
+                disabled={sending || backlogBusy}
+                onText={(t) => setInput((prev) => appendDictation(prev, t))}
+              />
+              {/* Distinguish "live session exists" from "needs resume" — not
+                  "turn in flight". `liveRunId` (task.runId) stays set while the
+                  tmux session is alive (including between turns) and is only
+                  null once the session is gone (orphan-reconciled), which is the
+                  resume path. Keying off `canControl` here would mislabel the
+                  common "session alive, no turn in flight" state as a resume. */}
               <Tooltip
                 align="end"
                 side="top"
@@ -5290,6 +5323,7 @@ function RunPanelBody({
                   <span>Send</span>
                 </Button>
               </Tooltip>
+              </>
             }
             textareaAriaLabel="Message"
             rows={2}
@@ -7725,7 +7759,7 @@ const StatusDivider = memo(function StatusDivider({ text, testId }: { text: stri
  *  task, a turn typed in the attached terminal, Claude continuing on its own)
  *  isn't stored on the run row — it's named by the run's opening status line
  *  (`CONTINUATION_STATUS_TEXT`) — so the badge stays neutral. */
-const CONTINUATION_BADGE_TITLE = "a turn Agetor didn't send — its first status line says what started it";
+const CONTINUATION_BADGE_TITLE = "a turn Agent Arena didn't send — its first status line says what started it";
 
 /** `origin: "agent"` runs: OpenCode began a turn on the task's session on its
  *  own, with no message from the user (a background task finished, say). */
@@ -9951,7 +9985,7 @@ function TmuxPromptCard({
       <div className="rounded-md border border-warning/60 bg-card p-3 ring-1 ring-warning/40">
         <div className="mb-2 flex items-center justify-between">
           <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-warning">
-            <Terminal className="size-3.5" aria-hidden /> Claude is asking something Agetor can’t read
+            <Terminal className="size-3.5" aria-hidden /> Claude is asking something Agent Arena can’t read
           </span>
         </div>
         <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/40 bg-muted/40 p-2 font-mono text-[11px] leading-snug">

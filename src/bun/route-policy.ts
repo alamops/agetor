@@ -360,6 +360,8 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
 
   // Harnesses, agents, saved prompts, pipelines and bundles.
   "/usage": { GET: CLI },
+  // Home's token heat map (docs/architecture/home-page.md): read-only totals.
+  "/usage/heatmap": { GET: CLI },
   "/harnesses": {
     GET: CLI,
     POST: cli({ pathParams: BODY_HOME_BIN }),
@@ -674,7 +676,7 @@ export function desktopOnlyResponse(
   cors: (req: Request) => Record<string, string>,
 ): Response {
   return jsonResponse(
-    { error: "only available in the Agetor app", code: "desktop-only" },
+    { error: "only available in the Agent Arena app", code: "desktop-only" },
     403,
     cors(req),
   );

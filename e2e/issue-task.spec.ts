@@ -12,7 +12,7 @@ import { plantFakeCodexAppServer, writeFakeCodexCatalog, type FakeCodexModel } f
 
 /**
  * E2E coverage for "task from a Git issue + its comment thread" via the
- * issue detail page's "Work on this with Agetor" dialog
+ * issue detail page's "Work on this with Agent Arena" dialog
  * (`CreateTaskFromIssueDialog.tsx`), which — per
  * docs/plans/issue-pr-modal-worktree-composer-parity.md — now carries the
  * New Task left panel's worktree row (`WorktreeOptions`) and prompt composer
@@ -24,7 +24,7 @@ import { plantFakeCodexAppServer, writeFakeCodexCatalog, type FakeCodexModel } f
  * Six scenarios, all against the same fixture issue #7 (which now carries a
  * "bug" label — see `issuePayload()` — for scenario 5 below):
  *
- *  1. Dialog path (baseline): issue detail -> "Work on this with Agetor" ->
+ *  1. Dialog path (baseline): issue detail -> "Work on this with Agent Arena" ->
  *     the stacked `CreateTaskFromIssueDialog` -> create & start (default
  *     Isolate ON) -> board card + durable `issueUrl`/snapshot reference ->
  *     run panel "View issue" -> task card context menu "View issue".
@@ -325,7 +325,7 @@ async function openGitDialog(page: Page): Promise<Locator> {
   return dialog;
 }
 
-/** Drives the issue detail page's "Work on this with Agetor" button and
+/** Drives the issue detail page's "Work on this with Agent Arena" button and
  *  waits for `CreateTaskFromIssueDialog` (`issue-task-dialog`) to be up with
  *  its prompt seeded from the fetched thread — the common setup every test
  *  below needs before it starts poking at the worktree row or the composer.
@@ -341,7 +341,7 @@ async function openIssueTaskDialog(page: Page): Promise<Locator> {
   // (`GitHubDialog`'s view state survives a generic close), so a manage-row
   // test that navigates to Pipelines and back reopens straight onto the issue
   // detail — no Project combobox to drive. Wait for EITHER the list view's
-  // combobox or the detail's "Work with Agetor" button, then navigate only in
+  // combobox or the detail's "Work with Agent Arena" button, then navigate only in
   // the list case.
   const projectSelect = dialog.getByRole("combobox", { name: "Project" });
   const workButton = dialog.getByTestId("issue-work-with-agetor");
@@ -627,7 +627,7 @@ async function openPipelineManageRow(dialog: Locator): Promise<Locator> {
 }
 
 test.describe("task from a Git issue", () => {
-  test("dialog path: issue detail -> Work on this with Agetor -> create & start -> View issue", async ({
+  test("dialog path: issue detail -> Work on this with Agent Arena -> create & start -> View issue", async ({
     page,
     request,
     backend,

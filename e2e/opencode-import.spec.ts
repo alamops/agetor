@@ -5,7 +5,7 @@ import { test, expect, OPENCODE_STUB_SESSIONS_FILE, type APIRequestContext, type
 import { gotoApp } from "./helpers";
 
 /**
- * E2E coverage for importing an OpenCode session started outside Agetor
+ * E2E coverage for importing an OpenCode session started outside Agent Arena
  * (docs/plans/add-opencode-harness.md §5 W3-T2, flow 2; D-13). The stub
  * `opencode` binary (e2e/fixtures.ts) answers `session list` from
  * {@link OPENCODE_STUB_SESSIONS_FILE} in the project folder and

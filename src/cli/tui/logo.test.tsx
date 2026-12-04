@@ -6,13 +6,14 @@ test("both logo variants use only block / half-block + space (width-safe)", () =
   for (const line of [...LOGO_WIDE, ...LOGO_COMPACT]) {
     expect(/^[█▀▄ ]+$/.test(line)).toBe(true);
   }
-  expect(LOGO_WIDE).toHaveLength(5);
-  expect(LOGO_COMPACT).toHaveLength(2);
+  // Two stacked words ("AGENT" / "ARENA") with a one-space separator row.
+  expect(LOGO_WIDE).toHaveLength(11);
+  expect(LOGO_COMPACT).toHaveLength(5);
 });
 
 test("logoFor picks the widest variant that fits, else null", () => {
   expect(logoFor(200)).toBe(LOGO_WIDE); // plenty of room → bold
-  expect(logoFor(30)).toBe(LOGO_COMPACT); // too narrow for bold, fits the compact
+  expect(logoFor(30)).toBe(LOGO_COMPACT); // too narrow for bold (40), fits the compact (20)
   expect(logoFor(10)).toBeNull(); // too narrow for either → caller shows plain text
 });
 

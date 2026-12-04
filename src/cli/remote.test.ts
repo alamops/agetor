@@ -214,7 +214,7 @@ test("remote status and off with no core fail instead of starting a daemon", asy
   for (const sub of ["status", "off"]) {
     const res = await agetor(["remote", sub], EMPTY_DIR);
     expect(res.code).toBe(1);
-    expect(res.stderr).toContain("No Agetor core is running");
+    expect(res.stderr).toContain("No Agent Arena core is running");
   }
   expect(existsSync(path.join(EMPTY_DIR, CORE_CREDS_FILENAME))).toBe(false);
   expect(existsSync(path.join(EMPTY_DIR, "daemon.log"))).toBe(false);

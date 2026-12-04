@@ -106,6 +106,7 @@ import { installNotificationPolicy, registerDeviceNotificationHook } from "./not
 import { clearWebviewPresence, setAppAttached, setNativeWindowFocus } from "./presence.ts";
 import { setPendingMenuAction, setPendingOpenTask } from "./pending-open.ts";
 import { buildAppMenu, deliverMenuAction, menuActionFromClick } from "./app-menu.ts";
+import { APP_NAME } from "../shared/app-name.ts";
 import pkg from "../../package.json" with { type: "json" };
 
 // First statement of the module body (static imports have run, so the channel
@@ -390,9 +391,9 @@ async function confirmKeepOff(): Promise<boolean> {
       type: "warning",
       title: "Permission isolation is off",
       message:
-        "Agents and Agetor's background programs would run with Agetor's macOS permissions.",
+        "Agents and Agent Arena's background programs would run with Agent Arena's macOS permissions.",
       detail:
-        "It was turned off in Settings, or by something that edited Agetor's database. Keep it off only if you turned it off yourself.",
+        "It was turned off in Settings, or by something that edited Agent Arena's database. Keep it off only if you turned it off yourself.",
       buttons: ["Turn it back on", "Keep it off"],
       defaultId: 0,
       cancelId: 0,
@@ -967,7 +968,7 @@ const windowLifecycle = makeWindowLifecycle({
     // height — keep `x` here in sync with the app bar's `pl-[80px]` and its
     // `h-[40px]` height (components/app-bar/AppBar.tsx).
     const mainWindow = new BrowserWindow({
-      title: "Agetor",
+      title: APP_NAME,
       titleBarStyle: "hiddenInset",
       trafficLightOffset: { x: 8, y: 8 },
       url: isHttpUrl

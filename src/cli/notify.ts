@@ -43,7 +43,7 @@ export function notifyFor(
   const short = taskId.slice(0, 8);
   if (e.kind === "harness-swap" && e.taskId === taskId) {
     return {
-      title: "Agetor — account switched",
+      title: "Agent Arena — account switched",
       // No `(n/m)` for a stack with fewer than two members (same rule as
       // `stackPositionText`; a swap event carries the count, not the stack).
       body: `${short} · ${escapeFreeText(e.fromLabel)} → ${escapeFreeText(e.toLabel)}${e.count < 2 ? "" : ` (${e.position}/${e.count})`}`,
@@ -53,22 +53,22 @@ export function notifyFor(
   if (e.kind === "run-status" && e.taskId === taskId) {
     // A failover's old run is recorded failed while the task keeps running.
     if (e.reason === "harness-swap" || e.reason === "harness-exhausted") return null;
-    if (e.status === "succeeded") return { title: "Agetor — succeeded", body: short, kind: "succeeded" };
-    if (e.status === "failed") return { title: "Agetor — failed", body: short, kind: "failed" };
-    if (e.status === "orphaned") return { title: "Agetor — orphaned", body: short, kind: "failed" };
+    if (e.status === "succeeded") return { title: "Agent Arena — succeeded", body: short, kind: "succeeded" };
+    if (e.status === "failed") return { title: "Agent Arena — failed", body: short, kind: "failed" };
+    if (e.status === "orphaned") return { title: "Agent Arena — orphaned", body: short, kind: "failed" };
     return null; // cancelled: the user did it
   }
   if (e.kind === "column" && e.taskId === taskId && e.column === "blocked") {
     // A harness-stack block says why, with the same headings the app, the
     // headless core and the TUI use (docs/architecture/harness-stacks.md).
     if (e.reason === "harness-exhausted") {
-      return { title: "Agetor — Stack out of quota", body: `${short} is waiting on you`, kind: "blocked" };
+      return { title: "Agent Arena — Stack out of quota", body: `${short} is waiting on you`, kind: "blocked" };
     }
     if (e.reason === "harness-swap-failed") {
-      return { title: "Agetor — No usable backup account", body: `${short} is waiting on you`, kind: "blocked" };
+      return { title: "Agent Arena — No usable backup account", body: `${short} is waiting on you`, kind: "blocked" };
     }
     return {
-      title: "Agetor — needs you",
+      title: "Agent Arena — needs you",
       body: e.reason === "api-error" ? `${short} (API error)` : `${short} is waiting on you`,
       kind: blockedKind(e.reason),
     };

@@ -151,7 +151,7 @@ export function createTaskNotifier(deps: TaskNotifierDeps): TaskNotifier {
     log(
       `notifier helper did not acknowledge ${mode}: it predates one-notification-per-task. ` +
         "Notifications may stack and are not removed until it is rebuilt " +
-        "(bun run vendor:notifier) and Agetor restarted.",
+        "(bun run vendor:notifier) and Agent Arena restarted.",
     );
   };
 

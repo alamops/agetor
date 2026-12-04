@@ -49,9 +49,9 @@ const UNAVAILABLE_TEXT: Record<BackgroundUnavailableReason, string> = {
   "not-macos": "only available on macOS",
   "dev-build": "not available in a dev build",
   unsigned: "this build is not signed",
-  "not-in-applications": "Agetor is not installed in Applications",
+  "not-in-applications": "Agent Arena is not installed in Applications",
   "helper-missing": "the login-item helper is missing from this install",
-  "other-install": "another Agetor install owns the login item",
+  "other-install": "another Agent Arena install owns the login item",
   "helper-failed": "the login-item helper failed",
 };
 
@@ -80,7 +80,7 @@ export function formatBackground(b: BackgroundStatus): string {
     case "needs-approval":
       head =
         c.yellow("needs approval") +
-        c.dim(" (allow Agetor in System Settings › Login Items)");
+        c.dim(" (allow Agent Arena in System Settings › Login Items)");
       break;
     case "off":
       head = c.gray("off");
@@ -240,7 +240,7 @@ export async function cmdDaemon(args: string[], flags: Flags): Promise<void> {
         );
       }
       if (!core) {
-        out(`${c.gray("○")} no Agetor core running`);
+        out(`${c.gray("○")} no Agent Arena core running`);
         out(backgroundLine(background));
         return;
       }

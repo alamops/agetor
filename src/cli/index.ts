@@ -33,7 +33,7 @@ import { cmdShell } from "./commands/shell.ts";
 import { cmdCommands } from "./commands/discovery.ts";
 import { helpFor } from "./usage.ts";
 
-const HELP = `agetor — drive Agetor from the terminal
+const HELP = `agetor — drive Agent Arena from the terminal
 
 Usage: agetor [command] [options]
 
@@ -61,8 +61,8 @@ Commands:
                       if it has uncommitted changes; unarchive <id> to restore)
   rm <id> [--yes]     delete a task (worktree + branch)
   info                show the connected core's version
-  daemon <sub>        start | stop | status | background of the Agetor core
-                      (background status|off: keep Agetor running in the background)
+  daemon <sub>        start | stop | status | background of the Agent Arena core
+                      (background status|off: keep Agent Arena running in the background)
   remote <sub>        ${COMPANION_ENABLED ? "status | off | devices | revoke <device> | revoke-all --yes | log [--limit N]\n                      (remote access for the Companion app; only the app turns it on or pairs a phone)" : "status | off — remote access (preview; only the app turns it on)"}
   switch-account <id> [--cancel]  move a stacked task to its next account (a live run: at the end of the turn)
   harness <sub>       list | add | edit | enable | disable | rm | stack | cooldown | restore | shell agent harnesses
@@ -77,7 +77,7 @@ Commands:
                       previews; --harness-map / --name / --enable-harnesses;
                       asks before importing in a terminal (--yes skips)
   clone <url>         clone a repository as a new project (--provider, --dest, --no-eli5)
-  sessions [ls|import]  list or import Claude Code or OpenCode sessions started outside Agetor
+  sessions [ls|import]  list or import Claude Code or OpenCode sessions started outside Agent Arena
   projects <sub>      list | add | rm | branches (project folders)
   config [k] [v]      view / set core preferences (defaultHarness, last model…)
   compact [--yes]     VACUUM the database to reclaim disk (blocks the core while it runs)

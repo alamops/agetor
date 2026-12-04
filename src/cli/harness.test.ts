@@ -237,7 +237,7 @@ test("harness ls: the Ask-profile hint prints under an fx row only when permissi
   expect(hints).toHaveLength(1);
   expect(hints[0]).toContain(" fx ");
   expect(FX_ASK_PROFILE_HINT).toBe(
-    "fx's own profile starts in Ask mode. Agetor sets each task's mode itself; to change fx's default, run `/permissions` inside fx.",
+    "fx's own profile starts in Ask mode. Agent Arena sets each task's mode itself; to change fx's default, run `/permissions` inside fx.",
   );
 });
 

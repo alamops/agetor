@@ -98,7 +98,7 @@ import {
   flushPendingHarnessAutoEnableNotice,
   setHarnessAutoEnableBroadcaster,
 } from "./harness-auto-enable.ts";
-import { accountUsageDays } from "./account-usage.ts";
+import { accountUsageDays, usageHeatmap } from "./account-usage.ts";
 import { discoverClaudeAccounts } from "./harness-discovery.ts";
 import { cancelClone, cloneAuthHeader, cloneRepo, defaultCloneDest, resolveCloneRepo } from "./clone.ts";
 import { buildEli5Prompt, eli5TaskTitle } from "../shared/clone-eli5.ts";
@@ -331,6 +331,8 @@ import type {
   SwitchAccountResult,
 } from "../shared/types.ts";
 import { REMOTE_ACCESS_PREF_KEY, validateBranchName } from "../shared/types.ts";
+import { HOME_AGENT_PREF } from "../shared/home-chat.ts";
+import { agentColorInputError } from "../shared/agent-color.ts";
 import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, subscribeAppEvents } from "./quit-guard.ts";
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
 import {
@@ -4640,7 +4642,7 @@ export function startApiServer(
             // behaves exactly like `DELETE /remote-access`.
             if (body.value !== "off") {
               return json(
-                { error: "remote access can only be turned on from Agetor › Remote Access…", code: "native-only" },
+                { error: "remote access can only be turned on from Agent Arena › Remote Access…", code: "native-only" },
                 { status: 403, headers: corsHeaders(req) },
               );
             }
@@ -4655,6 +4657,13 @@ export function startApiServer(
             }
             await preferences.set(req.params.key, cleaned);
             return new Response(null, { status: 204, headers: corsHeaders(req) });
+          }
+          if (req.params.key === HOME_AGENT_PREF && callerOf(req) === "cli") {
+            // Which agent profile Home chats run as (docs/architecture/
+            // home-page.md) is the user's choice in Settings. The CLI token is
+            // readable by every agent, the general agent included, so it must
+            // not be able to repoint Home at a profile of its own making.
+            return desktopOnlyResponse(req, corsHeaders);
           }
           if (req.params.key === TMUX_SOURCE_KEY) {
             // Which tmux binary the core runs belongs to the desktop-only
@@ -4910,6 +4919,17 @@ export function startApiServer(
       // blast-radius probe.
       "/usage": {
         GET: authed(async (req) => json(await harnessUsage.getAll(), { headers: corsHeaders(req) })),
+      },
+
+      // Hourly token totals across every scanned Claude account, for the Home
+      // page's weekly heat map (docs/architecture/home-page.md, migration 102).
+      // Read-only; `days` is clamped to 1..31 (default 7).
+      "/usage/heatmap": {
+        GET: authed(async (req) => {
+          const raw = Number(new URL(req.url).searchParams.get("days") ?? "7");
+          const days = Number.isFinite(raw) ? Math.min(31, Math.max(1, Math.round(raw))) : 7;
+          return json(await usageHeatmap(days), { headers: corsHeaders(req) });
+        }),
       },
 
       // Per-harness availability + version. Replaces the per-kind `/agents`
@@ -5650,6 +5670,9 @@ export function startApiServer(
           if ("error" in speedInput) {
             return json({ error: speedInput.error }, { status: 400, headers: corsHeaders(req) });
           }
+          // Agent colour (migration 101): a palette key, or null for none.
+          const colorError = agentColorInputError(body.color);
+          if (colorError) return json({ error: colorError }, { status: 400, headers: corsHeaders(req) });
           // OpenCode's server option (D-4); omitted ⇒ "shared" (db default).
           const opencodeServer = parseOpencodeServerInput(body.opencodeServer);
           if (typeof opencodeServer === "object") {
@@ -5667,6 +5690,7 @@ export function startApiServer(
               ...(opencodeServer !== undefined ? { opencodeServer } : {}),
               instructions,
               skills,
+              ...(body.color !== undefined ? { color: body.color as string | null } : {}),
             });
             return json(await withTaskCount(created), { headers: corsHeaders(req) });
           } catch (e) {
@@ -5730,6 +5754,10 @@ export function startApiServer(
             ("mode" in body ? agentProfileOptionalFieldError(body.mode, "mode") : null);
           if (optionalError) return bad(optionalError);
 
+          if ("color" in body) {
+            const colorError = agentColorInputError(body.color);
+            if (colorError) return bad(colorError);
+          }
           if ("instructions" in body && typeof body.instructions !== "string") {
             return bad("instructions must be a string");
           }
@@ -5768,6 +5796,7 @@ export function startApiServer(
                 opencodeServer: opencodeServer ?? source.opencodeServer,
                 instructions,
                 skills,
+                color: "color" in body ? (body.color as string | null) : (source.color ?? null),
               },
               body.copyTasks === true,
             );
@@ -5861,6 +5890,11 @@ export function startApiServer(
               return json({ error: instructionsError }, { status: 400, headers: corsHeaders(req) });
             }
             patch.instructions = instructions;
+          }
+          if ("color" in body) {
+            const colorError = agentColorInputError(body.color);
+            if (colorError) return json({ error: colorError }, { status: 400, headers: corsHeaders(req) });
+            patch.color = body.color as string | null;
           }
           if ("skills" in body) {
             const parsedSkills = parseSkillsBody(body.skills);
@@ -6541,6 +6575,11 @@ export function startApiServer(
           }
           if (body.issueUrl !== undefined && typeof body.issueUrl !== "string") {
             return json({ error: "issueUrl must be a string" }, { status: 400, headers: corsHeaders(req) });
+          }
+          // A Home chat (migration 100, docs/architecture/home-page.md): a
+          // boolean set only here, at create time; never patchable.
+          if (body.homeChat !== undefined && typeof body.homeChat !== "boolean") {
+            return json({ error: "homeChat must be a boolean" }, { status: 400, headers: corsHeaders(req) });
           }
           // `speed` (or its legacy boolean alias `fast`, D13) — resolved
           // here so a bad value 400s and `fast` itself never reaches

@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- Source for every app icon raster: agetor.iconset/*, agetor-icon.png/.ico and mainview/public/splash-logo.png. -->
+  <defs>
+    <radialGradient id="space" cx="0.5" cy="0.5" r="0.7">
+      <stop offset="0" stop-color="#2a2a2a"/>
+      <stop offset="0.6" stop-color="#121212"/>
+      <stop offset="1" stop-color="#050505"/>
+    </radialGradient>
+    <linearGradient id="disk" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#6e6e6e" stop-opacity="0.2"/>
+      <stop offset="0.18" stop-color="#9a9a9a"/>
+      <stop offset="0.38" stop-color="#d6d6d6"/>
+      <stop offset="0.5" stop-color="#ffffff"/>
+      <stop offset="0.62" stop-color="#d6d6d6"/>
+      <stop offset="0.82" stop-color="#9a9a9a"/>
+      <stop offset="1" stop-color="#6e6e6e" stop-opacity="0.2"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0.55" stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="14" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <clipPath id="tile">
+      <rect x="100" y="100" width="824" height="824" rx="185"/>
+    </clipPath>
+  </defs>
+
+  <!-- tile: deep space -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#space)"/>
+
+  <g clip-path="url(#tile)">
+    <!-- a few stars -->
+    <g fill="#ffffff">
+      <circle cx="220" cy="230" r="5" opacity="0.8"/>
+      <circle cx="790" cy="200" r="4" opacity="0.6"/>
+      <circle cx="860" cy="410" r="3" opacity="0.5"/>
+      <circle cx="170" cy="760" r="4" opacity="0.55"/>
+      <circle cx="760" cy="820" r="5" opacity="0.7"/>
+      <circle cx="320" cy="860" r="3" opacity="0.45"/>
+      <circle cx="610" cy="170" r="3" opacity="0.5"/>
+    </g>
+
+    <!-- soft glow around the hole -->
+    <circle cx="512" cy="530" r="300" fill="url(#halo)"/>
+
+    <g filter="url(#glow)">
+      <!-- far side of the accretion disk, lensed up and over the shadow -->
+      <path d="M 316 530 A 196 196 0 0 1 708 530" fill="none" stroke="url(#disk)" stroke-width="40" stroke-linecap="round"/>
+      <!-- the disk itself (its back half disappears behind the shadow) -->
+      <ellipse cx="512" cy="530" rx="350" ry="82" fill="none" stroke="url(#disk)" stroke-width="30"/>
+      <!-- photon ring -->
+      <circle cx="512" cy="530" r="162" fill="none" stroke="#ffffff" stroke-width="7"/>
+    </g>
+
+    <!-- event horizon -->
+    <circle cx="512" cy="530" r="154" fill="#000000"/>
+
+    <!-- the far side's underside, lensed below the shadow -->
+    <path d="M 338 530 A 174 174 0 0 0 686 530" fill="none" stroke="#d0d0d0" stroke-width="10" stroke-linecap="round" opacity="0.55" filter="url(#glow)"/>
+
+    <!-- near side of the disk, in front of the shadow -->
+    <path d="M 162 530 A 350 82 0 0 0 862 530" fill="none" stroke="url(#disk)" stroke-width="40" stroke-linecap="round" filter="url(#glow)"/>
+  </g>
+</svg>

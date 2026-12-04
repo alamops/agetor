@@ -29,6 +29,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { coreSpawn } from "./core-spawn.ts";
 import { resolveDataDir } from "./core-creds.ts";
+import { APP_BUNDLE } from "../shared/app-name.ts";
 import type { BackgroundRegistration } from "../shared/types.ts";
 
 export interface HelperInfo {
@@ -137,7 +138,7 @@ export function resolveLoginItemHelperPath(opts: { forCli?: boolean } = {}): str
   const sibling = path.join(path.dirname(process.execPath), HELPER_BINARY);
   if (existsSync(sibling)) return sibling;
   if (opts.forCli) {
-    const rel = path.join("Applications", "Agetor.app", "Contents", "MacOS", HELPER_BINARY);
+    const rel = path.join("Applications", APP_BUNDLE, "Contents", "MacOS", HELPER_BINARY);
     const candidates = [path.join("/", rel), path.join(homedir(), rel)];
     for (const candidate of candidates) if (existsSync(candidate)) return candidate;
   }
@@ -323,7 +324,7 @@ interface FakeState {
 }
 
 const DEFAULT_FAKE_INFO: HelperInfo = {
-  bundlePath: "/Applications/Agetor.app",
+  bundlePath: `/Applications/${APP_BUNDLE}`,
   bundleId: "sh.alamops.agetor",
   channel: "stable",
   label: "sh.alamops.agetor.daemon",

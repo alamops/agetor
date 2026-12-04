@@ -904,6 +904,9 @@ export interface AgentProfile {
   opencodeServer: OpencodeServerMode;
   instructions: string; // may be ""
   skills: string[]; // bare skill names, no leading "/", deduped, max 50, each ≤ 100 chars
+  /** Palette key (`AGENT_COLORS`, src/shared/agent-color.ts) or null for "no
+   *  choice" (shown as a colour derived from the id). Migration 101. */
+  color?: string | null;
   createdAt: number;
   updatedAt: number;
   /**
@@ -946,6 +949,9 @@ export interface AgentProfileSnapshot {
   opencodeServer?: OpencodeServerMode;
   instructions: string;
   skills: string[];
+  /** The profile's colour at capture (absent on snapshots frozen before
+   *  migration 101; readers then derive it from `id`). */
+  color?: string | null;
   capturedAt: number;
 }
 
@@ -2428,6 +2434,12 @@ export interface Task {
    * time; never patchable.
    */
   helperProfileId?: string | null;
+  /**
+   * True for a Home chat: a task the Home page uses as one conversation with
+   * the general agent (docs/architecture/home-page.md). Hidden from the board,
+   * the Tasks table and `agetor ls`. Set only at insert time; never patchable.
+   */
+  homeChat?: boolean;
   /**
    * Per-task failover state for a harness account stack (see
    * {@link TaskHarnessState} and docs/architecture/harness-stacks.md).

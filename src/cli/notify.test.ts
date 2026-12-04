@@ -112,7 +112,7 @@ function trace(over: Partial<OsNotifyDeps> = {}): Trace {
   return t;
 }
 
-const N = { title: "Agetor — succeeded", body: "task-abc", taskId: T, kind: "succeeded" as const };
+const N = { title: "Agent Arena — succeeded", body: "task-abc", taskId: T, kind: "succeeded" as const };
 
 test("osNotify: the core accepting the post means no helper spawn and no osascript", async () => {
   const posted: unknown[] = [];
@@ -253,10 +253,10 @@ test("notifyFor: a harness-stack block names its cause like the app and the head
   const blocked = (reason: "harness-exhausted" | "harness-swap-failed") =>
     notifyFor({ kind: "column", taskId: T, runId: "r", column: "blocked", prev: "running", ts: 1, reason }, T);
   const exhausted = blocked("harness-exhausted");
-  expect(exhausted?.title).toBe("Agetor — Stack out of quota");
+  expect(exhausted?.title).toBe("Agent Arena — Stack out of quota");
   expect(exhausted?.kind).toBe("blocked");
   expect(exhausted?.body).toContain(T.slice(0, 8));
   const unusable = blocked("harness-swap-failed");
-  expect(unusable?.title).toBe("Agetor — No usable backup account");
+  expect(unusable?.title).toBe("Agent Arena — No usable backup account");
   expect(unusable?.kind).toBe("blocked");
 });

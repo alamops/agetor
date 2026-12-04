@@ -362,8 +362,8 @@ test("bundle calls: an HTTP error answer keeps the core's own message", async ()
 // this off the fixed-port daemon tests.
 test("ApiError exposes the 403 body's code and a plain message", async () => {
   const bodies: Record<string, unknown> = {
-    "/a": { error: "only available in the Agetor app", code: "desktop-only" },
-    "/b": { error: "This path isn't accessible to Agetor's CLI token.", code: "path-not-accessible" },
+    "/a": { error: "only available in the Agent Arena app", code: "desktop-only" },
+    "/b": { error: "This path isn't accessible to Agent Arena's CLI token.", code: "path-not-accessible" },
     "/c": { error: "plain refusal" },
   };
   const server = Bun.serve({
@@ -390,11 +390,11 @@ test("ApiError exposes the 403 body's code and a plain message", async () => {
     expect(a).toBeInstanceOf(ApiError);
     expect(a.status).toBe(403);
     expect(a.code).toBe("desktop-only");
-    expect(a.message).toBe("only available in the Agetor app");
+    expect(a.message).toBe("only available in the Agent Arena app");
 
     const b = await call("/b");
     expect(b.code).toBe("path-not-accessible");
-    expect(b.message).toBe("This path isn't accessible to Agetor's CLI token.");
+    expect(b.message).toBe("This path isn't accessible to Agent Arena's CLI token.");
 
     // No code in the body (or no JSON body at all) → undefined, message unchanged.
     expect((await call("/c")).code).toBeUndefined();

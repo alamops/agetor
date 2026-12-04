@@ -194,7 +194,7 @@ describe("gateCallerPath", () => {
 
   test("refusal copy is the documented sentence", () => {
     expect(PATH_NOT_ACCESSIBLE_MESSAGE).toBe(
-      "This path isn't accessible to Agetor's CLI token (macOS protects it for other apps, or a permission prompt is waiting — answer it and try again).",
+      "This path isn't accessible to Agent Arena's CLI token (macOS protects it for other apps, or a permission prompt is waiting — answer it and try again).",
     );
   });
 

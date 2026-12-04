@@ -64,8 +64,8 @@ const UNAVAILABLE_DETAIL: Record<Exclude<BackgroundUnavailableReason, "helper-fa
   "helper-missing": "This install has no login-item helper.",
   "dev-build": "Development builds can't register a login item.",
   unsigned: "This build isn't signed with a developer certificate, so macOS won't allow a login item.",
-  "not-in-applications": "Move Agetor to the Applications folder first.",
-  "other-install": "This data folder belongs to a different Agetor install.",
+  "not-in-applications": "Move Agent Arena to the Applications folder first.",
+  "other-install": "This data folder belongs to a different Agent Arena install.",
 };
 
 function unavailable(
@@ -115,7 +115,7 @@ export function deriveBackgroundStatus(i: BackgroundDeriveInput): BackgroundStat
     return unavailable(
       "not-in-applications",
       info.location === "translocated"
-        ? "Move Agetor to the Applications folder and reopen it."
+        ? "Move Agent Arena to the Applications folder and reopen it."
         : UNAVAILABLE_DETAIL["not-in-applications"],
       remote,
     );

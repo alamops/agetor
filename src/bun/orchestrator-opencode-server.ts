@@ -132,7 +132,7 @@ export function initOpencodeServerOrchestrator(d: OpencodeServerOrchestratorDeps
 async function opencodeRequeueBlocker(task: Task, runId: string): Promise<string | null> {
   if (task.archivedAt != null) return "the task was archived";
   if (deps.isTaskTearingDown(task.id)) return "the task is being archived";
-  if (deps.launchesFrozen()) return "Agetor stopped before it could run";
+  if (deps.launchesFrozen()) return "Agent Arena stopped before it could run";
   const run = await runs.get(runId);
   if (run && run.agent !== task.agent) return "the task switched harness";
   return null;

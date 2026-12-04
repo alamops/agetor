@@ -33,13 +33,13 @@ export function WelcomeDialog({ open, onAcknowledge, onSkip }: Props) {
             <Sparkles className="size-4" />
           </div>
           <h2 id="onboarding-welcome-title" className="text-base font-semibold">
-            Welcome to Agetor
+            Welcome to Agent Arena
           </h2>
         </div>
 
         <div id="onboarding-welcome-desc" className="space-y-3 pt-4 text-sm text-muted-foreground">
           <p>
-            Agetor turns a kanban board into a control plane for AI coding agents. A{" "}
+            Agent Arena turns a kanban board into a control plane for AI coding agents. A{" "}
             <span className="text-foreground">task</span> is just a prompt, a project folder,
             and a coding agent — Claude Code, Codex, Cursor, or Gemini.
           </p>

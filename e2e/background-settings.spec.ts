@@ -4,7 +4,7 @@ import { test, expect, type E2EBackend, type Locator, type Page } from "./fixtur
 import { gotoApp, openSettingsGeneral } from "./helpers";
 
 /**
- * E2E for Settings → General → "Keep Agetor running in the background" and the
+ * E2E for Settings → General → "Keep Agent Arena running in the background" and the
  * remote-access (preview) row (docs/plans/always-on-host.md §5 row E1, grill
  * C3/C9/C17).
  *
@@ -93,7 +93,7 @@ async function remoteAccessEnabled(backend: E2EBackend, request: Page["request"]
   return ((await res.json()) as { enabled: boolean }).enabled;
 }
 
-test.describe("Settings → Keep Agetor running in the background", () => {
+test.describe("Settings → Keep Agent Arena running in the background", () => {
   test.use({ backendEnv: { AGETOR_FAKE_LOGIN_ITEM: "1" } });
 
   test("off → turning it on registers the item, reads 'starting' until the supervisor reports, then 'parked'", async ({
@@ -202,7 +202,7 @@ test.describe("Settings → Keep Agetor running in the background", () => {
     });
     const remote = section.getByTestId("remote-access-state");
     await expect(remote).toHaveAttribute("data-enabled", "false");
-    await expect(remote).toContainText("Turn it on from Agetor › Remote Access…");
+    await expect(remote).toContainText("Turn it on from Agent Arena › Remote Access…");
     // The webview has no way to turn it on, so there is no switch to find.
     await expect(section.getByTestId("remote-access-turn-off")).toHaveCount(0);
   });

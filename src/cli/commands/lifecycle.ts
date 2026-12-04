@@ -56,7 +56,7 @@ export async function cmdStart(args: string[], flags: Flags): Promise<void> {
   if (control === "open") {
     throw new Error(
       `task already has a run — continue it with 'agetor send ${short} <message>'. ` +
-        "Agetor resumes the conversation rather than starting a fresh run, matching the app.",
+        "Agent Arena resumes the conversation rather than starting a fresh run, matching the app.",
     );
   }
   const res = await client.startTask(task.id);

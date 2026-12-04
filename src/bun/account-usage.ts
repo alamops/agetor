@@ -81,11 +81,21 @@ export interface ScanResult {
 export interface UsageEvent {
   key: string;
   day: string; // UTC YYYY-MM-DD
+  /** UTC YYYY-MM-DDTHH, for the hourly rollup (migration 102). */
+  hour: string;
   model: string;
   inputTokens: number;
   outputTokens: number;
   cacheWriteTokens: number;
   cacheReadTokens: number;
+}
+
+/** The UTC hour bucket (`YYYY-MM-DDTHH`) of an ISO timestamp. Claude writes
+ *  UTC (`…Z`); an offset timestamp is normalised through Date, and one Date
+ *  can't parse falls back to its own first 13 characters. */
+export function utcHourOf(ts: string): string {
+  const t = Date.parse(ts);
+  return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 13) : ts.slice(0, 13);
 }
 
 function num(v: unknown): number {
@@ -113,6 +123,7 @@ export function parseUsageLine(line: string): UsageEvent | { error: true } | nul
   return {
     key: `${msg.id}:${typeof d.requestId === "string" ? d.requestId : ""}`,
     day: ts.slice(0, 10),
+    hour: utcHourOf(ts),
     model: typeof msg.model === "string" && msg.model ? msg.model : "unknown",
     inputTokens: num(usage.input_tokens),
     outputTokens: num(usage.output_tokens),
@@ -358,6 +369,27 @@ export interface UsageDayRow {
   cacheWriteTokens: number;
   cacheReadTokens: number;
   messageCount: number;
+}
+
+export interface UsageHourRow {
+  hour: string; // UTC YYYY-MM-DDTHH
+  inputTokens: number;
+  outputTokens: number;
+  cacheWriteTokens: number;
+  cacheReadTokens: number;
+  messageCount: number;
+}
+
+/**
+ * Hourly totals across every scanned Claude account since `days` days ago
+ * (UTC hours), for the Home heat map. Kicks a throttled scan of each known
+ * account first, so a fresh install's backfill makes progress on every call.
+ */
+export async function usageHeatmap(days = 7): Promise<{ since: string; accounts: number; hours: UsageHourRow[] }> {
+  const dirs = await op("usage.configDirs", []);
+  await Promise.all(dirs.map((d) => scanThrottled(d).catch(() => undefined)));
+  const since = new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 13);
+  return { since, accounts: dirs.length, hours: await op("usage.hoursSince", [since]) };
 }
 
 /** Daily per-model rows for the Settings drill-down (default: last 30 days). */

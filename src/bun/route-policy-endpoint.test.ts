@@ -213,7 +213,7 @@ test("app mode: the CLI token gets 403 desktop-only on every desktop-only route 
     const viaCli = await send(APP, cli, route, method);
     expect(viaCli.status, `CLI ${method} ${route}`).toBe(403);
     expect(await viaCli.json(), `CLI ${method} ${route}`).toEqual({
-      error: "only available in the Agetor app",
+      error: "only available in the Agent Arena app",
       code: "desktop-only",
     });
 
@@ -465,7 +465,7 @@ test("disclaim: CLI token + \"false\" is 403 desktop-only and stores nothing (ap
     mods.db.preferences.set("disclaimSpawnedAgents", "true");
     const res = await putPref(base, cli, "false");
     expect(res.status, base).toBe(403);
-    expect(await res.json()).toEqual({ error: "only available in the Agetor app", code: "desktop-only" });
+    expect(await res.json()).toEqual({ error: "only available in the Agent Arena app", code: "desktop-only" });
     expect(await storedDisclaim()).toBe("true");
     expect(getDisclaimSwitch()).toBe(true);
   }

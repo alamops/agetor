@@ -1,0 +1,225 @@
+{
+  "schema_version": 1,
+  "diagram_type": "sequence",
+  "meta": {
+    "title": "Agent Arena API: create, start and stream a task",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "column_fit": "spread",
+    "viewBox": [
+      1080,
+      680
+    ],
+    "views": [
+      {
+        "id": "auth",
+        "label": "Two tokens",
+        "focus": [
+          "ui",
+          "cli",
+          "api"
+        ],
+        "note": "Master token: memory only, held by the webview. CLI token: the only one on disk. Every route has a ROUTE_POLICY entry."
+      },
+      {
+        "id": "start",
+        "label": "Bounded start",
+        "focus": [
+          "api",
+          "orch",
+          "agent"
+        ],
+        "note": "Start answers within 1.5 s, with pending: true while the spawn continues."
+      },
+      {
+        "id": "stream",
+        "label": "Live events",
+        "focus": [
+          "agent",
+          "orch",
+          "db",
+          "ui"
+        ],
+        "note": "Each chunk is saved to run_events by the db worker, then sent over SSE in id order; SSE replays history first."
+      }
+    ]
+  },
+  "participants": [
+    {
+      "id": "ui",
+      "type": "frontend",
+      "label": "Webview",
+      "sublabel": "master token"
+    },
+    {
+      "id": "cli",
+      "type": "frontend",
+      "label": "agetor CLI",
+      "sublabel": "CLI token"
+    },
+    {
+      "id": "api",
+      "type": "security",
+      "label": "Core API",
+      "sublabel": "ROUTE_POLICY"
+    },
+    {
+      "id": "orch",
+      "type": "backend",
+      "label": "Orchestrator",
+      "sublabel": "main thread"
+    },
+    {
+      "id": "db",
+      "type": "database",
+      "label": "SQLite",
+      "sublabel": "db worker"
+    },
+    {
+      "id": "agent",
+      "type": "external",
+      "label": "Agent CLI",
+      "sublabel": "tmux / ACP"
+    }
+  ],
+  "segments": [
+    {
+      "from": 160,
+      "to": 262,
+      "label": "Create"
+    },
+    {
+      "from": 272,
+      "to": 408,
+      "label": "Start"
+    },
+    {
+      "from": 418,
+      "to": 520,
+      "label": "Stream"
+    },
+    {
+      "from": 530,
+      "to": 598,
+      "label": "CLI caller"
+    }
+  ],
+  "messages": [
+    {
+      "from": "ui",
+      "to": "api",
+      "y": 180,
+      "label": "POST /tasks · Bearer",
+      "variant": "emphasis"
+    },
+    {
+      "from": "api",
+      "to": "db",
+      "y": 214,
+      "label": "op tasks.insert",
+      "variant": "default"
+    },
+    {
+      "from": "api",
+      "to": "ui",
+      "y": 248,
+      "label": "201 task (backlog)",
+      "variant": "return"
+    },
+    {
+      "from": "ui",
+      "to": "api",
+      "y": 292,
+      "label": "POST /tasks/:id/start",
+      "variant": "emphasis"
+    },
+    {
+      "from": "api",
+      "to": "orch",
+      "y": 326,
+      "label": "startTask pre-flights",
+      "variant": "emphasis"
+    },
+    {
+      "from": "orch",
+      "to": "agent",
+      "y": 360,
+      "label": "spawn in worktree",
+      "variant": "emphasis"
+    },
+    {
+      "from": "api",
+      "to": "ui",
+      "y": 394,
+      "label": "200 · pending ≤ 1.5 s",
+      "variant": "return"
+    },
+    {
+      "from": "agent",
+      "to": "orch",
+      "y": 438,
+      "label": "output chunks",
+      "variant": "dashed"
+    },
+    {
+      "from": "orch",
+      "to": "db",
+      "y": 472,
+      "label": "appendAndEmit run_events",
+      "variant": "default"
+    },
+    {
+      "from": "api",
+      "to": "ui",
+      "y": 506,
+      "label": "SSE /tasks/:id/events",
+      "variant": "dashed"
+    },
+    {
+      "from": "cli",
+      "to": "api",
+      "y": 550,
+      "label": "GET /tasks · CLI token",
+      "variant": "security"
+    },
+    {
+      "from": "api",
+      "to": "cli",
+      "y": 584,
+      "label": "200, or 403 on app-only routes",
+      "variant": "return"
+    }
+  ],
+  "activations": [
+    {
+      "participant": "api",
+      "from": 174,
+      "to": 256,
+      "type": "security"
+    },
+    {
+      "participant": "api",
+      "from": 286,
+      "to": 402,
+      "type": "security"
+    },
+    {
+      "participant": "orch",
+      "from": 320,
+      "to": 480,
+      "type": "backend"
+    },
+    {
+      "participant": "agent",
+      "from": 354,
+      "to": 446,
+      "type": "external"
+    },
+    {
+      "participant": "api",
+      "from": 544,
+      "to": 592,
+      "type": "security"
+    }
+  ]
+}

@@ -29,9 +29,9 @@ describe("quitDialogModel — plain (no background core)", () => {
   test("keeps the sentence and buttons the app has always shown", () => {
     // Recovered from the pre-change App.tsx confirm({...}) call.
     const m = quitDialogModel(ev());
-    expect(m.title).toBe("Quit Agetor?");
+    expect(m.title).toBe("Quit Agent Arena?");
     expect(m.body).toBe(
-      "2 tasks are still running. They will keep running in the background; you can reconnect to them next time you open Agetor.",
+      "2 tasks are still running. They will keep running in the background; you can reconnect to them next time you open Agent Arena.",
     );
     expect(m.actions).toEqual(["quit", "cancel"]);
     expect(m.labels.quit).toBe("Quit anyway");
@@ -53,7 +53,7 @@ describe("quitDialogModel — plain (no background core)", () => {
 describe("quitDialogModel — armed (parked supervisor will take over)", () => {
   test("offers Quit / Quit completely / Cancel and promises the tasks keep running", () => {
     const m = quitDialogModel(ev({ backgroundArmed: true }));
-    expect(m.title).toBe("Quit Agetor?");
+    expect(m.title).toBe("Quit Agent Arena?");
     expect(m.actions).toEqual(["quit", "quit-completely", "cancel"]);
     expect(m.labels).toEqual({ quit: "Quit", "quit-completely": "Quit completely", cancel: "Cancel" });
     expect(m.body).toContain("keep running in the background");
@@ -70,7 +70,7 @@ describe("quitDialogModel — armed (parked supervisor will take over)", () => {
 describe("quitDialogModel — completely", () => {
   test("warns that the tasks will stop and offers only Quit completely / Cancel", () => {
     const m = quitDialogModel(ev({ completely: true }));
-    expect(m.title).toBe("Quit Agetor completely?");
+    expect(m.title).toBe("Quit Agent Arena completely?");
     expect(m.body).toContain("stops the background core");
     expect(m.body).toContain("will stop");
     expect(m.actions).toEqual(["quit", "cancel"]);
@@ -80,7 +80,7 @@ describe("quitDialogModel — completely", () => {
 
   test("wins over backgroundArmed", () => {
     const m = quitDialogModel(ev({ completely: true, backgroundArmed: true }));
-    expect(m.title).toBe("Quit Agetor completely?");
+    expect(m.title).toBe("Quit Agent Arena completely?");
     expect(m.actions).toEqual(["quit", "cancel"]);
   });
 

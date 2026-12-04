@@ -41,7 +41,7 @@ export function quitDialogModel(ev: QuitRequestEvent): QuitDialogModel {
   const titlesPreview = quitTitlesPreview(ev.runningTaskTitles);
   if (ev.completely) {
     return {
-      title: "Quit Agetor completely?",
+      title: "Quit Agent Arena completely?",
       body: `${n} ${noun} still running. Quitting completely also stops the background core, so they will stop.`,
       titlesPreview,
       actions: ["quit", "cancel"],
@@ -50,16 +50,16 @@ export function quitDialogModel(ev: QuitRequestEvent): QuitDialogModel {
   }
   if (ev.backgroundArmed) {
     return {
-      title: "Quit Agetor?",
-      body: `${n} ${noun} still running. They'll keep running in the background; you can reconnect to them next time you open Agetor.`,
+      title: "Quit Agent Arena?",
+      body: `${n} ${noun} still running. They'll keep running in the background; you can reconnect to them next time you open Agent Arena.`,
       titlesPreview,
       actions: ["quit", "quit-completely", "cancel"],
       labels: { quit: "Quit", "quit-completely": "Quit completely", cancel: "Cancel" },
     };
   }
   return {
-    title: "Quit Agetor?",
-    body: `${n} ${noun} still running. They will keep running in the background; you can reconnect to them next time you open Agetor.`,
+    title: "Quit Agent Arena?",
+    body: `${n} ${noun} still running. They will keep running in the background; you can reconnect to them next time you open Agent Arena.`,
     titlesPreview,
     actions: ["quit", "cancel"],
     labels: { quit: "Quit anyway", "quit-completely": "Quit completely", cancel: "Stay open" },

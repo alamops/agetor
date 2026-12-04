@@ -66,7 +66,7 @@ export function buildTmuxAttachCommand(input: TmuxAttachCommandInput): string {
   parts.push("attach", "-t", sq(input.sessionName));
   const script =
     parts.join(" ") +
-    " || { echo; echo 'Agetor could not attach to the tmux session.'; echo 'Press Enter to close this window.'; read -r _; }";
+    " || { echo; echo 'Agent Arena could not attach to the tmux session.'; echo 'Press Enter to close this window.'; read -r _; }";
   // `sq` also neutralizes the script's own single quotes for the login shell;
   // inside /bin/sh they come back as the quoting the inner command expects.
   return `/bin/sh -c ${sq(script)}`;

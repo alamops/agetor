@@ -287,7 +287,7 @@ test("an fx steer dropped after the freeze goes to the backlog instead of runnin
   expect(runs.listForTask(taskId).map((r) => r.id)).toEqual([started.runId]);
   const statusLines = runs.events(started.runId).filter((e) => e.stream === "status").map((e) => e.data);
   expect(statusLines).not.toContain(FX_STEER_DROPPED_STATUS);
-  expect(statusLines.some((d) => d.startsWith("queued message not sent — Agetor stopped before it could run"))).toBe(
+  expect(statusLines.some((d) => d.startsWith("queued message not sent — Agent Arena stopped before it could run"))).toBe(
     true,
   );
 });

@@ -7,11 +7,12 @@
 //      off it, so destroying it briefly would 404 anyone polling at the
 //      wrong moment.
 //   2. Uploads:
-//        - artifacts/Agetor-arm64.dmg                    (first-install DMG)
-//        - artifacts/<channel>-macos-arm64-Agetor.app.tar.zst  (updater bundle)
+//        - artifacts/AgentArena-arm64.dmg                (first-install DMG)
+//        - artifacts/<channel>-macos-arm64-AgentArena.app.tar.zst  (updater bundle)
 //        - artifacts/<channel>-macos-arm64-update.json   (updater manifest)
 //      The DMG is intentionally unversioned so agetor.dev can link at
-//      releases/latest/download/Agetor-arm64.dmg without per-release edits.
+//      releases/latest/download/AgentArena-arm64.dmg without per-release edits.
+//      (AgentArena = APP_FILE_NAME, src/shared/app-name.ts.)
 //   3. Each filename is preserved verbatim — Electrobun's updater fetches
 //      <baseUrl>/<channel>-macos-arm64-update.json and expects an exact match.
 //
@@ -22,6 +23,8 @@
 import { existsSync, statSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
+
+import { APP_FILE_NAME } from "../src/shared/app-name.ts";
 
 const REPO = "alamops/agetor";
 const API = "https://api.github.com";
@@ -157,8 +160,8 @@ async function main() {
 
   // Pick the three files the release ships. Filenames are pinned by
   // electrobun build / rename-dmg, so a hardcoded shape is fine here.
-  const dmg = files.find((f) => f === "Agetor-arm64.dmg");
-  const tarZst = files.find((f) => f === "stable-macos-arm64-Agetor.app.tar.zst");
+  const dmg = files.find((f) => f === `${APP_FILE_NAME}-arm64.dmg`);
+  const tarZst = files.find((f) => f === `stable-macos-arm64-${APP_FILE_NAME}.app.tar.zst`);
   const updateJson = files.find((f) => f === "stable-macos-arm64-update.json");
   const missing = (
     !dmg ? ["DMG"] : []

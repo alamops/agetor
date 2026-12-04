@@ -7,6 +7,7 @@ import { stepHides } from "@/lib/app-bar-fit";
 import { buildHarnessBarModel } from "@/lib/harness-bar";
 import { cn } from "@/lib/utils";
 import iconUrl from "../../../assets/agetor.iconset/icon_32x32@2x.png";
+import { APP_NAME } from "../../../shared/app-name.ts";
 import type { AgentStatus, Harness, HarnessLimitState, HarnessQuota, HarnessStack, Task } from "../../../shared/types.ts";
 import { HarnessesButton } from "./HarnessesButton";
 import { HarnessesPanel } from "./HarnessesPanel";
@@ -171,7 +172,7 @@ export const AppBar = memo(function AppBar(p: AppBarProps) {
         <div className="flex shrink-0 items-center gap-2">
           <img src={iconUrl} alt="" className="block size-[28px] shrink-0 -translate-y-0.5 object-contain" />
           {!hides.wordmark && (
-            <h1 className="font-geist text-base font-semibold leading-none tracking-tight">Agetor</h1>
+            <h1 className="font-geist text-base font-semibold leading-none tracking-tight">{APP_NAME}</h1>
           )}
         </div>
         <HarnessesButton
@@ -237,7 +238,7 @@ export const AppBar = memo(function AppBar(p: AppBarProps) {
           <div className="flex items-center gap-2">
             <span className="block size-[28px] shrink-0" />
             <span data-fit-part="wordmark" className="font-geist text-base font-semibold leading-none tracking-tight">
-              Agetor
+              {APP_NAME}
             </span>
           </div>
           <HarnessesButton

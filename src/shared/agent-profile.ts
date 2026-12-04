@@ -225,6 +225,7 @@ export function snapshotFromProfile(
     opencodeServer: p.opencodeServer ?? "shared",
     instructions: p.instructions,
     skills: [...p.skills],
+    color: p.color ?? null,
     capturedAt: now,
   };
 }

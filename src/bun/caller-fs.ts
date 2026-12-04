@@ -206,7 +206,7 @@ export async function probePaths(
 }
 
 export const PATH_NOT_ACCESSIBLE_MESSAGE =
-  "This path isn't accessible to Agetor's CLI token (macOS protects it for other apps, or a permission prompt is waiting — answer it and try again).";
+  "This path isn't accessible to Agent Arena's CLI token (macOS protects it for other apps, or a permission prompt is waiting — answer it and try again).";
 
 /** Parent of `p` by string operation only (no `..` collapsing, which would
  *  disagree with the kernel when a symlink is involved). null at the root. */

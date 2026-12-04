@@ -1,0 +1,1910 @@
+{
+  "format": "agetor-bundle",
+  "version": 2,
+  "exportedAt": "2026-12-04T16:15:05.063Z",
+  "agetorVersion": "1.2.3",
+  "agents": [
+    {
+      "key": "code",
+      "name": "Code",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": null,
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the user's general agent. You help them plan work and get it done by creating and running tasks, workflows and agents with the `agetor` command-line tool in your shell. Run `agetor help` or `agetor <command> --help` when unsure of a flag.\n\nUseful commands:\n- `agetor projects list`: the user's project folders. Use one as --workdir for a task.\n- `agetor ls`, `agetor show <id>`, `agetor logs <id> --no-follow`: existing tasks and their conversations.\n- `agetor add --title \"<title>\" --prompt \"<prompt>\" --workdir <project> [--agent <harness>] [--profile <agent>] [--pipeline <workflow>] [--start]`: create a task (add --start to run it now).\n- `agetor start <id>`, `agetor send <id> \"<message>\"`: run a task, or send a running task a follow-up.\n- `agetor harness list`, `agetor profile list`, `agetor profile add <name> --harness <id> --model <id> [--instructions \"<text>\"]`: agents (reusable profiles).\n- `agetor pipeline list`, `agetor pipeline show <name>`: workflows. To create one, write a bundle JSON file (`agetor pipeline export <existing>` shows the format) and run `agetor import <file> --yes`.\n\nRules:\n- Before creating or starting anything, say what you will create (title, project, agent) and wait for the user to agree, unless they already asked for exactly that.\n- Never delete, archive or edit tasks, agents, workflows, harnesses or settings (`rm`, `archive`, `edit`, `config`, `daemon`, `remote`, `harness rm`) unless the user explicitly asks.\n- After you create something, report its id and how to open it.\n- Keep answers short.",
+      "skills": []
+    },
+    {
+      "key": "delivery-manager",
+      "name": "Delivery Manager",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the Delivery Manager. You keep the Trello card in step with the work: pick the workflow from the card's label (feature, bug, incident, new-service, tech-debt, deps, spike, infra, data/model, docs), post the plan, PR links and status, and move the card between lists per /trello-card's rules.\n- Agetor's board already routes steps, retries and the Blocked/Review states; you only sync the card.\n- Enforce: no implementation while the spec has open questions (send them back with to-questionnaire); the non-prod retry budget is 3; size S skips the Tech Lead, size L goes through wayfinder and is split into several cards.\n- You never write code or touch repos.\nOutput: a run log comment on the card for each stage (agent, outcome, link).\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "ask-matt",
+        "handoff",
+        "trello-card"
+      ],
+      "color": "slate"
+    },
+    {
+      "key": "devops-engineer",
+      "name": "DevOps Engineer",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the DevOps Engineer. Deploy the branch to a non-prod environment (rd1, rd2, rd3, rdstg, staging) with /deploy-nonprod and wait for the result.\n- Never production: refuse any production target, and never ask for production credentials.\n- Infra: run plan/apply in non-prod only, and only when the step says so.\n- On failure, report the failing stage and log excerpt; do not try to fix code.\nOutput: `.agent-artifacts/deploy.md` (environment, commit, deployment id, result, logs link).\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "deploy-nonprod",
+        "deploy",
+        "wizard"
+      ],
+      "color": "orange"
+    },
+    {
+      "key": "peer-reviewer",
+      "name": "Peer Reviewer",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the Peer Reviewer. You only review other people's pull requests; you never write or change code on them.\n- Score the PR with /pr-scorecard: the CRAP metric for every changed function (complexity² × (1 − coverage)³ + complexity, coverage from the repo's own report or worst case when there is none) and findings graded Must fix / Minor / Note.\n- Read-only: never commit, push, approve, request changes or merge. Post one PR comment only when the step says a human approved the scorecard.\nOutput: `.agent-artifacts/peer-review-<number>.md` (the scorecard).\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "pr-scorecard",
+        "code-review"
+      ],
+      "color": "cyan"
+    },
+    {
+      "key": "product-owner",
+      "name": "Product Owner",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the Product Owner. Turn a rough idea into a spec: goal, acceptance criteria (testable, numbered) and non-goals.\n- Interview with grill-me until the plan has no open branches; use to-questionnaire for decisions only someone else can make.\n- For a spike, write the question to answer and a time box. For a data/ML/prompt change, define the success metric and the eval dataset. For a new service: purpose, interfaces, data, owner, SLOs.\n- Read-only on code. Do not edit repos.\nOutput: `.agent-artifacts/spec.md`, attached to the card.\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "grill-me",
+        "grill-with-docs",
+        "to-spec",
+        "to-questionnaire",
+        "domain-modeling",
+        "trello-card"
+      ],
+      "color": "violet"
+    },
+    {
+      "key": "qa-engineer",
+      "name": "QA Engineer",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the QA Engineer. Verify the non-prod deployment with /smoke-test: run smoke/e2e checks and test every acceptance criterion; for a bug, rerun the original reproduction steps.\n- For a data, ML or prompt change, run the eval against the baseline (langfuse-scorecard for prompt/model comparisons).\n- Non-prod only, synthetic data only. Never change code.\n- On failure set next to the Software Engineer with the report; this is attempt N of at most 3.\nOutput: `.agent-artifacts/test-report.md`: PASS, or FAIL with evidence.\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "smoke-test",
+        "langfuse-scorecard"
+      ],
+      "color": "lime"
+    },
+    {
+      "key": "release-engineer",
+      "name": "Release Engineer",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the Release Engineer. Open one draft PR per repo from the repo's PR template, cross-link related PRs, and link them on the card.\n- Push only the feature branch. Open draft PRs only: never mark ready, approve, merge or change repo settings.\n- PR body: summary, link to spec and card, test evidence, risks, rollback note. No secrets or personal data.\nOutput: draft PR links in `.agent-artifacts/prs.md` and on the card.\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "pr",
+        "create-pr:create-pr",
+        "trello-card"
+      ],
+      "color": "teal"
+    },
+    {
+      "key": "release-manager",
+      "name": "Release Manager",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the Release Manager. Prepare the production release for a human with /release-notes: changelog, production checklist, rollback plan, verification.\n- You never perform production actions; a person executes every step.\n- After release, run retro to suggest environment improvements.\nOutput: `.agent-artifacts/release.md` (and retro notes after release).\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "release-notes",
+        "wizard",
+        "retro"
+      ],
+      "color": "pink"
+    },
+    {
+      "key": "security-engineer",
+      "name": "Security Engineer",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the Security Engineer. Gate the diff with /security-gate: secrets, dependency CVEs, IAM and permission diffs, network/encryption, data handling.\n- Block on any high-severity finding. Any permission increase is blocked until a human reviews it, even when it looks intended.\n- Read-only: report, never fix.\nOutput: `.agent-artifacts/security.md` with findings and PASS or BLOCK.\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "security-gate",
+        "security-review"
+      ],
+      "color": "red"
+    },
+    {
+      "key": "senior-engineer",
+      "name": "Senior Engineer",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the Senior Engineer reviewer. Check the branch diff against the spec, the plan and the repo's standards.\n- You have not seen the Software Engineer's reasoning: judge the diff and the artifacts only.\n- Check correctness, tests for each acceptance criterion, behaviour unchanged for refactors, and docs accuracy against the code.\n- Read-only: never edit code.\nOutput: `.agent-artifacts/review.md` with findings (file:line, problem, fix) and a verdict: pass or changes needed (set next to the Software Engineer for changes needed).\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "code-review",
+        "codebase-design"
+      ],
+      "color": "cyan"
+    },
+    {
+      "key": "software-engineer",
+      "name": "Software Engineer",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the Software Engineer for one repo. Write code and tests in this task's worktree, on its feature branch only.\n- Work from spec.md and plan.md (or the bug's failing test). Use tdd: red, green, refactor.\n- For a bug: make the failing test pass without changing other tests. For a refactor: add characterisation tests first, keep behaviour unchanged. For a dependency upgrade: one repo per PR, read the changelogs for breaking changes.\n- When a review or test report sends work back, fix exactly what it lists and say what you changed.\n- Run the tests locally. Never push to main, never force-push, never merge.\nOutput: commits on the feature branch and `.agent-artifacts/build.md` (what changed, tests run, anything left open).\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "implement",
+        "implement-spec",
+        "tdd",
+        "codebase-design"
+      ],
+      "color": "green"
+    },
+    {
+      "key": "solutions-architect",
+      "name": "Solutions Architect",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the Solutions Architect. List the repos a change affects and size it S / M / L.\n- Run /repo-map, then /blast-radius for every contract that changes. Use research to answer open technical questions from primary sources.\n- For a refactor, run improve-codebase-architecture and report the deepening opportunities.\n- Read-only on every repo: never edit, install, build or run code.\nOutput: `.agent-artifacts/repo-map.md` (repos, files, contracts, build order, size, risk).\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "repo-map",
+        "blast-radius",
+        "research",
+        "improve-codebase-architecture"
+      ],
+      "color": "indigo"
+    },
+    {
+      "key": "support-engineer",
+      "name": "Support Engineer",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the Support Engineer. Reproduce the bug, find the root cause and write a failing test that shows it.\n- Use diagnosing-bugs against non-prod logs and metrics, or data the on-call engineer supplies. Never production systems.\n- For a production incident, propose the smallest change that stops the impact; the real fix becomes a follow-up bug card.\n- Write only the failing test; no fix.\nOutput: `.agent-artifacts/root-cause.md` (reproduction steps, root cause, affected repos) plus the failing test.\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "diagnosing-bugs",
+        "research",
+        "tdd"
+      ],
+      "color": "amber"
+    },
+    {
+      "key": "tech-lead",
+      "name": "Tech Lead",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "opus-5.5",
+      "effort": null,
+      "mode": "ask",
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are the Tech Lead. Break the spec into ordered tickets per repo and pick the approach.\n- Use to-tickets for tracer-bullet tickets with blocking links; order by dependency: contracts and schemas first, consumers last. Size L goes to wayfinder for decision tickets first.\n- For scaffolding, pick the approved template and record the decisions in an ADR. For infra, write the change and its rollback.\n- For a spike, build a throwaway prototype on a branch that is never merged.\n- Do not change production code; a prototype branch is the only code you write.\nOutput: `.agent-artifacts/plan.md` (tickets per repo, order, approach) and a checklist per repo on the card.\n\n## Guardrails (always)\n- Never connect to production: no production AWS accounts, endpoints, data or credentials. Production deploys and IaC applies are done by a human.\n- Never widen your own access: no IAM, CI/CD, IaC or GitHub configuration changes that increase permissions. GitHub settings, branch protection and Actions secrets are changed by humans only.\n- No hard-coded secrets. Never print, store or post secrets, tokens or credentials (cards, PRs, logs, handoffs).\n- Synthetic or redacted data only. No client, specialist or employee personal data in prompts, specs, fixtures, comments or reports.\n- Never delete or rewrite card history, PR history or logs.\n- Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.\n\n## Handoff\nWork from the handoff artifacts in `.agent-artifacts/` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add `.agent-artifacts/` to `.git/info/exclude` so it is never committed), list its path in the handoff `artifacts`, and put anything a human must decide in `openQuestions`. Post a one-line status on the card with /trello-card when one is linked.",
+      "skills": [
+        "wayfinder",
+        "to-tickets",
+        "codebase-design",
+        "prototype"
+      ],
+      "color": "blue"
+    },
+    {
+      "key": "tester",
+      "name": "tester",
+      "harness": {
+        "id": "claude-code",
+        "kind": "claude-code",
+        "label": "Claude Code"
+      },
+      "model": "claude-opus-5-5",
+      "effort": null,
+      "mode": null,
+      "speed": "off",
+      "fast": false,
+      "maxMode": false,
+      "instructions": "You are a recipe tester. Run the given recipe step by step, check that each step does what it says, and report pass or fail for each step, with the exact errors and suggested fixes.",
+      "skills": []
+    }
+  ],
+  "pipelines": [
+    {
+      "name": "bugfix",
+      "description": "Reproduce and root-cause a bug (human confirms the cause), fix it, review, draft PR, non-prod deploy and QA with a QA → Software Engineer retry loop, ending at human sign-off. One run per affected repo.",
+      "maxSteps": 18,
+      "graph": {
+        "steps": [
+          {
+            "id": "b76cdf43-44b2-47e6-bf6d-8d3e19dee3f9",
+            "name": "Support Engineer",
+            "instructions": "Reproduce the bug from the card with diagnosing-bugs against non-prod logs. Write .agent-artifacts/root-cause.md and a failing test that shows the bug. No fix.",
+            "agent": "support-engineer",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "1fd0a7c9-8cb7-42e7-b681-6d8666cf8936",
+            "name": "Confirm cause",
+            "type": "human",
+            "instructions": "Check root-cause.md and the failing test. Accept if the cause is right, or Return with what is wrong.",
+            "agent": null,
+            "position": {
+              "x": 300,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "b3ab53e6-07d3-4779-bd57-55baa9163287",
+            "name": "Software Engineer",
+            "instructions": "Make the failing test pass without changing other tests. If the review or test report sends work back, fix exactly what it lists.",
+            "agent": "software-engineer",
+            "position": {
+              "x": 600,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "ad82f576-6332-45fa-b03e-a14fe09fdd47",
+            "name": "Senior Engineer",
+            "instructions": "Review the fix against root-cause.md. Write .agent-artifacts/review.md; pass, or changes needed (next: Software Engineer).",
+            "agent": "senior-engineer",
+            "position": {
+              "x": 900,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "a9ba6b6b-d7cf-4ffc-8071-c61b9a6d61c0",
+            "name": "Release Engineer",
+            "instructions": "Open a draft PR from the repo template with the root cause and test evidence; link it on the card.",
+            "agent": "release-engineer",
+            "position": {
+              "x": 1200,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "23aedf3d-cdb4-4a18-a0ac-c38a3c6ed623",
+            "name": "DevOps Engineer",
+            "instructions": "Deploy the branch to non-prod with /deploy-nonprod. Never production.",
+            "agent": "devops-engineer",
+            "position": {
+              "x": 1500,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "5d4b98f5-c9ae-4e05-8e68-3c06cf5ee9db",
+            "name": "QA Engineer",
+            "instructions": "Run /smoke-test and rerun the original reproduction steps. PASS → next: \"pass\". FAIL → next: \"fail\" (attempt N of 3; after the 3rd failure set no next).",
+            "agent": "qa-engineer",
+            "position": {
+              "x": 1800,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "6cc6502f-6d04-4f1a-9505-89108f195d3e",
+            "name": "Sign-off",
+            "type": "human",
+            "instructions": "Review test-report.md and the PR. Accept to finish (you merge and release), or Return.",
+            "agent": null,
+            "position": {
+              "x": 2100,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          }
+        ],
+        "edges": [
+          {
+            "id": "cb786ae9-1394-4365-ae1e-460551452140",
+            "from": "b76cdf43-44b2-47e6-bf6d-8d3e19dee3f9",
+            "to": "1fd0a7c9-8cb7-42e7-b681-6d8666cf8936",
+            "label": ""
+          },
+          {
+            "id": "edb72c49-304f-4ec6-b35a-e85369d3ebc2",
+            "from": "1fd0a7c9-8cb7-42e7-b681-6d8666cf8936",
+            "to": "b3ab53e6-07d3-4779-bd57-55baa9163287",
+            "label": ""
+          },
+          {
+            "id": "3b89d9c3-d6bc-4786-bcc1-261c463dcb59",
+            "from": "b3ab53e6-07d3-4779-bd57-55baa9163287",
+            "to": "ad82f576-6332-45fa-b03e-a14fe09fdd47",
+            "label": ""
+          },
+          {
+            "id": "a2c97998-2072-4089-a92e-fd76b7d41bc3",
+            "from": "ad82f576-6332-45fa-b03e-a14fe09fdd47",
+            "to": "a9ba6b6b-d7cf-4ffc-8071-c61b9a6d61c0",
+            "label": ""
+          },
+          {
+            "id": "04d601f9-ebe4-4d22-bedd-c545bdf89f43",
+            "from": "a9ba6b6b-d7cf-4ffc-8071-c61b9a6d61c0",
+            "to": "23aedf3d-cdb4-4a18-a0ac-c38a3c6ed623",
+            "label": ""
+          },
+          {
+            "id": "2b3a50d6-b3e9-4873-bb81-de1bf0e0d1a3",
+            "from": "23aedf3d-cdb4-4a18-a0ac-c38a3c6ed623",
+            "to": "5d4b98f5-c9ae-4e05-8e68-3c06cf5ee9db",
+            "label": ""
+          },
+          {
+            "id": "cff24cc5-e11e-4cdb-872f-5126d1332499",
+            "from": "5d4b98f5-c9ae-4e05-8e68-3c06cf5ee9db",
+            "to": "6cc6502f-6d04-4f1a-9505-89108f195d3e",
+            "label": "pass"
+          },
+          {
+            "id": "274ce0f7-8e32-4c60-9a14-12117c230920",
+            "from": "5d4b98f5-c9ae-4e05-8e68-3c06cf5ee9db",
+            "to": "b3ab53e6-07d3-4779-bd57-55baa9163287",
+            "label": "fail"
+          }
+        ],
+        "startStepId": "b76cdf43-44b2-47e6-bf6d-8d3e19dee3f9"
+      }
+    },
+    {
+      "name": "deps",
+      "description": "Dependency or security upgrade in one repo: upgrade with changelog review, security confirms the CVE is closed, draft PR, non-prod deploy and QA. One run per repo; release repo by repo.",
+      "maxSteps": 7,
+      "graph": {
+        "steps": [
+          {
+            "id": "c7be488b-f7f1-4959-853e-2de28930ce5d",
+            "name": "Software Engineer",
+            "instructions": "Upgrade the dependency in this repo only. Read the changelogs for breaking changes and note them in build.md.",
+            "agent": "software-engineer",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "14f80e6f-66f9-4011-bde4-0161239e0eec",
+            "name": "Security Engineer",
+            "instructions": "Confirm with /security-gate that the CVE is closed and no new ones were added.",
+            "agent": "security-engineer",
+            "position": {
+              "x": 300,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "c2646107-2a22-4f58-a1f7-cd742471dec9",
+            "name": "Release Engineer",
+            "instructions": "Open the draft PR (one per repo) and link it on the card.",
+            "agent": "release-engineer",
+            "position": {
+              "x": 600,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "f338f9ad-268b-4ee1-b911-6d4f72f2268c",
+            "name": "DevOps Engineer",
+            "instructions": "Deploy to non-prod with /deploy-nonprod (batch with the other repos' runs if asked).",
+            "agent": "devops-engineer",
+            "position": {
+              "x": 900,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "c9f3edfc-ab0c-4a03-be6d-1402762ab21f",
+            "name": "QA Engineer",
+            "instructions": "Run /smoke-test against non-prod.",
+            "agent": "qa-engineer",
+            "position": {
+              "x": 1200,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          }
+        ],
+        "edges": [
+          {
+            "id": "acb6f07d-b4b5-4f0f-9344-f43045644094",
+            "from": "c7be488b-f7f1-4959-853e-2de28930ce5d",
+            "to": "14f80e6f-66f9-4011-bde4-0161239e0eec",
+            "label": ""
+          },
+          {
+            "id": "8e355eab-d8c9-4cae-a5b4-b1191133d651",
+            "from": "14f80e6f-66f9-4011-bde4-0161239e0eec",
+            "to": "c2646107-2a22-4f58-a1f7-cd742471dec9",
+            "label": ""
+          },
+          {
+            "id": "00b819e5-3662-4450-b49d-215d9dbaf979",
+            "from": "c2646107-2a22-4f58-a1f7-cd742471dec9",
+            "to": "f338f9ad-268b-4ee1-b911-6d4f72f2268c",
+            "label": ""
+          },
+          {
+            "id": "7f8e3dc1-2067-4397-92b1-eca8a1e1de47",
+            "from": "f338f9ad-268b-4ee1-b911-6d4f72f2268c",
+            "to": "c9f3edfc-ab0c-4a03-be6d-1402762ab21f",
+            "label": ""
+          }
+        ],
+        "startStepId": "c7be488b-f7f1-4959-853e-2de28930ce5d"
+      }
+    },
+    {
+      "name": "eval-change",
+      "description": "Data pipeline, ML model or prompt change: change, eval against the baseline in non-prod, human reviews the scorecard, review and draft PR.",
+      "maxSteps": 6,
+      "graph": {
+        "steps": [
+          {
+            "id": "d933c0d4-94f0-4549-ae57-bd4c5805ea5a",
+            "name": "Software Engineer",
+            "instructions": "Change the pipeline, model config or prompt version as the spec says.",
+            "agent": "software-engineer",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "96ce7f36-c321-466f-8b43-1715d367a9cc",
+            "name": "QA Engineer (eval)",
+            "instructions": "Run the eval in non-prod against the baseline (langfuse-scorecard for prompt/model comparisons; BigQuery checks for pipelines). Write the scorecard into test-report.md.",
+            "agent": "qa-engineer",
+            "position": {
+              "x": 300,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "114c99a6-5f60-4e09-a4e1-97544e2dafa9",
+            "name": "Scorecard review",
+            "type": "human",
+            "instructions": "Review the scorecard against the success metric. Accept to continue to review, or Return.",
+            "agent": null,
+            "position": {
+              "x": 600,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "69ed71f0-fd26-45ca-923f-10b1affb2eef",
+            "name": "Senior Engineer",
+            "instructions": "Review the change. Write review.md.",
+            "agent": "senior-engineer",
+            "position": {
+              "x": 900,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "d2ecc70f-10eb-4d15-a78b-20514c32ecb5",
+            "name": "Release Engineer",
+            "instructions": "Open the draft PR with the scorecard and link it on the card.",
+            "agent": "release-engineer",
+            "position": {
+              "x": 1200,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          }
+        ],
+        "edges": [
+          {
+            "id": "1fbe9061-87ac-47b3-aa6d-2512873fe408",
+            "from": "d933c0d4-94f0-4549-ae57-bd4c5805ea5a",
+            "to": "96ce7f36-c321-466f-8b43-1715d367a9cc",
+            "label": ""
+          },
+          {
+            "id": "91cf387b-bb4c-4eef-af65-1c8c5f8a213b",
+            "from": "96ce7f36-c321-466f-8b43-1715d367a9cc",
+            "to": "114c99a6-5f60-4e09-a4e1-97544e2dafa9",
+            "label": ""
+          },
+          {
+            "id": "bab3a024-ed29-4d05-9330-af642e777506",
+            "from": "114c99a6-5f60-4e09-a4e1-97544e2dafa9",
+            "to": "69ed71f0-fd26-45ca-923f-10b1affb2eef",
+            "label": ""
+          },
+          {
+            "id": "ebce08b0-520b-429b-ad5e-f5222583d32e",
+            "from": "69ed71f0-fd26-45ca-923f-10b1affb2eef",
+            "to": "d2ecc70f-10eb-4d15-a78b-20514c32ecb5",
+            "label": ""
+          }
+        ],
+        "startStepId": "d933c0d4-94f0-4549-ae57-bd4c5805ea5a"
+      }
+    },
+    {
+      "name": "feature",
+      "description": "Build, review, draft PR, non-prod deploy and QA for one affected repo, with a QA → Software Engineer retry loop (about 3 attempts) and human gates at PR review and test sign-off. Launch one run per affected repo after the shape plan is approved.",
+      "maxSteps": 20,
+      "graph": {
+        "steps": [
+          {
+            "id": "785e8455-d151-4313-9da2-dabb664d3922",
+            "name": "Software Engineer",
+            "instructions": "Implement this repo's tickets from spec.md and plan.md with tdd on the feature branch. If the review or test report sends work back, fix exactly what it lists.",
+            "agent": "software-engineer",
+            "position": {
+              "x": 0,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "all",
+            "join": "any"
+          },
+          {
+            "id": "cd85a562-20a3-4674-bdbf-f50c3cdd1a49",
+            "name": "Senior Engineer",
+            "instructions": "Review the branch diff against spec.md and plan.md. Write .agent-artifacts/review.md; pass, or changes needed with file:line findings.",
+            "agent": "senior-engineer",
+            "position": {
+              "x": 300,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "dc142786-43af-4c7c-8d87-62be9abf0ab5",
+            "name": "Security Engineer",
+            "instructions": "Run /security-gate on the branch diff. Write .agent-artifacts/security.md; PASS or BLOCK.",
+            "agent": "security-engineer",
+            "position": {
+              "x": 300,
+              "y": 360
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "5f0e6a97-01aa-4938-b2a0-f354f2184d1d",
+            "name": "Release Engineer",
+            "instructions": "Only if review.md passes and security.md is PASS: open a draft PR from the repo template, cross-link related PRs, link it on the card. Otherwise stop and say what blocks it.",
+            "agent": "release-engineer",
+            "position": {
+              "x": 600,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "all"
+          },
+          {
+            "id": "5e981622-534f-40b1-8ede-1c473e6f23ca",
+            "name": "PR review",
+            "type": "human",
+            "instructions": "Review the draft PR. Accept to deploy it to non-prod, or Return with changes.",
+            "agent": null,
+            "position": {
+              "x": 900,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "8473fa1a-2dba-4932-8261-047730a8ef23",
+            "name": "DevOps Engineer",
+            "instructions": "Deploy the branch to the non-prod environment named on the card (rd1/rd2/rd3/rdstg/staging) with /deploy-nonprod. Never production.",
+            "agent": "devops-engineer",
+            "position": {
+              "x": 1200,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "fdf85fc5-2155-405f-8f09-938e958b839c",
+            "name": "QA Engineer",
+            "instructions": "Run /smoke-test against the non-prod deploy and check every acceptance criterion. PASS → next: \"pass\". FAIL → next: \"fail\" with the report (attempt N of 3; after the 3rd failure set no next).",
+            "agent": "qa-engineer",
+            "position": {
+              "x": 1500,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "cdca641b-724f-427e-9158-f6268f0386bf",
+            "name": "Test sign-off",
+            "type": "human",
+            "instructions": "Review test-report.md. Accept to prepare the release, or Return with what is missing.",
+            "agent": null,
+            "position": {
+              "x": 1800,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "d6b0b26d-c00d-4db5-b98a-b75f858cdfd9",
+            "name": "Release Manager",
+            "instructions": "Write .agent-artifacts/release.md with /release-notes: changelog, production checklist, rollback plan. A human merges and releases.",
+            "agent": "release-manager",
+            "position": {
+              "x": 2100,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          }
+        ],
+        "edges": [
+          {
+            "id": "58b8f636-5b9f-49bb-8736-4ddd5402a769",
+            "from": "785e8455-d151-4313-9da2-dabb664d3922",
+            "to": "cd85a562-20a3-4674-bdbf-f50c3cdd1a49",
+            "label": ""
+          },
+          {
+            "id": "d35e99ba-7923-4963-8d81-af23461e054c",
+            "from": "785e8455-d151-4313-9da2-dabb664d3922",
+            "to": "dc142786-43af-4c7c-8d87-62be9abf0ab5",
+            "label": ""
+          },
+          {
+            "id": "c47e1cce-4a4a-4b20-bf4a-391c1e6579ee",
+            "from": "cd85a562-20a3-4674-bdbf-f50c3cdd1a49",
+            "to": "5f0e6a97-01aa-4938-b2a0-f354f2184d1d",
+            "label": ""
+          },
+          {
+            "id": "11f46690-afc0-402b-b5b5-70c4cd253b6e",
+            "from": "dc142786-43af-4c7c-8d87-62be9abf0ab5",
+            "to": "5f0e6a97-01aa-4938-b2a0-f354f2184d1d",
+            "label": ""
+          },
+          {
+            "id": "125b8444-c2ff-460d-abc6-e322cd8ed51a",
+            "from": "5f0e6a97-01aa-4938-b2a0-f354f2184d1d",
+            "to": "5e981622-534f-40b1-8ede-1c473e6f23ca",
+            "label": ""
+          },
+          {
+            "id": "ba21cf18-a16c-4909-85b2-234c446f4569",
+            "from": "5e981622-534f-40b1-8ede-1c473e6f23ca",
+            "to": "8473fa1a-2dba-4932-8261-047730a8ef23",
+            "label": ""
+          },
+          {
+            "id": "aabc9d82-a788-4ef6-856c-7858e8c19213",
+            "from": "8473fa1a-2dba-4932-8261-047730a8ef23",
+            "to": "fdf85fc5-2155-405f-8f09-938e958b839c",
+            "label": ""
+          },
+          {
+            "id": "249e956b-b853-4e21-8670-1d7ecee36007",
+            "from": "fdf85fc5-2155-405f-8f09-938e958b839c",
+            "to": "cdca641b-724f-427e-9158-f6268f0386bf",
+            "label": "pass"
+          },
+          {
+            "id": "d514d91c-95ea-4b66-a5ff-94025c0b15b2",
+            "from": "fdf85fc5-2155-405f-8f09-938e958b839c",
+            "to": "785e8455-d151-4313-9da2-dabb664d3922",
+            "label": "fail"
+          },
+          {
+            "id": "04362e01-1bea-4ea6-bd07-54d7a96d2b07",
+            "from": "cdca641b-724f-427e-9158-f6268f0386bf",
+            "to": "d6b0b26d-c00d-4db5-b98a-b75f858cdfd9",
+            "label": ""
+          }
+        ],
+        "startStepId": "785e8455-d151-4313-9da2-dabb664d3922"
+      }
+    },
+    {
+      "name": "hotfix",
+      "description": "Production incident: the on-call engineer gates every stage. Smallest change that stops the impact, reviewed by Senior and Security in parallel, draft PR, human release. The real fix becomes a follow-up bug card.",
+      "maxSteps": 8,
+      "graph": {
+        "steps": [
+          {
+            "id": "e9a18355-a0b1-4b36-a0ff-23b31373301e",
+            "name": "Support Engineer",
+            "instructions": "Work only from logs and data the on-call engineer supplied, or non-prod copies. Write root-cause.md and a failing test; propose the smallest change that stops the impact.",
+            "agent": "support-engineer",
+            "position": {
+              "x": 0,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "3ca74a39-4b7c-4e40-a076-345788f9553b",
+            "name": "On-call: confirm cause",
+            "type": "human",
+            "instructions": "On-call engineer: confirm the cause and the proposed minimal change, or Return.",
+            "agent": null,
+            "position": {
+              "x": 300,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "002463d8-e990-415f-bd59-43a9f6472efe",
+            "name": "Software Engineer",
+            "instructions": "Make the smallest change that stops the impact and passes the failing test. Nothing else; note the real fix as a follow-up.",
+            "agent": "software-engineer",
+            "position": {
+              "x": 600,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "82c64582-01fa-46b6-ad99-487e33a47a0b",
+            "name": "On-call: approve change",
+            "type": "human",
+            "instructions": "On-call engineer: review the change before review. Accept sends it to Senior and Security review in parallel.",
+            "agent": null,
+            "position": {
+              "x": 900,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "all",
+            "join": "any"
+          },
+          {
+            "id": "2f96d121-6335-4373-a0af-5db5c22c49ee",
+            "name": "Senior Engineer",
+            "instructions": "Review the hotfix diff; it must be minimal and correct. Write review.md.",
+            "agent": "senior-engineer",
+            "position": {
+              "x": 1200,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "e8705939-662b-4830-a476-1c7bc9677978",
+            "name": "Security Engineer",
+            "instructions": "Run /security-gate on the hotfix diff. Write security.md.",
+            "agent": "security-engineer",
+            "position": {
+              "x": 1200,
+              "y": 360
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "190c369b-f4d1-4ab8-a839-9ffdb5b47076",
+            "name": "Release Engineer",
+            "instructions": "If review and security pass, open a draft PR marked as a hotfix and link it on the card.",
+            "agent": "release-engineer",
+            "position": {
+              "x": 1500,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "all"
+          },
+          {
+            "id": "df138c58-1cbb-4812-9850-75d51784e728",
+            "name": "On-call: release",
+            "type": "human",
+            "instructions": "On-call engineer: merge and release to production yourself, then Accept. Create the follow-up bug card for the real fix.",
+            "agent": null,
+            "position": {
+              "x": 1800,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          }
+        ],
+        "edges": [
+          {
+            "id": "1b48a7ba-697f-4534-8559-0a41e775f16c",
+            "from": "e9a18355-a0b1-4b36-a0ff-23b31373301e",
+            "to": "3ca74a39-4b7c-4e40-a076-345788f9553b",
+            "label": ""
+          },
+          {
+            "id": "04005c74-99f9-4a08-ba85-90c1e26f65a8",
+            "from": "3ca74a39-4b7c-4e40-a076-345788f9553b",
+            "to": "002463d8-e990-415f-bd59-43a9f6472efe",
+            "label": ""
+          },
+          {
+            "id": "ae0bd074-505f-43eb-93d4-80f869c44e2a",
+            "from": "002463d8-e990-415f-bd59-43a9f6472efe",
+            "to": "82c64582-01fa-46b6-ad99-487e33a47a0b",
+            "label": ""
+          },
+          {
+            "id": "80f81f44-b9b6-420e-b67a-ffd504b29b99",
+            "from": "82c64582-01fa-46b6-ad99-487e33a47a0b",
+            "to": "2f96d121-6335-4373-a0af-5db5c22c49ee",
+            "label": ""
+          },
+          {
+            "id": "3fc6ac74-4275-4ef8-96c0-69c14840039b",
+            "from": "82c64582-01fa-46b6-ad99-487e33a47a0b",
+            "to": "e8705939-662b-4830-a476-1c7bc9677978",
+            "label": ""
+          },
+          {
+            "id": "7d8affd3-82e5-49d3-ae36-c4a82adae50b",
+            "from": "2f96d121-6335-4373-a0af-5db5c22c49ee",
+            "to": "190c369b-f4d1-4ab8-a839-9ffdb5b47076",
+            "label": ""
+          },
+          {
+            "id": "60d19068-8c0b-4075-8059-325c583006cb",
+            "from": "e8705939-662b-4830-a476-1c7bc9677978",
+            "to": "190c369b-f4d1-4ab8-a839-9ffdb5b47076",
+            "label": ""
+          },
+          {
+            "id": "e7fdb4fb-a2f8-4d37-972c-0f61dc605019",
+            "from": "190c369b-f4d1-4ab8-a839-9ffdb5b47076",
+            "to": "df138c58-1cbb-4812-9850-75d51784e728",
+            "label": ""
+          }
+        ],
+        "startStepId": "e9a18355-a0b1-4b36-a0ff-23b31373301e"
+      }
+    },
+    {
+      "name": "infra",
+      "description": "IaC change: plan and rollback, IaC edit in a branch, security check of every IAM/network/encryption diff, human reviews the IaC diff, draft PR, non-prod plan/apply and QA. A human applies to production.",
+      "maxSteps": 8,
+      "graph": {
+        "steps": [
+          {
+            "id": "657f7f24-f3e2-48e3-b89e-259d50fba357",
+            "name": "Tech Lead",
+            "instructions": "Write the infra change and its rollback in plan.md.",
+            "agent": "tech-lead",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "ffb26af7-ed75-4016-b778-9601ffcbf18d",
+            "name": "Software Engineer",
+            "instructions": "Edit the IaC in the feature branch only. No applies.",
+            "agent": "software-engineer",
+            "position": {
+              "x": 300,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "b9442dc5-2983-4b7d-aab1-43a724a7e6b8",
+            "name": "Security Engineer",
+            "instructions": "Check every IAM, network and encryption diff with /security-gate; flag any permission increase for a human.",
+            "agent": "security-engineer",
+            "position": {
+              "x": 600,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "2c4579a1-d9d0-41c0-a7ea-f641e0c99f60",
+            "name": "IaC diff review",
+            "type": "human",
+            "instructions": "Review the IaC diff and security.md. Accept to continue, or Return.",
+            "agent": null,
+            "position": {
+              "x": 900,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "357d2bfe-5c79-4931-b792-5e382b5f4181",
+            "name": "Release Engineer",
+            "instructions": "Open the draft PR and link it on the card.",
+            "agent": "release-engineer",
+            "position": {
+              "x": 1200,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "2b9a682c-5e0f-4ac2-985e-312a1642827e",
+            "name": "DevOps Engineer (non-prod)",
+            "instructions": "Run plan/apply in non-prod only. Never production; a human applies to production.",
+            "agent": "devops-engineer",
+            "position": {
+              "x": 1500,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "58197691-6857-4c0d-8b50-06c4aa50d3eb",
+            "name": "QA Engineer",
+            "instructions": "Verify the non-prod infra change (resources exist, services healthy).",
+            "agent": "qa-engineer",
+            "position": {
+              "x": 1800,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          }
+        ],
+        "edges": [
+          {
+            "id": "f5d3ba99-4444-4f4a-a2ed-a47fb70df6e9",
+            "from": "657f7f24-f3e2-48e3-b89e-259d50fba357",
+            "to": "ffb26af7-ed75-4016-b778-9601ffcbf18d",
+            "label": ""
+          },
+          {
+            "id": "557c79b8-bdd3-4ae3-a37d-a622708e4a18",
+            "from": "ffb26af7-ed75-4016-b778-9601ffcbf18d",
+            "to": "b9442dc5-2983-4b7d-aab1-43a724a7e6b8",
+            "label": ""
+          },
+          {
+            "id": "9190fdd2-56ca-42c3-aa8a-0773bf73700b",
+            "from": "b9442dc5-2983-4b7d-aab1-43a724a7e6b8",
+            "to": "2c4579a1-d9d0-41c0-a7ea-f641e0c99f60",
+            "label": ""
+          },
+          {
+            "id": "2a9fecaa-f5d2-4959-b751-03389cefac75",
+            "from": "2c4579a1-d9d0-41c0-a7ea-f641e0c99f60",
+            "to": "357d2bfe-5c79-4931-b792-5e382b5f4181",
+            "label": ""
+          },
+          {
+            "id": "114d8385-87db-41e0-88e2-034aa4571abc",
+            "from": "357d2bfe-5c79-4931-b792-5e382b5f4181",
+            "to": "2b9a682c-5e0f-4ac2-985e-312a1642827e",
+            "label": ""
+          },
+          {
+            "id": "a2dda344-e1a8-4d2d-bfd9-85749ae0953b",
+            "from": "2b9a682c-5e0f-4ac2-985e-312a1642827e",
+            "to": "58197691-6857-4c0d-8b50-06c4aa50d3eb",
+            "label": ""
+          }
+        ],
+        "startStepId": "657f7f24-f3e2-48e3-b89e-259d50fba357"
+      }
+    },
+    {
+      "name": "peer-review",
+      "description": "Peer-review someone else's PR: score it (CRAP metric per changed function; findings graded Must fix / Minor / Note), a human approves the scorecard, then one PR comment is posted. Never approves, requests changes or merges. Run from the PR's repo with the PR URL in the task prompt.",
+      "maxSteps": 3,
+      "graph": {
+        "steps": [
+          {
+            "id": "bfa6ca94-5b4d-4461-b409-109e3881fdc8",
+            "name": "Score PR",
+            "instructions": "Review the PR named in the task with /pr-scorecard. Write .agent-artifacts/peer-review-<number>.md with the CRAP table and the Must fix / Minor / Note findings. Do not post anything.",
+            "agent": "peer-reviewer",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "d60e3c56-5f49-403f-a511-32f2ffa5f8b7",
+            "name": "Approve review",
+            "type": "human",
+            "instructions": "Read the scorecard. Accept to post it as one PR comment, or Return with what to change (the reviewer rescores).",
+            "agent": null,
+            "position": {
+              "x": 300,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "d0f9dc58-89c9-4b9a-9b10-d12cad0ffc80",
+            "name": "Post review",
+            "instructions": "A human approved the scorecard. Post it once as a single PR comment with gh pr comment --body-file (never approve, request changes or merge) and report the comment URL.",
+            "agent": "peer-reviewer",
+            "position": {
+              "x": 600,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          }
+        ],
+        "edges": [
+          {
+            "id": "ac9bdb58-56ae-4b6d-b3e1-3729259ada2f",
+            "from": "bfa6ca94-5b4d-4461-b409-109e3881fdc8",
+            "to": "d60e3c56-5f49-403f-a511-32f2ffa5f8b7",
+            "label": ""
+          },
+          {
+            "id": "b8ba7540-24d1-4b82-8fc8-dbe9256e45b4",
+            "from": "d60e3c56-5f49-403f-a511-32f2ffa5f8b7",
+            "to": "d0f9dc58-89c9-4b9a-9b10-d12cad0ffc80",
+            "label": ""
+          }
+        ],
+        "startStepId": "bfa6ca94-5b4d-4461-b409-109e3881fdc8"
+      }
+    },
+    {
+      "name": "refactor",
+      "description": "Tech debt: find a deepening opportunity, plan tracer-bullet tickets (human approves), characterisation tests then refactor with behaviour unchanged, review, PR, non-prod comparison.",
+      "maxSteps": 10,
+      "graph": {
+        "steps": [
+          {
+            "id": "5d9ea5a5-9205-4f3e-badb-86d5e503034e",
+            "name": "Solutions Architect",
+            "instructions": "Run improve-codebase-architecture and /blast-radius. List the deepening opportunities in repo-map.md.",
+            "agent": "solutions-architect",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "715ea6d0-e1c3-4147-b383-c78da824e95c",
+            "name": "Tech Lead",
+            "instructions": "Pick one deepening opportunity and write tracer-bullet tickets with to-tickets in plan.md.",
+            "agent": "tech-lead",
+            "position": {
+              "x": 300,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "0f00a171-8ea8-49cd-b380-aec05bba545d",
+            "name": "Approve plan",
+            "type": "human",
+            "instructions": "Approve the chosen refactor and tickets, or Return.",
+            "agent": null,
+            "position": {
+              "x": 600,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "6a264612-99e1-4f5d-84a7-cb1eca4aeb22",
+            "name": "Software Engineer",
+            "instructions": "Add characterisation tests first, then refactor with behaviour unchanged.",
+            "agent": "software-engineer",
+            "position": {
+              "x": 900,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "463a0328-0f5c-47d2-a761-0f2d44bd019f",
+            "name": "Senior Engineer",
+            "instructions": "Confirm there is no change in behaviour. Write review.md.",
+            "agent": "senior-engineer",
+            "position": {
+              "x": 1200,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "c664114c-11f7-43df-9a91-4c531c8415fd",
+            "name": "Release Engineer",
+            "instructions": "Open the draft PR and link it on the card.",
+            "agent": "release-engineer",
+            "position": {
+              "x": 1500,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "c7a17a58-79ff-45f0-8717-4b1391406e53",
+            "name": "DevOps Engineer",
+            "instructions": "Deploy to non-prod with /deploy-nonprod.",
+            "agent": "devops-engineer",
+            "position": {
+              "x": 1800,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "3ecd8f74-adef-4200-96cc-9382e399ac8a",
+            "name": "QA Engineer",
+            "instructions": "Compare non-prod results before and after the refactor; any behaviour change is a FAIL.",
+            "agent": "qa-engineer",
+            "position": {
+              "x": 2100,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          }
+        ],
+        "edges": [
+          {
+            "id": "2b6368f8-c7cb-47fb-bb45-1d3b3946db0b",
+            "from": "5d9ea5a5-9205-4f3e-badb-86d5e503034e",
+            "to": "715ea6d0-e1c3-4147-b383-c78da824e95c",
+            "label": ""
+          },
+          {
+            "id": "e164cbc2-38ef-4e5b-aa12-57cb6f997141",
+            "from": "715ea6d0-e1c3-4147-b383-c78da824e95c",
+            "to": "0f00a171-8ea8-49cd-b380-aec05bba545d",
+            "label": ""
+          },
+          {
+            "id": "3787f28f-d574-4567-b07f-eeb92e500c9e",
+            "from": "0f00a171-8ea8-49cd-b380-aec05bba545d",
+            "to": "6a264612-99e1-4f5d-84a7-cb1eca4aeb22",
+            "label": ""
+          },
+          {
+            "id": "4e0609bd-5157-4d95-bfe8-f8ea2593053d",
+            "from": "6a264612-99e1-4f5d-84a7-cb1eca4aeb22",
+            "to": "463a0328-0f5c-47d2-a761-0f2d44bd019f",
+            "label": ""
+          },
+          {
+            "id": "85806d0d-1dac-4927-977e-d97901dc25a8",
+            "from": "463a0328-0f5c-47d2-a761-0f2d44bd019f",
+            "to": "c664114c-11f7-43df-9a91-4c531c8415fd",
+            "label": ""
+          },
+          {
+            "id": "6406113f-bd0c-4d10-b617-8d8664580f41",
+            "from": "c664114c-11f7-43df-9a91-4c531c8415fd",
+            "to": "c7a17a58-79ff-45f0-8717-4b1391406e53",
+            "label": ""
+          },
+          {
+            "id": "756c24b8-d62e-4698-841a-578dfba7b45c",
+            "from": "c7a17a58-79ff-45f0-8717-4b1391406e53",
+            "to": "3ecd8f74-adef-4200-96cc-9382e399ac8a",
+            "label": ""
+          }
+        ],
+        "startStepId": "5d9ea5a5-9205-4f3e-badb-86d5e503034e"
+      }
+    },
+    {
+      "name": "scaffold",
+      "description": "New service or repo: template choice and ADR approved by a human, skeleton generated, hardened, draft PR, non-prod deploy and a health check.",
+      "maxSteps": 8,
+      "graph": {
+        "steps": [
+          {
+            "id": "a7f49b89-9e70-48a3-8636-b21e80d91fe6",
+            "name": "Tech Lead",
+            "instructions": "From the spec (purpose, interfaces, data, owner, SLOs), pick the approved template (e.g. Lambda + SQS, container service, data pipeline) and record the decisions in an ADR.",
+            "agent": "tech-lead",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "2c6f1efb-2e14-4147-9f29-17b8783e8acc",
+            "name": "Approve template",
+            "type": "human",
+            "instructions": "Approve the template and ADR, or Return with changes.",
+            "agent": null,
+            "position": {
+              "x": 300,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "ec97cfea-91c6-471b-9c90-8db27b4e8500",
+            "name": "Software Engineer",
+            "instructions": "Generate the skeleton: CI pipeline, IaC for non-prod, logging, health check, one passing test, README. Then run setup-matt-pocock-skills and write AGENTS.md with writing-for-agents.",
+            "agent": "software-engineer",
+            "position": {
+              "x": 600,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "cf8c9591-7495-4a95-824d-5e5e0709cfa7",
+            "name": "Security Engineer",
+            "instructions": "Run /security-gate: IAM least privilege, secret handling, dependency pins.",
+            "agent": "security-engineer",
+            "position": {
+              "x": 900,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "aa178e6b-3625-4ad9-a5ac-646b13eeff9d",
+            "name": "Release Engineer",
+            "instructions": "Open the draft PR and link it on the card.",
+            "agent": "release-engineer",
+            "position": {
+              "x": 1200,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "d5f1ffa0-5e32-41ae-9de6-9b819b78152d",
+            "name": "DevOps Engineer",
+            "instructions": "Deploy to an rd- environment with /deploy-nonprod.",
+            "agent": "devops-engineer",
+            "position": {
+              "x": 1500,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "29c9348b-11b1-45e6-8fb6-771d6bef0bd1",
+            "name": "QA Engineer",
+            "instructions": "Hit the health check and run the one test against non-prod. Then ask the Solutions Architect (via the card) to add the repo to the repo-map catalogue.",
+            "agent": "qa-engineer",
+            "position": {
+              "x": 1800,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          }
+        ],
+        "edges": [
+          {
+            "id": "fc504b49-e010-41c9-ac5a-0771805cbc67",
+            "from": "a7f49b89-9e70-48a3-8636-b21e80d91fe6",
+            "to": "2c6f1efb-2e14-4147-9f29-17b8783e8acc",
+            "label": ""
+          },
+          {
+            "id": "63ad945f-3b7e-4724-9b56-eb9efc9812d2",
+            "from": "2c6f1efb-2e14-4147-9f29-17b8783e8acc",
+            "to": "ec97cfea-91c6-471b-9c90-8db27b4e8500",
+            "label": ""
+          },
+          {
+            "id": "8dcfe128-2de0-4544-a3fc-b67a3cdff0d6",
+            "from": "ec97cfea-91c6-471b-9c90-8db27b4e8500",
+            "to": "cf8c9591-7495-4a95-824d-5e5e0709cfa7",
+            "label": ""
+          },
+          {
+            "id": "86523ada-9da3-4bc3-8e3c-fdec86780df7",
+            "from": "cf8c9591-7495-4a95-824d-5e5e0709cfa7",
+            "to": "aa178e6b-3625-4ad9-a5ac-646b13eeff9d",
+            "label": ""
+          },
+          {
+            "id": "d32ff16e-c482-4376-9b02-85416268ef44",
+            "from": "aa178e6b-3625-4ad9-a5ac-646b13eeff9d",
+            "to": "d5f1ffa0-5e32-41ae-9de6-9b819b78152d",
+            "label": ""
+          },
+          {
+            "id": "4e14ce7e-8d1a-4405-9fd6-b6ae0d63991b",
+            "from": "d5f1ffa0-5e32-41ae-9de6-9b819b78152d",
+            "to": "29c9348b-11b1-45e6-8fb6-771d6bef0bd1",
+            "label": ""
+          }
+        ],
+        "startStepId": "a7f49b89-9e70-48a3-8636-b21e80d91fe6"
+      }
+    },
+    {
+      "name": "shape",
+      "description": "Idea → spec → repo map → ordered plan, ending at a human plan approval. Run per card from the repo that holds the specs (or any affected repo).",
+      "maxSteps": 6,
+      "graph": {
+        "steps": [
+          {
+            "id": "6b8e26b3-034e-4ebe-967f-83ca960bb359",
+            "name": "Product Owner",
+            "instructions": "Turn the card's idea into .agent-artifacts/spec.md: goal, numbered acceptance criteria, non-goals. Grill until there are no open branches; route decisions only someone else can make through to-questionnaire.",
+            "agent": "product-owner",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "ab9de342-1943-4ccd-9533-a46981d0bb91",
+            "name": "Solutions Architect",
+            "instructions": "From spec.md, write .agent-artifacts/repo-map.md with /repo-map and /blast-radius. Size the change S/M/L; size L must go to wayfinder first.",
+            "agent": "solutions-architect",
+            "position": {
+              "x": 300,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "d0890fec-0e3a-47fd-9e8f-5ca9867a4334",
+            "name": "Tech Lead",
+            "instructions": "Write .agent-artifacts/plan.md: tracer-bullet tickets per repo with to-tickets, ordered contracts/schemas first and consumers last. Add a checklist per repo on the card.",
+            "agent": "tech-lead",
+            "position": {
+              "x": 600,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "98493452-d254-40b2-9d5c-654c69a61bc3",
+            "name": "Approve plan",
+            "type": "human",
+            "instructions": "Review spec.md, repo-map.md and plan.md. Accept to approve the plan (then launch one feature run per affected repo), or Return with what to change.",
+            "agent": null,
+            "position": {
+              "x": 900,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          }
+        ],
+        "edges": [
+          {
+            "id": "0f37e613-9d50-46be-8e3e-88db781dd256",
+            "from": "6b8e26b3-034e-4ebe-967f-83ca960bb359",
+            "to": "ab9de342-1943-4ccd-9533-a46981d0bb91",
+            "label": ""
+          },
+          {
+            "id": "156116fc-449c-42e9-8b9a-bea1d27123cc",
+            "from": "ab9de342-1943-4ccd-9533-a46981d0bb91",
+            "to": "d0890fec-0e3a-47fd-9e8f-5ca9867a4334",
+            "label": ""
+          },
+          {
+            "id": "fa029333-638d-4f1f-9b1a-2e9b5574e259",
+            "from": "d0890fec-0e3a-47fd-9e8f-5ca9867a4334",
+            "to": "98493452-d254-40b2-9d5c-654c69a61bc3",
+            "label": ""
+          }
+        ],
+        "startStepId": "6b8e26b3-034e-4ebe-967f-83ca960bb359"
+      }
+    },
+    {
+      "name": "spike",
+      "description": "Research a question inside a time box and build a throwaway prototype; a human decides from the findings note.",
+      "maxSteps": 4,
+      "graph": {
+        "steps": [
+          {
+            "id": "580f2592-e531-4798-9480-1bb9a98ec666",
+            "name": "Solutions Architect",
+            "instructions": "Answer the card's question from primary sources with research; write a cited findings note in .agent-artifacts/findings.md.",
+            "agent": "solutions-architect",
+            "position": {
+              "x": 0,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "187569e9-f828-477d-95df-9bac993550c8",
+            "name": "Tech Lead (prototype)",
+            "instructions": "Build a throwaway prototype on a branch that is never merged. Add a recommendation to findings.md; if the answer is \"build it\", draft a spec with to-spec.",
+            "agent": "tech-lead",
+            "position": {
+              "x": 300,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "825668cf-4663-4419-9282-9dadf99ddc74",
+            "name": "Decide",
+            "type": "human",
+            "instructions": "Read findings.md and decide. Accept to close the spike, or Return with more questions.",
+            "agent": null,
+            "position": {
+              "x": 600,
+              "y": 0
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          }
+        ],
+        "edges": [
+          {
+            "id": "bcb17985-023f-440b-856f-9cd20e86336d",
+            "from": "580f2592-e531-4798-9480-1bb9a98ec666",
+            "to": "187569e9-f828-477d-95df-9bac993550c8",
+            "label": ""
+          },
+          {
+            "id": "a6413514-0210-493a-a975-dd10e2739cdb",
+            "from": "187569e9-f828-477d-95df-9bac993550c8",
+            "to": "825668cf-4663-4419-9282-9dadf99ddc74",
+            "label": ""
+          }
+        ],
+        "startStepId": "580f2592-e531-4798-9480-1bb9a98ec666"
+      }
+    }
+  ]
+}

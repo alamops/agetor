@@ -127,7 +127,7 @@ describe("toast copy", () => {
   });
 
   test("sessions-found copy", () => {
-    expect(opencodeSessionsFoundText(1)).toBe("1 OpenCode session found outside Agetor — Review");
-    expect(opencodeSessionsFoundText(3)).toBe("3 OpenCode sessions found outside Agetor — Review");
+    expect(opencodeSessionsFoundText(1)).toBe("1 OpenCode session found outside Agent Arena — Review");
+    expect(opencodeSessionsFoundText(3)).toBe("3 OpenCode sessions found outside Agent Arena — Review");
   });
 });

@@ -9,7 +9,7 @@ import { startGitHubStub, type GitHubStub, type StubRoute } from "./github-stub"
 import { harnessStatus, pickHarness } from "./launch-helpers";
 
 /**
- * E2E coverage for the "Resolve with Agetor" dialog
+ * E2E coverage for the "Resolve with Agent Arena" dialog
  * (`src/mainview/components/kanban/ResolveConflictsDialog.tsx`), added by
  * docs/plans/issue-pr-modal-worktree-composer-parity.md to share the New
  * Task left panel's prompt composer (`PromptComposer.tsx`: `/` autocomplete,
@@ -22,7 +22,7 @@ import { harnessStatus, pickHarness } from "./launch-helpers";
  * and ignores `baseRef` on.
  *
  * The dialog is reachable only through the PR detail view's "Resolve with
- * Agetor" button, which `GitHubDialog.tsx`'s `canResolveConflicts` gates on
+ * Agent Arena" button, which `GitHubDialog.tsx`'s `canResolveConflicts` gates on
  * (all of): GitHub provider, `item.state === "open"`, a fetched
  * `mergeability` verdict, `mergeability.mergeableState === "dirty"`,
  * `!mergeability.crossRepo` (head repo === base repo, case-insensitively),
@@ -222,7 +222,7 @@ async function openGitDialog(page: Page): Promise<Locator> {
   return dialog;
 }
 
-/** Opens the PR detail page and its "Resolve with Agetor" dialog, waiting for
+/** Opens the PR detail page and its "Resolve with Agent Arena" dialog, waiting for
  *  the seeded prompt. Locators in the tests below are scoped to the returned
  *  `resolve-conflicts-dialog` — two `role=dialog`s are stacked underneath.
  *  The caller runs `gotoApp` first. Tolerates a GitHubDialog that reopens on
@@ -234,7 +234,7 @@ async function openResolveConflictsDialog(page: Page): Promise<Locator> {
   await expect(gitDialog).toBeVisible();
 
   const projectSelect = gitDialog.getByRole("combobox", { name: "Project" });
-  const resolveButton = gitDialog.getByRole("button", { name: "Resolve with Agetor", exact: true });
+  const resolveButton = gitDialog.getByRole("button", { name: "Resolve with Agent Arena", exact: true });
   await expect(projectSelect.or(resolveButton).first()).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
   if (await projectSelect.isVisible()) {
@@ -430,7 +430,7 @@ test.afterAll(async ({ backend }) => {
   await rm(projectDir, { recursive: true, force: true });
 });
 
-test.describe("Resolve with Agetor dialog", () => {
+test.describe("Resolve with Agent Arena dialog", () => {
   test("locked worktree row + shared composer + create-on-existing-branch, and the branch survives task deletion", async ({
     page,
     request,
@@ -447,7 +447,7 @@ test.describe("Resolve with Agetor dialog", () => {
 
     await expect(gitDialog.getByText(PR_TITLE, { exact: true })).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
-    const resolveButton = gitDialog.getByRole("button", { name: "Resolve with Agetor", exact: true });
+    const resolveButton = gitDialog.getByRole("button", { name: "Resolve with Agent Arena", exact: true });
     await expect(resolveButton).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     await resolveButton.click();
 
@@ -791,7 +791,7 @@ test.describe("Resolve with Agetor dialog", () => {
     await expect(projectSelect).toBeVisible({ timeout: CONVERGE_TIMEOUT });
     if ((await projectSelect.inputValue()) !== projectDir) await projectSelect.selectOption({ value: projectDir });
     await gitDialog.getByRole("button", { name: `#${PR_NUMBER} ${PR_TITLE}` }).click();
-    const resolveButton = gitDialog.getByRole("button", { name: "Resolve with Agetor", exact: true });
+    const resolveButton = gitDialog.getByRole("button", { name: "Resolve with Agent Arena", exact: true });
     await expect(resolveButton).toBeVisible({ timeout: CONVERGE_TIMEOUT });
 
     // The dialog fetches the harnesses itself when it opens; fail that one request.

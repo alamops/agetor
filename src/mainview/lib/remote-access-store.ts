@@ -24,7 +24,7 @@ export function macNameProblem(raw: string): string | null {
 }
 
 const TRUST_TEXT: Record<Exclude<RemoteTrustState, "trusted">, string> = {
-  "bad-signature": "its entry does not verify, so Agetor ignores it",
+  "bad-signature": "its entry does not verify, so Agent Arena ignores it",
   revoked: "revoked",
   status: "not active",
 };

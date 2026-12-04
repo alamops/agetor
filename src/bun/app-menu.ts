@@ -15,6 +15,7 @@
  *
  * Kept free of any `electrobun` import so a unit test can load it.
  */
+import { APP_NAME } from "../shared/app-name.ts";
 import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { APP_MENU_ACTIONS, type AppEvent, type AppMenuAction } from "../shared/types.ts";
 
@@ -34,7 +35,7 @@ export function buildAppMenu(opts: { companion?: boolean } = {}): MenuItem[] {
   const companion = opts.companion ?? COMPANION_ENABLED;
   return [
     {
-      label: "Agetor",
+      label: APP_NAME,
       submenu: [
         { role: "about" },
         { type: "separator" },
@@ -51,7 +52,7 @@ export function buildAppMenu(opts: { companion?: boolean } = {}): MenuItem[] {
         { role: "quit", accelerator: "Cmd+Q" },
         // Stops the background host too (D6): a plain quit parks the core under
         // the login item when "run in the background" is on.
-        { label: "Quit Agetor Completely", action: "quit-completely", accelerator: "Cmd+Alt+Q" },
+        { label: "Quit Agent Arena Completely", action: "quit-completely", accelerator: "Cmd+Alt+Q" },
       ],
     },
     {

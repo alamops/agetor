@@ -93,7 +93,7 @@ describe("AppBar", () => {
 
   test("step 0 shows the wordmark and the Import button; there is no More menu", () => {
     expect(html).toContain("<h1");
-    expect(html).toContain(">Agetor<");
+    expect(html).toContain(">Agent Arena<");
     expect(html).toContain('aria-label="Import Claude Code sessions and OpenCode sessions"');
     expect(html).not.toContain("app-bar-more");
     expect(html).not.toContain("More actions");

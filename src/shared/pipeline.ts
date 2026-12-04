@@ -1548,9 +1548,12 @@ export function agentFacingHelperError(error: string): string {
   return NAMES_THE_APP_RE.test(error) ? "the helper failed to run" : error;
 }
 
-/** The product's name, whole or cut short by an earlier clip (the line is
- *  stored clipped, and a cut inside `…/.agetor/…` still names it). */
-const NAMES_THE_APP_RE = /agetor|(?:[./\\_-](?:age|aget|ageto)|\b(?:aget|ageto))…$/i;
+/** The product's names, whole or cut short by an earlier clip (the line is
+ *  stored clipped, and a cut inside `…/.agetor/…` still names it): "agetor",
+ *  which ids, paths and env vars keep, and the display name "Agent Arena"
+ *  (`APP_NAME`, src/shared/app-name.ts), which user-facing lines carry. */
+const NAMES_THE_APP_RE =
+  /agetor|agent\s+arena|(?:[./\\_-](?:age|aget|ageto)|\b(?:aget|ageto)|\bagent\s+(?:a|ar|are|aren))…$/i;
 
 interface HelperResultPayload {
   task: string;

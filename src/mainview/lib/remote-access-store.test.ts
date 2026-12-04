@@ -25,7 +25,7 @@ describe("device rows", () => {
     expect(deviceRowView(dev(), NOW)).toEqual({ id: "ab".repeat(16), name: "Ana's iPhone", platform: "iPhone / iPad", level: "respond", notTrusted: null, lastSeen: "5 minutes ago", online: false, canRevoke: true });
   });
   test("an untrusted device says so and why; a revoked one has nothing left to revoke", () => {
-    expect(deviceRowView(dev({ trust: "bad-signature" }), NOW).notTrusted).toBe("Not trusted: its entry does not verify, so Agetor ignores it");
+    expect(deviceRowView(dev({ trust: "bad-signature" }), NOW).notTrusted).toBe("Not trusted: its entry does not verify, so Agent Arena ignores it");
     expect(deviceRowView(dev({ trust: "status" }), NOW).notTrusted).toBe("Not trusted: not active");
     const revoked = deviceRowView(dev({ trust: "revoked" }), NOW);
     expect(revoked.notTrusted).toBe("Not trusted: revoked");

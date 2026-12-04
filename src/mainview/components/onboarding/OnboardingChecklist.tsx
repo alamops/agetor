@@ -356,7 +356,7 @@ export function OnboardingChecklist({
   return (
     <Card data-testid="onboarding-checklist" className="mx-auto w-full max-w-md">
       <CardHeader>
-        <CardTitle>Welcome to Agetor</CardTitle>
+        <CardTitle>Welcome to Agent Arena</CardTitle>
         <p className="text-xs text-muted-foreground">
           Create your first task to run an agent on a project.
         </p>

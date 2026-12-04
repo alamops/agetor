@@ -41,7 +41,7 @@ describe("the Remote access view", () => {
   test("an untrusted row says Not trusted and why", () => {
     const html = view();
     expect(html).toContain('data-testid="remote-device-not-trusted"');
-    expect(html).toContain("Not trusted: its entry does not verify, so Agetor ignores it");
+    expect(html).toContain("Not trusted: its entry does not verify, so Agent Arena ignores it");
     expect(html).toContain("Never connected");
   });
 
@@ -66,10 +66,10 @@ describe("the Remote access view", () => {
   test("the switch state is shown but there is no way to turn it on from here, and no pair button", () => {
     const html = view({ status: status({ enabled: false }) });
     expect(html).toContain('data-enabled="false"');
-    expect(html).toContain("Turn it on from Agetor › Remote Access…");
+    expect(html).toContain("Turn it on from Agent Arena › Remote Access…");
     expect(html).not.toMatch(/role="switch"/);
     expect(html).not.toMatch(/<button[^>]*>\s*(?:Pair|Turn on|Enable)/);
-    expect(html).toContain("Pair a phone from the menu bar: Agetor › Pair a Phone…");
+    expect(html).toContain("Pair a phone from the menu bar: Agent Arena › Pair a Phone…");
   });
 
   test("no phones: the empty state points at the menu", () => {

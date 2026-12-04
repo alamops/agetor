@@ -720,7 +720,7 @@ export async function wizard(
   prefilledPrompt: string | undefined,
   extra: { issueRepoDir?: string } = {},
 ): Promise<CreateTaskInput | null> {
-  p.intro(c.cyan("New Agetor task"));
+  p.intro(c.cyan("New Agent Arena task"));
 
   const title =
     o.title ??

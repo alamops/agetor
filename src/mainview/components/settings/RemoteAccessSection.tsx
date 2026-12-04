@@ -54,7 +54,7 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
           data-enabled={p.status.enabled ? "true" : "false"}
           className="text-2xs text-muted-foreground"
         >
-          {p.status.enabled ? "On. Phones you paired can reach this Mac." : "Off. Turn it on from Agetor › Remote Access…"}
+          {p.status.enabled ? "On. Phones you paired can reach this Mac." : "Off. Turn it on from Agent Arena › Remote Access…"}
         </div>
         <div data-testid="remote-access-relay" className="text-2xs text-muted-foreground">
           {p.status.relay.url ? `Relay: ${p.status.relay.url} (${p.status.relay.state})` : "No relay configured"}
@@ -88,7 +88,7 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
         <div className="text-xs text-muted-foreground">Paired phones</div>
         {rows.length === 0 ? (
           <p data-testid="remote-devices-empty" className="text-2xs text-muted-foreground">
-            No phones are paired. Pair a phone from the menu bar: Agetor › Pair a Phone…
+            No phones are paired. Pair a phone from the menu bar: Agent Arena › Pair a Phone…
           </p>
         ) : (
           <ul className="space-y-1" data-testid="remote-devices">
@@ -156,7 +156,7 @@ export function RemoteAccessView(p: RemoteAccessViewProps) {
       </div>
 
       <p data-testid="remote-pair-hint" className="text-2xs text-muted-foreground">
-        Pair a phone from the menu bar: Agetor › Pair a Phone…. Pairing happens in a native window, never from here.
+        Pair a phone from the menu bar: Agent Arena › Pair a Phone…. Pairing happens in a native window, never from here.
       </p>
       {p.error && (
         <p data-testid="remote-access-error" className="text-2xs text-danger" role="alert">

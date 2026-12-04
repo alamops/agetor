@@ -19,6 +19,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { APP_BUNDLE } from "../shared/app-name.ts";
 import { buildTaskDeepLink } from "./deep-link.ts";
 import { launchedBy } from "./daemon-mode.ts";
 import {
@@ -60,7 +61,7 @@ function devNotifierExe(): string {
  *      as-is, matching AGETOR_TMUX_BIN's contract.
  *   2. The helper bundled inside the packaged app.
  *   3. The locally-built helper under vendor/ (dev runs from source).
- *   4. The installed Agetor.app's helper (`resolveInstalledAppNotifier`), only
+ *   4. The installed app bundle's helper (`resolveInstalledAppNotifier`), only
  *      for a core that is meant to act as the installed app's background host:
  *      one the login item launched (`AGETOR_LAUNCHED_BY=login-item`), or an
  *      explicit `AGETOR_NOTIFIER_USE_INSTALLED_APP=1` opt-in. A dev or
@@ -89,7 +90,7 @@ export function resolveNotifier(
 }
 
 /**
- * Whether this process may post through the installed Agetor.app's helper:
+ * Whether this process may post through the installed app bundle's helper:
  * the login item's background core (which is the installed app's host), or an
  * explicit `AGETOR_NOTIFIER_USE_INSTALLED_APP=1`. Everything else — a dev
  * core, an agetor worktree, a test — resolves only its own bundle/vendor
@@ -147,7 +148,7 @@ export interface NotifierOptions {
  * `--sound-over` per entry) so output is deterministic and easy to assert on
  * in tests; the newer flags come last so the original order is unchanged. The
  * helper requires `--message` (empty allowed). Identity/icon come from the
- * helper's own signed bundle ("Agetor"), so there is no `--sender`.
+ * helper's own signed bundle ("Agent Arena"), so there is no `--sender`.
  */
 export function buildNotifierArgs(o: NotifierOptions): string[] {
   const args: string[] = ["--title", o.title, "--message", o.body ?? ""];
@@ -256,15 +257,15 @@ export function notifierPostAcked(stdout: string, id: string): boolean {
   return stdout.split("\n").some((line) => line.trim() === `posted ${id}`);
 }
 
-/** The helper's path under an Agetor.app bundle. */
+/** The helper's path under the app bundle (`APP_BUNDLE`). */
 const APP_NOTIFIER_SUFFIX = path.join(
   "Contents", "Resources", "app", "bin", "AgetorNotifier.app", "Contents", "MacOS", "notifier",
 );
 
 /**
- * The installed Agetor.app's helper, for processes that aren't the app (the
+ * The installed app bundle's helper, for processes that aren't the app (the
  * CLI, a background core): `AGETOR_NOTIFIER_BIN` wins (returned as-is), else
- * the helper in `/Applications/Agetor.app`, else in `~/Applications/Agetor.app`
+ * the helper in `/Applications/<APP_BUNDLE>`, else in `~/Applications/<APP_BUNDLE>`
  * (the two places the login item may be registered from), else null. Posting
  * through the same signed helper keeps these posts in the app's Notification
  * Center scope, so they share the per-task id with the app's own posts.
@@ -278,7 +279,7 @@ export function resolveInstalledAppNotifier(
   const exists = opts.exists ?? existsSync;
   const home = opts.home ?? homedir();
   for (const root of ["/Applications", path.join(home, "Applications")]) {
-    const candidate = path.join(root, "Agetor.app", APP_NOTIFIER_SUFFIX);
+    const candidate = path.join(root, APP_BUNDLE, APP_NOTIFIER_SUFFIX);
     if (exists(candidate)) return candidate;
   }
   return null;

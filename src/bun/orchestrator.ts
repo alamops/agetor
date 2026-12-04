@@ -43,6 +43,7 @@ import {
 import { cachedCliVersion, checkHarness, peekCachedCliVersion, upgradeHintFor } from "./agent-status.ts";
 import { getDiscoveredEfforts, getDiscoveredModels, getHarnessDiscoveredModels, getPreflightCatalog } from "./agent-discovery.ts";
 import { preflightCatalogFor } from "./model-discovery.ts";
+import { HOME_CHAT_DIR_NAME } from "../shared/home-chat.ts";
 import { OPENCODE_DEFAULT_MODEL, formatOpencodeTurnBreadcrumb, opencodeMajor, type OpencodeTransport } from "../shared/opencode.ts";
 import { importedSessionOf } from "../shared/imported-session.ts";
 import { deriveTodoProgress, summarizeTodoProgress } from "../shared/todo-progress.ts";
@@ -2436,7 +2437,7 @@ export async function waitForLaunchesToSettle(timeoutMs: number): Promise<boolea
 
 /** Why a launch was refused once this process stopped taking new work. */
 export const LAUNCHES_FROZEN_REASON =
-  "Agetor is handing its work over to another process — try again in a moment";
+  "Agent Arena is handing its work over to another process — try again in a moment";
 
 /** True once `freezeLaunches` ran: this process is about to exit. */
 let launchesFrozenFlag = false;
@@ -2489,7 +2490,7 @@ export async function freezeLaunches(): Promise<void> {
   }
   for (const taskId of tasksWithQueuedFollowUps()) {
     try {
-      await stashQueuedFollowUps(taskId, (await tasks.get(taskId))?.runId ?? null, "Agetor stopped before it could run");
+      await stashQueuedFollowUps(taskId, (await tasks.get(taskId))?.runId ?? null, "Agent Arena stopped before it could run");
     } catch (err) {
       console.warn(`[agetor] stashing queued follow-ups for task ${taskId} failed:`, err);
     }
@@ -7418,7 +7419,7 @@ async function drainFollowUpQueues(
     pendingSteers.delete(runId);
     // The tray prepends: the newer held messages go in first.
     await drainHeldBehindQueue(taskId, true);
-    await stashQueuedFollowUps(taskId, runId, "Agetor stopped before it could run");
+    await stashQueuedFollowUps(taskId, runId, "Agent Arena stopped before it could run");
     return;
   }
   if (wasCancelled && await isPipelineStepTaskId(taskId)) {
@@ -11251,7 +11252,7 @@ async function drainOpencodeQueue(taskId: string): Promise<void> {
   if (launchesFrozenFlag) {
     // This process is exiting (`freezeLaunches`), as in `drainFollowUpQueues`:
     // the queue goes to the tray instead of a turn that would be cut off.
-    await stashQueuedFollowUps(taskId, task.runId, "Agetor stopped before it could run");
+    await stashQueuedFollowUps(taskId, task.runId, "Agent Arena stopped before it could run");
     return;
   }
   if (!await canTakeOpencodeTurn(taskId)) {
@@ -14041,8 +14042,17 @@ export async function createTask(
   // callers don't break, but we DON'T register that fallback as a project —
   // the projects list should only contain folders the user actually chose.
   const explicitWorkdir = input.workdir?.trim() ? input.workdir.trim() : null;
-  let workdir = explicitWorkdir ?? process.cwd();
-  const isolation = input.isolation ?? "worktree";
+  // A Home chat (docs/architecture/home-page.md) is a conversation, not work
+  // on a repository: it never gets a worktree, and without a folder of its
+  // own it runs in `<dataDir>/home-agent`, created here.
+  const homeChat = input.homeChat === true;
+  let homeChatDir: string | null = null;
+  if (homeChat && !explicitWorkdir) {
+    homeChatDir = join(dataDir, HOME_CHAT_DIR_NAME);
+    mkdirSync(homeChatDir, { recursive: true });
+  }
+  let workdir = explicitWorkdir ?? homeChatDir ?? process.cwd();
+  const isolation = homeChat ? "none" : (input.isolation ?? "worktree");
   const existingBranch = input.existingBranch?.trim() || null;
 
   // Repository set (issue #291). Validated before any side effect: every bad
@@ -14569,6 +14579,9 @@ export async function createTask(
     pipelineRun: pipeline ? initialPipelineRunState(pipeline) : null,
     pipelineParentId: null,
     pipelineStepId: null,
+    // A Home chat (migration 100; docs/architecture/home-page.md). Never a
+    // pipeline run: a chat bound to a pipeline would be a hidden parent.
+    homeChat: input.homeChat === true && !pipeline,
     references: input.references ?? [],
     // Brand-new tasks start with an empty backlog; drafts are added later from
     // the run panel.

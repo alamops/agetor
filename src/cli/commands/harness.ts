@@ -21,7 +21,7 @@ async function fetchQuota(client: Awaited<ReturnType<typeof getClient>>): Promis
  *  agetor can't tell whether it or the user set that value. Same copy as the
  *  Settings → Harnesses hint. */
 export const FX_ASK_PROFILE_HINT =
-  "fx's own profile starts in Ask mode. Agetor sets each task's mode itself; to change fx's default, run `/permissions` inside fx.";
+  "fx's own profile starts in Ask mode. Agent Arena sets each task's mode itself; to change fx's default, run `/permissions` inside fx.";
 
 export async function cmdHarness(args: string[], flags: Flags): Promise<void> {
   const sub = args[0] ?? "ls";
@@ -189,7 +189,7 @@ export async function cmdHarness(args: string[], flags: Flags): Promise<void> {
         // An Antigravity harness holding an API key never hands it to the CLI token.
         if (e instanceof ApiError && e.status === 403 && e.code === "desktop-only") {
           throw new Error(
-            `harness ${escapeControlChars(id)} holds an API key, which stays in the Agetor app: open its terminal from Settings → Harnesses`,
+            `harness ${escapeControlChars(id)} holds an API key, which stays in the Agent Arena app: open its terminal from Settings → Harnesses`,
           );
         }
         throw e;

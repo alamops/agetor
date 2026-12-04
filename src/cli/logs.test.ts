@@ -254,7 +254,7 @@ test("logs --notify: a notifying event posts the task id + kind and wires the co
   expect(osNotifyCalls).toHaveLength(1);
   const { n, deps } = osNotifyCalls[0]!;
   expect(n).toEqual({
-    title: "Agetor — needs you",
+    title: "Agent Arena — needs you",
     body: "task-abc is waiting on you",
     taskId: "task-abc-12345",
     kind: "session-ended",

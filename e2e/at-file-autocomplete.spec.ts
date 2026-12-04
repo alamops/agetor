@@ -11,7 +11,7 @@ import { startGitHubStub, type GitHubStub, type StubRoute } from "./github-stub"
  * references.md §1, §3.3-§3.5, §5 TT1): the `AtFileAutocomplete` popover, the
  * `AtHighlightBackdrop` in-field highlight, and server-side expansion of
  * `@token`s into absolute paths at send/start time — across the New Task
- * form, the RunPanel send dock, and the "Work on this with Agetor" issue
+ * form, the RunPanel send dock, and the "Work on this with Agent Arena" issue
  * dialog. Drives Chromium against the real webview + real Bun API/
  * orchestrator (a per-worker instance from `e2e/fixtures.ts`'s `backend`
  * fixture) with the fake claude-code driver (`AGETOR_CLAUDE_DRIVER=fake`,
@@ -56,7 +56,7 @@ function git(cwd: string, args: string[]): void {
  *  see §3.3: isolated tasks list tracked files at the pinned base ref via
  *  `git ls-tree`, live/uniisolated tasks list `git ls-files` including
  *  untracked-not-ignored files). A GitHub `origin` remote is wired so the
- *  issue-dialog scenario's "Work on this with Agetor" flow resolves a
+ *  issue-dialog scenario's "Work on this with Agent Arena" flow resolves a
  *  provider/repo for this project. */
 async function initRepo(): Promise<string> {
   const dir = await mkdtemp(path.join(tmpdir(), "agetor-e2e-at-refs-"));

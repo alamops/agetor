@@ -18,6 +18,7 @@
  * Steps reference Agents by a file-local `key` (`agent`, `subagents.agents`),
  * never by a database id.
  */
+import { isAgentColor } from "./agent-color.ts";
 import { AGENT_PROFILE_LIMITS, normalizeSkillName, SKILL_NAME_LEAD_RE } from "./agent-profile.ts";
 import { LONE_SURROGATE_RE, PIPELINE_CONTROL_CHAR_RE, stepNameKey, validatePipelineGraph } from "./pipeline.ts";
 import { DEFAULT_MODEL, OPENCODE_SERVER_MODES, PIPELINE_LIMITS } from "./types.ts";
@@ -97,6 +98,9 @@ export interface BundleAgent {
   opencodeServer?: OpencodeServerMode;
   instructions: string;
   skills: string[];
+  /** The Agent's colour (src/shared/agent-color.ts). Written only when one
+   *  was picked; an unknown value on import is dropped, not refused. */
+  color?: string;
 }
 
 export interface BundleStep {
@@ -809,6 +813,7 @@ export function buildBundle(input: {
       skills: [
         ...new Set(p.skills.map((s) => exportText(s, {}, "skills", changes)).filter((s) => s.length > 0)),
       ],
+      ...(isAgentColor(p.color) ? { color: p.color } : {}),
     };
     const changed = describeChanges(changes);
     if (changed) warnings.push(`Agent "${agent.name}": ${changed}`);
@@ -1263,6 +1268,7 @@ function parseAgent(raw: unknown, index: number, keys: Set<string>): BundleAgent
     ...opencodeServerField(raw.opencodeServer, label),
     instructions: textField(raw.instructions, `${label} instructions`, AGENT_PROFILE_LIMITS.instructions),
     skills: skillsField(raw.skills, `${label} skills`),
+    ...(isAgentColor(raw.color) ? { color: raw.color } : {}),
   };
 }
 

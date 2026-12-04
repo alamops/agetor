@@ -1,4 +1,5 @@
 import { Bot, ListTodo, Paperclip, PauseCircle, Terminal } from "lucide-react";
+import { AgentColorDot } from "@/components/ui/agent-color";
 import { cn } from "@/lib/utils";
 import { useCountdown, fxPausedBadgeText, fxPausedBadgeTitle } from "@/lib/fx-auto-resume";
 import { activeCooldown, resolvedTaskModel, stackBadgeStateFor } from "@/lib/stack-badge";
@@ -29,6 +30,7 @@ export function TaskCardIdentity({ task }: { task: Task }) {
   const text = [name, detail].filter(Boolean).join(" · ");
   return (
     <div data-part="identity" className="flex min-w-0 items-center gap-1 text-[11px] leading-4 text-muted-foreground" title={text}>
+      {name && task.agentProfile && <AgentColorDot profile={task.agentProfile} size={6} />}
       {name && <AgentIcon kind={task.agentProfile?.harnessKind ?? task.agent} className="size-3 shrink-0" />}
       <span className="min-w-0 truncate">
         {name && (

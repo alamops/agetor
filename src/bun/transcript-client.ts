@@ -188,7 +188,7 @@ export function createTranscriptClient(opts: TranscriptClientOptions = {}): Tran
     if (isLogMessage(data)) { forwardWorkerLog(data.log); return; } // never a reply
     if (typeof data === "object" && data !== null && (data as { buildMismatch?: unknown }).buildMismatch === true) {
       const why = (data as { error?: unknown }).error;
-      refusal = `${typeof why === "string" ? why : "core worker build mismatch"}; restart Agetor`;
+      refusal = `${typeof why === "string" ? why : "core worker build mismatch"}; restart Agent Arena`;
       console.error(`[agetor:transcript-worker] ${refusal}`);
       crash(from, refusal, "EBUILDMISMATCH");
       return;

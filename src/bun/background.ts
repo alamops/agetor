@@ -376,7 +376,7 @@ export async function startBackgroundNow(): Promise<BackgroundStatus> {
   if (before.registration !== "enabled") {
     throw new BackgroundStartError(
       "not-enabled",
-      "Turn on Run Agetor in the background first.",
+      "Turn on Run Agent Arena in the background first.",
     );
   }
   if (before.state !== "stopped") {

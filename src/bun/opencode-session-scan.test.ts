@@ -157,7 +157,7 @@ test("lists across 2 projects × 2 harnesses, newest first, with each line's arg
   expect(calls("a").some((c) => c.includes("export"))).toBe(false);
 });
 
-test("hides ids Agetor owns as a run or an import claim", async () => {
+test("hides ids Agent Arena owns as a run or an import claim", async () => {
   clearLists();
   const old = Date.now() - 60 * 60_000;
   const [ownedRun, claimed, free] = [sid(), sid(), sid()];

@@ -136,6 +136,9 @@ import m096 from "./096_remote_audit.sql" with { type: "text" };
 import m097 from "./097_remote_idempotency.sql" with { type: "text" };
 import m098 from "./098_antigravity_acp.sql" with { type: "text" };
 import m099 from "./099_pipeline_helpers.sql" with { type: "text" };
+import m100 from "./100_home_chat.sql" with { type: "text" };
+import m101 from "./101_agent_profile_color.sql" with { type: "text" };
+import m102 from "./102_usage_hourly.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -255,4 +258,7 @@ export const migrations: Migration[] = [
   // Companion first, so it landed as 098 (the old id kept as an alias).
   { id: "098_antigravity_acp", sql: m098, aliases: ["095_antigravity_acp"] },
   { id: "099_pipeline_helpers", sql: m099 },
+  { id: "100_home_chat", sql: m100 },
+  { id: "101_agent_profile_color", sql: m101 },
+  { id: "102_usage_hourly", sql: m102 },
 ];

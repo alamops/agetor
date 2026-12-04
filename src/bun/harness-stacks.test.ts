@@ -1160,7 +1160,7 @@ describe("TT-B: cooldown reads never write, same-millisecond edits conflict, clo
         expect(ev({ [key]: "v", CLAUDE_CODE_USE_VERTEX: "1" })).toBeNull();
       });
 
-      test(`${key} in Agetor's own process env is not evidence either (and unknown under a selector)`, () => {
+      test(`${key} in Agent Arena's own process env is not evidence either (and unknown under a selector)`, () => {
         const h = home();
         const acct = { kind: "claude-code", home: h, env: {} } as never;
         try {

@@ -353,7 +353,7 @@ test("a list skips owned files unread, reuses an unchanged parse, and re-reads a
   }
 });
 
-test("a folder named like an Agetor worktree is peeked, and only a real worktree cwd skips the parse", async () => {
+test("a folder named like an Agent Arena worktree is peeked, and only a real worktree cwd skips the parse", async () => {
   const root = home();
   // Not named `.agetor`: under tmpdir that alone hides a cwd (isTempAgetorCwd).
   const worktrees = path.join(root, "data", "worktrees");

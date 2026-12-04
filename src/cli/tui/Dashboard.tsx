@@ -44,6 +44,8 @@ import { trimmedResultNote } from "../commands/logs.ts";
 import { isHiddenToolEvent } from "../../shared/tool-visibility.ts";
 import { cursorAskFromToolUse, cursorAskPlainLines } from "../../shared/cursor-ask.ts";
 import { supersededToolUseIndexes } from "../../shared/tool-use-revisions.ts";
+import { APP_NAME } from "../../shared/app-name.ts";
+import { isHiddenFromWorkViews } from "../../shared/home-chat.ts";
 
 type Mode = "nav" | "compose" | "answer";
 
@@ -75,7 +77,8 @@ export interface DashboardRow {
 export function dashboardRows(tasks: Task[], expandedParents: ReadonlySet<string>): DashboardRow[] {
   const live = tasks.filter((t) => t.archivedAt == null);
   const top = live
-    .filter((t) => t.pipelineParentId == null)
+    // Hidden steps/helpers and Home chats (docs/architecture/home-page.md).
+    .filter((t) => !isHiddenFromWorkViews(t))
     .sort((a, b) => COLUMN_ORDER.indexOf(a.column) - COLUMN_ORDER.indexOf(b.column));
   const rows: DashboardRow[] = [];
   for (const t of top) {
@@ -748,7 +751,7 @@ function Header({ core, count }: { core: CoreInfo; count: number }) {
     <Box justifyContent="space-between" paddingX={1}>
       <Text>
         <Text color="cyan" bold>
-          Agetor
+          {APP_NAME}
         </Text>
         <Text dimColor> · {count} task{count === 1 ? "" : "s"}</Text>
       </Text>

@@ -623,6 +623,8 @@ export interface AgentProfileInput {
   maxMode: boolean;
   instructions: string;
   skills: string[];
+  /** Palette key (src/shared/agent-color.ts), null for Auto; omitted = keep. */
+  color?: string | null;
 }
 
 /** Body for `POST /agent-profiles/:id/duplicate` — omitted fields are copied
@@ -1719,6 +1721,9 @@ export const api = {
       body: JSON.stringify({ source }),
     }),
   listPreferences: () => j<Record<string, string>>("/preferences"),
+  /** Hourly token totals across every scanned Claude account (Home's heat map). */
+  getUsageHeatmap: (days = 7) =>
+    j<{ since: string; accounts: number; hours: import("./usage-heatmap").UsageHourRow[] }>(`/usage/heatmap?days=${days}`),
   setPreference: (key: string, value: string) =>
     j<void>(`/preferences/${encodeURIComponent(key)}`, {
       method: "PUT",
@@ -1885,6 +1890,10 @@ export const api = {
      *  mutually exclusive with `agentProfileId` (400 when both are sent).
      *  See `docs/plans/pipelines.md` D1. */
     pipelineId?: string;
+    /** A Home chat (docs/architecture/home-page.md): hidden from the board,
+     *  never a worktree, and run in `<dataDir>/home-agent` when `workdir` is
+     *  empty. Set only at create time. */
+    homeChat?: boolean;
   }) =>
     // retry: false — a replay would create a duplicate task + branch.
     j<Task>("/tasks", { method: "POST", body: JSON.stringify(input) }, { retry: false }),

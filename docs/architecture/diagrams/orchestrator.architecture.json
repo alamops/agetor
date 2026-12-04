@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Agent Arena: how the orchestrator runs many agents",
+    "locale": "en",
+    "quality_profile": "showcase",
+    "views": [
+      { "id": "run-path", "label": "Running a task", "focus": ["user", "ui", "api", "orch", "drivers", "agents", "worktrees"], "note": "A card or chat becomes a task; the orchestrator spawns its agent in its own worktree." },
+      { "id": "code-agent", "label": "General agent", "focus": ["agents", "cli", "api"], "note": "The Code agent drives Agent Arena through the agetor CLI with the CLI token." },
+      { "id": "pipelines", "label": "Pipelines", "focus": ["pipeline", "orch", "db", "ui"], "note": "The runner starts each step as a hidden task and stops at human approval steps." }
+    ]
+  },
+  "components": [
+    { "id": "user", "type": "external", "label": "You", "sublabel": "chat · cards · approvals", "pos": [40, 300], "size": [140, 64] },
+    { "id": "ui", "type": "frontend", "label": "Webview", "sublabel": "Home · Chat · Tasks · Kanban", "pos": [250, 300], "size": [170, 64] },
+    { "id": "cli", "type": "frontend", "label": "agetor CLI", "sublabel": "tasks · agents · pipelines", "pos": [480, 120], "size": [160, 64] },
+    { "id": "api", "type": "security", "label": "Core API", "sublabel": "Bun.serve · ROUTE_POLICY", "pos": [480, 300], "size": [160, 64] },
+    { "id": "orch", "type": "backend", "label": "Orchestrator", "sublabel": "createTask · startTask", "pos": [710, 300], "size": [160, 64] },
+    { "id": "pipeline", "type": "backend", "label": "Pipeline runner", "sublabel": "steps · handoffs · gates", "pos": [710, 470], "size": [160, 64] },
+    { "id": "db", "type": "database", "label": "SQLite", "sublabel": "db worker thread", "pos": [480, 470], "size": [160, 64], "tag": "tasks · runs · profiles" },
+    { "id": "drivers", "type": "backend", "label": "Harness drivers", "sublabel": "tmux · ACP · opencode", "pos": [940, 300], "size": [160, 64] },
+    { "id": "agents", "type": "external", "label": "Agent CLIs", "sublabel": "claude · codex · cursor …", "pos": [1170, 300], "size": [160, 64] },
+    { "id": "worktrees", "type": "cloud", "label": "Git worktrees", "sublabel": "one branch per task", "pos": [1170, 470], "size": [160, 64] }
+  ],
+  "boundaries": [
+    { "kind": "region", "label": "Agent Arena core (Bun)", "wraps": ["api", "orch", "pipeline", "db", "drivers"] }
+  ],
+  "connections": [
+    { "id": "user-ui", "from": "user", "to": "ui", "variant": "emphasis" },
+    { "id": "ui-api", "from": "ui", "to": "api", "label": "fetch + SSE", "variant": "emphasis" },
+    { "id": "api-orch", "from": "api", "to": "orch", "variant": "emphasis" },
+    { "id": "orch-drivers", "from": "orch", "to": "drivers", "label": "spawn", "variant": "emphasis" },
+    { "id": "drivers-agents", "from": "drivers", "to": "agents", "variant": "emphasis" },
+    { "id": "agents-worktrees", "from": "agents", "to": "worktrees", "label": "edit · commit", "labelDy": 40, "fromSide": "bottom", "toSide": "top" },
+    { "id": "pipeline-orch", "from": "pipeline", "to": "orch", "label": "start step", "fromSide": "top", "toSide": "bottom" },
+    { "id": "api-db", "from": "api", "to": "db", "label": "named ops", "labelDy": 40, "fromSide": "bottom", "toSide": "top" },
+    { "id": "agents-cli", "from": "agents", "to": "cli", "label": "Code agent", "variant": "dashed", "fromSide": "top", "toSide": "right" },
+    { "id": "cli-api", "from": "cli", "to": "api", "label": "CLI token", "labelDy": 40, "variant": "security", "fromSide": "bottom", "toSide": "top" }
+  ],
+  "cards": [
+    { "dot": "violet", "title": "Agents", "items": ["A profile = harness + model + mode + skills + colour", "Frozen onto the task at first run"] },
+    { "dot": "amber", "title": "Pipelines", "items": ["Steps run as hidden tasks, handoff to handoff", "Human steps wait for your approval"] },
+    { "dot": "cyan", "title": "General agent", "items": ["Chat tab runs the Code agent in a home chat", "It creates and starts work via the agetor CLI"] }
+  ]
+}

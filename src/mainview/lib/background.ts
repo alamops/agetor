@@ -33,9 +33,9 @@ export const UNAVAILABLE_REASON_TEXT: Record<BackgroundUnavailableReason, string
   "not-macos": "Only available on macOS",
   "dev-build": "Unavailable in development builds",
   unsigned: "Unavailable in unsigned builds",
-  "not-in-applications": "Move Agetor to Applications first",
+  "not-in-applications": "Move Agent Arena to Applications first",
   "helper-missing": "This build has no login-item helper",
-  "other-install": "Another Agetor install owns the background core",
+  "other-install": "Another Agent Arena install owns the background core",
   "helper-failed": "Couldn't read the login-item status",
 };
 
@@ -53,7 +53,7 @@ const STATE_DETAIL: Partial<Record<BackgroundState, string>> = {
   parked: "The background core takes over when you quit the app, so running tasks keep going.",
   starting: "Waiting a moment before the background core takes over.",
   stopped: "Use Start now to run it without waiting for the next login.",
-  "needs-approval": "Agetor was turned off in Login Items. Approve it there to use the background core.",
+  "needs-approval": "Agent Arena was turned off in Login Items. Approve it there to use the background core.",
 };
 
 /** What the Settings section shows for a status: label, detail, switch state

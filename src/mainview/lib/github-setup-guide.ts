@@ -58,20 +58,20 @@ export const AUTH_RESOLUTION_STEPS: GuideStep[] = [
   {
     title: "A token saved in this Settings section",
     detail:
-      "Agetor looks up the token stored for the repo's remote host (the raw ssh host — " +
+      "Agent Arena looks up the token stored for the repo's remote host (the raw ssh host — " +
       "e.g. github-work.com for an ssh alias remote). If none is stored for that exact " +
       "host, it falls back to whatever token is stored under the github.com entry.",
   },
   {
     title: "Environment variables",
     detail:
-      "If no token is stored for the host, Agetor reads the GITHUB_TOKEN or GH_TOKEN " +
+      "If no token is stored for the host, Agent Arena reads the GITHUB_TOKEN or GH_TOKEN " +
       "environment variable from the process it was launched with.",
   },
   {
     title: "GitHub CLI login",
     detail:
-      "If neither of the above resolves a token, Agetor shells out to `gh auth token` " +
+      "If neither of the above resolves a token, Agent Arena shells out to `gh auth token` " +
       "and uses whatever the GitHub CLI has you logged in as, if anything.",
   },
 ];
@@ -172,7 +172,7 @@ export const MULTI_ACCOUNT_NOTE: string =
   "alias (e.g. git@github-work.com:org/repo.git) authenticates with whatever token is " +
   "stored for that alias host; the github.com entry is the default used for ordinary " +
   "github.com remotes. This is how multiple GitHub identities — a personal account and " +
-  "a work account, say — can coexist in the same Agetor install.";
+  "a work account, say — can coexist in the same Agent Arena install.";
 
 /** Click-path to create a fine-grained personal access token. */
 export const FINE_GRAINED_CREATE_STEPS: GuideStep[] = [
@@ -188,12 +188,12 @@ export const FINE_GRAINED_CREATE_STEPS: GuideStep[] = [
     title: "Name, expiration, and resource owner",
     detail:
       "Pick a name and expiration. Set \"Resource owner\" to your personal account, or " +
-      "the organization that owns the repositories you want Agetor to work with.",
+      "the organization that owns the repositories you want Agent Arena to work with.",
   },
   {
     title: "Repository access",
     detail:
-      "Choose \"Only select repositories\" and pick the repos Agetor should touch (or " +
+      "Choose \"Only select repositories\" and pick the repos Agent Arena should touch (or " +
       "\"All repositories\" if you want it to cover everything under that owner).",
   },
   {

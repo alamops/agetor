@@ -219,6 +219,21 @@ members. It does not snapshot `harness_swap_events` itself (a test that writes
 history should clean up after itself). Model:
 [harness-stacks.md](harness-stacks.md).
 
+## Hourly token rollup (migration 102)
+
+`102_usage_hourly.sql` adds `usage_hourly` (config dir × UTC hour, the same token columns as `usage_daily`) and its own idempotency set `usage_seen_hourly`, both written by `usage.applyChunk`. It also rewinds `usage_files.offset` to 0 for every transcript with an mtime in the last 8 days, so the next scans backfill the past week's hours; `usage_seen` keeps those re-reads out of `usage_daily`. Feature: [home-page.md](home-page.md#token-heat-map).
+
+## Agent colour (migration 101)
+
+`101_agent_profile_color.sql` adds the nullable `agent_profiles.color` (palette key; NULL = Auto). Validated in the routes and the db module rather than by a CHECK, so the palette can grow without a table rebuild. Feature: [agent-profiles.md](agent-profiles.md#colour).
+
+## Home chats (migration 100)
+
+`100_home_chat.sql` adds `tasks.home_chat` (`INTEGER NOT NULL DEFAULT 0`) and the partial index `idx_tasks_home_chat`; the feature is [home-page.md](home-page.md).
+
+- 1 marks a task the Home page uses as a chat with the general agent. **Server-managed**: written only by `tasks.insert` (`POST /tasks` with `homeChat: true`), skipped by the generic `tasks.update`, not in `ALLOWED_PATCH_FIELDS`, never bumping `updated_at`. `toTask` reads it as the boolean `homeChat`.
+- Additive, no backfill (every existing task is not a chat), and no new revision trigger (093's `tasks` triggers fire on any column).
+
 ## Pipeline helpers (migration 099)
 
 `099_pipeline_helpers.sql` adds three `tasks` columns and the partial index `idx_tasks_helper_of`; the feature is [pipelines.md](pipelines.md#delegation).

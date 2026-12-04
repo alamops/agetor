@@ -27,7 +27,7 @@ test.describe("Settings → Remote access", () => {
     await expect(section.getByTestId(`remote-device-${ana.id}`)).toContainText("operate");
     await expect(section.getByTestId(`remote-device-${forged.id}`).getByTestId("remote-device-not-trusted")).toContainText("Not trusted");
     // the pairing hint is text, not a button
-    await expect(section.getByTestId("remote-pair-hint")).toContainText("Agetor › Pair a Phone…");
+    await expect(section.getByTestId("remote-pair-hint")).toContainText("Agent Arena › Pair a Phone…");
     await expect(section.getByRole("button", { name: /^Pair/ })).toHaveCount(0);
 
     // Revoke goes through a confirm dialog

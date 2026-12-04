@@ -371,7 +371,7 @@ test("daemon background off with no core fails instead of starting a daemon", as
   seedFake(OFFLINE_DIR, { registration: "enabled" });
   const res = await agetor(["daemon", "background", "off"], OFFLINE_DIR);
   expect(res.code).toBe(1);
-  expect(res.stderr).toContain("No Agetor core is running");
+  expect(res.stderr).toContain("No Agent Arena core is running");
   expect(readFake(OFFLINE_DIR).calls).not.toContain("unregister");
   expect(existsSync(path.join(OFFLINE_DIR, CORE_CREDS_FILENAME))).toBe(false);
   expect(existsSync(path.join(OFFLINE_DIR, "daemon.log"))).toBe(false);
@@ -443,7 +443,7 @@ macTest("offline daemon status derives the background state without starting any
   seedFake(OFFLINE_DIR, { registration: "enabled" });
   const res = await agetor(["daemon", "status"], OFFLINE_DIR);
   expect(res.code).toBe(0);
-  expect(res.stdout).toContain("○ no Agetor core running");
+  expect(res.stdout).toContain("○ no Agent Arena core running");
   const line = res.stdout.split("\n").find((l) => l.startsWith("background:"));
   expect(line).toContain("stopped");
   expect(line).toContain("agetor daemon start");
@@ -549,7 +549,7 @@ macTest("daemon start does not re-register unless the login item is stopped", as
   seedFake(OFFLINE_DIR, { registration: "notRegistered" });
   const off = await agetor(["daemon", "start"], OFFLINE_DIR);
   expect(off.code).toBe(1);
-  expect(off.stderr).toContain("No Agetor core is running");
+  expect(off.stderr).toContain("No Agent Arena core is running");
   expect(readFake(OFFLINE_DIR).calls).not.toContain("reregister");
 
   // Enabled with a supervisor that is about to boot a core: leave it alone.

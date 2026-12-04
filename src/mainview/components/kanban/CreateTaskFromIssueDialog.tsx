@@ -336,7 +336,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
           <div className="min-w-0">
             <DialogTitle id="create-task-from-issue-dialog-title" className="flex items-center gap-2">
               <Bot className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-              Work on this with Agetor
+              Work on this with Agent Arena
             </DialogTitle>
             {context && (
               <DialogDescription className="truncate">

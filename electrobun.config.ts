@@ -1,9 +1,11 @@
 import type { ElectrobunConfig } from "electrobun";
+import { APP_NAME } from "./src/shared/app-name.ts";
 import { buildFlagDefines } from "./src/shared/build-flags.ts";
 
 export default {
   app: {
-    name: "Agetor",
+    // macOS bundle "Agent Arena.app"; artifacts use "AgentArena". src/shared/app-name.ts.
+    name: APP_NAME,
     identifier: "sh.alamops.agetor",
     version: "1.2.3",
     // Registers agetor:// so a clicked AgetorNotifier notification (our
@@ -118,6 +120,20 @@ export default {
     mac: {
       bundleCEF: false,
       icons: "src/assets/agetor.iconset",
+      // Dictation in the chat composers (src/mainview/lib/dictation.ts) uses the
+      // webview's speech recognition, which reads the microphone. macOS kills an
+      // app that does that without these Info.plist strings; Electrobun writes
+      // NSMicrophoneUsageDescription / NSSpeechRecognitionUsageDescription from
+      // the string values and merges this map with its own JIT entitlements.
+      // Caveat for a SIGNED release: Electrobun also writes the same strings
+      // into the code-signing entitlements, where the hardened runtime expects
+      // `true` for audio-input; check the mic still works in a signed build.
+      entitlements: {
+        "com.apple.security.device.audio-input":
+          "Agent Arena uses the microphone only while you dictate a chat message.",
+        "com.apple.security.personal-information.speech-recognition":
+          "Agent Arena turns your dictated speech into text in the chat box.",
+      },
       codesign: true,
       notarize: true,
     },

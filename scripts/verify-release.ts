@@ -19,9 +19,8 @@ import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { APP_BUNDLE } from "../src/shared/app-name.ts";
 import { verifyVendorSigning } from "./verify-vendor-signing.ts";
-
-const APP_NAME = "Agetor";
 
 function fail(msg: string): never {
   console.error(`\n❌ ${msg}\n`);
@@ -331,13 +330,13 @@ async function verifyArtifacts() {
   for (const dmgName of dmgs) {
     const dmg = join("artifacts", dmgName);
     // Try to locate matching .app for codesign + spctl checks. Filename pattern:
-    // Agetor-<arch>.dmg ↔ build/<env>-macos-<arch>/Agetor.app
+    // AgentArena-<arch>.dmg ↔ build/<env>-macos-<arch>/Agent Arena.app (src/shared/app-name.ts)
     const archMatch = dmgName.match(/-(arm64|x64)\.dmg$/);
     if (!archMatch) fail(`cannot parse arch from ${dmgName}`);
     const arch = archMatch[1] as string;
     const buildSubdir = buildEntries.find((d) => d.endsWith(`-macos-${arch}`));
     if (!buildSubdir) fail(`no build/<env>-macos-${arch} directory for ${dmgName}`);
-    const app = join(buildDir, buildSubdir, `${APP_NAME}.app`);
+    const app = join(buildDir, buildSubdir, APP_BUNDLE);
     if (!existsSync(app)) fail(`expected ${app} but it's missing`);
 
     console.log(`  ${dmgName}`);

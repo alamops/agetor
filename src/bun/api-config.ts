@@ -72,7 +72,7 @@ export function resolveApiHost(
   if (WILDCARD_API_HOSTS.has(host)) return { ok: true, host };
   return {
     ok: false,
-    error: `AGETOR_API_HOST=${JSON.stringify(value)} is not supported — use 127.0.0.1 (the default), 0.0.0.0 or ::. Agetor's own clients (webview, CLI, daemon handoff) connect over 127.0.0.1, which any other bind address would break.`,
+    error: `AGETOR_API_HOST=${JSON.stringify(value)} is not supported — use 127.0.0.1 (the default), 0.0.0.0 or ::. Agent Arena's own clients (webview, CLI, daemon handoff) connect over 127.0.0.1, which any other bind address would break.`,
   };
 }
 

@@ -215,7 +215,7 @@ test.describe("app bar", () => {
           // the "Harnesses" text and the count from step 2. The dot, meter and
           // failover badge never hide.
           const button = harnessesButton(page);
-          await expect(bar.getByRole("heading", { name: "Agetor", exact: true }), `wordmark at ${where} (step ${step})`).toHaveCount(
+          await expect(bar.getByRole("heading", { name: "Agent Arena", exact: true }), `wordmark at ${where} (step ${step})`).toHaveCount(
             step >= 1 ? 0 : 1,
           );
           await expect(button.getByTestId("harnesses-button-count"), `count at ${where} (step ${step})`).toHaveCount(step >= 2 ? 0 : 1);

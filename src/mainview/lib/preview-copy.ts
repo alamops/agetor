@@ -12,7 +12,7 @@ import type { AuthedBlobStatus } from "./authed-blob.ts";
 export type PreviewFailure = Exclude<AuthedBlobStatus, "loading" | "ok">;
 
 export const PREVIEW_DENIED_COPY =
-  "Preview blocked by macOS privacy — Agetor can't read files in this folder for previews.";
+  "Preview blocked by macOS privacy — Agent Arena can't read files in this folder for previews.";
 export const PREVIEW_UNAVAILABLE_COPY = "Preview unavailable.";
 export const PREVIEW_TOO_LARGE_COPY = "Too large to preview.";
 

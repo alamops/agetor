@@ -74,9 +74,9 @@ const UNAVAILABLE_TEXT: Record<BackgroundUnavailableReason, string> = {
   "not-macos": "Only available on macOS.",
   "dev-build": "Unavailable in development builds.",
   unsigned: "Unavailable in unsigned builds.",
-  "not-in-applications": "Move Agetor to Applications first.",
+  "not-in-applications": "Move Agent Arena to Applications first.",
   "helper-missing": "This build has no login-item helper.",
-  "other-install": "Another Agetor install owns the background core.",
+  "other-install": "Another Agent Arena install owns the background core.",
   "helper-failed": "Couldn't read the login-item status.",
 };
 
@@ -115,7 +115,7 @@ export async function runPairPhone(deps: PairPhoneDeps): Promise<"opened" | "nee
     const detail =
       code === "relay-not-configured" ? "This build has no relay configured, so a phone cannot connect yet."
       : code === "no-secure-enclave" || code === "keychain-unavailable" ? "This Mac cannot keep the pairing keys safe (Secure Enclave or keychain unavailable), so pairing is refused."
-      : code === "helper-missing" || code === "helper-crashed" ? "The pairing helper could not start. Reinstall Agetor and try again."
+      : code === "helper-missing" || code === "helper-crashed" ? "The pairing helper could not start. Reinstall Agent Arena and try again."
       : err instanceof Error ? err.message : "Something went wrong.";
     deps.log?.(`[agetor] pair a phone failed: ${err instanceof Error ? err.message : String(err)}`);
     await showMessageBox({ type: "error", title: "Pair a Phone", message: "Couldn't start pairing.", detail, buttons: ["OK"], defaultId: 0, cancelId: 0 }).catch(() => undefined);
@@ -133,7 +133,7 @@ export async function runRemoteAccessBox(deps: RemoteAccessBoxDeps): Promise<voi
         title: TITLE_ON,
         message: "This Mac is set up to stay reachable for the Agetor Companion app.",
         detail:
-          "This is a preview: pairing arrives in a later version, so no device can connect yet. Turning it off leaves Keep Agetor running in the background as it is.",
+          "This is a preview: pairing arrives in a later version, so no device can connect yet. Turning it off leaves Keep Agent Arena running in the background as it is.",
         buttons: ["Turn Off", "Keep On"],
         defaultId: 1,
         cancelId: 1,
@@ -148,7 +148,7 @@ export async function runRemoteAccessBox(deps: RemoteAccessBoxDeps): Promise<voi
         type: "info",
         title: TITLE_OFF,
         message: "Remote access isn't available on this install.",
-        detail: `It needs Keep Agetor running in the background, which can't be turned on here. ${unavailableText(status)}`,
+        detail: `It needs Keep Agent Arena running in the background, which can't be turned on here. ${unavailableText(status)}`,
         buttons: ["OK"],
         defaultId: 0,
         cancelId: 0,
@@ -161,7 +161,7 @@ export async function runRemoteAccessBox(deps: RemoteAccessBoxDeps): Promise<voi
       title: TITLE_OFF,
       message: "Keep this Mac reachable for the Agetor Companion app.",
       detail:
-        "This is a preview: pairing arrives in a later version, so no device can connect yet. Turning it on also turns on Keep Agetor running in the background.",
+        "This is a preview: pairing arrives in a later version, so no device can connect yet. Turning it on also turns on Keep Agent Arena running in the background.",
       buttons: ["Turn On", "Cancel"],
       defaultId: 1,
       cancelId: 1,
@@ -196,7 +196,7 @@ export async function runRemoteAccessBox(deps: RemoteAccessBoxDeps): Promise<voi
         title: TITLE_OFF,
         message: "Remote access stays off: macOS needs your approval first.",
         detail:
-          "Allow Agetor in System Settings › General › Login Items, then turn remote access on again.",
+          "Allow Agent Arena in System Settings › General › Login Items, then turn remote access on again.",
         buttons: ["Open Login Items", "OK"],
         defaultId: 0,
         cancelId: 1,
@@ -219,7 +219,7 @@ export async function runRemoteAccessBox(deps: RemoteAccessBoxDeps): Promise<voi
       title: TITLE_OFF,
       message: enabledButNotRunning
         ? "Remote access stays off: the background host didn't start."
-        : "Remote access stays off: Keep Agetor running in the background couldn't be turned on.",
+        : "Remote access stays off: Keep Agent Arena running in the background couldn't be turned on.",
       detail: reason,
       buttons: ["OK"],
       defaultId: 0,

@@ -88,6 +88,8 @@ export interface PlannedAgent {
   opencodeServer: OpencodeServerMode;
   instructions: string;
   skills: string[];
+  /** Palette key carried from the file, or absent. */
+  color?: string;
   warnings: BundleIssue[];
   errors: BundleIssue[];
 }
@@ -466,6 +468,7 @@ export function planBundleImport(
       opencodeServer,
       instructions: a.instructions,
       skills: [...a.skills],
+      ...(a.color ? { color: a.color } : {}),
       warnings,
       errors,
     };

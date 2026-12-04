@@ -98,7 +98,7 @@ test("Dashboard mounts the header, empty state, and the new key hints", async ()
   );
   await wait();
   const frame = lastFrame() ?? "";
-  expect(frame).toContain("Agetor");
+  expect(frame).toContain("Agent Arena");
   expect(frame).toContain("no tasks");
   expect(frame).toContain("m msg");
   expect(frame).toContain("c commit");

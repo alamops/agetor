@@ -41,7 +41,7 @@ function blockedCopy(session: ClaudeSessionListItem): string | null {
   if (session.blockedReason === "long-path") return LONG_PATH_IMPORT_ERROR;
   if (session.blockedReason === "missing-folder") return MISSING_FOLDER_IMPORT_ERROR;
   if (session.blockedReason === "live") return session.liveHint ?? "Close it in your terminal first";
-  if (session.blockedReason === "no-harness") return "Account isn't set up in Agetor — Add it to import";
+  if (session.blockedReason === "no-harness") return "Account isn't set up in Agent Arena — Add it to import";
   if (session.liveness === "unknown") return "Couldn't tell if this session is still open — Re-check";
   return "This session can't be imported";
 }
@@ -405,7 +405,7 @@ export function ImportSessionsDialog({ open, onClose, onImported }: Props) {
               Import sessions
             </h2>
             <p className="text-[11px] text-muted-foreground">
-              Claude Code and OpenCode sessions started outside Agetor
+              Claude Code and OpenCode sessions started outside Agent Arena
             </p>
           </div>
           <Button size="icon" variant="ghost" onClick={onClose} aria-label="Close">
