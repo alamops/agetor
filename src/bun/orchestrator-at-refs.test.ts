@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -15,6 +15,9 @@ process.env.AGETOR_CLAUDE_ARGS = "";
 // Drive gemini through its own in-process fake (see orchestrator-gemini.test.ts).
 process.env.AGETOR_GEMINI_DRIVER = "fake";
 process.env.AGETOR_GEMINI_BIN = "/bin/echo";
+// Codex too, for the verbatim send on a second one-shot kind.
+process.env.AGETOR_CODEX_DRIVER = "fake";
+process.env.AGETOR_CODEX_BIN = "/bin/echo";
 
 // Standalone helper: run git in a directory (mirrors worktree.test.ts's /
 // orchestrator.test.ts's own local `git()` helper).
@@ -370,3 +373,138 @@ test("sendInput (claude, withheld paste): re-stash keeps the RAW @token text, no
     tasks.delete(taskId);
   }
 }, 10_000);
+
+/* `sendInput`'s `verbatim` option: the pipeline runner's helper results carry
+ * agent-written text, so no `@` token in them may be resolved, on any path. */
+
+/** An `@path` that would expand: the repo holds README.md. */
+const VERBATIM_MESSAGE = "Helper results.\n\nsee @README.md and @src/app.ts\n@README.md";
+
+test.each(["claude-code", "codex", "gemini"] as const)(
+  "sendInput verbatim (%s) delivers the text byte for byte, with every @path unexpanded",
+  async (agent) => {
+    const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
+    const { tasks, runs, harnesses } = await import("./db.ts");
+    const { snapshotHarnessState } = await import("./test-harness-state.ts");
+    const restoreHarnesses = snapshotHarnessState();
+    harnesses.setEnabled("codex", true);
+    harnesses.setEnabled("gemini", true);
+
+    const repo = await makeRepo();
+    const created = await createTask({ title: "verbatim", prompt: "hello", agent, workdir: repo, isolation: "none" });
+    if ("error" in created) throw new Error(created.error);
+    const taskId = created.task.id;
+    const started = await startTask(taskId);
+    if ("error" in started) throw new Error(started.error);
+    await waitFor(() => tasks.get(taskId)?.column !== "running");
+
+    const sent = await sendInput(started.runId, VERBATIM_MESSAGE, { verbatim: true });
+    if (!sent.delivered) throw new Error(sent.reason);
+    expect(sent.unresolvedRefs).toBeUndefined();
+    await waitFor(() => tasks.get(taskId)?.column !== "running");
+
+    const users = runs.eventsForTask(taskId).filter((e) => e.stream === "user" && e.runId === sent.runId);
+    expect(users.map((e) => e.data)).toEqual([VERBATIM_MESSAGE]);
+    // What the driver was handed, as the fake echoes it.
+    expect(transcriptText(runs.eventsForTask(taskId))).not.toContain(`${repo}/README.md`);
+
+    tasks.delete(taskId);
+    restoreHarnesses();
+  },
+);
+
+test("sendInput verbatim is idle-only: a live turn refuses it with nothing queued or written", async () => {
+  const { createTask, startTask, sendInput, __testing } = await import("./orchestrator.ts");
+  const { tasks, runs, harnesses } = await import("./db.ts");
+  harnesses.setEnabled("gemini", true);
+
+  const repo = await makeRepo();
+  const created = await createTask({ title: "verbatim busy", prompt: "hello", agent: "gemini", workdir: repo, isolation: "none" });
+  if ("error" in created) throw new Error(created.error);
+  const taskId = created.task.id;
+  const started = await startTask(taskId);
+  if ("error" in started) throw new Error(started.error);
+  await waitFor(() => tasks.get(taskId)?.column !== "running");
+
+  __testing.registerActiveRunForTest(started.runId, taskId);
+  try {
+    // No `onlyIfIdle`: `verbatim` alone must keep it out of the turn queue.
+    const sent = await sendInput(started.runId, VERBATIM_MESSAGE, { verbatim: true });
+    expect(sent).toMatchObject({ delivered: false, busy: true });
+    expect(runs.listForTask(taskId)).toHaveLength(1);
+    expect(runs.eventsForTask(taskId).some((e) => e.data.includes("Helper results."))).toBe(false);
+  } finally {
+    __testing.dropActiveRunForTest(started.runId);
+    tasks.delete(taskId);
+  }
+});
+
+test.each(["swap-window", "switch-now"] as const)(
+  "sendInput verbatim is refused, not held, under the %s hold an ordinary send waits in",
+  async (mark) => {
+    const { createTask, startTask, sendInput, __testing } = await import("./orchestrator.ts");
+    const { tasks, harnesses } = await import("./db.ts");
+    harnesses.setEnabled("gemini", true);
+
+    const repo = await makeRepo();
+    const created = await createTask({ title: "verbatim held", prompt: "hello", agent: "gemini", workdir: repo, isolation: "none" });
+    if ("error" in created) throw new Error(created.error);
+    const taskId = created.task.id;
+    const started = await startTask(taskId);
+    if ("error" in started) throw new Error(started.error);
+    await waitFor(() => tasks.get(taskId)?.column !== "running");
+
+    const release = __testing.holdSendsForTest(taskId, mark);
+    let held: Array<{ text: string }> = [];
+    try {
+      expect(await sendInput(started.runId, "typed", { onlyIfIdle: false })).toMatchObject({ delivered: true });
+      expect(await sendInput(started.runId, VERBATIM_MESSAGE, { verbatim: true })).toMatchObject({ delivered: false, busy: true });
+    } finally {
+      held = release();
+      tasks.delete(taskId);
+    }
+    expect(held.map((h) => h.text)).toEqual(["typed"]);
+  },
+);
+
+test("sendInput verbatim (claude, withheld paste) stashes nothing in the backlog and says the message wasn't delivered", async () => {
+  const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
+  const { tasks, runs } = await import("./db.ts");
+  const claudeTmux = await import("./claude-tmux.ts");
+
+  const repo = await makeRepo();
+  const created = await createTask({ title: "verbatim withheld", prompt: "first message", agent: "claude-code", workdir: repo, isolation: "none" });
+  if ("error" in created) throw new Error(created.error);
+  const taskId = created.task.id;
+  const started = await startTask(taskId);
+  if ("error" in started) throw new Error(started.error);
+  await waitFor(() => tasks.get(taskId)?.column !== "running");
+
+  claudeTmux.__forTest.installSession(taskId, freshJsonl());
+  const prevGrace = claudeTmux.__forTest.setPasteModalGraceMs(20);
+  const prevPoll = claudeTmux.__forTest.setPasteModalPollMs(10);
+  const prevCapture = claudeTmux.__forTest.setCapturePastePane(async () => BLOCKING_PANE);
+  try {
+    // `bounded` is ignored: a verbatim send is never answered `pending`.
+    const sent = await sendInput(started.runId, VERBATIM_MESSAGE, { verbatim: true, bounded: true });
+    expect(sent).toEqual({ delivered: false, withheld: true, savedToBacklog: false, reason: "claude is waiting on a prompt" });
+    await claudeTmux.__forTest.pasteChains.get(taskId);
+    await waitFor(() => runs.eventsForTask(taskId).some((e) => e.stream === "status" && e.data.startsWith("message not delivered")));
+    expect(tasks.get(taskId)?.backlog).toEqual([]);
+  } finally {
+    claudeTmux.__forTest.setCapturePastePane(prevCapture);
+    claudeTmux.__forTest.setPasteModalGraceMs(prevGrace);
+    claudeTmux.__forTest.setPasteModalPollMs(prevPoll);
+    claudeTmux.__forTest.uninstallSession(taskId);
+    tasks.delete(taskId);
+  }
+}, 10_000);
+
+test("only the pipeline runner sets `verbatim`: no route, client or CLI can", () => {
+  const src = path.join(import.meta.dir, "..");
+  const setters = [...new Bun.Glob("**/*.{ts,tsx}").scanSync({ cwd: src })]
+    .filter((f) => !/\.test\.tsx?$/.test(f))
+    .filter((f) => /\bverbatim\s*:\s*true\b|\.verbatim\b/.test(readFileSync(path.join(src, f), "utf8")))
+    .sort();
+  expect(setters).toEqual(["bun/orchestrator.ts", "bun/pipeline-runner.ts"]);
+});

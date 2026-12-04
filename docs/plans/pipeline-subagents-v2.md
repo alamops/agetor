@@ -3,7 +3,7 @@
 | Field | Value |
 | --- | --- |
 | Date | 2026-09-23 |
-| Status | **Parked — not started.** Written at the end of the Pipelines v1 run so the design survives the context; pick it up as its own task. |
+| Status | **Landed, with deviations**, as part of [antigravity-tos-update.md](antigravity-tos-update.md). The MCP tools go to claude-code, codex and fx only; every other kind delegates with a `<delegate>` block. The behavior as built is in [pipelines.md](../architecture/pipelines.md#delegation); the text below is the design as first written. |
 | Source | Owner direction during the v1 run: "these subagents in the canvas aren't harness subagents, they must be spawned by Agetor depending on the request of the main agent for that step", "the subagents can also be from different harnesses to the main one", and "what if we add an MCP again?" |
 | Depends on | Pipelines v1 (`docs/plans/pipelines.md`, branch `feature/agetor-pipelines`) merged |
 | Branch | to be cut from `main` after v1 lands (suggested: `feature/pipeline-subagents-v2`) |

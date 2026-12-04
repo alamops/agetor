@@ -386,3 +386,13 @@ describe("buildHarnessBarModel", () => {
     expect(m.button.enabledCount).toBe(1);
   });
 });
+
+describe("usageSupported", () => {
+  const supported = (kind: AgentKind) =>
+    accountState(harness("acct-a", { kind }), status("acct-a"), [], undefined, [], NOW).usageSupported;
+
+  test("antigravity offers usage; a kind with no provider does not", () => {
+    expect(supported("antigravity")).toBe(true);
+    expect(supported("gemini")).toBe(false);
+  });
+});

@@ -27,6 +27,8 @@ import {
 } from "@/lib/pipeline-scroll-memory";
 import {
   edgeVisualState,
+  executionAwaitingHelpers,
+  executionCancelled,
   latestTransition,
   reconcileFlowItems,
   handoffSourceChip,
@@ -34,6 +36,7 @@ import {
   sameStepAttention,
   satellitesSignature,
   stepAttention,
+  stepHelpers,
   stepNodeTaskFor,
   stepReminded,
   stepTaskFor,
@@ -55,7 +58,7 @@ import {
   type SubagentFlowNode,
   type SubagentSatellite,
 } from "@/lib/pipelines";
-import { pipelineRunHeaderText, pipelineStepProgress, stepNameById } from "../../../shared/pipeline.ts";
+import { pipelineHasRunningHelpers, pipelineRunHeaderText, pipelineStepProgress, stepNameById } from "../../../shared/pipeline.ts";
 import type {
   Handoff,
   PipelineBlockKind,
@@ -63,7 +66,6 @@ import type {
   PipelineRunState,
   PipelineRunStatus,
   PipelineStepRecord,
-  Subagent,
   Task,
 } from "../../../shared/types.ts";
 import { HandoffCard } from "@/components/handoff/HandoffCard";
@@ -76,7 +78,6 @@ import { StepNode } from "./StepNode";
 import { SubagentDetailsDialog } from "./SubagentDetailsDialog";
 import { SubagentEdge } from "./SubagentEdge";
 import { SubagentNode } from "./SubagentNode";
-import { mapWithConcurrency } from "@/lib/map-with-concurrency";
 
 const NODE_TYPES = { step: StepNode, subagent: SubagentNode };
 const EDGE_TYPES = { step: StepEdge, subagent: SubagentEdge };
@@ -84,22 +85,6 @@ const EDGE_TYPES = { step: StepEdge, subagent: SubagentEdge };
 /** State-held step nodes/edges plus the DERIVED subagent satellites. */
 type CanvasNode = StepFlowNode | SubagentFlowNode;
 type CanvasEdge = StepFlowEdge | SubagentFlowEdge;
-
-/** Content signature of an observed-subagents map — what the satellite
- *  derivation keys on, so a poll that changed nothing keeps every
- *  satellite's identity. */
-function liveSubagentsSignature(map: Map<string, Subagent[]>): string {
-  const parts: string[] = [];
-  for (const [taskId, list] of map) parts.push(`${taskId}=${list.map((s) => `${s.id}:${s.status}`).join(",")}`);
-  return parts.sort().join("|");
-}
-
-/** How many `GET /tasks/:id/subagents` requests one poll tick may have in
- *  flight at once. WKWebView caps HTTP/1.1 connections per host at ~6 and
- *  two are permanently spent on SSE channels (`/app/events` plus the open
- *  task's `/tasks/:id/events`), so a fan-out with N active steps must not
- *  fire N parallel listings every 2s — that starved the stream itself. */
-const SUBAGENT_LIST_CONCURRENCY = 2;
 
 /** Keyboard activation of a focused React Flow node: Enter/Space on the
  *  focused `.react-flow__node` (React Flow gives every node `tabIndex=0`
@@ -114,12 +99,6 @@ function keyboardActivatedNodeId(e: KeyboardEvent, container: HTMLElement | null
   const nodeEl = e.target.closest(".react-flow__node[data-id]");
   if (!nodeEl || !container?.contains(nodeEl)) return null;
   return nodeEl.getAttribute("data-id");
-}
-
-/** A run that will never launch another step on its own — nothing left to
- *  observe live once its still-listed executions have been re-read. */
-function isTerminalRunStatus(status: PipelineRunStatus): boolean {
-  return status === "done" || status === "cancelled";
 }
 
 const STATUS_LABEL: Record<PipelineRunStatus, string> = {
@@ -178,9 +157,8 @@ const ADVANCE_BLOCK_KINDS: PipelineBlockKind[] = [
 
 interface PipelineRunViewProps {
   taskId: string;
-  /** Open a step task's panel — optionally landing on one of its helpers'
-   *  transcript tabs (a satellite's "Open transcript"). */
-  onOpenTask: (task: Task, opts?: { subagentId?: string }) => void;
+  /** Open a step or helper task's panel. */
+  onOpenTask: (task: Task) => void;
   onBack: () => void;
   /** Offered as "Edit in Settings" from a satellite's details. */
   onOpenSettingsAgents?: (profileId?: string) => void;
@@ -218,15 +196,18 @@ function formatDuration(ms: number): string {
   return `${minutes}m ${seconds}s`;
 }
 
-/** Any execution's step task is actively running, or blocked with a
- *  genuinely pending interaction — used to decide whether Stop should be
+/** Any execution's step task is actively running, blocked with a genuinely
+ *  pending interaction, waiting for its helpers, or still has one working (a
+ *  failed step keeps its helpers) — used to decide whether Stop should be
  *  offered. A `blocked` column with nothing pending (e.g. it already got
  *  answered and is between ticks) has nothing left to stop. Distinct from
  *  `run.status === "running"`: a run can be mid-block on one branch while
  *  another branch is still actively executing. */
-function hasLiveExecution(steps: Task[], run: { active: { taskId: string }[] } | null): boolean {
+function hasLiveExecution(steps: Task[], run: PipelineRunState | null): boolean {
   if (!run) return false;
+  if (pipelineHasRunningHelpers(run)) return true;
   return run.active.some((entry) => {
+    if (executionAwaitingHelpers(run, entry.taskId)) return true;
     const stepTask = steps.find((t) => t.id === entry.taskId);
     if (!stepTask) return false;
     if (stepTask.column === "running") return true;
@@ -307,21 +288,6 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
   // to the primary gate would remount it and lose the draft (R-N1). A
   // remembered gate that is no longer pending falls back to the primary.
   const lastPanelGateKeyRef = useRef<string | null>(null);
-  // Subagents observed on each step task (`GET /tasks/:id/subagents`), keyed
-  // by step TASK id. Refreshed for every currently-active execution on each
-  // poll; entries for executions that have since settled are kept as last
-  // observed, so a finished step's satellites keep reading "finished"
-  // rather than snapping back to idle — and pruned of any task that's no
-  // longer one of this run's step tasks (a Restart replaces every step
-  // row). There is deliberately NO per-`taskId` reset effect in this view:
-  // `App.tsx` mounts it under a `pipeline-run-${taskId}` key, so switching
-  // pipeline tasks always remounts it with fresh state — a reset effect
-  // here would be dead code that only ever ran once, on mount.
-  const [liveSubagents, setLiveSubagents] = useState<Map<string, Subagent[]>>(() => new Map());
-  // Latest-value mirror for `load` (declared below, before this state's
-  // consumers) — assigned every render, like the other refs in this view.
-  const liveSubagentsRef = useRef(liveSubagents);
-  liveSubagentsRef.current = liveSubagents;
 
   const fetchingRef = useRef(false);
   // Set when a refetch is requested (an event, or the 2s poll) WHILE a
@@ -367,41 +333,6 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
       const stepIds = new Set(result.steps.map((s) => s.id));
       stepIdsRef.current = stepIds;
       setLoadError(null);
-      // Live subagents ride the per-task SSE, not the global bus, so the run
-      // view refreshes them here, on the same cadence as everything else —
-      // for executions still active (a handful at most), PLUS any task
-      // whose last-observed list still shows a running subagent: a step's
-      // helper settles moments before the step itself hands off, and once
-      // the step leaves `run.active` nothing else would ever re-read it, so
-      // its satellite would stay "working" forever. Once the run is
-      // TERMINAL (done/cancelled), only a task whose last-observed list
-      // still shows a running helper is re-read — never the whole
-      // `run.active` list, which a cancelled run keeps populated forever
-      // (so Retry can re-attempt those executions) and which would
-      // otherwise be re-listed every 2s for as long as the view is open. A
-      // failed listing keeps that task's last-known list.
-      const pipelineRun = result.task.pipelineRun ?? null;
-      const terminal = pipelineRun ? isTerminalRunStatus(pipelineRun.status) : true;
-      const activeTaskIds = new Set(pipelineRun?.active.map((a) => a.taskId) ?? []);
-      const toRefresh = new Set<string>();
-      for (const [id, list] of liveSubagentsRef.current) {
-        if (!stepIds.has(id)) continue;
-        if (list.some((sub) => sub.status === "running")) toRefresh.add(id);
-      }
-      if (!terminal) for (const id of activeTaskIds) toRefresh.add(id);
-      const lists = toRefresh.size > 0
-        ? await mapWithConcurrency([...toRefresh], SUBAGENT_LIST_CONCURRENCY, (id) =>
-            api.listSubagents(id).then((l) => [id, l] as const).catch(() => null),
-          )
-        : [];
-      if (!aliveRef.current) return;
-      setLiveSubagents((prev) => {
-        const next = new Map<string, Subagent[]>();
-        // Prune: drop anything that isn't one of this run's step tasks any more.
-        for (const [id, list] of prev) if (stepIds.has(id)) next.set(id, list);
-        for (const entry of lists) if (entry) next.set(entry[0], entry[1]);
-        return liveSubagentsSignature(next) === liveSubagentsSignature(prev) ? prev : next;
-      });
     } catch (err) {
       if (!aliveRef.current) return;
       setLoadError(err instanceof ApiError ? err.message : "Failed to load pipeline run.");
@@ -696,24 +627,14 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
   );
 
   // ---- Subagent satellites (see PipelineEditor's twin block): one node
-  // per persona each step may delegate to, plus a transient one per
-  // running subagent that matched no persona. `visual` comes from the
-  // subagents observed on the step's CURRENT task (`subagentSatellites`):
-  // working / done / idle. Derived, identity-reconciled, never in state. ----
-  const liveSubagentsKey = useMemo(() => liveSubagentsSignature(liveSubagents), [liveSubagents]);
-  const satellites = useMemo<SubagentSatellite[]>(() => {
-    const g = effectiveGraphRef.current;
-    if (!g) return [];
-    const r = runRef.current;
-    const s = stepsRef.current;
-    const live = liveSubagentsRef.current;
-    return g.steps.flatMap((step) => {
-      const stepTask = stepTaskFor(s, r, step.id);
-      const observed = stepTask ? (live.get(stepTask.id) ?? []) : [];
-      return subagentSatellites(step, observed, (id) => resolveProfile(id).profile?.name ?? null);
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on content signatures (graph, node visuals, observed subagents), not the churning run/steps/graph objects; the refs carry current values.
-  }, [graphSignature, nodeVisualSignature, liveSubagentsKey, resolveProfile]);
+  // per persona each step may delegate to, its state read off the helper
+  // tasks of the step's current execution (`stepHelpers`). Derived and never
+  // in state; the nodes/edges below are identity-reconciled on the
+  // satellites' content, so a poll that changed nothing keeps each one. ----
+  const satellites = useMemo<SubagentSatellite[]>(
+    () => (effectiveGraph?.steps ?? []).flatMap((step) => subagentSatellites(step, stepHelpers(steps, run, step.id))),
+    [effectiveGraph, steps, run],
+  );
   const satelliteNodeMemory = useRef(new Map<string, { key: string; item: SubagentFlowNode }>());
   const satelliteEdgeMemory = useRef(new Map<string, { key: string; item: SubagentFlowEdge }>());
   const satellitesKey = satellitesSignature(satellites);
@@ -747,8 +668,8 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
 
   // What activating a canvas node does — shared by a click and by
   // Enter/Space on a focused node (see the keyboard effect below): a
-  // satellite opens its own details (persona, status, the helpers spawned
-  // for it, each openable on its transcript tab); a step node opens the
+  // satellite opens its own details (persona, status, the helpers launched
+  // for it, each openable in its own panel); a step node opens the
   // step task's panel, or the "hasn't started yet" note when it has none.
   const activateNode = useCallback(
     (node: CanvasNode) => {
@@ -804,7 +725,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
   );
   const detailsStep = detailsSatellite ? (effectiveGraph?.steps.find((st) => st.id === detailsSatellite.stepId) ?? null) : null;
   const detailsStepTask = detailsSatellite ? stepTaskFor(steps, run, detailsSatellite.stepId) : null;
-  const detailsProfile = detailsSatellite?.profileId ? resolveProfile(detailsSatellite.profileId) : { profile: null, profileDeleted: false };
+  const detailsProfile = resolveProfile(detailsSatellite?.profileId ?? null);
 
   const handleStop = useCallback(async () => {
     const ok = await confirm({
@@ -951,7 +872,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
     const stepTask = steps.find((t) => t.id === active.taskId);
     if (!stepTask || stepTask.column !== "review") return [];
     const alreadyBlocked = run.blocked.some((b) => b.taskId != null && b.taskId === active.taskId);
-    if (alreadyBlocked) return [];
+    if (alreadyBlocked || executionAwaitingHelpers(run, active.taskId) || executionCancelled(run, active)) return [];
     return [{ active, task: stepTask }];
   });
 
@@ -1144,14 +1065,10 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
             cap={detailsStep?.subagents.cap ?? null}
             profile={detailsProfile.profile}
             profileDeleted={detailsProfile.profileDeleted}
-            onOpenTranscript={
-              detailsStepTask
-                ? (subagentId) => {
-                    setDetailsNodeId(null);
-                    onOpenTask(detailsStepTask, { subagentId });
-                  }
-                : undefined
-            }
+            onOpenTranscript={(helperTask) => {
+              setDetailsNodeId(null);
+              onOpenTask(helperTask);
+            }}
             onOpenStep={
               detailsStepTask
                 ? () => {

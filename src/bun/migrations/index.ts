@@ -135,6 +135,7 @@ import m095 from "./095_remote_devices.sql" with { type: "text" };
 import m096 from "./096_remote_audit.sql" with { type: "text" };
 import m097 from "./097_remote_idempotency.sql" with { type: "text" };
 import m098 from "./098_antigravity_acp.sql" with { type: "text" };
+import m099 from "./099_pipeline_helpers.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -253,4 +254,5 @@ export const migrations: Migration[] = [
   // Authored as 095 on the Antigravity ACP branch; main took 095-097 for the
   // Companion first, so it landed as 098 (the old id kept as an alias).
   { id: "098_antigravity_acp", sql: m098, aliases: ["095_antigravity_acp"] },
+  { id: "099_pipeline_helpers", sql: m099 },
 ];

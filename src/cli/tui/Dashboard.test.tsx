@@ -62,6 +62,13 @@ afterAll(() => {
 
 const ENTER = "\r";
 const wait = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+// The first poll selects the running task and opens its /events
+// subscription. A fixed sleep before driving the stream raced it under load
+// (`onTaskEvents` still null), so the stream tests wait for the subscription.
+async function taskEventsSubscribed(ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!onTaskEvents && Date.now() < end) await wait(10);
+}
 // The footer's right-hand status text lives beside a hint string
 // (`↑/↓ select · s run · x stop · m msg · c commit · g answer · r resume ·
 // q quit`) inside ink-testing-library's fixed 100-column fake stdout — a
@@ -242,6 +249,7 @@ test("event stream: an fx_permission interaction renders generically, sentinel s
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90); // first poll selects taskA and opens the /tasks/taskA/events subscription
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const base = { runId: "runA", taskId: "taskA" };
@@ -274,6 +282,7 @@ test("event stream: a harness-swap notice renders as a formatted divider, malfor
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const base = { runId: "runA", taskId: "taskA" };
@@ -312,6 +321,7 @@ test("event stream: a harness label in a generic status line is escaped, never p
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
   onTaskEvents!({
     runId: "runA",
@@ -339,6 +349,7 @@ test("event stream: a snapshot replay_meta replaces the visible lines with the d
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
   expect(onTaskNamed).toBeDefined();
 
@@ -377,6 +388,7 @@ test("event stream: a resumed replay_meta keeps the lines and adds only rows new
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const row = (id: number, data: string, ts = id): RunEvent => ({
@@ -416,6 +428,7 @@ test("event stream: a SendUserFile tool_use renders 📎 sending…, then folds 
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const base = { runId: "runA", taskId: "taskA" };
@@ -575,6 +588,7 @@ test("event stream: fx-recovery — the detail pane shows only the LATEST active
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const push = onTaskEvents!;
@@ -614,6 +628,7 @@ test("event stream: a resumable paused fx-recovery sentinel on the newest run sh
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   onTaskEvents!(fxRecoveryEvent("runA", { state: "paused", requiredAction: "continue_later", message: "⚠ Rate limited" }, 1));
@@ -632,6 +647,7 @@ test("event stream: the resume hint is hidden while the task is running, even wi
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   onTaskEvents!(fxRecoveryEvent("runA", { state: "paused", requiredAction: "continue_later", message: "⚠ Rate limited" }, 1));
@@ -650,6 +666,7 @@ test("event stream: the resume hint is hidden on a 'review' task even with a res
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   onTaskEvents!(fxRecoveryEvent("runA", { state: "paused", requiredAction: "continue_later", message: "⚠ Rate limited" }, 1));
@@ -671,6 +688,7 @@ test("event stream: the resume hint is hidden once the newest run's last recover
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const push = onTaskEvents!;
@@ -1650,6 +1668,7 @@ test("event stream: an ordinary user event still renders you› <text>, unchange
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   onTaskEvents!({ runId: "runA", taskId: "taskA", stream: "user", data: "hello there", ts: 1 });
@@ -1669,6 +1688,7 @@ test("event stream: a forked-skill-launch user event renders cmd›/skill› lin
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const data =
@@ -1694,6 +1714,7 @@ test("event stream: a bash-input/bash-stdout/bash-stderr pair renders sh›/err�
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const base = { runId: "runA", taskId: "taskA" };
@@ -1722,6 +1743,7 @@ test("event stream: a user-typed <context> tag renders context› followed by yo
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   onTaskEvents!({
@@ -1792,6 +1814,47 @@ test("dashboardRows: hides step rows by default, and lists them under their pare
 
   const expanded = dashboardRows(tasks, new Set(["parent"]));
   expect(expanded.map((r) => `${r.task.id}:${r.depth}`)).toEqual(["parent:0", "stepA:1", "stepB:1", "plain:0"]);
+});
+
+const helperTask = (id: string, stepId: string, over: Partial<Task> = {}) =>
+  stepTask(id, { title: `helper ${id}`, pipelineStepId: null, helperOfTaskId: stepId, ...over });
+
+test("dashboardRows: a helper sits under its step at depth 2, whatever was created in between; one with no listed step comes last", () => {
+  const tasks = [
+    parentTask(),
+    stepTask("stepA", { createdAt: 1 }),
+    stepTask("stepB", { createdAt: 2 }),
+    helperTask("h2", "stepA", { createdAt: 4 }),
+    helperTask("h1", "stepA", { createdAt: 3 }),
+    helperTask("stray", "archived-step", { createdAt: 0 }),
+  ];
+  expect(dashboardRows(tasks, new Set(["parent"])).map((r) => `${r.task.id}:${r.depth}`)).toEqual([
+    "parent:0",
+    "stepA:1",
+    "h1:2",
+    "h2:2",
+    "stepB:1",
+    "stray:2",
+  ]);
+  expect(dashboardRows(tasks, new Set()).map((r) => r.task.id)).toEqual(["parent"]);
+});
+
+test("an expanded helper row is marked `↳ helper`; a step row is not", async () => {
+  const client = {
+    listTasks: async () => [parentTask(), stepTask("stepA"), helperTask("h1", "stepA", { createdAt: 2 })],
+  } as unknown as AgetorClient;
+  const { stdin, lastFrame, unmount } = render(
+    <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
+  );
+  await wait(90);
+  stdin.write("p");
+  await wait(80);
+  const frame = lastFrame() ?? "";
+  const lineWith = (text: string) => frame.split("\n").find((l) => l.includes(text)) ?? "";
+  expect(lineWith("stepA")).toContain("↳");
+  expect(lineWith("stepA")).not.toContain("↳ helper");
+  expect(lineWith(" h1 ")).toContain("↳ helper");
+  unmount();
 });
 
 test("dashboardRows: an expanded id that isn't a pipeline parent expands nothing; an orphaned step (parent gone) stays hidden", () => {
@@ -2033,6 +2096,7 @@ test("event stream: a compaction_summary event renders one summary› digest lin
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const body = "Summary first line\n\nHidden second paragraph\n" + "y".repeat(1500);
@@ -2056,6 +2120,7 @@ test("event stream: fx internal tool_use/tool_result rows are skipped; visible a
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
 
   const push = onTaskEvents!;
@@ -2133,6 +2198,7 @@ test("event stream: a step task renders prose + handoff› digest line; a non-st
   await wait(60);
   stdin.write("j");
   await wait(80);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
   onTaskEvents!({ runId: "runS", taskId: "taskS", stream: "assistant", data: HANDOFF_MESSAGE, ts: 1 });
   await wait(80);
@@ -2151,6 +2217,7 @@ test("event stream: a non-step task prints a handoff block as raw text, as befor
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
   onTaskEvents!({ runId: "runP", taskId: "taskP", stream: "assistant", data: "<handoff>raw-marker</handoff>", ts: 1 });
   await wait(80);
@@ -2173,6 +2240,7 @@ test("event stream: a step task's you› prompt collapses an untrusted-handoff s
   await wait(60);
   stdin.write("j");
   await wait(80);
+  await taskEventsSubscribed();
   expect(onTaskEvents).not.toBeNull();
   const prompt = [
     "intro",
@@ -2197,6 +2265,7 @@ test("event stream: askQuestionToolCall prints the question instead of only the 
     <Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />,
   );
   await wait(90);
+  await taskEventsSubscribed();
   onTaskEvents!({
     runId: "runA", taskId: "taskA", stream: "tool_use",
     data: JSON.stringify({
@@ -2243,6 +2312,7 @@ test("event stream: a same-timestamp askQuestionToolCall revision replaces the p
   expect(eventKey({ runId: "runA", taskId: "taskA", stream: "tool_use", data: partial, ts: 5 })).not.toBe(
     eventKey({ runId: "runA", taskId: "taskA", stream: "tool_use", data: full, ts: 5 }),
   );
+  await taskEventsSubscribed();
   onTaskEvents!({ runId: "runA", taskId: "taskA", stream: "tool_use", data: partial, ts: 5 });
   onTaskEvents!({ runId: "runA", taskId: "taskA", stream: "tool_use", data: full, ts: 5 });
   await wait(80);
@@ -2288,11 +2358,10 @@ test("an answer overlay closed while its POST is in flight reports the result bu
   }
 });
 
-// --- Antigravity on a Google account is read-only here ---------------------
-// (docs/architecture/harness-antigravity.md): the core refuses the CLI token
-// with 403 `antigravity-person-only`, so the dashboard asks one cached
-// `GET /harnesses/:id` before a start, a message, a commit or an answer, and
-// says so up front instead of sending. A key account is not held to it.
+// --- Antigravity on a Google account is driven like any other harness -------
+// (docs/architecture/harness-antigravity.md): start, message, commit and card
+// answers all go to the core. `getHarness` is stubbed to answer "Google
+// account" so a dashboard that gated on it would be caught.
 
 async function frameUntil(lastFrame: () => string | undefined, pred: (f: string) => boolean, ms = 3000): Promise<string> {
   const t0 = Date.now();
@@ -2304,99 +2373,59 @@ async function frameUntil(lastFrame: () => string | undefined, pred: (f: string)
   }
 }
 
-// The read-only status is long enough to wrap beside the footer hints, so
-// match the words that stay on one line.
-const READ_ONLY = /read-only/;
-
-function antigravityClient(signIn: "google-account" | "api-key", over: Record<string, unknown> = {}) {
-  const calls = { getHarness: [] as string[], startTask: 0, sendInput: 0, pendingInteractions: 0 };
+function antigravityClient(over: Record<string, unknown> = {}) {
+  const calls = {
+    startTask: [] as string[],
+    sendInput: [] as Array<{ runId: string; text: string }>,
+    answers: [] as Array<{ id: string; body: unknown }>,
+  };
   const client = {
     getRuns: async () => [],
     listProjectFiles: async () => ({ files: [], truncated: false }),
-    getHarness: async (id: string) => {
-      calls.getHarness.push(id);
-      return { id, kind: "antigravity", label: id, env: {}, antigravitySignIn: signIn };
-    },
-    startTask: async () => {
-      calls.startTask++;
+    getHarness: async (id: string) => ({ id, kind: "antigravity", label: id, env: {}, antigravitySignIn: "google-account" }),
+    startTask: async (id: string) => {
+      calls.startTask.push(id);
       return { runId: "runNew" };
     },
-    sendInput: async () => {
-      calls.sendInput++;
+    sendInput: async (runId: string, text: string) => {
+      calls.sendInput.push({ runId, text });
       return { delivered: true };
     },
-    pendingInteractions: async () => {
-      calls.pendingInteractions++;
-      return [];
+    pendingInteractions: async () => [],
+    answerFxPermission: async (id: string, body: unknown) => {
+      calls.answers.push({ id, body });
+      return { ok: true };
     },
     ...over,
   };
-  return { client: client as unknown as AgetorClient & Record<string, unknown>, calls };
+  return { client: client as unknown as AgetorClient, calls };
 }
 
-test("antigravity (Google account): 's' says the task is read-only and never starts it; the guard reads the task's own harness", async () => {
-  const { client, calls } = antigravityClient("google-account", {
-    listTasks: async () => [task({ id: "taskG", column: "ready", agent: "agy-google", title: "G" })],
+const googleTask = (over: Partial<Task> = {}) =>
+  task({ id: "taskG", column: "review", runId: "runG", hasOpenableRun: true, agent: "antigravity", title: "G", ...over });
+
+test("antigravity (Google account): 's' starts the task", async () => {
+  const { client, calls } = antigravityClient({
+    listTasks: async () => [googleTask({ column: "ready", runId: null, hasOpenableRun: false })],
   });
   const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
   try {
     await frameUntil(lastFrame, (f) => f.includes("G"));
     stdin.write("s");
-    const frame = await frameUntil(lastFrame, (f) => READ_ONLY.test(f));
-    expect(frame).not.toContain("▸ started");
-    expect(calls.startTask).toBe(0);
-    expect(calls.getHarness).toEqual(["agy-google"]);
+    await frameUntil(lastFrame, (f) => f.includes("▸ started"));
+    expect(calls.startTask).toEqual(["taskG"]);
   } finally {
     unmount();
   }
 });
 
-test("antigravity (API key): 's' starts the task", async () => {
-  const { client, calls } = antigravityClient("api-key", {
-    listTasks: async () => [task({ id: "taskK", column: "ready", agent: "agy-key", title: "K" })],
-  });
+test("antigravity (Google account): 'm' opens the composer and the message is sent", async () => {
+  const { client, calls } = antigravityClient({ listTasks: async () => [googleTask()] });
   const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
   try {
-    await frameUntil(lastFrame, (f) => f.includes("K"));
-    stdin.write("s");
-    const frame = await frameUntil(lastFrame, (f) => f.includes("▸ started"));
-    expect(READ_ONLY.test(frame)).toBe(false);
-    expect(calls.startTask).toBe(1);
-  } finally {
-    unmount();
-  }
-});
-
-for (const key of ["m", "c"] as const) {
-  test(`antigravity (Google account): '${key}' says the task is read-only and sends nothing${key === "m" ? " (no composer opens)" : " (no commit prompt)"}`, async () => {
-    const { client, calls } = antigravityClient("google-account", {
-      listTasks: async () => [task({ id: "taskG", column: "review", runId: "runG", hasOpenableRun: true, agent: "agy-google", title: "G" })],
-    });
-    const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
-    try {
-      await frameUntil(lastFrame, (f) => f.includes("G"));
-      stdin.write(key);
-      // The guard answers before any send, so once the line shows nothing was sent.
-      const frame = await frameUntil(lastFrame, (f) => READ_ONLY.test(f));
-      expect(frame).not.toContain("→ taskG");
-      expect(frame).not.toContain("commit & push requested");
-      expect(calls.sendInput).toBe(0);
-      expect(calls.getHarness).toEqual(["agy-google"]);
-    } finally {
-      unmount();
-    }
-  });
-}
-
-test("antigravity (API key): 'm' opens the composer and a message is sent", async () => {
-  const { client, calls } = antigravityClient("api-key", {
-    listTasks: async () => [task({ id: "taskK", column: "review", runId: "runK", hasOpenableRun: true, agent: "agy-key", title: "K" })],
-  });
-  const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
-  try {
-    await frameUntil(lastFrame, (f) => f.includes("K"));
+    await frameUntil(lastFrame, (f) => f.includes("G"));
     stdin.write("m");
-    await frameUntil(lastFrame, (f) => f.includes("→ taskK"));
+    await frameUntil(lastFrame, (f) => f.includes("→ taskG"));
     // The composer's input hook attaches in an effect after this frame paints
     // (same settle as the other 'm' tests); Enter goes only once the text shows.
     await wait(80);
@@ -2404,47 +2433,46 @@ test("antigravity (API key): 'm' opens the composer and a message is sent", asyn
     await frameUntil(lastFrame, (f) => f.includes("hello"));
     stdin.write(ENTER);
     await frameUntil(lastFrame, (f) => f.includes("→ sent"));
-    expect(calls.sendInput).toBe(1);
+    expect(calls.sendInput).toEqual([{ runId: "runG", text: "hello" }]);
   } finally {
     unmount();
   }
 });
 
-test("antigravity (Google account): 'g' on a task with a pending card opens no answer overlay", async () => {
-  const { client, calls } = antigravityClient("google-account", {
-    listTasks: async () => [task({ id: "taskG", column: "running", runId: "runG", agent: "agy-google", title: "G", pendingInteractionCount: 1 })],
+test("antigravity (Google account): 'c' sends the commit prompt", async () => {
+  const { client, calls } = antigravityClient({ listTasks: async () => [googleTask()] });
+  const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
+  try {
+    await frameUntil(lastFrame, (f) => f.includes("G"));
+    stdin.write("c");
+    await frameUntil(lastFrame, (f) => f.includes("commit & push requested"));
+    expect(calls.sendInput).toHaveLength(1);
+    expect(calls.sendInput[0]!.runId).toBe("runG");
+  } finally {
+    unmount();
+  }
+});
+
+test("antigravity (Google account): 'g' opens the answer overlay and the permission answer is sent", async () => {
+  const { client, calls } = antigravityClient({
+    listTasks: async () => [googleTask({ column: "running", pendingInteractionCount: 1 })],
+    pendingInteractions: async () => [{
+      kind: "fx_permission", id: "perm1", taskId: "taskG", runId: "runG", createdAt: 0,
+      toolCall: { toolCallId: "tc1", title: "Write file", kind: "edit" },
+      options: [{ optionId: "allow", name: "Allow once" }],
+      mode: "ask",
+    }],
   });
   const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
   try {
     await frameUntil(lastFrame, (f) => f.includes("G"));
     stdin.write("g");
-    const frame = await frameUntil(lastFrame, (f) => READ_ONLY.test(f));
-    expect(frame).not.toContain("Continue (press Enter)");
-    expect(calls.pendingInteractions).toBe(0);
-  } finally {
-    unmount();
-  }
-});
-
-test("antigravity: when the guard can't read the harness it fails open, and the core's 403 antigravity-person-only still prints the read-only line, not the raw error", async () => {
-  const refusal = Object.assign(new Error("raw core refusal text"), { code: "antigravity-person-only" });
-  const { client, calls } = antigravityClient("google-account", {
-    listTasks: async () => [task({ id: "taskG", column: "review", runId: "runG", hasOpenableRun: true, agent: "agy-google", title: "G" })],
-    getHarness: async () => {
-      throw new Error("core unreachable");
-    },
-    sendInput: async () => {
-      calls.sendInput++;
-      throw refusal;
-    },
-  });
-  const { stdin, lastFrame, unmount } = render(<Dashboard client={client} core={core} dataDir="/nonexistent-agetor-test" />);
-  try {
-    await frameUntil(lastFrame, (f) => f.includes("G"));
-    stdin.write("c");
-    const frame = await frameUntil(lastFrame, (f) => READ_ONLY.test(f));
-    expect(frame).not.toContain("raw core refusal text");
-    expect(calls.sendInput).toBe(1);
+    await frameUntil(lastFrame, (f) => f.includes("Allow once"));
+    // The overlay's input hook attaches in an effect after its first paint.
+    await wait(80);
+    stdin.write(ENTER);
+    await frameUntil(lastFrame, (f) => f.includes("✓ answered"));
+    expect(calls.answers).toEqual([{ id: "perm1", body: { optionId: "allow" } }]);
   } finally {
     unmount();
   }

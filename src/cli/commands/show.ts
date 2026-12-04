@@ -3,7 +3,8 @@ import { resolveTask } from "../resolve.ts";
 import { c, out, printJson } from "../output.ts";
 import { usageError } from "../usage.ts";
 import { ApiError, type AgetorClient } from "../api-client.ts";
-import { DEFAULT_MODEL, defaultModeFor, type Run, type Task } from "../../shared/types.ts";
+import { DEFAULT_MODEL, defaultModeFor, type Harness, type Run, type Task } from "../../shared/types.ts";
+import { antigravityDefaultMode } from "../../shared/antigravity-gate.ts";
 import { pipelineStepProgress, stepNameById } from "../../shared/pipeline.ts";
 import { harnessMoveNote, harnessStackBannerMode, memberReasonText, memberStateText, stackPositionText } from "../../shared/harness-stack.ts";
 import { coolingText, limitRowsForModel } from "../stack-display.ts";
@@ -62,13 +63,13 @@ export async function cmdShow(args: string[], flags: Flags): Promise<void> {
   // kind).
   const builtinCtx = profileHarnessContext(task.agent, null);
   const needsLookup = task.mode == null || builtinCtx.kind == null;
-  const harnessCtx = needsLookup
-    ? profileHarnessContext(task.agent, await client.listHarnesses().catch(() => null))
-    : builtinCtx;
+  const harnessInfo = needsLookup ? await client.listHarnesses().catch(() => null) : null;
+  const harnessCtx = needsLookup ? profileHarnessContext(task.agent, harnessInfo) : builtinCtx;
   const stacksPayload = typeof client.listHarnessStacks === "function"
     ? await client.listHarnessStacks().catch(() => null)
     : null;
-  const modeText = resolveModeText(harnessCtx, task.mode);
+  const antigravitySignIn = harnessInfo?.harnesses.find((h) => h.id === task.agent)?.antigravitySignIn;
+  const modeText = resolveModeText(harnessCtx, task.mode, antigravitySignIn);
 
   // A step task's title is `<pipeline> · <step>`, both locally written names.
   out(`${c.bold(escapeFreeText(task.title))}  ${c.dim(task.id)}`);
@@ -185,7 +186,12 @@ export async function cmdShow(args: string[], flags: Flags): Promise<void> {
       out(c.dim(`      decide with: agetor pipeline review ${task.id.slice(0, 8)}`));
     }
   }
-  if (task.pipelineParentId) {
+  // A helper carries `pipelineParentId` too, so it is told apart first.
+  if (task.helperOfTaskId) {
+    out(`  ${label("helper of")} ${await helperOfText(client, task, task.helperOfTaskId)}`);
+    const persona = task.agentProfile?.name ?? task.helperProfileId;
+    if (persona) out(`  ${label("persona")} ${escapeControlChars(persona)}`);
+  } else if (task.pipelineParentId) {
     const stepOf = await pipelineStepOfText(client, task);
     if (stepOf) out(`  ${label("step of")} ${stepOf}`);
   }
@@ -200,12 +206,12 @@ export async function cmdShow(args: string[], flags: Flags): Promise<void> {
       ),
     );
     // `/tasks/:id/interactions/pending` aggregates a pipeline parent's step
-    // interactions — say which step task each card actually belongs to when
-    // it isn't the task the user asked about.
-    for (const req of pending) {
-      if (req.taskId !== task.id) {
-        out(c.yellow(`    ↳ ${req.kind} on step task ${req.taskId.slice(0, 8)}`));
-      }
+    // and helper interactions — say which task each card actually belongs to
+    // when it isn't the task the user asked about.
+    const others = pending.filter((req) => req.taskId !== task.id);
+    const hidden = others.length > 0 ? await hiddenTasksOf(client, task.id) : [];
+    for (const req of others) {
+      out(c.yellow(`    ↳ ${req.kind} on ${pendingOwnerText(hidden, req.taskId)}`));
     }
   }
   if (runs.length > 0) {
@@ -228,10 +234,22 @@ export async function cmdShow(args: string[], flags: Flags): Promise<void> {
  * `defaultNonInteractiveMode` in `add.ts`) and the text is
  * `defaultModeFor(kind) + " (default)"`; when the kind can't be resolved at
  * all (harness deleted, listHarnesses failed) it is `"-"` rather than a guess.
+ * Antigravity's default follows the account's sign-in class instead
+ * (`antigravitySignIn`, derived by the core: the CLI reads env values
+ * redacted). No row means the built-in id, which is always a Google account.
  */
-function resolveModeText(harness: ProfileHarnessContext, mode: string | null): string {
+function resolveModeText(
+  harness: ProfileHarnessContext,
+  mode: string | null,
+  antigravitySignIn: Harness["antigravitySignIn"],
+): string {
   if (mode) return mode;
-  return harness.kind ? `${defaultModeFor(harness.kind)} (default)` : "-";
+  if (!harness.kind) return "-";
+  const fallback =
+    harness.kind === "antigravity"
+      ? antigravityDefaultMode(antigravitySignIn ?? "google-account")
+      : defaultModeFor(harness.kind);
+  return `${fallback} (default)`;
 }
 
 /** ` (deleted)` when the task's bound profile no longer exists — checked
@@ -279,6 +297,49 @@ async function pipelineStepOfText(client: AgetorClient, task: Task): Promise<str
     }
     return parentId;
   }
+}
+
+/**
+ * `"<step task title> (<step task id>)"` for a helper task: the step it works
+ * for, found among the parent's hidden tasks. Degrades like
+ * {@link pipelineStepOfText}: a 404 means the pipeline task is gone (an
+ * orphaned helper can be deleted/archived directly), and any other failed or
+ * empty lookup still prints the bare step task id.
+ */
+async function helperOfText(client: AgetorClient, task: Task, stepTaskId: string): Promise<string> {
+  const bare = escapeControlChars(stepTaskId);
+  if (!task.pipelineParentId) return bare;
+  try {
+    const { steps } = await client.getPipelineRun(task.pipelineParentId);
+    const step = steps.find((s) => s.id === stepTaskId);
+    return step ? `${escapeFreeText(step.title)} (${bare})` : bare;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) {
+      return `${bare} ${c.yellow("(pipeline task no longer exists — this helper can be deleted/archived directly)")}`;
+    }
+    return bare;
+  }
+}
+
+/** A pipeline task's hidden step and helper tasks, or none when the lookup
+ *  fails — `show` never fails on it. */
+async function hiddenTasksOf(client: AgetorClient, parentId: string): Promise<Task[]> {
+  try {
+    return (await client.getPipelineRun(parentId)).steps;
+  } catch {
+    return [];
+  }
+}
+
+/** Which of a pipeline's hidden tasks a pending card belongs to. A task the
+ *  lookup didn't return is just `task`: it could be either kind. */
+function pendingOwnerText(hidden: Task[], taskId: string): string {
+  const short = escapeControlChars(taskId.slice(0, 8));
+  const owner = hidden.find((t) => t.id === taskId);
+  if (!owner) return `task ${short}`;
+  if (!owner.helperOfTaskId) return `step task ${short}`;
+  const persona = owner.agentProfile?.name ?? owner.helperProfileId;
+  return `helper task ${short}${persona ? ` (${escapeControlChars(persona)})` : ""}`;
 }
 
 function label(s: string): string {

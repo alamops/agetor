@@ -23,7 +23,8 @@
         "workflow_agent",
         "monitor",
         "opencode_subagent",
-        "copilot_subagent"
+        "copilot_subagent",
+        "antigravity_subagent"
       ]
     },
     "agentType": {

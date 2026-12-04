@@ -423,11 +423,16 @@ test("show: a plain task never carries the start-step annotation", async () => {
 
 test("show: a pending interaction aggregated from a step task names that step task; one on the task itself doesn't", async () => {
   outputs.length = 0;
-  currentClient = makeClient(task({ pipelineId: "pipe-1", pipelineRun: pipelineRun() }), {
+  const parent = task({ pipelineId: "pipe-1", pipelineRun: pipelineRun() });
+  currentClient = makeClient(parent, {
     pending: [
       { id: "i1", kind: "ask_questions", taskId: "step-task-1abcdef" },
       { id: "i2", kind: "tmux_prompt", taskId: TASK_ID },
     ],
+    getPipelineRun: async () => ({
+      task: parent,
+      steps: [task({ id: "step-task-1abcdef", pipelineParentId: TASK_ID, pipelineStepId: "s2" })],
+    }),
   });
 
   await cmdShow([TASK_ID], flags);
@@ -705,4 +710,125 @@ test("show: a hostile model name from third-party data is escaped, never written
   const line = outputs.find((l) => l.includes("model"))!;
   expect(line).not.toContain("\u001b");
   expect(line).not.toContain("\u0007");
+});
+
+const agy = (id: string, signIn: Harness["antigravitySignIn"], env: Record<string, string>): Harness =>
+  ({ ...harness(id, "antigravity"), home: signIn === "google-account" ? null : "/h", env, antigravitySignIn: signIn });
+
+for (const [name, row, expected] of [
+  ["the built-in Google account", agy("antigravity", "google-account", {}), "auto (default)"],
+  ["an API-key account", agy("agy-key", "api-key", { GEMINI_API_KEY: "\u2022\u2022\u2022\u2022" }), "yolo (default)"],
+  // Env values reach the CLI redacted, so only the core's class tells this one apart.
+  ["an Enterprise account", agy("agy-ent", "enterprise", { AGY_ADC_AUTH: "\u2022\u2022\u2022\u2022" }), "yolo (default)"],
+] as const) {
+  test(`show: a null-mode antigravity task on ${name} prints '${expected}'`, async () => {
+    outputs.length = 0;
+    currentClient = makeClient(task({ agent: row.id, model: null, mode: null }), { harnesses: [row] });
+    await cmdShow([TASK_ID], flags);
+    expect(outputs.find((l) => l.includes("mode:"))).toContain(`mode: ${expected}`);
+  });
+}
+
+// ── delegation helpers (docs/plans/pipeline-subagents-v2.md) ─────────────
+
+function helperTask(overrides: Partial<Task> = {}): Task {
+  return task({
+    pipelineParentId: "parent-1",
+    pipelineStepId: null,
+    helperOfTaskId: "step-task-1",
+    helperRound: 1,
+    helperProfileId: "prof-rev",
+    agentProfile: { id: "prof-rev", name: "Test\u001b[2J Reviewer" } as unknown as Task["agentProfile"],
+    ...overrides,
+  });
+}
+
+const helperStep = { id: "step-task-1", title: "Bug fix flow · Fix\u0007", pipelineStepId: "s2" } as unknown as Task;
+const helperParent = { id: "parent-1", title: "Fix the login bug", pipelineRun: pipelineRun() } as unknown as Task;
+
+test("show: a helper task prints 'helper of:' its step task and the persona, never 'step of:'", async () => {
+  outputs.length = 0;
+  const asked: string[] = [];
+  currentClient = makeClient(helperTask({ agentProfileId: null }), {
+    getPipelineRun: async (id: string) => {
+      asked.push(id);
+      return { task: helperParent, steps: [helperStep] };
+    },
+  });
+
+  await cmdShow([TASK_ID], flags);
+
+  expect(asked).toEqual(["parent-1"]);
+  expect(outputs).toContain("  helper of: Bug fix flow · Fix\\u0007 (step-task-1)");
+  expect(outputs).toContain("  persona: Test\\u001b[2J Reviewer");
+  expect(outputs.join("\n")).not.toContain("step of:");
+});
+
+test("show: a helper without a profile snapshot names its persona id", async () => {
+  outputs.length = 0;
+  currentClient = makeClient(helperTask({ agentProfile: null }), {
+    getPipelineRun: async () => ({ task: helperParent, steps: [] }),
+  });
+
+  await cmdShow([TASK_ID], flags);
+
+  expect(outputs).toContain("  helper of: step-task-1");
+  expect(outputs).toContain("  persona: prof-rev");
+});
+
+test("show: a helper whose pipeline task is gone says it can be deleted/archived directly", async () => {
+  outputs.length = 0;
+  currentClient = makeClient(helperTask(), {
+    getPipelineRun: async () => {
+      throw new ApiError(404, null, "not found");
+    },
+  });
+
+  await cmdShow([TASK_ID], flags);
+
+  expect(outputs).toContain(
+    "  helper of: step-task-1 (pipeline task no longer exists — this helper can be deleted/archived directly)",
+  );
+});
+
+test("show: a helper whose parent lookup fails for another reason still prints the step task id", async () => {
+  outputs.length = 0;
+  currentClient = makeClient(helperTask(), {
+    getPipelineRun: async () => {
+      throw new ApiError(500, null, "boom");
+    },
+  });
+
+  await cmdShow([TASK_ID], flags);
+
+  expect(outputs).toContain("  helper of: step-task-1");
+});
+
+test("show: a pending card from a helper is not called a step task's", async () => {
+  outputs.length = 0;
+  const parent = task({ pipelineId: "pipe-1", pipelineRun: pipelineRun() });
+  currentClient = makeClient(parent, {
+    pending: [{ id: "i1", kind: "ask_questions", taskId: "helper-1abcdef" }],
+    getPipelineRun: async () => ({ task: parent, steps: [helperTask({ id: "helper-1abcdef" })] }),
+  });
+
+  await cmdShow([TASK_ID], flags);
+
+  const rendered = outputs.join("\n");
+  expect(rendered).toContain("↳ ask_questions on helper task helper-1 (Test\\u001b[2J Reviewer)");
+  expect(rendered).not.toContain("step task");
+});
+
+test("show: a pending card whose owner can't be looked up is neither a step's nor a helper's", async () => {
+  outputs.length = 0;
+  currentClient = makeClient(task({ pipelineId: "pipe-1", pipelineRun: pipelineRun() }), {
+    pending: [{ id: "i1", kind: "ask_questions", taskId: "hidden-1abcdef" }],
+    getPipelineRun: async () => {
+      throw new ApiError(500, null, "boom");
+    },
+  });
+
+  await cmdShow([TASK_ID], flags);
+
+  expect(outputs.join("\n")).toContain("↳ ask_questions on task hidden-1");
 });

@@ -15,8 +15,9 @@ export const MAX_VISIBLE_TABS = 6;
  * the workflow's lifetime — so it never becomes a tab. Every other row
  * (`"subagent"`, `"bg_session"`, `"monitor"` — a Claude Code Monitor whose tab
  * streams its events — `"workflow_agent"` — one agent inside a workflow, a
- * normal sidechain transcript — and `"opencode_subagent"` — an OpenCode child
- * session) is tabbable.
+ * normal sidechain transcript — `"opencode_subagent"` — an OpenCode child
+ * session — and `"antigravity_subagent"` — an Antigravity subagent launch) is
+ * tabbable.
  */
 function isTabbable(s: Subagent): boolean {
   return s.parentKind !== "workflow";

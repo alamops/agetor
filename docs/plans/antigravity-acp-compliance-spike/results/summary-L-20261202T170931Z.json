@@ -1,0 +1,180 @@
+{
+  "case": "L",
+  "started": "20261202T170931Z",
+  "notes": [],
+  "timings": {},
+  "agy_version": "1.5.22",
+  "resume": {
+    "empty-session-just-made:session/resume": {
+      "error": null,
+      "result_keys": [
+        "_meta",
+        "configOptions",
+        "models",
+        "modes",
+        "sessionId"
+      ],
+      "currentModeId": "default",
+      "currentModelId": "gemini-4-neon-high",
+      "seconds": 0.97,
+      "updates_before_result": 0,
+      "update_kinds_before_result": {},
+      "update_kinds_total": {
+        "available_commands_update": 1,
+        "usage_update": 1
+      },
+      "meta": [
+        {
+          "where": "session/resume $._meta",
+          "value": {
+            "antigravity": {
+              "tier": {
+                "name": "Google AI Pro",
+                "id": "g1-pro-tier",
+                "upgradeUri": "https://antigravity.google/g1-upgrade"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "empty-session-just-made:session/load": {
+      "error": null,
+      "result_keys": [
+        "_meta",
+        "configOptions",
+        "models",
+        "modes",
+        "sessionId"
+      ],
+      "currentModeId": "default",
+      "currentModelId": "gemini-4-neon-high",
+      "seconds": 0.936,
+      "updates_before_result": 0,
+      "update_kinds_before_result": {},
+      "update_kinds_total": {
+        "available_commands_update": 1,
+        "usage_update": 1
+      },
+      "meta": [
+        {
+          "where": "session/load $._meta",
+          "value": {
+            "antigravity": {
+              "tier": {
+                "name": "Google AI Pro",
+                "id": "g1-pro-tier",
+                "upgradeUri": "https://antigravity.google/g1-upgrade"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "earlier-spike-session:session/resume": {
+      "error": null,
+      "result_keys": [
+        "_meta",
+        "configOptions",
+        "models",
+        "modes",
+        "sessionId"
+      ],
+      "currentModeId": "default",
+      "currentModelId": "gemini-4-neon-high",
+      "seconds": 0.924,
+      "updates_before_result": 0,
+      "update_kinds_before_result": {},
+      "update_kinds_total": {
+        "available_commands_update": 1,
+        "session_info_update": 1
+      },
+      "meta": [
+        {
+          "where": "session/resume $._meta",
+          "value": {
+            "antigravity": {
+              "tier": {
+                "name": "Google AI Pro",
+                "id": "g1-pro-tier",
+                "upgradeUri": "https://antigravity.google/g1-upgrade"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "earlier-spike-session:session/load": {
+      "error": null,
+      "result_keys": [
+        "_meta",
+        "configOptions",
+        "models",
+        "modes",
+        "sessionId"
+      ],
+      "currentModeId": "default",
+      "currentModelId": "gemini-4-neon-high",
+      "seconds": 0.93,
+      "updates_before_result": 5,
+      "update_kinds_before_result": {
+        "user_message_chunk": 1,
+        "agent_thought_chunk": 1,
+        "tool_call": 1,
+        "agent_message_chunk": 2
+      },
+      "update_kinds_total": {
+        "user_message_chunk": 1,
+        "agent_thought_chunk": 1,
+        "tool_call": 1,
+        "agent_message_chunk": 2,
+        "available_commands_update": 1,
+        "usage_update": 1,
+        "session_info_update": 1
+      },
+      "meta": [
+        {
+          "where": "session/load $._meta",
+          "value": {
+            "antigravity": {
+              "tier": {
+                "name": "Google AI Pro",
+                "id": "g1-pro-tier",
+                "upgradeUri": "https://antigravity.google/g1-upgrade"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "unknown-id:session/resume": {
+      "error": {
+        "code": -32603,
+        "message": "Failed to read session 00000000-0000-4000-8000-000000000000; retry, or load it with session/load"
+      },
+      "result_keys": [],
+      "currentModeId": null,
+      "currentModelId": null,
+      "seconds": 0.991,
+      "updates_before_result": 0,
+      "update_kinds_before_result": {},
+      "update_kinds_total": {},
+      "meta": []
+    },
+    "unknown-id:session/load": {
+      "error": {
+        "code": -32002,
+        "message": "Session not found: 00000000-0000-4000-8000-000000000000"
+      },
+      "result_keys": [],
+      "currentModeId": null,
+      "currentModelId": null,
+      "seconds": 1.757,
+      "updates_before_result": 0,
+      "update_kinds_before_result": {},
+      "update_kinds_total": {},
+      "meta": []
+    }
+  },
+  "stream_chunks_rescrubbed": 0
+}

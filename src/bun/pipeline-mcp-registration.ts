@@ -1,0 +1,203 @@
+/**
+ * How one launch of a pipeline step registers the `pipeline` MCP server with
+ * its harness (docs/architecture/security.md, docs/architecture/pipelines.md).
+ * The exact shapes are the ones
+ * `docs/plans/pipeline-subagents-v2-spike/results/VERDICTS.md` proved.
+ *
+ * The step token never goes in argv, a URL or `tmux -e`:
+ *   - claude-code reads it from a 0600 JSON file named on `--mcp-config`;
+ *   - codex reads it from a variable that the launching `sh` sources from a
+ *     0600 env file and deletes before it starts codex (codex-tmux.ts);
+ *   - fx takes it in the ACP session params, on the child's stdin.
+ *
+ * The files are `<dataDir>/pipeline-mcp.<stepTaskId>.…`, rewritten at every
+ * launch and removed by `releasePipelineMcp`; boot reconciliation sweeps what a
+ * core that died in between left behind. They sit in the data dir itself, not
+ * in a folder of their own: agents run as the same user, and a folder that can
+ * be swapped for a link between a check and a write would let one steer the
+ * core's own writes and unlinks elsewhere.
+ *
+ * A launch gets no registration (and delegates with the block) when it could
+ * break the turn: a CLI older than {@link PIPELINE_MCP_MIN_CLI_VERSION}, or a
+ * codex config that already defines a server of the same name.
+ */
+import { randomBytes } from "node:crypto";
+import { closeSync, openSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS } from "../shared/pipeline.ts";
+import type { AgentKind } from "../shared/types.ts";
+import { getApiPort } from "./api-config.ts";
+import { registerLogSecret } from "./core-log.ts";
+import { dataDir } from "./db-path.ts";
+import { PIPELINE_MCP_ROUTE } from "./route-policy.ts";
+
+/** The oldest CLI of a kind its registration is trusted on. codex 0.166.0 is
+ *  the one proven live with all three `-c` keys
+ *  (`docs/plans/pipeline-subagents-v2-spike/results/VERDICTS.md`): codex
+ *  ignores a key it doesn't know, and without the approval key `codex exec`
+ *  denies every call. claude's `--mcp-config` HTTP entry and `--allowedTools`
+ *  are 2.x flags. */
+export const PIPELINE_MCP_MIN_CLI_VERSION: Partial<Record<AgentKind, string>> = {
+  "claude-code": "2.0.0",
+  codex: "0.166.0",
+};
+
+/**
+ * Whether a codex `config.toml` already defines an MCP server with our name.
+ * Codex merges `-c mcp_servers.<name>.*` INTO that table: over a stdio entry it
+ * refuses to start at all ("url is not supported for stdio"), and over an HTTP
+ * one our token and the user's own headers would end up in one server.
+ */
+export function codexConfigDefinesPipelineServer(text: string): boolean {
+  const name = PIPELINE_MCP_SERVER_NAME;
+  try {
+    const servers = (Bun.TOML.parse(text) as { mcp_servers?: unknown }).mcp_servers;
+    return typeof servers === "object" && servers !== null && Object.hasOwn(servers, name);
+  } catch {
+    // Not readable by this parser: look for the table or dotted key spelled out.
+    const key = `mcp_servers\\s*\\.\\s*["']?${name}["']?\\s*`;
+    return new RegExp(`^\\s*(?:\\[\\s*${key}[\\].]|${key}[.=])`, "m").test(text);
+  }
+}
+
+/** The variable codex reads the step token from (`bearer_token_env_var`). */
+export const PIPELINE_MCP_TOKEN_ENV = "PIPELINE_MCP_TOKEN";
+
+/** The status line of a launch whose registration failed: the step's prompt
+ *  names the tool, so the transcript has to say it isn't there. */
+export const PIPELINE_MCP_SETUP_FAILED_STATUS =
+  "the pipeline tool couldn't be set up for this launch; delegate with a block instead";
+
+/** The core's own loopback address for one step's MCP route. Every client
+ *  connects over `127.0.0.1`, whatever the core binds (api-config.ts). */
+export function pipelineMcpUrl(stepTaskId: string): string {
+  const route = PIPELINE_MCP_ROUTE.replace(":stepTaskId", encodeURIComponent(stepTaskId));
+  return `http://127.0.0.1:${getApiPort()}${route}`;
+}
+
+/** claude-code argv. Both flags take several values, so whatever follows them
+ *  must be another flag or the `--` before the prompt. */
+export function claudeMcpArgs(configPath: string): string[] {
+  const tools = Object.values(PIPELINE_MCP_TOOLS).map((t) => `mcp__${PIPELINE_MCP_SERVER_NAME}__${t.name}`);
+  return ["--mcp-config", configPath, "--allowedTools", ...tools];
+}
+
+/** codex argv (before `resume`). Without the approval override `codex exec`,
+ *  which cannot ask, denies the call outside full access.
+ *
+ *  codex reads the token from its own environment for the MCP connection, but
+ *  hands its environment to every command it runs. The `shell_environment_policy`
+ *  override blanks the variable in those commands only, so the step's shell
+ *  tools never see the token; a dotted `set` key adds to the user's own `set`
+ *  table rather than replacing it, as an `exclude` list would (checked on
+ *  codex 0.166.0, the floor for this tool). */
+export function codexMcpArgs(url: string): string[] {
+  const key = `mcp_servers.${PIPELINE_MCP_SERVER_NAME}`;
+  return [
+    // A JSON string is a valid TOML basic string for an ASCII URL.
+    "-c", `${key}.url=${JSON.stringify(url)}`,
+    "-c", `${key}.bearer_token_env_var="${PIPELINE_MCP_TOKEN_ENV}"`,
+    "-c", `${key}.default_tools_approval_mode="approve"`,
+    "-c", `shell_environment_policy.set.${PIPELINE_MCP_TOKEN_ENV}=""`,
+  ];
+}
+
+/** The HTTP `mcpServers` entry of an ACP session request. */
+export interface AcpMcpServerHttp {
+  type: "http";
+  name: string;
+  url: string;
+  headers: Array<{ name: string; value: string }>;
+}
+
+export function acpMcpServer(url: string, token: string): AcpMcpServerHttp {
+  return { type: "http", name: PIPELINE_MCP_SERVER_NAME, url, headers: [{ name: "Authorization", value: `Bearer ${token}` }] };
+}
+
+/** The files a launch needs on disk; empty for a kind that needs none. */
+export interface PipelineMcpLaunchPieces {
+  claudeConfigPath?: string;
+  envFile?: string;
+}
+
+/** The two files one step can have. The id becomes a file name and comes from
+ *  the database, which any same-user process can write. */
+function registrationPaths(stepTaskId: string): { claude: string; codex: string } {
+  if (!/^[A-Za-z0-9_-]+$/.test(stepTaskId)) throw new Error("the step task id can't name a file");
+  const stem = path.join(dataDir, `pipeline-mcp.${stepTaskId}`);
+  return { claude: `${stem}.claude.json`, codex: `${stem}.codex.env` };
+}
+
+/** Write a new 0600 file and rename it into place, so a link planted at the
+ *  target is replaced, never written through. */
+function writePrivateFile(target: string, data: string): void {
+  const tmp = `${target}.${randomBytes(6).toString("hex")}.tmp`;
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    writeFileSync(fd, data);
+  } finally {
+    closeSync(fd);
+  }
+  try {
+    renameSync(tmp, target);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+/**
+ * Prepare one launch of `stepTaskId` on a harness of `kind`: register the token
+ * for log redaction and write the file that kind reads it from. Throws when the
+ * file can't be written safely.
+ */
+export function pipelineMcpRegistration(
+  kind: AgentKind,
+  mcp: { url: string; token: string; stepTaskId: string },
+): PipelineMcpLaunchPieces {
+  registerLogSecret(mcp.token);
+  if (kind === "claude-code") {
+    const file = registrationPaths(mcp.stepTaskId).claude;
+    const headers = { Authorization: `Bearer ${mcp.token}` };
+    writePrivateFile(file, JSON.stringify({ mcpServers: { [PIPELINE_MCP_SERVER_NAME]: { type: "http", url: mcp.url, headers } } }));
+    return { claudeConfigPath: file };
+  }
+  if (kind === "codex") {
+    const file = registrationPaths(mcp.stepTaskId).codex;
+    const quoted = `'${mcp.token.replace(/'/g, "'\\''")}'`;
+    writePrivateFile(file, `export ${PIPELINE_MCP_TOKEN_ENV}=${quoted}\n`);
+    return { envFile: file };
+  }
+  return {};
+}
+
+/**
+ * Remove a step's token files. Never throws, and does its work before it
+ * returns, so a release that is not awaited can't delete the files of a launch
+ * made after it.
+ */
+export async function releasePipelineMcp(stepTaskId: string): Promise<void> {
+  try {
+    for (const file of Object.values(registrationPaths(stepTaskId))) rmSync(file, { force: true });
+  } catch (err) {
+    console.warn(`[pipeline-mcp] could not remove the token files of step ${stepTaskId}:`, err);
+  }
+}
+
+/**
+ * Boot's sweep of token files nothing will release: a core that died between a
+ * launch and its settle leaves them behind. A step with a live run keeps its
+ * own (`claude` was started with the path). Never throws.
+ */
+export async function sweepPipelineMcpFiles(isLive: (stepTaskId: string) => Promise<boolean>): Promise<void> {
+  try {
+    for (const name of readdirSync(dataDir)) {
+      // The token key (`pipeline-mcp.key`) has no such suffix and is kept.
+      const match = /^pipeline-mcp\.([A-Za-z0-9_-]+)\.(?:claude\.json|codex\.env)(?:\.[0-9a-f]+\.tmp)?$/.exec(name);
+      if (!match || await isLive(match[1]!)) continue;
+      rmSync(path.join(dataDir, name), { force: true });
+    }
+  } catch (err) {
+    console.warn("[pipeline-mcp] could not sweep old token files:", err);
+  }
+}

@@ -1,18 +1,26 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { p256 } from "@noble/curves/nist.js";
 import { toHex } from "@agetor/remote-protocol/bytes";
 import { decisionBytes, type DecisionPayload } from "@agetor/remote-protocol/decision";
 import { signEs256 } from "@agetor/remote-protocol/es256";
 import type { AppEvent } from "../../shared/types.ts";
 import { allRemoteRoutes, deviceOf } from "../route-policy.ts";
-import type { ServedRoutes } from "../route-table.ts";
+import { clearServedRoutes, servedRoutes, type ServedRoutes } from "../route-table.ts";
+import { rmTestDataDir } from "../test-data-dir.ts";
 import { createDecisions } from "./decisions.ts";
 import type { ContentSources } from "./content-hash.ts";
 import { createIdempotency, type IdempotencyStore } from "./idempotency.ts";
 import { RateLimiter } from "./rate-limit.ts";
-import { createRouter, type RouteRequest, type RouterDeps } from "./router.ts";
+import { createLiveLookups, createRouter, type RouteRequest, type RouterDeps } from "./router.ts";
 import type { ClassifyLookups } from "./route-classes.ts";
 import type { ContentTarget, DevicePrincipal } from "./types.ts";
+
+// For the one suite that drives the real served handlers; set at the top level, before anything loads db.ts.
+const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agt-router-"));
+process.env.AGETOR_DATA_DIR = DATA_DIR;
 
 const approveSk = p256.utils.randomSecretKey();
 const sessionHash = new Uint8Array(32).fill(3);
@@ -35,7 +43,7 @@ const sources: ContentSources = {
 
 const PLAN_MODAL = "Proceed?\n 1. Yes, and use auto mode\n 2. Yes, manually approve edits\n 3. Tell Claude what to change";
 
-function rig(over: { mode?: string; agent?: string } = {}) {
+function rig(over: { mode?: string; agent?: string; lookups?: RouterDeps["lookups"]; routes?: () => ServedRoutes } = {}) {
   const calls: Array<{ route: string; params: Record<string, string>; body: unknown; device: DevicePrincipal | null; url: string }> = [];
   const log: string[] = [];
   const audit: Array<Record<string, unknown>> = [];
@@ -93,8 +101,8 @@ function rig(over: { mode?: string; agent?: string } = {}) {
       event: async (action) => (audit.push({ kind: "event", action }), { seq: 0, hash: "" }),
       refusal: async (_d, code) => (audit.push({ kind: "refusal", code }), true),
     },
-    lookups,
-    routes: () => served,
+    lookups: over.lookups ?? lookups,
+    routes: over.routes ?? (() => served),
     broadcast: (e) => void events.push(e),
     notify: (n) => void notes.push(n),
     now: () => t,
@@ -441,5 +449,71 @@ describe("R5-S3: a call whose session ended", () => {
     expect(r.router.isStopCall("POST", "/runs/r1/input")).toBe(false);
     expect(r.router.isStopCall("POST", "/no/such/route")).toBe(false);
     expect(r.router.isStopCall("POST", "/tasks/../seen")).toBe(false);
+  });
+});
+
+describe("a phone's card answer through the real answer handler", () => {
+  let db: typeof import("../db.ts");
+  let interactions: typeof import("../interactions.ts");
+  let server: { stop: (close?: boolean) => void };
+  let savedPort: string | undefined;
+  const taskIds = ["router-agy-default", "router-agy-asking"];
+
+  beforeAll(async () => {
+    db = await import("../db.ts");
+    interactions = await import("../interactions.ts");
+    const { startApiServer } = await import("../server.ts");
+    savedPort = process.env.AGETOR_API_PORT;
+    process.env.AGETOR_API_PORT = "0";
+    server = startApiServer() as unknown as typeof server;
+  });
+  afterAll(() => {
+    server.stop(true);
+    clearServedRoutes();
+    for (const id of taskIds) db.db.run("DELETE FROM tasks WHERE id = ?", [id]);
+    if (savedPort === undefined) delete process.env.AGETOR_API_PORT;
+    else process.env.AGETOR_API_PORT = savedPort;
+    rmTestDataDir(DATA_DIR);
+  });
+
+  /** A task on the built-in antigravity row (a Google account) with one pending question card. */
+  function cardOn(taskId: string, mode: string | null) {
+    db.tasks.insert({
+      id: taskId, title: taskId, prompt: "p", column: "review", agent: "antigravity", workdir: tmpdir(), isolation: "none",
+      taskType: "task", branch: null, branchSource: "created", worktreePath: null, baseRef: null, prUrl: null, mode, model: null,
+      effort: null, speed: "off", maxMode: false, opencodeServer: "shared", references: [], backlog: [], plans: [], draft: null,
+      runId: null, hasOpenableRun: false, pendingInteractionCount: 0, openTerminalCount: 0, archivedAt: null, createdAt: 1, updatedAt: 1,
+    } as never);
+    db.runs.insert({
+      id: `${taskId}-run`, taskId, agent: "antigravity", status: "succeeded", startedAt: 1, endedAt: 2, exitCode: 0,
+      tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
+      antigravitySessionId: "stub-1",
+    });
+    return interactions.registerOpencodeAskQuestions({
+      taskId, runId: `${taskId}-run`, sessionId: "ses_x", formId: `${taskId}-form`,
+      fields: [{ key: "q1", question: "Which?", multiple: false, custom: false, options: [{ value: "a", label: "A" }] }],
+    });
+  }
+  const answerTo = (cardId: string) => ({ method: "POST" as const, path: `/ask-questions/${cardId}/answer`, body: { answers: [{ selectedOptionIds: ["a"] }] } });
+  const live = () => rig({ lookups: createLiveLookups(), routes: servedRoutes });
+
+  test("on a Google account with no stored mode the unlock window is needed, then the handler delivers the answer", async () => {
+    const card = cardOn("router-agy-default", null);
+    const r = live();
+    const p = principal("respond");
+    const locked = await r.call(p, answerTo(card.id));
+    expect([locked.status, (await body(locked)).code]).toEqual([403, "unlock"]);
+    expect(interactions.getAskQuestionsById(card.id)).toBeTruthy();
+    await r.openUnlock(p);
+    const res = await r.call(p, answerTo(card.id));
+    expect([res.status, await body(res)]).toEqual([200, { ok: true }]);
+    expect(await card.answer).toEqual({ outcome: "answered", answer: { q1: "a" } });
+  });
+
+  test("an Ask everything task asks before acting: the session is enough", async () => {
+    const card = cardOn("router-agy-asking", "askAll");
+    const res = await live().call(principal("respond"), answerTo(card.id));
+    expect([res.status, await body(res)]).toEqual([200, { ok: true }]);
+    expect(await card.answer).toEqual({ outcome: "answered", answer: { q1: "a" } });
   });
 });

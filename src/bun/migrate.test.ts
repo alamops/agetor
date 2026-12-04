@@ -2121,7 +2121,7 @@ test("086 on the real schema: cursor Fable 5.2/5.1 variants fold to a base id th
        ('lastModel:fx', 'claude-fable-5-2-high', 7)`,
   );
 
-  expect(migrate(db, migrations)).toEqual(["086_normalize_cursor_fable_5_2", "087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp"]);
+  expect(migrate(db, migrations)).toEqual(["086_normalize_cursor_fable_5_2", "087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers"]);
 
   type TaskRow = {
     id: string;
@@ -2284,7 +2284,7 @@ test("082 adds opencode_stopped_children (no foreign key) and the partial OpenCo
     INSERT INTO subagents (id, task_id, parent_kind, source_path, status, started_at, ended_at)
       VALUES ('opencode-ses_1', 't1', 'opencode_subagent', 'opencode-session:ses_1', 'orphaned', 1, 2);
   `);
-  expect(migrate(db, migrations)).toEqual(["082_opencode_child_bookkeeping", "083_opencode_watch_tombstones", "084_harness_stacks", "085_harness_stack_members_no_harness_fk", "086_normalize_cursor_fable_5_2", "087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp"]);
+  expect(migrate(db, migrations)).toEqual(["082_opencode_child_bookkeeping", "083_opencode_watch_tombstones", "084_harness_stacks", "085_harness_stack_members_no_harness_fk", "086_normalize_cursor_fable_5_2", "087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers"]);
   expect(columnNames(db, "opencode_stopped_children")).toEqual(["child_session_id", "task_id", "stopped_at"]);
   expect(db.query<unknown, []>(`PRAGMA foreign_key_list(opencode_stopped_children)`).all()).toEqual([]);
   // A note for a task id that doesn't exist (or no longer does) is accepted.
@@ -2328,7 +2328,7 @@ test("091 (task repositories) follows 090 (harness mirror backup folder) and pre
 test("095-097 (Companion) follow 094 (antigravity efforts), keep their branch ids 094-096 as aliases, and a DB that ran the old ids only gets 094 and 098", () => {
   const ids = migrations.map((m) => m.id);
   const at = ids.indexOf("094_normalize_antigravity_efforts");
-  expect(ids.slice(at - 1)).toEqual(["093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp"]);
+  expect(ids.slice(at - 1)).toEqual(["093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers"]);
   const companion = migrations.slice(at + 1, at + 4);
   expect(companion.map((m) => m.aliases)).toEqual([["094_remote_devices"], ["095_remote_audit"], ["096_remote_idempotency"]]);
   // 098 (Antigravity ACP) was authored as 095 on its own branch.
@@ -2343,7 +2343,7 @@ test("095-097 (Companion) follow 094 (antigravity efforts), keep their branch id
   const renamed = companion.map((m) => ({ id: m.aliases![0]!, sql: m.sql }));
   expect(migrate(db, renamed)).toEqual(["094_remote_devices", "095_remote_audit", "096_remote_idempotency"]);
   // The merged list runs main's 094 (and the later 098) and never re-creates the Companion tables.
-  expect(migrate(db, migrations)).toEqual(["094_normalize_antigravity_efforts", "098_antigravity_acp"]);
+  expect(migrate(db, migrations)).toEqual(["094_normalize_antigravity_efforts", "098_antigravity_acp", "099_pipeline_helpers"]);
   expect(migrate(db, migrations)).toEqual([]);
   db.close();
 });
@@ -2367,7 +2367,7 @@ test("083 adds opencode_watch_tombstones (no foreign key, session id primary key
   const db = new Database(":memory:");
   migrateThrough(db, "082_opencode_child_bookkeeping");
   db.exec(`INSERT INTO tasks (id, title, prompt, "column", agent, workdir, created_at, updated_at) VALUES ('t1', 't', 'p', 'backlog', 'opencode', '/w', 1, 1)`);
-  expect(migrate(db, migrations)).toEqual(["083_opencode_watch_tombstones", "084_harness_stacks", "085_harness_stack_members_no_harness_fk", "086_normalize_cursor_fable_5_2", "087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp"]);
+  expect(migrate(db, migrations)).toEqual(["083_opencode_watch_tombstones", "084_harness_stacks", "085_harness_stack_members_no_harness_fk", "086_normalize_cursor_fable_5_2", "087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers"]);
   expect(columnNames(db, "opencode_watch_tombstones")).toEqual(["session_id", "harness_id", "task_id", "expires_at"]);
   expect(db.query<unknown, []>(`PRAGMA foreign_key_list(opencode_watch_tombstones)`).all()).toEqual([]);
   // A tombstone outlives its task: a task id that doesn't exist is accepted.
@@ -2438,6 +2438,7 @@ test("078-080 on a 077-era DB keep every harnesses row and column, seed a disabl
     "096_remote_audit",
     "097_remote_idempotency",
     "098_antigravity_acp",
+    "099_pipeline_helpers",
   ]);
   expect(db.query(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cursor_asks'`).get()).toBeTruthy();
 
@@ -2538,7 +2539,7 @@ test("085 rebuilds harness_stack_members without the harnesses FK, keeping rows,
     INSERT INTO harness_stacks (id, label, kind, created_at, updated_at) VALUES ('s1', 'Claude', 'claude-code', 1, 1);
     INSERT INTO harness_stack_members (stack_id, harness_id, position) VALUES ('s1', 'claude-code', 0), ('s1', 'cc-b', 1);
   `);
-  expect(migrate(db, migrations)).toEqual(["085_harness_stack_members_no_harness_fk", "086_normalize_cursor_fable_5_2", "087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp"]);
+  expect(migrate(db, migrations)).toEqual(["085_harness_stack_members_no_harness_fk", "086_normalize_cursor_fable_5_2", "087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers"]);
   expect(columnNames(db, "harness_stack_members")).toEqual(["stack_id", "harness_id", "position"]);
   const fks = db.query<{ table: string; on_delete: string }, []>(`PRAGMA foreign_key_list(harness_stack_members)`).all();
   expect(fks.map((f) => [f.table, f.on_delete])).toEqual([["harness_stacks", "CASCADE"]]);
@@ -2598,7 +2599,7 @@ test("087 keeps cooldown rows as whole-account (model ''), keys by (harness, mod
   migrateThrough(db, "086_normalize_cursor_fable_5_2");
   db.exec(`INSERT INTO harness_limit_state (harness_id, reason, source, message, exhausted_until_ms, updated_at)
            VALUES ('cc-a', 'quota', 'claude-pane', 'usage limit', 9000, 100)`);
-  expect(migrate(db, migrations)).toEqual(["087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp"]);
+  expect(migrate(db, migrations)).toEqual(["087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers"]);
   expect(columnNames(db, "harness_limit_state")).toEqual(
     ["harness_id", "model", "reason", "source", "message", "exhausted_until_ms", "updated_at"],
   );
@@ -2638,7 +2639,7 @@ test("087 N-1: several real cooldown rows survive byte-for-byte as whole-account
       [id, reason, source, message, until, at],
     );
   }
-  expect(migrate(db, migrations)).toEqual(["087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp"]);
+  expect(migrate(db, migrations)).toEqual(["087_harness_stacks_fix_round", "088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers"]);
   const rows = db.query(`SELECT * FROM harness_limit_state ORDER BY harness_id`).all();
   expect(rows).toEqual(
     seeded.map(([harness_id, reason, source, message, exhausted_until_ms, updated_at]) => ({
@@ -2684,7 +2685,7 @@ test("088 adds harness_orphaned_copies (no foreign key, (harness, column, path) 
      VALUES ('t1', 'cc-b', 'claude_session_id', 's-new', '["/r/projects/e/s-old.jsonl","/r/projects/e/s-new.jsonl"]', 5)`,
   );
   const before = db.query(`SELECT * FROM harness_session_handoffs`).all();
-  expect(migrate(db, migrations)).toEqual(["088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp"]);
+  expect(migrate(db, migrations)).toEqual(["088_harness_orphaned_copies", "089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers"]);
   expect(db.query(`SELECT * FROM harness_session_handoffs`).all()).toEqual(before);
   expect(columnNames(db, "harness_orphaned_copies")).toEqual(["harness_id", "column_name", "session_id", "path", "created_at"]);
   expect(db.query<{ name: string }, []>(`PRAGMA foreign_key_list(harness_orphaned_copies)`).all()).toEqual([]);
@@ -2702,7 +2703,7 @@ test("088 adds harness_orphaned_copies (no foreign key, (harness, column, path) 
 test("089 adds harness_mirror_sources (one row per backup account, no foreign key) on an 088 DB", () => {
   const db = new Database(":memory:");
   migrateThrough(db, "088_harness_orphaned_copies");
-  expect(migrate(db, migrations)).toEqual(["089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp"]);
+  expect(migrate(db, migrations)).toEqual(["089_harness_mirror_sources", "090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers"]);
   expect(columnNames(db, "harness_mirror_sources")).toEqual([
     "harness_id", "primary_id", "primary_root", "primary_config", "updated_at", "backup_root", "backup_config",
   ]);
@@ -2717,7 +2718,7 @@ test("090 adds the backup's own folder and fingerprint to harness_mirror_sources
   const db = new Database(":memory:");
   migrateThrough(db, "089_harness_mirror_sources");
   db.run(`INSERT INTO harness_mirror_sources VALUES ('backup', 'primary', '/a', '{"home":null,"env":{}}', 7)`);
-  expect(migrate(db, migrations)).toEqual(["090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp"]);
+  expect(migrate(db, migrations)).toEqual(["090_harness_mirror_backup_folder", "091_task_repositories", "092_task_base_branch_and_prs", "093_task_revs", "094_normalize_antigravity_efforts", "095_remote_devices", "096_remote_audit", "097_remote_idempotency", "098_antigravity_acp", "099_pipeline_helpers"]);
   expect(columnNames(db, "harness_mirror_sources")).toEqual([
     "harness_id", "primary_id", "primary_root", "primary_config", "updated_at", "backup_root", "backup_config",
   ]);
@@ -3109,7 +3110,7 @@ test("098_antigravity_acp clears non-Gemini models and `auto` on antigravity-kin
       ('lastMode:cursor', 'auto', 42);
   `);
 
-  expect(migrate(db, migrations)).toEqual(["098_antigravity_acp"]);
+  expect(migrate(db, migrations)).toEqual(["098_antigravity_acp", "099_pipeline_helpers"]);
 
   const tasks = db
     .query<{ id: string; mode: string | null; model: string | null; effort: string | null; updated_at: number }, []>(

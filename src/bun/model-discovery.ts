@@ -22,7 +22,6 @@ import {
 } from "./agent-discovery.ts";
 import { broadcastAppEvent } from "./quit-guard.ts";
 import { normalizeAntigravityDiscovered } from "../shared/antigravity-catalog.ts";
-import { antigravitySignInClass, filterAntigravityModels } from "../shared/antigravity-gate.ts";
 import { sanitizeCliDescription, sanitizeCliLabel } from "../shared/model-display.ts";
 import type { AgentKind, Harness, HarnessStatus } from "../shared/types.ts";
 
@@ -457,9 +456,11 @@ function probeCwd(): string | undefined {
 }
 
 /**
- * The claude-code and copilot kind-level probe targets: the built-in
+ * The kind-level probe targets. claude-code and copilot: the built-in
  * harness's own env and binary. A disabled harness gets no target (nothing
  * is probed); a missing CLI or a logged-out claude is `skip` (no spawn).
+ * antigravity: the env and binary of an account that is On (the built-in row
+ * first), or `skip` when none is.
  * Resolved inside the enqueued sweep so it reflects the harness rows at run
  * time.
  */
@@ -509,6 +510,11 @@ async function kindTargets(opts: { sweep?: boolean; background?: boolean } = {})
       ...(skip ? { skip: true } : {}),
     };
   }
+  // `agy models` runs signed in as an account: only as one the user has On, and
+  // not at all while every antigravity harness is Off.
+  const antigravityOn = allHarnesses.filter((h) => h.kind === "antigravity" && h.enabled !== false);
+  const probeAs = antigravityOn.find((h) => h.id === "antigravity") ?? antigravityOn[0];
+  out.antigravity = probeAs ? { env: harnessEnv(probeAs), bin: resolveBin(probeAs) } : { env: {}, skip: true };
   // During background boot/periodic sweeps, skip probing kinds that have zero
   // enabled harnesses (e.g. a user who never enabled cursor/gemini/fx/opencode
   // shouldn't pay Node/CLI spawns for them). Enabling a harness triggers its
@@ -531,15 +537,12 @@ function installSettleHook(): void {
 
 /**
  * Full sweep: every kind's built-in discoverer plus every enabled fx,
- * codex or opencode harness's own catalog (`PER_HARNESS_KINDS`). The one
- * exception is antigravity's `agy models`, which runs only when `opts.manual`
- * is set (the user's refresh route), never from boot or the periodic timer
- * (docs/architecture/harness-antigravity.md). Broadcasts `agent_models_changed`
- * for whichever harnesses' lists changed. Never throws — this is called
- * fire-and-forget (`void refreshAllModels()`) from index.ts/headless.ts at
- * boot and from the periodic timer, with no caller left to observe a
- * rejection, so a failure here must degrade to a logged no-op rather than an
- * unhandled-rejection crash risk.
+ * codex or opencode harness's own catalog (`PER_HARNESS_KINDS`). Broadcasts
+ * `agent_models_changed` for whichever harnesses' lists changed. Never
+ * throws — this is called fire-and-forget (`void refreshAllModels()`) from
+ * index.ts/headless.ts at boot and from the periodic timer, with no caller
+ * left to observe a rejection, so a failure here must degrade to a logged
+ * no-op rather than an unhandled-rejection crash risk.
  *
  * `discoveryTargets` is passed as a thunk, not its already-called result —
  * `refreshDiscoveredModels` resolves it only once this call's turn in the
@@ -554,14 +557,9 @@ export async function refreshAllModels(opts: { manual?: boolean } = {}): Promise
     // The persisted catalog is served as soon as it is read, before the probes run.
     await hydrateFromStore();
     await refreshHarnessCache();
-    // A boot or periodic sweep never runs `agy models`: agetor sends
-    // Antigravity no unattended requests, because Google reports that
-    // out-of-band usage-limit requests can get the account flagged
-    // (docs/architecture/harness-antigravity.md).
     await refreshDiscoveredModels({
       fxHarnesses: discoveryTargets,
       kindTargets: () => kindTargets({ sweep: true, background: !opts.manual }),
-      background: !opts.manual,
     });
     await publishIfChanged();
   } catch (err) {
@@ -598,9 +596,10 @@ export async function refreshHarnessModels(harnessId: string): Promise<void> {
         env: harnessEnv(harness),
         bin: resolveBin(harness),
       });
-    } else if (harness.kind === "claude-code" || harness.kind === "copilot") {
+    } else if (harness.kind === "claude-code" || harness.kind === "copilot" || harness.kind === "antigravity") {
       // Probed with the built-in harness's own env/binary (one kind-level
-      // list), whichever claude/copilot harness changed.
+      // list), whichever claude/copilot harness changed. Antigravity's is an
+      // account that is On.
       await refreshKindModels(harness.kind, (await kindTargets())[harness.kind]);
     } else {
       await refreshKindModels(harness.kind);
@@ -652,11 +651,7 @@ export async function getHarnessModelMap(): Promise<{ ready: boolean; byHarness:
   const byHarness: Record<string, DiscoveredModel[]> = {};
   for (const h of await harnesses.list()) {
     if (h.enabled === false) continue;
-    const rows = modelsForHarness(h.id, h.kind);
-    // A Google-account Antigravity harness runs Gemini models only (R4): its
-    // list never carries another family, whatever `agy models` reports. An
-    // API-key or Enterprise harness keeps every row.
-    byHarness[h.id] = h.kind === "antigravity" ? filterAntigravityModels(antigravitySignInClass(h), rows) : rows;
+    byHarness[h.id] = modelsForHarness(h.id, h.kind);
   }
   return { ready: isDiscoveryReady(), byHarness };
 }

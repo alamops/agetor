@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@/components/ui/button";
+import { api } from "@/lib/api";
 import { placeContextMenu } from "@/lib/context-menu";
 import type { HarnessBarModel } from "@/lib/harness-bar";
 import { AccountUsageRow } from "./AccountUsageRow";
 import { FailoverTaskRow, StackSection, type PanelActions } from "./StackSection";
+import { USAGE_ON_DEMAND_KINDS } from "../../../shared/types.ts";
 
 export interface HarnessesPanelBodyProps extends PanelActions {
   model: HarnessBarModel;
@@ -86,11 +88,43 @@ export function HarnessesPanelBody({
   );
 }
 
+/**
+ * The accounts to read usage for now. The background sweep skips the
+ * `USAGE_ON_DEMAND_KINDS`, so the panel asks once per open for each enabled
+ * account of those kinds. `model.accounts` holds every one of them: it lists
+ * the enabled accounts outside a stack, and these kinds have no stacks.
+ * `asked` is this open's memory and is updated here:
+ * every answer arrives as a `harness_usage` event that rebuilds the model, so
+ * without it a read would start the next one. Closing the panel empties it.
+ */
+export function onDemandUsageAsks(open: boolean, model: HarnessBarModel, asked: Set<string>): string[] {
+  if (!open) {
+    asked.clear();
+    return [];
+  }
+  const ids: string[] = [];
+  for (const a of model.accounts) {
+    if (!USAGE_ON_DEMAND_KINDS.has(a.kind) || asked.has(a.harnessId)) continue;
+    asked.add(a.harnessId);
+    ids.push(a.harnessId);
+  }
+  return ids;
+}
+
 export interface HarnessesPanelProps extends HarnessesPanelBodyProps {
   open: boolean;
   /** The Harnesses button: the panel hangs under it and a press on it is not "outside". */
   anchor: HTMLElement | null;
   panelId: string;
+}
+
+/**
+ * Sends each on-demand usage ask after the one before it has settled, behind
+ * `tail`, and resolves when the last one has. Each ask waits on a CLI read (up
+ * to 20 s), and the webview has about six connections for everything.
+ */
+export function askInOrder(tail: Promise<void>, ids: readonly string[], ask: (id: string) => Promise<unknown>): Promise<void> {
+  return ids.reduce((chain, id) => chain.then(() => ask(id)).then(() => {}, () => {}), tail);
 }
 
 /**
@@ -106,6 +140,10 @@ export interface HarnessesPanelProps extends HarnessesPanelBodyProps {
  * React's root handlers (the search box's marker check) run first; it checks
  * `defaultPrevented` first, then claims the event. A press outside, a window
  * resize and every action also close it.
+ *
+ * Opening it also reads usage for the on-demand accounts
+ * ({@link onDemandUsageAsks}), without forcing: a snapshot still inside the
+ * poller's floor is not fetched again.
  */
 export function HarnessesPanel({ open, anchor, panelId, onClose, ...body }: HarnessesPanelProps) {
   const panelRef = useRef<HTMLDivElement>(null);
@@ -116,6 +154,18 @@ export function HarnessesPanel({ open, anchor, panelId, onClose, ...body }: Harn
   useEffect(() => {
     if (!open) setPos(null);
   }, [open]);
+
+  const askedRef = useRef(new Set<string>());
+  const askTailRef = useRef(Promise.resolve());
+  useEffect(() => {
+    // Best-effort: the snapshot arrives over the `harness_usage` event, and the
+    // row's Refresh button and the next open are the retries.
+    askTailRef.current = askInOrder(
+      askTailRef.current,
+      onDemandUsageAsks(open, body.model, askedRef.current),
+      (id) => api.refreshHarnessUsage(id, { force: false }),
+    );
+  }, [open, body.model]);
 
   // Place under the anchor once the panel has a measured box. Focus waits for
   // the effect below: until `pos` is committed the panel is

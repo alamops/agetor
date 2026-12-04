@@ -52,7 +52,7 @@ export const USAGE: Record<string, string> = {
   List tasks. Filters combine (substring match for --repo/--search):
     --column <c>   --agent <id>   --type <t>   --repo <s>   --search <s>
     --archived     archived only        --all   include archived
-    --steps        also list hidden pipeline step tasks (hidden by default)`,
+    --steps        also list hidden pipeline step and helper tasks (hidden by default)`,
 
   ps: `usage: agetor ps
 
@@ -100,6 +100,7 @@ export const USAGE: Record<string, string> = {
                      takes no reason.
     --skip           skip an OpenCode question (the agent continues without an
                      answer; add --reason to tell it why).
+  An Antigravity question takes --skip too, with no reason.
   A question that takes typed text has a '✎ Other' row.`,
 
   resume: `usage: agetor resume <task-id> [--cancel]
@@ -430,7 +431,7 @@ export const USAGE: Record<string, string> = {
     retry / advance / review / restart / status take a pipeline TASK <ref>
                                         (id or short-id prefix, like every
                                         other task-targeting command; a
-                                        hidden step task's id is refused —
+                                        hidden step or helper task's id is refused —
                                         target its pipeline task instead)
     review decides a pending human gate (accept, or return to the previous
                                         step with a required comment).

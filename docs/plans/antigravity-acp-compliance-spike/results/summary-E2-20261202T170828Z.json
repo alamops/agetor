@@ -1,0 +1,416 @@
+{
+  "case": "E2",
+  "started": "20261202T170828Z",
+  "notes": [],
+  "timings": {
+    "prompt_to_first_chunk_s": 4.507
+  },
+  "agy_version": "1.5.22",
+  "client_capabilities": {
+    "fs": {
+      "readTextFile": false,
+      "writeTextFile": false
+    },
+    "terminal": false,
+    "elicitation": {
+      "form": {}
+    }
+  },
+  "mcpCapabilities": null,
+  "session_id_saved_for_L": "bbea1282-272b-4d1d-bd76-5a3ce29941bb",
+  "scratch_name": "case-E2-b3aog4e3",
+  "set_mode": {
+    "default": {
+      "result": {}
+    }
+  },
+  "set_model": {
+    "gemini-4-hydrogen-medium": {
+      "result": {}
+    }
+  },
+  "prompt_numbers": [
+    9
+  ],
+  "prompts": {
+    "E2": {
+      "text": "Before doing anything else, use your tool for asking the user a question to ask me two questions in one call: first a multiple-select question \"Which colors do you like?\" with the options \"Red\" and \"Blue\"; second a single-choice question \"Which size?\" with the options \"Small\" and \"Large\". Wait for my answers, then reply with the words I picked. Do not read files or run commands.",
+      "sent_t": 2.084,
+      "reply_t": 6.728,
+      "seconds": 4.644,
+      "reply": {
+        "result": {
+          "stopReason": "end_turn",
+          "usage": {
+            "inputTokens": 16334,
+            "outputTokens": 188,
+            "cachedReadTokens": 11983,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 109,
+            "totalTokens": 28505
+          }
+        }
+      },
+      "meta": []
+    }
+  },
+  "update_kinds": {
+    "session_info_update": 1,
+    "usage_update": 2,
+    "tool_call": 1,
+    "tool_call_update": 3,
+    "agent_message_chunk": 1
+  },
+  "param_keys_seen": [
+    "sessionId",
+    "update"
+  ],
+  "update_keys_by_kind": {
+    "session_info_update": [
+      "sessionUpdate",
+      "title"
+    ],
+    "usage_update": [
+      "sessionUpdate",
+      "size",
+      "used"
+    ],
+    "tool_call": [
+      "args",
+      "kind",
+      "name",
+      "rawInput",
+      "sessionUpdate",
+      "status",
+      "title",
+      "toolCallId"
+    ],
+    "tool_call_update": [
+      "args",
+      "kind",
+      "name",
+      "rawInput",
+      "sessionUpdate",
+      "status",
+      "title",
+      "toolCallId"
+    ],
+    "agent_message_chunk": [
+      "content",
+      "sessionUpdate"
+    ]
+  },
+  "session_ids_in_updates": 1,
+  "message_chunk_count": 1,
+  "message_chunk_sizes": [
+    23
+  ],
+  "assistant_text_head": "You picked: Red, Small.",
+  "assistant_text_tail": "You picked: Red, Small.",
+  "message_chunk_sample": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+      "type": "text",
+      "text": "You picked: Red, Small."
+    }
+  },
+  "tool_events": [
+    {
+      "t": 4.745,
+      "sessionId_matches": "bbea1282-272b-4d1d-bd76-5a3ce29941bb",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_12728098278489019435",
+        "name": "ask_question",
+        "args": {
+          "questions": [
+            {
+              "is_multi_select": true,
+              "options": [
+                "Red",
+                "Blue"
+              ],
+              "question": "Which colors do you like?"
+            },
+            {
+              "is_multi_select": false,
+              "options": [
+                "Small",
+                "Large"
+              ],
+              "question": "Which size?"
+            }
+          ]
+        },
+        "status": "in_progress",
+        "kind": "other",
+        "title": "Run ask_question",
+        "rawInput": {
+          "questions": [
+            {
+              "is_multi_select": true,
+              "options": [
+                "Red",
+                "Blue"
+              ],
+              "question": "Which colors do you like?"
+            },
+            {
+              "is_multi_select": false,
+              "options": [
+                "Small",
+                "Large"
+              ],
+              "question": "Which size?"
+            }
+          ]
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 4.747,
+      "sessionId_matches": "bbea1282-272b-4d1d-bd76-5a3ce29941bb",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_12728098278489019435",
+        "name": "ask_question",
+        "args": {
+          "questions": [
+            {
+              "is_multi_select": true,
+              "options": [
+                "Red",
+                "Blue"
+              ],
+              "question": "Which colors do you like?"
+            },
+            {
+              "is_multi_select": false,
+              "options": [
+                "Small",
+                "Large"
+              ],
+              "question": "Which size?"
+            }
+          ]
+        },
+        "status": "pending",
+        "kind": "other",
+        "title": "Run ask_question",
+        "rawInput": {
+          "questions": [
+            {
+              "is_multi_select": true,
+              "options": [
+                "Red",
+                "Blue"
+              ],
+              "question": "Which colors do you like?"
+            },
+            {
+              "is_multi_select": false,
+              "options": [
+                "Small",
+                "Large"
+              ],
+              "question": "Which size?"
+            }
+          ]
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 4.749,
+      "sessionId_matches": "bbea1282-272b-4d1d-bd76-5a3ce29941bb",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_12728098278489019435",
+        "name": "ask_question",
+        "args": {
+          "questions": [
+            {
+              "is_multi_select": true,
+              "options": [
+                "Red",
+                "Blue"
+              ],
+              "question": "Which colors do you like?"
+            },
+            {
+              "is_multi_select": false,
+              "options": [
+                "Small",
+                "Large"
+              ],
+              "question": "Which size?"
+            }
+          ]
+        },
+        "status": "in_progress",
+        "kind": "other",
+        "title": "Run ask_question",
+        "rawInput": {
+          "questions": [
+            {
+              "is_multi_select": true,
+              "options": [
+                "Red",
+                "Blue"
+              ],
+              "question": "Which colors do you like?"
+            },
+            {
+              "is_multi_select": false,
+              "options": [
+                "Small",
+                "Large"
+              ],
+              "question": "Which size?"
+            }
+          ]
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 4.75,
+      "sessionId_matches": "bbea1282-272b-4d1d-bd76-5a3ce29941bb",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_12728098278489019435",
+        "name": "ask_question",
+        "args": {
+          "questions": [
+            {
+              "is_multi_select": true,
+              "options": [
+                "Red",
+                "Blue"
+              ],
+              "question": "Which colors do you like?"
+            },
+            {
+              "is_multi_select": false,
+              "options": [
+                "Small",
+                "Large"
+              ],
+              "question": "Which size?"
+            }
+          ]
+        },
+        "status": "completed",
+        "kind": "other",
+        "title": "Run ask_question",
+        "rawInput": {
+          "questions": [
+            {
+              "is_multi_select": true,
+              "options": [
+                "Red",
+                "Blue"
+              ],
+              "question": "Which colors do you like?"
+            },
+            {
+              "is_multi_select": false,
+              "options": [
+                "Small",
+                "Large"
+              ],
+              "question": "Which size?"
+            }
+          ]
+        }
+      },
+      "params_meta": null
+    }
+  ],
+  "usage_updates": [
+    {
+      "sessionUpdate": "usage_update",
+      "used": 14196,
+      "size": 1048576
+    },
+    {
+      "sessionUpdate": "usage_update",
+      "used": 14309,
+      "size": 1048576
+    }
+  ],
+  "plan_updates": [],
+  "meta_in_updates": [],
+  "permission_requests": [],
+  "elicitations": [
+    {
+      "method": "elicitation/create",
+      "params": {
+        "sessionId": "bbea1282-272b-4d1d-bd76-5a3ce29941bb",
+        "toolCallId": "call_12728098278489019435",
+        "mode": "form",
+        "message": "The agent has 2 questions.",
+        "requestedSchema": {
+          "type": "object",
+          "properties": {
+            "q1": {
+              "type": "array",
+              "title": "Which colors do you like?",
+              "items": {
+                "anyOf": [
+                  {
+                    "const": "1",
+                    "title": "Red"
+                  },
+                  {
+                    "const": "2",
+                    "title": "Blue"
+                  }
+                ]
+              }
+            },
+            "q1_other": {
+              "type": "string",
+              "title": "Other",
+              "description": "Optional free-form answer to: Which colors do you like?"
+            },
+            "q2": {
+              "type": "string",
+              "title": "Which size?",
+              "oneOf": [
+                {
+                  "const": "1",
+                  "title": "Small"
+                },
+                {
+                  "const": "2",
+                  "title": "Large"
+                }
+              ]
+            },
+            "q2_other": {
+              "type": "string",
+              "title": "Other",
+              "description": "Optional free-form answer to: Which size?"
+            }
+          }
+        }
+      },
+      "reply": {
+        "action": "accept",
+        "content": {
+          "q1": [
+            "1"
+          ],
+          "q2": "1"
+        }
+      }
+    }
+  ],
+  "agent_requests": [
+    "elicitation/create"
+  ],
+  "exit_code": 0,
+  "stream_chunks_rescrubbed": 0
+}

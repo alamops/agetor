@@ -183,6 +183,49 @@ test("a GitHub Copilot subagent row is never seeded or tailed by the Claude watc
   w.detach();
 });
 
+test("an Antigravity subagent row round-trips and the Claude watcher never tails it or counts it as activity", async () => {
+  const { attachSubagentWatcher, subagentActivityWithin } = await import("./claude-subagents.ts");
+  const { subagents } = await import("./db.ts");
+  const { taskId, runId, jsonlPath, subagentsDir, now } = await seed();
+  // The row points at a freshly written file, so only its kind can keep it from
+  // counting as activity. The file is outside the watcher's subagents dir: were
+  // the row seeded as a JSONL subagent, the watcher would refuse the path and
+  // settle the still-running row as orphaned.
+  const agId = `ag-${runId}-call_sub`;
+  const agLog = path.join(FIXTURE_DIR, `antigravity-log-${randomUUID()}.jsonl`);
+  writeFileSync(agLog, sidechainLines("ag", 4));
+  subagents.insertIfAbsent({
+    id: agId, taskId, runId, parentKind: "antigravity_subagent", agentType: "research",
+    description: "File Reader", spawnDepth: 1, sourcePath: agLog, toolUseId: "call_sub",
+    status: "running", startedAt: now - 5_000, endedAt: null,
+  });
+  // `toSubagent` falls back to "subagent" for a kind PARENT_KINDS lacks.
+  expect(subagents.get(agId)!.parentKind).toBe("antigravity_subagent");
+  expect(await subagentActivityWithin(taskId, 60_000)).toBe(false);
+
+  const controlId = "ctl1aaaaaaaa";
+  const controlLog = path.join(subagentsDir, `agent-${controlId}.jsonl`);
+  writeFileSync(controlLog, sidechainLines("ag", 4));
+  subagents.insertIfAbsent({
+    id: controlId, taskId, runId, parentKind: "subagent", agentType: "general-purpose",
+    description: "control", spawnDepth: 1, sourcePath: controlLog, toolUseId: "toolu_ctl1",
+    status: "completed", startedAt: now - 4_000, endedAt: now - 1_000,
+  });
+
+  const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+  await w.ready;
+  await w.pump(Date.now());
+  const { db } = await import("./db.ts");
+  const perSubagent = (id: string) =>
+    db.query<{ c: number }, [string]>(`SELECT COUNT(*) c FROM run_events WHERE subagent_id = ?`).get(id)!.c;
+  expect(perSubagent(controlId)).toBe(4);
+  expect(perSubagent(agId)).toBe(0);
+  const row = subagents.get(agId)!;
+  expect(row.status).toBe("running");
+  expect(row.endedAt).toBeNull();
+  w.detach();
+});
+
 test("production mode: pump() is a no-op while the seed / first cycle is pending, and works after settled", async () => {
   const { attachSubagentWatcher } = await import("./claude-subagents.ts");
   const { subagents } = await import("./db.ts");

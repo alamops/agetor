@@ -228,7 +228,8 @@ export async function createTerminal(
         || (multiRepo && !allRepositoryCheckoutsExist)
       )
     ) {
-      return { error: "step task's worktree is missing — run the pipeline task instead" };
+      const noun = task.helperOfTaskId ? "helper task" : "step task";
+      return { error: `${noun}'s worktree is missing — run the pipeline task instead` };
     }
     // Same reuse condition as prepareWorkdir's: anything else materializes
     // (creates or re-attaches) the worktree in this call.

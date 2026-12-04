@@ -310,7 +310,7 @@ describe("handoffCardsEnabled", () => {
   });
   test("delta-stream harnesses are off; unknown kind is on", () => {
     expect(handoffCardsEnabled({ isStepTask: true, kind: "gemini", mainStream: true })).toBe(false);
-    expect(handoffCardsEnabled({ isStepTask: true, kind: "antigravity", mainStream: true })).toBe(false);
+    expect(handoffCardsEnabled({ isStepTask: true, kind: "antigravity", mainStream: true })).toBe(true);
     expect(handoffCardsEnabled({ isStepTask: true, kind: "codex", mainStream: true })).toBe(true);
     expect(handoffCardsEnabled({ isStepTask: true, kind: null, mainStream: true })).toBe(true);
     expect(handoffCardsEnabled({ isStepTask: true, kind: undefined, mainStream: true })).toBe(true);

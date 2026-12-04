@@ -1,0 +1,19 @@
+before (2026-12-02 11:55:42):
+~/.claude.json mtime=11:55:28/12-02 size=469476 sha=3973e39eea819467
+~/.claude/settings.json mtime=19:05:20/11-29 size=6393 sha=6e7a22da2140915d
+~/.codex/config.toml mtime=01:35:26/11-12 size=1646 sha=84299a89778de5f2
+~/.cursor/mcp.json mtime=01:35:32/11-12 size=864 sha=71839fac0b28c2f7
+~/.cursor/cli-config.json mtime=11:26:23/12-02 size=10106 sha=a9c9dae7a8ba18d0
+~/.gemini/settings.json mtime=15:17:29/11-19 size=2633 sha=8f6493972a5954ae
+~/.fx/settings.json mtime=17:01:02/10-22 size=92 sha=32b7646883948d56
+~/.config/opencode/opencode.jsonc mtime=15:17:29/11-19 size=2685 sha=0de05adbad1f1266
+
+after all probes:
+~/.claude.json mtime=12:03:48/12-02 size=472188 sha=0af8bb3c7bb30ad6
+~/.claude/settings.json mtime=19:05:20/11-29 size=6393 sha=6e7a22da2140915d
+~/.codex/config.toml mtime=01:35:26/11-12 size=1646 sha=84299a89778de5f2
+~/.cursor/mcp.json mtime=01:35:32/11-12 size=864 sha=71839fac0b28c2f7
+~/.cursor/cli-config.json mtime=12:02:27/12-02 size=10106 sha=5c2cfc0599632a90
+~/.gemini/settings.json mtime=15:17:29/11-19 size=2633 sha=8f6493972a5954ae
+~/.fx/settings.json mtime=17:01:02/10-22 size=92 sha=32b7646883948d56
+~/.config/opencode/opencode.jsonc mtime=15:17:29/11-19 size=2685 sha=0de05adbad1f1266

@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a237b1-5d08-7941-8bc2-85e8cf086687"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll locate the `pipeline` server’s `ping` tool and call it now."}}
+{"type":"item.started","item":{"id":"item_1","type":"mcp_tool_call","server":"pipeline","tool":"ping","arguments":{},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"mcp_tool_call","server":"pipeline","tool":"ping","arguments":{},"result":{"content":[{"type":"text","text":"pong-codex-7Q4K"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"pong-codex-7Q4K"}}
+{"type":"turn.completed","usage":{"input_tokens":57160,"cached_input_tokens":30592,"cache_write_input_tokens":0,"output_tokens":103,"reasoning_output_tokens":0}}

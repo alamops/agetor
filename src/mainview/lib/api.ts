@@ -264,14 +264,17 @@ export interface PendingAskQuestions {
     header?: string;
     multiSelect?: boolean;
     options: Array<{ id?: string; label: string; description?: string; preview?: string }>;
-    /** OpenCode cards only: this field takes typed free text. */
+    /** Form cards (OpenCode, Antigravity): this field takes typed free text. */
     allowCustom?: boolean;
   }>;
   createdAt: number;
-  source?: "scraper" | "cursor" | "opencode";
-  /** OpenCode cards only: at least one field takes typed free text. */
+  /** `"opencode"` is an OpenCode v2 form; `"antigravity"` is an `agy` ACP
+   *  elicitation form. Both are the same card shape and answer body. */
+  source?: "scraper" | "cursor" | "opencode" | "antigravity";
+  /** Form cards: at least one field takes typed free text. */
   allowCustom?: boolean;
-  /** OpenCode cards only: Skip may carry a reason the user types. */
+  /** OpenCode cards only: Skip may carry a reason the user types. An
+   *  Antigravity card sets it `false`. */
   allowReason?: boolean;
   title?: string;
   toolCallId?: string;
@@ -771,10 +774,15 @@ export const api = {
    *  arrive afterwards via the `harness_usage` `AppEvent` on
    *  `subscribeAppEvents`. */
   getAllUsage: () => j<HarnessQuota[]>("/usage"),
-  /** Force a fresh quota fetch for one harness, bypassing the poller's
-   *  cadence floor — the popover's manual Refresh button. */
-  refreshHarnessUsage: (id: string) =>
-    j<HarnessQuota>(`/harnesses/${encodeURIComponent(id)}/usage/refresh`, { method: "POST" }),
+  /** Fetch one harness's quota. By default the fetch is forced, bypassing the
+   *  poller's cadence floor (the manual Refresh button). `force: false` keeps
+   *  the floor, so a fresh snapshot comes back as it is: the on-demand read
+   *  the Harnesses panel makes when it opens. */
+  refreshHarnessUsage: (id: string, opts?: { force?: boolean }) =>
+    j<HarnessQuota>(
+      `/harnesses/${encodeURIComponent(id)}/usage/refresh${opts?.force === false ? "?force=0" : ""}`,
+      { method: "POST" },
+    ),
   /** Claude config dirs with a logged-in account that no harness points at
    *  yet — the Add-harness picker's "use an existing account" entries. */
   discoverAccounts: () => j<{ accounts: DiscoveredAccount[] }>("/harness-discovery"),
@@ -881,10 +889,12 @@ export const api = {
       { method: "POST", body: JSON.stringify({ text, options, planFingerprint }) },
       { retry: false },
     ),
-  /** A pipeline TASK's live run: the parent task plus every hidden step
-   *  task belonging to it (`GET /tasks/:id/pipeline`) — what
-   *  `PipelineRunView` needs in one round-trip. 404 unknown task, 400 the
-   *  task isn't a pipeline task. */
+  /** A pipeline TASK's live run: the parent task plus every hidden task
+   *  belonging to it (`GET /tasks/:id/pipeline`) — what `PipelineRunView`
+   *  needs in one round-trip. `steps` holds the step tasks and, beside them,
+   *  the helper tasks they delegated to (`helperOfTaskId` set,
+   *  `pipelineStepId` null). 404 unknown task, 400 the task isn't a pipeline
+   *  task. */
   getPipelineRun: (taskId: string) =>
     j<{ task: Task; steps: Task[] }>(`/tasks/${encodeURIComponent(taskId)}/pipeline`),
   /** Manually advance a blocked (or just-settled) pipeline execution: start

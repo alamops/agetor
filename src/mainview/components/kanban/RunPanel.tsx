@@ -44,12 +44,7 @@ import {
   repositoryProblem,
 } from "@/lib/repo-removal";
 import { isMultiRepoTask } from "../../../shared/multi-repo.ts";
-import {
-  antigravityClassOf,
-  antigravityModesFor,
-  antigravityPickFixLine,
-  antigravityStartMode,
-} from "@/lib/antigravity-ui";
+import { antigravityClassOf, antigravityStartMode } from "@/lib/antigravity-ui";
 import { useConfirm } from "@/components/ui/confirm";
 import { issueProjectPath } from "@/lib/repo-selection";
 import { parsePrUrl, parsePullNumber, canOfferResolveConflicts } from "@/lib/pr-url";
@@ -83,6 +78,7 @@ import { fxUsageChipText, fxUsageTitle, mergeFxUsage, parseFxUsage } from "@/lib
 import { useCountdown, useNowTicker } from "@/lib/fx-auto-resume";
 import { renderLinkified } from "@/lib/linkify";
 import { subscribePipelineGlobalEvents } from "@/lib/pipeline-events";
+import { helperStripNames } from "@/lib/pipelines";
 import {
   FX_RESUME_UNSUPPORTED_TEXT,
   fxRecoveryNoticeText,
@@ -277,10 +273,11 @@ type StreamEvent = RunEvent & { id: number; dbId?: number };
 
 /**
  * Resolved display data for the pipeline strip (`run-panel-pipeline-strip`)
- * a step task's panel renders under its header — the pipeline's name plus
- * this step's name, fetched from the parent pipeline task via
- * `api.getPipelineRun`. See `RunPanelBody`'s `pipelineStripCacheRef` /
- * `pipelineStrip` state for how this is fetched and cached.
+ * a step or helper task's panel renders under its header, fetched from the
+ * parent pipeline task via `api.getPipelineRun`. See `RunPanelBody`'s
+ * `pipelineStripCacheRef` / `pipelineStrip` state for how this is fetched and
+ * cached. A helper names the step that asked for it and the persona it runs
+ * as ({@link helperStripNames}); it is not a step of the graph itself.
  *
  * `stepIndex`/`stepTotal` back the D7 "(k/N)" suffix (`docs/plans/
  * pipelines.md` line 209): `stepTotal` is the frozen graph's step count,
@@ -290,11 +287,43 @@ type StreamEvent = RunEvent & { id: number; dbId?: number };
  * like "(7/3)" for a step's 7th execution in a 3-step graph. `null` when the
  * step id can't be found in the graph (or there's no graph yet).
  */
-interface PipelineStripInfo {
-  pipelineName: string;
-  stepName: string;
-  stepIndex: number | null;
-  stepTotal: number;
+export type PipelineStripInfo =
+  | { kind: "step"; pipelineName: string; stepName: string; stepIndex: number | null; stepTotal: number }
+  | { kind: "helper"; stepName: string; personaName: string };
+
+/** The words of a step or helper task's pipeline strip, resolved or not. */
+export function PipelineStripText({
+  state,
+  helper,
+}: {
+  state: PipelineStripInfo | "loading" | "error" | "missing" | null;
+  /** Whether the open task is a helper — what the unresolved wordings say. */
+  helper: boolean;
+}) {
+  if (state === "missing") {
+    return <>{helper ? "Helper for a pipeline whose task no longer exists" : "Part of a pipeline whose task no longer exists"}</>;
+  }
+  // The second half: the panel is one instance and resets this state in an
+  // effect, so the first render after a task switch still holds the previous
+  // task's strip, which must not caption a helper as a step or the reverse.
+  if (!state || state === "loading" || state === "error" || (state.kind === "helper") !== helper) {
+    return <>{helper ? "Helper for a pipeline step" : "Part of a pipeline"}</>;
+  }
+  if (state.kind === "helper") {
+    return (
+      <>
+        Helper for step <strong className="font-semibold">{state.stepName}</strong> · persona{" "}
+        <strong className="font-semibold">{state.personaName}</strong>
+      </>
+    );
+  }
+  return (
+    <>
+      Part of pipeline <strong className="font-semibold">{state.pipelineName}</strong> · step{" "}
+      <strong className="font-semibold">{state.stepName}</strong>
+      {state.stepIndex !== null && state.stepTotal > 0 ? ` (${state.stepIndex}/${state.stepTotal})` : null}
+    </>
+  );
 }
 
 interface Props {
@@ -370,19 +399,6 @@ interface Props {
    *  `docs/plans/pipelines.md`). Defaults to a no-op so `RunPanel` compiles
    *  and renders standalone before `App.tsx` threads the real handler. */
   onOpenPipeline?: (parentTaskId: string) => void;
-  /** One-shot request to land on a specific subagent's tab once the panel
-   *  knows that subagent (the pipeline run view's "Open transcript" on a
-   *  satellite's helper). `nonce` makes each request distinct so the same
-   *  id can be re-requested; the panel honours a request exactly once and
-   *  never re-forces the tab on later polls. Also keeps the tab strip
-   *  visible for that helper even after everything has finished. */
-  focusSubagent?: { id: string; nonce: number; consumed?: boolean } | null;
-  /** Called with the request's `nonce` the moment the panel has actually
-   *  selected that helper's tab. App flips the request's `consumed` flag
-   *  in ITS state in response — the "already honoured" bookkeeping lives
-   *  there, not in a ref inside `RunPanelBody`, so a body remount can never
-   *  replay a nonce (M-A2). */
-  onFocusSubagentConsumed?: (nonce: number) => void;
 }
 
 /** No-op default for `Props.onOpenPipeline` — module-level so it's a stable
@@ -443,12 +459,53 @@ function formatTime(ts: number): string {
 // React, shared with bun-side tests.
 
 /**
+ * The per-run usage / fx provider / title / recovery values folded from a
+ * task's status sentinels, each keyed by `runId` (see the memo in
+ * `RunPanelBody` for the merge rules). The usage sentinel is fed by fx,
+ * cursor, OpenCode, copilot and antigravity; the other three by fx alone, so
+ * the scan is skipped outright for every other kind.
+ */
+export function runStatusSentinels(events: readonly RunEvent[], kind: AgentKind) {
+  const usageByRunId = new Map<string, FxUsagePayload>();
+  const providerByRunId = new Map<string, string>();
+  const titleByRunId = new Map<string, string>();
+  const recoveryByRunId = new Map<string, FxRecoveryPayload>();
+  const maps = { usageByRunId, providerByRunId, titleByRunId, recoveryByRunId };
+  if (kind !== "fx" && kind !== "cursor" && kind !== "opencode" && kind !== "copilot" && kind !== "antigravity") {
+    return maps;
+  }
+  for (const e of events) {
+    if (e.stream !== "status") continue;
+    if (e.data.startsWith(FX_USAGE_STATUS_PREFIX)) {
+      const parsed = parseFxUsage(e.data.slice(FX_USAGE_STATUS_PREFIX.length));
+      if (!parsed) continue;
+      // `agy` reports `used: 0` right after opening a session, before any
+      // prompt: that is not a reading, so it draws no chip.
+      if (kind === "antigravity" && parsed.used === 0 && !parsed.turn) continue;
+      usageByRunId.set(e.runId, mergeFxUsage(usageByRunId.get(e.runId), parsed));
+    } else if (kind !== "fx") {
+      continue;
+    } else if (e.data.startsWith(FX_PROVIDER_STATUS_PREFIX)) {
+      const value = e.data.slice(FX_PROVIDER_STATUS_PREFIX.length).trim();
+      if (value) providerByRunId.set(e.runId, value);
+    } else if (e.data.startsWith(FX_SESSION_TITLE_STATUS_PREFIX)) {
+      const value = e.data.slice(FX_SESSION_TITLE_STATUS_PREFIX.length).trim();
+      if (value) titleByRunId.set(e.runId, value);
+    } else if (e.data.startsWith(FX_RECOVERY_STATUS_PREFIX)) {
+      const parsed = parseFxRecoveryPayload(e.data.slice(FX_RECOVERY_STATUS_PREFIX.length));
+      if (parsed) recoveryByRunId.set(e.runId, parsed);
+    }
+  }
+  return maps;
+}
+
+/**
  * Right-side overlay that shows a task's run history + the live log of the
  * selected run. Renders as a fixed-position panel with a blurred backdrop so
  * the kanban behind it stays visible but de-emphasized. The panel keeps the
  * last task mounted during the exit animation so the slide-out doesn't snap.
  */
-export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agents, harnesses, stacks = [], limitStates = [], onOpenSettingsHarnesses, profiles, onOpenSettingsAgents, onRunTask, agentModels, harnessModels, onRefreshModels, homeDir, onTaskFieldsChanged, onClose, onShowDiff, onArchive, onUnarchive, onOpenPullRequest, onViewPullRequest, onViewIssue, onOpenPipeline = noOpOpenPipeline, focusSubagent = null, onFocusSubagentConsumed }: Props) {
+export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agents, harnesses, stacks = [], limitStates = [], onOpenSettingsHarnesses, profiles, onOpenSettingsAgents, onRunTask, agentModels, harnessModels, onRefreshModels, homeDir, onTaskFieldsChanged, onClose, onShowDiff, onArchive, onUnarchive, onOpenPullRequest, onViewPullRequest, onViewIssue, onOpenPipeline = noOpOpenPipeline }: Props) {
   // `mountedTask` lags behind `task` so that when the parent sets task → null
   // we keep rendering the old contents while the exit animation plays.
   const [mountedTask, setMountedTask] = useState<Task | null>(task);
@@ -679,8 +736,6 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
           onViewPullRequest={onViewPullRequest}
           onViewIssue={onViewIssue}
           onOpenPipeline={onOpenPipeline}
-          focusSubagent={focusSubagent}
-          onFocusSubagentConsumed={onFocusSubagentConsumed}
         />
       </aside>
     </>
@@ -717,8 +772,6 @@ function RunPanelBody({
   onViewPullRequest,
   onViewIssue,
   onOpenPipeline,
-  focusSubagent,
-  onFocusSubagentConsumed,
 }: {
   task: Task;
   stickyUserMessages: boolean;
@@ -757,10 +810,6 @@ function RunPanelBody({
    *  on the outer `RunPanel` component. Always a function by the time it
    *  reaches here (defaulted at the `RunPanel` call site). */
   onOpenPipeline: (parentTaskId: string) => void;
-  /** See `Props.focusSubagent` on the outer `RunPanel`. */
-  focusSubagent: { id: string; nonce: number; consumed?: boolean } | null;
-  /** See `Props.onFocusSubagentConsumed` on the outer `RunPanel`. */
-  onFocusSubagentConsumed: ((nonce: number) => void) | undefined;
 }) {
   const archived = task.archivedAt != null;
   const kind = harnessKindOf(task.agent, harnesses);
@@ -839,13 +888,14 @@ function RunPanelBody({
   const [activeStream, setActiveStream] = useState<string>("main");
   /** Formatted handoff cards render (and search indexes handoff field values
    *  instead of the raw JSON — `docs/plans/formatted-handoff.md` D10) only on
-   *  a pipeline step task's Main stream, on a harness whose assistant events
-   *  carry whole messages (K2: gemini/antigravity delta streams stay raw).
+   *  a pipeline step task's Main stream (not a helper's: its handoff has no
+   *  next step and no history record), on a harness whose assistant events
+   *  carry whole messages (K2: gemini delta streams stay raw).
    *  Derived from primitives up here so the search memo below can read it;
    *  the full `handoffView` context value is built further down, next to the
    *  roots and the parent's run it also needs. */
   const handoffCardsOn = handoffCardsEnabled({
-    isStepTask: task.pipelineParentId != null,
+    isStepTask: task.pipelineParentId != null && task.helperOfTaskId == null,
     kind,
     mainStream: activeStream === "main",
   });
@@ -2067,13 +2117,11 @@ function RunPanelBody({
    *  `fx-provider:`/`fx-title:`/`fx-recovery:` — is already a complete
    *  value; for recovery specifically, the newest sentinel for a run is
    *  exactly the state that matters, since fx emits one per retry attempt
-   *  plus a final terminal one). The usage sentinel is fed by fx and by
-   *  cursor (whose `result.usage` the cursor mapper forwards on the same
-   *  `{turn}` shape), the other three by fx alone — so the scan is skipped
-   *  outright for every other agent kind, which never emits any of them
+   *  plus a final terminal one). Which kinds feed which sentinel is
+   *  `runStatusSentinels`' contract; kinds that emit none are skipped there
    *  (scanning the full, possibly windowed, event list on every render for
-   *  them would be pure waste) — and combined into a single pass over
-   *  `events` so a streamed fx task doesn't pay for four independent full
+   *  them would be pure waste), and the four maps come out of a single pass
+   *  over `events` so a streamed fx task doesn't pay for four independent full
    *  scans of the same (up to `EVENTS_WINDOW_MAX`-sized) array on every
    *  chunk. Note the same
    *  windowing applies here as everywhere else `events` is read: once an
@@ -2081,34 +2129,10 @@ function RunPanelBody({
    *  (`eventWindowKeepCount`/`EVENTS_WINDOW_MAX`), its chips (and any
    *  recovery notice derived from it) disappear too — intended, not a bug
    *  to chase. */
-  const { usageByRunId, providerByRunId, titleByRunId, recoveryByRunId } = useMemo(() => {
-    const usage = new Map<string, FxUsagePayload>();
-    const provider = new Map<string, string>();
-    const title = new Map<string, string>();
-    const recovery = new Map<string, FxRecoveryPayload>();
-    if (kind !== "fx" && kind !== "cursor" && kind !== "opencode" && kind !== "copilot") {
-      return { usageByRunId: usage, providerByRunId: provider, titleByRunId: title, recoveryByRunId: recovery };
-    }
-    for (const e of events) {
-      if (e.stream !== "status") continue;
-      if (e.data.startsWith(FX_USAGE_STATUS_PREFIX)) {
-        const parsed = parseFxUsage(e.data.slice(FX_USAGE_STATUS_PREFIX.length));
-        if (parsed) usage.set(e.runId, mergeFxUsage(usage.get(e.runId), parsed));
-      } else if (kind !== "fx") {
-        continue;
-      } else if (e.data.startsWith(FX_PROVIDER_STATUS_PREFIX)) {
-        const value = e.data.slice(FX_PROVIDER_STATUS_PREFIX.length).trim();
-        if (value) provider.set(e.runId, value);
-      } else if (e.data.startsWith(FX_SESSION_TITLE_STATUS_PREFIX)) {
-        const value = e.data.slice(FX_SESSION_TITLE_STATUS_PREFIX.length).trim();
-        if (value) title.set(e.runId, value);
-      } else if (e.data.startsWith(FX_RECOVERY_STATUS_PREFIX)) {
-        const parsed = parseFxRecoveryPayload(e.data.slice(FX_RECOVERY_STATUS_PREFIX.length));
-        if (parsed) recovery.set(e.runId, parsed);
-      }
-    }
-    return { usageByRunId: usage, providerByRunId: provider, titleByRunId: title, recoveryByRunId: recovery };
-  }, [events, kind]);
+  const { usageByRunId, providerByRunId, titleByRunId, recoveryByRunId } = useMemo(
+    () => runStatusSentinels(events, kind),
+    [events, kind],
+  );
 
   /** Background/sub-agent events bucketed by subagent id, in arrival order. */
   const subagentEventsById = useMemo(() => {
@@ -2410,8 +2434,8 @@ function RunPanelBody({
       if (s.parentKind === "monitor") monitors++;
       else if (s.parentKind === "bg_session") shells++;
       else if (s.parentKind === "workflow") workflows++;
-      // Task-tool subagents, workflow agents and OpenCode child sessions
-      // (`opencode_subagent`) all read as agents.
+      // Task-tool subagents, workflow agents, OpenCode child sessions and
+      // Copilot / Antigravity subagents all read as agents.
       else agents++;
     }
     const parts: string[] = [];
@@ -2439,17 +2463,9 @@ function RunPanelBody({
   // `shouldShowSubagentTabs`). Logic is extracted + unit-tested in
   // lib/subagent-tabs.ts (the repo has no DOM test harness).
   const parentRunRunning = useMemo(() => runs.some((r) => r.status === "running"), [runs]);
-  // A focus request for a helper this task actually has keeps the strip
-  // visible even once everything finished — otherwise a satellite's "Open
-  // transcript" on a done run would land on a collapsed strip and be forced
-  // straight back to Main by `resolveActiveStream`. Consumed or not, the
-  // request keeps the strip open for as long as App holds it — App clears it
-  // (→ `null`, and this stops force-showing the strip) the moment the panel
-  // closes or switches to another task (M-A2).
-  const focusedSubagentKnown = !!focusSubagent && subagentList.some((sub) => sub.id === focusSubagent.id);
   const showSubagentTabs = useMemo(
-    () => shouldShowSubagentTabs(subagentList, parentRunRunning) || focusedSubagentKnown,
-    [subagentList, parentRunRunning, focusedSubagentKnown],
+    () => shouldShowSubagentTabs(subagentList, parentRunRunning),
+    [subagentList, parentRunRunning],
   );
 
   // When the strip collapses (or the active subagent disappears), fall back to
@@ -2458,24 +2474,6 @@ function RunPanelBody({
     const resolved = resolveActiveStream(activeStream, showSubagentTabs, subagentList);
     if (resolved !== activeStream) setActiveStream(resolved);
   }, [showSubagentTabs, subagentList, activeStream]);
-
-  // Honour a `focusSubagent` request exactly once — as soon as the polled
-  // list knows the id (a freshly-opened panel may not have it on the first
-  // render). The "already honoured" flag is the request's own `consumed`
-  // field, flipped by App via `onFocusSubagentConsumed` — NOT a ref in this
-  // body: `RunPanelBody` can remount (the panel's open/close animation, a
-  // stream re-issue) and a ref would reset with it and replay the nonce
-  // (M-A2). The local ref is only a belt-and-braces guard for a consumer
-  // that passes no callback, so a later poll (or the user switching back to
-  // Main) still never re-forces the tab.
-  const consumedFocusNonceRef = useRef<number | null>(null);
-  useEffect(() => {
-    if (!focusSubagent || focusSubagent.consumed || consumedFocusNonceRef.current === focusSubagent.nonce) return;
-    if (!subagentList.some((sub) => sub.id === focusSubagent.id)) return;
-    consumedFocusNonceRef.current = focusSubagent.nonce;
-    setActiveStream(focusSubagent.id);
-    onFocusSubagentConsumed?.(focusSubagent.nonce);
-  }, [focusSubagent, subagentList, onFocusSubagentConsumed]);
 
   // Two separate affordances:
   //   • `canControl` — Stop button is only meaningful when there's an in-flight
@@ -3141,7 +3139,9 @@ function RunPanelBody({
 
   // Pipeline strip (T9, docs/plans/pipelines.md D7) — resolves a step
   // task's pipeline name + step name (+ "(k/N)" progress) for the "Part of
-  // pipeline …" strip rendered directly under the header. A step task
+  // pipeline …" strip rendered directly under the header, or a helper task's
+  // step + persona (never painted from the cache: which step asked is only in
+  // the run's history). A step task
   // (`pipelineParentId` set) doesn't carry its own pipeline name, so this
   // fetches the PARENT pipeline task via `api.getPipelineRun` and reads
   // `pipelineRun.pipelineName` plus `stepNameById`/history against the
@@ -3204,6 +3204,7 @@ function RunPanelBody({
     const parentId = task.pipelineParentId;
     if (!parentId) return;
     const stepId = task.pipelineStepId;
+    const isHelper = task.helperOfTaskId != null;
     const buildInfo = (pipelineName: string, graph: PipelineGraph | null): PipelineStripInfo => {
       const stepName = graph && stepId ? stepNameById(graph, stepId) : (stepId ?? "this step");
       const stepTotal = graph?.steps.length ?? 0;
@@ -3212,11 +3213,11 @@ function RunPanelBody({
         const pos = graph.steps.findIndex((s) => s.id === stepId);
         if (pos >= 0) stepIndex = pos + 1;
       }
-      return { pipelineName, stepName, stepIndex, stepTotal };
+      return { kind: "step", pipelineName, stepName, stepIndex, stepTotal };
     };
 
     const cached = pipelineStripCacheRef.current.get(parentId);
-    if (cached) {
+    if (cached && !isHelper) {
       // Immediate first paint from the cache — identical shape to the
       // background refetch below since `stepIndex` is derived purely from
       // the (frozen, cacheable) graph, not the ever-changing history.
@@ -3235,7 +3236,7 @@ function RunPanelBody({
         const pipelineName = run?.pipelineName || parentTask.title || "pipeline";
         pipelineStripCacheRef.current.set(parentId, { pipelineName, graph });
         if (cancelled) return;
-        setPipelineStrip(buildInfo(pipelineName, graph));
+        setPipelineStrip(isHelper ? { kind: "helper", ...helperStripNames(task, run) } : buildInfo(pipelineName, graph));
         applyStepPipelineRun(runSeq, stripTaskId, run);
       } catch (e) {
         if (cancelled) return;
@@ -3246,11 +3247,11 @@ function RunPanelBody({
           applyStepPipelineRun(runSeq, stripTaskId, null);
           return;
         }
-        if (!cached) setPipelineStrip("error");
+        if (isHelper || !cached) setPipelineStrip("error");
       }
     })();
     return () => { cancelled = true; };
-  }, [task.id, task.pipelineParentId, task.pipelineStepId]);
+  }, [task.id, task.pipelineParentId, task.pipelineStepId, task.helperOfTaskId]);
 
   // Keep `stepPipelineRun` live while a step task is open (K7): every
   // `pipeline` global event for this step's parent (the runner persisted —
@@ -4640,29 +4641,18 @@ function RunPanelBody({
           task (normally never opened here — App routes those straight to
           the run view — but reachable e.g. via the Worktrees dialog) gets
           the same banner pointed at itself instead. The two are mutually
-          exclusive: a task is either a step (`pipelineParentId` set) or a
-          parent (`pipelineId` set), never both. */}
+          exclusive: a task is either a step or helper (`pipelineParentId`
+          set) or a parent (`pipelineId` set), never both. */}
       {task.pipelineParentId ? (
         <div
           data-testid="run-panel-pipeline-strip"
+          data-strip-kind={task.helperOfTaskId != null ? "helper" : "step"}
           className="flex items-center justify-between gap-2 border-b border-border/60 bg-info/10 px-3 py-1.5 text-xs text-info"
         >
           <span className="flex min-w-0 items-center gap-1.5">
             <Workflow className="size-3.5 shrink-0" aria-hidden />
-            <span className="truncate">
-              {pipelineStrip && pipelineStrip !== "loading" && pipelineStrip !== "error" && pipelineStrip !== "missing" ? (
-                <>
-                  Part of pipeline <strong className="font-semibold">{pipelineStrip.pipelineName}</strong> · step{" "}
-                  <strong className="font-semibold">{pipelineStrip.stepName}</strong>
-                  {pipelineStrip.stepIndex !== null && pipelineStrip.stepTotal > 0
-                    ? ` (${pipelineStrip.stepIndex}/${pipelineStrip.stepTotal})`
-                    : null}
-                </>
-              ) : pipelineStrip === "missing" ? (
-                "Part of a pipeline whose task no longer exists"
-              ) : (
-                "Part of a pipeline"
-              )}
+            <span className="truncate" data-testid="run-panel-pipeline-strip-text">
+              <PipelineStripText state={pipelineStrip} helper={task.helperOfTaskId != null} />
             </span>
           </span>
           <Button
@@ -4935,10 +4925,11 @@ function RunPanelBody({
             <div className="text-muted-foreground" data-testid="transcript-loading">Loading messages…</div>
           ) : runsLoaded && runs.length === 0 ? (
             <div className="text-muted-foreground">(no runs yet — press Run to start the agent)</div>
-          ) : runsLoaded && displayedEvents.length === 0 ? (
-            <div className="text-muted-foreground">Waiting for the first event…</div>
           ) : (
-            <>
+            <TranscriptContent
+              subagent={activeStream === "main" ? undefined : subagentList.find((x) => x.id === activeStream)}
+              empty={displayedEvents.length === 0}
+            >
               <div className="mb-2 flex items-center justify-between gap-2">
                 {activeStream === "main" && latestRun?.claudeSessionId ? (
                   <button
@@ -4994,7 +4985,7 @@ function RunPanelBody({
                   }}
                 />
               </HandoffViewContext.Provider>
-            </>
+            </TranscriptContent>
           )}
         </div>
       </div>
@@ -5850,12 +5841,15 @@ function BacklogItemRow({
  * Main (see `sortSubagentTabs`). A running agent shows a pulsing green dot,
  * a finished one a check.
  */
-function SubagentTab({ s, selected, onSelect }: { s: Subagent; selected: boolean; onSelect: (id: string) => void }) {
+export function SubagentTab({ s, selected, onSelect }: { s: Subagent; selected: boolean; onSelect: (id: string) => void }) {
   // Background shells always carry agentType "shell", which reads as a
   // redundant label right next to the Terminal glyph below when there's no
   // description to pair it with — prefer a more descriptive fallback for
   // that row kind.
   const label = s.parentKind === "bg_session" ? "background shell" : (s.agentType ?? "agent");
+  // An Antigravity launch has one name, stored as both the type and the
+  // description: say it once, not "title · title".
+  const detail = s.description === label ? null : s.description;
   return (
     <button
       type="button"
@@ -5895,10 +5889,37 @@ function SubagentTab({ s, selected, onSelect }: { s: Subagent; selected: boolean
       {s.parentKind === "bg_session" && <Terminal className="size-3 shrink-0 text-muted-foreground" />}
       {s.parentKind === "monitor" && <Radar className="size-3 shrink-0 text-muted-foreground" />}
       <span className="max-w-[10rem] truncate">{label}</span>
-      {s.description && (
-        <span className="max-w-[12rem] truncate text-muted-foreground/70">· {s.description}</span>
+      {detail && (
+        <span className="max-w-[12rem] truncate text-muted-foreground/70">· {detail}</span>
       )}
     </button>
+  );
+}
+
+/**
+ * The selected stream's log, or what stands in for an empty one. `agy` sends
+ * nothing from a subagent (its tab holds only the prompt the subagent was
+ * given), so that tab says so under whatever it holds instead of looking
+ * unfinished, or waiting for an event that never comes.
+ */
+export function TranscriptContent({ subagent, empty, children }: {
+  /** The subagent whose stream is selected; undefined on Main. */
+  subagent: Pick<Subagent, "parentKind"> | undefined;
+  empty: boolean;
+  children: React.ReactNode;
+}) {
+  const silent = subagent?.parentKind === "antigravity_subagent";
+  return (
+    <>
+      {!empty && children}
+      {silent ? (
+        <div className={cn("text-muted-foreground", !empty && "mt-3")} data-testid="subagent-no-output">
+          Antigravity reports no output for a subagent. Its result appears in the Main stream.
+        </div>
+      ) : (
+        empty && <div className="text-muted-foreground">Waiting for the first event…</div>
+      )}
+    </>
   );
 }
 
@@ -8736,7 +8757,8 @@ function TaskDetails({
 
   const kindDefaultsFor = (nextId: string) => {
     const nextKind = harnessKindOf(nextId, harnesses);
-    const nextMode = defaultModeFor(nextKind);
+    // Antigravity's default is per harness (sign-in class), not per kind.
+    const nextMode = antigravityStartMode(antigravityClassOf(harnesses.find((h) => h.id === nextId)), defaultModeFor(nextKind));
     // Same merged-rows source `modelOptions` reads from (rule 7's
     // logged-out distrust), but for the harness being switched TO rather
     // than the task's current one.
@@ -8768,13 +8790,7 @@ function TaskDetails({
     void save({ model });
   };
 
-  // Antigravity: what a mode or model may be depends on the harness's sign-in
-  // class (a Google account asks a person for every permission and runs Gemini
-  // models only; an API key or Enterprise lifts that). The class is derived
-  // from the harness config exactly as the server derives it.
-  const antigravityClass = antigravityClassOf(harnesses.find((h) => h.id === task.agent));
-  const antigravityFixLine = antigravityPickFixLine(antigravityClass, { mode: task.mode, model: task.model });
-  const modeOptions = antigravityModesFor(antigravityClass, supportedModes(kind, task.model));
+  const modeOptions = supportedModes(kind, task.model);
   // A stored `task.mode === null` resolves at spawn/display time via the
   // single shared `defaultModeFor(kind)` (`AGENT_OPTIONS[kind].modes[0]?.id
   // ?? "auto"`, `shared/types.ts`) — every driver's `buildCommand` now
@@ -8785,6 +8801,8 @@ function TaskDetails({
   // per the owner's explicit call in `docs/plans/fx-recovery-follow-ups.md`
   // §3.6, a null-mode fx row now spawns (and this dropdown shows) "Full
   // access", not "auto", superseding the earlier no-silent-escalation rule.
+  // Antigravity's default is per harness: Auto on a Google account, Full access
+  // on an API key or Enterprise (docs/architecture/harness-antigravity.md).
   //
   // `defaultModeFor(kind)` is a kind-wide default and doesn't know about
   // per-model mode denials (`MODEL_MODE_DENY`) — `modeOptions` above already
@@ -8793,7 +8811,7 @@ function TaskDetails({
   // matching <option>, so fall back to the first still-offered mode (or, in
   // the pathological all-denied case, a hardcoded safe default) rather than
   // trusting the kind-wide default blindly.
-  const preferred = antigravityStartMode(antigravityClass, defaultModeFor(kind));
+  const preferred = antigravityStartMode(antigravityClassOf(harnesses.find((h) => h.id === task.agent)), defaultModeFor(kind));
   const nullModeFallback = modeOptions.some((m) => m.id === preferred)
     ? preferred
     : (modeOptions[0]?.id ?? "bypass");
@@ -8874,8 +8892,8 @@ function TaskDetails({
                       Unknown agent
                     </span>
                   )}
-                  {/* A step task's profile is frozen — the parent pipeline
-                      snapshotted it at run start (D8/D9,
+                  {/* A step or helper task's profile is frozen — the parent
+                      pipeline snapshotted it at run start (D8/D9,
                       docs/plans/pipelines.md), and there's no live task for
                       the user to re-edit afterward, so Detach is hidden
                       rather than offered and disabled. */}
@@ -8945,11 +8963,6 @@ function TaskDetails({
                 />
               ) : (
                 <span>{task.mode ?? "—"}</span>
-              )}
-              {antigravityFixLine && (
-                <p className="mt-1 text-3xs text-warning" data-testid="antigravity-fix-line">
-                  {antigravityFixLine}
-                </p>
               )}
             </dd>
 
@@ -9372,17 +9385,49 @@ function summarizeToolInput(toolName: string, input: unknown): string {
   return s.length > 120 ? s.slice(0, 120) + "…" : s;
 }
 
+type AskCardRequest = Extract<PendingInteraction, { kind: "ask_questions" }>;
+type AskCardDraft = { selected: string[]; custom: string };
+
+/** Cards that are a form: option ids and/or typed text per field, validated by
+ *  the server against the fields it registered. */
+function isFormAsk(source: AskCardRequest["source"]): boolean {
+  return source === "opencode" || source === "antigravity";
+}
+
+/** The body the card posts to `POST /ask-questions/:id/answer`. */
+export function askCardAnswerBody(
+  req: Pick<AskCardRequest, "source" | "questions">,
+  answers: readonly AskCardDraft[],
+): { answers: Array<{ selected: string[]; selectedOptionIds?: string[]; custom?: string }> } {
+  if (isFormAsk(req.source)) return opencodeAnswerBody(req.questions, answers);
+  const cursor = req.source === "cursor";
+  return {
+    answers: answers.map((a, qi) => {
+      const multi = req.questions[qi]?.multiSelect === true;
+      const custom = cursor
+        ? cursorAskWireCustom(multi, a.custom)
+        : (a.custom.trim() || undefined);
+      if (!cursor) return { selected: a.selected, custom };
+      const picks = cursorAskPicksFromValues(req.questions[qi]?.options ?? [], a.selected);
+      return { ...picks, custom };
+    }),
+  };
+}
+
 /**
  * Card for claude's built-in AskUserQuestion (scraper-sourced from the tmux
- * pane). One claude tool call can carry multiple sub-questions; we render
- * each with its own radio/checkbox group + free-text "Custom answer"
- * field. A single Send button at the bottom commits all of them.
+ * pane), and for the Cursor, OpenCode and Antigravity asks (`req.source`).
+ * One claude tool call can carry multiple sub-questions; we render each with
+ * its own radio/checkbox group + free-text "Custom answer" field. A single
+ * Send button at the bottom commits all of them.
  *
  * The wire format includes rich `options` with descriptions, and the answer
  * round-trip goes through `/ask-questions/:id/answer` — the server plans the
  * keystrokes from the user's picks and drives them into the native modal.
+ * A form card (OpenCode, Antigravity) is answered by releasing its driver's
+ * awaiter instead.
  */
-function AskQuestionsCard({
+export function AskQuestionsCard({
   req,
   onResolved,
   onWithheld,
@@ -9404,6 +9449,8 @@ function AskQuestionsCard({
   const [phase, setPhase] = useState<"answer" | "review">("answer");
 
   const opencode = req.source === "opencode";
+  const form = isFormAsk(req.source);
+  const formAgent = req.source === "antigravity" ? "Antigravity" : "OpenCode";
   // OpenCode's optional reason for Skip. The card is keyed by its id, so this
   // starts empty for every new card.
   const [skipReason, setSkipReason] = useState("");
@@ -9412,8 +9459,8 @@ function AskQuestionsCard({
     setAnswers((cur) =>
       cur.map((a, i) => {
         if (i !== qi) return a;
-        // OpenCode: choosing a single-select option clears typed text.
-        if (opencode) return opencodeTogglePick(a, label, multi);
+        // Form cards: choosing a single-select option clears typed text.
+        if (form) return opencodeTogglePick(a, label, multi);
         if (multi) {
           return a.selected.includes(label)
             ? { ...a, selected: a.selected.filter((s) => s !== label) }
@@ -9428,8 +9475,8 @@ function AskQuestionsCard({
     setAnswers((cur) =>
       cur.map((a, i) => {
         if (i !== qi) return a;
-        // OpenCode: typing into a single-select clears the picked option.
-        if (opencode) return opencodeSetCustom(a, value, req.questions[qi]?.multiSelect === true);
+        // Form cards: typing into a single-select clears the picked option.
+        if (form) return opencodeSetCustom(a, value, req.questions[qi]?.multiSelect === true);
         return { ...a, custom: value };
       }),
     );
@@ -9443,7 +9490,7 @@ function AskQuestionsCard({
   // Every question needs a real answer before Review or submit. Claude
   // accepts the custom field. Cursor with unsupported freeform does not
   // accept typed text alone, or typed text added to a multi-select.
-  const canSubmit = opencode
+  const canSubmit = form
     ? opencodeCanSubmit(req.questions, answers)
     : cursor
     ? cursorAskCanAdvance(req.questions, answers)
@@ -9453,17 +9500,7 @@ function AskQuestionsCard({
     if (!canSubmit || submitting) return;
     setSubmitting(true);
     try {
-      const res = await api.answerAskQuestions(req.id, opencode ? opencodeAnswerBody(req.questions, answers) : {
-        answers: answers.map((a, qi) => {
-          const multi = req.questions[qi]?.multiSelect === true;
-          const custom = cursor
-            ? cursorAskWireCustom(multi, a.custom)
-            : (a.custom.trim() || undefined);
-          if (!cursor) return { selected: a.selected, custom };
-          const picks = cursorAskPicksFromValues(req.questions[qi]?.options ?? [], a.selected);
-          return { ...picks, custom };
-        }),
-      });
+      const res = await api.answerAskQuestions(req.id, askCardAnswerBody(req, answers));
       // The server resolves the card regardless of outcome (see its own
       // doc), so keeping it up wouldn't let the user retry: on the drive
       // path no Escape is sent, and a modal that is still open is simply
@@ -9512,10 +9549,17 @@ function AskQuestionsCard({
         toast.error(e.message || "Cursor cannot accept a custom answer — pick an option");
         return;
       }
-      // OpenCode validates the answer against the form it registered; the
-      // card stays up so the user can fix it.
-      if (e instanceof ApiError && e.status === 400 && opencode) {
-        toast.error(e.message || "OpenCode could not accept this answer");
+      // A form answer is validated against the fields it was registered with;
+      // the card stays up so the user can fix it.
+      if (e instanceof ApiError && e.status === 400 && form) {
+        toast.error(e.message || `${formAgent} could not accept this answer`);
+        return;
+      }
+      // The card was settled meanwhile (the turn ended), so there is nothing
+      // left to answer.
+      if (e instanceof ApiError && e.status === 404 && form) {
+        toast("This question was already resolved");
+        onResolved(req.id);
         return;
       }
       throw e;
@@ -9525,12 +9569,13 @@ function AskQuestionsCard({
   };
 
   const skip = async () => {
-    if (submitting || (req.source !== "cursor" && !opencode)) return;
+    if (submitting || (req.source !== "cursor" && !form)) return;
     setSubmitting(true);
     try {
-      // Only an OpenCode card carries a reason; empty sends no text at all.
+      // Only an OpenCode card carries a reason; empty sends no text at all (the
+      // route refuses one on an Antigravity card).
       const res = await api.skipAskQuestions(req.id, opencode ? skipReason : undefined);
-      if (!res.ok) toast.error(`Skip didn't reach ${opencode ? "OpenCode" : "Cursor"}`);
+      if (!res.ok) toast.error(`Skip didn't reach ${form ? formAgent : "Cursor"}`);
       onResolved(req.id);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
@@ -9542,6 +9587,11 @@ function AskQuestionsCard({
         toast.error(e.message || "Could not skip");
         return;
       }
+      if (e instanceof ApiError && e.status === 404 && form) {
+        toast("This question was already resolved");
+        onResolved(req.id);
+        return;
+      }
       throw e;
     } finally {
       setSubmitting(false);
@@ -9550,8 +9600,8 @@ function AskQuestionsCard({
 
   const heading = phase === "review"
     ? "Review your answers"
-    : opencode
-      ? "OpenCode is asking"
+    : form
+      ? `${formAgent} is asking`
       : cursor
         ? cursorAskCardHeading(req.delivery, req.followupCause)
         : "Claude is asking";
@@ -9574,7 +9624,7 @@ function AskQuestionsCard({
    *  Cursor picks are option ids; the summary shows the label. */
   const answerSummary = (qi: number): string => {
     const a = answers[qi] ?? { selected: [], custom: "" };
-    if (opencode) return opencodeAnswerSummary(req.questions[qi]!, a);
+    if (form) return opencodeAnswerSummary(req.questions[qi]!, a);
     const custom = a.custom.trim();
     const keys = !req.questions[qi]?.multiSelect && custom && !cursorIgnoresCustom ? [] : [...a.selected];
     const pieces = keys.map((key) => displayPick(qi, key));
@@ -9635,7 +9685,7 @@ function AskQuestionsCard({
                 <div className="mb-1.5 whitespace-pre-wrap text-[13px] font-medium">{q.question}</div>
                 <div className="space-y-1">
                   {q.options.map((opt, oi) => {
-                    const value = opencode ? opencodeOptionValue(opt) : cursor ? cursorAskOptionValue(opt) : opt.label;
+                    const value = form ? opencodeOptionValue(opt) : cursor ? cursorAskOptionValue(opt) : opt.label;
                     const picked = answers[qi]?.selected.includes(value) ?? false;
                     const shown = cursor ? cursorAskOptionChoiceLabel(opt, q.options) : opt.label;
                     return (
@@ -9666,13 +9716,13 @@ function AskQuestionsCard({
                     );
                   })}
                 </div>
-                {(!opencode || q.allowCustom === true) && (
+                {(!form || q.allowCustom === true) && (
                   <Textarea
                     value={answers[qi]?.custom ?? ""}
                     onChange={(e) => setCustom(qi, e.target.value)}
-                    data-testid={opencode ? `ask-questions-custom-${qi}` : undefined}
+                    data-testid={form ? `ask-questions-custom-${qi}` : undefined}
                     placeholder={
-                      opencode
+                      form
                         ? q.multiSelect
                           ? "Type your own answer — added to the selection"
                           : "Type your own answer — replaces the selection"
@@ -9709,7 +9759,7 @@ function AskQuestionsCard({
             </div>
           )}
           <div className="mt-3 flex items-center justify-between">
-            {cursor || opencode ? (
+            {cursor || form ? (
               <Button variant="ghost" size="sm" data-testid="ask-questions-skip" onClick={() => void skip()} disabled={submitting}>
                 Skip
               </Button>

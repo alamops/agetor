@@ -1,5 +1,5 @@
 import { test, expect, beforeAll, afterAll } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -1468,6 +1468,52 @@ test("getDiscoveredEfforts: passes an explicit [] through (opencode 'no variants
   expect(getDiscoveredEfforts("opencode", "p/unknown", "opencode-efforts")).toBeNull();
   expect(getDiscoveredEfforts("opencode", "p/missing", "opencode-efforts")).toBeNull();
   expect(getDiscoveredEfforts("opencode", null, "opencode-efforts")).toBeNull();
+});
+
+/* ── antigravity: `agy models` is part of every sweep ───────────────────── */
+
+/** A stand-in `agy` that logs each argv, then runs `body`. */
+function plantFakeAgy(body: string): { bin: string; calls: () => string[] } {
+  const log = path.join(mkdtempSync(path.join(tmpdir(), "agetor-agy-models-")), "calls.log");
+  const bin = plantBin("agy", `echo "$*" >> '${log}'\n${body}`);
+  return { bin, calls: () => (existsSync(log) ? loggedArgv(log) : []) };
+}
+
+// The shape agy 1.5.22 prints: `id<TAB>label` rows on stdout, progress on
+// stderr, one row per base-and-effort variant.
+test("a full sweep runs `agy models` once and groups its rows into base models with efforts", async () => {
+  __testing.resetForTests();
+  const rows = [
+    ...["high", "xhigh", "medium", "low"].map((e) => [`gemini-9-alpha-${e}`, `Gemini 9 Alpha (${e})`]),
+    ...["medium", "high", "low"].map((e) => [`gemini-9-beta-${e}`, `Gemini 9 Beta (${e})`]),
+    ["gemini-orchestrator-test", "Orchestrator (Test)"],
+  ];
+  const { bin, calls } = plantFakeAgy(
+    [
+      "echo 'Fetching available models...' >&2",
+      ...rows.map(([id, label]) => `printf '%s\\t%s\\n' '${id}' '${label}'`),
+    ].join("\n"),
+  );
+  await withEnvOverride("AGETOR_ANTIGRAVITY_BIN", bin, () => refreshDiscoveredModels());
+  expect(calls()).toEqual(["models"]);
+  const discovered = getDiscoveredModels("antigravity");
+  expect(discovered.map((m) => m.id)).toEqual(["gemini-9-alpha", "gemini-9-beta", "gemini-orchestrator-test"]);
+  expect(discovered[1]?.efforts?.toSorted()).toEqual(["high", "low", "medium"]);
+  expect(discovered[2]?.efforts).toBeUndefined();
+}, 30_000);
+
+test("`agy models` that fails (signed out) or cannot run lists nothing, whatever it printed", async () => {
+  __testing.resetForTests();
+  const { bin, calls } = plantFakeAgy(
+    "printf 'gemini-9-alpha-high\\tGemini 9 Alpha (High)\\n'\necho 'Error: Please sign in to view available models.' >&2\nexit 1",
+  );
+  await withEnvOverride("AGETOR_ANTIGRAVITY_BIN", bin, () => refreshKindModels("antigravity"));
+  expect(calls()).toEqual(["models"]);
+  expect(getDiscoveredModels("antigravity")).toEqual([]);
+
+  // The binary `src/test-preload.ts` pins: nothing there to run.
+  await withEnvOverride("AGETOR_ANTIGRAVITY_BIN", "/nonexistent/agetor-test-agy", () => refreshKindModels("antigravity"));
+  expect(getDiscoveredModels("antigravity")).toEqual([]);
 });
 
 /* ── dynamic model catalog: new codex fields, cursor grouping, copilot ACP,

@@ -238,7 +238,7 @@ function createLineRenderer(
 function createEventFormatter(
   opts: { handoffDigest?: boolean } = {},
 ): (e: RunEvent) => string | null {
-  // `handoffDigest` is on for hidden pipeline STEP tasks only
+  // `handoffDigest` is on for hidden pipeline step and helper tasks only
   // (`task.pipelineParentId != null`, formatted-handoff K10/D19): their
   // assistant text ends in a `<handoff>` JSON block, which prints as a
   // `handoff›` digest instead, and their prompt carries the previous steps'
@@ -389,20 +389,25 @@ function tryJson(s: string): unknown {
 /**
  * One dim hint line for `agetor logs <pipeline-parent-task>` — the parent
  * never runs an agent of its own, so its `/tasks/:id/events` stream is
- * always silent; this points the user at whichever hidden step task they
- * actually want to watch. Lists every step task launched so far (id + its
+ * always silent; this points the user at whichever hidden task they actually
+ * want to watch. Lists every step task launched so far (id + its
  * `"<pipeline> · <step>"` title, per `pipeline-runner.ts`'s `launchStep`) or
- * "none yet" before the first Run. Degrades to a plain "use a step task id"
+ * "none yet" before the first Run, then — apart from the steps — the helper
+ * tasks they delegated to, if any. Degrades to a plain "use a step task id"
  * line — never throws — if `GET /tasks/:id/pipeline` itself fails, mirroring
  * `show.ts`'s `pipelineStepOfText` swallow-and-degrade treatment of the same
  * route.
  */
 export async function pipelineLogsHint(client: AgetorClient, task: Task): Promise<string> {
   const base = "pipeline task — use `agetor logs <stepTaskId>` for a step";
+  const named = (list: Task[]) => list.map((s) => `${escapeFreeText(s.title)} (${s.id.slice(0, 8)})`).join(", ");
   try {
-    const { steps } = await client.getPipelineRun(task.id);
-    const list = steps.length > 0 ? steps.map((s) => `${escapeFreeText(s.title)} (${s.id.slice(0, 8)})`).join(", ") : "none yet";
-    return c.dim(`${base}; steps: ${list}`);
+    // `steps` carries the helper tasks too; they are not steps.
+    const hidden = (await client.getPipelineRun(task.id)).steps;
+    const steps = hidden.filter((s) => !s.helperOfTaskId);
+    const helpers = hidden.filter((s) => s.helperOfTaskId);
+    const helperList = helpers.length > 0 ? `; helpers: ${named(helpers)}` : "";
+    return c.dim(`${base}; steps: ${steps.length > 0 ? named(steps) : "none yet"}${helperList}`);
   } catch {
     return c.dim(base);
   }

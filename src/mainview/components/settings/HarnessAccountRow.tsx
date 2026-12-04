@@ -11,8 +11,9 @@ import { quotaSummary } from "../../../shared/harness-stack.ts";
 import { claudeIdFromCliModel } from "../../../shared/claude-model-id.ts";
 import { modelDisplayName } from "../../../shared/model-display.ts";
 import type { AgentKind, Harness, HarnessQuota } from "../../../shared/types.ts";
-import { ANTIGRAVITY_FAQ_URL, ANTIGRAVITY_LIMITS_LINE, type AntigravitySignInClass } from "../../../shared/antigravity-gate.ts";
+import type { AntigravitySignInClass } from "../../../shared/antigravity-gate.ts";
 import { antigravityClassOf } from "@/lib/antigravity-ui";
+import { AntigravityTermsLink } from "@/components/settings/AntigravitySignInField";
 
 /** Kinds still marked "experimental" in the UI — surfaced with the warning
  *  badge everywhere a harness/template kind is shown. Extend this list (not
@@ -29,16 +30,12 @@ const SIGN_IN_LABEL: Record<AntigravitySignInClass, string> = {
   enterprise: "Gemini Enterprise",
 };
 
-/** The Antigravity row's sign-in class and the one-line statement of the limits. */
-export function AntigravityLimits({ harness }: { harness: Harness }) {
+/** The Antigravity row's sign-in class and the link to Google's terms. */
+export function AntigravitySignInLine({ harness }: { harness: Harness }) {
   const cls = antigravityClassOf(harness) ?? "google-account";
   return (
-    <div data-testid="antigravity-limits" className="text-2xs leading-snug text-muted-foreground">
-      <span className="font-medium">Sign-in: {SIGN_IN_LABEL[cls]}.</span>{" "}
-      {cls === "google-account"
-        ? ANTIGRAVITY_LIMITS_LINE
-        : "A person's Google-account limits don't apply to this account."}{" "}
-      <a className="underline" href={ANTIGRAVITY_FAQ_URL} target="_blank" rel="noreferrer">FAQ</a>
+    <div data-testid="antigravity-sign-in-line" className="text-2xs leading-snug text-muted-foreground">
+      <span className="font-medium">Sign-in: {SIGN_IN_LABEL[cls]}.</span> <AntigravityTermsLink />
     </div>
   );
 }
@@ -211,9 +208,7 @@ export function AccountRow(props: AccountRowProps) {
               {status.authHelp}
             </div>
           )}
-          {/* Google's conditions for driving Antigravity, stated where the
-              account is managed (R6): the class, the one-line limits and the FAQ. */}
-          {h.kind === "antigravity" && <AntigravityLimits harness={h} />}
+          {h.kind === "antigravity" && <AntigravitySignInLine harness={h} />}
           {/* Neutral, non-blocking lines (D-16): a missing login or
               an available upgrade never stops a run. */}
           {status?.notices?.map((notice) => (

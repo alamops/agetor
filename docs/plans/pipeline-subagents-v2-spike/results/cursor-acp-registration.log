@@ -1,0 +1,4 @@
+>> {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false}, "clientInfo": {"name": "spike", "version": "0"}}}
+<< {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": true, "mcpCapabilities": {"http": true, "sse": true}, "promptCapabilities": {"audio": false, "embeddedContext": false, "image": true}, "sessionCapabilities": {"list": {}}}, "_omitted": ["authMethods"]}}
+>> {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "<scratch>/spike/cursor/work", "mcpServers": [{"type": "http", "name": "pipeline", "url": "http://127.0.0.1:53770/mcp", "headers": [{"name": "Authorization", "value": "Bearer <token>"}]}]}}
+<< {"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "9fd2e2af-c2af-4212-8f9a-2b2e8f4fd1a2", "_omitted": ["configOptions", "models", "modes"]}}

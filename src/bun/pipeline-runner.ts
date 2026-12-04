@@ -23,6 +23,13 @@
  * (`setDisplacedStepRunSettledHandler`, installed by `initPipelineRunner`),
  * and a handoff reminder is only ever pasted into an idle session.
  *
+ * A step with personas can also delegate: `requestDelegation` (the MCP tool)
+ * or a `<delegate>` block in its reply launches hidden **helper tasks** into
+ * the same worktree, recorded as rounds on the execution's history record;
+ * once a round's helpers have all settled, one results message is sent to the
+ * idle step (see the Delegation section below,
+ * docs/plans/pipeline-subagents-v2.md).
+ *
  * This module and `orchestrator.ts` reference each other's exports (the
  * runner needs `subscribeGlobal`/`startTask`/`cancelLiveRunOfTask`/`deleteTask`/
  * `archiveTask`/`defaultEffortFor`/`isTaskRunLive`/`pipelineUpdateColumn`;
@@ -46,12 +53,15 @@ import {
   cancelFxAutoResume,
   cancelHarnessRetryForTask,
   cancelLiveRunOfTask,
+  cancelRun,
   defaultEffortFor,
   deleteTask,
-  hasPendingHarnessRetry,
+  hiddenTaskNoun,
   isAnyRunOfTaskLive,
   isHeldByBackgroundAgents,
+  mayContinueOnHarnessStack,
   isTaskRunCancelling,
+  mayAutoResumeFx,
   isTaskRunLive,
   LAUNCHES_FROZEN_REASON,
   launchesFrozen,
@@ -67,12 +77,17 @@ import {
 import { cancelPendingForTask, listPendingForTask, notePipelineParent } from "./interactions.ts";
 import { prepareTaskWorkdir, recordableCheckout, repoRoot } from "./worktree.ts";
 import { snapshotFromProfile } from "../shared/agent-profile.ts";
-import { antigravityGate, antigravitySignInClass } from "../shared/antigravity-gate.ts";
 import {
   attemptWindowStart,
   classifyStepResponse,
   composeHandoffReminder,
+  composeHelperPrompt,
+  composeHelperResultsMessage,
+  HELPER_BLOCKED_ERROR_PREFIX,
+  HELPER_NO_HANDOFF_ERROR,
+  clipHelperSummary,
   composeStepPrompt,
+  delegationChannelFor,
   deriveRunStatus,
   effectiveStepCap,
   handoffFileName,
@@ -84,7 +99,11 @@ import {
   nextRunSeq,
   normalizeHandoff,
   outgoingSteps,
+  agentFacingHelperError,
+  executionHasRunningHelpers,
+  parseDelegateBlock,
   pendingHumanSteps,
+  randomHandoffNonce,
   renderHandoffFile,
   resolveNextSteps,
   resolveStartStep,
@@ -92,14 +111,20 @@ import {
   validatePipelineGraph,
   composeReviewReturnMessage,
   PIPELINE_CONTROL_CHAR_RE,
+  type DelegationParseResult,
 } from "../shared/pipeline.ts";
+import type { PipelineMcpDeps } from "./pipeline-mcp.ts";
+import { releasePipelineMcp, sweepPipelineMcpFiles } from "./pipeline-mcp-registration.ts";
 import { promptByteOverage } from "../shared/prompt-limits.ts";
 import { appendReferences } from "../shared/refs.ts";
 import { composeRunPrompt, type PromptRepositorySet } from "../shared/launch-prompt.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
 import type {
+  AgentKind,
   AgentProfileSnapshot,
   ColumnId,
+  DelegationHelper,
+  DelegationRound,
   GlobalEvent,
   Handoff,
   Pipeline,
@@ -118,7 +143,7 @@ import type {
   TaskReference,
   TaskRepository,
 } from "../shared/types.ts";
-import { CONTINUATION_STATUS_TEXT, PIPELINE_LIMITS } from "../shared/types.ts";
+import { CONTINUATION_STATUS_TEXT, PIPELINE_LIMITS, supportedModes } from "../shared/types.ts";
 
 /** `dataDir/pipeline-runs/<parentId>` — where every step's handoff JSON
  *  (see D10) is written, and what `cascadePipelineDelete` removes wholesale. */
@@ -428,7 +453,9 @@ async function workingSiblings(run: PipelineRunState, excludeTaskId: string): Pr
   const working: PipelineActiveStep[] = [];
   for (const a of run.active) {
     if (a.taskId === excludeTaskId) continue;
-    if (await isAnyRunOfTaskLive(a.taskId) || hasPendingStepDecision(a.taskId)) working.push(a);
+    if (await isAnyRunOfTaskLive(a.taskId) || hasPendingStepDecision(a.taskId) || isWaitingOnHelpers(run, a)) {
+      working.push(a);
+    }
   }
   return working;
 }
@@ -543,45 +570,65 @@ interface HandoffSupplier {
  *  re-applies the live interaction count on a hit. `maxEventId` guards the
  *  entry: a run whose events grew since (a JSONL rebuild, a late tailer
  *  line) is parsed again. */
-interface ParsedRunResponse {
+interface CachedRunParse<T> {
   maxEventId: number;
-  parsed: ClassifiedResponse;
+  parsed: T;
 }
 
 const PARSED_RESPONSE_CACHE_MAX = 256;
-const parsedResponseCache = new Map<string, ParsedRunResponse>();
+const parsedResponseCache = new Map<string, CachedRunParse<ClassifiedResponse>>();
+/** The same cache for a finished run's `<delegate>` block (`null` = it wrote
+ *  none), which every settle of a delegating step asks about again. */
+const parsedDelegateCache = new Map<string, CachedRunParse<DelegationParseResult | null>>();
 
-/** The parse of `runId`'s final response with no pending interactions,
- *  from the cache when the run has finished and gained no events since. */
-async function parsedRunResponse(runId: string): Promise<ClassifiedResponse> {
+/** `parse` over `runId`'s events, from `cache` when the run has finished and
+ *  gained no events since. `parse` gets the run row (null when it is gone). */
+async function cachedRunParse<T>(
+  cache: Map<string, CachedRunParse<T>>,
+  runId: string,
+  parse: (row: Run | null) => Promise<T>,
+): Promise<T> {
   const row = await runs.get(runId);
   const finished = row != null && row.status !== "running" && row.endedAt != null;
   const maxEventId = finished ? await runs.maxEventIdForRun(runId) : -1;
   if (finished) {
-    const hit = parsedResponseCache.get(runId);
+    const hit = cache.get(runId);
     if (hit && hit.maxEventId === maxEventId) {
       // Refresh recency so the cap evicts the least recently read run.
-      parsedResponseCache.delete(runId);
-      parsedResponseCache.set(runId, hit);
+      cache.delete(runId);
+      cache.set(runId, hit);
       return hit.parsed;
     }
   }
-  const parsed = classifyStepResponse({
+  const parsed = await parse(row);
+  if (finished) {
+    cache.delete(runId);
+    cache.set(runId, { maxEventId, parsed });
+    while (cache.size > PARSED_RESPONSE_CACHE_MAX) {
+      const oldest = cache.keys().next().value;
+      if (oldest === undefined) break;
+      cache.delete(oldest);
+    }
+  }
+  return parsed;
+}
+
+/** The parse of `runId`'s final response with no pending interactions. */
+async function parsedRunResponse(runId: string): Promise<ClassifiedResponse> {
+  return cachedRunParse(parsedResponseCache, runId, async (row) => classifyStepResponse({
     runStatus: "succeeded",
     assistantText: assistantSegmentsFrom(await mainStreamEventsForRun(runId)),
     codeAware: handoffScanIsCodeAware(row ? (await harnesses.getByIdOrKind(row.agent))?.kind : undefined),
     pendingInteractions: 0,
-  });
-  if (finished) {
-    parsedResponseCache.delete(runId);
-    parsedResponseCache.set(runId, { maxEventId, parsed });
-    while (parsedResponseCache.size > PARSED_RESPONSE_CACHE_MAX) {
-      const oldest = parsedResponseCache.keys().next().value;
-      if (oldest === undefined) break;
-      parsedResponseCache.delete(oldest);
-    }
-  }
-  return parsed;
+  }));
+}
+
+/** The `<delegate>` block `runId` ended on, or null. */
+async function parsedRunDelegateBlock(runId: string): Promise<DelegationParseResult | null> {
+  return cachedRunParse(parsedDelegateCache, runId, async (row) => parseDelegateBlock(
+    assistantSegmentsFrom(await mainStreamEventsForRun(runId)),
+    { codeAware: handoffScanIsCodeAware(row ? (await harnesses.getByIdOrKind(row.agent))?.kind : undefined) },
+  ));
 }
 
 /** Classify a SUCCEEDED run's final response, at most once per `cache`. A
@@ -591,8 +638,10 @@ async function classifyRunResponse(taskId: string, runId: string, cache: Map<str
   const hit = cache.get(runId);
   if (hit) return hit;
   const parsed = await parsedRunResponse(runId);
+  // A `delegate` response launches its helpers even with a question pending
+  // (`classifyStepResponse`'s precedence), so it is never rewritten.
   const classified: ClassifiedResponse =
-    parsed.handoff === null && pendingInteractionsForRun(taskId, runId) > 0
+    parsed.handoff === null && parsed.kind !== "delegate" && pendingInteractionsForRun(taskId, runId) > 0
       ? { kind: "user-ask", handoff: null, error: null }
       : parsed;
   cache.set(runId, classified);
@@ -620,20 +669,29 @@ async function classifyRunResponse(taskId: string, runId: string, cache: Map<str
  * reminder for a missing handoff, `step-failed` for a failed turn). A done
  * handoff is not superseded that way: a later run without one (a
  * continuation's acknowledgement) doesn't undo the step's result.
+ *
+ * Asking for helpers does. A handoff of a run that ended before the latest
+ * delegation round never advanced the step, and the step has since asked for
+ * more work: it supplies nothing. With `canDelegate`, neither does one older
+ * than a run that ended on a `<delegate>` block no round has taken up yet.
  */
 async function findHandoffSupplier(
   taskId: string,
   historyEntry: PipelineStepRecord | undefined,
   cache: Map<string, ClassifiedResponse>,
   succeededRunId?: string,
+  canDelegate = false,
 ): Promise<HandoffSupplier | null> {
   const rows = await runs.listForTask(taskId);
   const windowStart = historyEntry ? attemptWindowStart(historyEntry) : 0;
   const candidates = rows.map((r) =>
     r.id === succeededRunId ? { ...r, status: "succeeded" as const, endedAt: r.endedAt ?? Date.now() } : r,
   );
+  const delegatedAt = Math.max(0, ...(historyEntry?.delegations ?? []).map((r) => r.requestedAt));
   for (const id of handoffLookbackOrder(candidates, windowStart)) {
+    if ((candidates.find((r) => r.id === id)!.endedAt as number) < delegatedAt) break;
     const classified = await classifyRunResponse(taskId, id, cache);
+    if (canDelegate && classified.kind === "delegate") break;
     if ((classified.kind === "handoff" || classified.kind === "handoff-blocked") && classified.handoff) {
       const supplierRow = candidates.find((r) => r.id === id)!;
       // Newer = started after the blocked turn ended, i.e. ran after the
@@ -840,7 +898,9 @@ function hasPendingStepDecision(taskId: string): boolean {
     waitRechecks.has(taskId) ||
     busyRecheckTimers.has(taskId) ||
     remindersInFlight.has(taskId) ||
-    reviewResumeSendsInFlight.has(taskId)
+    reviewResumeSendsInFlight.has(taskId) ||
+    deliveriesInFlight.has(taskId) ||
+    deliveryRetries.get(taskId)?.timer != null
   );
 }
 
@@ -857,6 +917,10 @@ function clearStepTimers(taskId: string): void {
   if (busy !== undefined) clearTimeout(busy);
   busyRecheckTimers.delete(taskId);
   busyRefusals.delete(taskId);
+  clearDeliveryRetry(taskId);
+  const resumeWait = selfResumeRechecks.get(taskId);
+  if (resumeWait !== undefined) clearTimeout(resumeWait);
+  selfResumeRechecks.delete(taskId);
 }
 
 /**
@@ -955,7 +1019,7 @@ async function buildSnapshot(
   graph: PipelineGraph,
   maxSteps: number,
   now: number,
-): Promise<{ snapshot: PipelineRunSnapshot } | { error: string; code?: string }> {
+): Promise<{ snapshot: PipelineRunSnapshot } | { error: string }> {
   const neededIds = new Set<string>();
   for (const step of graph.steps) {
     // A human gate spawns nothing — it needs no profile, and requiring one
@@ -978,22 +1042,6 @@ async function buildSnapshot(
     }
     const harness = await harnesses.getByIdOrKind(profile.harness);
     if (!harness) return { error: `harness for agent "${profile.name}" no longer exists` };
-    // Antigravity on a Google account runs only from a person (R2): a graph
-    // that names such an agent, as a step or in a delegation list, is refused
-    // before any step runs. The same agent on an API-key or Enterprise harness
-    // passes. The gate is asked again at each step's spawn.
-    if (harness.kind === "antigravity") {
-      const gate = antigravityGate(antigravitySignInClass(harness), {
-        source: "pipeline",
-        mode: profile.mode,
-        model: profile.model,
-      });
-      if (!gate.ok) {
-        const owner = graph.steps.find((s) => s.agentProfileId === id)?.name;
-        const where = owner ? `step "${owner}"` : `agent "${profile.name}" (a step's delegation list)`;
-        return { error: `${where}: ${gate.error} ${gate.fix}`, code: gate.code };
-      }
-    }
     profiles[id] = snapshotFromProfile(profile, { kind: harness.kind, label: harness.label }, now);
   }
   return {
@@ -1018,12 +1066,11 @@ async function refreshParentWorktree(parent: Task, run: PipelineRunState): Promi
   // agent is actively writing to. Only VERIFY the worktree is still on disk
   // in that case; the full (re-)materialization is reserved for a run with
   // nothing live.
-  let anyLive = false;
+  // A running helper writes into the same worktree, so it counts too.
+  let anyLive = (await liveHelperTasks(parent.id)).length > 0;
   for (const a of run.active) {
-    if (await isAnyRunOfTaskLive(a.taskId)) {
-      anyLive = true;
-      break;
-    }
+    if (anyLive) break;
+    anyLive = await isAnyRunOfTaskLive(a.taskId);
   }
   if (anyLive) {
     const repos = parent.repositories ?? [];
@@ -1082,6 +1129,7 @@ async function refreshParentWorktree(parent: Task, run: PipelineRunState): Promi
 async function noteParentWorktreeWarning(parentId: string, warning: string): Promise<void> {
   let latest: { taskId: string; runId: string; startedAt: number } | null = null;
   for (const step of await tasks.stepsForParent(parentId)) {
+    if (step.helperOfTaskId) continue;
     const run = (await runs.listForTask(step.id))[0];
     if (run && (!latest || run.startedAt > latest.startedAt)) {
       latest = { taskId: step.id, runId: run.id, startedAt: run.startedAt };
@@ -1448,6 +1496,7 @@ async function launchStep(
     transition: step.transition,
     subagentProfiles,
     subagentCap: step.subagents.cap,
+    delegationChannel: delegationChannelFor(profile.harnessKind),
     parallelSiblings,
     humanFeedback: [feedback.join("\n\n"), opts?.humanFeedback?.trim() ?? ""].filter((s) => s.length > 0).join("\n\n") || null,
     returned: opts?.returned === true || opts?.returnToStepId != null,
@@ -1615,6 +1664,22 @@ async function launchTarget(
 // and retryPipelineStep)
 // ---------------------------------------------------------------------------
 
+/**
+ * The current run of an execution whose only problem is that its finished
+ * helper results never got through (a `delivery` block), or null when a Retry
+ * has to re-run the step.
+ */
+async function undeliveredResultsRunId(run: PipelineRunState, execution: PipelineActiveStep): Promise<string | null> {
+  if (!run.blocked.some((b) => b.taskId === execution.taskId && b.delivery)) return null;
+  const historyEntry = run.history.find((h) => h.taskId === execution.taskId && h.seq === execution.seq);
+  if (!historyEntry || historyEntry.outcome !== null || historyEntry.stoppedAt != null) return null;
+  // Any finished open round can go out, as `claimDelivery` sends them: another
+  // round still working does not hold it back.
+  if (!openRounds(historyEntry).some(isRoundComplete)) return null;
+  const row = await currentRunRow(execution.taskId);
+  return row?.status === "succeeded" ? row.id : null;
+}
+
 /** `startTask`'s two "this task is busy" refusals (L-R2) — its own
  *  double-start guards, not failures: a retry that hits either must skip
  *  the execution as live rather than block on it. Matched on the exact
@@ -1656,9 +1721,27 @@ async function retryActiveExecutions(
     return historyEntry?.outcome === "failed" || historyEntry?.outcome === "cancelled";
   });
   if (targets.length === 0) return { error: "nothing to retry" };
+  // As for Advance: the send is outside this lock and has no run yet, so a
+  // relaunch now would race it. A run-level retry leaves that one execution
+  // alone and retries the rest.
+  const retryable = targets.filter((t) => !deliveriesInFlight.has(t.taskId));
+  if (retryable.length === 0) return { error: RESULTS_SENDING_ERROR };
 
   let first: { runId: string; pending?: true } | null = null;
-  for (const t of targets) {
+  for (const t of retryable) {
+    const owedRunId = await undeliveredResultsRunId(run, t);
+    if (owedRunId !== null) {
+      // Only the send failed: the round is finished, so send it again instead
+      // of restarting the step and dropping what its helpers did. The settle
+      // takes the parent lock once this retry releases it.
+      removeBlockedFor(run, t.taskId);
+      clearDeliveryRetry(t.taskId);
+      void resettleCurrentRun(t.taskId).catch((err) => {
+        console.warn(`[agetor] pipeline runner failed resending helper results to task ${t.taskId}:`, err);
+      });
+      first ??= { runId: owedRunId, pending: true };
+      continue;
+    }
     run.blocked = run.blocked.filter((b) => b.taskId !== t.taskId);
     // D11: the attempt window starts here. Taken just BEFORE `startTask` (the
     // new run's `startedAt` is therefore at or after it) and recorded only on
@@ -1677,6 +1760,10 @@ async function retryActiveExecutions(
       if (isStartTaskLiveRefusal(started.error)) continue;
       upsertBlocked(run, { taskId: t.taskId, stepId: t.stepId, kind: "step-failed", message: started.error });
     } else {
+      // The new attempt starts without the old one's helpers. Only now that it
+      // did start: a refusal above must leave a live turn its results. Nothing
+      // can reach the new turn meanwhile, as delivery takes this lock.
+      await cancelHelpersOf(parent.id, run, t.taskId, "the step was retried");
       const retried = run.history.find((h) => h.taskId === t.taskId && h.seq === t.seq);
       if (retried) {
         retried.attemptStartedAt = attemptAt;
@@ -1853,7 +1940,7 @@ async function performPipelineRetry(
 export async function startPipelineRun(
   parent: Task,
   opts?: { restart?: boolean },
-): Promise<{ runId: string; pending?: true } | { error: string; code?: string }> {
+): Promise<{ runId: string; pending?: true } | { error: string }> {
   if (launchesFrozen()) return { error: LAUNCHES_FROZEN_REASON };
   return runExclusive(parent.id, async () => {
     if (launchesFrozen()) return { error: LAUNCHES_FROZEN_REASON };
@@ -1930,7 +2017,7 @@ export async function startPipelineRun(
       const validated = validatePipelineGraph(pipeline.graph);
       if (!validated.ok) return { error: `pipeline graph is invalid: ${validated.error}` };
       const built = await buildSnapshot(validated.graph, pipeline.maxSteps, Date.now());
-      if ("error" in built) return { error: built.error, ...(built.code ? { code: built.code } : {}) };
+      if ("error" in built) return { error: built.error };
       snapshot = built.snapshot;
     } else if (run.snapshot) {
       // The pipeline row itself is gone (deleted) — the only graph left to
@@ -1981,12 +2068,18 @@ export async function startPipelineRun(
     // it. The explicit `cancelRun` on `restartTargets` is folded into this
     // — `archiveTask({stopRun})` is exactly the Stop button's own path.
     if (opts?.restart) {
+      // First, so each working helper's transcript says why it stopped:
+      // archiving alone would end its run without a word.
+      await cancelHelpersOf(fresh.id, run, undefined, "the pipeline was restarted");
       for (const step of await tasks.list()) {
         if (step.pipelineParentId !== fresh.id || step.archivedAt != null) continue;
+        // Helper rows are children too: archiving them stops them, and no
+        // results retry of the replaced run may fire afterwards.
+        clearStepTimers(step.id);
         cancelPendingForTask(step.id, "pipeline restarted");
         const archived = await archiveTask(step.id, { force: true, stopRun: true, fromPipeline: true });
         if ("error" in archived) {
-          console.warn(`[agetor] pipeline restart: failed to archive replaced step task ${step.id}:`, archived.error);
+          console.warn(`[agetor] pipeline restart: failed to archive replaced ${hiddenTaskNoun(step)} ${step.id}:`, archived.error);
         }
       }
     }
@@ -2184,6 +2277,11 @@ export async function advancePipeline(
     if (await isAnyRunOfTaskLive(targetTaskId)) {
       return { error: "step is still running — stop it before advancing", status: 409 as const };
     }
+    // The send is outside this lock and has no run yet: advancing now would
+    // let it restart the step that was just left behind.
+    if (deliveriesInFlight.has(targetTaskId)) {
+      return { error: RESULTS_SENDING_ERROR, status: 409 as const };
+    }
 
     if (opts.nextStepIds !== null) {
       for (const id of opts.nextStepIds) {
@@ -2208,6 +2306,9 @@ export async function advancePipeline(
     // execution itself is resolved right here.
     await resumeFromStop(run, new Set([targetTaskId]));
     const historyEntry = run.history.find((h) => h.taskId === targetTaskId && h.seq === activeEntry.seq);
+    clearStepTimers(targetTaskId);
+    await cancelHelpersOf(parentId, run, targetTaskId, "the step was advanced past");
+    await releasePipelineMcp(targetTaskId);
     run.active = run.active.filter((a) => a.taskId !== targetTaskId);
     removeBlockedFor(run, targetTaskId);
     if (historyEntry) {
@@ -2316,12 +2417,21 @@ export async function cancelPipelineRun(parentId: string): Promise<{ task: Task 
     const decidingTargets: PipelineActiveStep[] = [];
     for (const a of run.active) {
       if (await isAnyRunOfTaskLive(a.taskId)) runningTargets.push(a);
-      else if (hasPendingStepDecision(a.taskId) || await hasPendingHarnessRetry(a.taskId)) decidingTargets.push(a);
+      else if (
+        hasPendingStepDecision(a.taskId)
+        || isWaitingOnHelpers(run, a)
+        // A failed step keeps its helpers, paused ones included, until a Stop.
+        || executionHasRunningHelpers(run, a)
+        || await mayContinueOnHarnessStack(a.taskId)
+      ) decidingTargets.push(a);
     }
     // A pending human gate is something to stop too: there is no live work,
     // but the run is parked in Review waiting for the owner.
     const gates = run.humanSteps ?? [];
-    if (runningTargets.length === 0 && decidingTargets.length === 0 && gates.length === 0) {
+    if (
+      runningTargets.length === 0 && decidingTargets.length === 0 && gates.length === 0
+      && (await liveHelperTasks(parentId)).length === 0
+    ) {
       return { error: "pipeline is not running", status: 409 as const };
     }
 
@@ -2348,8 +2458,12 @@ export async function cancelPipelineRun(parentId: string): Promise<{ task: Task 
       if (historyEntry) historyEntry.stoppedRunId = (await tasks.get(a.taskId))?.runId ?? null;
     }
     await persist(parentId, run);
+    // Every helper goes with the run, its round closed: nothing is delivered
+    // to a stopped step.
+    await cancelHelpersOf(parentId, run, undefined, "the pipeline run was stopped");
     for (const a of run.active) {
       clearStepTimers(a.taskId);
+      await releasePipelineMcp(a.taskId);
       // A step that is neither live nor deciding can still have work queued
       // on its behalf: an fx step whose run paused on a provider limit holds
       // a pending auto-resume timer. Nothing may run on a stopped run's
@@ -2831,6 +2945,7 @@ export async function cascadePipelineDelete(parentId: string): Promise<void> {
     // may exclude them — a restart archives the replaced run's steps, M-R8).
     for (const step of (await tasks.list())) {
       if (step.pipelineParentId !== parentId) continue;
+      clearStepTimers(step.id);
       await deleteTask(step.id, { fromPipeline: true });
     }
   } catch (err) {
@@ -2852,11 +2967,28 @@ export async function cascadePipelineDelete(parentId: string): Promise<void> {
  *  Best-effort — a step that refuses to archive (logged) doesn't block the
  *  rest, or the parent's own subsequent archive. */
 export async function cascadePipelineArchive(parentId: string): Promise<void> {
+  const run = (await tasks.get(parentId))?.pipelineRun;
+  if (run && run.history.some((h) => h.delegations?.length)) {
+    // A step waiting on helpers has no run of its own to stop below, and
+    // nothing will resume it once its round is closed: record it stopped, so
+    // an unarchived pipeline reads cancelled and offers Retry.
+    for (const a of run.active) {
+      if (!isWaitingOnHelpers(run, a) || await isAnyRunOfTaskLive(a.taskId)) continue;
+      const historyEntry = run.history.find((h) => h.taskId === a.taskId && h.seq === a.seq)!;
+      historyEntry.stoppedAt = Date.now();
+      historyEntry.stoppedRunId = (await tasks.get(a.taskId))?.runId ?? null;
+      historyEntry.endedAt = Date.now();
+      historyEntry.outcome = "cancelled";
+    }
+    await cancelHelpersOf(parentId, run, undefined, "the pipeline task was archived");
+    await persist(parentId, run);
+  }
   for (const step of (await tasks.stepsForParent(parentId))) {
+    clearStepTimers(step.id);
     if (step.archivedAt != null) continue;
     const result = await archiveTask(step.id, { force: true, stopRun: true, fromPipeline: true });
     if ("error" in result) {
-      console.warn(`[agetor] failed to archive pipeline step task ${step.id}:`, result.error);
+      console.warn(`[agetor] failed to archive pipeline ${hiddenTaskNoun(step)} ${step.id}:`, result.error);
     }
   }
 }
@@ -3225,11 +3357,18 @@ async function recheckReminder(p: PendingReminder, ignoreRunId?: string): Promis
       await releaseReminderOwnership(p);
       return "abandon";
     }
+    // The step delegated meanwhile: its results turn is what comes next.
+    if (ignoreRunId === undefined && openRounds(historyEntry).length > 0) {
+      await releaseReminderOwnership(p);
+      return "abandon";
+    }
     // A supplier is only a reason to settle again when that settle would act
     // on it. A handoff whose `next` doesn't resolve is exactly what this
     // reminder is FOR (`handoff-next-unknown`): settling it again would just
     // queue this same reminder, forever.
-    const supplier = await findHandoffSupplier(p.taskId, historyEntry, new Map());
+    const supplier = await findHandoffSupplier(
+      p.taskId, historyEntry, new Map(), undefined, stepPersonas(run, p.stepId).length > 0,
+    );
     if (supplier && handoffSettlesStep(run, p.stepId, supplier)) {
       await releaseReminderOwnership(p);
       return { resettle: true };
@@ -3550,6 +3689,7 @@ async function advanceOnHandoff(input: {
   // done. Remove it, mark history, move the step task to `done`.
   run.active.splice(run.active.indexOf(activeEntry), 1);
   removeBlockedFor(run, taskId);
+  await releasePipelineMcp(taskId);
   const nextStepIds = resolved.kind === "steps" ? resolved.stepIds : [];
   if (historyEntry) {
     historyEntry.endedAt = Date.now();
@@ -3693,6 +3833,8 @@ async function settleStoppedExecution(
 ): Promise<void> {
   clearStepTimers(taskId);
   removeBlockedFor(run, taskId);
+  await cancelHelpersOf(parentId, run, taskId, "the step was stopped");
+  await releasePipelineMcp(taskId);
   if (historyEntry && historyEntry.outcome === null) {
     historyEntry.endedAt = Date.now();
     historyEntry.outcome = "cancelled";
@@ -3845,7 +3987,12 @@ async function settleStepRun(
     // (5) A pending question on the settling run is the step's state — an
     // older run's handoff must not override it.
     const settlingResponse = status === "succeeded" ? await classifyRunResponse(taskId, runId, responses) : null;
-    if (settlingResponse?.kind === "user-ask") {
+    const canDelegate = stepPersonas(run, activeEntry.stepId).length > 0;
+    // A `<delegate>` from a step with no personas launches nothing, so a
+    // question pending beside it is still the step's state.
+    const asking = settlingResponse?.kind === "user-ask"
+      || (settlingResponse?.kind === "delegate" && !canDelegate && pendingInteractionsForRun(taskId, runId) > 0);
+    if (asking) {
       // Medium 4: the step's task already reflects a pending interaction
       // through the ordinary interactions/column machinery — but a
       // pending card must still surface as a retryable block on the
@@ -3856,7 +4003,7 @@ async function settleStepRun(
       // step task genuinely runs again (m11) — including this one —
       // which is what happens once the user answers the card and the
       // step's own turn resumes.
-      if (historyEntry) historyEntry.responseKind = settlingResponse.kind;
+      if (historyEntry) historyEntry.responseKind = "user-ask";
       upsertBlocked(run, {
         taskId,
         stepId: activeEntry.stepId,
@@ -3875,7 +4022,9 @@ async function settleStepRun(
       status === "failed" ||
       (status === "orphaned" && !(await isDeliberateWholeRunStop(run, taskId)));
     const supplier = mayLookBack
-      ? await findHandoffSupplier(taskId, historyEntry, responses, status === "succeeded" ? runId : undefined)
+      ? await findHandoffSupplier(
+        taskId, historyEntry, responses, status === "succeeded" ? runId : undefined, canDelegate,
+      )
       : null;
 
     // (7) A run of the attempt window holds a valid handoff.
@@ -3885,6 +4034,9 @@ async function settleStepRun(
       // settle wins the lock is timing, and a late settle of an older run
       // must not turn "the step's newer run had none" into "another run".
       const newerRun = await newerRunThanSupplier(taskId, historyEntry, supplier);
+      // The step finished (or gave up) on its own: whatever it delegated and
+      // has not heard back from is stopped.
+      if (historyEntry?.delegations?.length) await cancelHelpersOf(parentId, run, taskId, "the step handed off");
 
       // A returned execution is forced back to its gate regardless of its
       // transition or the handoff's `next` (a stale or adversarial handoff
@@ -3964,7 +4116,39 @@ async function settleStepRun(
       return null;
     }
 
-    // (8) No supplier.
+    // (8) No supplier. A step that delegated waits for its helpers: a new
+    // `<delegate>` block opens a round, and an undelivered round keeps the
+    // execution active. Neither is reminded.
+    if (status === "succeeded" && historyEntry) {
+      // An archived parent launches nothing: its block gets the ordinary
+      // blocked path below.
+      const block = canDelegate && parent.archivedAt == null
+        ? await pendingDelegateBlock(taskId, historyEntry, runId)
+        : null;
+      if (block || openRounds(historyEntry).length > 0) {
+        if (await isStopApplied(run, taskId, historyEntry)) {
+          await settleStoppedExecution(parentId, run, taskId, historyEntry);
+          return null;
+        }
+        historyEntry.responseKind = "delegate";
+        removeBlockedFor(run, taskId);
+        if (block) {
+          const opened = await openDelegationRound(parent, run, activeEntry, historyEntry, "block", block);
+          if (!opened.ok) {
+            upsertBlocked(run, {
+              taskId,
+              stepId: activeEntry.stepId,
+              kind: "step-blocked",
+              message: `step "${stepName}" could not delegate: ${opened.error}`,
+            });
+          }
+        }
+        await persist(parentId, run);
+        queueDelivery(parentId, taskId);
+        return null;
+      }
+    }
+
     if (status === "succeeded") {
       const classified = settlingResponse!;
       if (historyEntry) historyEntry.responseKind = classified.kind;
@@ -3983,7 +4167,9 @@ async function settleStepRun(
         return null;
       }
 
-      if (classified.kind === "handoff-missing" || classified.kind === "handoff-invalid") {
+      // `delegate` here is a step with no personas (or a block already taken
+      // up by an earlier round): no handoff, like any other reply.
+      if (classified.kind === "handoff-missing" || classified.kind === "handoff-invalid" || classified.kind === "delegate") {
         // The user stopped the run, or this step: no grace, no reminder —
         // see `settleStoppedExecution`.
         if (await isStopApplied(run, taskId, historyEntry)) {
@@ -3998,7 +4184,7 @@ async function settleStepRun(
         // parent or step, already reminded) that instead fall straight to an
         // ordinary block; the send itself happens outside the lock
         // (`deliverHandoffReminder`).
-        const reason = classified.kind;
+        const reason = classified.kind === "handoff-invalid" ? "handoff-invalid" : "handoff-missing";
         const baseMessage = reason === "handoff-missing"
           ? `step "${stepName}" finished but never emitted a <handoff> block`
           : `step "${stepName}" emitted a <handoff> block agetor couldn't parse: ${classified.error}`;
@@ -4038,6 +4224,7 @@ async function settleStepRun(
         historyEntry.endedAt = Date.now();
         historyEntry.outcome = "failed";
       }
+      await releasePipelineMcp(taskId);
       await persist(parentId, run);
       return null;
     }
@@ -4052,6 +4239,8 @@ async function settleStepRun(
     // run is {@link closeStoppedExecution}'s call (M5, Major 1 round 3).
     removeBlockedFor(run, taskId);
     clearStepTimers(taskId);
+    await cancelHelpersOf(parentId, run, taskId, status === "cancelled" ? "the step was stopped" : "the step was interrupted");
+    await releasePipelineMcp(taskId);
     if (historyEntry) {
       historyEntry.endedAt = Date.now();
       historyEntry.outcome = "cancelled";
@@ -4088,6 +4277,7 @@ async function handleRunStatus(
   // L-R1: a delete cascade already owns this parent — nothing here may
   // touch its run (or its worktree) again.
   if (tombstonedPipelineParents.has(parentId)) return;
+  if (task.helperOfTaskId) return settleHelper(parentId, taskId, claim);
 
   const pending = await runExclusive(parentId, async () => {
     if (claim && !claim()) return null;
@@ -4116,6 +4306,14 @@ async function handleColumnChange(
   if (!task || !parentId) return;
   // L-R1: same bail as `handleRunStatus`.
   if (tombstonedPipelineParents.has(parentId)) return;
+  // `blocked` settles too: a stack that runs out of accounts reports no other
+  // status the runner takes (`harness-exhausted`), and `settleHelper` waits on
+  // its own while a turn or a retry is still pending.
+  if (task.helperOfTaskId) {
+    if (column === "running") await handleHelperRunning(parentId, taskId);
+    else if (column === "ready" || column === "review" || column === "blocked") await settleHelper(parentId, taskId);
+    return;
+  }
 
   let pending: PendingReminder | null = null;
   await runExclusive(parentId, async () => {
@@ -4161,7 +4359,7 @@ async function handleColumnChange(
           // A Resume Return's own out-of-lock send may have started this
           // turn: the runner owns it, not the user. The post-send confirm
           // sees the Stop and cancels it; this event must never resume.
-          if (reviewResumeSendsInFlight.has(taskId)) return;
+          if (reviewResumeSendsInFlight.has(taskId) || deliveriesInFlight.has(taskId)) return;
           const latest = await currentRunRow(taskId);
           // No turn started since the Stop: the card moved without a new run
           // — the orchestrator's `pullBackParkedTask` pulls a `review` card
@@ -4269,6 +4467,837 @@ async function handleColumnChange(
 }
 
 // ---------------------------------------------------------------------------
+// Delegation: helper rounds (docs/plans/pipeline-subagents-v2.md,
+// docs/architecture/pipelines.md)
+//
+// A round lives on the execution's history record and is written only under
+// the parent's `withPipelineLock`. `deliveredAt: null` means the step is still
+// owed its results message; closing a round (cancelHelpersOf) stamps it too,
+// meaning nothing more will be sent.
+// ---------------------------------------------------------------------------
+
+/** What one round stores of agent-written text: it all lives inside the
+ *  parent's `pipeline_run`, which every poll reads. */
+const ROUND_LIMITS = {
+  taskChars: 2_000,
+  summaryChars: 8_000,
+  listItems: 30,
+  listItemChars: 500,
+  errorChars: 500,
+  rejected: 8,
+  personaChars: 200,
+  reasonChars: 300,
+  /** Summaries, artifacts and open questions of one execution's helpers. */
+  executionResultBytes: 512 * 1024,
+} as const;
+
+/** Delegation's own wording for a launch freeze: the reply goes to the step's
+ *  agent, so it must not be {@link LAUNCHES_FROZEN_REASON}, which names the
+ *  product. */
+const DELEGATION_FROZEN_REASON = "no new helpers can start right now: try again in a moment";
+
+/** The last message of a helper that ended without a handoff (D16). */
+const HELPER_LAST_MESSAGE_MAX = 2_048;
+
+function clip(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+function clipList(items: string[]): string[] {
+  return items.slice(0, ROUND_LIMITS.listItems).map((item) => clip(item, ROUND_LIMITS.listItemChars));
+}
+
+function openRounds(historyEntry: PipelineStepRecord | undefined): DelegationRound[] {
+  return (historyEntry?.delegations ?? []).filter((r) => r.deliveredAt === null);
+}
+
+/** Every helper of the round has ended, so its results can be sent. */
+function isRoundComplete(round: DelegationRound): boolean {
+  return round.helpers.every((h) => h.status !== "running");
+}
+
+/** An active execution that is owed a results message: its helpers are still
+ *  working, or the message has not reached it yet. Nothing of the step itself
+ *  is live then, yet Stop must find it. */
+function isWaitingOnHelpers(run: PipelineRunState, entry: PipelineActiveStep): boolean {
+  const historyEntry = run.history.find((h) => h.taskId === entry.taskId && h.seq === entry.seq);
+  return historyEntry != null && historyEntry.outcome === null && openRounds(historyEntry).length > 0;
+}
+
+function findHelper(
+  run: PipelineRunState,
+  helperTaskId: string,
+): { historyEntry: PipelineStepRecord; round: DelegationRound; helper: DelegationHelper } | null {
+  for (const historyEntry of run.history) {
+    for (const round of historyEntry.delegations ?? []) {
+      const helper = round.helpers.find((h) => h.taskId === helperTaskId);
+      if (helper) return { historyEntry, round, helper };
+    }
+  }
+  return null;
+}
+
+async function liveHelperTasks(parentId: string): Promise<Task[]> {
+  const live: Task[] = [];
+  for (const t of await tasks.stepsForParent(parentId)) {
+    if (t.helperOfTaskId && t.archivedAt == null && await isAnyRunOfTaskLive(t.id)) live.push(t);
+  }
+  return live;
+}
+
+/**
+ * Stop every helper of the pipeline run, or of one step, and close their
+ * rounds. Mutates `run`; the caller holds the parent lock and persists. The
+ * records are closed first, so a settle arriving for one of these cancels
+ * finds nothing left to record or deliver.
+ */
+async function cancelHelpersOf(
+  parentId: string,
+  run: PipelineRunState,
+  stepTaskId: string | undefined,
+  why: string,
+): Promise<void> {
+  for (const historyEntry of run.history) {
+    if (historyEntry.taskId === null || (stepTaskId && historyEntry.taskId !== stepTaskId)) continue;
+    for (const round of historyEntry.delegations ?? []) {
+      for (const helper of round.helpers) {
+        if (helper.status !== "running") continue;
+        helper.status = "cancelled";
+        helper.error = why;
+      }
+      round.deliveredAt ??= Date.now();
+    }
+    clearDeliveryRetry(historyEntry.taskId);
+  }
+  // By row, not by record: a helper the user resumed after it settled, or one
+  // whose record a crash lost, is stopped too.
+  for (const t of await tasks.stepsForParent(parentId)) {
+    if (!t.helperOfTaskId || t.archivedAt != null) continue;
+    if (stepTaskId && t.helperOfTaskId !== stepTaskId) continue;
+    clearStepTimers(t.id);
+    cancelPendingForTask(t.id, why);
+    await cancelFxAutoResume(t.id, "stopped");
+    await cancelHarnessRetryForTask(t.id);
+    if (!await isAnyRunOfTaskLive(t.id) && !await isHeldByBackgroundAgents(t.id)) continue;
+    const runId = (await tasks.get(t.id))?.runId;
+    if (runId) await appendRunStatusLine(t.id, runId, `helper stopped: ${why}`);
+    await cancelLiveRunOfTask(t.id);
+  }
+}
+
+// --- Opening a round -------------------------------------------------------
+
+type DelegationOutcome = Awaited<ReturnType<PipelineMcpDeps["requestDelegation"]>>;
+
+function stepPersonas(run: PipelineRunState, stepId: string): AgentProfileSnapshot[] {
+  const snapshot = run.snapshot;
+  const step = snapshot?.graph.steps.find((s) => s.id === stepId);
+  return (step?.subagents.profileIds ?? [])
+    .map((id) => snapshot!.profiles[id])
+    .filter((p): p is AgentProfileSnapshot => p !== undefined);
+}
+
+/** A profile id first, then a case-folded name (D18). A string is the reason
+ *  it matched nothing. */
+function resolvePersona(personas: AgentProfileSnapshot[], wanted: string): AgentProfileSnapshot | string {
+  const byId = personas.find((p) => p.id === wanted);
+  if (byId) return byId;
+  const name = wanted.trim().toLowerCase();
+  const byName = personas.filter((p) => p.name.trim().toLowerCase() === name);
+  if (byName.length > 1) return "ambiguous persona name: use the persona id";
+  return byName[0] ?? "unknown persona";
+}
+
+/** Insert and start one helper into the step's own worktree. A launch that
+ *  fails settles the record here: no run event may ever follow. */
+async function launchHelper(
+  parent: Task,
+  run: PipelineRunState,
+  stepTask: Task,
+  stepName: string,
+  roundSeq: number,
+  helper: DelegationHelper,
+  profile: AgentProfileSnapshot,
+  prompt: string,
+): Promise<void> {
+  try {
+    const now = Date.now();
+    // Before the row exists: no card can register for the helper without its
+    // parent known.
+    notePipelineParent(helper.taskId, parent.id);
+    await tasks.insert({
+      id: helper.taskId,
+      title: `${run.pipelineName} · ${stepName} · ${profile.name}`,
+      prompt,
+      column: "ready",
+      agent: profile.harness,
+      workdir: stepTask.workdir,
+      isolation: stepTask.isolation,
+      taskType: stepTask.taskType,
+      branch: stepTask.branch,
+      branchSource: stepTask.branchSource,
+      worktreePath: stepTask.worktreePath,
+      checkoutBranch: stepTask.checkoutBranch ?? null,
+      baseRef: stepTask.baseRef,
+      baseBranch: stepTask.baseBranch ?? null,
+      prs: [],
+      repositories: withoutPrs(stepTask.repositories ?? []),
+      multiRepo: isMultiRepoTask(stepTask),
+      issueRepoPath: stepTask.issueRepoPath ?? null,
+      prUrl: null,
+      issueUrl: null,
+      mode: profile.mode,
+      model: profile.model,
+      effort: profile.effort ?? defaultEffortFor(profile.harnessKind, profile.model, profile.harness),
+      speed: profile.speed,
+      maxMode: profile.maxMode,
+      opencodeServer: profile.opencodeServer ?? "shared",
+      agentProfileId: profile.id,
+      agentProfile: profile,
+      references: parent.references ?? [],
+      backlog: [],
+      draft: null,
+      plans: [],
+      todoProgress: null,
+      runId: null,
+      hasOpenableRun: false,
+      pendingInteractionCount: 0,
+      openTerminalCount: 0,
+      pipelineId: null,
+      pipelineRun: null,
+      pipelineParentId: parent.id,
+      pipelineStepId: null,
+      helperOfTaskId: stepTask.id,
+      helperRound: roundSeq,
+      helperProfileId: profile.id,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+    });
+    const started = await startTask(helper.taskId);
+    if (tombstonedPipelineParents.has(parent.id) || !(await tasks.get(parent.id))) {
+      await deleteTask(helper.taskId, { fromPipeline: true });
+      return;
+    }
+    if ("error" in started) {
+      helper.status = "failed";
+      helper.error = clip(started.error, ROUND_LIMITS.errorChars);
+    }
+  } catch (err) {
+    helper.status = "failed";
+    helper.error = clip(err instanceof Error ? err.message : String(err), ROUND_LIMITS.errorChars);
+  }
+}
+
+/**
+ * Record one round on the execution and launch its helpers. The caller holds
+ * the parent lock, so a Stop, delete or archive queues behind every launch.
+ * Persona and cap checks live here alone. `parsed.ok === false` is a
+ * `<delegate>` block that didn't parse: it becomes a round of one rejection,
+ * which the results message reports.
+ */
+async function openDelegationRound(
+  parent: Task,
+  run: PipelineRunState,
+  activeEntry: PipelineActiveStep,
+  historyEntry: PipelineStepRecord,
+  source: DelegationRound["source"],
+  parsed: DelegationParseResult,
+): Promise<DelegationOutcome> {
+  const stepTask = await tasks.get(activeEntry.taskId);
+  const step = run.snapshot?.graph.steps.find((s) => s.id === activeEntry.stepId);
+  if (!stepTask || !step) return { ok: false, error: "this step is not active" };
+  const personas = stepPersonas(run, step.id);
+  if (personas.length === 0) return { ok: false, error: "this step has no helpers to delegate to" };
+  const rounds = historyEntry.delegations ?? [];
+  // The cap is the execution's (D18, owner decision): a Retry does not reset
+  // it, and the refusal says so once one has happened. There is no limit on
+  // rounds or on helpers running at once (owner decision, 2026-12-03).
+  const sinceRetry = historyEntry.attemptStartedAt;
+
+  const roundSeq = (rounds.at(-1)?.seq ?? 0) + 1;
+  // Every helper ever launched for this execution counts, ended ones included.
+  const launched = rounds.reduce((n, r) => n + r.helpers.length, 0);
+  const cap = step.subagents.cap;
+  const capReason = sinceRetry && rounds.some((r) => r.requestedAt < sinceRetry && r.helpers.length > 0)
+    ? "cap reached (it counts helpers launched before the Retry)"
+    : "cap reached";
+  const rejected: DelegationRound["rejected"] = parsed.ok ? [] : [{ persona: "", reason: parsed.error }];
+  const accepted: { helper: DelegationHelper; profile: AgentProfileSnapshot; prompt: string }[] = [];
+  for (const request of parsed.ok ? parsed.requests : []) {
+    const profile = resolvePersona(personas, request.persona);
+    if (typeof profile === "string") {
+      rejected.push({ persona: request.persona, reason: profile });
+      continue;
+    }
+    // A helper runs in its persona's own mode, whatever the step's is (owner
+    // decision), as long as its agent offers it. A mode it doesn't offer is
+    // refused: falling back to a default could be the more permissive one.
+    if (profile.mode !== null && !supportedModes(profile.harnessKind, profile.model).some((m) => m.id === profile.mode)) {
+      rejected.push({ persona: request.persona, reason: "this persona's mode isn't offered by its agent: edit the agent's mode" });
+      continue;
+    }
+    if (cap !== null && launched + accepted.length >= cap) {
+      rejected.push({ persona: request.persona, reason: capReason });
+      continue;
+    }
+    const prompt = composeHelperPrompt({
+      pipelineName: run.pipelineName,
+      stepName: step.name,
+      personaName: profile.name,
+      task: request.task,
+      context: request.context,
+    });
+    const overage = stepLaunchPromptOverage(profile, prompt, parent.references ?? [], stepTask);
+    if (overage) {
+      rejected.push({
+        persona: request.persona,
+        reason: `the task is too long for this persona's agent (${overage.bytes} bytes, limit ${overage.limit})`,
+      });
+      continue;
+    }
+    accepted.push({
+      helper: {
+        taskId: randomUUID(),
+        profileId: profile.id,
+        persona: profile.name,
+        task: clip(request.task, ROUND_LIMITS.taskChars),
+        status: "running",
+      },
+      profile,
+      prompt,
+    });
+  }
+
+  const round: DelegationRound = {
+    seq: roundSeq,
+    requestedAt: Date.now(),
+    source,
+    nonce: randomHandoffNonce(),
+    helpers: accepted.map((a) => a.helper),
+    rejected: rejected.slice(0, ROUND_LIMITS.rejected).map((r) => ({
+      persona: clip(r.persona, ROUND_LIMITS.personaChars),
+      reason: clip(r.reason, ROUND_LIMITS.reasonChars),
+    })),
+    // The tool's caller reads a wholly rejected request in the reply itself;
+    // a block's author only ever sees the results message.
+    deliveredAt: source === "mcp" && accepted.length === 0 ? Date.now() : null,
+  };
+  historyEntry.delegations = [...rounds, round];
+  // Recorded before any launch: a crash in between leaves a record that boot
+  // reconcile fails, never a helper nothing knows about.
+  await persist(parent.id, run);
+  for (const a of accepted) {
+    if (tombstonedPipelineParents.has(parent.id)) break;
+    await launchHelper(parent, run, stepTask, step.name, roundSeq, a.helper, a.profile, a.prompt);
+  }
+  if (!tombstonedPipelineParents.has(parent.id)) await persist(parent.id, run);
+  return {
+    ok: true,
+    round: roundSeq,
+    accepted: accepted.map((a) => ({ helperId: a.helper.taskId, persona: a.helper.persona })),
+    rejected: round.rejected,
+  };
+}
+
+/** A step's own task: never a helper (helpers don't delegate), never the
+ *  pipeline parent or an ordinary task. */
+function isDelegatingStepTask(task: Task | null): task is Task & { pipelineParentId: string } {
+  return task != null && task.pipelineParentId != null && task.pipelineStepId != null && !task.helperOfTaskId;
+}
+
+const NOT_A_STEP = "only a pipeline step can delegate";
+
+/** The `delegate` tool (`PipelineMcpDeps`). Returns once the helpers are
+ *  launched; their results arrive as a later message to the step. */
+export const requestDelegation: PipelineMcpDeps["requestDelegation"] = async (stepTaskId, requests, source) => {
+  const step = await tasks.get(stepTaskId);
+  if (!isDelegatingStepTask(step)) return { ok: false, error: NOT_A_STEP };
+  const parentId = step.pipelineParentId;
+  const outcome = await runExclusive(parentId, async (): Promise<DelegationOutcome> => {
+    if (launchesFrozen()) return { ok: false, error: DELEGATION_FROZEN_REASON };
+    const parent = await tasks.get(parentId);
+    const run = parent?.pipelineRun;
+    if (tombstonedPipelineParents.has(parentId) || !parent || parent.archivedAt != null || !run) {
+      return { ok: false, error: "this step is not active" };
+    }
+    const activeEntry = run.active.find((a) => a.taskId === stepTaskId);
+    const historyEntry = activeEntry
+      && run.history.find((h) => h.taskId === stepTaskId && h.seq === activeEntry.seq);
+    if (!activeEntry || !historyEntry || historyEntry.outcome !== null) {
+      return { ok: false, error: "this step is not active" };
+    }
+    if (run.stopRequestedAt != null || historyEntry.stoppedAt != null || await isTaskRunCancelling(stepTaskId)) {
+      return { ok: false, error: "this step was stopped" };
+    }
+    // A tool call comes from a running turn; anything else is a stale caller.
+    if (source === "mcp" && !await isAnyRunOfTaskLive(stepTaskId)) return { ok: false, error: "this step is not running" };
+    return openDelegationRound(parent, run, activeEntry, historyEntry, source, { ok: true, requests });
+  });
+  // Nothing may be left running to trigger it (every request rejected or
+  // failed to launch).
+  if (outcome.ok) queueDelivery(parentId, stepTaskId);
+  return outcome;
+};
+
+/** The `helper_status` tool: this step's own helpers. */
+export const helperStatus: PipelineMcpDeps["helperStatus"] = async (stepTaskId, helperIds) => {
+  const step = await tasks.get(stepTaskId);
+  if (!isDelegatingStepTask(step)) return { error: NOT_A_STEP };
+  const run = (await tasks.get(step.pipelineParentId))?.pipelineRun;
+  const helpers = (run?.history ?? [])
+    .filter((h) => h.taskId === stepTaskId)
+    .flatMap((h) => h.delegations ?? [])
+    .flatMap((r) => r.helpers);
+  return helperIds && helperIds.length > 0 ? helpers.filter((h) => helperIds.includes(h.taskId)) : helpers;
+};
+
+/**
+ * The `<delegate>` block of this attempt that no round has taken up yet: the
+ * newest one among the runs that ended after the latest round was asked for.
+ * Looking past the settling run covers a block whose turn a continuation
+ * overlapped; the time bound keeps the second settle of one turn from
+ * launching its block twice. A run that opened a round through the tool has
+ * delegated already: a block it wrote as well is the same request.
+ */
+async function pendingDelegateBlock(
+  taskId: string,
+  historyEntry: PipelineStepRecord,
+  succeededRunId: string,
+): Promise<DelegationParseResult | null> {
+  const rounds = historyEntry.delegations ?? [];
+  const since = Math.max(0, ...rounds.map((r) => r.requestedAt));
+  const candidates = (await runs.listForTask(taskId)).map((r) =>
+    r.id === succeededRunId ? { ...r, status: "succeeded" as const, endedAt: r.endedAt ?? Date.now() } : r,
+  );
+  for (const id of handoffLookbackOrder(candidates, attemptWindowStart(historyEntry))) {
+    const row = candidates.find((r) => r.id === id)!;
+    if ((row.endedAt as number) <= since) continue;
+    const usedTool = rounds.some((r) =>
+      r.source === "mcp" && r.requestedAt >= row.startedAt && r.requestedAt <= (row.endedAt as number));
+    if (usedTool) continue;
+    const parsed = await parsedRunDelegateBlock(id);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
+// --- Helper settles ---------------------------------------------------------
+
+/** What a helper's ended run says about it (D16), or null while it is waiting
+ *  for the user's answer. */
+async function helperOutcome(
+  helperTaskId: string,
+  runId: string,
+  status: "succeeded" | "failed" | "cancelled" | "orphaned",
+): Promise<Pick<DelegationHelper, "status" | "summary" | "artifacts" | "openQuestions" | "error"> | null> {
+  if (status === "cancelled") return { status: "cancelled" };
+  if (status === "orphaned") return { status: "failed", error: "interrupted" };
+  if (status === "failed") {
+    const tail = lastStatusLineFrom(await mainStreamEventsForRun(runId));
+    return { status: "failed", error: clip(tail ?? "the helper's run failed", ROUND_LIMITS.errorChars) };
+  }
+  const supplier = await findHandoffSupplier(helperTaskId, undefined, new Map(), runId);
+  if (supplier) {
+    const { handoff } = supplier;
+    const blocked = supplier.kind === "handoff-blocked";
+    return {
+      status: blocked ? "failed" : "succeeded",
+      summary: clip(handoff.summary, ROUND_LIMITS.summaryChars),
+      artifacts: clipList(handoff.artifacts),
+      openQuestions: clipList(handoff.openQuestions),
+      ...(blocked
+        ? { error: clip(`${HELPER_BLOCKED_ERROR_PREFIX}${handoff.reason.trim() || "no reason given"}`, ROUND_LIMITS.errorChars) }
+        : {}),
+    };
+  }
+  if (pendingInteractionsForRun(helperTaskId, runId) > 0) return null;
+  const last = assistantSegmentsFrom(await mainStreamEventsForRun(runId)).at(-1);
+  return {
+    status: "failed",
+    error: HELPER_NO_HANDOFF_ERROR,
+    ...(last ? { summary: clipHelperSummary(last, HELPER_NO_HANDOFF_ERROR, HELPER_LAST_MESSAGE_MAX) } : {}),
+  };
+}
+
+/** `outcome` cut to what the execution's other helper results left of its
+ *  budget: they all live in the parent's `pipeline_run`. */
+function withinResultBudget<T extends Pick<DelegationHelper, "summary" | "error" | "artifacts" | "openQuestions">>(
+  historyEntry: PipelineStepRecord,
+  outcome: T,
+): T {
+  const bytes = (h: Pick<DelegationHelper, "summary" | "artifacts" | "openQuestions">) =>
+    Buffer.byteLength(JSON.stringify([h.summary, h.artifacts, h.openQuestions]));
+  const used = (historyEntry.delegations ?? [])
+    .flatMap((r) => r.helpers)
+    .filter((h) => h.summary || h.artifacts?.length || h.openQuestions?.length)
+    .reduce((n, h) => n + bytes(h), 0);
+  const left = ROUND_LIMITS.executionResultBytes - used;
+  if (bytes(outcome) <= left) return outcome;
+  return {
+    ...outcome,
+    ...(outcome.summary
+      ? { summary: clipHelperSummary(outcome.summary, outcome.error, Math.max(0, Math.floor(left / 3))) }
+      : {}),
+    ...(outcome.artifacts ? { artifacts: [] } : {}),
+    ...(outcome.openQuestions ? { openQuestions: [] } : {}),
+  };
+}
+
+/** Helper task id → the pending look at whether it is still going to continue
+ *  by itself (an fx auto-resume, a harness-stack retry). One that is cancelled,
+ *  capped or cannot start reports nothing the runner hears. */
+const selfResumeRechecks = new Map<string, ReturnType<typeof setTimeout>>();
+/** The gaps between looks: a continuation can be hours away, so they widen
+ *  to the last one. */
+const SELF_RESUME_RECHECK_DELAYS_MS = [500, 1_000, 2_000, 5_000];
+
+/** The look itself runs outside the parent lock (it only reads the helper's
+ *  row); the lock is taken once the schedule is gone, to settle. */
+function scheduleSelfResumeRecheck(parentId: string, helperTaskId: string): void {
+  if (selfResumeRechecks.has(helperTaskId)) return;
+  const probe = (attempt: number): void => {
+    const delay = SELF_RESUME_RECHECK_DELAYS_MS[Math.min(attempt, SELF_RESUME_RECHECK_DELAYS_MS.length - 1)]!;
+    const timer = setTimeout(() => {
+      void (async () => {
+        const pending = await mayAutoResumeFx(helperTaskId) || await mayContinueOnHarnessStack(helperTaskId);
+        // The read yielded: a cancel or a newer probe may own the slot now.
+        if (selfResumeRechecks.get(helperTaskId) !== timer) return;
+        if (pending) {
+          probe(attempt + 1);
+          return;
+        }
+        selfResumeRechecks.delete(helperTaskId);
+        await settleHelper(parentId, helperTaskId);
+      })().catch((err: unknown) => {
+        selfResumeRechecks.delete(helperTaskId);
+        console.warn(`[agetor] pipeline runner resume recheck failed for helper task ${helperTaskId}:`, err);
+      });
+    }, delay);
+    timer.unref?.();
+    selfResumeRechecks.set(helperTaskId, timer);
+  };
+  probe(0);
+}
+
+/**
+ * A helper's turn ended (or its card moved): record how it did on its round
+ * and offer the round for delivery. Helpers get no reminder. Reads the
+ * helper's CURRENT run, so the event that led here may be about an older one.
+ */
+async function settleHelper(parentId: string, helperTaskId: string, claim?: () => boolean): Promise<void> {
+  await runExclusive(parentId, async () => {
+    if (claim && !claim()) return;
+    if (launchesFrozen() || tombstonedPipelineParents.has(parentId)) return;
+    const run = (await tasks.get(parentId))?.pipelineRun;
+    const found = run && findHelper(run, helperTaskId);
+    if (!run || !found) return;
+    const { historyEntry, helper } = found;
+    if (helper.status !== "running") return;
+    if (await isHeldByBackgroundAgents(helperTaskId)) return;
+    if (await isAnyRunOfTaskLive(helperTaskId)) {
+      scheduleWaitRecheck(helperTaskId);
+      return;
+    }
+    // The run row is read BEFORE the stack is asked (see
+    // `mayContinueOnHarnessStack`): a `blocked` card can be handled before the
+    // retry is armed. Nothing is emitted if that retry is then cancelled or
+    // given up, so look again.
+    const row = await currentRunRow(helperTaskId);
+    if (await mayContinueOnHarnessStack(helperTaskId)) {
+      scheduleSelfResumeRecheck(parentId, helperTaskId);
+      return;
+    }
+    const status = row ? terminalRunStatus(row.status) : null;
+    if (!row || !status) return;
+    // A paused fx response that continues itself is not over either.
+    if (status === "failed" && await mayAutoResumeFx(helperTaskId)) {
+      scheduleSelfResumeRecheck(parentId, helperTaskId);
+      return;
+    }
+    const outcome = await helperOutcome(helperTaskId, row.id, status);
+    if (!outcome) return;
+    Object.assign(helper, withinResultBudget(historyEntry, outcome));
+    await persist(parentId, run);
+    queueDelivery(parentId, historyEntry.taskId!);
+  }).catch((err) => {
+    console.warn(`[agetor] pipeline runner failed settling helper task ${helperTaskId}:`, err);
+  });
+}
+
+/** A turn starting on a helper whose result is already recorded (or whose step
+ *  is over or stopped) runs only if the user asked for it; its result is
+ *  never collected either way. */
+async function handleHelperRunning(parentId: string, helperTaskId: string): Promise<void> {
+  await runExclusive(parentId, async () => {
+    const run = (await tasks.get(parentId))?.pipelineRun;
+    if (!run) return;
+    const found = findHelper(run, helperTaskId);
+    const wanted = found
+      && found.helper.status === "running"
+      && found.historyEntry.outcome === null
+      && found.historyEntry.stoppedAt == null
+      && run.stopRequestedAt == null;
+    if (wanted || await isTaskRunCancelling(helperTaskId)) return;
+    const latest = await currentRunRow(helperTaskId);
+    if (latest?.status !== "running" || await turnStartedByUser(helperTaskId, latest, undefined)) return;
+    await cancelLiveRunOfTask(helperTaskId);
+  }).catch((err) => {
+    console.warn(`[agetor] pipeline runner failed handling a turn of helper task ${helperTaskId}:`, err);
+  });
+}
+
+/** Stop on a held helper (its turn had succeeded): that helper alone is
+ *  cancelled, and the rest of its round still delivers. */
+async function handleHeldHelperStopped(parentId: string, helperTaskId: string): Promise<void> {
+  await runExclusive(parentId, async () => {
+    const run = (await tasks.get(parentId))?.pipelineRun;
+    const found = run && findHelper(run, helperTaskId);
+    if (!run || !found || found.helper.status !== "running") return;
+    found.helper.status = "cancelled";
+    await persist(parentId, run);
+    queueDelivery(parentId, found.historyEntry.taskId!);
+  });
+}
+
+// --- Delivery (D14) ----------------------------------------------------------
+
+/** A results message claimed under the parent lock and sent outside it, like
+ *  the handoff reminder. */
+interface PendingDelivery {
+  parentId: string;
+  taskId: string;
+  seq: number;
+  roundSeq: number;
+  runId: string;
+  text: string;
+}
+
+/** Step tasks with a results message being sent: the claim that keeps a round
+ *  from being delivered twice. */
+const deliveriesInFlight = new Set<string>();
+/** Why Advance and Retry refuse a step whose results message is on its way. */
+const RESULTS_SENDING_ERROR = "helper results are being sent to this step — try again in a moment";
+/** Backoff of a results message that didn't get through, by step task id. */
+const deliveryRetries = new Map<string, { attempts: number; timer: ReturnType<typeof setTimeout> | null }>();
+let resultsSend: typeof sendInput | null = null;
+
+function clearDeliveryRetry(taskId: string): void {
+  const retry = deliveryRetries.get(taskId);
+  if (retry?.timer) clearTimeout(retry.timer);
+  deliveryRetries.delete(taskId);
+}
+
+/** Arm the next attempt; false once the backoff is spent (the next settle of
+ *  the step starts it over). */
+function scheduleDeliveryRetry(parentId: string, taskId: string): boolean {
+  const retry = deliveryRetries.get(taskId) ?? { attempts: 0, timer: null };
+  if (retry.timer) return true;
+  const delay = busyRecheckDelaysMs[retry.attempts];
+  if (delay === undefined) {
+    deliveryRetries.delete(taskId);
+    return false;
+  }
+  retry.attempts += 1;
+  retry.timer = setTimeout(() => {
+    retry.timer = null;
+    if (deliveryRetries.get(taskId) === retry) queueDelivery(parentId, taskId);
+  }, delay);
+  retry.timer.unref?.();
+  deliveryRetries.set(taskId, retry);
+  return true;
+}
+
+/** The results message, cut down step by step for a harness that takes its
+ *  prompt on argv (gemini's cap). The last step also collapses the rejected
+ *  requests into a count, so no run of long names can keep it over. */
+function resultsMessageFor(round: DelegationRound, stepName: string, kind: AgentKind): string {
+  let text = composeHelperResultsMessage(round, stepName);
+  const cut = (max: number, persona: number, rejected: DelegationRound["rejected"]): string =>
+    composeHelperResultsMessage({
+      ...round,
+      helpers: round.helpers.map((h) => ({
+        taskId: h.taskId,
+        profileId: h.profileId,
+        persona: clip(h.persona, persona),
+        task: clip(h.task, max),
+        status: h.status,
+        ...(h.summary ? { summary: clipHelperSummary(h.summary, h.error, max) } : {}),
+        ...(h.error ? { error: clip(agentFacingHelperError(h.error), max) } : {}),
+      })),
+      rejected,
+    }, clip(stepName, 80));
+  const rejected = round.rejected.map((r) => ({ persona: clip(r.persona, 40), reason: clip(r.reason, 80) }));
+  for (const max of [1000, 300, 100, 0]) {
+    if (!promptByteOverage(kind, text)) return text;
+    text = cut(max, 40, rejected);
+  }
+  if (!promptByteOverage(kind, text)) return text;
+  return cut(0, 12, rejected.length > 0
+    ? [{ persona: "", reason: `${rejected.length} requests were rejected` }]
+    : []);
+}
+
+/**
+ * Under the parent lock: the oldest complete round the idle step is owed, if
+ * one can go out now. Whatever makes it wait (the step is live, held or asking
+ * the user; a helper still works) ends in a settle that asks again.
+ */
+async function claimDelivery(parentId: string, taskId: string): Promise<PendingDelivery | null> {
+  if (launchesFrozen() || tombstonedPipelineParents.has(parentId)) return null;
+  if (deliveriesInFlight.has(taskId) || remindersInFlight.has(taskId) || deliveryRetries.get(taskId)?.timer) return null;
+  const parent = await tasks.get(parentId);
+  const run = parent?.pipelineRun;
+  if (!parent || parent.archivedAt != null || !run?.snapshot || run.stopRequestedAt != null) return null;
+  const activeEntry = run.active.find((a) => a.taskId === taskId);
+  const historyEntry = activeEntry && run.history.find((h) => h.taskId === taskId && h.seq === activeEntry.seq);
+  if (!activeEntry || !historyEntry || historyEntry.outcome !== null || historyEntry.stoppedAt != null) return null;
+  const round = openRounds(historyEntry).find(isRoundComplete);
+  if (!round) return null;
+  if (await isAnyRunOfTaskLive(taskId) || await isHeldByBackgroundAgents(taskId)) return null;
+  if (listPendingForTask(taskId).length > 0) return null;
+  // Only on top of a turn that succeeded: a stopped or failed one is the
+  // settle's to record first (it may not have been yet after a restart).
+  const row = await currentRunRow(taskId);
+  if (row?.status !== "succeeded" || await isTaskRunCancelling(taskId)) return null;
+  // The step already handed off: its settle takes that, not more results.
+  const canDelegate = stepPersonas(run, activeEntry.stepId).length > 0;
+  if (await findHandoffSupplier(taskId, historyEntry, new Map(), undefined, canDelegate)) return null;
+  const kind = (await tasks.get(taskId))?.agentProfile?.harnessKind ?? "claude-code";
+  const text = resultsMessageFor(round, stepNameById(run.snapshot.graph, activeEntry.stepId), kind);
+  deliveriesInFlight.add(taskId);
+  return { parentId, taskId, seq: activeEntry.seq, roundSeq: round.seq, runId: row.id, text };
+}
+
+/** Send outside the lock, then record under it. `deliveredAt` is stamped only
+ *  for a message that got through. The send is verbatim: the message carries
+ *  agent-written text, so nothing in it is expanded and a refused one is left
+ *  nowhere but here, to be sent again. */
+/** Test seam: runs just before a delivered turn with nothing to work for is
+ *  cancelled. */
+let beforeStaleCancel: (() => Promise<void>) | null = null;
+
+async function sendDelivery(p: PendingDelivery): Promise<void> {
+  let sent: Awaited<ReturnType<typeof sendInput>>;
+  try {
+    sent = await (resultsSend ?? sendInput)(p.runId, p.text, { onlyIfIdle: true, verbatim: true });
+  } catch (err) {
+    sent = { delivered: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+  let stopRun: string | null = null;
+  let resettleRun: string | null = null;
+  const record = () => runExclusive(p.parentId, async () => {
+    const run = tombstonedPipelineParents.has(p.parentId) ? null : (await tasks.get(p.parentId))?.pipelineRun;
+    const historyEntry = run?.history.find((h) => h.taskId === p.taskId && h.seq === p.seq);
+    const round = historyEntry?.delegations?.find((r) => r.seq === p.roundSeq);
+    // Closed while the message was on its way (Stop, Retry, Advance, delete):
+    // the turn it started has nothing to work for.
+    if (!run || !historyEntry || !round || round.deliveredAt !== null) {
+      if (sent.delivered) stopRun = sent.runId;
+      return;
+    }
+    if (sent.delivered) {
+      round.deliveredAt = Date.now();
+      clearDeliveryRetry(p.taskId);
+      await persist(p.parentId, run);
+      resettleRun = sent.runId;
+      return;
+    }
+    // A live run settles, and that settle sends again.
+    if (await isAnyRunOfTaskLive(p.taskId) || scheduleDeliveryRetry(p.parentId, p.taskId)) return;
+    const activeEntry = run.active.find((a) => a.taskId === p.taskId && a.seq === p.seq);
+    if (!activeEntry || !run.snapshot) return;
+    upsertBlocked(run, {
+      taskId: p.taskId,
+      stepId: activeEntry.stepId,
+      kind: "step-blocked",
+      message: `could not send the helper results to step "${stepNameById(run.snapshot.graph, activeEntry.stepId)}"`
+        + (sent.reason ? `: ${sent.reason}` : "") + " — retry to send them again",
+      delivery: true,
+    });
+    await persist(p.parentId, run);
+  });
+  // The claim marks the results turn as the runner's own (`turnStartedByUser`
+  // and the running-column handler), so it is held until a turn that has
+  // nothing to work for is cancelled: released earlier, that turn would read as
+  // the user resuming a stopped step.
+  try {
+    await record();
+    const stale = stopRun ? await runs.get(stopRun) : null;
+    // Only that run: a newer turn of the step must not be caught by this.
+    if (stale?.status === "running") {
+      await beforeStaleCancel?.();
+      await cancelRun(stale.id);
+    }
+  } finally {
+    deliveriesInFlight.delete(p.taskId);
+  }
+  // The results turn can end before the stamp; its settle then saw the round
+  // still open and left the step waiting.
+  const row = resettleRun ? await runs.get(resettleRun) : null;
+  const status = row ? terminalRunStatus(row.status) : null;
+  if (row && status) await handleRunStatus(p.taskId, row.id, status);
+}
+
+async function attemptDelivery(parentId: string, taskId: string): Promise<void> {
+  const pending = await runExclusive(parentId, () => claimDelivery(parentId, taskId));
+  if (pending) await sendDelivery(pending);
+}
+
+function queueDelivery(parentId: string, taskId: string): void {
+  void attemptDelivery(parentId, taskId).catch((err) => {
+    console.warn(`[agetor] pipeline runner failed delivering helper results to task ${taskId}:`, err);
+  });
+}
+
+/**
+ * Boot (or missed-event) self-heal for helpers: one that isn't live is settled
+ * from its run, or failed as interrupted when it has none to read; helpers of
+ * a stopped step are stopped. `owed` names the steps with a round still open:
+ * the caller offers delivery once it has recorded their own runs' outcomes.
+ */
+async function reconcileHelpers(parentId: string): Promise<{ count: number; owed: string[] }> {
+  return runExclusive(parentId, async () => {
+    const owed: string[] = [];
+    const run = (await tasks.get(parentId))?.pipelineRun;
+    if (!run) return { count: 0, owed };
+    let count = 0;
+    for (const historyEntry of run.history) {
+      const rounds = openRounds(historyEntry);
+      if (historyEntry.taskId === null || rounds.length === 0) continue;
+      if (run.stopRequestedAt != null || historyEntry.stoppedAt != null) {
+        await cancelHelpersOf(parentId, run, historyEntry.taskId, "the step was stopped");
+        count++;
+        continue;
+      }
+      for (const helper of rounds.flatMap((r) => r.helpers)) {
+        if (helper.status !== "running") continue;
+        if (await isAnyRunOfTaskLive(helper.taskId) || await isHeldByBackgroundAgents(helper.taskId)) continue;
+        const row = await currentRunRow(helper.taskId);
+        if (await mayContinueOnHarnessStack(helper.taskId)) {
+          scheduleSelfResumeRecheck(parentId, helper.taskId);
+          continue;
+        }
+        const status = row ? terminalRunStatus(row.status) : null;
+        if (status === "failed" && await mayAutoResumeFx(helper.taskId)) {
+          scheduleSelfResumeRecheck(parentId, helper.taskId);
+          continue;
+        }
+        const outcome = row && status
+          ? await helperOutcome(helper.taskId, row.id, status)
+          : { status: "failed" as const, error: "interrupted" };
+        if (!outcome) continue;
+        Object.assign(helper, withinResultBudget(historyEntry, outcome));
+        count++;
+      }
+      owed.push(historyEntry.taskId);
+    }
+    if (count > 0) await persist(parentId, run);
+    return { count, owed };
+  });
+}
+
+// ---------------------------------------------------------------------------
 // Boot-time (or test-time) self-heal for a missed settle (M16)
 // ---------------------------------------------------------------------------
 
@@ -4332,6 +5361,15 @@ export async function reconcilePipelineRuns(): Promise<number> {
   });
 
   for (const parent of parents) {
+    // One unreadable record must not leave every later pipeline unswept.
+    let owed: string[] = [];
+    try {
+      const helpers = await reconcileHelpers(parent.id);
+      count += helpers.count;
+      owed = helpers.owed;
+    } catch (err) {
+      console.warn(`[agetor] pipeline runner failed reconciling the helpers of task ${parent.id}:`, err);
+    }
     const activeSnapshot = parent.pipelineRun!.active.slice();
     for (const a of activeSnapshot) {
       if (await isAnyRunOfTaskLive(a.taskId)) continue;
@@ -4348,7 +5386,9 @@ export async function reconcilePipelineRuns(): Promise<number> {
         await runExclusive(parent.id, async () => await persistReconcileFailure(parent.id, a.taskId, err)).catch(() => {});
       }
     }
+    for (const taskId of owed) queueDelivery(parent.id, taskId);
   }
+  await sweepPipelineMcpFiles(isAnyRunOfTaskLive);
   return count;
 }
 
@@ -4378,7 +5418,7 @@ function isTurnSinceStop(latest: Run, historyEntry: PipelineStepRecord | undefin
  * An OpenCode server wake (`origin: "agent"`) is not either.
  */
 async function turnStartedByUser(taskId: string, latest: Run, historyEntry: PipelineStepRecord | undefined): Promise<boolean> {
-  if (remindersInFlight.has(taskId) || historyEntry?.reminder?.runId === latest.id) return false;
+  if (remindersInFlight.has(taskId) || deliveriesInFlight.has(taskId) || historyEntry?.reminder?.runId === latest.id) return false;
   if (latest.origin === "auto-resume") return false;
   // A harness-stack successor (or its all-exhausted retry) is the SAME
   // execution continuing on another account, never a user resuming a stopped
@@ -4407,8 +5447,10 @@ async function turnStartedByUser(taskId: string, latest: Run, historyEntry: Pipe
  */
 async function handleHeldStepStopped(taskId: string, stoppedRunId: string | null): Promise<void> {
   if (!listenerEnabled) return;
-  const parentId = (await tasks.get(taskId))?.pipelineParentId;
+  const task = await tasks.get(taskId);
+  const parentId = task?.pipelineParentId;
   if (!parentId || tombstonedPipelineParents.has(parentId)) return;
+  if (task.helperOfTaskId) return handleHeldHelperStopped(parentId, taskId);
   await runExclusive(parentId, async (): Promise<PendingReminder | null> => {
     const run = (await tasks.get(parentId))?.pipelineRun;
     const activeEntry = run?.active.find((a) => a.taskId === taskId);
@@ -4422,6 +5464,7 @@ async function handleHeldStepStopped(taskId: string, stoppedRunId: string | null
     // that NEW turn's own `running` event would then never be cancelled.
     historyEntry.stoppedRunId = stoppedRunId;
     clearStepTimers(taskId);
+    await cancelHelpersOf(parentId, run, taskId, "the step was stopped");
     if (!await isAnyRunOfTaskLive(taskId) && remindersInFlight.get(taskId) == null) {
       const row = await currentRunRow(taskId);
       const status = row ? terminalRunStatus(row.status) : null;
@@ -4576,8 +5619,18 @@ export const __forTest = {
     reviewResumeSend = fn;
   },
   parsedRunResponse,
+  resultsMessageFor,
+  helperOutcome,
+  setBeforeStaleCancel(hook: (() => Promise<void>) | null): void {
+    beforeStaleCancel = hook;
+  },
+  /** Stubs the helper results' `sendInput`. `null` restores the real one. */
+  setResultsSend(fn: typeof sendInput | null): void {
+    resultsSend = fn;
+  },
   setBusyRecheckDelaysMs(delays: readonly number[] | null): void {
     busyRecheckDelaysMs = delays ?? BUSY_RECHECK_DELAYS_MS;
+    for (const taskId of [...deliveryRetries.keys()]) clearDeliveryRetry(taskId);
     busyRefusals.clear();
     for (const t of busyRecheckTimers.values()) clearTimeout(t);
     busyRecheckTimers.clear();

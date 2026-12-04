@@ -1,0 +1,3 @@
+{"name": "pipeline", "toolCount": 1, "authStatus": "bearerToken", "tools": ["ping"]}
+{"name": "<user-server-1>", "toolCount": 109, "authStatus": "bearerToken"}
+{"name": "<user-server-2>", "toolCount": 18, "authStatus": "bearerToken"}

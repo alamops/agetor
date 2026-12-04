@@ -49,7 +49,7 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 ### Converse
 
 - **A live, structured transcript.** Assistant text, thinking, tool calls, subagents, plans, TODO progress and files the agent sends you each render as their own UI components, not as raw terminal output.
-- **Questions and approvals as cards.** Claude's `AskUserQuestion`, plan approvals and permission prompts show up as cards you answer in the panel. Agetor then types the keystrokes into the real session. fx permission requests and Cursor and GitHub Copilot plans work the same way.
+- **Questions and approvals as cards.** Claude's `AskUserQuestion`, plan approvals and permission prompts show up as cards you answer in the panel. Agetor then types the keystrokes into the real session. fx permission requests, Antigravity permission requests and questions, and Cursor and GitHub Copilot plans work the same way.
 - **Follow-ups at any time.** You can message a running agent and the message folds into its current turn. Drafts you're not ready to send go to a per-task **Save for later** tray.
 - **An autocompleting composer.** `/` completes slash commands, skills, MCP servers and plugins. `@` completes files and folders, which Agetor resolves to real paths inside the task's worktree. You can also attach files and images and reuse saved prompts.
 - **Built-in terminals.** Every task has terminal tabs rooted in its worktree. `agetor attach <id>` connects your own terminal to the live agent session.
@@ -64,7 +64,7 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 ### Stay in the loop
 
 - **Notifications.** Native macOS notifications link straight to the task that needs you. Cards show an unread dot when the agent has said something new.
-- **Usage meter.** Plan quota for Claude Code, Codex and Cursor accounts, read with the logins those CLIs already have, plus local token rollups, shown in the app bar's Harnesses panel, grouped by stack.
+- **Usage meter.** Plan quota for Claude Code, Codex and Cursor accounts, read with the logins those CLIs already have, and for Antigravity accounts through `agy usage` when you ask, plus local token rollups, shown in the app bar's Harnesses panel, grouped by stack.
 - **Themes and automatic updates.** Auto, dark or light theme. The app is signed, notarized and updates itself in place.
 
 ---
@@ -80,11 +80,11 @@ A **harness** is the agent CLI Agetor drives. Agetor launches the real binary on
 | **Cursor** <sup>experimental</sup> | `cursor-agent` | `cursor-agent acp`: [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio) as a child process of Agetor, no `tmux`; the conversation resumes by session id | Grok 4.7 | `curl https://cursor.com/install -fsS \| bash` |
 | **Gemini CLI** <sup>experimental</sup> | `gemini` | `stream-json` headless mode for each turn inside `tmux`; the conversation resumes by session id | Gemini 3.1 Pro (preview) | `npm i -g @google/gemini-cli` |
 | **fx** (Vercel Labs) <sup>experimental</sup> | `fx` | [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio), through Vercel AI Gateway | DeepSeek V4 Flash | `curl -fsSL https://fx.sh/setup.sh \| bash` |
-| **Antigravity** <sup>experimental</sup> | `agy` | `agy acp`, the Agent Client Protocol over stdio, one child per turn; every permission is a card you answer; the conversation resumes by session id. On a personal Google account it runs only from you (see below) | Gemini 4 Neon (High) | `brew install --cask antigravity-cli` |
+| **Antigravity** <sup>experimental</sup> | `agy` | `agy acp`, the Agent Client Protocol over stdio, one child per turn; permission requests and questions are cards you answer; the conversation resumes by session id | Gemini 4 Neon (High) | `brew install --cask antigravity-cli` |
 | **GitHub Copilot** <sup>experimental</sup> | `copilot` | `--output-format json` headless mode for each turn inside `tmux`, prompt on stdin; the conversation resumes by session id | Auto | `brew install --cask copilot-cli` |
 | **OpenCode** <sup>experimental</sup> | `opencode` | OpenCode 2 runs on a server Agetor starts and manages for each harness; OpenCode 1.x runs `opencode run` for each turn inside `tmux`. The conversation resumes by session id | OpenCode's own configured model | `brew install opencode` (the `opencode-ai` npm package, OpenCode 1.x, also works) |
 
-Claude Code and GitHub Copilot are enabled out of the box. Antigravity is **off on a new install** and never turns itself on: turn it on in **Settings → Harnesses** once you've read the limits below. Codex, Cursor, Gemini CLI, fx and OpenCode turn on by themselves, once, the first time Agetor finds their CLI installed, and a toast tells you which ones it turned on. If you turn one off in **Settings → Harnesses**, it stays off, even though the CLI is still installed. Extra-account harnesses you add are never touched. Settings and the onboarding checklist show whether each CLI is installed and logged in, and give an install hint if it isn't.
+Claude Code and GitHub Copilot are enabled out of the box. Codex, Cursor, Gemini CLI, fx, Antigravity and OpenCode turn on by themselves, once, the first time Agetor finds their CLI installed, and a toast tells you which ones it turned on. If you turn one off in **Settings → Harnesses**, it stays off, even though the CLI is still installed. Extra-account harnesses you add are never touched. Settings and the onboarding checklist show whether each CLI is installed and logged in, and give an install hint if it isn't.
 
 ### Harness stacks (backup accounts)
 
@@ -104,13 +104,17 @@ Where the model offers one, pickers also show a **Speed** control: *Off*, *Fast*
 
 ### Antigravity notes
 
-Agetor drives `agy acp`, the Agent Client Protocol, the way Google's guidance allows on a personal Google login: **a person types every prompt and answers every permission, and only Gemini models run.** On a Google account that means:
+Agetor runs your own, unmodified `agy` through `agy acp`, the Agent Client Protocol. Google's [Antigravity terms](https://antigravity.google/terms/) permit running the unmodified harness through its supported interfaces, such as a third-party UI over ACP or another harness calling it as a tool or subagent. They don't permit using its credentials in other software, repurposing it as a raw model proxy, or sharing, pooling or reselling one person's entitlement among several users. Agetor never calls Google's endpoints or reads the Antigravity token, and Antigravity accounts can't be put in a harness stack.
 
-- every permission the agent asks for is a card you answer, with no timer and no auto-approve (Accept edits, Ask everything and Plan are offered; Auto and Full access are not);
-- pipelines, the command line and the terminal UI can't start or continue an Antigravity turn on that account (the desktop app can; the `agetor` CLI is read-only for it);
-- only Gemini models are offered.
+- **Everywhere a task runs.** The app, the `agetor` CLI and terminal UI, and pipeline steps can all start and continue Antigravity turns. A script or another agent can run `agetor add --agent antigravity --title "…" --prompt "…" --start`, then `agetor send <id> <message>`.
+- **Sign-in.** For a Google account, run `agy acp --login` once in a terminal. For a Gemini API key or Gemini Enterprise, add an Antigravity harness with its own account home and set the sign-in in **Settings → Harnesses → Edit**. Only the app can write the key.
+- **Modes.** Every account is offered *Auto (sandboxed)*, *Accept edits*, *Ask everything*, *Plan only* and *Full access*. A task with no mode set runs in *Auto* on a Google account and *Full access* on an API key or Enterprise. Whatever `agy` asks permission for is a card you answer; *Full access* skips permissions.
+- **Models.** Pickers list what `agy models` reports, including third-party models when it offers them. If your account doesn't offer a task's model (a free plan may not include the default), the run stops and lists the models it does offer.
+- **During a turn.** A message you send while Antigravity is working goes into the running turn; if `agy` doesn't take it, it runs as the next turn. Its questions show as cards, which `agetor answer` handles too, and the run panel shows how full the context is. Its subagents appear as tabs showing what each was asked to do, not their work, which `agy` doesn't report.
+- **Usage.** Quota is read only with `agy usage --json` (`agy` 1.5.22 or newer), and only when you press Refresh, open the Harnesses panel or a turn ends.
+- **Turned on for you.** Antigravity turns on once when `agy` is found. If you had it off before this release, it may be turned on that one time; turn it off again and it stays off.
 
-A harness with its own account home and a **Gemini API key** (or **Gemini Enterprise**) lifts those limits: set the sign-in in **Settings → Harnesses → Edit**. Sign in to a Google account once with `agy acp --login` in a terminal. Agetor never asks Google about quota, usage or tier. Details and the FAQ: [antigravity.google/docs/faq](https://antigravity.google/docs/faq), and `docs/architecture/harness-antigravity.md`.
+More detail: [docs/architecture/harness-antigravity.md](docs/architecture/harness-antigravity.md).
 
 ### Cursor notes
 
@@ -208,16 +212,17 @@ flowchart LR
 - **Structured handoffs.** Each step ends its turn with a small `<handoff>` JSON block: a summary, the files it touched, open questions and which step runs `next`. That block becomes the next step's context.
 - **Readable handoffs.** In a step's transcript the block shows as a card instead of raw JSON: a Done/Blocked chip, where the run goes next, the summary, up to six clickable file and link chips, and the number of open questions. **Open** shows the whole handoff in a window — formatted sections, which step it came from and where `next` leads, whether the pipeline used it, **Copy JSON** and a Raw view. File chips open in your default app (right-click for Reveal in Finder or Copy path) and links open in the browser; a file that doesn't exist is dimmed. The run view's history and the next step's prompt show the same card (marked *untrusted* in the prompt, since another agent wrote it), and `agetor logs` prints a short `handoff›` summary. Message search finds the handoff's text, not its JSON keys.
 - **Branching, fan-out and loops.** When a step has more than one outgoing edge, it chooses where to go by putting the next step's name (or the edge's label) in its handoff. A step can instead run all of its outgoing steps in parallel, and an edge can loop back to an earlier step. A step with several incoming edges either runs each time one of them hands off, or waits until all of them have. A step cap (25 by default) stops runaway loops.
-- **Live run view.** The canvas animates as the pipeline runs: the active step pulses, and a token travels along each edge when a handoff happens.
+- **Delegation.** A step can ask the Agents on its delegation list for help. Each helper runs as a hidden task of its own, on its Agent's harness, in the step's worktree, and the step gets the results back. See *Handoff format, delegation and run control* below.
+- **Live run view.** The canvas animates as the pipeline runs: the active step pulses, and a token travels along each edge when a handoff happens. The Agents a step may delegate to hang beneath it and follow their helpers; click one to see its helpers and open their transcripts.
 - **Blocks instead of guessing.** If a step needs your input, fails, or can't produce a valid handoff even after one automatic reminder, the card moves to **Blocked** with the reason. From there you can retry the step, choose the next step yourself, stop, or restart.
 - **Frozen at launch.** A pipeline and its Agents are captured the moment you click Run, so editing or deleting them never affects a run already in progress.
 - **Portable.** Export Agents and Pipelines to one JSON file and import them on another machine — from Settings → Agents, Settings → Pipelines or the Pipelines page (per row, a multi-select, or Export all; import by choosing a file, pasting JSON or dropping the file onto the list), or with `agetor export` / `agetor import`. A pipeline brings every Agent it uses, with its full settings. Each Agent records its harness and the built-in harness that harness wraps, so an Agent on an extra account such as `secondary-claude-code` still imports on a machine without that account: it lands on the built-in Claude Code harness, with a warning. Import shows a preview first — what it will create, which harness each Agent lands on, and the instructions it carries — and then creates everything in one step; in a terminal, `agetor import` prints the same preview and asks before importing (`--dry-run` only previews, `--yes` skips the question for scripts). If something changes on this machine between the preview and the import (a name gets taken, say), the import stops and shows the new preview instead of creating something you didn't confirm. Instructions with invisible characters a preview couldn't show are refused. A name that's already taken becomes `Name (imported)`; nothing local is overwritten.
 
 > [!WARNING]
-> Parallel steps share **one** worktree, and nothing stops two of them from editing the same files. Use fan-out only for work that is truly independent, such as docs in one branch and tests in another.
+> Parallel steps, and a step's helpers, share **one** worktree, and nothing stops two of them from editing the same files. Use fan-out only for work that is truly independent, such as docs in one branch and tests in another.
 
 <details>
-<summary><strong>Handoff format and run control</strong></summary>
+<summary><strong>Handoff format, delegation and run control</strong></summary>
 
 <br />
 
@@ -247,7 +252,16 @@ A step ends its turn with a block like this. The last block in the turn wins. A 
 | **Stop** | From the run view header, stops the whole pipeline. From a single step, stops only that branch. | `agetor cancel <id>` |
 | **Restart** | Cancels anything still running and starts over from the first step, discarding the previous run. | `agetor pipeline restart <ref>` |
 
-A step can also list other Agents it's allowed to delegate to as subagents, with an optional cap. Agetor passes this to the step as guidance in its prompt; it doesn't enforce the cap. Deleting or archiving a pipeline task also deletes or archives its steps.
+**Delegation.** A step can list Agents it may delegate to, with an optional cap. A Claude Code, Codex or fx step gets two tools for the launch, `delegate` and `helper_status`; a step on any other harness asks by ending its message with a `<delegate>` block. Claude Code and Codex run those two tools without asking you, in every permission mode.
+
+- A helper runs with its own Agent's settings, including its mode, so it can have more access than the step: a step in *Plan* can delegate to a *Full access* Agent.
+- Helpers can't delegate. Each ends with its own `<handoff>`, and one that ends without it counts as failed.
+- When every helper from one `delegate` call or block has finished, the step is resumed with one message holding their results.
+- The cap is enforced across the step's whole execution (a Retry doesn't reset it). Without a cap, a step can launch as many helpers as it asks for.
+- A step that hands off while helpers are still running cancels them, and so do Stop, Retry, Advance and Restart.
+- `agetor pipeline status <id>` and `agetor ls --steps` list the helpers.
+
+Deleting or archiving a pipeline task also deletes or archives its steps and helpers.
 
 A **Human Step** is a pause between two steps (or at the end, never first): the card moves to Review, you see the work so far and the last handoff in a review panel, then you either **Accept** (continue, comment optional) or **Return** the work to the previous step (comment required, re-run fresh or resumed).
 
@@ -270,7 +284,7 @@ agetor add --issue <url>     # seed a task from a GitHub/GitLab/Bitbucket issue 
 agetor add --profile <name>  # launch from a saved Agent profile
 agetor add --pipeline <name> # launch a saved Pipeline (its steps supply every agent)
 agetor ls [filters]          # list tasks (--column/--agent/--type/--repo/--search/--archived/--all)
-agetor ls --steps            # include the hidden step tasks of pipelines
+agetor ls --steps            # include the hidden step and helper tasks of pipelines
 agetor ps                    # running and blocked tasks only
 agetor show <id>             # details, runs, pending interactions
 

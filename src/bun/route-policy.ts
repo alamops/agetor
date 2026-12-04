@@ -22,6 +22,13 @@ import type { DevicePrincipal } from "./remote/types.ts";
  * route-policy test scans `server.ts` for the same facts, so a gap also fails
  * in CI before it can fail a boot.
  *
+ * A third credential, the per-step token (`pipeline-mcp.ts`), is good for one
+ * thing: the `callers: "step"` MCP route of the pipeline step it was minted for
+ * ({@link PIPELINE_MCP_ROUTE}, the only key that may declare it). That branch of
+ * `wrapHandler` never consults `resolveCaller`: it refuses the master and CLI
+ * tokens, and no other route accepts a step token because `resolveCaller` only
+ * knows the other two.
+ *
  * Out of the table by design (P11): the terminal WebSocket upgrade, which lives
  * in `fetch()` and accepts only a single-use ticket minted by
  * `POST /terminals/:id/ws-ticket` (P7).
@@ -39,14 +46,19 @@ import type { DevicePrincipal } from "./remote/types.ts";
  * builds a request, marks it with `markDeviceRequest` (module-private mark,
  * importable only by the router, pinned by a test) and calls the very wrapped
  * handler Bun serves. `wrapHandler` then runs the DEVICE branch: no remote
- * policy, an `app` or `public` route, or a level above the device's → 403; a
+ * policy, an `app`, `public` or `step` route, or a level above the device's → 403; a
  * `pathParams` route → the same path gate the CLI token passes; else the
  * handler runs with `callerOf(req) === "device"`. No header, query string or
  * token ever yields `device` (invariant 7).
  */
 
-/** The identity behind a request, as decided by `resolveCaller`. */
-export type ApiCaller = "app" | "cli" | "device";
+/** The identity behind a request, as decided by `wrapHandler`: `app` and `cli`
+ *  by `resolveCaller`, `device` by the router's mark, `step` by a step token. */
+export type ApiCaller = "app" | "cli" | "device" | "step";
+
+/** The one route a `callers: "step"` policy may sit on; its `:stepTaskId`
+ *  segment names the step the presented token must belong to. */
+export const PIPELINE_MCP_ROUTE = "/mcp/pipeline/:stepTaskId";
 
 /** Methods a `Bun.serve` route object can key on. */
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS";
@@ -89,10 +101,11 @@ export interface RemotePolicy {
 export interface RoutePolicy {
   /**
    * `public`: no token needed. `app`: desktop-only — the master token only, the
-   * CLI token is refused. `app+cli`: either token. (The master is accepted on
-   * every non-public route.)
+   * CLI token is refused. `app+cli`: either token. `step`: only the step token
+   * of the `:stepTaskId` in the path; the master and the CLI token are refused.
+   * (The master is accepted on every other non-public route.)
    */
-  callers: "public" | "app" | "app+cli";
+  callers: "public" | "app" | "app+cli" | "step";
   /**
    * Whether a phone may call this route, and at what level: `"none"` (never), or a {@link RemotePolicy}. Only `app+cli`
    * routes may carry one; startup refuses it on an `app` or `public` route.
@@ -140,6 +153,8 @@ const APP: RoutePolicy = { callers: "app", remote: "none" };
 const CLI: RoutePolicy = { callers: "app+cli", remote: "none" };
 /** Either token; the CLI one also accepted as `?token=` for old CLIs (P6). */
 const SSE_LEGACY: RoutePolicy = { callers: "app+cli", remote: "none", legacyQueryToken: true };
+/** Only the step token of the path's `:stepTaskId`; see {@link PIPELINE_MCP_ROUTE}. */
+const STEP: RoutePolicy = { callers: "step", remote: "none" };
 
 function app(extra: Pick<RoutePolicy, "headless501" | "conditional">): RoutePolicy {
   return { ...APP, ...extra };
@@ -456,6 +471,9 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/tasks/:id/pipeline/retry": { POST: CLI },
   "/tasks/:id/pipeline/cancel": { POST: remote("respond", "none", "stop") },
   "/tasks/:id/pipeline/restart": { POST: CLI },
+  // A pipeline step's own agent asking for helpers (MCP). GET and DELETE only
+  // answer 405, behind the same token.
+  "/mcp/pipeline/:stepTaskId": { POST: STEP, GET: STEP, DELETE: STEP },
   "/worktrees": { GET: CLI },
   "/worktrees/:id": { DELETE: CLI },
   "/worktrees/:id/git-status": { GET: CLI },
@@ -566,10 +584,31 @@ const CLI_BYTES = Buffer.from(CLI_TOKEN);
 // Constant-time compare: the headless core can be bound beyond loopback
 // (AGETOR_API_HOST), so don't let response timing leak how much of a guess
 // matched. The length check only reveals the tokens' (public) lengths.
-function tokenMatches(candidate: string | null | undefined, expected: Buffer): boolean {
+export function tokenMatches(candidate: string | null | undefined, expected: Buffer): boolean {
   if (candidate == null) return false;
   const bytes = Buffer.from(candidate);
   return bytes.length === expected.length && timingSafeEqual(bytes, expected);
+}
+
+/** The token of an `Authorization: Bearer …` header, or `null`. */
+function bearerOf(req: Request): string | null {
+  const header = req.headers.get("authorization");
+  return header?.startsWith("Bearer ") ? header.slice("Bearer ".length) : null;
+}
+
+/**
+ * True when `req` carries the step token of the step its own path names. The
+ * master and CLI tokens are refused before the verifier is asked, and there is
+ * no fallback to `resolveCaller` or to `?token=`. `params` is the object Bun
+ * fills from the route pattern — the same one the handler reads, so the id that
+ * was verified is the id that is acted on.
+ */
+function stepAuthorized(req: Request, verify: RoutePolicyOptions["verifyStepToken"]): boolean {
+  const presented = bearerOf(req);
+  const stepTaskId = (req as Request & { params?: Record<string, string> }).params?.stepTaskId;
+  if (!presented || !stepTaskId || !verify) return false;
+  if (tokenMatches(presented, MASTER_BYTES) || tokenMatches(presented, CLI_BYTES)) return false;
+  return verify(stepTaskId, presented);
 }
 
 /**
@@ -580,9 +619,8 @@ function tokenMatches(candidate: string | null | undefined, expected: Buffer): b
  * (D13): a URL lands in logs, history and proxies' request lines.
  */
 export function resolveCaller(req: Request, policy: RoutePolicy): ApiCaller | null {
-  const header = req.headers.get("authorization");
-  if (header?.startsWith("Bearer ")) {
-    const presented = header.slice("Bearer ".length);
+  const presented = bearerOf(req);
+  if (presented !== null) {
     if (tokenMatches(presented, MASTER_BYTES)) return "app";
     if (tokenMatches(presented, CLI_BYTES)) return "cli";
   }
@@ -656,6 +694,10 @@ export interface RoutePolicyOptions {
   ) => Promise<null | { status: 403; error: string; code: string }>;
   /** The 501 a desktop-only route answers headless (`headless501`). */
   notAvailableHeadless: (req: Request) => Response;
+  /** `verifyStepToken` of `pipeline-mcp.ts`, injected (that module imports
+   *  {@link tokenMatches} from here). A table with a `step` route and no
+   *  verifier refuses to start. */
+  verifyStepToken?: (stepTaskId: string, presented: string) => boolean;
   /** Test seam: classify against another table than `ROUTE_POLICY`. */
   policy?: Record<string, PolicyEntry>;
 }
@@ -835,7 +877,7 @@ function wrapHandler(
     // a token, so `resolveCaller` is not consulted. The order is the contract (docs/plans/remote-readiness.md §3.3).
     const device = deviceOf(req);
     if (device) {
-      // 1 and 2: only an `app+cli` route with a remote policy is reachable; `app`, `public` and `remote: "none"` are never.
+      // 1 and 2: only an `app+cli` route with a remote policy is reachable; `app`, `public`, `step` and `remote: "none"` are never.
       if (policy.callers !== "app+cli" || policy.remote === "none") {
         return jsonResponse({ error: "not available from a phone", code: "not-remote" }, 403, opts.cors(req));
       }
@@ -863,6 +905,14 @@ function wrapHandler(
     }
 
     if (policy.callers === "public") return runHandler(handler, req, rest, opts);
+
+    if (policy.callers === "step") {
+      if (!stepAuthorized(req, opts.verifyStepToken)) {
+        return jsonResponse({ error: "unauthorized" }, 401, opts.cors(req));
+      }
+      callers.set(req, "step");
+      return runHandler(handler, req, rest, opts);
+    }
 
     const caller = resolveCaller(req, policy);
     if (caller === null) {
@@ -894,7 +944,8 @@ function wrapHandler(
  * Bun's `req.params` keeps working). Per request, in order: `OPTIONS` is answered
  * with the CORS headers on function-valued routes (200, no token, handler never
  * called) and passes through on per-method objects →
- * `public` passes → no valid credential → 401 → CLI token on a desktop-only
+ * `public` passes → `step` takes only the step token of its `:stepTaskId` (else
+ * 401, the master and CLI tokens included) → no valid credential → 401 → CLI token on a desktop-only
  * route → 501 (`headless501` on a headless core) or 403 `desktop-only` → CLI
  * token with `pathParams` → the path gate (403 `path-not-accessible`) → the
  * handler, with the caller readable through `callerOf(req)`. A handler whose
@@ -905,8 +956,10 @@ function wrapHandler(
  *
  * Throws, so the server refuses to start, when a route key has no policy
  * entry, a (non-`conditional`) entry has no route, a function-valued route has
- * a per-method entry, a method-object route has a flat one, or a per-method
- * entry's methods differ from the route's.
+ * a per-method entry, a method-object route has a flat one, a per-method
+ * entry's methods differ from the route's, or a `step` policy is anywhere but
+ * {@link PIPELINE_MCP_ROUTE}, has no verifier, or sets a field the `step` branch
+ * would ignore.
  */
 export function applyRoutePolicy<T>(routes: T, opts: RoutePolicyOptions): T {
   const table = opts.policy ?? ROUTE_POLICY;
@@ -948,8 +1001,15 @@ export function applyRoutePolicy<T>(routes: T, opts: RoutePolicyOptions): T {
       ? [["", entry]]
       : (Object.entries(entry) as Array<[string, RoutePolicy | undefined]>);
     for (const [method, p] of each) {
+      const label = `${method ? `${method} ` : ""}${key}`;
+      if (p?.callers === "step") {
+        if (key !== PIPELINE_MCP_ROUTE) problems.push(`${label}: only ${PIPELINE_MCP_ROUTE} may take a step token`);
+        if (!opts.verifyStepToken) problems.push(`${label} takes a step token but no verifyStepToken was given`);
+        const ignored = (["headless501", "legacyQueryToken", "pathParams", "pathParamsExempt"] as const)
+          .filter((field) => p[field] !== undefined);
+        if (ignored.length) problems.push(`${label}: a step route can't set ${ignored.join(", ")}`);
+      }
       if (p && p.remote !== "none") {
-        const label = `${method ? `${method} ` : ""}${key}`;
         if (p.callers !== "app+cli") problems.push(`${label} has a remote policy but is not an app+cli route`);
         const problem = remotePolicyProblem(p.remote);
         if (problem) problems.push(`${label}: ${problem}`);

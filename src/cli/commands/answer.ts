@@ -9,13 +9,13 @@ import type {
   TmuxPromptRequest,
   FxPermissionRequest,
 } from "../../bun/interactions.ts";
-import type { TmuxPromptAnswerBody } from "../../shared/types.ts";
+import type { Task, TmuxPromptAnswerBody } from "../../shared/types.ts";
 import {
   answerFlagsError,
   buildAskAnswer,
   buildOpencodeAnswerByIndex,
   CUSTOM_OPTION,
-  isOpencodeAsk,
+  isFormAsk,
   isOpencodePermission,
   OPENCODE_REJECT_NO_REASON_NOTICE,
   OPENCODE_REJECT_OPTION,
@@ -38,6 +38,24 @@ import { cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromVal
 
 const CURSOR_SKIP = "__cursor_skip__";
 
+/** A pipeline task's hidden step and helper tasks, or none when the lookup
+ *  fails — answering never depends on it. */
+async function hiddenTasksOf(client: AgetorClient, parentId: string): Promise<Task[]> {
+  try {
+    return (await client.getPipelineRun(parentId)).steps;
+  } catch {
+    return [];
+  }
+}
+
+/** `step task <id>` or `helper task <id>`; just `task <id>` for one the lookup
+ *  didn't return, which could be either. */
+function hiddenTaskText(hidden: Task[], taskId: string): string {
+  const owner = hidden.find((t) => t.id === taskId);
+  const noun = !owner ? "task" : owner.helperOfTaskId ? "helper task" : "step task";
+  return `${noun} ${taskId.slice(0, 8)}`;
+}
+
 export async function cmdAnswer(args: string[], flags: Flags): Promise<void> {
   const opts = parseAnswerArgs(args);
   if (!opts.ref) throw usageError("answer");
@@ -55,13 +73,14 @@ export async function cmdAnswer(args: string[], flags: Flags): Promise<void> {
   const flagError = answerFlagsError(pending, opts);
   if (flagError) throw new Error(flagError);
 
+  const hidden = pending.some((req) => req.taskId !== task.id) ? await hiddenTasksOf(client, task.id) : [];
   for (const req of pending) {
-    // A pipeline parent's pending list aggregates its hidden step tasks'
-    // cards — say which step task this one belongs to when it isn't the
-    // task the user named.
-    if (req.taskId !== task.id) out(c.dim(`↳ on step task ${req.taskId.slice(0, 8)}`));
-    if (isOpencodeAsk(req)) {
-      const ok = await answerOpencodeAsk(client, req, opts);
+    // A pipeline parent's pending list aggregates its hidden step and helper
+    // tasks' cards — say which one this belongs to when it isn't the task the
+    // user named.
+    if (req.taskId !== task.id) out(c.dim(`↳ on ${hiddenTaskText(hidden, req.taskId)}`));
+    if (isFormAsk(req)) {
+      const ok = await answerFormAsk(client, req, opts);
       if (!ok) return;
     } else if (req.kind === "ask_questions") {
       const ok = await answerAsk(client, req);
@@ -125,9 +144,9 @@ async function answerOpencodePermission(
   return true;
 }
 
-/** Skip an OpenCode question, optionally with a reason. Returns false when
- *  the card stays pending (a refused skip), true otherwise. */
-async function skipOpencodeAsk(client: AgetorClient, req: AskQuestionsRequest, reason: string | undefined): Promise<boolean> {
+/** Skip a question form, with a reason where the card takes one. Returns false
+ *  when the card stays pending (a refused skip), true otherwise. */
+async function skipFormAsk(client: AgetorClient, req: AskQuestionsRequest, reason: string | undefined): Promise<boolean> {
   const text = reason?.trim() ?? "";
   try {
     const res = await client.answerAskQuestions(req.id, { skip: true, ...(text !== "" ? { message: text } : {}) });
@@ -146,14 +165,15 @@ async function skipOpencodeAsk(client: AgetorClient, req: AskQuestionsRequest, r
   return true;
 }
 
-/** An OpenCode question form: options (values are indexes into the question's
- *  options, so two options with one id or label stay distinct and a
- *  model-chosen id can never equal the Other/Skip sentinels), a typed-text row
- *  where the question takes one, and Skip, which may carry a reason. `--skip` skips without the
- *  picker. */
-async function answerOpencodeAsk(client: AgetorClient, req: AskQuestionsRequest, opts: AnswerArgs): Promise<boolean> {
+/** An OpenCode or Antigravity question form: options (values are indexes into
+ *  the question's options, so two options with one id or label stay distinct
+ *  and a model-chosen id can never equal the Other/Skip sentinels), a
+ *  typed-text row where the question takes one, and Skip, which carries a
+ *  reason only where the card takes one. `--skip` skips without the picker.
+ *  The question and option text comes from the model, so it is all escaped. */
+async function answerFormAsk(client: AgetorClient, req: AskQuestionsRequest, opts: AnswerArgs): Promise<boolean> {
   if (req.title) out(c.bold(escapeFreeText(req.title)));
-  if (opts.skip) return skipOpencodeAsk(client, req, opts.reason);
+  if (opts.skip) return skipFormAsk(client, req, opts.reason);
   const answers: Array<{ selected: string[]; selectedOptionIds?: string[]; custom?: string }> = [];
   for (const q of req.questions) {
     p.note(escapeFreeText(q.question), escapeFreeText(q.header ?? "question"));
@@ -187,7 +207,7 @@ async function answerOpencodeAsk(client: AgetorClient, req: AskQuestionsRequest,
           if (text === null) return cancel();
           reason = text;
         }
-        return skipOpencodeAsk(client, req, reason);
+        return skipFormAsk(client, req, reason);
       }
       let typed: string | null = null;
       if (picks.includes(CUSTOM_OPTION)) {

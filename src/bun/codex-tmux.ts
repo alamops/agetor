@@ -3,6 +3,7 @@ import {
   mkdirSync,
   watch as fsWatch,
   type FSWatcher,
+  rmSync,
   readSync as fsReadSync,
   closeSync as fsCloseSync,
   statSync as fsStatSync,
@@ -62,6 +63,10 @@ import { openReadNoFollow } from "./no-follow.ts";
  * re-readable NDJSON stream (no pane decoration, no race), and the prompt is
  * delivered via stdin (the trailing `-` in the argv) so no user text ever
  * lands in the shell string. Validated against codex-cli 0.140.
+ *
+ * A secret the turn needs (the pipeline step token) never goes through
+ * `tmux -e`, which `ps` shows: the same `sh` sources a 0600 env file and
+ * deletes it before it execs codex (docs/architecture/security.md).
  */
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -606,6 +611,10 @@ export interface CodexLaunchOptions {
   onChunk: ChunkHandler;
   /** Fires once with codex's thread_id (from `thread.started`). */
   onSessionId?: (id: string) => void;
+  /** A 0600 file of `export NAME='value'` lines for secrets codex reads from
+   *  its environment. The launching `sh` sources and deletes it; a failed
+   *  launch deletes it here. */
+  envFile?: string;
 }
 
 /**
@@ -649,7 +658,12 @@ export async function spawnCodexViaTmux(opts: CodexLaunchOptions): Promise<Spawn
 
   const tmux = resolveTmuxBin();
   const launchEnv = pinCodexHome(opts.env);
-  const inner = `${launchEnv.unset ? "unset CODEX_HOME; " : ""}exec ${opts.argv.map(sq).join(" ")} < ${sq(promptPath)} > ${sq(logPath)} 2>&1`;
+  // `.` of a missing file ends a POSIX shell, so test first: codex still runs,
+  // and only what needed the file's variables is unavailable.
+  const source = opts.envFile
+    ? `if [ -f ${sq(opts.envFile)} ]; then . ${sq(opts.envFile)}; rm -f -- ${sq(opts.envFile)}; fi; `
+    : "";
+  const inner = `${source}${launchEnv.unset ? "unset CODEX_HOME; " : ""}exec ${opts.argv.map(sq).join(" ")} < ${sq(promptPath)} > ${sq(logPath)} 2>&1`;
   const envArgs: string[] = [];
   // Forward PATH so codex's own shell-tool invocations resolve dev binaries,
   // plus the harness env (CODEX_HOME/HOME) that controls codex's login/history.
@@ -690,6 +704,7 @@ export async function spawnCodexViaTmux(opts: CodexLaunchOptions): Promise<Spawn
   if (res.status !== 0) {
     // tmux failed to launch the session — surface stderr and resolve failed
     // synchronously so the run doesn't hang in `running`.
+    if (opts.envFile) rmSync(opts.envFile, { force: true });
     const detail = (res.stderr || "tmux new-session failed").trim();
     opts.onChunk("stderr", `failed to start codex session: ${detail}`, undefined);
     const done = Promise.resolve(1);

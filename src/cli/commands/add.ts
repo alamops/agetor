@@ -3,7 +3,7 @@ import path from "node:path";
 import * as p from "@clack/prompts";
 import { getClient, type Flags } from "../context.ts";
 import { c, out, printJson, isTTY } from "../output.ts";
-import type { AgetorClient, CreateTaskInput } from "../api-client.ts";
+import { ApiError, type AgetorClient, type CreateTaskInput } from "../api-client.ts";
 import { flagValue } from "../args.ts";
 import { parseOpencodeServerFlag, parseSpeedFlag, warnOpencodeServerFlagIgnored } from "../usage.ts";
 import { resolveRefs, warnMissingRefs } from "../refs.ts";
@@ -29,10 +29,12 @@ import {
   type AgentKind,
   type AgentOption,
   type AgentProfile,
+  type Harness,
   type Pipeline,
   type Speed,
   type Task,
 } from "../../shared/types.ts";
+import { antigravityDefaultMode } from "../../shared/antigravity-gate.ts";
 import { isSpeed, SPEED_OPTIONS } from "../../shared/speed.ts";
 import type { DiscoveredModel, ModelOption } from "../../shared/model-options.ts";
 import {
@@ -47,7 +49,6 @@ import { asAgentKind, modelDisplayName } from "../../shared/model-display.ts";
 import { agentProfileSummary, asProfileError, matchAgentProfileRef } from "../../shared/agent-profile.ts";
 import { matchPipelineRef } from "../../shared/pipeline.ts";
 import { escapeControlChars, escapeFreeText } from "../../shared/terminal-text.ts";
-import { ANTIGRAVITY_ADD_REFUSAL, isGoogleAccountAntigravity } from "../antigravity-cli.ts";
 import { isMultiRepoTask } from "../../shared/multi-repo.ts";
 
 export interface AddOpts {
@@ -372,7 +373,12 @@ export async function cmdAdd(args: string[], flags: Flags): Promise<void> {
     // `--profile`/`--pipeline` add ignores mode entirely (the profile/
     // pipeline supplies it), so skip the fill rather than compute a default
     // `baseInput` will discard.
-    if (!o.mode && !o.profile && !o.pipeline) o.mode = defaultNonInteractiveMode(o.agent);
+    if (!o.mode && !o.profile && !o.pipeline) {
+      // A built-in harness's id is its kind (and the built-in antigravity row
+      // is always a Google account); only another id needs its row read.
+      const row = o.agent && !(o.agent in AGENT_OPTIONS) ? await harnessRow(client, o.agent) : null;
+      o.mode = defaultNonInteractiveMode(o.agent, row);
+    }
     let profileId: string | undefined;
     if (o.profile) {
       const result = matchAgentProfileRef(await client.listAgentProfiles(), o.profile);
@@ -564,19 +570,43 @@ export function chooseAddPath(input: {
  * `agent` is a harness id — the raw `--agent` flag, or `undefined` when
  * omitted. For every BUILT-IN harness (the normal `--agent fx` / `--agent
  * codex` / … usage) the id equals its `AgentKind` verbatim (seeded that way
- * by migrations 032/037/046), so no async harness lookup is needed here the
- * way the wizard needs one; an unrecognized custom-account harness id, or an
- * omitted `--agent`, falls back to `claude-code`'s modes — the same `??
- * "claude-code"` fallback the wizard uses when a harness can't be found by
- * id. The declared return type stays `string | undefined` (matching the
+ * by migrations 032/037/046). `row` is the harness row `cmdAdd` reads for any
+ * other id, and only an Antigravity one changes the answer: its default
+ * follows the account's sign-in class (`antigravitySignIn`, derived by the
+ * core — the CLI reads env values redacted, so it can't classify from `env`).
+ * Any other custom-account id, or an omitted `--agent`, falls back to
+ * `claude-code`'s modes — the same `?? "claude-code"` fallback the wizard
+ * uses when a harness can't be found by id. The declared return type stays `string | undefined` (matching the
  * pre-`defaultModeFor` version of this function) even though the actual
  * value is never `undefined` in practice — `defaultModeFor` itself falls
  * back to `"auto"` for a hypothetical future kind with no modes configured,
  * so this only ever widens, never narrows, what callers can rely on.
  */
-export function defaultNonInteractiveMode(agent: string | undefined): string | undefined {
+export function defaultNonInteractiveMode(
+  agent: string | undefined,
+  row?: Pick<Harness, "kind" | "antigravitySignIn"> | null,
+): string | undefined {
+  if (row?.kind === "antigravity") return antigravityModeDefault(row);
   const kind: AgentKind = (agent && agent in AGENT_OPTIONS ? agent : "claude-code") as AgentKind;
   return defaultModeFor(kind);
+}
+
+/** The mode an Antigravity harness runs with when none is picked. A row with
+ *  no class (the field is response-only) reads as the built-in Google account. */
+function antigravityModeDefault(row: Pick<Harness, "antigravitySignIn">): string {
+  return antigravityDefaultMode(row.antigravitySignIn ?? "google-account");
+}
+
+/** One harness row, or null for an id the core doesn't know (the create then
+ *  answers for it). Any other failure propagates: guessing a mode for a harness
+ *  that couldn't be read could store one its account doesn't offer. */
+async function harnessRow(client: AgetorClient, id: string): Promise<Harness | null> {
+  try {
+    return await client.getHarness(id);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) return null;
+    throw e;
+  }
 }
 
 /** `profileId`/`pipelineId`, when given, replace the whole agent/model/mode/
@@ -833,13 +863,6 @@ export async function wizard(
     }
 
     kind = harnesses.find((h) => h.id === agent)?.kind ?? "claude-code";
-    // Antigravity on a Google account can only be run from the app: stop before
-    // asking anything (the core refuses the create with the same code).
-    const agentRow = harnesses.find((h) => h.id === agent);
-    if (isGoogleAccountAntigravity(agentRow)) throw new Error(ANTIGRAVITY_ADD_REFUSAL);
-    // On an API-key or Enterprise harness every mode is offered, Full access first.
-    const antigravityKeyClass = agentRow?.kind === "antigravity";
-
     // Prefer the per-harness catalog (keyed by harness id, e.g. distinguishes
     // an additional `fx-2` account from the built-in `fx`); fall back to the
     // kind-level map for an older daemon without `/agent-models/harnesses`.
@@ -870,7 +893,14 @@ export async function wizard(
       model = picked;
     }
     if (!mode) {
-      const modeDefault = antigravityKeyClass ? "yolo" : (prefs[`lastMode:${kind}`] ?? AGENT_OPTIONS[kind].modes[0]?.id);
+      // Antigravity's default follows the account, not the last pick:
+      // `lastMode:antigravity` is shared by every account of the kind, and an
+      // Enterprise one doesn't offer `auto`.
+      const agentRow = harnesses.find((h) => h.id === agent);
+      const modeDefault =
+        agentRow?.kind === "antigravity"
+          ? antigravityModeDefault(agentRow)
+          : (prefs[`lastMode:${kind}`] ?? AGENT_OPTIONS[kind].modes[0]?.id);
       const picked = await pickOption("Mode", AGENT_OPTIONS[kind].modes, modeDefault);
       if (picked === null) return cancelled();
       mode = picked;

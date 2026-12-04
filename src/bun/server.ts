@@ -15,9 +15,8 @@ import {
   antigravityEnvHoldsKey,
   envHasRedactedValue,
   harnessForCaller,
-  personOnlyRefusal,
 } from "./antigravity-caller.ts";
-import { antigravityGate, antigravityGateStatus, antigravitySignInClass } from "../shared/antigravity-gate.ts";
+import { antigravitySignInClass } from "../shared/antigravity-gate.ts";
 import { callerProjectTree, gateCallerPath, probePaths } from "./caller-fs.ts";
 import { readTextNoFollow } from "./no-follow.ts";
 import { openFileBytes, settleFileBytes } from "./core-file-read.ts";
@@ -57,7 +56,7 @@ import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, detachPhoneTerminal, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -71,7 +70,8 @@ import {
   requestRetentionPass,
   runArchivedHistoryRetentionPass,
 } from "./retention.ts";
-import { advancePipeline, cancelPipelineRun, isPipelineStepTask, retryPipelineStep, reviewHumanStep, startPipelineRun } from "./pipeline-runner.ts";
+import { advancePipeline, cancelPipelineRun, helperStatus, isPipelineStepTask, requestDelegation, retryPipelineStep, reviewHumanStep, startPipelineRun } from "./pipeline-runner.ts";
+import { handlePipelineMcp, MAX_BODY_BYTES, verifyStepToken, type PipelineMcpDeps } from "./pipeline-mcp.ts";
 import { effectiveContent, planSlug } from "./task-plans.ts";
 import { checkAllHarnesses } from "./agent-status.ts";
 import { claudeJsonDirFor, effectiveHome, expandHomePath, harnessStacks, StackChangedError, StackInputError, validateInput as validateStackInput } from "./harness-stacks.ts";
@@ -248,6 +248,7 @@ import {
 } from "./model-discovery.ts";
 import { getMainWindow } from "./window.ts";
 import {
+  answerAntigravityAsk,
   answerCursorAsk,
   answerFxPermission,
   answerOpencodeAsk,
@@ -287,6 +288,7 @@ import {
   normalizeArchivedHistoryRetentionValue,
   parseArchivedHistoryRetentionDays,
   supportedEfforts,
+  tightenedModeForHarnessMove,
   validateBranchConfig,
   isArchiveUncommittedChanges,
 } from "../shared/types.ts";
@@ -304,6 +306,7 @@ import type {
   GitHubReactionSubject,
   GlobalEvent,
   Handoff,
+  Harness,
   Pipeline,
   PipelineInput,
   PipelineJoinArrival,
@@ -1155,6 +1158,14 @@ async function withPipelineTaskCounts(list: Pipeline[]): Promise<Pipeline[]> {
   return list.map((p) => ({ ...p, taskCount: counts.get(p.id) ?? 0 }));
 }
 
+const pipelineMcpDeps: PipelineMcpDeps = { requestDelegation, helperStatus };
+
+/** `GET` and `DELETE` on the MCP route: it offers no server stream and keeps no
+ *  session to end (docs/architecture/security.md). */
+function mcpMethodNotAllowed(req: Request): Response {
+  return new Response(null, { status: 405, headers: { ...corsHeaders(req), allow: "POST" } });
+}
+
 /** Most bytes of a refused request body read and thrown away before the
  *  reader gives up and cancels. Also the server's `maxRequestBodySize`: Bun
  *  refuses a larger Content-Length itself (413, before any handler runs) and
@@ -1305,11 +1316,10 @@ async function readBundleImportBody(
   };
 }
 
-/** 400 `{ error, code }` for a file that didn't parse; 403 `{ error, code }` when the
- *  CLI token would bind an Agent to Antigravity on a Google account; 409 `{ error, plan }`
+/** 400 `{ error, code }` for a file that didn't parse; 409 `{ error, plan }`
  *  for a plan with blocking issues. */
 function bundleImportErrorResponse(req: Request, r: BundleImportError): Response {
-  if (r.status === 400 || r.status === 403) {
+  if (r.status === 400) {
     return json({ error: r.error, code: r.code }, { status: r.status, headers: corsHeaders(req) });
   }
   return json({ error: r.error, plan: r.plan }, { status: 409, headers: corsHeaders(req) });
@@ -1662,6 +1672,55 @@ function validateHarnessEnv(env: Record<string, string>): { env: Record<string, 
   return { env: { ...env } };
 }
 
+/** The env variables that pick which credential an Antigravity turn spends:
+ *  the two API keys, and the two that turn on and point at Application Default
+ *  Credentials. */
+const ANTIGRAVITY_CREDENTIAL_ENV_KEYS = [
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "AGY_ADC_AUTH",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+] as const;
+
+/** True when `next` adds or changes a credential variable relative to `prev`.
+ *  On an Antigravity account that is a credential write, which only the app may
+ *  make, whether or not it changes the sign-in class: the built-in row and any
+ *  account without a `home` stay `google-account` by class while `agy` still
+ *  receives these variables (docs/architecture/security.md). Removing one is
+ *  not a write. */
+function writesAntigravityCredential(next: Record<string, string>, prev: Record<string, string>): boolean {
+  return ANTIGRAVITY_CREDENTIAL_ENV_KEYS.some((k) => next[k] !== undefined && next[k] !== prev[k]);
+}
+
+/** Where `agy` and Application Default Credentials look credentials up, besides
+ *  the account's `home`. */
+const ANTIGRAVITY_CREDENTIAL_LOCATION_KEYS = [
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "CLOUDSDK_CONFIG",
+  "HOME",
+  "XDG_CONFIG_HOME",
+] as const;
+
+/** True when an account that carries a credential variable is pointed somewhere
+ *  else for it: its `home` or a location variable added, changed or removed.
+ *  Removing `GOOGLE_APPLICATION_CREDENTIALS` counts, as the lookup then falls to
+ *  whatever the home holds. App-only, like writing the credential itself. */
+function repointsAntigravityCredentials(
+  next: Pick<Harness, "home" | "env">,
+  prev: Pick<Harness, "home" | "env">,
+): boolean {
+  if (!ANTIGRAVITY_CREDENTIAL_ENV_KEYS.some((k) => prev.env[k] !== undefined)) return false;
+  return (next.home ?? null) !== (prev.home ?? null)
+    || ANTIGRAVITY_CREDENTIAL_LOCATION_KEYS.some((k) => next.env[k] !== prev.env[k]);
+}
+
+/** {@link tightenedModeForHarnessMove} for two harness refs as stored. */
+async function modeAfterHarnessMove(mode: string | null, fromRef: string, toRef: string): Promise<string | null> {
+  if (mode !== "yolo" || fromRef === toRef) return null;
+  const [from, to] = await Promise.all([harnesses.getByIdOrKind(fromRef), harnesses.getByIdOrKind(toRef)]);
+  return from && to ? tightenedModeForHarnessMove(mode, from, to) : null;
+}
+
 function gateRefusalResponse(req: Request, refusal: { status: 403; error: string; code: string }): Response {
   const { status, ...body } = refusal;
   return json(body, { status, headers: corsHeaders(req) });
@@ -1741,48 +1800,6 @@ async function gateStackMemberRoots(req: Request, memberIds: readonly string[]):
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type RouteHandler = (req: any) => Response | Promise<Response>;
 type ServerRoutes = Record<string, RouteHandler | Record<string, RouteHandler>>;
-
-/**
- * The CLI-token refusal for Antigravity on a Google account
- * (docs/architecture/security.md, harness-antigravity.md): the CLI token is the
- * one an agent can read, and Google's guidance allows only a person to drive
- * that account. Every handler that creates, starts, sends to or answers an
- * Antigravity task calls one of these before it works; a source-scan test
- * (`server-antigravity.test.ts`) pins that no such handler is missing it.
- * The app caller always passes. Returns the 403 to send, or null.
- */
-async function antigravityCliRefusal(req: Request, agentId: string | null | undefined): Promise<Response | null> {
-  const caller = callerOf(req);
-  if (caller === "app" || !agentId) return null;
-  const refusal = personOnlyRefusal(caller, await harnesses.getByIdOrKind(agentId));
-  return refusal
-    ? json({ error: refusal.error, code: refusal.code }, { status: refusal.status, headers: corsHeaders(req) })
-    : null;
-}
-
-async function antigravityCliRefusalForTask(req: Request, taskId: string): Promise<Response | null> {
-  if (callerOf(req) === "app") return null;
-  const task = await tasks.get(taskId);
-  if (!task) return null;
-  // A never-run task bound to a profile launches with the LIVE profile's
-  // harness (startTaskInner copies it down before its pre-flight), not the
-  // row's `agent`, so the refusal must judge the harness the start will use.
-  const resolved = await effectiveAgentProfile(task);
-  return antigravityCliRefusal(req, resolved?.source === "live" ? resolved.profile.harness : task.agent);
-}
-
-async function antigravityCliRefusalForRun(req: Request, runId: string): Promise<Response | null> {
-  if (callerOf(req) === "app") return null;
-  const run = await runs.get(runId);
-  return run ? antigravityCliRefusal(req, (await tasks.get(run.taskId))?.agent ?? run.agent) : null;
-}
-
-/** The HTTP status of a core refusal code (person-only is a 403, the rest 400s). */
-function antigravityCodeStatus(code: string | undefined): number | null {
-  return code === "antigravity-person-only" || code === "antigravity-no-auto" || code === "antigravity-gemini-only"
-    ? antigravityGateStatus(code)
-    : null;
-}
 
 /**
  * The image preview both preview routes serve: `GET /files/preview` (the desktop app, which follows symlinks and may fall back to the
@@ -2253,15 +2270,9 @@ export function startApiServer(
           // `model` (default the kind's DEFAULT_MODEL). Fail-open like the
           // start-time check; validateCloneLaunch already proved the
           // harness ids resolve.
-          // The explainer is an agent-written task: on a Google-account
-          // Antigravity harness the CLI token can't start it (the clone still
-          // succeeds; only the explainer is refused, with the gate's code).
-          let eli5Refusal: { error: string; code: string } | null = null;
           if (runEli5) {
             const launchHarness = await harnesses.getByIdOrKind(launchProfile ? launchProfile.harness : (launch.agent ?? "claude-code"));
-            const personOnly = personOnlyRefusal(callerOf(req), launchHarness);
-            if (personOnly) eli5Refusal = { error: personOnly.error, code: personOnly.code };
-            if (launchHarness && !eli5Refusal) {
+            if (launchHarness) {
               const launchModel = launchProfile ? launchProfile.model : (launch.model ?? DEFAULT_MODEL[launchHarness.kind]);
               const floorError = await minCliVersionError(launchHarness, launchModel);
               if (floorError !== null) {
@@ -2312,11 +2323,7 @@ export function startApiServer(
             // rolls back the clone — the project is already usable.
             let eli5TaskId: string | null = null;
             let eli5Error: string | null = null;
-            let eli5Code: string | null = null;
-            if (runEli5 && eli5Refusal) {
-              eli5Error = eli5Refusal.error;
-              eli5Code = eli5Refusal.code;
-            } else if (runEli5) {
+            if (runEli5) {
               const created = await createTask({
                 title: eli5TaskTitle(resolved.repo),
                 prompt: buildEli5Prompt(resolved.repo),
@@ -2330,18 +2337,14 @@ export function startApiServer(
               });
               if ("error" in created) {
                 eli5Error = created.error;
-                eli5Code = created.code ?? null;
               } else {
                 eli5TaskId = created.task.id;
                 const started = await startTask(created.task.id);
-                if ("error" in started) {
-                  eli5Error = started.error;
-                  eli5Code = started.code ?? null;
-                }
+                if ("error" in started) eli5Error = started.error;
               }
             }
             return json(
-              { project, provider: resolved.provider, cloneId, eli5TaskId, eli5Error, ...(eli5Code ? { eli5Code } : {}) },
+              { project, provider: resolved.provider, cloneId, eli5TaskId, eli5Error },
               { headers: corsHeaders(req) },
             );
           } finally {
@@ -5030,13 +5033,15 @@ export function startApiServer(
           if (await harnesses.get(body.id)) {
             return json({ error: `harness "${body.id}" already exists` }, { status: 409, headers: corsHeaders(req) });
           }
-          // An Antigravity account's sign-in class is a person's decision: the
-          // CLI token (which an agent can read) can't add one that lifts the
-          // Google-account limits with a key or Enterprise setting.
+          // An Antigravity account's key and sign-in class decide which
+          // credential its turns spend, so both are set in the app only: the CLI
+          // token (which an agent can read) can't add one with a key or an
+          // Enterprise setting (docs/architecture/security.md).
           if (
             callerOf(req) !== "app"
             && body.kind === "antigravity"
-            && antigravitySignInClass({ kind: "antigravity", home: homeNorm ? homeNorm.value : null, env }) !== "google-account"
+            && (writesAntigravityCredential(env, {})
+              || antigravitySignInClass({ kind: "antigravity", home: homeNorm ? homeNorm.value : null, env }) !== "google-account")
           ) {
             return desktopOnlyResponse(req, corsHeaders);
           }
@@ -5394,20 +5399,27 @@ export function startApiServer(
             if (envRefusal) return envRefusal;
             patch.env = envNorm.env;
           }
-          // Same rule as add: the CLI token can't change an Antigravity
-          // account's sign-in class, by `env` or by `home` alone (the class
-          // reads both), so this runs on the whole resulting row.
+          // Same rule as add: the CLI token can't write a key on an Antigravity
+          // account, change its sign-in class (by `env` or by `home` alone, as
+          // the class reads both) or point a credential somewhere else, so all
+          // three are judged on the whole resulting row.
           if (
             callerOf(req) !== "app"
             && current.kind === "antigravity"
             && (patch.home !== undefined || patch.env !== undefined)
-            && antigravitySignInClass({
+          ) {
+            const next = {
               ...current,
               home: patch.home !== undefined ? patch.home : current.home,
               env: patch.env !== undefined ? patch.env : current.env,
-            }) !== antigravitySignInClass(current)
-          ) {
-            return desktopOnlyResponse(req, corsHeaders);
+            };
+            if (
+              writesAntigravityCredential(next.env, current.env)
+              || antigravitySignInClass(next) !== antigravitySignInClass(current)
+              || repointsAntigravityCredentials(next, current)
+            ) {
+              return desktopOnlyResponse(req, corsHeaders);
+            }
           }
           // A stack member may not be re-pointed at another member's config
           // root (realpath compare): a later swap would copy a transcript
@@ -5643,27 +5655,6 @@ export function startApiServer(
           if (typeof opencodeServer === "object") {
             return json({ error: opencodeServer.error }, { status: 400, headers: corsHeaders(req) });
           }
-          // An agent on a Google-account Antigravity harness is created only by
-          // a person (R2: the CLI token could otherwise bind a task to it), and
-          // saved only with a mode and model that account may run (R3, R4).
-          {
-            const refusal = await antigravityCliRefusal(req, harness.id);
-            if (refusal) return refusal;
-          }
-          if (harness.kind === "antigravity") {
-            const gate = antigravityGate(antigravitySignInClass(harness), {
-              source: "person",
-              mode: agentProfileOptionalField(body.mode),
-              model,
-            });
-            if (!gate.ok) {
-              return json(
-                { error: `${gate.error} ${gate.fix}`, code: gate.code },
-                { status: antigravityGateStatus(gate.code), headers: corsHeaders(req) },
-              );
-            }
-          }
-
           try {
             const created = await agentProfiles.insert({
               name,
@@ -5730,12 +5721,6 @@ export function startApiServer(
             harnessId = harness.id;
           }
 
-          {
-            // A copy is a new profile on that harness: a person's call (R2).
-            const refusal = await antigravityCliRefusal(req, harnessId);
-            if (refusal) return refusal;
-          }
-
           const model = "model" in body ? (typeof body.model === "string" ? body.model.trim() : "") : source.model;
           const modelError = agentProfileModelError(model);
           if (modelError) return bad(modelError);
@@ -5774,7 +5759,10 @@ export function startApiServer(
                 harness: harnessId,
                 model,
                 effort: "effort" in body ? agentProfileOptionalField(body.effort) : source.effort,
-                mode: "mode" in body ? agentProfileOptionalField(body.mode) : source.mode,
+                mode: "mode" in body
+                  ? agentProfileOptionalField(body.mode)
+                  // A copy onto another account follows the PATCH rule.
+                  : await modeAfterHarnessMove(source.mode, source.harness, harnessId) ?? source.mode,
                 speed: speedInput.speed ?? source.speed,
                 maxMode: "maxMode" in body ? body.maxMode === true : source.maxMode,
                 opencodeServer: opencodeServer ?? source.opencodeServer,
@@ -5857,6 +5845,10 @@ export function startApiServer(
           }
           if (speedInput.speed !== undefined) patch.speed = speedInput.speed;
           if ("maxMode" in body) patch.maxMode = body.maxMode === true;
+          if (patch.harness !== undefined && patch.harness !== current.harness && !("mode" in body)) {
+            const mode = await modeAfterHarnessMove(current.mode, current.harness, patch.harness);
+            if (mode) patch.mode = mode;
+          }
           const opencodeServer = parseOpencodeServerInput(body.opencodeServer);
           if (typeof opencodeServer === "object") {
             return json({ error: opencodeServer.error }, { status: 400, headers: corsHeaders(req) });
@@ -5877,31 +5869,6 @@ export function startApiServer(
             }
             patch.skills = parsedSkills.skills;
           }
-          // Moving a profile onto a Google-account harness is a person's call
-          // (R2): a CLI-token PATCH could otherwise bind every task of the
-          // profile to it. Other edits of a profile already there stay allowed.
-          if (patch.harness !== undefined && patch.harness !== current.harness) {
-            const refusal = await antigravityCliRefusal(req, patch.harness);
-            if (refusal) return refusal;
-          }
-          // Same rule as create, on the profile as it will read after the patch.
-          {
-            const finalHarness = await harnesses.getByIdOrKind(patch.harness ?? current.harness);
-            if (finalHarness?.kind === "antigravity") {
-              const gate = antigravityGate(antigravitySignInClass(finalHarness), {
-                source: "person",
-                mode: "mode" in patch ? (patch.mode ?? null) : current.mode,
-                model: patch.model ?? current.model,
-              });
-              if (!gate.ok) {
-                return json(
-                  { error: `${gate.error} ${gate.fix}`, code: gate.code },
-                  { status: antigravityGateStatus(gate.code), headers: corsHeaders(req) },
-                );
-              }
-            }
-          }
-
           try {
             const updated = await agentProfiles.update(req.params.id, patch);
             return updated
@@ -6181,7 +6148,7 @@ export function startApiServer(
           if (body instanceof Response) return body;
           let r: Awaited<ReturnType<typeof commitBundleImport>>;
           try {
-            r = await commitBundleImport(body.text, body.options, body.planFingerprint, callerOf(req));
+            r = await commitBundleImport(body.text, body.options, body.planFingerprint);
           } catch (e) {
             if (isDbWorkerError(e)) throw e; // the routes layer's 503
             return json(
@@ -6287,10 +6254,18 @@ export function startApiServer(
       // harness id is unknown/disabled, or when its kind has no registered
       // usage provider (gemini, grok) — in every such case there is nothing
       // to show beyond the existing availability dot, so we 404 rather than
-      // synthesize an empty snapshot.
+      // synthesize an empty snapshot. A bare POST is forced; `?force=0` is an
+      // on-demand read (the Harnesses panel opening), which keeps the
+      // provider's freshness floor.
       "/harnesses/:id/usage/refresh": {
         POST: authed(async (req) => {
-          const quota = await refreshOne(req.params.id, { force: true });
+          const force = new URL(req.url).searchParams.get("force");
+          // Forced is the stronger call (it skips the floor and consents to
+          // the Cursor IDE read), so an unknown value never falls into it.
+          if (force !== null && force !== "0" && force !== "1") {
+            return json({ error: "force must be 0 or 1" }, { status: 400, headers: corsHeaders(req) });
+          }
+          const quota = await refreshOne(req.params.id, { force: force !== "0" });
           if (!quota) {
             return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
           }
@@ -6416,8 +6391,7 @@ export function startApiServer(
             }
             await refreshHarnessModels(harnessId);
           } else {
-            // A user's refresh: the only full sweep that runs `agy models`.
-            await refreshAllModels({ manual: true });
+            await refreshAllModels();
           }
           return json(
             {
@@ -6640,16 +6614,6 @@ export function startApiServer(
             return json({ error: repositories.error }, { status: 400, headers: corsHeaders(req) });
           }
           const { fast: _legacyFast, speed: _rawSpeed, opencodeServer: _rawOpencodeServer, repositories: _rawRepositories, issueRepoPath: _rawIssueRepoPath, ...rest } = body;
-          // A task created for a Google-account Antigravity harness (named
-          // directly or through an agent profile) is a turn a person must own.
-          // Trimmed exactly as `createTask` trims it: `agentProfiles.get` is an
-          // exact match, so a padded id would skip this refusal yet still bind.
-          const createProfileId = typeof body.agentProfileId === "string" ? body.agentProfileId.trim() || null : null;
-          const createAgentId = createProfileId
-            ? ((await agentProfiles.get(createProfileId))?.harness ?? null)
-            : (typeof body.agent === "string" ? body.agent : "claude-code");
-          const createRefusal = await antigravityCliRefusal(req, createAgentId);
-          if (createRefusal) return createRefusal;
           const result = await createTask({
             ...rest,
             ...(speedInput.speed !== undefined ? { speed: speedInput.speed } : {}),
@@ -6660,10 +6624,7 @@ export function startApiServer(
             ...(repositories.value ? { repositories: repositories.value } : {}),
           });
           if ("error" in result) {
-            return json(
-              { error: result.error, ...(result.code ? { code: result.code } : {}) },
-              { status: antigravityCodeStatus(result.code) ?? 400, headers: corsHeaders(req) },
-            );
+            return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
           }
           return json(await withRunningSubagents(result.task), { headers: corsHeaders(req) });
         }),
@@ -6753,10 +6714,11 @@ export function startApiServer(
           // different column would desync the parent's `pipelineRun` state
           // from what the board actually shows. Every OTHER field
           // (title/prompt/etc.) stays patchable on a step task exactly like
-          // any other task — RunPanel edits it unchanged (D1).
+          // any other task — RunPanel edits it unchanged (D1). A helper task
+          // is held to the same rules.
           if (isPipelineStepTask(before) && "column" in patch) {
             return json(
-              { error: "step task's column is managed by its pipeline" },
+              { error: `${hiddenTaskNoun(before)}'s column is managed by its pipeline` },
               { status: 409, headers: corsHeaders(req) },
             );
           }
@@ -6840,31 +6802,25 @@ export function startApiServer(
               { status: 400, headers: corsHeaders(req) },
             );
           }
-          // Antigravity (R2-R4): the CLI token can't move a task onto a
-          // Google-account harness, and a write that leaves a Google-account
-          // task on a mode or model it can't run is a 400 for every caller.
-          // Other edits of such a task stay allowed; only a change to agent /
-          // mode / model asks. (`agentProfileId` is server-managed: `filterPatch`
-          // drops it, so a profile can't be bound through this route.)
-          if ("agent" in patch || "mode" in patch || "model" in patch) {
-            const targetAgent: string = typeof patch.agent === "string" ? patch.agent : before.agent;
-            if (targetAgent !== before.agent) {
-              const refusal = await antigravityCliRefusal(req, targetAgent);
-              if (refusal) return refusal;
-            }
-            const targetHarness = await harnesses.getByIdOrKind(targetAgent);
-            if (targetHarness?.kind === "antigravity") {
-              const gate = antigravityGate(antigravitySignInClass(targetHarness), {
-                source: "person",
-                mode: "mode" in patch ? ((patch.mode as string | null | undefined) ?? null) : before.mode,
-                model: "model" in patch ? ((patch.model as string | null | undefined) ?? null) : before.model,
-              });
-              if (!gate.ok) {
-                return json(
-                  { error: `${gate.error} ${gate.fix}`, code: gate.code },
-                  { status: antigravityGateStatus(gate.code), headers: corsHeaders(req) },
-                );
-              }
+          // What a move resets or tightens is written in the same update as
+          // `agent`, not by the reconcile that runs after the response: the
+          // reply and a Run sent right after it must both see it. A field named
+          // in this body wins. The reset is kept apart from `patch`: the checks
+          // below judge what the caller asked for, and refuse a cleared model.
+          let pickReset: Partial<ReturnType<typeof crossKindPickReset>> | null = null;
+          if (typeof patch.agent === "string" && patch.agent !== before.agent) {
+            const [from, to] = await Promise.all([
+              harnesses.getByIdOrKind(before.agent),
+              harnesses.getByIdOrKind(patch.agent),
+            ]);
+            if (to && from?.kind !== to.kind) {
+              const named = new Set(Object.keys(patch));
+              pickReset = Object.fromEntries(
+                Object.entries(crossKindPickReset(to)).filter(([key]) => !named.has(key)),
+              );
+            } else if (!("mode" in patch)) {
+              const mode = await modeAfterHarnessMove(before.mode, before.agent, patch.agent);
+              if (mode) patch.mode = mode;
             }
           }
           // A manual switch BETWEEN accounts of the same stack preserves the
@@ -6983,7 +6939,7 @@ export function startApiServer(
             await beginManualAccountSwitch(before.id, before.agent, patch.agent);
           }
           try {
-            const updated = await tasks.update(req.params.id, patch);
+            const updated = await tasks.update(req.params.id, { ...patch, ...pickReset });
             if (!updated) {
               await clearManualAccountSwitch(before.id);
               return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
@@ -7032,7 +6988,7 @@ export function startApiServer(
                 console.error("reconcileTaskSession failed:", err);
               }
             } else {
-              reconcileTaskSession(req.params.id, before, updated).catch((err: unknown) => {
+              reconcileTaskSession(req.params.id, before, updated, { picksReset: pickReset !== null }).catch((err: unknown) => {
                 console.error("reconcileTaskSession failed:", err);
               });
             }
@@ -7060,7 +7016,7 @@ export function startApiServer(
           const existing = await tasks.get(req.params.id);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
-              { error: "step task belongs to a pipeline — act on the pipeline task" },
+              { error: `${hiddenTaskNoun(existing)} belongs to a pipeline — act on the pipeline task` },
               { status: 409, headers: corsHeaders(req) },
             );
           }
@@ -7149,20 +7105,16 @@ export function startApiServer(
           const existing = await tasks.get(req.params.id);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
-              { error: "step task is managed by its pipeline — retry the pipeline task instead" },
+              { error: `${hiddenTaskNoun(existing)} is managed by its pipeline — retry the pipeline task instead` },
               { status: 409, headers: corsHeaders(req) },
             );
           }
-          const startRefusal = await antigravityCliRefusalForTask(req, req.params.id);
-          if (startRefusal) return startRefusal;
           server.timeout(req, 0);
           const result = await startTask(req.params.id);
           // A core about to exit (`freezeLaunches`) answers 503: retry against
           // the next owner, not a bad request.
           const status = !("error" in result)
             ? 200
-            : antigravityCodeStatus(result.code) !== null
-            ? antigravityCodeStatus(result.code)!
             : result.code === "imported-session"
             ? 409
             : result.code === "launches-frozen"
@@ -7311,7 +7263,7 @@ export function startApiServer(
           const existing = await tasks.get(req.params.id);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
-              { error: "step task belongs to a pipeline — act on the pipeline task" },
+              { error: `${hiddenTaskNoun(existing)} belongs to a pipeline — act on the pipeline task` },
               { status: 409, headers: corsHeaders(req) },
             );
           }
@@ -7370,7 +7322,7 @@ export function startApiServer(
           const existing = await tasks.get(req.params.id);
           if (existing && isPipelineStepTask(existing) && !await isOrphanedPipelineStep(existing)) {
             return json(
-              { error: "step task belongs to a pipeline — act on the pipeline task" },
+              { error: `${hiddenTaskNoun(existing)} belongs to a pipeline — act on the pipeline task` },
               { status: 409, headers: corsHeaders(req) },
             );
           }
@@ -7405,6 +7357,9 @@ export function startApiServer(
       // way `GET /tasks`/`GET /tasks/:id` are (`withRunningSubagents`), so
       // the run view can render step nodes with the same "N background
       // agents"/stalled-since decorations any other task card would show.
+      // `steps` also holds the helper tasks a step delegated to: those have
+      // `pipelineStepId: null` and carry `helperOfTaskId`, `helperRound` and
+      // `helperProfileId`.
       // 400s for a task that was never bound to a pipeline (`pipelineId`
       // null) — the run view has no business asking for one.
       "/tasks/:id/pipeline": {
@@ -7416,7 +7371,17 @@ export function startApiServer(
           if (!task.pipelineId) {
             return json({ error: "task is not a pipeline task" }, { status: 400, headers: corsHeaders(req) });
           }
-          const steps = await tasks.stepsForParent(task.id);
+          // A Restart leaves the replaced run's helpers archived and named by
+          // no round; this is polled every 2 s, so they are left out. A helper
+          // the current run names stays listed even when archived: unarchiving
+          // a pipeline restores only the parent row.
+          const named = new Set(
+            (task.pipelineRun?.history ?? [])
+              .flatMap((h) => h.delegations ?? [])
+              .flatMap((r) => r.helpers.map((helper) => helper.taskId)),
+          );
+          const steps = (await tasks.stepsForParent(task.id))
+            .filter((t) => !t.helperOfTaskId || t.archivedAt == null || named.has(t.id));
           return json(
             { task: await withRunningSubagents(task), steps: await Promise.all(steps.map(withRunningSubagents)) },
             { headers: corsHeaders(req) },
@@ -7603,15 +7568,32 @@ export function startApiServer(
           }
           server.timeout(req, 0);
           const result = await startPipelineRun(task, { restart: true });
-          // A fresh snapshot runs the Antigravity gate (buildSnapshot): keep
-          // its code and status, as `POST /tasks/:id/start` does.
           return "error" in result
-            ? json(
-                { error: result.error, ...(result.code ? { code: result.code } : {}) },
-                { status: antigravityCodeStatus(result.code) ?? 409, headers: corsHeaders(req) },
-              )
+            ? json({ error: result.error }, { status: 409, headers: corsHeaders(req) })
             : json(result, { headers: corsHeaders(req) });
         }),
+      },
+
+      // MCP endpoint of one pipeline step (`delegate`, `helper_status`). The
+      // walker lets in only the step token of `:stepTaskId`, so the handler
+      // acts on that id and never on one from the body. The reply is one plain
+      // JSON response, never a stream.
+      "/mcp/pipeline/:stepTaskId": {
+        POST: authed(async (req) => {
+          const body = await readBodyCapped(req, MAX_BODY_BYTES);
+          if (body === null) {
+            return json(
+              { jsonrpc: "2.0", id: null, error: { code: -32600, message: "request body too large" } },
+              { status: 413, headers: corsHeaders(req) },
+            );
+          }
+          // `delegate` answers after the helpers have started, which can pass
+          // the idle timeout. Opted out only once the body is in.
+          server.timeout(req, 0);
+          return handlePipelineMcp(body, { stepTaskId: req.params.stepTaskId }, pipelineMcpDeps);
+        }),
+        GET: authed(mcpMethodNotAllowed),
+        DELETE: authed(mcpMethodNotAllowed),
       },
 
       // Every agetor-managed git worktree materialized on disk, with staleness
@@ -8377,9 +8359,20 @@ export function startApiServer(
             custom: typeof a?.custom === "string" ? a.custom : undefined,
           }));
           const pending = getAskQuestionsById(req.params.id);
-          if (pending) {
-            const askRefusal = await antigravityCliRefusalForTask(req, pending.taskId);
-            if (askRefusal) return askRefusal;
+          if (pending && pending.source === "antigravity") {
+            // An ACP elicitation form: the answer body is the OpenCode one, and
+            // answering releases the driver's awaiter. No in-flight claim: there
+            // is no await between the lookup above and the settle, so a second
+            // submit finds the card gone. An elicitation reply carries no words,
+            // so a reason is refused, never ignored.
+            if ((body as { message?: unknown }).message !== undefined) {
+              return json({ error: "this question takes no reason" }, { status: 400, headers: corsHeaders(req) });
+            }
+            const result = answerAntigravityAsk(req.params.id, body);
+            if (!result.ok) {
+              return json({ error: result.error }, { status: result.status, headers: corsHeaders(req) });
+            }
+            return json({ ok: true }, { headers: corsHeaders(req) });
           }
           if (pending && pending.source === "opencode") {
             // An OpenCode form: validate against the fields it was registered
@@ -8525,10 +8518,13 @@ export function startApiServer(
               askAnswersInFlight.delete(req.params.id);
             }
           }
+          // A card that closed meanwhile: there is nothing to validate a body
+          // against (a Skip carries no answers), and the UI drops the card.
+          if (!pending) return json({ ok: false }, { headers: corsHeaders(req) });
           if (sanitised.length === 0) {
             return json({ error: "answers required" }, { status: 400, headers: corsHeaders(req) });
           }
-          if (pending && pending.source === "scraper") {
+          if (pending.source === "scraper") {
             // Claimed synchronously, before the first answer-delivery await: a
             // second request for the same card must not send keys or a
             // message. The loser gets a 409 here, before touching anything
@@ -8813,10 +8809,6 @@ export function startApiServer(
           if (!pending) {
             return json({ ok: false }, { headers: corsHeaders(req) });
           }
-          // A permission on an Antigravity Google-account task is answered by a
-          // person in the app, never with the CLI token (R3).
-          const permissionRefusal = await antigravityCliRefusalForTask(req, pending.taskId);
-          if (permissionRefusal) return permissionRefusal;
           // Cancel is reserved for the internal Stop/delete sweep
           // (`cancelPendingForTask`) on an OpenCode card: the server keeps
           // waiting for a reply, so a card dropped here would leave it
@@ -9418,8 +9410,6 @@ export function startApiServer(
               { status: 400, headers: corsHeaders(req) },
             );
           }
-          const inputRefusal = await antigravityCliRefusalForRun(req, req.params.id);
-          if (inputRefusal) return inputRefusal;
           return json(
             await sendInput(req.params.id, line, { bounded: true }),
             { headers: corsHeaders(req) },
@@ -10363,6 +10353,7 @@ export function startApiServer(
       cors: corsHeaders,
       gate: gateCallerPath,
       notAvailableHeadless,
+      verifyStepToken,
     }), deps.ready, native ? BOOT_GATE_EXEMPT_ALWAYS : [...BOOT_GATE_EXEMPT_ALWAYS, ...BOOT_GATE_EXEMPT_HEADLESS]) as unknown as ServedRoutes;
   setServedRoutes(servedRoutesObject);
 

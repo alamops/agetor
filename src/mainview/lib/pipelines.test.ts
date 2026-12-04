@@ -4,16 +4,20 @@ import {
   autoLayout,
   blockedSummary,
   edgeVisualState,
+  executionAwaitingHelpers,
+  executionCancelled,
   graphFromFlow,
+  helperStripNames,
   handoffSourceChip,
   latestTransition,
-  matchSubagentToProfile,
   pipelineAttentionStepTask,
   reconcileFlowItems,
   responseKindLabel,
   sameStepAttention,
+  satelliteStatusText,
   satellitesSignature,
   stepAttention,
+  stepHelpers,
   stepLayoutFootprint,
   stepReminded,
   stepNodeTaskFor,
@@ -34,14 +38,17 @@ import {
   SUBAGENT_NODE_WIDTH,
   SUBAGENT_NODES_PER_ROW,
   SUBAGENT_ROW_TOP,
+  type StepHelper,
 } from "./pipelines.ts";
 import type {
+  AgentProfileSnapshot,
+  DelegationHelper,
+  DelegationRound,
   PipelineEdge,
   PipelineGraph,
   PipelineRunState,
   PipelineStep,
   PipelineStepRecord,
-  Subagent,
   Task,
 } from "../../shared/types.ts";
 
@@ -474,6 +481,7 @@ describe("responseKindLabel", () => {
     expect(responseKindLabel("user-ask")).toEqual({ text: "Asked you", tone: "warning" });
     expect(responseKindLabel("error")).toEqual({ text: "Error", tone: "danger" });
     expect(responseKindLabel("cancelled")).toEqual({ text: "Cancelled", tone: "muted" });
+    expect(responseKindLabel("delegate")).toEqual({ text: "Delegated", tone: "muted" });
   });
 });
 
@@ -566,26 +574,6 @@ describe("stepReminded", () => {
 // Subagent satellites
 // ---------------------------------------------------------------------------
 
-function makeSubagent(overrides: Partial<Subagent> = {}): Subagent {
-  return {
-    id: overrides.id ?? "sub-1",
-    taskId: overrides.taskId ?? "task-1",
-    runId: overrides.runId ?? "run-1",
-    parentKind: overrides.parentKind ?? "subagent",
-    agentType: overrides.agentType ?? "general-purpose",
-    description: overrides.description ?? null,
-    spawnDepth: 1,
-    sourcePath: "",
-    toolUseId: null,
-    status: overrides.status ?? "running",
-    startedAt: 1,
-    endedAt: overrides.endedAt ?? null,
-  };
-}
-
-const NAMES: Record<string, string> = { p1: "Helper One", p2: "Helper Two", p3: "Reviewer", p4: "Reviewer Pro" };
-const nameOf = (id: string) => NAMES[id] ?? null;
-
 describe("subagentSatellitePosition", () => {
   test("a single satellite is centred under the 240px step card, one row below it", () => {
     const pos = subagentSatellitePosition(0, 1);
@@ -645,166 +633,224 @@ describe("stepLayoutFootprint / autoLayout with satellites", () => {
   });
 });
 
-describe("matchSubagentToProfile", () => {
-  const profiles = [
-    { id: "p1", name: "Helper One" },
-    { id: "p3", name: "Reviewer" },
-    { id: "p4", name: "Reviewer Pro" },
-  ];
+// ---------------------------------------------------------------------------
+// Helper tasks behind the satellites
 
-  test("matches by description, case-insensitively", () => {
-    expect(matchSubagentToProfile(makeSubagent({ description: "helper one: review the tests" }), profiles)).toBe("p1");
+const helper = (taskId: string, overrides: Partial<DelegationHelper> = {}): DelegationHelper => ({
+  taskId,
+  profileId: "p1",
+  persona: "Helper One",
+  task: `do ${taskId}`,
+  status: "running",
+  ...overrides,
+});
+
+const round = (helpers: DelegationHelper[], overrides: Partial<DelegationRound> = {}): DelegationRound => ({
+  seq: 1,
+  requestedAt: 0,
+  source: "block",
+  nonce: "0a1b2c3d",
+  helpers,
+  rejected: [],
+  deliveredAt: null,
+  ...overrides,
+});
+
+const helperRow = (id: string, owner: string, overrides: Partial<Task> = {}): Task =>
+  makeTask({
+    id,
+    title: `row ${id}`,
+    helperOfTaskId: owner,
+    helperProfileId: "p1",
+    pipelineParentId: "parent",
+    pipelineStepId: null,
+    pendingInteractionCount: 0,
+    ...overrides,
   });
 
-  test("matches by agentType when the description says nothing", () => {
-    expect(matchSubagentToProfile(makeSubagent({ description: null, agentType: "Helper One" }), profiles)).toBe("p1");
+const stepRow = (id: string, overrides: Partial<Task> = {}): Task =>
+  makeTask({ id, pipelineParentId: "parent", pipelineStepId: "a", pendingInteractionCount: 0, ...overrides });
+
+/** A run with step "a" active on `exec-1`, which asked for `helpers`. */
+const delegating = (helpers: DelegationHelper[], overrides: Partial<PipelineRunState> = {}): PipelineRunState =>
+  makeRun({
+    active: [{ stepId: "a", taskId: "exec-1", seq: 1 }],
+    history: [makeRecord({ stepId: "a", taskId: "exec-1", outcome: null, endedAt: null, delegations: [round(helpers)] })],
+    ...overrides,
   });
 
-  test("the longest matching name wins", () => {
-    expect(matchSubagentToProfile(makeSubagent({ description: "Reviewer Pro: check style" }), profiles)).toBe("p4");
-    expect(matchSubagentToProfile(makeSubagent({ description: "Reviewer: check style" }), profiles)).toBe("p3");
+const ids = (list: StepHelper[]) => list.map((h) => h.taskId);
+
+describe("stepHelpers", () => {
+  test("joins the current execution's round entries with their rows; the status is the round's", () => {
+    const run = delegating([helper("h1", { status: "failed", error: "ended without a handoff" })]);
+    const rows = [stepRow("exec-1"), helperRow("h1", "exec-1", { column: "review" })];
+    expect(stepHelpers(rows, run, "a")).toEqual([
+      {
+        taskId: "h1",
+        profileId: "p1",
+        status: "failed",
+        request: "do h1",
+        error: "ended without a handoff",
+        pendingCount: 0,
+        task: rows[1]!,
+      },
+    ]);
+    expect(stepHelpers(rows, run, "other")).toEqual([]);
+    expect(stepHelpers(rows, null, "a")).toEqual([]);
   });
 
-  test("no match → null; empty inputs → null", () => {
-    expect(matchSubagentToProfile(makeSubagent({ description: "Explore the repo" }), profiles)).toBeNull();
-    expect(matchSubagentToProfile(makeSubagent({ description: null, agentType: null }), profiles)).toBeNull();
-    expect(matchSubagentToProfile(makeSubagent({ description: "Helper One" }), [])).toBeNull();
+  test("a listed helper whose row isn't polled is kept, with no task to open", () => {
+    const [only] = stepHelpers([stepRow("exec-1")], delegating([helper("h1")]), "a");
+    expect(only!.task).toBeNull();
+    expect(only!.status).toBe("running");
   });
 
-  test("the description must START with the name — a mere mention elsewhere never attributes", () => {
-    expect(matchSubagentToProfile(makeSubagent({ description: "Ask Helper One to review the tests" }), profiles)).toBeNull();
-    expect(matchSubagentToProfile(makeSubagent({ description: "Please review (Reviewer)" }), profiles)).toBeNull();
+  test("an earlier execution's helpers show only while one still has a question", () => {
+    const run = makeRun({
+      active: [{ stepId: "a", taskId: "exec-2", seq: 2 }],
+      history: [
+        makeRecord({ seq: 1, stepId: "a", taskId: "exec-1", delegations: [round([helper("old-quiet"), helper("old-asking")])] }),
+        makeRecord({ seq: 2, stepId: "a", taskId: "exec-2", delegations: [round([helper("new")])] }),
+      ],
+    });
+    const rows = [
+      stepRow("exec-1"),
+      stepRow("exec-2"),
+      helperRow("old-quiet", "exec-1"),
+      helperRow("old-asking", "exec-1", { pendingInteractionCount: 2 }),
+      helperRow("new", "exec-2"),
+    ];
+    expect(ids(stepHelpers(rows, run, "a"))).toEqual(["old-asking", "new"]);
   });
 
-  test("the name must end on a word boundary: 'QA' matches 'QA: …' and 'QA — …', not 'QAnon …'", () => {
-    const qa = [{ id: "qa", name: "QA" }];
-    expect(matchSubagentToProfile(makeSubagent({ description: "QA: run the suite" }), qa)).toBe("qa");
-    expect(matchSubagentToProfile(makeSubagent({ description: "qa — run the suite" }), qa)).toBe("qa");
-    expect(matchSubagentToProfile(makeSubagent({ description: "QA" }), qa)).toBe("qa");
-    expect(matchSubagentToProfile(makeSubagent({ description: "QAnon investigation" }), qa)).toBeNull();
-    expect(matchSubagentToProfile(makeSubagent({ description: "Reviewer2: style" }), profiles)).toBeNull();
+  test("after a Retry, rounds asked for before the new attempt are the earlier one's", () => {
+    // A Retry reuses the record: it only stamps `attemptStartedAt`.
+    const run = makeRun({
+      active: [{ stepId: "a", taskId: "exec-1", seq: 1 }],
+      history: [makeRecord({
+        stepId: "a",
+        taskId: "exec-1",
+        attemptStartedAt: 100,
+        delegations: [
+          round([helper("stopped", { status: "cancelled" }), helper("asking", { status: "cancelled" })], { requestedAt: 50 }),
+          round([helper("again", { status: "succeeded" })], { seq: 2, requestedAt: 150 }),
+        ],
+      })],
+    });
+    const rows = [stepRow("exec-1"), helperRow("stopped", "exec-1"), helperRow("asking", "exec-1"), helperRow("again", "exec-1")];
+    expect(ids(stepHelpers(rows, run, "a"))).toEqual(["again"]);
+    const step = makeStep({ id: "a", subagents: { profileIds: ["p1"], cap: null } });
+    const [satellite] = subagentSatellites(step, stepHelpers(rows, run, "a"));
+    expect(satellite!.visual).toBe("done");
+    expect(satelliteStatusText(satellite!)).toBe("Finished — 1 helper ran for this persona in this execution.");
+    // A pending question keeps an earlier attempt's helper answerable.
+    const pending = rows.map((r) => (r.id === "asking" ? { ...r, pendingInteractionCount: 1 } : r));
+    expect(ids(stepHelpers(pending, run, "a"))).toEqual(["asking", "again"]);
   });
 
-  test("a one-character persona name never matches, even at the start", () => {
-    const a = [{ id: "a", name: "A" }];
-    expect(matchSubagentToProfile(makeSubagent({ description: "A: analyze the logs" }), a)).toBeNull();
-    expect(matchSubagentToProfile(makeSubagent({ description: null, agentType: "A" }), a)).toBeNull();
+  test("a step task re-run by a Return shows only its latest record's helpers", () => {
+    const run = makeRun({
+      active: [{ stepId: "a", taskId: "exec-1", seq: 2 }],
+      history: [
+        makeRecord({ seq: 1, stepId: "a", taskId: "exec-1", delegations: [round([helper("first", { status: "succeeded" })])] }),
+        makeRecord({ seq: 2, stepId: "a", taskId: "exec-1", outcome: null, delegations: [round([helper("second")])] }),
+      ],
+    });
+    const rows = [stepRow("exec-1"), helperRow("first", "exec-1", { column: "running" }), helperRow("second", "exec-1")];
+    // `first` is listed by an older record, so its live-looking row isn't
+    // picked up a second time as a not-yet-listed helper either.
+    expect(ids(stepHelpers(rows, run, "a"))).toEqual(["second"]);
   });
 
-  test("agentType attributes only by EQUALITY, never by containment", () => {
-    expect(matchSubagentToProfile(makeSubagent({ description: null, agentType: "helper one" }), profiles)).toBe("p1");
-    expect(matchSubagentToProfile(makeSubagent({ description: null, agentType: "Helper One Plus" }), profiles)).toBeNull();
-    expect(matchSubagentToProfile(makeSubagent({ description: null, agentType: "my-reviewer" }), profiles)).toBeNull();
+  test("with nothing active, the latest execution's helpers remain", () => {
+    const run = makeRun({
+      status: "done",
+      history: [
+        makeRecord({ seq: 1, stepId: "a", taskId: "exec-1", delegations: [round([helper("h1", { status: "succeeded" })])] }),
+        makeRecord({ seq: 2, stepId: "a", taskId: "exec-2", delegations: [round([helper("h2", { status: "succeeded" })])] }),
+      ],
+    });
+    expect(ids(stepHelpers([stepRow("exec-1"), stepRow("exec-2")], run, "a"))).toEqual(["h2"]);
   });
 
-  test("a persona named after a built-in agent type is never attributed by agentType, only by description", () => {
-    const explore = [{ id: "ex", name: "Explore" }, { id: "gp", name: "general-purpose" }];
-    expect(matchSubagentToProfile(makeSubagent({ description: "Look around the repo", agentType: "Explore" }), explore)).toBeNull();
-    expect(matchSubagentToProfile(makeSubagent({ description: "scan tests", agentType: "general-purpose" }), explore)).toBeNull();
-    expect(matchSubagentToProfile(makeSubagent({ description: "Explore: map the repo", agentType: "Explore" }), explore)).toBe("ex");
+  test("every concurrent execution of a step counts", () => {
+    const run = makeRun({
+      active: [{ stepId: "a", taskId: "exec-1", seq: 1 }, { stepId: "a", taskId: "exec-2", seq: 2 }],
+      history: [
+        makeRecord({ seq: 1, stepId: "a", taskId: "exec-1", delegations: [round([helper("h1")])] }),
+        makeRecord({ seq: 2, stepId: "a", taskId: "exec-2", delegations: [round([helper("h2")])] }),
+      ],
+    });
+    expect(ids(stepHelpers([stepRow("exec-1"), stepRow("exec-2")], run, "a"))).toEqual(["h1", "h2"]);
   });
 
-  test("the longest name still wins when both description and agentType match different personas", () => {
-    expect(
-      matchSubagentToProfile(makeSubagent({ description: "Reviewer Pro: check style", agentType: "Reviewer" }), profiles),
-    ).toBe("p4");
+  test("a live helper row not yet in a round counts as running; a settled or foreign one doesn't", () => {
+    const rows = [
+      stepRow("exec-1"),
+      helperRow("fresh", "exec-1", { column: "running", title: "check the docs" }),
+      helperRow("settled", "exec-1", { column: "ready" }),
+      helperRow("elsewhere", "exec-9", { column: "running" }),
+    ];
+    const got = stepHelpers(rows, delegating([]), "a");
+    expect(ids(got)).toEqual(["fresh"]);
+    expect(got[0]).toMatchObject({ status: "running", request: "check the docs", profileId: "p1" });
   });
 });
 
 describe("subagentSatellites", () => {
   const step = makeStep({ id: "a", subagents: { profileIds: ["p1", "p2"], cap: 2 } });
+  const sat = (helpers: DelegationHelper[], rows: Task[] = []) =>
+    subagentSatellites(step, stepHelpers([stepRow("exec-1"), ...rows], delegating(helpers), "a"));
+  const statuses = (...list: DelegationHelper["status"][]) =>
+    sat(list.map((status, i) => helper(`h${i}`, { status })))[0]!;
 
   test("editor case: every configured persona, idle, in configured order", () => {
-    const sats = subagentSatellites(step, [], nameOf);
-    expect(sats.map((s) => [s.kind, s.profileId, s.visual])).toEqual([
-      ["profile", "p1", "idle"],
-      ["profile", "p2", "idle"],
+    const sats = subagentSatellites(step);
+    expect(sats.map((s) => [s.profileId, s.visual, s.instances.length, s.pendingCount])).toEqual([
+      ["p1", "idle", 0, 0],
+      ["p2", "idle", 0, 0],
     ]);
     expect(sats[0]!.nodeId).toBe("sub:a:p1");
   });
 
-  test("a running subagent attributed to a persona makes it working; a finished one makes it done", () => {
-    const sats = subagentSatellites(
-      step,
-      [
-        makeSubagent({ id: "s1", description: "Helper One: tests", status: "running" }),
-        makeSubagent({ id: "s2", description: "Helper Two: docs", status: "completed", endedAt: 2 }),
-      ],
-      nameOf,
-    );
-    expect(sats.map((s) => s.visual)).toEqual(["working", "done"]);
-    expect(sats.map((s) => s.instances.map((i) => i.id))).toEqual([["s1"], ["s2"]]);
+  test("working while any runs; then failed if any failed; done only when all succeeded", () => {
+    expect(statuses("failed", "running", "succeeded").visual).toBe("working");
+    expect(statuses("succeeded", "failed").visual).toBe("failed");
+    expect(statuses("succeeded", "succeeded").visual).toBe("done");
+    expect(statuses("cancelled", "failed").visual).toBe("failed");
+    expect(statuses("succeeded", "cancelled").visual).toBe("idle");
   });
 
-  test("every helper attributed to a persona is carried as an instance, running first, and counted on the node", () => {
-    const sats = subagentSatellites(
-      step,
-      [
-        makeSubagent({ id: "a", description: "Helper One: first", status: "completed", endedAt: 2 }),
-        makeSubagent({ id: "b", description: "Helper One: second", status: "running" }),
-        makeSubagent({ id: "c", description: "helper one again", status: "completed", endedAt: 3 }),
-      ],
-      nameOf,
-    );
-    expect(sats[0]!.instances.map((i) => i.id)).toEqual(["b", "a", "c"]);
-    expect(sats[1]!.instances).toEqual([]);
-    const [node] = toSubagentFlowNodes(sats);
-    expect(node!.data.instanceCount).toBe(3);
-    // Instance status is part of the identity signature, so a helper
-    // finishing re-renders its satellite even when the visual stays put.
-    const before = satellitesSignature(sats);
-    const after = satellitesSignature(
-      subagentSatellites(
-        step,
-        [
-          makeSubagent({ id: "a", description: "Helper One: first", status: "completed", endedAt: 2 }),
-          makeSubagent({ id: "b", description: "Helper One: second", status: "running" }),
-          makeSubagent({ id: "c", description: "helper one again", status: "running" }),
-        ],
-        nameOf,
-      ),
-    );
-    expect(after).not.toBe(before);
-  });
-
-  test("running beats done for the same persona, regardless of order", () => {
-    const sats = subagentSatellites(
-      step,
-      [
-        makeSubagent({ id: "s1", description: "Helper One: first pass", status: "completed", endedAt: 2 }),
-        makeSubagent({ id: "s2", description: "Helper One: second pass", status: "running" }),
-      ],
-      nameOf,
-    );
-    expect(sats[0]!.visual).toBe("working");
-  });
-
-  test("an unmatched RUNNING subagent becomes a transient live satellite; an unmatched finished one is dropped", () => {
-    const sats = subagentSatellites(
-      step,
-      [
-        makeSubagent({ id: "s9", description: "Explore the repo", status: "running" }),
-        makeSubagent({ id: "s8", description: "old scout", status: "completed", endedAt: 2 }),
-      ],
-      nameOf,
-    );
-    expect(sats).toHaveLength(3);
-    const live = sats[2]!;
-    expect(live.kind).toBe("live");
-    expect(live.nodeId).toBe("live:a:s9");
-    expect(live.label).toBe("Explore the repo");
-    expect(live.visual).toBe("working");
-    expect(live.subagentId).toBe("s9");
-    expect(live.instances.map((i) => i.id)).toEqual(["s9"]);
-  });
-
-  test("a deleted persona (no name) still renders as an idle satellite and never matches", () => {
-    const withGhost = makeStep({ id: "a", subagents: { profileIds: ["ghost"], cap: null } });
-    const sats = subagentSatellites(withGhost, [makeSubagent({ description: "ghost: hi", status: "running" })], nameOf);
-    expect(sats.map((s) => [s.kind, s.profileId, s.visual])).toEqual([
-      ["profile", "ghost", "idle"],
-      ["live", null, "working"],
+  test("helpers go to their own persona, running first, and are counted on the node", () => {
+    const sats = sat([
+      helper("done-1", { status: "succeeded" }),
+      helper("run-1"),
+      helper("done-2", { status: "succeeded" }),
+      helper("other", { profileId: "p2" }),
+      helper("stranger", { profileId: "p9" }),
     ]);
+    expect(sats).toHaveLength(2);
+    expect(ids(sats[0]!.instances)).toEqual(["run-1", "done-1", "done-2"]);
+    expect(ids(sats[1]!.instances)).toEqual(["other"]);
+    expect(toSubagentFlowNodes(sats)[0]!.data.instanceCount).toBe(3);
+  });
+
+  test("pending questions are summed onto the persona that asks", () => {
+    const sats = sat(
+      [helper("h1"), helper("h2"), helper("h3", { profileId: "p2" })],
+      [helperRow("h1", "exec-1", { pendingInteractionCount: 1 }), helperRow("h2", "exec-1", { pendingInteractionCount: 2 })],
+    );
+    expect(sats.map((s) => s.pendingCount)).toEqual([3, 0]);
+    expect(toSubagentFlowNodes(sats).map((n) => n.data.pendingCount)).toEqual([3, 0]);
+  });
+
+  test("the status line names what happened", () => {
+    expect(satelliteStatusText(statuses("running", "running"))).toBe("Working now — 2 helpers running for this persona.");
+    expect(satelliteStatusText(statuses("succeeded", "failed"))).toBe("Failed — 1 of 2 helpers failed in this execution.");
+    expect(satelliteStatusText(statuses("succeeded"))).toBe("Finished — 1 helper ran for this persona in this execution.");
+    expect(satelliteStatusText(statuses("cancelled"))).toBe("Stopped — 1 of 1 helper cancelled in this execution.");
+    expect(satelliteStatusText(subagentSatellites(step)[0]!)).toStartWith("Available —");
   });
 });
 
@@ -812,7 +858,7 @@ describe("toSubagentFlowNodes / toSubagentFlowEdges", () => {
   test("nodes are non-interactive children of their step, positioned per step", () => {
     const a = makeStep({ id: "a", subagents: { profileIds: ["p1", "p2"], cap: null } });
     const b = makeStep({ id: "b", subagents: { profileIds: ["p3"], cap: null } });
-    const sats = [...subagentSatellites(a, [], nameOf), ...subagentSatellites(b, [], nameOf)];
+    const sats = [...subagentSatellites(a), ...subagentSatellites(b)];
     const nodes = toSubagentFlowNodes(sats, () => ({ readOnly: true }));
     expect(nodes.map((n) => n.parentId)).toEqual(["a", "a", "b"]);
     expect(nodes.every((n) => n.type === "subagent" && n.draggable === false && n.selectable === false)).toBe(true);
@@ -821,7 +867,7 @@ describe("toSubagentFlowNodes / toSubagentFlowEdges", () => {
     expect(nodes[2]!.position).toEqual(subagentSatellitePosition(0, 1));
     expect(nodes[0]!.position).toEqual(subagentSatellitePosition(0, 2));
     expect(nodes[1]!.position).toEqual(subagentSatellitePosition(1, 2));
-    expect(nodes[0]!.data).toMatchObject({ stepId: "a", kind: "profile", profileId: "p1", visual: "idle", readOnly: true });
+    expect(nodes[0]!.data).toMatchObject({ stepId: "a", profileId: "p1", visual: "idle", readOnly: true });
 
     const edges = toSubagentFlowEdges(sats);
     expect(edges.map((e) => [e.source, e.target, e.sourceHandle, e.targetHandle])).toEqual([
@@ -833,15 +879,120 @@ describe("toSubagentFlowNodes / toSubagentFlowEdges", () => {
     expect(edges[0]!.data?.visual).toBe("idle");
   });
 
-  test("satellitesSignature changes with visual state and label, not otherwise", () => {
-    const step = makeStep({ id: "a", subagents: { profileIds: ["p1"], cap: null } });
-    const idle = satellitesSignature(subagentSatellites(step, [], nameOf));
-    const idleAgain = satellitesSignature(subagentSatellites(step, [], nameOf));
-    const working = satellitesSignature(
-      subagentSatellites(step, [makeSubagent({ description: "Helper One", status: "running" })], nameOf),
+  const step = makeStep({ id: "a", subagents: { profileIds: ["p1"], cap: null } });
+  const withStatus = (status: DelegationHelper["status"], pending = 0) =>
+    subagentSatellites(
+      step,
+      stepHelpers(
+        [stepRow("exec-1"), helperRow("h1", "exec-1", { pendingInteractionCount: pending })],
+        delegating([helper("h1", { status })]),
+        "a",
+      ),
     );
-    expect(idle).toBe(idleAgain);
-    expect(working).not.toBe(idle);
+
+  test("the edge follows the node, except that a failure stays neutral on it", () => {
+    expect(toSubagentFlowEdges(withStatus("running"))[0]!.data?.visual).toBe("working");
+    expect(toSubagentFlowEdges(withStatus("succeeded"))[0]!.data?.visual).toBe("done");
+    expect(toSubagentFlowNodes(withStatus("failed"))[0]!.data.visual).toBe("failed");
+    expect(toSubagentFlowEdges(withStatus("failed"))[0]!.data?.visual).toBe("idle");
+  });
+
+  test("satellitesSignature changes with a helper's status and pending question, not otherwise", () => {
+    const running = satellitesSignature(withStatus("running"));
+    expect(satellitesSignature(withStatus("running"))).toBe(running);
+    expect(satellitesSignature(withStatus("succeeded"))).not.toBe(running);
+    expect(satellitesSignature(withStatus("running", 1))).not.toBe(running);
+    // Same visual, one helper's status differing underneath.
+    const pair = (second: DelegationHelper["status"]) =>
+      satellitesSignature(
+        subagentSatellites(step, stepHelpers([stepRow("exec-1")], delegating([helper("h1"), helper("h2", { status: second })]), "a")),
+      );
+    expect(pair("succeeded")).not.toBe(pair("failed"));
+  });
+});
+
+describe("executionCancelled", () => {
+  const record = (outcome: string | null, seq = 1) =>
+    ({ history: [{ taskId: "exec-1", seq, outcome }] }) as unknown as Parameters<typeof executionCancelled>[0];
+  const active = { stepId: "a", taskId: "exec-1", seq: 1 };
+
+  test("only the cancelled record of this very execution counts", () => {
+    expect(executionCancelled(record("cancelled"), active)).toBe(true);
+    expect(executionCancelled(record(null), active)).toBe(false);
+    expect(executionCancelled(record("cancelled", 2), active)).toBe(false);
+  });
+});
+
+describe("executionAwaitingHelpers", () => {
+  test("true only for an active execution with an undelivered round on a live run", () => {
+    expect(executionAwaitingHelpers(delegating([helper("h1")]), "exec-1")).toBe(true);
+    // All settled, results not delivered yet: the step still resumes by itself.
+    expect(executionAwaitingHelpers(delegating([helper("h1", { status: "failed" })]), "exec-1")).toBe(true);
+    // Cancelled or wholly rejected: the step is still owed that answer.
+    expect(executionAwaitingHelpers(delegating([helper("h1", { status: "cancelled" })]), "exec-1")).toBe(true);
+    expect(executionAwaitingHelpers(delegating([]), "exec-1")).toBe(true);
+    expect(executionAwaitingHelpers(delegating([helper("h1")], { status: "cancelled" }), "exec-1")).toBe(false);
+    expect(executionAwaitingHelpers(delegating([helper("h1")], { status: "done" }), "exec-1")).toBe(false);
+    expect(executionAwaitingHelpers(delegating([helper("h1")], { active: [] }), "exec-1")).toBe(false);
+    expect(executionAwaitingHelpers(delegating([helper("h1")]), "exec-9")).toBe(false);
+    expect(executionAwaitingHelpers(delegating([], { history: [] }), "exec-1")).toBe(false);
+    expect(executionAwaitingHelpers(null, "exec-1")).toBe(false);
+  });
+
+  test("a delivered round or a closed record is not waited on, and only the active execution's record is read", () => {
+    const run = (latest: DelegationRound[]) =>
+      makeRun({
+        active: [{ stepId: "a", taskId: "exec-1", seq: 2 }],
+        history: [
+          // An older execution left open must not speak for the active one.
+          makeRecord({ seq: 1, stepId: "a", taskId: "exec-1", outcome: null, delegations: [round([helper("h0")])] }),
+          makeRecord({ seq: 2, stepId: "a", taskId: "exec-1", outcome: null, delegations: latest }),
+        ],
+      });
+    expect(executionAwaitingHelpers(run([round([helper("h1")], { deliveredAt: 5 })]), "exec-1")).toBe(false);
+    expect(executionAwaitingHelpers(run([round([helper("h1")])]), "exec-1")).toBe(true);
+    const closed = delegating([helper("h1")]);
+    closed.history[0]!.outcome = "succeeded";
+    expect(executionAwaitingHelpers(closed, "exec-1")).toBe(false);
+  });
+});
+
+describe("helperStripNames", () => {
+  const snapshot = {
+    graph: makeGraph([makeStep({ id: "a", name: "Build" })]),
+    maxSteps: 5,
+    profiles: { p1: { id: "p1", name: "Test Reviewer" } as AgentProfileSnapshot },
+    capturedAt: 1,
+  };
+  const row = helperRow("h1", "exec-1");
+
+  test("the step that asked and the persona, from the run", () => {
+    expect(helperStripNames(row, delegating([helper("h1")], { snapshot }))).toEqual({
+      stepName: "Build",
+      personaName: "Test Reviewer",
+    });
+  });
+
+  test("falls back to the helper's frozen profile, then says unknown", () => {
+    const frozen = { ...row, agentProfile: { name: "Frozen Persona" } as AgentProfileSnapshot };
+    expect(helperStripNames(frozen, makeRun())).toEqual({ stepName: "unknown", personaName: "Frozen Persona" });
+    expect(helperStripNames(row, null)).toEqual({ stepName: "unknown", personaName: "unknown" });
+  });
+});
+
+describe("pipelineAttentionStepTask with helpers", () => {
+  const parentOf = (run: PipelineRunState) => makeTask({ id: "parent", pipelineRun: run });
+
+  test("a helper's question outranks a block, and a step's question outranks the helper's", () => {
+    const run = delegating([helper("h1")], {
+      blocked: [{ taskId: "exec-1", stepId: "a", kind: "step-failed", message: "boom" }],
+    });
+    const asking = helperRow("h1", "exec-1", { pendingInteractionCount: 1 });
+    expect(pipelineAttentionStepTask(parentOf(run), [stepRow("exec-1"), asking])?.id).toBe("h1");
+    expect(
+      pipelineAttentionStepTask(parentOf(run), [stepRow("exec-1", { pendingInteractionCount: 1 }), asking])?.id,
+    ).toBe("exec-1");
+    expect(pipelineAttentionStepTask(parentOf(run), [stepRow("exec-1"), helperRow("h1", "exec-1")])?.id).toBe("exec-1");
   });
 });
 
@@ -859,17 +1010,10 @@ describe("reconcileFlowItems", () => {
   });
 
   test("subagentNodeKey / subagentEdgeKey cover position, parent, data and visual", () => {
-    const step = makeStep({ id: "a", subagents: { profileIds: ["p1"], cap: null } });
-    const [n1] = toSubagentFlowNodes(subagentSatellites(step, [], nameOf));
-    const [n2] = toSubagentFlowNodes(
-      subagentSatellites(step, [makeSubagent({ description: "Helper One", status: "running" })], nameOf),
-    );
-    expect(subagentNodeKey(n1!)).not.toBe(subagentNodeKey(n2!));
-    const [e1] = toSubagentFlowEdges(subagentSatellites(step, [], nameOf));
-    const [e2] = toSubagentFlowEdges(
-      subagentSatellites(step, [makeSubagent({ description: "Helper One", status: "running" })], nameOf),
-    );
-    expect(subagentEdgeKey(e1!)).not.toBe(subagentEdgeKey(e2!));
+    const idle = subagentSatellites(makeStep({ id: "a", subagents: { profileIds: ["p1"], cap: null } }));
+    const working = [{ ...idle[0]!, visual: "working" as const }];
+    expect(subagentNodeKey(toSubagentFlowNodes(idle)[0]!)).not.toBe(subagentNodeKey(toSubagentFlowNodes(working)[0]!));
+    expect(subagentEdgeKey(toSubagentFlowEdges(idle)[0]!)).not.toBe(subagentEdgeKey(toSubagentFlowEdges(working)[0]!));
   });
 });
 

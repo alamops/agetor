@@ -222,7 +222,6 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
     pipelineReady: launch.pipelineReady,
     pipelineState: launch.pipelineState,
     pipelineProblem: launch.pipelineProblem,
-    antigravityFix: launch.antigravityFix,
   });
   const canSubmit = !!context && !!thread && !submitting && gate.canRun;
   // The gate's reason is about the form, which is only on screen once the thread has loaded:

@@ -13,14 +13,16 @@ import dagre from "@dagrejs/dagre";
 import type { Edge, Node } from "@xyflow/react";
 import { api } from "./api";
 import { awaitingLabel } from "./awaiting";
+import { stepNameById } from "../../shared/pipeline.ts";
 import type {
+  DelegationHelper,
   Pipeline,
   PipelineEdge,
   PipelineGraph,
+  PipelineActiveStep,
   PipelineRunState,
   PipelineStep,
   PipelineStepRecord,
-  Subagent,
   Task,
 } from "../../shared/types.ts";
 
@@ -328,14 +330,14 @@ export function sameStepAttention(
  * steps — wins outright while it still has a pending question. If it no
  * longer asks but is still blocked (a `blocked` column on a still-active
  * execution, or a `run.blocked` entry naming its task), it wins only
- * AFTER the question tiers 1–2: another step's open question outranks it,
+ * AFTER the question tiers 1–3: another open question outranks it,
  * since the toast is about a question and the card reads Answer. A named
  * step that needs nothing any more (answered since — the parent-keyed
  * toast outlives its first asker while another step's question is still
  * open) or isn't polled in yet falls through to the tiers below, so the
  * toast lands on whichever step needs the user now, or on the run view
  * alone when none does.
- * The tiers, over `parent.pipelineRun`:
+ * The tiers, over `parent.pipelineRun` and its hidden rows:
  * 1. the first `run.active` execution (array order is launch order) whose
  *    row has a pending interaction — a question beats everything;
  * 2. the latest `run.history` execution (scanning from the end) whose row
@@ -343,11 +345,13 @@ export function sameStepAttention(
  *    Still a question, so it ranks above every block: the card reads
  *    Answer whenever any step row has one pending, and Answer must open a
  *    row that asks (the same order {@link stepNodeTaskFor} uses per step);
- * 3. the first `run.blocked` entry with a `taskId` whose row is present;
- * 4. the first `run.active` execution whose row's column is `blocked` (the
+ * 3. a helper task (`helperOfTaskId`) with a pending question — helpers are
+ *    in neither list above, and their questions count on the card too;
+ * 4. the first `run.blocked` entry with a `taskId` whose row is present;
+ * 5. the first `run.active` execution whose row's column is `blocked` (the
  *    card already reads Review from the optimistic column patch, but the
  *    refetched `run.blocked` hasn't landed yet);
- * 5. `null` — e.g. only run-level blocks, which have no step task.
+ * 6. `null` — e.g. only run-level blocks, which have no step task.
  * Every row must belong to `parent` (`pipelineParentId`).
  */
 export function pipelineAttentionStepTask(
@@ -378,9 +382,13 @@ export function pipelineAttentionStepTask(
     if (row && row.pendingInteractionCount > 0) return row;
   }
 
+  for (const row of byId.values()) {
+    if (row.helperOfTaskId != null && row.pendingInteractionCount > 0) return row;
+  }
+
   // No step asks: a named step that is still blocked beats the other
   // blocks. A `blocked` column only counts on a still-active execution —
-  // the same rule as tier 4 and {@link stepAttention}; a settled
+  // the same rule as tier 5 and {@link stepAttention}; a settled
   // execution's row can keep reading `blocked` long after the run moved
   // past it.
   if (preferred) {
@@ -573,7 +581,7 @@ export function autoLayout(graph: PipelineGraph, opts: AutoLayoutOptions = {}): 
 // Subagent satellites — one small node per profile a step may delegate to,
 // hanging beneath the step and linked to it by a dashed "delegate" edge.
 // Pure derivations shared by the editor (static: what the step is
-// configured with) and the run view (live: which persona is at work).
+// configured with) and the run view (live: the helper tasks behind each).
 // ---------------------------------------------------------------------------
 
 export const SUBAGENT_NODE_WIDTH = 150;
@@ -584,28 +592,27 @@ export const SUBAGENT_NODES_PER_ROW = 3;
 /** Vertical gap between the bottom of the step card and the first row. */
 export const SUBAGENT_ROW_TOP = 32;
 
-/** `idle` — configured on the step, nothing observed for it; `working` — a
- *  live subagent attributed to this persona is running right now; `done` —
- *  one ran and finished during the step's current execution. */
-export type SubagentVisualState = "idle" | "working" | "done";
+/** A satellite's state, from the helpers launched for its persona in the
+ *  step's current execution. `working` — one is running; `failed` — none is
+ *  running and one failed; `done` — every one succeeded; `idle` — nothing to
+ *  report: none was launched, or one was stopped and none failed. */
+export type SatelliteVisualState = "idle" | "working" | "done" | "failed";
 
-/** Node `data` for the canvas's `"subagent"` node type. `kind: "profile"`
- *  is a persona the step is configured to delegate to (always rendered,
- *  editor and run view alike); `kind: "live"` is a running subagent the run
- *  view observed on the step's task that matched NO configured persona —
- *  rendered transiently, labelled from the subagent's own description. */
+/** What a delegate edge paints. A failed satellite's edge stays `idle`: the
+ *  node carries the failure. */
+export type SubagentVisualState = Exclude<SatelliteVisualState, "failed">;
+
+/** Node `data` for the canvas's `"subagent"` node type: one persona (an agent
+ *  profile) a step is configured to delegate to. */
 export type SubagentNodeData = Record<string, unknown> & {
   stepId: string;
-  kind: "profile" | "live";
-  /** `kind: "profile"` only — the agent profile id. */
-  profileId?: string;
-  /** `kind: "live"` only — the observed subagent's id and display label. */
-  subagentId?: string;
-  label?: string;
-  visual?: SubagentVisualState;
-  /** Helpers observed for this persona in the current execution (0 in the
+  profileId: string;
+  visual?: SatelliteVisualState;
+  /** Helpers launched for this persona in the current execution (0 in the
    *  editor) — rendered as an `×N` badge past one. */
   instanceCount?: number;
+  /** Questions those helpers have pending — the node asks for attention. */
+  pendingCount?: number;
   readOnly?: boolean;
 };
 export type SubagentFlowNode = Node<SubagentNodeData, "subagent">;
@@ -614,9 +621,6 @@ export type SubagentFlowEdge = Edge<SubagentFlowEdgeData, "subagent">;
 
 export function subagentNodeId(stepId: string, profileId: string): string {
   return `sub:${stepId}:${profileId}`;
-}
-export function liveSubagentNodeId(stepId: string, subagentId: string): string {
-  return `live:${stepId}:${subagentId}`;
 }
 export function subagentEdgeId(nodeId: string): string {
   return `edge:${nodeId}`;
@@ -640,153 +644,190 @@ export function subagentSatellitePosition(index: number, count: number): { x: nu
   return { x, y };
 }
 
+/** One helper of a step, as the canvas and the details dialog read it: the
+ *  runner's round entry joined with the hidden helper task's row. */
+export interface StepHelper {
+  taskId: string;
+  profileId: string;
+  status: DelegationHelper["status"];
+  /** What it was asked to do (written by another agent: plain text only). */
+  request: string;
+  error: string | null;
+  pendingCount: number;
+  /** The helper task — what "Open transcript" opens. `null` while (or if)
+   *  its row isn't in the polled `steps`. */
+  task: Task | null;
+}
+
+/**
+ * The helpers behind one step's satellites: those of its current execution(s)
+ * — every `run.active` entry of the step, else its latest execution — plus any
+ * helper of an earlier one that still has a question pending, so an `Answer`
+ * card always has a satellite to land on. A Retry keeps the execution's record,
+ * so a round asked for before the current attempt (`attemptStartedAt`) counts
+ * as an earlier one too. `steps` is the run payload's list,
+ * which carries helper rows (`helperOfTaskId`) beside the step rows; a status
+ * comes from the runner's round entry, never the helper's board column.
+ */
+export function stepHelpers(
+  steps: readonly Task[],
+  run: PipelineRunState | null | undefined,
+  stepId: string,
+): StepHelper[] {
+  if (!run) return [];
+  const rows = new Map(steps.map((t) => [t.id, t] as const));
+  const records = run.history.filter((r) => r.stepId === stepId && r.taskId !== null);
+  // A step task re-run by a Return has one record per execution: the last one
+  // is the execution it is on.
+  const latestRecord = new Map(records.map((r) => [r.taskId as string, r] as const));
+  const current = new Set(run.active.filter((a) => a.stepId === stepId).map((a) => a.taskId));
+  if (current.size === 0) {
+    const last = records[records.length - 1]?.taskId;
+    if (last) current.add(last);
+  }
+  const executions = new Set([...latestRecord.keys(), ...current]);
+
+  const out: StepHelper[] = [];
+  const listed = new Set<string>();
+  for (const record of records) {
+    const isCurrent = current.has(record.taskId as string) && latestRecord.get(record.taskId as string) === record;
+    for (const round of record.delegations ?? []) {
+      const thisAttempt = isCurrent && round.requestedAt >= (record.attemptStartedAt ?? 0);
+      for (const helper of round.helpers) {
+        listed.add(helper.taskId);
+        const task = rows.get(helper.taskId) ?? null;
+        const pendingCount = task?.pendingInteractionCount ?? 0;
+        if (!thisAttempt && pendingCount === 0) continue;
+        out.push({
+          taskId: helper.taskId,
+          profileId: helper.profileId,
+          status: helper.status,
+          request: helper.task,
+          error: helper.error ?? null,
+          pendingCount,
+          task,
+        });
+      }
+    }
+  }
+  // A helper launched a moment ago can be in `steps` before its round is: show
+  // it while it is live.
+  for (const row of steps) {
+    const owner = row.helperOfTaskId;
+    if (!owner || !row.helperProfileId || listed.has(row.id) || !executions.has(owner)) continue;
+    const live = current.has(owner) && (row.column === "running" || row.column === "blocked");
+    const pendingCount = row.pendingInteractionCount ?? 0;
+    if (!live && pendingCount === 0) continue;
+    out.push({
+      taskId: row.id,
+      profileId: row.helperProfileId,
+      status: "running",
+      request: row.title,
+      error: null,
+      pendingCount,
+      task: row,
+    });
+  }
+  return out;
+}
+
+/**
+ * Whether the execution on `taskId` is waiting for helpers: its still-open
+ * record has a round not delivered back yet, so the step is owed a results
+ * message and its turn will resume by itself. Such an execution still has
+ * something to Stop and nothing to Advance by hand, even while its own task
+ * sits in Review. The rule is the runner's (`isWaitingOnHelpers` in
+ * `src/bun/pipeline-runner.ts`): what the helpers' statuses say doesn't enter
+ * it, since cancelled and rejected ones are reported back too.
+ */
+export function executionAwaitingHelpers(run: PipelineRunState | null | undefined, taskId: string): boolean {
+  if (!run || run.status === "done" || run.status === "cancelled") return false;
+  return run.active.some((entry) =>
+    entry.taskId === taskId && run.history.some((record) =>
+      record.taskId === taskId && record.seq === entry.seq && record.outcome === null
+      && (record.delegations ?? []).some((round) => round.deliveredAt === null)));
+}
+
+/** Whether this execution was cancelled (a Stop). Its entry stays in `active`
+ *  and its step task may sit in Review, but it never finished: there is
+ *  nothing to Advance. */
+export function executionCancelled(run: PipelineRunState, active: PipelineActiveStep): boolean {
+  return run.history.some((record) =>
+    record.taskId === active.taskId && record.seq === active.seq && record.outcome === "cancelled");
+}
+
+/** The two names a helper task's panel strip shows: the step whose agent asked
+ *  for it, and the persona it runs as (the run's frozen snapshot, else the
+ *  profile frozen on the helper task). */
+export function helperStripNames(
+  helper: Pick<Task, "helperOfTaskId" | "helperProfileId" | "agentProfile">,
+  run: PipelineRunState | null | undefined,
+): { stepName: string; personaName: string } {
+  const record = run?.history.find((r) => r.taskId === helper.helperOfTaskId);
+  const graph = run?.snapshot?.graph;
+  const stepName = record && graph ? stepNameById(graph, record.stepId) : "unknown";
+  const personaName = (helper.helperProfileId ? run?.snapshot?.profiles[helper.helperProfileId]?.name : undefined)
+    ?? helper.agentProfile?.name
+    ?? "unknown";
+  return { stepName, personaName };
+}
+
 /** One satellite to render, as {@link subagentSatellites} derives them. */
 export interface SubagentSatellite {
   nodeId: string;
   stepId: string;
-  kind: "profile" | "live";
-  profileId: string | null;
-  subagentId: string | null;
-  /** Display label for a `live` satellite (a `profile` one renders its
-   *  profile chip instead). */
-  label: string | null;
-  visual: SubagentVisualState;
-  /** The observed helpers behind this satellite: every subagent attributed
-   *  to the persona (running first, in spawn order) for a `profile`
-   *  satellite, or the single helper itself for a `live` one. What the
-   *  details dialog lists and links to transcripts; `[]` in the editor. */
-  instances: Subagent[];
+  profileId: string;
+  visual: SatelliteVisualState;
+  /** Pending questions across `instances`. */
+  pendingCount: number;
+  /** This persona's helpers, running first, each group in launch order. What
+   *  the details dialog lists and opens; `[]` in the editor. */
+  instances: StepHelper[];
+}
+
+function satelliteVisual(instances: readonly StepHelper[]): SatelliteVisualState {
+  if (instances.some((h) => h.status === "running")) return "working";
+  if (instances.some((h) => h.status === "failed")) return "failed";
+  if (instances.length > 0 && instances.every((h) => h.status === "succeeded")) return "done";
+  return "idle";
 }
 
 /**
- * Claude Code's own built-in `agentType` ids (lowercased). A persona whose
- * name collides with one of these can never be attributed by `agentType`
- * equality — every ordinary `Agent` call carries one of these types, so a
- * persona named "Explore" would otherwise claim every generic explorer the
- * step spawned. Such a persona is still attributable by `description`.
+ * The satellites for one step: one per configured persona, in
+ * `step.subagents.profileIds` order, each carrying its own helpers.
+ * `helpers` is {@link stepHelpers}' result — omitted in the editor.
  */
-const BUILTIN_AGENT_TYPES: ReadonlySet<string> = new Set([
-  "general-purpose",
-  "explore",
-  "plan",
-  "bash",
-  "fork",
-  "claude",
-  "claude-code-guide",
-  "statusline-setup",
-  "output-style-setup",
-]);
-
-/** Shortest persona name {@link matchSubagentToProfile} will consider — a
- *  one-character name ("A", "Q") would prefix-match far too much. */
-export const MATCH_PROFILE_NAME_MIN_LEN = 2;
-
-/** `true` when `text` starts with `name` (both already lowercased) and the
- *  name ends on a word boundary: end of text, whitespace, or punctuation
- *  (`:`, `-`, `—`, `,`, `(`, `/`, …) — anything that isn't a letter/digit.
- *  So "QA: run tests" matches the persona "QA", but "QAnon investigation"
- *  does not, and "Reviewer Pro: …" matches both "Reviewer" and "Reviewer
- *  Pro" (the caller then picks the longer). */
-function startsWithOnWordBoundary(text: string, name: string): boolean {
-  if (!text.startsWith(name)) return false;
-  const next = text.charAt(name.length);
-  return next === "" || !/[\p{L}\p{N}]/u.test(next);
-}
-
-/**
- * Attribute an observed subagent to one of the step's configured personas,
- * or `null`. Matching is by name, case-insensitively, and deliberately
- * anchored rather than a substring search (a persona named "Test" must not
- * claim every helper whose description merely mentions tests): the
- * subagent's `description` (what the spawning `Agent` tool call said it was
- * for — the step prompt asks the agent to START it with the persona's name)
- * must begin with the profile name on a word boundary, or — only for a
- * persona whose name isn't itself one of Claude Code's built-in agent types
- * ({@link BUILTIN_AGENT_TYPES}) — its registered `agentType` must EQUAL the
- * name. Names shorter than {@link MATCH_PROFILE_NAME_MIN_LEN} never match.
- * When several profiles match, the longest name wins so "Reviewer Pro"
- * beats "Reviewer".
- */
-export function matchSubagentToProfile(
-  subagent: Pick<Subagent, "description" | "agentType">,
-  profiles: readonly { id: string; name: string }[],
-): string | null {
-  const description = typeof subagent.description === "string" ? subagent.description.trim().toLowerCase() : "";
-  const agentType = typeof subagent.agentType === "string" ? subagent.agentType.trim().toLowerCase() : "";
-  if (description.length === 0 && agentType.length === 0) return null;
-  let best: { id: string; len: number } | null = null;
-  for (const p of profiles) {
-    const needle = p.name.trim().toLowerCase();
-    if (needle.length < MATCH_PROFILE_NAME_MIN_LEN) continue;
-    const byDescription = description.length > 0 && startsWithOnWordBoundary(description, needle);
-    const byAgentType = agentType.length > 0 && !BUILTIN_AGENT_TYPES.has(needle) && agentType === needle;
-    if (!byDescription && !byAgentType) continue;
-    if (!best || needle.length > best.len) best = { id: p.id, len: needle.length };
-  }
-  return best?.id ?? null;
-}
-
-/**
- * The satellites for one step: every configured persona (in
- * `step.subagents.profileIds` order, `idle` unless a live subagent was
- * attributed to it — `working` while that subagent runs, `done` once it
- * finished), followed by one transient `live` satellite per RUNNING
- * subagent that matched no persona. Finished unmatched subagents are not
- * shown (nothing to attribute them to). `liveSubagents` is whatever the
- * run view observed on the step's current task — pass `[]` for the editor.
- */
-export function subagentSatellites(
-  step: PipelineStep,
-  liveSubagents: readonly Subagent[],
-  profileName: (profileId: string) => string | null,
-): SubagentSatellite[] {
-  const profiles = step.subagents.profileIds
-    .map((id) => ({ id, name: profileName(id) ?? "" }))
-    .filter((p) => p.name.length > 0);
-  const byProfile = new Map<string, SubagentVisualState>();
-  const instancesByProfile = new Map<string, Subagent[]>();
-  const unmatchedRunning: Subagent[] = [];
-  for (const sub of liveSubagents) {
-    const matched = matchSubagentToProfile(sub, profiles);
-    if (!matched) {
-      if (sub.status === "running") unmatchedRunning.push(sub);
-      continue;
-    }
-    const list = instancesByProfile.get(matched) ?? [];
-    list.push(sub);
-    instancesByProfile.set(matched, list);
-    const prev = byProfile.get(matched) ?? "idle";
-    // A running attribution always wins over an earlier finished one.
-    if (sub.status === "running") byProfile.set(matched, "working");
-    else if (prev !== "working") byProfile.set(matched, "done");
-  }
-  const out: SubagentSatellite[] = step.subagents.profileIds.map((profileId) => {
-    const instances = instancesByProfile.get(profileId) ?? [];
+export function subagentSatellites(step: PipelineStep, helpers: readonly StepHelper[] = []): SubagentSatellite[] {
+  return step.subagents.profileIds.map((profileId) => {
+    const own = helpers.filter((h) => h.profileId === profileId);
     return {
       nodeId: subagentNodeId(step.id, profileId),
       stepId: step.id,
-      kind: "profile",
       profileId,
-      subagentId: null,
-      label: null,
-      visual: byProfile.get(profileId) ?? "idle",
-      // Running helpers first, each group in spawn order.
-      instances: [...instances.filter((i) => i.status === "running"), ...instances.filter((i) => i.status !== "running")],
+      visual: satelliteVisual(own),
+      pendingCount: own.reduce((sum, h) => sum + h.pendingCount, 0),
+      instances: [...own.filter((h) => h.status === "running"), ...own.filter((h) => h.status !== "running")],
     };
   });
-  for (const sub of unmatchedRunning) {
-    out.push({
-      nodeId: liveSubagentNodeId(step.id, sub.id),
-      stepId: step.id,
-      kind: "live",
-      profileId: null,
-      subagentId: sub.id,
-      label: (sub.description ?? sub.agentType ?? "Subagent").trim() || "Subagent",
-      visual: "working",
-      instances: [sub],
-    });
+}
+
+/** The details dialog's one-line summary of a satellite. */
+export function satelliteStatusText(satellite: SubagentSatellite): string {
+  const count = (n: number) => `${n} helper${n === 1 ? "" : "s"}`;
+  const total = satellite.instances.length;
+  const of = (status: StepHelper["status"]) => satellite.instances.filter((h) => h.status === status).length;
+  switch (satellite.visual) {
+    case "working":
+      return `Working now — ${count(of("running"))} running for this persona.`;
+    case "failed":
+      return `Failed — ${of("failed")} of ${count(total)} failed in this execution.`;
+    case "done":
+      return `Finished — ${count(total)} ran for this persona in this execution.`;
+    case "idle":
+      return total > 0
+        ? `Stopped — ${of("cancelled")} of ${count(total)} cancelled in this execution.`
+        : "Available — the step's agent may delegate to this persona; nothing has been launched for it in this execution.";
   }
-  return out;
 }
 
 /**
@@ -819,12 +860,10 @@ export function toSubagentFlowNodes(
     connectable: false,
     data: {
       stepId: sat.stepId,
-      kind: sat.kind,
-      ...(sat.profileId ? { profileId: sat.profileId } : {}),
-      ...(sat.subagentId ? { subagentId: sat.subagentId } : {}),
-      ...(sat.label ? { label: sat.label } : {}),
+      profileId: sat.profileId,
       visual: sat.visual,
       instanceCount: sat.instances.length,
+      pendingCount: sat.pendingCount,
       ...(extra ? extra(sat) : {}),
     },
     };
@@ -868,8 +907,8 @@ export function subagentEdgeKey(edge: SubagentFlowEdge): string {
 }
 
 /** The dashed "delegate" edge from a step's bottom handle to each of its
- *  satellites; `data.visual` mirrors the satellite's own state so the edge
- *  can march while its persona works. */
+ *  satellites; `data.visual` follows the satellite's state ({@link
+ *  SubagentVisualState}) so the edge can march while its persona works. */
 export function toSubagentFlowEdges(satellites: readonly SubagentSatellite[]): SubagentFlowEdge[] {
   return satellites.map((sat) => ({
     id: subagentEdgeId(sat.nodeId),
@@ -880,7 +919,7 @@ export function toSubagentFlowEdges(satellites: readonly SubagentSatellite[]): S
     targetHandle: "in",
     selectable: false,
     focusable: false,
-    data: { visual: sat.visual },
+    data: { visual: sat.visual === "failed" ? "idle" : sat.visual },
   }));
 }
 
@@ -891,7 +930,7 @@ export function toSubagentFlowEdges(satellites: readonly SubagentSatellite[]): S
  *  `pipeline-canvas-context.tsx`). */
 export function satellitesSignature(satellites: readonly SubagentSatellite[]): string {
   return satellites
-    .map((s) => `${s.nodeId}:${s.visual}:${s.label ?? ""}:${s.instances.map((i) => `${i.id}=${i.status}`).join(",")}`)
+    .map((s) => `${s.nodeId}:${s.visual}:${s.pendingCount}:${s.instances.map((i) => `${i.taskId}=${i.status}`).join(",")}`)
     .join("|");
 }
 
@@ -1001,6 +1040,7 @@ const RESPONSE_KIND_DISPLAY: Record<
   "user-ask": { text: "Asked you", tone: "warning" },
   error: { text: "Error", tone: "danger" },
   cancelled: { text: "Cancelled", tone: "muted" },
+  delegate: { text: "Delegated", tone: "muted" },
 };
 
 /**

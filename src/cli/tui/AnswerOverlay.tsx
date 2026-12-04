@@ -5,7 +5,7 @@ import type { AnyRequest, AskQuestionsRequest, FxPermissionRequest } from "../..
 import {
   buildAskAnswer,
   buildOpencodeAnswerByIndex,
-  isOpencodeAsk,
+  isFormAsk,
   isOpencodePermission,
   OPENCODE_REJECT_OPTION,
   planOpencodePermissionReply,
@@ -36,6 +36,7 @@ const SKIP = "Skip";
  * three ways: a permission has its own Reject, which asks for an optional
  * reason (none skips the action and the agent continues); a question has the "Other" row only
  * where it takes typed text; and a "Skip" row that also asks for a reason.
+ * An Antigravity question is the same form card, and its Skip asks for none.
  * Esc always just closes the
  * overlay (`onCancel`) without answering — the interaction stays pending for
  * a later `agetor answer` / re-open, it does not submit a rejection to the
@@ -53,6 +54,9 @@ export function AnswerOverlay({
   onCancel: () => void;
 }) {
   const [req, setReq] = useState<AnyRequest | null>(null);
+  // What the card's owner is when it isn't `taskId`; "task" until the lookup
+  // answers, and for good when it fails.
+  const [ownerNoun, setOwnerNoun] = useState<"step task" | "helper task" | "task">("task");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [qIndex, setQIndex] = useState(0);
@@ -82,6 +86,13 @@ export function AnswerOverlay({
         }
         setReq(pending[0]);
         setLoading(false);
+        const ownerId = pending[0].taskId;
+        if (ownerId === taskId) return;
+        // Wording only: the card is answerable while this is still in flight.
+        void (async () => {
+          const owner = (await client.getPipelineRun(taskId)).steps.find((t) => t.id === ownerId);
+          if (alive && owner) setOwnerNoun(owner.helperOfTaskId ? "helper task" : "step task");
+        })().catch(() => {});
       })
       .catch((e) => {
         if (alive) onDone(`! ${(e as Error).message}`);
@@ -96,16 +107,16 @@ export function AnswerOverlay({
 
   // Record this question's answer, then advance or submit. Returns false when
   // the (selected, custom) pair is empty so the caller can surface a hint.
-  // `indexes` are the picked rows' positions in `question.options`: an OpenCode
+  // `indexes` are the picked rows' positions in `question.options`: a form
   // card is answered by position, so a model-chosen id equal to a sentinel
   // (`__agetor_custom__`) is still just an option.
   const commitAnswer = (selected: string[], customText: string | null, indexes: number[] = []): boolean => {
     if (!req || req.kind !== "ask_questions") return true;
     const question = req.questions[qIndex];
     let posted: { selected: string[]; selectedOptionIds?: string[]; custom?: string };
-    // The typed text a Cursor card cannot take (only a non-OpenCode card has any).
+    // The typed text a Cursor card cannot take (a form card never sets it).
     let typed: string | undefined;
-    if (isOpencodeAsk(req) && question) {
+    if (isFormAsk(req) && question) {
       // Option ids and typed text, checked against what the question takes.
       const built = buildOpencodeAnswerByIndex(question, indexes, customText);
       if (!built.ok) {
@@ -155,7 +166,8 @@ export function AnswerOverlay({
             setSubmitting(false);
             setCustom(null);
             setHint(
-              e.message || (req.source === "cursor" ? "Cursor cannot accept a custom answer — pick an option" : "could not answer"),
+              shown(req, e.message)
+                || (req.source === "cursor" ? "Cursor cannot accept a custom answer — pick an option" : "could not answer"),
             );
             return;
           }
@@ -176,7 +188,7 @@ export function AnswerOverlay({
         // the same way a refused submit used to.
         if (e instanceof ApiError && e.status === 400) {
           setSubmitting(false);
-          setHint(e.message || "could not skip");
+          setHint(shown(r, e.message) || "could not skip");
           return;
         }
         onDone(`! ${(e as Error).message}`);
@@ -225,7 +237,7 @@ export function AnswerOverlay({
         if (key.return) {
           const text = reason.trim();
           setReason(null);
-          if (reasonFor === "skip" && isOpencodeAsk(req)) postSkip(req, text || undefined);
+          if (reasonFor === "skip" && isFormAsk(req)) postSkip(req, text || undefined);
           else if (isOpencodePermission(req)) postOpencodePermission(req, OPENCODE_REJECT_OPTION, text || undefined);
           return;
         }
@@ -297,13 +309,13 @@ export function AnswerOverlay({
 
       if (req.kind === "ask_questions") {
         const q = req.questions[qIndex]!;
-        const opencode = isOpencodeAsk(req);
-        // An OpenCode question shows "✎ Other" only where it takes typed text.
-        const hasOther = !opencode || q.allowCustom === true;
+        const form = isFormAsk(req);
+        // A form question shows "✎ Other" only where it takes typed text.
+        const hasOther = !form || q.allowCustom === true;
         const otherIndex = hasOther ? q.options.length : -1; // the appended "✎ Other" row
-        const skipIndex = req.source === "cursor" || opencode ? q.options.length + (hasOther ? 1 : 0) : -1;
+        const skipIndex = req.source === "cursor" || form ? q.options.length + (hasOther ? 1 : 0) : -1;
         if (skipIndex >= 0 && cursor === skipIndex && (key.return || input === " ")) {
-          if (opencode && req.allowReason) {
+          if (form && req.allowReason) {
             setReasonFor("skip");
             setReason("");
             return;
@@ -394,10 +406,10 @@ export function AnswerOverlay({
         {req.kind === "ask_questions"
           ? `Question ${qIndex + 1}/${req.questions.length}`
           : "Prompt"}
-        {/* A pipeline parent's pending list aggregates its hidden step
-            tasks' cards — name the step task when it isn't the one the
+        {/* A pipeline parent's pending list aggregates the cards of its hidden
+            step and helper tasks — name that task when it isn't the one the
             user pressed `g` on. */}
-        {req.taskId !== taskId ? <Text dimColor> ↳ on step task {req.taskId.slice(0, 8)}</Text> : null}
+        {req.taskId !== taskId ? <Text dimColor> ↳ on {ownerNoun} {req.taskId.slice(0, 8)}</Text> : null}
       </Text>
       {req.kind === "ask_questions" ? (
         <Text wrap="truncate-end">{shown(req, req.questions[qIndex]?.question ?? "")}</Text>
@@ -464,15 +476,16 @@ export function AnswerOverlay({
 
 function optionPickValue(req: AnyRequest, option: { id?: string; label: string }): string {
   if (req.kind === "ask_questions" && req.source === "cursor") return cursorAskOptionValue(option);
-  // An OpenCode option is picked by its id, so two options sharing a label stay distinct.
-  if (isOpencodeAsk(req)) return option.id ?? option.label;
+  // A form option is picked by its id, so two options sharing a label stay distinct.
+  if (isFormAsk(req)) return option.id ?? option.label;
   return option.label;
 }
 
-/** Text from a card for one terminal line. An OpenCode card's text comes from
- *  the model and the server, so it is escaped; the other cards print as before. */
+/** Text from a card for one terminal line. A form card's or an OpenCode
+ *  permission's text comes from the model and the agent, so it is escaped; the
+ *  other cards print as before. */
 function shown(req: AnyRequest, text: string): string {
-  return isOpencodeAsk(req) || isOpencodePermission(req) ? escapeFreeText(text) : text;
+  return isFormAsk(req) || isOpencodePermission(req) ? escapeFreeText(text) : text;
 }
 
 function optionLabels(req: AnyRequest | null, qIndex: number): string[] {
@@ -480,7 +493,7 @@ function optionLabels(req: AnyRequest | null, qIndex: number): string[] {
   if (req.kind === "ask_questions") {
     const question = req.questions[qIndex];
     const options = question?.options ?? [];
-    if (isOpencodeAsk(req)) {
+    if (isFormAsk(req)) {
       return [
         ...options.map((option) => escapeFreeText(option.label)),
         ...(question?.allowCustom ? [OTHER] : []),

@@ -106,7 +106,12 @@ export function createLiveContentSources(): ContentSources {
     const t = await (await tasks()).get(taskId);
     if (!t) return null;
     const { effectiveMode } = await import("./autonomy.ts");
-    return effectiveMode({ agent: await resolveHarnessKind(t.agent), mode: t.mode });
+    // The whole row, not only the kind: an unset mode resolves to the HARNESS's default (antigravity's follows its sign-in class).
+    // A task whose harness is gone keeps its stored mode, and with none the mode is null (unknown): nothing is guessed for the phone,
+    // and the router's unlock rule counts an unknown kind as running without asking.
+    const { harnesses } = await import("../db-async.ts");
+    const harness = await harnesses.getByIdOrKind(t.agent);
+    return effectiveMode({ agent: harness?.kind ?? t.agent, mode: t.mode }, harness);
   };
   return {
     async plan(taskId, planId) {

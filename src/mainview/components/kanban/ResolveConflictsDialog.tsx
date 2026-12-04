@@ -119,7 +119,6 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onMa
     pipelineReady: launch.pipelineReady,
     pipelineState: launch.pipelineState,
     pipelineProblem: launch.pipelineProblem,
-    antigravityFix: launch.antigravityFix,
   });
   const canSubmit = !!context && !submitting && gate.canRun;
   // The gate's reason is about the form, which is only on screen once the harnesses have loaded

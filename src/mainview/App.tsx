@@ -56,8 +56,6 @@ import { WorktreesDialog } from "@/components/worktrees/WorktreesDialog";
 import { ImportSessionsDialog } from "@/components/kanban/ImportSessionsDialog";
 import { WelcomeDialog } from "@/components/onboarding/WelcomeDialog";
 import { OnboardingChecklist } from "@/components/onboarding/OnboardingChecklist";
-import { AntigravityNotice } from "@/components/onboarding/AntigravityNotice";
-import { ANTIGRAVITY_NOTICE_PREF, shouldShowAntigravityNotice } from "@/lib/antigravity-ui";
 import type { UpdateSnapshot } from "@/lib/api";
 import { useConfirm } from "@/components/ui/confirm";
 import { BOARD_KEYBOARD_CODES, BOARD_SCREEN_READER_INSTRUCTIONS, boardKeyboardCoordinates, isBoardCancelInProgress, makeBoardAnnouncements, setBoardDragging } from "@/lib/board-keyboard";
@@ -292,20 +290,6 @@ function AppInner() {
   // below) — no polling here, the Bun-side poller drives freshness.
   const [usage, setUsage] = useState<Record<string, HarnessQuota>>({});
   const [selected, setSelected] = useState<Task | null>(null);
-  // One-shot "land on this subagent's tab" request for the run panel — set
-  // by the pipeline run view's satellite details ("Open transcript"), see
-  // `RunPanel`'s `focusSubagent` prop. `taskId` is the step task the request
-  // targets; `consumed` flips once the panel has actually selected the tab
-  // (`onFocusSubagentConsumed` below) — tracked HERE, in App state, rather
-  // than in a ref inside `RunPanelBody`, so a body remount can never replay
-  // an already-honoured nonce. The request stays non-null (consumed or not)
-  // for as long as that step task is the open panel — that's what keeps the
-  // panel's subagent tab strip visible for a finished helper — and is
-  // cleared the moment the panel closes or opens a different task (M-A2).
-  const [focusSubagent, setFocusSubagent] = useState<{ taskId: string; id: string; nonce: number; consumed: boolean } | null>(null);
-  const onFocusSubagentConsumed = useCallback((nonce: number) => {
-    setFocusSubagent((cur) => (cur && cur.nonce === nonce && !cur.consumed ? { ...cur, consumed: true } : cur));
-  }, []);
   // Full-page view — see `AppView`'s doc comment above.
   const [view, setView] = useState<AppView>({ kind: "board" });
   const [diffTask, setDiffTask] = useState<Task | null>(null);
@@ -353,8 +337,6 @@ function AppInner() {
   // needed here.
   const [onboardingDismissedPref, setOnboardingDismissedPref] = useState<string | undefined>(undefined);
   const [prefsLoaded, setPrefsLoaded] = useState(false);
-  // Migration 098's one-time Antigravity notice (`pending` until dismissed).
-  const [antigravityNoticePref, setAntigravityNoticePref] = useState<string | undefined>(undefined);
   // Saved pipelines (mirrors `useAgentProfiles`), shared with the New Task
   // picker and Settings → Pipelines. Gated on `prefsLoaded` on purpose: this
   // hook's fetch effect is declared before the boot `listPreferences` effect
@@ -508,27 +490,17 @@ function AppInner() {
   }, [confirm, switchView]);
   /** What a step-resolving pipeline landing (`openPipelineAttention`,
    *  `openPipelineStep`) does to the run panel once its view switch
-   *  commits: with a `step`, open that step (keeping a pending subagent-
-   *  focus request only if it's for that same step); without one (nothing
-   *  needs the user, or the row isn't polled in yet), close a leftover
-   *  panel from ANOTHER task but keep a step panel of this same pipeline
-   *  (`parentId`) — and its subagent-focus request — open, so a toast or
-   *  OS-notification click about the pipeline the user is already reading
-   *  never closes the step under them.
-   *  `tasksRef` is declared further down; it's only read inside the
-   *  callback, by which time it exists. Stable identity. */
+   *  commits: with a `step`, open that step; without one (nothing needs the
+   *  user, or the row isn't polled in yet), close a leftover panel from
+   *  ANOTHER task but keep a step panel of this same pipeline (`parentId`)
+   *  open, so a toast or OS-notification click about the pipeline the user is
+   *  already reading never closes the step under them. Stable identity. */
   const landOnPipeline = useCallback((parentId: string, step: Task | null) => {
     if (step) {
-      setFocusSubagent((f) => (f && f.taskId === step.id ? f : null));
       setSelected(step);
       return;
     }
     setSelected((cur) => (cur && cur.pipelineParentId === parentId ? cur : null));
-    setFocusSubagent((f) => {
-      if (!f) return f;
-      const row = tasksRef.current.find((t) => t.id === f.taskId);
-      return row?.pipelineParentId === parentId ? f : null;
-    });
   }, []);
   /** Switch the app-level `view` to a pipeline TASK's live run view — the
    *  card-open / context-menu / RunPanel-strip destination for a pipeline
@@ -561,7 +533,6 @@ function AppInner() {
       ...(gateFocusNonce !== undefined ? { gateFocusNonce } : {}),
     }, () => {
       if (opts?.fromBoardCard) recordBoardDeparture(taskId);
-      setFocusSubagent(null);
       setSelected(null);
     });
   }, [navigate]);
@@ -644,9 +615,6 @@ function AppInner() {
       openPipelineRun(t.id);
       return;
     }
-    // A plain open never carries a subagent-focus request — clear any
-    // stale one so it can't force the tab strip on the wrong task (M-A2).
-    setFocusSubagent(null);
     setSelected(t);
   }, [openPipelineRun]);
   /** A board card's body and its Open buttons (`TaskCard`'s `onOpen`):
@@ -754,7 +722,6 @@ function AppInner() {
       // read at boot is enough. `refetchOnboardingPref` (used after Settings
       // closes) re-reads just this key via the same route.
       setOnboardingDismissedPref(prefs[ONBOARDING_DISMISSED_PREF]);
-      setAntigravityNoticePref(prefs[ANTIGRAVITY_NOTICE_PREF]);
       setStickyUserMessages(parseStickyUserMessagesPreference(prefs[STICKY_USER_MESSAGES_PREF]));
       setFxAutoResumePrefs(parseFxAutoResumePrefs(prefs));
       setPrefsLoaded(true);
@@ -1110,15 +1077,6 @@ function AppInner() {
       navigate({ kind: "board" });
     }
   }, [tasks, selected, navigate]);
-
-  // Backstop for the explicit clears in `openTask`/`onClose`: a subagent
-  // focus request is only ever meaningful for the step task it was raised
-  // for, so any switch of the open panel to a different task (or to none)
-  // drops it (M-A2). Keyed on `selected?.id`, not `selected`, so a poll's
-  // identity refresh of the same task doesn't touch it.
-  useEffect(() => {
-    if (focusSubagent && selected?.id !== focusSubagent.taskId) setFocusSubagent(null);
-  }, [selected?.id, focusSubagent]);
 
   // Once the user opens a task's panel, any "Waiting on you" toast for that
   // task is noise — they're already looking at the prompt. Clearing it also
@@ -2757,7 +2715,6 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
     const t = tasksRef.current.find((x) => x.id === snapshot.id) ?? snapshot;
     switch (action) {
       case "open":
-        setFocusSubagent(null);
         setSelected(t);
         break;
       case "open-pipeline":
@@ -2868,9 +2825,6 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
 
   const handleCloseRunPanel = useCallback(() => {
     setSelected(null);
-    // A closed panel has no tab to land on — drop the request so it
-    // can't force the strip open on the next task (M-A2).
-    setFocusSubagent(null);
   }, []);
 
   const handleOpenPullRequest = useCallback((prefill: GitHubPullPrefill) => {
@@ -3047,18 +3001,6 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                 transition={{ duration: 0.18 }}
                 className="flex min-h-0 flex-1 flex-col"
               >
-                {shouldShowAntigravityNotice(antigravityNoticePref, harnesses) && (
-                  <div className="px-4 pt-3">
-                    <AntigravityNotice
-                      onDismiss={() => {
-                        setAntigravityNoticePref("dismissed");
-                        void api.setPreference(ANTIGRAVITY_NOTICE_PREF, "dismissed").catch(() => {
-                          /* it shows again next launch; harmless */
-                        });
-                      }}
-                    />
-                  </div>
-                )}
                 {onboardingVisibility.showChecklist && tasks.length > 0 && (
                   <div className="px-4 pt-3">
                     <OnboardingChecklist
@@ -3235,10 +3177,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                   focusGateSeq={view.gateSeq ?? null}
                   focusGateNonce={view.gateFocusNonce ?? null}
                   onMarkDone={markDone}
-                  onOpenTask={(t, opts) => {
-                    setFocusSubagent(opts?.subagentId ? { taskId: t.id, id: opts.subagentId, nonce: Date.now(), consumed: false } : null);
-                    setSelected(t);
-                  }}
+                  onOpenTask={setSelected}
                   onOpenSettingsAgents={openSettingsAgents}
                   onBack={() => setView({ kind: "board" })}
                   homeDir={homeDir || null}
@@ -3272,8 +3211,6 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         onViewPullRequest={viewPullRequest}
         onViewIssue={viewIssue}
         onOpenPipeline={openPipelineRun}
-        focusSubagent={focusSubagent}
-        onFocusSubagentConsumed={onFocusSubagentConsumed}
       />
       {diffTask && (
         <DiffDialog

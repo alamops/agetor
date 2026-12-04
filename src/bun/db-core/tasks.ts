@@ -82,6 +82,9 @@ export const toTaskRow = (r: TaskRow, counts: TaskCounts | undefined, decor: Tas
   pipelineRun: parsePipelineRunState(r.pipeline_run),
   pipelineParentId: r.pipeline_parent_id ?? null,
   pipelineStepId: r.pipeline_step_id ?? null,
+  helperOfTaskId: r.helper_of_task_id ?? null,
+  helperRound: r.helper_round ?? null,
+  helperProfileId: r.helper_profile_id ?? null,
   harnessState: parseTaskHarnessState(r.harness_state),
   checkoutBranch: r.checkout_branch ?? null,
   // Multi-repository rows keep their stored set — one entry included, once
@@ -271,11 +274,12 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           branch, branch_source, worktree_path, base_ref, base_branch, prs, issue_url, mode, model, effort, speed, max_mode, opencode_server, refs, backlog, draft, plans, todo_progress,
           agent_profile_id, agent_profile,
           pipeline_id, pipeline_run, pipeline_parent_id, pipeline_step_id,
+          helper_of_task_id, helper_round, helper_profile_id,
           checkout_branch,
           repositories, issue_repo_path,
           last_assistant_event_id, last_seen_event_id,
           run_id, created_at, updated_at, archived_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           t.id, t.title, t.prompt, t.column, t.agent, t.workdir, t.isolation,
           t.taskType,
@@ -297,6 +301,9 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
           t.pipelineRun ? JSON.stringify(t.pipelineRun) : null,
           t.pipelineParentId ?? null,
           t.pipelineStepId ?? null,
+          t.helperOfTaskId ?? null,
+          t.helperRound ?? null,
+          t.helperProfileId ?? null,
           t.checkoutBranch ?? null,
           // Multi-repo rows store their set; single-repo rows store '[]' and
           // `toTask` derives the one entry from the scalar columns above. A
@@ -313,7 +320,7 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
       // Round-trip via `get` so the returned shape carries the computed
       // hasOpenableRun field (false for a brand-new task — but callers
       // that mutate t shouldn't accidentally get a stale shape).
-      return this.get(t.id) ?? { ...t, hasOpenableRun: false, pendingInteractionCount: 0, openTerminalCount: 0, todoProgress: t.todoProgress ?? null, sentFiles: null, fxRecovery: null, agentProfileId: t.agentProfileId ?? null, agentProfile: t.agentProfile ?? null, pipelineId: t.pipelineId ?? null, pipelineRun: t.pipelineRun ?? null, pipelineParentId: t.pipelineParentId ?? null, pipelineStepId: t.pipelineStepId ?? null, checkoutBranch: t.checkoutBranch ?? null, repositories: t.repositories ?? [], multiRepo: isMultiRepoTask(t), issueRepoPath: t.issueRepoPath ?? null, opencodeServer: readOpencodeServer(t.opencodeServer), importedClaude: null, importedOpencode: null, unread: false, hasAssistantMessages: false, archivedAt: null };
+      return this.get(t.id) ?? { ...t, hasOpenableRun: false, pendingInteractionCount: 0, openTerminalCount: 0, todoProgress: t.todoProgress ?? null, sentFiles: null, fxRecovery: null, agentProfileId: t.agentProfileId ?? null, agentProfile: t.agentProfile ?? null, pipelineId: t.pipelineId ?? null, pipelineRun: t.pipelineRun ?? null, pipelineParentId: t.pipelineParentId ?? null, pipelineStepId: t.pipelineStepId ?? null, helperOfTaskId: t.helperOfTaskId ?? null, helperRound: t.helperRound ?? null, helperProfileId: t.helperProfileId ?? null, checkoutBranch: t.checkoutBranch ?? null, repositories: t.repositories ?? [], multiRepo: isMultiRepoTask(t), issueRepoPath: t.issueRepoPath ?? null, opencodeServer: readOpencodeServer(t.opencodeServer), importedClaude: null, importedOpencode: null, unread: false, hasAssistantMessages: false, archivedAt: null };
     },
     /** `fast` is excluded from the patch type: it is only the derived echo of
      *  `speed` (the column migration 072 dropped), so a caller changes the tier
@@ -358,6 +365,10 @@ export function makeTasks(conn: Database, deps: TasksDeps) {
       // progress or a step task's fixed pipeline identity, and (like every
       // other server-managed column above) none of these writes bump
       // `updated_at`.
+      // `helper_of_task_id`/`helper_round`/`helper_profile_id` (migration 099)
+      // join the same skip list: written only by `tasks.insert`, when a helper
+      // task is created, and never changed. A generic PATCH must never turn an
+      // ordinary task into a helper or detach one from its step.
       // `checkout_branch` (migration 063) joins the same skip list: it's
       // written only by `tasks.insert` (create time) and
       // `tasks.setCheckoutBranch` below via its own targeted UPDATE. A generic

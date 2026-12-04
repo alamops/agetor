@@ -11,6 +11,7 @@ import { driftOf } from "./branch-drift.ts";
 export type RemovalTaskShape = Pick<Task, "column" | "runId"> & {
   repositories?: readonly TaskRepository[];
   pipelineParentId?: string | null;
+  helperOfTaskId?: string | null;
 };
 
 /**
@@ -25,7 +26,8 @@ export function removeRepositoryBlockReason(task: RemovalTaskShape): string | nu
     return "The task is running. Stop it before removing a repository.";
   }
   if (task.pipelineParentId != null) {
-    return "This is a pipeline step; its repositories belong to the pipeline task. Remove it there.";
+    const noun = task.helperOfTaskId ? "helper of a pipeline step" : "pipeline step";
+    return `This is a ${noun}; its repositories belong to the pipeline task. Remove it there.`;
   }
   if ((task.repositories?.length ?? 0) <= 1) {
     return "A task needs at least one repository.";

@@ -565,8 +565,9 @@ async function discoverCodex(env?: Record<string, string>, bin?: string): Promis
  * empty working directory for probes that start a session-like context
  * (claude, copilot ACP), and `skip` for "do not probe at all" (a logged-out
  * claude account; a copilot catalog a sweep has no reason to re-open a session
- * for). Built by `model-discovery.ts` from the built-in harness row —
- * this module never reads the database.
+ * for). Built by `model-discovery.ts` from a harness row (the built-in one;
+ * for antigravity, an account that is On) — this module never reads the
+ * database.
  */
 export interface KindProbeTarget {
   env: Record<string, string>;
@@ -620,18 +621,17 @@ function parseAntigravityModels(stdout: string): DiscoveredModel[] {
 }
 
 /**
- * `agy models`. `skip` (a `background` refresh: a boot or periodic sweep)
- * returns [] without spawning, so the held catalog stays: agetor sends
- * Antigravity no unattended background requests, because Google reports that
- * out-of-band usage-limit requests can get the account flagged
- * (docs/architecture/harness-antigravity.md). A manual refresh or a harness
- * status change still probes.
+ * `agy models`, run by every sweep like the other kinds' listings: the
+ * catalog is asked of the unmodified `agy` binary only
+ * (docs/architecture/harness-antigravity.md), signed in as the target's
+ * account. A signed-out `agy` exits 1 with
+ * no list, which answers [] and so leaves a held catalog in place.
  */
-async function discoverAntigravity(skip?: boolean): Promise<DiscoveredModel[]> {
-  if (skip) return [];
+async function discoverAntigravity(target?: KindProbeTarget): Promise<DiscoveredModel[]> {
+  if (target?.skip) return [];
   const fallback = process.env.AGETOR_ANTIGRAVITY_BIN ?? antigravityFallbackBin();
-  const bin = Bun.which(fallback, { PATH: process.env.PATH }) ?? fallback;
-  const probe = await runProbe([bin, "models"]);
+  const bin = target?.bin ?? Bun.which(fallback, { PATH: process.env.PATH }) ?? fallback;
+  const probe = await runProbe([bin, "models"], target?.env);
   if (!probe.ok || !probe.stdout) return [];
   return parseAntigravityModels(probe.stdout);
 }
@@ -1622,14 +1622,10 @@ export type FxHarnessTargetsOption = HarnessTarget[] | (() => HarnessTarget[] | 
 /** Per-kind probe targets, resolved inside the enqueued run (see `runRefresh`). */
 export type KindTargetsOption = () => Promise<Partial<Record<AgentKind, KindProbeTarget>>>;
 
-/** Options for one queued full refresh. `background` marks a boot or periodic
- *  sweep, which never runs `agy models` (discoverAntigravity). It is carried
- *  apart from `kindTargets` so a failed target resolution, which falls back to
- *  no targets, cannot drop the skip. */
+/** Options for one queued full refresh. */
 export interface RefreshOptions {
   fxHarnesses?: FxHarnessTargetsOption;
   kindTargets?: KindTargetsOption;
-  background?: boolean;
 }
 
 async function runRefresh(opts?: RefreshOptions): Promise<void> {
@@ -1638,7 +1634,9 @@ async function runRefresh(opts?: RefreshOptions): Promise<void> {
     // rows may change while a sweep waits in the queue.
     let kindTargets: Partial<Record<AgentKind, KindProbeTarget>> = {};
     if (opts?.kindTargets) {
-      try { kindTargets = await opts.kindTargets(); } catch { kindTargets = {}; }
+      // Unresolved targets say nothing about which accounts are On, so `agy`
+      // (which runs signed in) is left alone.
+      try { kindTargets = await opts.kindTargets(); } catch { kindTargets = { antigravity: { env: {}, skip: true } }; }
     }
     // Promise.allSettled, not Promise.all: every discoverer above is already
     // internally best-effort (probe failures resolve to []), but this is the
@@ -1658,7 +1656,7 @@ async function runRefresh(opts?: RefreshOptions): Promise<void> {
       () => (kindTargets.cursor?.skip ? Promise.resolve([]) : discoverCursor()),
       () => (kindTargets.gemini?.skip ? Promise.resolve([]) : discoverGemini()),
       () => (kindTargets.fx?.skip ? Promise.resolve([]) : discoverFx()),
-      () => discoverAntigravity(opts?.background === true),
+      () => discoverAntigravity(kindTargets.antigravity),
       () => (kindTargets.opencode?.skip ? Promise.resolve([]) : discoverOpencode()),
       () => discoverCopilot(kindTargets.copilot?.env, kindTargets.copilot?.bin, kindTargets.copilot?.cwd, kindTargets.copilot?.skip),
     ];
@@ -1811,7 +1809,7 @@ async function runRefreshKind(kind: AgentKind, target?: KindProbeTarget): Promis
         models = await discoverFx();
         break;
       case "antigravity":
-        models = await discoverAntigravity();
+        models = await discoverAntigravity(target);
         break;
       case "opencode":
         models = await discoverOpencode();

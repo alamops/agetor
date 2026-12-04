@@ -84,6 +84,21 @@ export function initialPickCache(): PickCache {
 }
 
 /**
+ * The remembered `lastMode:<kind>` a launch honours: a known mode other than Plan.
+ *
+ * Antigravity's is narrower, only an asking mode. `lastMode:antigravity` is
+ * shared by accounts of every sign-in class, so a remembered Auto or Full access
+ * would carry one account's hands-off pick (often just a key account's default)
+ * onto a Google account; ignoring it leaves the harness's own class default.
+ */
+export function rememberedMode(kind: AgentKind, prefs: Record<string, string | undefined>): string | undefined {
+  const md = prefs[`lastMode:${kind}`];
+  if (!md || md === CODE_PLAN_MODE[kind].plan || !AGENT_OPTIONS[kind].modes.some((x) => x.id === md)) return undefined;
+  if (kind === "antigravity" && md !== "ask" && md !== "askAll") return undefined;
+  return md;
+}
+
+/**
  * Seed the per-kind cache from the remembered `last*:<kind>` preferences, for
  * every kind in one pass (`NewTaskForm`'s mount-once seed). Stored ids are
  * validated against the current option set, so a stale sentinel falls back to
@@ -104,12 +119,12 @@ export function seedPickCache(
   const pending: PendingSeeds = {};
   for (const kind of LAUNCH_KINDS) {
     const picks: LaunchPicks = { ...cache[kind] };
-    const md = prefs[`lastMode:${kind}`];
+    const md = rememberedMode(kind, prefs);
     const m = prefs[`lastModel:${kind}`];
     const e = prefs[`lastEffort:${kind}`];
     const sp = prefs[`lastSpeed:${kind}`];
     const mm = prefs[`lastMaxMode:${kind}`];
-    if (md && md !== CODE_PLAN_MODE[kind].plan && AGENT_OPTIONS[kind].modes.some((x) => x.id === md)) picks.mode = md;
+    if (md) picks.mode = md;
     if (m && !CLI_AUTHORITATIVE_CATALOG_KINDS.has(kind) && AGENT_OPTIONS[kind].models.some((x) => x.id === m)) {
       picks.model = m;
     } else if (m) {
@@ -148,10 +163,16 @@ export function switchPicks(
  * `lastMaxMode`). Max Mode is cursor-only, so any other kind writes `"false"`.
  * A plan-mode launch writes no `lastMode`: a launch always starts in Code, and
  * keeping the previous value keeps the user's remembered code variant.
+ * `unchosenMode` is a default that follows the harness (Antigravity's, per
+ * sign-in class): launching on it writes no `lastMode` either.
  */
-export function rememberPickPrefs(kind: AgentKind, picks: LaunchPicks): Array<[key: string, value: string]> {
+export function rememberPickPrefs(
+  kind: AgentKind,
+  picks: LaunchPicks,
+  unchosenMode?: string,
+): Array<[key: string, value: string]> {
   const out: Array<[string, string]> = [];
-  if (picks.mode !== CODE_PLAN_MODE[kind].plan) out.push([`lastMode:${kind}`, picks.mode]);
+  if (picks.mode !== CODE_PLAN_MODE[kind].plan && picks.mode !== unchosenMode) out.push([`lastMode:${kind}`, picks.mode]);
   out.push([`lastModel:${kind}`, picks.model]);
   if (picks.effort !== null) out.push([`lastEffort:${kind}`, picks.effort]);
   out.push([`lastSpeed:${kind}`, picks.speed]);
@@ -203,15 +224,15 @@ export function primaryModeOf(kind: AgentKind, mode: string): "code" | "plan" {
 export function modeForPrimary(kind: AgentKind, mode: string, target: "code" | "plan", codeMode?: string): string | null {
   if (primaryModeOf(kind, mode) === target) return null;
   // `codeMode` is the harness's own Code target when it differs from the kind's
-  // (Antigravity: Accept edits on a Google account, Full access on an API key).
+  // (Antigravity: Auto on a Google account, Full access on an API key).
   return target === "code" ? (codeMode ?? CODE_PLAN_MODE[kind].code) : CODE_PLAN_MODE[kind][target];
 }
 
 /** The code-bucket variants a kind offers for a model (everything but the
  *  plan mode). The variant picker only shows when there is more than one. */
-export function codeVariants(kind: AgentKind, model: string, allowed?: ReadonlyArray<string>): AgentOption[] {
+export function codeVariants(kind: AgentKind, model: string): AgentOption[] {
   const plan = CODE_PLAN_MODE[kind].plan;
-  return supportedModes(kind, model).filter((m) => m.id !== plan && (!allowed || allowed.includes(m.id)));
+  return supportedModes(kind, model).filter((m) => m.id !== plan);
 }
 
 export type StatusTone = "ok" | "warn" | "error" | "unknown";
@@ -246,9 +267,6 @@ export interface LaunchGateInput {
   pipelineReady: boolean;
   pipelineState: PipelineLaunchState;
   pipelineProblem: string | null;
-  /** The Antigravity gate's fix-it line for the picks this launch would submit
-   *  (a frozen profile with Auto, a Claude model on a Google account). Blocks Run. */
-  antigravityFix?: string | null;
 }
 
 export interface LaunchGate {
@@ -286,9 +304,6 @@ export function launchGate(i: LaunchGateInput): LaunchGate {
   if (i.overage) {
     const reason = "The prompt is too long for this harness";
     return { canRun: false, canBacklog: false, runBlockedReason: reason };
-  }
-  if (i.antigravityFix) {
-    return { canRun: false, canBacklog: true, runBlockedReason: i.antigravityFix };
   }
   if (i.pipelineSelected && !i.pipelineReady) {
     const reason =

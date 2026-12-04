@@ -1,5 +1,4 @@
 import { defineOp } from "./define.ts";
-import { antigravitySignInClass } from "../../../shared/antigravity-gate.ts";
 import type { ParsedBundle } from "../../../shared/bundle.ts";
 import {
   planBundleImport,
@@ -60,7 +59,6 @@ export function buildLocalState(
       loggedIn: status ? status.loggedIn : null,
       reason: status?.reason ?? null,
       installHint: status?.installHint ?? null,
-      ...(h.kind === "antigravity" ? { antigravitySignIn: antigravitySignInClass(h) } : {}),
     };
   });
   const models: Record<string, string[] | null> = {};
@@ -97,16 +95,7 @@ function graphWithIds(graph: PipelineGraph, idByKey: Map<string, string>): Pipel
   };
 }
 
-/** True when the plan binds an Agent to an Antigravity harness on a Google account. */
-function bindsGoogleAccountAntigravity(plan: BundleImportPlan): boolean {
-  const googleIds = new Set(
-    plan.localHarnesses.filter((h) => h.antigravitySignIn === "google-account").map((h) => h.id),
-  );
-  return plan.agents.some((a) => a.harnessId !== null && googleIds.has(a.harnessId));
-}
-
 export type BundleCommitOutcome =
-  | { kind: "person-only" }
   | { kind: "blocked"; plan: BundleImportPlan }
   | { kind: "changed"; plan: BundleImportPlan }
   | { kind: "ok"; result: BundleImportResponse };
@@ -115,9 +104,7 @@ export type BundleCommitOutcome =
  *  rows are re-read, the plan is rebuilt and, only when nothing blocks it, the
  *  harnesses are enabled, the Agents inserted, the graphs rewritten to the new
  *  ids and the Pipelines inserted. A blocked or changed plan returns before any
- *  write; a name clash (or any other throw) rolls every write back. With
- *  `personOnly` (the CLI token) a plan that binds an Agent to Antigravity on a
- *  Google account returns `person-only` before any write. */
+ *  write; a name clash (or any other throw) rolls every write back. */
 export const bundleOps = {
   "bundle.commitImport": defineOp({
     tx: true,
@@ -128,7 +115,6 @@ export const bundleOps = {
       expectedFingerprint: string | null,
       probes: ProbeData,
       knownModels: KnownModels,
-      personOnly: boolean,
     ): BundleCommitOutcome => {
       const { harnesses, agentProfiles, pipelines } = modules;
       const rows = withSyntheticBuiltins(harnesses.list(), (k) => harnesses.getByIdOrKind(k));
@@ -138,11 +124,6 @@ export const bundleOps = {
         buildLocalState(rows, profiles, pipelines.list().map((p) => p.name), probes, knownModels),
         options,
       );
-      // A CLI-token caller never creates an Agent that drives Antigravity on a
-      // Google account. Judged here, on the plan this transaction commits and
-      // before any write, so a harness changed since the caller looked (a
-      // deleted API-key binding falling back to the built-in row) can't slip by.
-      if (personOnly && bindsGoogleAccountAntigravity(plan)) return { kind: "person-only" };
       if (!plan.canImport) return { kind: "blocked", plan };
       if (expectedFingerprint !== null && plan.fingerprint !== expectedFingerprint) return { kind: "changed", plan };
 

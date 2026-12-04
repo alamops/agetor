@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import {
   AGENT_OPTIONS,
+  AUTO_ENABLE_KINDS,
   CATALOG_SCOPED_KINDS,
   CODE_PLAN_MODE,
   CURSOR_MODEL_SPECS,
@@ -18,14 +19,17 @@ import {
   MODEL_MIN_CLI_VERSION,
   PERMISSION_MODE_STATUS_PREFIX,
   defaultModeFor,
+  defaultModeForHarness,
   isInternalStatusSentinel,
   retainableEfforts,
   supportedEfforts,
   supportedModes,
   antigravityModelArg,
+  tightenedModeForHarnessMove,
   type AgentKind,
   type GlobalEvent,
 } from "./types.ts";
+import { ANTIGRAVITY_GOOGLE_DEFAULT_MODE } from "./antigravity-gate.ts";
 
 /* ── isInternalStatusSentinel ────────────────────────────────────────────── */
 
@@ -698,27 +702,43 @@ test("antigravity composes its default model and effort into the exact agy id", 
   expect(antigravityModelArg("gemini-4-neon", "low")).toBe("gemini-4-neon-low");
 });
 
-test("antigravity offers only Gemini models: no Claude or open-weights rows (Google-account limit, R4)", () => {
+test("antigravity's curated rows are Gemini families; the other models `agy models` lists come from discovery", () => {
   for (const m of AGENT_OPTIONS.antigravity.models) expect(m.id.startsWith("gemini-")).toBe(true);
 });
 
-test("antigravity modes: Accept edits first (the safe kind default), then Ask everything, Plan, Auto (sandboxed), Full access", () => {
+test("antigravity composes the curated Carbon and Hydrogen ids agy lists; Carbon has no xhigh", () => {
+  expect(antigravityModelArg("gemini-4-carbon", null)).toBe("gemini-4-carbon-high");
+  expect(antigravityModelArg("gemini-4-carbon", "medium")).toBe("gemini-4-carbon-medium");
+  expect(antigravityModelArg("gemini-4-carbon", "low")).toBe("gemini-4-carbon-low");
+  expect(antigravityModelArg("gemini-4-carbon", "xhigh")).toBe("gemini-4-carbon-high");
+  expect(antigravityModelArg("gemini-4-hydrogen", null)).toBe("gemini-4-hydrogen-high");
+  expect(antigravityModelArg("gemini-4-hydrogen", "xhigh")).toBe("gemini-4-hydrogen-xhigh");
+  expect(antigravityModelArg("gemini-4-hydrogen", "medium")).toBe("gemini-4-hydrogen-medium");
+  expect(antigravityModelArg("gemini-4-hydrogen", "low")).toBe("gemini-4-hydrogen-low");
+});
+
+test("antigravity modes: agy's auto first (the Google-account default), then Accept edits, Ask everything, Plan, Full access", () => {
   expect(AGENT_OPTIONS.antigravity.modes.map((m) => [m.id, m.label])).toEqual([
+    ["auto", "Auto (sandboxed)"],
     ["ask", "Accept edits"],
     ["askAll", "Ask everything"],
     ["plan", "Plan only"],
-    ["auto", "Auto (sandboxed)"],
     ["yolo", "Full access"],
   ]);
-  expect(CODE_PLAN_MODE.antigravity).toEqual({ code: "ask", plan: "plan" });
+  expect(AGENT_OPTIONS.antigravity.modes[0]?.id).toBe(ANTIGRAVITY_GOOGLE_DEFAULT_MODE);
+  expect(CODE_PLAN_MODE.antigravity).toEqual({ code: ANTIGRAVITY_GOOGLE_DEFAULT_MODE, plan: "plan" });
+  // No mode is reserved for a key account.
+  for (const m of AGENT_OPTIONS.antigravity.modes) expect(m.hint).not.toMatch(/API key|Enterprise/i);
 });
 
-test("antigravity no longer offers the deprecated 3.7 Flash rows (migration 066), 5 grouped curated Gemini families", () => {
+test("antigravity no longer offers the deprecated 3.7 Flash rows (migration 066), 7 grouped curated Gemini families", () => {
   const ids = AGENT_OPTIONS.antigravity.models.map((m) => m.id);
   for (const id of ids) expect(id.startsWith("gemini-3.7-flash")).toBe(false);
   expect(ids).toEqual([
     "gemini-4-neon",
     "gemini-4-argon",
+    "gemini-4-carbon",
+    "gemini-4-hydrogen",
     "gemini-3.8-flash",
     "gemini-3.6-flash",
     "gemini-3.1-pro",
@@ -733,6 +753,8 @@ test("MODEL_EFFORT_SUPPORT.antigravity keys exactly match the antigravity curate
   expect(effortKeys.size).toBe(catalogIds.size);
   expect(MODEL_EFFORT_SUPPORT.antigravity["gemini-4-neon"]).toEqual(["xhigh", "high", "medium", "low"]);
   expect(MODEL_EFFORT_SUPPORT.antigravity["gemini-4-argon"]).toEqual(["high", "medium", "low"]);
+  expect(MODEL_EFFORT_SUPPORT.antigravity["gemini-4-carbon"]).toEqual(["high", "medium", "low"]);
+  expect(MODEL_EFFORT_SUPPORT.antigravity["gemini-4-hydrogen"]).toEqual(["xhigh", "high", "medium", "low"]);
   expect(MODEL_EFFORT_SUPPORT.antigravity["gemini-3.8-flash"]).toEqual(["high", "medium", "low"]);
   expect(MODEL_EFFORT_SUPPORT.antigravity["gemini-3.1-pro"]).toEqual(["high", "low"]);
   expect(MODEL_EFFORT_SUPPORT.antigravity["gpt-oss-120b"]).toBeUndefined();
@@ -744,11 +766,15 @@ test("antigravity Gemini 4 Argon hint notes AI Ultra / Gemini Enterprise eligibi
   expect(argon?.hint).toContain("AI Ultra");
 });
 
+test("the built-in antigravity row is one of the kinds turned on once its CLI is found", () => {
+  expect(AUTO_ENABLE_KINDS.has("antigravity")).toBe(true);
+});
+
 /* ── defaultModeFor (docs/plans/fx-recovery-follow-ups.md §3.6) ─────────── */
 
-test("defaultModeFor: auto for every AgentKind except fx (yolo, Full access) and antigravity (ask, Accept edits: the safe one)", () => {
+test("defaultModeFor: auto for every AgentKind except fx (yolo, Full access)", () => {
   for (const kind of KINDS) {
-    expect(defaultModeFor(kind)).toBe(kind === "fx" ? "yolo" : kind === "antigravity" ? "ask" : "auto");
+    expect(defaultModeFor(kind)).toBe(kind === "fx" ? "yolo" : "auto");
   }
   // Explicit, non-loop pins so a future kind added to the union can't
   // silently change fx's own expectation without this test noticing.
@@ -757,8 +783,73 @@ test("defaultModeFor: auto for every AgentKind except fx (yolo, Full access) and
   expect(defaultModeFor("cursor")).toBe("auto");
   expect(defaultModeFor("gemini")).toBe("auto");
   expect(defaultModeFor("fx")).toBe("yolo");
-  expect(defaultModeFor("antigravity")).toBe("ask");
+  expect(defaultModeFor("antigravity")).toBe("auto");
   expect(defaultModeFor("opencode")).toBe("auto");
+});
+
+test("defaultModeForHarness: antigravity follows the sign-in class, every other kind its kind default", () => {
+  const h = (kind: AgentKind, home: string | null = null, env: Record<string, string> = {}) => ({ kind, home, env });
+  expect(defaultModeForHarness(h("antigravity"))).toBe(ANTIGRAVITY_GOOGLE_DEFAULT_MODE);
+  // The built-in row stays a Google account whatever its env holds.
+  expect(defaultModeForHarness(h("antigravity", null, { GEMINI_API_KEY: "k" }))).toBe("auto");
+  expect(defaultModeForHarness(h("antigravity", "/tmp/agy-home"))).toBe("auto");
+  expect(defaultModeForHarness(h("antigravity", "/tmp/agy-home", { GEMINI_API_KEY: "k" }))).toBe("yolo");
+  expect(defaultModeForHarness(h("antigravity", "/tmp/agy-home", { AGY_ADC_AUTH: "true" }))).toBe("yolo");
+  expect(defaultModeForHarness(h("codex"))).toBe("auto");
+  expect(defaultModeForHarness(h("fx"))).toBe("yolo");
+  // Another kind's env never moves its default.
+  expect(defaultModeForHarness(h("codex", "/tmp/codex-home", { GEMINI_API_KEY: "k" }))).toBe("auto");
+});
+
+/* ── tightenedModeForHarnessMove (docs/architecture/harness-antigravity.md) ── */
+
+// A stored `yolo` that was only the old harness's default must not follow onto
+// an Antigravity account whose default asks. Each refusing row below has every
+// other input set so the rule would fire without the one condition it names.
+test("tightenedModeForHarnessMove: each condition of the decision table, isolated", () => {
+  type Row = { kind: AgentKind; home: string | null; env: Record<string, string> };
+  const h = (kind: AgentKind, home: string | null = null, env: Record<string, string> = {}): Row => ({ kind, home, env });
+  const google = h("antigravity");
+  const google2 = h("antigravity", "/tmp/agy-google-2");
+  const key = h("antigravity", "/tmp/agy-key", { GEMINI_API_KEY: "k" });
+  const ent = h("antigravity", "/tmp/agy-ent", { AGY_ADC_AUTH: "true" });
+  const rows: [what: string, mode: string | null, from: Row, to: Row, want: string | null][] = [
+    // Fires: the stored `yolo` was the old account's (or kind's) default.
+    ["key → Google", "yolo", key, google, "auto"],
+    ["Enterprise → Google", "yolo", ent, google, "auto"],
+    ["fx → Google", "yolo", h("fx"), google, "auto"],
+    ["key → a Google account with its own home", "yolo", key, google2, "auto"],
+    // Only `yolo` moves: from a yolo-default account onto one that asks.
+    ["a stored ask is the user's pick", "ask", key, google, null],
+    ["a stored askAll is the user's pick", "askAll", key, google, null],
+    ["a stored plan is the user's pick", "plan", key, google, null],
+    ["a stored auto is the user's pick", "auto", key, google, null],
+    ["an unset mode stays unset", null, key, google, null],
+    // Only onto an Antigravity account: the destination's default asks too.
+    ["key → claude-code", "yolo", key, h("claude-code"), null],
+    ["fx → codex", "yolo", h("fx"), h("codex"), null],
+    // Only when `yolo` was the old default: a Google account's `yolo` was picked.
+    ["Google → another Google account", "yolo", google, google2, null],
+    ["claude-code → Google", "yolo", h("claude-code"), google, null],
+    // Never raised: a destination whose own default is `yolo` keeps it.
+    ["key → Enterprise", "yolo", key, ent, null],
+    ["fx → key", "yolo", h("fx"), key, null],
+  ];
+  for (const [what, mode, from, to, want] of rows) {
+    expect({ what, got: tightenedModeForHarnessMove(mode, from, to) }).toEqual({ what, got: want });
+  }
+
+  // Over every pair and mode, it only ever tightens to the destination default.
+  const all = [google, google2, key, ent, h("fx"), h("claude-code"), h("codex")];
+  for (const mode of ["ask", "askAll", "plan", "auto", "yolo", null]) {
+    for (const from of all) {
+      for (const to of all) {
+        const got = tightenedModeForHarnessMove(mode, from, to);
+        if (got !== null) expect([got, got === defaultModeForHarness(to)]).toEqual([got, true]);
+        expect(got).not.toBe("yolo");
+      }
+    }
+  }
 });
 
 test("defaultModeFor: always equals AGENT_OPTIONS[kind].modes[0].id — the single source of truth it's defined against", () => {

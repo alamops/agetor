@@ -137,6 +137,20 @@ test("pipelineLogsHint: lists every step task's title + short id", async () => {
   expect(hint).toContain("Bug fix flow · Fix (step-tas");
 });
 
+test("pipelineLogsHint: helper tasks are listed apart from the steps", async () => {
+  const client = {
+    getPipelineRun: async () => ({
+      task: { id: "parent-1" },
+      steps: [
+        { id: "step-task-1", title: "Flow · Build" },
+        { id: "helper-task-1", title: "Flow · Build · Reviewer", helperOfTaskId: "step-task-1" },
+      ],
+    }),
+  } as unknown as AgetorClient;
+  const hint = await pipelineLogsHint(client, { id: "parent-1" } as unknown as Task);
+  expect(hint).toContain("steps: Flow · Build (step-tas); helpers: Flow · Build · Reviewer (helper-t)");
+});
+
 test("pipelineLogsHint: no step tasks yet -> 'none yet'", async () => {
   const client = {
     getPipelineRun: async () => ({ task: { id: "parent-1" }, steps: [] }),

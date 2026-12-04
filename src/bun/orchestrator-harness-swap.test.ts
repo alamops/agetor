@@ -116,10 +116,10 @@ function makeTask(agent: string, prompt: string, extra: Partial<Task> = {}): Tas
   return db.tasks.get(id)!;
 }
 
-async function waitFor(fn: () => boolean, ms = 5000): Promise<void> {
+async function waitFor(fn: () => boolean | Promise<boolean>, ms = 5000): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
-    if (fn()) return;
+    if (await fn()) return;
     await Bun.sleep(15);
   }
 }
@@ -1184,6 +1184,45 @@ describe("harness-stack swap", () => {
     expect(userBubbles).toHaveLength(1);
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
+
+  // The card moves to `blocked` before the retry is armed: whoever reacts to
+  // that event must still be told the task may continue.
+  test("an exhausted task still counts as continuing when its card turns blocked", async () => {
+    const idA = `undecided-a-${seq}`;
+    const idB = `undecided-b-${seq}`;
+    alias(idA, home(idA));
+    alias(idB, home(idB));
+    const stack = await stacks.harnessStacks.create({ label: "undecided", kind: "claude-code", members: [idA, idB] });
+    await stacks.harnessStacks.setLimitState(idB, {
+      reason: "quota",
+      resetAtMs: Date.now() + 120_000,
+      message: "usage limit",
+      source: "claude-pane",
+    });
+    const task = makeTask(idA, `limit ${FAKE_CLAUDE_LIMIT_PROMPT_MARKER}`);
+    let atBlocked: Promise<boolean> | null = null;
+    const unsubscribe = orch.subscribeGlobal((e: GlobalEvent) => {
+      if (e.kind === "column" && e.taskId === task.id && e.column === "blocked") {
+        atBlocked ??= orch.mayContinueOnHarnessStack(task.id);
+      }
+    });
+    try {
+      expect(await orch.startTask(task.id)).toHaveProperty("runId");
+      await waitFor(() => atBlocked !== null);
+      expect(await atBlocked!).toBe(true);
+      await waitFor(() => (db.tasks.get(task.id)!.harnessState?.allExhausted?.nextAttemptAt ?? 0) > 0);
+      expect(await orch.mayContinueOnHarnessStack(task.id)).toBe(true);
+      await orch.cancelHarnessRetryForTask(task.id);
+      // The settlement may still be closing its window.
+      await waitFor(async () => !await orch.mayContinueOnHarnessStack(task.id));
+      expect(await orch.mayContinueOnHarnessStack(task.id)).toBe(false);
+    } finally {
+      unsubscribe();
+      failover.cancelAutoRetry(task.id);
+      await stacks.harnessStacks.clearLimitState(idB);
+      await stacks.harnessStacks.delete(stack.id);
+    }
+  }, 15_000);
 
   test("a pending all-exhausted retry is reported and can be cancelled before it fires", async () => {
     const idA = `pending-a-${seq}`;

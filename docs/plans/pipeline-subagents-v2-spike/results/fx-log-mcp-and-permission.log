@@ -1,0 +1,15 @@
+1796230815831 [mcp] ACP profile MCP servers requested count=0
+1796230836611 [mcp] ACP profile MCP servers requested count=0
+1796230836727 [mcp] advertised always-loaded MCP tools count=1
+1796230839824 [tool] event=returned_tool_call turn_id=1 step_id=1 call_id=chatcmpl-tool-a544904414dd19bd tool_name=mcp_pipeline_ping args_bytes=2 args_preview=<object_fields=0>
+1796230839825 [tool] event=tool_call turn_id=1 step_id=1 call_id=chatcmpl-tool-a544904414dd19bd name=mcp_pipeline_ping
+1796230839825 [permission] event=before_permission_wait turn_id=1 step_id=1 call_id=chatcmpl-tool-a544904414dd19bd tool_name=mcp_pipeline_ping permission_mode=yolo local_grants=0 outside_workspace=not_path
+1796230839826 [permission] event=permission_requested turn_id=1 step_id=1 call_id=chatcmpl-tool-a544904414dd19bd tool_name=mcp_pipeline_ping permission_mode=yolo outside_workspace=not_path
+1796230839826 [permission] event=after_permission_decision turn_id=1 step_id=1 call_id=chatcmpl-tool-a544904414dd19bd tool_name=mcp_pipeline_ping permission_mode=yolo decision=once approval_source=yolo outside_workspace=not_path
+1796230839826 [permission] event=permission_decision turn_id=1 step_id=1 call_id=chatcmpl-tool-a544904414dd19bd tool_name=mcp_pipeline_ping permission_mode=yolo decision=once approval_source=yolo outside_workspace=not_path
+1796230839826 [tool] event=before_tool_execution turn_id=1 step_id=1 call_id=chatcmpl-tool-a544904414dd19bd name=mcp_pipeline_ping
+1796230839826 [tool] event=execution_start turn_id=1 step_id=1 call_id=chatcmpl-tool-a544904414dd19bd name=mcp_pipeline_ping
+1796230839828 [tool] event=after_tool_execution turn_id=1 step_id=1 call_id=chatcmpl-tool-a544904414dd19bd name=mcp_pipeline_ping result_kind=model_output model_output_bytes=125
+1796230839828 [tool] event=execution_result turn_id=1 step_id=1 call_id=chatcmpl-tool-a544904414dd19bd name=mcp_pipeline_ping result_kind=model_output model_output_bytes=125
+1796230849775 [mcp] ACP profile MCP servers requested count=0
+1796230859283 [mcp] ACP profile MCP servers requested count=0

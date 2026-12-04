@@ -1,12 +1,12 @@
-// The HTTP boundary of the Antigravity compliance rules (docs/architecture/
-// harness-antigravity.md, security.md), against a real `Bun.serve` with both
-// tokens: the CLI token gets 403 `antigravity-person-only` on every route that
-// creates, starts, sends to or answers an Antigravity task on a Google-account
-// harness and the app token does not; an API-key harness opens the CLI path;
-// a blocked mode or model is a 400 for every caller; the CLI caller never reads
-// an env value; and a source scan pins the refusal into every such handler.
+// The HTTP boundary of Antigravity (docs/architecture/harness-antigravity.md,
+// security.md), against a real `Bun.serve` with both tokens and the `agy acp`
+// stub: the CLI token drives a Google-account harness like any other (create,
+// start, send, answer, profile writes, bundle import, the clone explainer and a
+// pipeline), every mode and model is accepted on every sign-in class, and the
+// secrets rules stay: the CLI caller never writes a key, changes a sign-in
+// class, reads an env value or takes a key-holding harness's shell env.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestDataDir } from "./test-data-dir.ts";
@@ -24,15 +24,24 @@ let mods: { db: typeof import("./db.ts"); interactions: typeof import("./interac
 let restoreHarnesses: () => void = () => {};
 
 const KEY_HOME = path.join(DATA_DIR, "key-home");
+const ENT_HOME = path.join(DATA_DIR, "ent-home");
+const GOOGLE2_HOME = path.join(DATA_DIR, "google-2-home");
 
-// The built-in row is started by the app-token cases below. They must reach the
-// stub `agy acp`, never a real `agy` signed in to a personal Google account
-// (src/test-preload.ts pins AGETOR_ANTIGRAVITY_BIN to a nonexistent path).
+/** One harness per sign-in class: the built-in row is the Google account. */
+const CLASSES = ["antigravity", "agy-key", "agy-ent"] as const;
+
+// Every turn started here must reach the stub `agy acp`, never a real `agy`
+// signed in to a personal Google account (src/test-preload.ts pins
+// AGETOR_ANTIGRAVITY_BIN to a nonexistent path).
 const STUB = path.resolve(import.meta.dir, "fixtures/antigravity/agy-acp-stub.ts");
 const WRAPPER = path.join(DATA_DIR, "agy");
 writeFileSync(WRAPPER, `#!/bin/sh\nexec "${process.execPath}" "${STUB}" "$@"\n`);
 chmodSync(WRAPPER, 0o755);
 let savedBin: string | undefined;
+let savedDriver: string | undefined;
+
+/** What the stub says at the end of an ordinary turn. */
+const STUB_REPLY = "Hello from the stub";
 
 async function call(
   token: string,
@@ -53,6 +62,28 @@ async function call(
     json = text;
   }
   return { status: res.status, json };
+}
+
+async function waitFor<T>(fn: () => T | null | undefined | false, what: string, timeoutMs = 10_000): Promise<T> {
+  const start = Date.now();
+  for (;;) {
+    const v = fn();
+    if (v) return v;
+    if (Date.now() - start > timeoutMs) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(15);
+  }
+}
+
+/** Wait for `runId` to settle as succeeded with the stub's reply in its events:
+ *  proof the turn reached an `agy acp` child, not only that a route said 200. */
+async function expectStubTurn(runId: string): Promise<void> {
+  const run = await waitFor(() => {
+    const r = mods.db.runs.get(runId);
+    return r && r.status !== "running" ? r : null;
+  }, `run ${runId} to settle`);
+  const text = mods.db.runs.events(runId).map((e) => e.data).join("\n");
+  expect({ status: run.status, text }).toMatchObject({ status: "succeeded" });
+  expect(text).toContain(STUB_REPLY);
 }
 
 function insertTask(id: string, agent: string, extra: Record<string, unknown> = {}): void {
@@ -91,7 +122,21 @@ function insertTask(id: string, agent: string, extra: Record<string, unknown> = 
   } as never);
 }
 
+function insertProfile(name: string, harness: string, model = "gemini-4-neon") {
+  return mods.db.agentProfiles.insert({
+    name, harness, model, effort: null, mode: null, speed: "off", maxMode: false, instructions: "", skills: [],
+  });
+}
+
+function freshDir(label: string): string {
+  return mkdtempSync(path.join(DATA_DIR, `${label}-`));
+}
+
 beforeAll(async () => {
+  // These tests drive the real ACP driver against the stub. `bun test` runs
+  // every file in one process, and another file may leave the fake driver on.
+  savedDriver = process.env.AGETOR_ANTIGRAVITY_DRIVER;
+  delete process.env.AGETOR_ANTIGRAVITY_DRIVER;
   savedBin = process.env.AGETOR_ANTIGRAVITY_BIN;
   process.env.AGETOR_ANTIGRAVITY_BIN = WRAPPER;
   const db = await import("./db.ts");
@@ -100,33 +145,31 @@ beforeAll(async () => {
   restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
   const { startApiServer } = await import("./server.ts");
   const { API_TOKEN, CLI_TOKEN } = await import("./api-config.ts");
+  // The pipeline rows below need the runner listening for settles, as the
+  // app's boot does.
+  (await import("./pipeline-runner.ts")).initPipelineRunner();
   master = API_TOKEN;
   cli = CLI_TOKEN;
   process.env.AGETOR_API_PORT = String(PORT);
   server = startApiServer() as unknown as typeof server;
   db.harnesses.setEnabled("antigravity", true);
   mkdirSync(KEY_HOME, { recursive: true });
+  mkdirSync(ENT_HOME, { recursive: true });
   db.harnesses.insert({ id: "agy-key", kind: "antigravity", label: "Antigravity key", home: KEY_HOME, env: { GEMINI_API_KEY: "sk-super-secret-1" } });
   db.harnesses.setEnabled("agy-key", true);
-  insertTask("agy-google", "antigravity");
-  insertTask("agy-keyed", "agy-key");
-  insertTask("codex-task", "codex");
-  db.runs.insert({
-    id: "agy-google-run", taskId: "agy-google", agent: "antigravity", status: "succeeded", startedAt: 1, endedAt: 2, exitCode: 0,
-    tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
-    antigravitySessionId: "stub-1",
-  });
-  db.runs.insert({
-    id: "agy-keyed-run", taskId: "agy-keyed", agent: "agy-key", status: "succeeded", startedAt: 1, endedAt: 2, exitCode: 0,
-    tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
-    antigravitySessionId: "stub-2",
-  });
+  db.harnesses.insert({ id: "agy-ent", kind: "antigravity", label: "Antigravity enterprise", home: ENT_HOME, env: { AGY_ADC_AUTH: "true" } });
+  db.harnesses.setEnabled("agy-ent", true);
+  // A second Google account: its own home, no key, so its default asks too.
+  mkdirSync(GOOGLE2_HOME, { recursive: true });
+  db.harnesses.insert({ id: "agy-google-2", kind: "antigravity", label: "Antigravity second Google", home: GOOGLE2_HOME, env: {} });
+  db.harnesses.setEnabled("agy-google-2", true);
 });
 
 afterAll(() => {
   server.stop(true);
   restoreHarnesses();
-  mods.db.db.run(`DELETE FROM harnesses WHERE id = 'agy-key'`);
+  mods.db.db.run(`DELETE FROM harnesses WHERE id IN ('agy-key', 'agy-ent', 'agy-google-2')`);
+  if (savedDriver !== undefined) process.env.AGETOR_ANTIGRAVITY_DRIVER = savedDriver;
   if (savedBin === undefined) delete process.env.AGETOR_ANTIGRAVITY_BIN;
   else process.env.AGETOR_ANTIGRAVITY_BIN = savedBin;
   if (savedPort === undefined) delete process.env.AGETOR_API_PORT;
@@ -134,220 +177,139 @@ afterAll(() => {
   rmTestDataDir(DATA_DIR);
 });
 
-describe("CLI token vs Google-account Antigravity (R2)", () => {
-  test("POST /tasks by agent: CLI 403, app passes; an API-key harness opens it to the CLI", async () => {
-    const body = (agent: string) => ({ title: "t", prompt: "p", agent, isolation: "none", workdir: tmpdir() });
-    const denied = await call(cli, "POST", "/tasks", body("antigravity"));
-    expect(denied.status).toBe(403);
-    expect(denied.json.code).toBe("antigravity-person-only");
-    expect((await call(master, "POST", "/tasks", body("antigravity"))).status).toBe(200);
-    expect((await call(cli, "POST", "/tasks", body("agy-key"))).status).toBe(200);
-    expect((await call(cli, "POST", "/tasks", body("codex"))).status).toBe(200);
-  });
+describe("the CLI token drives a Google-account Antigravity harness", () => {
+  test("POST /tasks by agent and by agent profile (padded ids included)", async () => {
+    const base = { title: "t", prompt: "p", isolation: "none", workdir: tmpdir() };
+    const byAgent = await call(cli, "POST", "/tasks", { ...base, agent: "antigravity" });
+    expect(byAgent.status).toBe(200);
+    expect(mods.db.tasks.get(byAgent.json.id)!.agent).toBe("antigravity");
 
-  test("POST /tasks by agent profile", async () => {
-    const p = mods.db.agentProfiles.insert({
-      name: "agy-google-profile", harness: "antigravity", model: "gemini-4-neon", effort: "high", mode: null,
-      speed: "off", maxMode: false, instructions: "", skills: [],
-    });
-    const denied = await call(cli, "POST", "/tasks", { title: "t", prompt: "p", agentProfileId: p.id, isolation: "none", workdir: tmpdir() });
-    expect(denied.status).toBe(403);
-    expect(denied.json.code).toBe("antigravity-person-only");
-    // `createTask` trims the id before it resolves; the refusal must judge the
-    // same profile, or padding walks past it and still binds.
-    for (const padded of [` ${p.id}`, `${p.id} `, `\t${p.id}\n`]) {
-      const r = await call(cli, "POST", "/tasks", { title: "t", prompt: "p", agentProfileId: padded, isolation: "none", workdir: tmpdir() });
-      expect(r.status).toBe(403);
-      expect(r.json.code).toBe("antigravity-person-only");
+    const p = insertProfile("agy-google-profile", "antigravity");
+    for (const id of [p.id, ` ${p.id}`, `\t${p.id}\n`]) {
+      const byProfile = await call(cli, "POST", "/tasks", { ...base, agentProfileId: id });
+      expect(byProfile.status).toBe(200);
+      expect(mods.db.tasks.get(byProfile.json.id)!.agent).toBe("antigravity");
     }
-    // A blank id is "no profile": it falls through to the `agent` check.
-    expect((await call(cli, "POST", "/tasks", { title: "t", prompt: "p", agent: "codex", agentProfileId: "  ", isolation: "none", workdir: tmpdir() })).status).toBe(200);
   });
 
-  test("PATCH /tasks/:id that moves a task onto Google-account Antigravity: CLI 403, app 200; other CLI edits stay allowed", async () => {
-    insertTask("patch-target", "codex");
-    expect((await call(cli, "PATCH", "/tasks/patch-target", { agent: "antigravity" })).json.code).toBe("antigravity-person-only");
-    expect((await call(cli, "PATCH", "/tasks/patch-target", { agent: "antigravity" })).status).toBe(403);
-    expect((await call(master, "PATCH", "/tasks/patch-target", { agent: "antigravity", model: "gemini-4-neon" })).status).toBe(200);
-    // Already on it: a title edit by the CLI is an agent-written task edit (allowed).
-    expect((await call(cli, "PATCH", "/tasks/patch-target", { title: "renamed" })).status).toBe(200);
-  });
-
-  test("POST /tasks/:id/start: CLI 403 on a Google task, not on an API-key or non-Antigravity one; the app is never 403", async () => {
-    const denied = await call(cli, "POST", "/tasks/agy-google/start");
-    expect(denied.status).toBe(403);
-    expect(denied.json.code).toBe("antigravity-person-only");
-    expect((await call(master, "POST", "/tasks/agy-google/start")).status).not.toBe(403);
-    expect((await call(cli, "POST", "/tasks/agy-keyed/start")).status).not.toBe(403);
-    expect((await call(cli, "POST", "/tasks/codex-task/start")).status).not.toBe(403);
-  });
-
-  test("POST /tasks/:id/start judges the harness the start will use: a never-run task bound to a profile that now sits on Google Antigravity", async () => {
-    // The row still says `codex`; the live profile (moved by a PATCH) says
-    // Antigravity, and startTaskInner copies that down before it spawns.
-    const p = mods.db.agentProfiles.insert({
-      name: "agy-moved-profile", harness: "antigravity", model: "gemini-4-neon", effort: "high", mode: null,
-      speed: "off", maxMode: false, instructions: "", skills: [],
+  test("create, start, answer a permission card and send a follow-up: each turn runs on the stub", async () => {
+    const created = await call(cli, "POST", "/tasks", {
+      title: "agy cli flow", prompt: "__stub_permission__ go", agent: "antigravity", isolation: "none", workdir: freshDir("flow"),
     });
-    insertTask("agy-bound-never-run", "codex", { agentProfileId: p.id });
-    const denied = await call(cli, "POST", "/tasks/agy-bound-never-run/start");
-    expect(denied.status).toBe(403);
-    expect(denied.json.code).toBe("antigravity-person-only");
-    // A task that already ran keeps its snapshot: the row's own agent decides.
-    insertTask("agy-bound-ran", "codex", { agentProfileId: p.id });
+    expect(created.status).toBe(200);
+    const taskId = created.json.id as string;
+
+    const started = await call(cli, "POST", `/tasks/${taskId}/start`);
+    expect(started.status).toBe(200);
+    const runId = started.json.runId as string;
+
+    const card = await waitFor(
+      () => mods.interactions.listPendingForTask(taskId).find((r) => mods.interactions.findFxPermissionById(r.id) !== null),
+      "the permission card",
+    );
+    const answered = await call(cli, "POST", `/fx-permissions/${card.id}/answer`, { optionId: "allow_once" });
+    expect(answered.status).toBe(200);
+    expect(answered.json.ok).toBe(true);
+    expect(mods.interactions.findFxPermissionById(card.id)).toBeNull();
+    await expectStubTurn(runId);
+
+    const sent = await call(cli, "POST", `/runs/${runId}/input`, { line: "and again" });
+    expect(sent.status).toBe(200);
+    expect(sent.json.delivered).toBe(true);
+    expect(sent.json.runId).not.toBe(runId);
+    await expectStubTurn(sent.json.runId);
+  });
+
+  test("POST /tasks/:id/start on a never-run task bound to a profile that now sits on Google Antigravity runs there", async () => {
+    // The row still says `codex`; the live profile says Antigravity, and the
+    // start copies that down before it spawns.
+    const p = insertProfile("agy-moved-profile", "antigravity");
+    insertTask("agy-bound-never-run", "codex", { agentProfileId: p.id, workdir: freshDir("bound") });
+    const started = await call(cli, "POST", "/tasks/agy-bound-never-run/start");
+    expect(started.status).toBe(200);
+    expect(mods.db.runs.get(started.json.runId)!.agent).toBe("antigravity");
+    await expectStubTurn(started.json.runId);
+  });
+
+  test("POST /ask-questions/:id/answer", async () => {
+    insertTask("agy-ask", "antigravity");
     mods.db.runs.insert({
-      id: "agy-bound-ran-run", taskId: "agy-bound-ran", agent: "codex", status: "succeeded", startedAt: 1, endedAt: 2, exitCode: 0,
+      id: "agy-ask-run", taskId: "agy-ask", agent: "antigravity", status: "succeeded", startedAt: 1, endedAt: 2, exitCode: 0,
       tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
-      antigravitySessionId: null,
+      antigravitySessionId: "stub-1",
     });
-    expect((await call(cli, "POST", "/tasks/agy-bound-ran/start")).status).not.toBe(403);
-  });
-
-  test("agent profiles: the CLI token can't create, copy or move a profile onto a Google-account harness; a person can, and key accounts stay open", async () => {
-    const body = { name: "agy-cli-profile", harness: "antigravity", model: "gemini-4-neon", mode: "ask", instructions: "" };
-    const created = await call(cli, "POST", "/agent-profiles", body);
-    expect(created.status).toBe(403);
-    expect(created.json.code).toBe("antigravity-person-only");
-    expect((await call(cli, "POST", "/agent-profiles", { ...body, name: "agy-cli-key-profile", harness: "agy-key" })).status).toBe(200);
-
-    const codexProfile = await call(master, "POST", "/agent-profiles", { name: "cli-move-me", harness: "codex", model: "gpt-5.2", instructions: "" });
-    expect(codexProfile.status).toBe(200);
-    const moved = await call(cli, "PATCH", `/agent-profiles/${codexProfile.json.id}`, { harness: "antigravity", model: "gemini-4-neon", mode: "ask" });
-    expect(moved.status).toBe(403);
-    expect(moved.json.code).toBe("antigravity-person-only");
-    expect((await call(cli, "PATCH", `/agent-profiles/${codexProfile.json.id}`, { instructions: "still allowed" })).status).toBe(200);
-    expect((await call(master, "PATCH", `/agent-profiles/${codexProfile.json.id}`, { harness: "antigravity", model: "gemini-4-neon", mode: "ask" })).status).toBe(200);
-
-    // Already on it: other CLI edits stay allowed, a copy is a new profile (a person's call).
-    expect((await call(cli, "PATCH", `/agent-profiles/${codexProfile.json.id}`, { instructions: "edited" })).status).toBe(200);
-    const copy = await call(cli, "POST", `/agent-profiles/${codexProfile.json.id}/duplicate`, { name: "agy-copy" });
-    expect(copy.status).toBe(403);
-    expect(copy.json.code).toBe("antigravity-person-only");
-    expect((await call(master, "POST", `/agent-profiles/${codexProfile.json.id}/duplicate`, { name: "agy-copy-app" })).status).toBe(201);
-  });
-
-  test("POST /bundle/import: the CLI token can't commit an Agent bound to Google-account Antigravity; the preview, the app and key accounts stay open", async () => {
-    const mk = (name: string, harness: string, model: string) =>
-      mods.db.agentProfiles.insert({ name, harness, model, effort: null, mode: null, speed: "off", maxMode: false, instructions: "", skills: [] });
-    const google = mk("bundle-agy-google", "antigravity", "gemini-4-neon");
-    const keyed = mk("bundle-agy-key", "agy-key", "gemini-4-neon");
-    const plain = mk("bundle-codex", "codex", "gpt-5.2");
-    const exportText = async (ids: string[]): Promise<string> => {
-      const r = await call(master, "POST", "/bundle/export", { agentIds: ids });
-      expect(r.status).toBe(200);
-      return r.json.text as string;
-    };
-    const googleText = await exportText([google.id]);
-    const mixedText = await exportText([plain.id, google.id]);
-    const countProfiles = () => mods.db.agentProfiles.list().length;
-
-    const before = countProfiles();
-    for (const text of [googleText, mixedText]) {
-      const denied = await call(cli, "POST", "/bundle/import", { text });
-      expect(denied.status).toBe(403);
-      expect(denied.json.code).toBe("antigravity-person-only");
-    }
-    // All-or-nothing: the refusal wrote nothing, not even the codex Agent in the mixed file.
-    expect(countProfiles()).toBe(before);
-
-    // A preview writes nothing, so the CLI may plan it.
-    expect((await call(cli, "POST", "/bundle/import/preview", { text: googleText })).status).toBe(200);
-    // A file for a harness that isn't on this machine falls back to the built-in
-    // Antigravity row (a Google account): judged on the plan, not the file's id.
-    const renamed = JSON.parse(googleText);
-    renamed.agents[0].harness.id = "agy-not-here";
-    expect((await call(cli, "POST", "/bundle/import", { text: JSON.stringify(renamed) })).status).toBe(403);
-
-    // Open paths: a non-Antigravity Agent and an API-key Agent for the CLI.
-    expect((await call(cli, "POST", "/bundle/import", { text: await exportText([plain.id]) })).status).toBe(201);
-    expect((await call(cli, "POST", "/bundle/import", { text: await exportText([keyed.id]) })).status).toBe(201);
-    // And the person (the app token) can import the Google-account one.
-    expect((await call(master, "POST", "/bundle/import", { text: googleText })).status).toBe(201);
-  });
-
-  // The CLI check runs inside the bundle.commitImport op, on the plan that
-  // transaction commits. A caller-side check on an earlier plan would miss a
-  // harness removed in between: the exact API-key binding then falls back to
-  // the built-in Google-account row.
-  test("bundle.commitImport op: personOnly is judged on the plan the transaction commits (a vanished key harness falls back to the Google account)", async () => {
-    const { op } = await import("./db-async.ts");
-    const { parseBundleText } = await import("../shared/bundle.ts");
-    mkdirSync(`${KEY_HOME}-race`, { recursive: true });
-    mods.db.harnesses.insert({ id: "agy-key-race", kind: "antigravity", label: "Race key", home: `${KEY_HOME}-race`, env: { GEMINI_API_KEY: "sk-race" } });
-    mods.db.harnesses.setEnabled("agy-key-race", true);
-    const profile = mods.db.agentProfiles.insert({
-      name: "bundle-race", harness: "agy-key-race", model: "gemini-4-neon", effort: null, mode: null, speed: "off", maxMode: false, instructions: "", skills: [],
-    });
-    const exported = await call(master, "POST", "/bundle/export", { agentIds: [profile.id] });
-    expect(exported.status).toBe(200);
-    const parsed = parseBundleText(exported.json.text as string);
-    expect(parsed.ok).toBe(true);
-    if (!parsed.ok) return;
-    mods.db.agentProfiles.delete(profile.id);
-    // The key harness disappears after the caller looked (the CLI's own DELETE /harnesses/:id).
-    mods.db.db.run(`DELETE FROM harnesses WHERE id = 'agy-key-race'`);
-
-    const options = { renames: {}, harnessOverrides: {} } as never;
-    const before = mods.db.agentProfiles.list().length;
-    const refused = await op("bundle.commitImport", [parsed.bundle, options, null, {}, {}, true]);
-    expect(refused.kind).toBe("person-only");
-    expect(mods.db.agentProfiles.list().length).toBe(before);
-    // The person is not held to it: the same op for the app caller imports.
-    const allowed = await op("bundle.commitImport", [parsed.bundle, options, null, {}, {}, false]);
-    expect(allowed.kind).toBe("ok");
-    expect(mods.db.agentProfiles.list().length).toBe(before + 1);
-  });
-
-  test("POST /runs/:id/input", async () => {
-    const denied = await call(cli, "POST", "/runs/agy-google-run/input", { line: "go" });
-    expect(denied.status).toBe(403);
-    expect(denied.json.code).toBe("antigravity-person-only");
-    expect((await call(master, "POST", "/runs/agy-google-run/input", { line: "go" })).status).not.toBe(403);
-    expect((await call(cli, "POST", "/runs/agy-keyed-run/input", { line: "go" })).status).not.toBe(403);
-  });
-
-  test("POST /ask-questions/:id/answer on a Google-account Antigravity task: CLI 403 (card stays pending); the app answers it, and the CLI answers a key-account card", async () => {
-    // The refusal is keyed to the card's task, before the per-source dispatch,
-    // so whatever card the task holds is a person's to answer.
     const field = { key: "q1", question: "Which?", multiple: false, custom: false, options: [{ value: "a", label: "A" }] };
-    const register = (taskId: string, runId: string, formId: string) =>
-      mods.interactions.registerOpencodeAskQuestions({ taskId, runId, sessionId: "ses_x", formId, fields: [field] });
-    const google = register("agy-google", "agy-google-run", "form-google");
-    const denied = await call(cli, "POST", `/ask-questions/${google.id}/answer`, { skip: true });
-    expect(denied.status).toBe(403);
-    expect(denied.json.code).toBe("antigravity-person-only");
-    expect(mods.interactions.getAskQuestionsById(google.id)).not.toBeNull();
-    const byApp = await call(master, "POST", `/ask-questions/${google.id}/answer`, { skip: true });
-    expect(byApp.status).toBe(200);
-    expect(byApp.json.ok).toBe(true);
-    expect(await google.answer).toEqual({ outcome: "skipped" });
-
-    const keyed = register("agy-keyed", "agy-keyed-run", "form-keyed");
-    const byCli = await call(cli, "POST", `/ask-questions/${keyed.id}/answer`, { skip: true });
+    const card = mods.interactions.registerOpencodeAskQuestions({
+      taskId: "agy-ask", runId: "agy-ask-run", sessionId: "ses_x", formId: "form-google", fields: [field],
+    });
+    const byCli = await call(cli, "POST", `/ask-questions/${card.id}/answer`, { skip: true });
     expect(byCli.status).toBe(200);
     expect(byCli.json.ok).toBe(true);
-    expect(await keyed.answer).toEqual({ outcome: "skipped" });
+    expect(await card.answer).toEqual({ outcome: "skipped" });
+
+    // The card is gone now: a second Skip is not an invalid request.
+    const late = await call(cli, "POST", `/ask-questions/${card.id}/answer`, { skip: true });
+    expect(late.status).toBe(200);
+    expect(late.json.ok).toBe(false);
   });
 
-  test("PATCH /tasks/:id can't bind a task to a Google-account profile through agentProfileId (server-managed: the patch filter and the store both drop it)", async () => {
-    const p = mods.db.agentProfiles.insert({
-      name: "agy-patch-bind", harness: "antigravity", model: "gemini-4-neon", effort: "high", mode: null,
-      speed: "off", maxMode: false, instructions: "", skills: [],
+  test("agent profiles: create, move onto it with PATCH, and duplicate", async () => {
+    const created = await call(cli, "POST", "/agent-profiles", {
+      name: "agy-cli-profile", harness: "antigravity", model: "gemini-4-neon", instructions: "",
     });
-    insertTask("patch-bind-target", "codex");
-    const r = await call(cli, "PATCH", "/tasks/patch-bind-target", { agentProfileId: p.id, title: "bind attempt" });
-    expect(r.status).toBe(200);
-    const after = mods.db.tasks.get("patch-bind-target")!;
-    expect(after.title).toBe("bind attempt");
-    expect(after.agentProfileId ?? null).toBeNull();
-    expect(after.agent).toBe("codex");
-    // And the start the CLI could then ask for still runs on codex, not the profile's harness.
-    expect((await call(cli, "POST", "/tasks/patch-bind-target/start")).status).not.toBe(403);
+    expect(created.status).toBe(200);
+    expect(created.json.harness).toBe("antigravity");
+
+    const codex = await call(cli, "POST", "/agent-profiles", { name: "cli-move-me", harness: "codex", model: "gpt-5.2", instructions: "" });
+    expect(codex.status).toBe(200);
+    const moved = await call(cli, "PATCH", `/agent-profiles/${codex.json.id}`, { harness: "antigravity", model: "gemini-4-neon" });
+    expect(moved.status).toBe(200);
+    expect(moved.json.harness).toBe("antigravity");
+
+    const copy = await call(cli, "POST", `/agent-profiles/${codex.json.id}/duplicate`, { name: "agy-copy" });
+    expect(copy.status).toBe(201);
+    expect(copy.json.profile.harness).toBe("antigravity");
   });
 
-  test("POST /projects/clone with the explainer: the CLI token clones but gets no Google-account Antigravity explainer task (eli5Code); the app gets one", async () => {
-    const source = path.join(DATA_DIR, "clone-source");
-    mkdirSync(source, { recursive: true });
+  test("PATCH /tasks/:id moves a task onto it", async () => {
+    insertTask("patch-target", "codex");
+    const moved = await call(cli, "PATCH", "/tasks/patch-target", { agent: "antigravity" });
+    expect(moved.status).toBe(200);
+    expect(mods.db.tasks.get("patch-target")!.agent).toBe("antigravity");
+  });
+
+  test("POST /bundle/import of a pipeline whose step runs on it, with no warning about the account", async () => {
+    const { newStep } = await import("../shared/pipeline.ts");
+    const profile = insertProfile("bundle-agy-google", "antigravity");
+    const step = newStep({ name: "A", agentProfileId: profile.id, instructions: "Do A." } as Parameters<typeof newStep>[0]);
+    const pipeline = mods.db.pipelines.insert({
+      name: "bundle-agy-pipeline", graph: { steps: [step], edges: [], startStepId: step.id }, maxSteps: 25,
+    });
+    const exported = await call(cli, "POST", "/bundle/export", { pipelineIds: [pipeline.id] });
+    expect(exported.status).toBe(200);
+    const text = exported.json.text as string;
+
+    const preview = await call(cli, "POST", "/bundle/import/preview", { text });
+    expect(preview.status).toBe(200);
+    expect(preview.json.agents.map((a: { harnessId: string }) => a.harnessId)).toEqual(["antigravity"]);
+    expect(preview.json.warnings.map((w: { code: string }) => w.code).filter((c: string) => c.includes("antigravity"))).toEqual([]);
+
+    const imported = await call(cli, "POST", "/bundle/import", { text });
+    expect(imported.status).toBe(201);
+    expect(imported.json.agents.map((a: { harness: string }) => a.harness)).toEqual(["antigravity"]);
+    expect(imported.json.pipelines).toHaveLength(1);
+
+    // A file for an account this machine doesn't have falls back to the
+    // built-in row, and that binding imports too.
+    const renamed = JSON.parse(text);
+    renamed.agents[0].harness.id = "agy-not-here";
+    const fallback = await call(cli, "POST", "/bundle/import", { text: JSON.stringify(renamed) });
+    expect(fallback.status).toBe(201);
+    expect(fallback.json.agents.map((a: { harness: string }) => a.harness)).toEqual(["antigravity"]);
+  });
+
+  test("POST /projects/clone with the explainer on it creates and starts the explainer task", async () => {
+    const source = freshDir("clone-source");
     const git = (...args: string[]) => {
       const r = Bun.spawnSync(["git", ...args], { cwd: source });
       if (r.exitCode !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr.toString()}`);
@@ -361,130 +323,229 @@ describe("CLI token vs Google-account Antigravity (R2)", () => {
     const savedOverride = process.env.AGETOR_CLONE_SOURCE_OVERRIDE;
     process.env.AGETOR_CLONE_SOURCE_OVERRIDE = source;
     try {
-      const tasksBefore = mods.db.tasks.list().length;
-      const byCli = await call(cli, "POST", "/projects/clone", {
+      const cloned = await call(cli, "POST", "/projects/clone", {
         url: "someowner/agy-cli-clone", dest: path.join(DATA_DIR, "clone-cli"), eli5: true, agent: "antigravity",
       });
-      expect(byCli.status).toBe(200);
-      expect(byCli.json.project).toBeTruthy();
-      expect(byCli.json.eli5TaskId).toBeNull();
-      expect(byCli.json.eli5Code).toBe("antigravity-person-only");
-      expect(byCli.json.eli5Error).toContain("can only be driven by a person");
-      // The clone itself landed; only the explainer was refused, and no task row exists for it.
+      expect(cloned.status).toBe(200);
       expect(readFileSync(path.join(DATA_DIR, "clone-cli", "README.md"), "utf8")).toContain("fixture");
-      expect(mods.db.tasks.list().length).toBe(tasksBefore);
-
-      const byApp = await call(master, "POST", "/projects/clone", {
-        url: "someowner/agy-app-clone", dest: path.join(DATA_DIR, "clone-app"), eli5: true, agent: "antigravity",
-      });
-      expect(byApp.status).toBe(200);
-      expect(byApp.json.eli5Code).toBeUndefined();
-      expect(byApp.json.eli5TaskId).toBeTruthy();
-      expect(mods.db.tasks.get(byApp.json.eli5TaskId)!.agent).toBe("antigravity");
+      expect(cloned.json.eli5Error).toBeNull();
+      expect(cloned.json.eli5TaskId).toBeTruthy();
+      const task = mods.db.tasks.get(cloned.json.eli5TaskId)!;
+      expect(task.agent).toBe("antigravity");
+      await expectStubTurn(mods.db.runs.listForTask(task.id)[0]!.id);
     } finally {
       if (savedOverride === undefined) delete process.env.AGETOR_CLONE_SOURCE_OVERRIDE;
       else process.env.AGETOR_CLONE_SOURCE_OVERRIDE = savedOverride;
     }
   });
 
-  test("POST /fx-permissions/:id/answer on an Antigravity card: CLI 403 (card stays pending), app answers it", async () => {
-    const card = mods.interactions.registerFxPermission({
-      taskId: "agy-google", runId: "agy-google-run", toolCall: { toolCallId: "t", title: "Run ls" },
-      options: [{ optionId: "allow_once", name: "Allow once" }, { optionId: "reject_once", name: "Reject" }],
-      mode: "askAll", harness: "antigravity",
-    });
-    const denied = await call(cli, "POST", `/fx-permissions/${card.id}/answer`, { optionId: "allow_once" });
-    expect(denied.status).toBe(403);
-    expect(denied.json.code).toBe("antigravity-person-only");
-    expect(mods.interactions.findFxPermissionById(card.id)).not.toBeNull();
-    const ok = await call(master, "POST", `/fx-permissions/${card.id}/answer`, { optionId: "allow_once" });
-    expect(ok.status).toBe(200);
-    expect(await card.answer).toEqual({ optionId: "allow_once" });
-  });
-});
-
-describe("R3 / R4 on writes, for every caller", () => {
-  test("POST/PATCH /tasks with a blocked mode or model: 400 with the gate's code", async () => {
-    const base = { title: "t", prompt: "p", agent: "antigravity", isolation: "none", workdir: tmpdir() };
-    for (const token of [master]) {
-      expect((await call(token, "POST", "/tasks", { ...base, mode: "yolo" })).json.code).toBe("antigravity-no-auto");
-      expect((await call(token, "POST", "/tasks", { ...base, mode: "auto" })).status).toBe(400);
-      expect((await call(token, "POST", "/tasks", { ...base, model: "claude-opus-5-5" })).json.code).toBe("antigravity-gemini-only");
-    }
-    expect((await call(master, "PATCH", "/tasks/agy-google", { mode: "auto" })).json.code).toBe("antigravity-no-auto");
-    expect((await call(master, "PATCH", "/tasks/agy-google", { model: "gpt-oss-120b" })).status).toBe(400);
-    // An API-key harness takes both.
-    expect((await call(master, "PATCH", "/tasks/agy-keyed", { mode: "yolo", model: "claude-opus-5-5" })).status).toBe(200);
-  });
-
-  test("/agent-profiles POST and PATCH refuse a blocked mode or model", async () => {
-    const body = { name: "agy-bad-mode", harness: "antigravity", model: "gemini-4-neon", mode: "yolo", instructions: "" };
-    const created = await call(master, "POST", "/agent-profiles", body);
-    expect(created.status).toBe(400);
-    expect(created.json.code).toBe("antigravity-no-auto");
-    const good = await call(master, "POST", "/agent-profiles", { ...body, name: "agy-good", mode: "ask" });
-    expect(good.status).toBe(200);
-    const patched = await call(master, "PATCH", `/agent-profiles/${good.json.id}`, { model: "claude-opus-5-5" });
-    expect(patched.status).toBe(400);
-    expect(patched.json.code).toBe("antigravity-gemini-only");
-    const keyed = await call(master, "POST", "/agent-profiles", { ...body, name: "agy-key-profile", harness: "agy-key", mode: "yolo", model: "claude-opus-5-5" });
-    expect(keyed.status).toBe(200);
-  });
-});
-
-// A refusal the core returns (orchestrator or pipeline runner) keeps its code
-// over HTTP, and its status: person-only is a 403, the other two are 400s.
-describe("core refusal codes over HTTP", () => {
-  test("POST /tasks/:id/start by the app on a task drifted onto a blocked mode or model: 400 with the gate's code, no run", async () => {
-    insertTask("agy-drift-mode", "antigravity", { mode: "auto" });
-    const mode = await call(master, "POST", "/tasks/agy-drift-mode/start");
-    expect(mode.status).toBe(400);
-    expect(mode.json.code).toBe("antigravity-no-auto");
-    insertTask("agy-drift-model", "antigravity", { model: "claude-opus-5-5" });
-    const model = await call(master, "POST", "/tasks/agy-drift-model/start");
-    expect(model.status).toBe(400);
-    expect(model.json.code).toBe("antigravity-gemini-only");
-    expect(mods.db.runs.listForTask("agy-drift-mode")).toHaveLength(0);
-    expect(mods.db.runs.listForTask("agy-drift-model")).toHaveLength(0);
-  });
-
-  // A pipeline parent whose one step runs on the built-in (Google-account) row.
-  async function googleStepPipelineParent(name: string): Promise<string> {
+  test("a pipeline whose step runs on it: start runs the step to done, and restart runs it again", async () => {
     const { newStep } = await import("../shared/pipeline.ts");
-    const profile = mods.db.agentProfiles.insert({
-      name: `${name}-step`, harness: "antigravity", model: "gemini-4-neon", effort: "high", mode: null,
-      speed: "off", maxMode: false, instructions: "", skills: [],
+    const profile = insertProfile("agy-pipeline-step", "antigravity");
+    const step = newStep({
+      name: "A", agentProfileId: profile.id, instructions: "Do A. __stub_handoff__",
+    } as Parameters<typeof newStep>[0]);
+    const pipeline = mods.db.pipelines.insert({
+      name: "agy-pipeline-http", graph: { steps: [step], edges: [], startStepId: step.id }, maxSteps: 25,
     });
-    const A = newStep({ name: "A", agentProfileId: profile.id, instructions: "Do A." } as Parameters<typeof newStep>[0]);
-    const pipeline = mods.db.pipelines.insert({ name, graph: { steps: [A], edges: [], startStepId: A.id }, maxSteps: 25 });
-    const parent = await call(master, "POST", "/tasks", { title: name, prompt: "goal", workdir: tmpdir(), isolation: "none", pipelineId: pipeline.id });
+    const parent = await call(cli, "POST", "/tasks", {
+      title: "agy pipeline", prompt: "goal", workdir: freshDir("pipeline"), isolation: "none", pipelineId: pipeline.id,
+    });
     expect(parent.status).toBe(200);
-    return parent.json.id as string;
+    const parentId = parent.json.id as string;
+    const done = () =>
+      waitFor(() => {
+        const t = mods.db.tasks.get(parentId);
+        const busy = mods.db.tasks.stepsForParent(parentId).some((s) => s.column === "running");
+        return t?.pipelineRun?.status === "done" && !busy ? t : null;
+      }, "the pipeline to finish");
+    const stepRuns = () =>
+      mods.db.tasks.stepsForParent(parentId).flatMap((s) => mods.db.runs.listForTask(s.id).map((r) => ({ ...r, step: s })));
+
+    const started = await call(cli, "POST", `/tasks/${parentId}/start`);
+    expect(started.status).toBe(200);
+    await done();
+    expect(stepRuns().map((r) => [r.agent, r.status])).toEqual([["antigravity", "succeeded"]]);
+    const firstStepId = stepRuns()[0]!.step.id;
+
+    const restarted = await call(cli, "POST", `/tasks/${parentId}/pipeline/restart`);
+    expect(restarted.status).toBe(200);
+    await waitFor(
+      () => stepRuns().find((r) => r.step.id !== firstStepId && r.status === "succeeded"),
+      "the restarted step to succeed",
+    );
+    await done();
+  });
+});
+
+describe("every mode and model is accepted on every sign-in class", () => {
+  const WRITES = [{ mode: "auto" }, { mode: "yolo" }, { model: "claude-opus-5-5" }] as const;
+
+  test("POST and PATCH /tasks", async () => {
+    for (const agent of CLASSES) {
+      for (const token of [cli, master]) {
+        const base = { title: "t", prompt: "p", agent, isolation: "none", workdir: tmpdir() };
+        for (const write of WRITES) {
+          const created = await call(token, "POST", "/tasks", { ...base, ...write });
+          expect({ agent, write, status: created.status }).toEqual({ agent, write, status: 200 });
+          const plain = await call(token, "POST", "/tasks", base);
+          const patched = await call(token, "PATCH", `/tasks/${plain.json.id}`, write);
+          expect({ agent, write, status: patched.status }).toEqual({ agent, write, status: 200 });
+          expect(mods.db.tasks.get(plain.json.id)).toMatchObject(write);
+        }
+      }
+    }
+  });
+
+  test("POST, PATCH and duplicate /agent-profiles", async () => {
+    let n = 0;
+    for (const harness of CLASSES) {
+      for (const write of WRITES) {
+        n += 1;
+        const body = { name: `agy-write-${n}`, harness, model: "gemini-4-neon", instructions: "", ...write };
+        const created = await call(cli, "POST", "/agent-profiles", body);
+        expect({ harness, write, status: created.status }).toEqual({ harness, write, status: 200 });
+        expect(created.json).toMatchObject(write);
+        const plain = await call(cli, "POST", "/agent-profiles", { name: `agy-plain-${n}`, harness, model: "gemini-4-neon", instructions: "" });
+        const patched = await call(cli, "PATCH", `/agent-profiles/${plain.json.id}`, write);
+        expect({ harness, write, status: patched.status }).toEqual({ harness, write, status: 200 });
+        expect(patched.json).toMatchObject(write);
+        const copy = await call(cli, "POST", `/agent-profiles/${created.json.id}/duplicate`, { name: `agy-write-copy-${n}` });
+        expect(copy.status).toBe(201);
+      }
+    }
+  });
+
+  test("a Google-account task on Auto with a non-Gemini model starts and runs", async () => {
+    // The stub offers this non-Gemini id as is (effort is part of the id).
+    insertTask("agy-auto-claude", "antigravity", {
+      mode: "auto", model: "claude-opus-5-5-high", workdir: freshDir("auto-claude"),
+    });
+    const started = await call(cli, "POST", "/tasks/agy-auto-claude/start");
+    expect(started.status).toBe(200);
+    await expectStubTurn(started.json.runId);
+  });
+});
+
+// A key account's default is `yolo`; a Google account's asks. A move that names
+// no mode never carries the first onto the second, and never raises one.
+describe("a move between accounts never carries a default `yolo` onto a Google account", () => {
+  let n = 0;
+
+  /** `PATCH /tasks/:id` of a task on `from`; the mode the reply and the row hold. */
+  async function moveTask(from: string, mode: string | null, body: Record<string, unknown>): Promise<string | null> {
+    const id = `move-task-${++n}`;
+    insertTask(id, from, { mode });
+    const res = await call(cli, "PATCH", `/tasks/${id}`, body);
+    expect([res.status, res.status === 200 ? null : res.json]).toEqual([200, null]);
+    // The reply already holds it: nothing is left to a write after the response,
+    // so a Run sent right after the PATCH reads the same mode.
+    expect(mods.db.tasks.get(id)!.mode).toBe(res.json.mode);
+    return res.json.mode;
   }
 
-  test("a pipeline whose step runs on Google-account Antigravity: the app's start is a 403 antigravity-person-only and no step runs", async () => {
-    const parentId = await googleStepPipelineParent("agy-pipeline-http");
-    const started = await call(master, "POST", `/tasks/${parentId}/start`);
-    expect(started.status).toBe(403);
-    expect(started.json.code).toBe("antigravity-person-only");
-    expect(started.json.error).toContain('step "A"');
-    expect(mods.db.tasks.get(parentId)!.pipelineRun?.active ?? []).toHaveLength(0);
+  async function profileOn(harness: string, mode: string | null): Promise<string> {
+    const res = await call(cli, "POST", "/agent-profiles", {
+      name: `move-profile-${++n}`, harness, model: "gemini-4-neon", instructions: "", ...(mode ? { mode } : {}),
+    });
+    expect(res.status).toBe(200);
+    expect(res.json.mode).toBe(mode);
+    return res.json.id;
+  }
+
+  const CASES: [from: string, to: string, mode: string | null, expected: string | null][] = [
+    ["agy-key", "antigravity", "yolo", "auto"],
+    ["agy-ent", "antigravity", "yolo", "auto"],
+    // A mode that is not the old account's default is the user's pick.
+    ["agy-key", "antigravity", "ask", "ask"],
+    ["agy-key", "antigravity", "plan", "plan"],
+    // No move raises to `yolo`.
+    ["antigravity", "agy-key", "auto", "auto"],
+    // A Google account's hand-picked `yolo` was never a default there.
+    ["antigravity", "agy-key", "yolo", "yolo"],
+    ["agy-key", "agy-ent", "yolo", "yolo"],
+    // Unset stays unset and resolves per account at spawn.
+    ["agy-key", "antigravity", null, null],
+    // Every Google account asks by default, not only the built-in row; and a
+    // `yolo` set on one Google account was a pick, so it follows to another.
+    ["agy-key", "agy-google-2", "yolo", "auto"],
+    ["antigravity", "agy-google-2", "yolo", "yolo"],
+  ];
+  // An Agent changes kind with no reset of its own: fx's default `yolo` is
+  // tightened like a key account's, and stays where the destination's default
+  // is `yolo` too.
+  const PROFILE_CASES: typeof CASES = [
+    ["fx", "antigravity", "yolo", "auto"],
+    ["fx", "agy-google-2", "yolo", "auto"],
+    ["fx", "agy-key", "yolo", "yolo"],
+  ];
+
+  test("PATCH /tasks/:id", async () => {
+    for (const [from, to, mode, expected] of CASES) {
+      expect({ from, to, mode, got: await moveTask(from, mode, { agent: to }) }).toEqual({ from, to, mode, got: expected });
+    }
+    // A mode named in the body wins, a resend of the stored `yolo` included.
+    expect(await moveTask("agy-key", "yolo", { agent: "antigravity", mode: "yolo" })).toBe("yolo");
+    expect(await moveTask("agy-key", "yolo", { agent: "antigravity", mode: "plan" })).toBe("plan");
+    // No move, no change.
+    expect(await moveTask("agy-key", "yolo", { title: "renamed" })).toBe("yolo");
   });
 
-  // "Run it again from the top" builds the same snapshot and must refuse the
-  // same way: plan T09 (5) ("the code propagates through the start/retry/restart
-  // results") and T14 ("runner codes map antigravity-person-only → 403").
-  test("POST /tasks/:id/pipeline/restart on such a pipeline keeps the runner's code and answers 403, like start", async () => {
-    const parentId = await googleStepPipelineParent("agy-pipeline-http-restart");
-    const restarted = await call(master, "POST", `/tasks/${parentId}/pipeline/restart`);
-    expect(restarted.json.error).toContain('step "A"');
-    expect(mods.db.tasks.get(parentId)!.pipelineRun?.active ?? []).toHaveLength(0);
-    expect(restarted.json.code).toBe("antigravity-person-only");
-    expect(restarted.status).toBe(403);
+  // From another kind no pick carries over, and the reply already says so.
+  test("PATCH /tasks/:id from another agent kind writes the destination account's defaults, keeping what the body names", async () => {
+    expect(await moveTask("claude-code", null, { agent: "agy-key" })).toBe("yolo");
+    expect(await moveTask("claude-code", "plan", { agent: "agy-ent" })).toBe("yolo");
+    expect(await moveTask("fx", "yolo", { agent: "antigravity" })).toBe("auto");
+    expect(await moveTask("claude-code", "plan", { agent: "agy-key", mode: "askAll" })).toBe("askAll");
+
+    insertTask("move-task-model", "claude-code", { model: "sonnet-4.6", effort: "high" });
+    const named = await call(cli, "PATCH", "/tasks/move-task-model", { agent: "agy-key", model: "gemini-4-neon" });
+    expect([named.status, named.json.model, named.json.effort, named.json.mode]).toEqual([200, "gemini-4-neon", null, "yolo"]);
+    // Nothing is left for the reconcile after the response to undo.
+    await (await import("./orchestrator.ts")).__testing.reconcilesSettledForTest();
+    expect(mods.db.tasks.get("move-task-model")!.model).toBe("gemini-4-neon");
+  });
+
+  test("PATCH /agent-profiles/:id", async () => {
+    for (const [from, to, mode, expected] of [...CASES, ...PROFILE_CASES]) {
+      const id = await profileOn(from, mode);
+      const res = await call(cli, "PATCH", `/agent-profiles/${id}`, { harness: to });
+      expect({ from, to, mode, status: res.status, got: res.json.mode }).toEqual({ from, to, mode, status: 200, got: expected });
+      expect(mods.db.agentProfiles.get(id)!.mode).toBe(expected);
+    }
+    const kept = await profileOn("agy-key", "yolo");
+    expect((await call(cli, "PATCH", `/agent-profiles/${kept}`, { harness: "antigravity", mode: "yolo" })).json.mode).toBe("yolo");
+    const renamed = await profileOn("agy-key", "yolo");
+    expect((await call(cli, "PATCH", `/agent-profiles/${renamed}`, { name: `move-renamed-${n}` })).json.mode).toBe("yolo");
+  });
+
+  test("POST /agent-profiles/:id/duplicate", async () => {
+    const source = await profileOn("agy-key", "yolo");
+    const copy = async (body: Record<string, unknown>): Promise<string | null> => {
+      const res = await call(cli, "POST", `/agent-profiles/${source}/duplicate`, { name: `move-copy-${++n}`, ...body });
+      expect(res.status).toBe(201);
+      return res.json.profile.mode;
+    };
+    expect(await copy({ harness: "antigravity" })).toBe("auto");
+    expect(await copy({ harness: "antigravity", mode: "yolo" })).toBe("yolo");
+    expect(await copy({ harness: "agy-ent" })).toBe("yolo");
+    expect(await copy({})).toBe("yolo");
+    expect(mods.db.agentProfiles.get(source)!.mode).toBe("yolo");
+  });
+
+  // The copy follows the PATCH rule on every row, and leaves its source alone.
+  test("POST /agent-profiles/:id/duplicate onto another account, row by row", async () => {
+    for (const [from, to, mode, expected] of [...CASES, ...PROFILE_CASES]) {
+      const source = await profileOn(from, mode);
+      const res = await call(cli, "POST", `/agent-profiles/${source}/duplicate`, { name: `move-copy-${++n}`, harness: to });
+      expect({ from, to, mode, status: res.status, got: res.json.profile?.mode }).toEqual({ from, to, mode, status: 201, got: expected });
+      expect(mods.db.agentProfiles.get(res.json.profile.id)!.mode).toBe(expected);
+      expect(mods.db.agentProfiles.get(source)!.mode).toBe(mode);
+    }
   });
 });
 
-describe("env redaction and shell-env (C8)", () => {
+describe("what the CLI token still can't do: the secrets rules", () => {
   test("GET /harnesses: the CLI sees every env value redacted with the keys kept; the app sees values; Antigravity rows carry the class", async () => {
     const asCli = (await call(cli, "GET", "/harnesses")).json.harnesses as Array<any>;
     const asApp = (await call(master, "GET", "/harnesses")).json.harnesses as Array<any>;
@@ -580,8 +641,116 @@ describe("env redaction and shell-env (C8)", () => {
     expect(homeOnly.status).toBe(403);
     expect(homeOnly.json.code).toBe("desktop-only");
     expect((await call(master, "GET", "/harnesses/agy-key")).json.home).toBe(KEY_HOME);
-    // Leaving the class alone (a different key of the same class) is allowed.
-    expect((await call(cli, "PATCH", "/harnesses/agy-key", { env: { GEMINI_API_KEY: "k2" } })).status).toBe(200);
+  });
+
+  test("the CLI token never writes a key on an Antigravity account, even where the class stays the same", async () => {
+    const refused = (r: { status: number; json: any }) => expect([r.status, r.json?.code]).toEqual([403, "desktop-only"]);
+    const keyEnv = () => mods.db.harnesses.get("agy-key")!.env;
+    const before = keyEnv();
+    const secret = before.GEMINI_API_KEY!;
+    // Another key of the same class, and a second key variable beside it.
+    refused(await call(cli, "PATCH", "/harnesses/agy-key", { env: { GEMINI_API_KEY: "k2" } }));
+    refused(await call(cli, "PATCH", "/harnesses/agy-key", { env: { GEMINI_API_KEY: secret, GOOGLE_API_KEY: "g" } }));
+    expect(keyEnv()).toEqual(before);
+
+    // On a Google account neither key variable decides the class by itself.
+    const home = path.join(DATA_DIR, "key-write-home");
+    mkdirSync(home, { recursive: true });
+    refused(await call(cli, "POST", "/harnesses", { id: "agy-key-write", kind: "antigravity", label: "g", home, env: { GOOGLE_API_KEY: "g" } }));
+    refused(await call(cli, "POST", "/harnesses", { id: "agy-key-write", kind: "antigravity", label: "g", env: { GEMINI_API_KEY: "k" } }));
+    expect(mods.db.harnesses.get("agy-key-write")).toBeNull();
+    expect((await call(cli, "POST", "/harnesses", { id: "agy-key-write", kind: "antigravity", label: "g", home, env: {} })).status).toBe(200);
+    try {
+      refused(await call(cli, "PATCH", "/harnesses/agy-key-write", { env: { GOOGLE_API_KEY: "g" } }));
+      expect(mods.db.harnesses.get("agy-key-write")!.env).toEqual({});
+      // The app writes it; the CLI may then keep it, edit around it and remove it.
+      expect((await call(master, "PATCH", "/harnesses/agy-key-write", { env: { GOOGLE_API_KEY: "g" } })).status).toBe(200);
+      refused(await call(cli, "PATCH", "/harnesses/agy-key-write", { env: { GOOGLE_API_KEY: "g2" } }));
+      expect((await call(cli, "PATCH", "/harnesses/agy-key-write", { env: { GOOGLE_API_KEY: "g", FOO: "1" } })).status).toBe(200);
+      expect(mods.db.harnesses.get("agy-key-write")!.env).toEqual({ GOOGLE_API_KEY: "g", FOO: "1" });
+      expect((await call(cli, "PATCH", "/harnesses/agy-key-write", { env: { FOO: "2" } })).status).toBe(200);
+      expect(mods.db.harnesses.get("agy-key-write")!.env).toEqual({ FOO: "2" });
+    } finally {
+      mods.db.db.run(`DELETE FROM harnesses WHERE id = 'agy-key-write'`);
+    }
+  });
+
+  test("the CLI token never sets an ADC variable on an Antigravity account that has no home of its own", async () => {
+    const refused = (r: { status: number; json: any }) => expect([r.status, r.json?.code]).toEqual([403, "desktop-only"]);
+    // With no `home` the class stays `google-account`, yet `agy` gets the env.
+    for (const env of [{ AGY_ADC_AUTH: "true" }, { GOOGLE_APPLICATION_CREDENTIALS: "/tmp/sa.json" }]) {
+      refused(await call(cli, "POST", "/harnesses", { id: "agy-adc", kind: "antigravity", label: "adc", env }));
+    }
+    expect(mods.db.harnesses.get("agy-adc")).toBeNull();
+    expect((await call(cli, "POST", "/harnesses", { id: "agy-adc", kind: "antigravity", label: "adc", env: {} })).status).toBe(200);
+    try {
+      refused(await call(cli, "PATCH", "/harnesses/agy-adc", { env: { AGY_ADC_AUTH: "true" } }));
+      refused(await call(cli, "PATCH", "/harnesses/agy-adc", { env: { GOOGLE_APPLICATION_CREDENTIALS: "/tmp/sa.json" } }));
+      expect(mods.db.harnesses.get("agy-adc")!.env).toEqual({});
+      // The app sets it; the CLI may then edit around it and remove it.
+      expect((await call(master, "PATCH", "/harnesses/agy-adc", { env: { AGY_ADC_AUTH: "true" } })).status).toBe(200);
+      expect((await call(cli, "PATCH", "/harnesses/agy-adc", { env: { AGY_ADC_AUTH: "true", FOO: "1" } })).status).toBe(200);
+      expect((await call(cli, "PATCH", "/harnesses/agy-adc", { env: { FOO: "2" } })).status).toBe(200);
+    } finally {
+      mods.db.db.run(`DELETE FROM harnesses WHERE id = 'agy-adc'`);
+    }
+  });
+
+  // Each of these picks which credential a turn spends without writing one.
+  test("the CLI token never points a credential-holding Antigravity account somewhere else", async () => {
+    const home = path.join(DATA_DIR, "repoint-home");
+    const other = path.join(DATA_DIR, "repoint-other");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(other, { recursive: true });
+    const env = { AGY_ADC_AUTH: "true", GOOGLE_APPLICATION_CREDENTIALS: path.join(home, "sa.json") };
+    mods.db.harnesses.insert({ id: "agy-repoint", kind: "antigravity", label: "r", home, env });
+    try {
+      const changes: Record<string, unknown>[] = [
+        { home: other },
+        { env: { ...env, CLOUDSDK_CONFIG: other } },
+        { env: { ...env, HOME: other } },
+        { env: { ...env, XDG_CONFIG_HOME: other } },
+        // The lookup would fall to whatever the home holds.
+        { env: { AGY_ADC_AUTH: "true" } },
+      ];
+      for (const body of changes) {
+        const r = await call(cli, "PATCH", "/harnesses/agy-repoint", body);
+        expect({ body, got: [r.status, r.json?.code] }).toEqual({ body, got: [403, "desktop-only"] });
+      }
+      expect(mods.db.harnesses.get("agy-repoint")!.env).toEqual(env);
+      expect(mods.db.harnesses.get("agy-repoint")!.home).toBe(home);
+      // Anything else stays editable, and the app may repoint it.
+      expect((await call(cli, "PATCH", "/harnesses/agy-repoint", { label: "r2", env: { ...env, FOO: "1" } })).status).toBe(200);
+      expect((await call(master, "PATCH", "/harnesses/agy-repoint", { home: other })).status).toBe(200);
+    } finally {
+      mods.db.db.run(`DELETE FROM harnesses WHERE id = 'agy-repoint'`);
+    }
+  });
+
+  // The repoint rule is about an account that holds a credential: one that
+  // holds none has nothing to point elsewhere, so its home and the location
+  // variables stay the CLI's to edit.
+  test("the CLI token may repoint the home of an Antigravity account that holds no credential", async () => {
+    const home = path.join(DATA_DIR, "plain-home");
+    const other = path.join(DATA_DIR, "plain-other");
+    mkdirSync(home, { recursive: true });
+    mkdirSync(other, { recursive: true });
+    mods.db.harnesses.insert({ id: "agy-plain", kind: "antigravity", label: "p", home, env: { FOO: "1" } });
+    try {
+      const changes: Record<string, unknown>[] = [
+        { home: other },
+        { env: { FOO: "1", CLOUDSDK_CONFIG: other } },
+        { env: { FOO: "1", HOME: other } },
+        { env: { FOO: "1", XDG_CONFIG_HOME: other } },
+      ];
+      for (const body of changes) {
+        const r = await call(cli, "PATCH", "/harnesses/agy-plain", body);
+        expect({ body, status: r.status, signIn: r.json?.antigravitySignIn }).toEqual({ body, status: 200, signIn: "google-account" });
+      }
+      expect(mods.db.harnesses.get("agy-plain")).toMatchObject({ home: other, env: { FOO: "1", XDG_CONFIG_HOME: other } });
+    } finally {
+      mods.db.db.run(`DELETE FROM harnesses WHERE id = 'agy-plain'`);
+    }
   });
 
   test("GET /harnesses/:id/shell-env: CLI refused for an Antigravity harness holding a key; other harnesses unchanged", async () => {
@@ -592,40 +761,45 @@ describe("env redaction and shell-env (C8)", () => {
     expect((await call(cli, "GET", "/harnesses/antigravity/shell-env")).status).toBe(200);
     expect((await call(cli, "GET", "/harnesses/codex/shell-env")).status).toBe(200);
   });
+
+  // `agetor harness shell` turns exactly this error (status 403, code
+  // desktop-only) into its "open its terminal from Settings" message; the
+  // command itself needs a TTY, so the call it makes is driven here.
+  test("agetor harness shell's client call on a key harness is a 403 desktop-only that carries no key", async () => {
+    const { AgetorClient, ApiError } = await import("../cli/api-client.ts");
+    const client = new AgetorClient({ port: PORT, token: cli });
+    const refused = await client.harnessShellEnv("agy-key").then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(refused).toBeInstanceOf(ApiError);
+    const err = refused as InstanceType<typeof ApiError>;
+    expect(err.status).toBe(403);
+    expect(err.code).toBe("desktop-only");
+    const secret = mods.db.harnesses.get("agy-key")!.env.GEMINI_API_KEY!;
+    expect(secret.length).toBeGreaterThan(0);
+    expect(JSON.stringify(err.body)).not.toContain(secret);
+    // The same call on the Google-account row, which holds no key, answers.
+    expect((await client.harnessShellEnv("antigravity")).env).toBeDefined();
+  });
 });
 
-describe("the refusal is pinned into every handler (source scan)", () => {
-  // Handlers that start or continue a turn, or answer a card, must call one of
-  // the `antigravityCliRefusal*` helpers; the few that can't reach an
-  // Antigravity task say why.
-  const EXEMPT: Record<string, string> = {
-    "/tasks/:id/plans/:planId/approve": "plan approval is only for cursor and Copilot tasks (planKindGuard) — an Antigravity task is refused 400 before any send",
-  };
+describe("no caller-based Antigravity refusal exists (source scan)", () => {
+  // Spelled in pieces so a repository-wide search for the retired names stays
+  // empty.
+  const RETIRED = [["antigravityCli", "Refusal"], ["personOnly", "Refusal"], ["antigravity", "-person-only"]].map((p) => p.join(""));
 
-  test("every route block that calls a start/send/create/answer function carries the CLI refusal", () => {
-    const src = readFileSync(path.resolve(import.meta.dir, "server.ts"), "utf8");
-    const keyRe = /^      "(\/[^"]*)": \{$/gm;
-    const keys: Array<{ path: string; at: number }> = [];
-    for (let m = keyRe.exec(src); m; m = keyRe.exec(src)) keys.push({ path: m[1]!, at: m.index });
-    expect(keys.length).toBeGreaterThan(50);
-    const callRe = /\b(startTask|sendInput|createTask|answerFxPermission|answerOpencodePermission)\(/;
-    const offenders: string[] = [];
-    let covered = 0;
-    keys.forEach((k, i) => {
-      const block = src.slice(k.at, i + 1 < keys.length ? keys[i + 1]!.at : src.length);
-      if (!callRe.test(block)) return;
-      if (EXEMPT[k.path]) return;
-      if (/antigravityCliRefusal|personOnlyRefusal\(/.test(block)) covered++;
-      else offenders.push(k.path);
+  test("no handler in server.ts, and no other source file, references the retired refusal", () => {
+    const root = path.resolve(import.meta.dir, "..");
+    const files = (readdirSync(root, { recursive: true }) as string[]).filter(
+      (f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f),
+    );
+    expect(files).toContain(path.join("bun", "server.ts"));
+    expect(files.length).toBeGreaterThan(100);
+    const offenders = files.flatMap((f) => {
+      const src = readFileSync(path.join(root, f), "utf8");
+      return RETIRED.filter((name) => src.includes(name)).map((name) => `${f}: ${name}`);
     });
     expect(offenders).toEqual([]);
-    // POST /tasks, /projects/clone, /tasks/:id/start, /fx-permissions/:id/answer, /runs/:id/input, /ask-questions/:id/answer.
-    expect(covered).toBeGreaterThanOrEqual(5);
-  });
-
-  test("the helpers exist and wrap personOnlyRefusal", () => {
-    const src = readFileSync(path.resolve(import.meta.dir, "server.ts"), "utf8");
-    expect(src).toContain("async function antigravityCliRefusal(");
-    expect(src).toContain("personOnlyRefusal(caller");
   });
 });

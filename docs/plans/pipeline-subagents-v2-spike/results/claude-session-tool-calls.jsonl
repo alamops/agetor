@@ -1,0 +1,6 @@
+{"type": "user", "text": "Call the `ping` tool of the `pipeline` MCP server, then reply with its result."}
+{"type": "tool_use", "name": "ToolSearch", "input": {"query": "select:mcp__pipeline__ping"}, "model": "claude-haiku-5-5"}
+{"type": "tool_result", "content": [{"type": "tool_reference", "tool_name": "mcp__pipeline__ping"}]}
+{"type": "tool_use", "name": "mcp__pipeline__ping", "input": {}, "model": "claude-haiku-5-5"}
+{"type": "tool_result", "content": [{"type": "text", "text": "pong-claude-7Q4K"}]}
+{"type": "assistant", "text": "The `ping` tool of the `pipeline` MCP server returned: `pong-claude-7Q4K`"}

@@ -1,5 +1,6 @@
 import type { Task } from "../../shared/types.ts";
 import { importedSessionOf } from "../../shared/imported-session.ts";
+import { pipelineHasRunningHelpers } from "../../shared/pipeline.ts";
 
 /**
  * The facts every task action surface derives from one task: the card's
@@ -57,9 +58,10 @@ export function taskActionFlags(task: Task): TaskActionFlags {
   // genuinely `running` (`POST /tasks/:id/pipeline/cancel` 409s otherwise —
   // e.g. a `blocked` run with nothing live), so it gates on
   // `pipelineRun.status`, not the column (L-A1). A pending gate is stoppable
-  // too: Stop dismisses it and moves the card to Ready.
+  // too: Stop dismisses it and moves the card to Ready. So is a blocked run
+  // with helpers still working, which Stop cancels.
   const stoppable = isPipelineParent
-    ? task.pipelineRun?.status === "running" || gatePending
+    ? task.pipelineRun?.status === "running" || gatePending || pipelineHasRunningHelpers(task.pipelineRun)
     : active;
   const canMarkDone = task.column === "review"
     && !archived
@@ -92,6 +94,8 @@ export type CardAction = "review-gate" | "open" | "answer" | "stop" | "run" | "m
  * | ------------------------------------- | -------------- |
  * | archived                              | Open           |
  * | pipeline gate pending                 | Review · Open  |
+ * | blocked pipeline, helpers working,    |                |
+ * |   no pending interaction              | Stop           |
  * | awaiting (interaction / blocked)      | Answer / Review|
  * | stoppable                             | Stop           |
  * | openable or imported                  | Open           |
@@ -103,8 +107,11 @@ export function cardActions(task: Task): CardAction[] {
   const f = taskActionFlags(task);
   if (f.archived) return ["open"];
   const out: CardAction[] = [];
+  // A blocked pipeline sits in the Blocked column with no question to answer
+  // when only its helpers still work: Stop is the action there.
+  const stopOverAnswer = f.isPipelineParent && f.stoppable && f.pendingCount === 0;
   if (f.gatePending) out.push("review-gate", "open");
-  else if (f.awaiting) out.push("answer");
+  else if (f.awaiting && !stopOverAnswer) out.push("answer");
   else if (f.stoppable) out.push("stop");
   else if (f.openable || f.imported) out.push("open");
   else out.push("run");

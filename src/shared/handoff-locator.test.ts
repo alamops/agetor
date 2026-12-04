@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  DELEGATE_TAG,
   HANDOFF_TAG,
+  extractBalancedObject,
   findHandoffBlocks,
+  findTaggedBlocks,
   mayContainHandoffOpenTag,
   type HandoffBlockSpan,
 } from "./handoff-locator.ts";
@@ -1071,5 +1074,169 @@ describe("mayContainHandoffOpenTag", () => {
       expect(findHandoffBlocks(text).length).toBeGreaterThan(0);
       expect(mayContainHandoffOpenTag(text)).toBe(true);
     }
+  });
+});
+
+describe("findTaggedBlocks", () => {
+  const ask = (task = "t") => JSON.stringify({ requests: [{ persona: "p", task }] });
+  const wrap = (inner: string) => `<delegate>\n${inner}\n</delegate>`;
+  const found = (text: string, tag: "handoff" | "delegate", codeAware = true) =>
+    findTaggedBlocks(text, tag, { codeAware }).map((b) => text.slice(b.openEnd, b.closeStart).trim());
+
+  test("locates delegate blocks by the same rules: spans, attributes, spaced close tag, case", () => {
+    const text = `a <DELEGATE x="1">${ask("1")}</ delegate > b\n${wrap(ask("2"))}`;
+    expect(found(text, "delegate")).toEqual([ask("1"), ask("2")]);
+    const [first] = findTaggedBlocks(text, "delegate", { codeAware: true });
+    expect(text.slice(first!.start, first!.openEnd)).toBe('<DELEGATE x="1">');
+    expect(text.slice(first!.closeStart, first!.end)).toBe("</ delegate >");
+  });
+
+  test("one tag never matches the other, nor a longer name", () => {
+    expect(found(wrap(ask()), "handoff")).toEqual([]);
+    expect(found(`<delegates>${ask()}</delegates>`, "delegate")).toEqual([]);
+    expect(findHandoffBlocks(wrap(ask()))).toEqual([]);
+  });
+
+  test("code-aware skips inline code and fences; the legacy mode does not", () => {
+    for (const text of [`\`<delegate>${ask()}</delegate>\``, `\`\`\`\n${wrap(ask())}\n\`\`\``]) {
+      expect(found(text, "delegate")).toEqual([]);
+      expect(found(text, "delegate", false)).toEqual([ask()]);
+    }
+  });
+
+  test("a mention before the real block does not swallow it", () => {
+    expect(found(`I will use \`<delegate>\` now.\n${wrap(ask())}`, "delegate")).toEqual([ask()]);
+  });
+
+  test("findHandoffBlocks is findTaggedBlocks for the handoff tag, code-aware by default", () => {
+    const text = `\`\`\`\n${OPEN}{}${CLOSE}\n\`\`\`\n${OPEN}{"a":1}${CLOSE}`;
+    expect(findHandoffBlocks(text)).toEqual(findTaggedBlocks(text, HANDOFF_TAG, { codeAware: true }));
+    expect(findHandoffBlocks(text)).toHaveLength(1);
+    expect(findHandoffBlocks(text, { codeAware: false })).toHaveLength(2);
+  });
+
+  test("a handoff inside a delegate payload's string is quoted text, in both modes", () => {
+    const quoted = '<handoff>{"summary":"s"}</handoff>';
+    const text = wrap(ask(`end with ${quoted}`));
+    for (const codeAware of [true, false]) {
+      expect(found(text, "handoff", codeAware)).toEqual([]);
+      expect(found(text, "delegate", codeAware)).toHaveLength(1);
+    }
+    // A real one outside the payload still counts, before or after it.
+    const real = `${OPEN}{"summary":"real"}${CLOSE}`;
+    expect(found(`${text}\n\n${real}`, "handoff")).toEqual(['{"summary":"real"}']);
+    expect(found(`${real}\n\n${text}`, "handoff")).toEqual(['{"summary":"real"}']);
+  });
+
+  test("a delegate block inside a handoff payload's string is quoted text", () => {
+    const text = `${OPEN}\n${JSON.stringify({ summary: `<delegate>${ask()}</delegate>` })}\n${CLOSE}`;
+    expect(found(text, "delegate")).toEqual([]);
+    expect(found(text, "handoff")).toHaveLength(1);
+    expect(found(`${text}\n${wrap(ask("real"))}`, "delegate")).toEqual([ask("real")]);
+  });
+
+  const real = `${OPEN}{"summary":"s"}${CLOSE}`;
+  const inner = '{"summary":"s"}';
+
+  test("a delegate body that starts like a payload quotes every handoff inside it, parsed or not", () => {
+    const bodies = [
+      `{"requests":[{"task":"a "quoted" word ${real}"}]}`,
+      `{"requests":[{"task":"a raw\n${real}\nnewline"}]}`,
+      `\`\`\`json\n{"requests":[{"task":"${real}",}]}\n\`\`\``,
+      `~~~\n${real}\n~~~`,
+      `{"note":1}\n${real}`,
+      `{"requests":[{"task":"cut off ${real}`,
+    ];
+    for (const body of bodies) {
+      for (const codeAware of [true, false]) {
+        expect([body, found(wrap(body), "handoff", codeAware)]).toEqual([body, []]);
+      }
+    }
+    // Mid-line open: quoted when the body also ends like a payload.
+    expect(found(`Asking: <delegate>{"task":"a "b" ${real}"}</delegate>`, "handoff")).toEqual([]);
+  });
+
+  test("a mentioned or unclosed delegate tag cannot swallow a real handoff", () => {
+    const cases = [
+      // Unclosed: no block at all.
+      `<delegate>\n{"requests":[\n\n${real}`,
+      // Prose after the tag, with a stray close later.
+      `<delegate>\nsome notes\n${real}\n</delegate>`,
+      `The <delegate> tag was not needed.\n${real}\nNor was </delegate>.`,
+      // A mid-line mention followed by a brace, and a stray close later.
+      `I skipped <delegate> {requests} here.\n${real}\nSo there is no </delegate>.`,
+      // Mentioned in code.
+      `Not using \`<delegate>\` today.\n${real}\n\`</delegate>\``,
+      // A complete block closes before the handoff.
+      `${wrap(ask())}\n${real}`,
+      `<delegate>\n{"requests": oops}\n</delegate>\n${real}`,
+    ];
+    for (const text of cases) {
+      for (const codeAware of [true, false]) {
+        const got = found(text, "handoff", codeAware);
+        expect([text, got[got.length - 1]]).toEqual([text, inner]);
+      }
+    }
+  });
+
+  test("a handoff payload that doesn't parse still quotes the delegate block inside it", () => {
+    const quotedRequest = wrap(ask("quoted"));
+    const broken = [
+      `${OPEN}\n{"summary":"say "this": ${quotedRequest}"}\n${CLOSE}`,
+      `${OPEN}\n{"summary":"a raw\n${quotedRequest}\nnewline"}\n${CLOSE}`,
+    ];
+    for (const text of broken) {
+      for (const codeAware of [true, false]) {
+        expect([text, found(text, "delegate", codeAware)]).toEqual([text, []]);
+      }
+      // A real request after the broken handoff still counts.
+      expect(found(`${text}\n${wrap(ask("real"))}`, "delegate")).toEqual([ask("real")]);
+    }
+    // A mention of the handoff tag in prose swallows nothing.
+    expect(found(`I skipped <handoff> {x} here.\n${wrap(ask("real"))}\nNo </handoff>.`, "delegate")).toEqual([ask("real")]);
+  });
+
+  test("without a delegate open tag, handoff blocks are exactly what the one-tag scan finds", () => {
+    // Differential: the same soup with the word defused (same length, so same offsets).
+    const tokens = [OPEN, CLOSE, "</delegate>", "<delegates>", "delegate", "{}", '{"a":"b"}', "{", "}", "```", "`", "\n", "\n\n", " ", "x"];
+    let seed = 0x77a1;
+    const rand = () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 0x100000000;
+    };
+    let nonEmpty = 0;
+    for (let n = 0; n < 1500; n++) {
+      let text = "";
+      const len = 1 + Math.floor(rand() * 24);
+      for (let i = 0; i < len; i++) text += tokens[Math.floor(rand() * tokens.length)];
+      const defused = text.replaceAll("delegate", "xelegate");
+      for (const codeAware of [true, false]) {
+        const blocks = findHandoffBlocks(text, { codeAware });
+        if (blocks.length > 0) nonEmpty++;
+        expect([text, blocks]).toEqual([text, findHandoffBlocks(defused, { codeAware })]);
+      }
+      expect([text, findHandoffBlocks(text, { codeAware: false }).length > 0]).toEqual([text, referenceLastBlock(text) !== null]);
+    }
+    expect(nonEmpty).toBeGreaterThan(200);
+  });
+
+  test("a delegate block longer than the handoff window is still found", () => {
+    const text = wrap(ask("x".repeat(PIPELINE_LIMITS.handoffScanTailBytes + 1000)));
+    expect(found(text, "delegate")).toHaveLength(1);
+  });
+
+  test("extractBalancedObject ignores braces inside strings", () => {
+    expect(extractBalancedObject('x {"a":"}\\"{","b":{}} y')).toBe('{"a":"}\\"{","b":{}}');
+    expect(extractBalancedObject('{"a":1')).toBeNull();
+    expect(extractBalancedObject("none")).toBeNull();
+  });
+
+  test("the quoted-payload pass stays linear over thousands of blocks of both tags", () => {
+    const text = `${wrap(ask(`<handoff>{}</handoff>`))}\n`.repeat(2500);
+    expect(text.length).toBeLessThan(PIPELINE_LIMITS.handoffScanTailBytes);
+    const { value, ms } = timed(() => findHandoffBlocks(text));
+    expect(value).toEqual([]);
+    expect(findTaggedBlocks(text, DELEGATE_TAG, { codeAware: true })).toHaveLength(2500);
+    expect(ms).toBeLessThan(100);
   });
 });

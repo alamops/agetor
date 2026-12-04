@@ -13,11 +13,12 @@ describe("applySignIn / signInChoiceOf", () => {
     expect(signInChoiceOf({})).toBe("google-account");
     expect(signInChoiceOf({ GEMINI_API_KEY: "k" })).toBe("api-key");
     expect(signInChoiceOf({ AGY_ADC_AUTH: "true" })).toBe("enterprise");
-    expect(signInChoiceOf({ GEMINI_API_KEY: " " })).toBe("google-account");
   });
-  test("picking API key before typing one stays a Google account until a key exists", () => {
-    expect(signInChoiceOf(applySignIn({}, "api-key", ""))).toBe("google-account");
+  test("picking API key before typing one stays on API key, so there is a field to type into", () => {
+    expect(signInChoiceOf(applySignIn({}, "api-key", ""))).toBe("api-key");
+    expect(signInChoiceOf({ GEMINI_API_KEY: " " })).toBe("api-key");
     expect(signInChoiceOf(applySignIn({}, "api-key", "k"))).toBe("api-key");
+    expect(signInChoiceOf(applySignIn({ GEMINI_API_KEY: "" }, "google-account", ""))).toBe("google-account");
   });
 });
 
@@ -33,27 +34,75 @@ describe("AntigravitySignInField", () => {
     const ent = renderToStaticMarkup(<AntigravitySignInField hasHome env={{ AGY_ADC_AUTH: "true" }} onEnvChange={noop} />);
     expect(ent).not.toContain("antigravity-api-key");
   });
+  test("a blank key shows the key field and says what happens without one", () => {
+    const html = renderToStaticMarkup(<AntigravitySignInField hasHome env={{ GEMINI_API_KEY: "" }} onEnvChange={noop} />);
+    expect(html).toContain('data-testid="antigravity-api-key"');
+    expect(html).toContain("without one this account signs in with the Google login");
+    expect(html).not.toContain("Signs in with your Gemini API key.");
+  });
   test("the built-in row and a draft with no home are told to add an account with its own home", () => {
     const html = renderToStaticMarkup(<AntigravitySignInField hasHome={false} env={{}} onEnvChange={noop} />);
     expect(html).toContain("Add an account with its own home");
     expect(html).not.toContain("antigravity-sign-in-choice");
-    expect(html).toContain("antigravity.google/docs/faq");
+    expect(html).toContain('href="https://antigravity.google/terms/"');
+  });
+  test("each sign-in choice is described by its authenticate method, with the terms link and no limits text", () => {
+    const cases: Array<[Record<string, string>, string]> = [
+      [{}, "Uses the Google login agy holds for this account."],
+      [{ GEMINI_API_KEY: "k" }, "Signs in with your Gemini API key."],
+      [{ AGY_ADC_AUTH: "true" }, "Signs in with Gemini Enterprise"],
+    ];
+    for (const [env, text] of cases) {
+      const html = renderToStaticMarkup(<AntigravitySignInField hasHome env={env} onEnvChange={noop} />);
+      expect(html).toContain("How this account signs in");
+      expect(html).toContain(text);
+      expect(html).toContain('href="https://antigravity.google/terms/"');
+      expect(html).toContain("Antigravity terms");
+      expect(html).not.toContain("you type every prompt");
+      expect(html).not.toContain("pipelines");
+    }
   });
 });
 
-describe("HarnessAccountRow's Antigravity limits line", () => {
-  test("states the sign-in class and the one-line limits with the FAQ link", async () => {
-    const { AntigravityLimits } = await import("./HarnessAccountRow.tsx");
+describe("HarnessAccountRow's Antigravity sign-in line", () => {
+  test("states the sign-in class and links the terms, with no limits text", async () => {
+    const { AntigravitySignInLine } = await import("./HarnessAccountRow.tsx");
     const google = renderToStaticMarkup(
-      <AntigravityLimits harness={{ id: "antigravity", kind: "antigravity", label: "Antigravity", isBuiltin: true, home: null, bin: null, env: {}, enabled: true }} />,
+      <AntigravitySignInLine harness={{ id: "antigravity", kind: "antigravity", label: "Antigravity", isBuiltin: true, home: null, bin: null, env: {}, enabled: true }} />,
     );
     expect(google).toContain("Sign-in: Google account");
-    expect(google).toContain("you type every prompt");
-    expect(google).toContain("antigravity.google/docs/faq");
+    expect(google).toContain('href="https://antigravity.google/terms/"');
+    expect(google).not.toContain("you type every prompt");
     const key = renderToStaticMarkup(
-      <AntigravityLimits harness={{ id: "k", kind: "antigravity", label: "K", isBuiltin: false, home: "/h", bin: null, env: { GEMINI_API_KEY: "x" }, enabled: true }} />,
+      <AntigravitySignInLine harness={{ id: "k", kind: "antigravity", label: "K", isBuiltin: false, home: "/h", bin: null, env: { GEMINI_API_KEY: "x" }, enabled: true }} />,
     );
     expect(key).toContain("Sign-in: Gemini API key");
-    expect(key).not.toContain("you type every prompt");
+    expect(key).toContain("Antigravity terms");
+  });
+});
+
+describe("OnboardingChecklist's Antigravity row", () => {
+  test("an available Antigravity harness links the terms; another harness does not", async () => {
+    const { OnboardingChecklist } = await import("../onboarding/OnboardingChecklist.tsx");
+    const noopAction = () => {};
+    const render = (kind: "antigravity" | "codex") =>
+      renderToStaticMarkup(
+        <OnboardingChecklist
+          steps={[{ id: "harness", done: false }] as never}
+          statuses={[{ harnessId: kind, kind, available: true, loggedIn: true }] as never}
+          harnessRows={null}
+          compact={false}
+          onOpenSettingsHarnesses={noopAction}
+          onFocusNewTask={noopAction}
+          onOpenTerminal={noopAction}
+          onDismiss={noopAction}
+        />,
+      );
+    const agy = render("antigravity");
+    expect(agy).toContain('href="https://antigravity.google/terms/"');
+    expect(agy).not.toContain("you type every prompt");
+    const codex = render("codex");
+    expect(codex).toContain("codex");
+    expect(codex).not.toContain("antigravity-terms-link");
   });
 });

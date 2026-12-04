@@ -103,6 +103,104 @@ const MATRIX: { name: string; task: Task; expected: CardAction[] }[] = [
   },
 ];
 
+describe("a blocked pipeline with a helper still working", () => {
+  // A blocked run mirrors its parent card to the `blocked` column.
+  const withHelper = (status: "running" | "succeeded", pendingInteractionCount = 0) => makeTask({
+    column: "blocked",
+    pendingInteractionCount,
+    pipelineId: "p1",
+    pipelineRun: run({
+      status: "blocked",
+      active: [{ stepId: "a", taskId: "x", seq: 1 }],
+      history: [{
+        ...record,
+        outcome: "failed" as const,
+        delegations: [{
+          seq: 1, requestedAt: 0, source: "block" as const, nonce: "abcd1234", rejected: [], deliveredAt: null,
+          helpers: [{ taskId: "h", profileId: "p", persona: "Tester", task: "t", status }],
+        }],
+      }],
+    }),
+  });
+
+  test("offers Stop on the card and in the menu, and not once the helper has ended", () => {
+    expect(cardActions(withHelper("running"))).toEqual(["stop"]);
+    expect(buildTaskContextMenu(withHelper("running"), { isOpen: false }).map((e) => e.action)).toContain("stop");
+    expect(cardActions(withHelper("succeeded"))).toEqual(["answer"]);
+  });
+
+  test("keeps Answer on the card while a question is pending, with Stop in the menu", () => {
+    const task = withHelper("running", 1);
+    expect(cardActions(task)).toEqual(["answer"]);
+    expect(buildTaskContextMenu(task, { isOpen: false }).map((e) => e.action)).toContain("stop");
+  });
+});
+
+/**
+ * The card face for a pipeline parent depends on three inputs at once: the
+ * run's state, whether a helper still works, and whether a question is
+ * pending. Each row sets the other inputs so that a rule placed in the wrong
+ * order, or scoped too widely, would fire.
+ */
+describe("pipeline card face: run state × helpers working × pending question", () => {
+  const helperRound = (status: "running" | "succeeded") => ({
+    seq: 1, requestedAt: 0, source: "block" as const, nonce: "abcd1234", rejected: [], deliveredAt: null,
+    helpers: [{ taskId: "h", profileId: "p", persona: "Tester", task: "t", status }],
+  });
+  const menu = (task: Task) => buildTaskContextMenu(task, { isOpen: false }).map((e) => e.action);
+
+  test("a pending gate keeps Review in front, even with a helper working and a question pending", () => {
+    const task = makeTask({
+      column: "review",
+      pendingInteractionCount: 1,
+      pipelineId: "p1",
+      pipelineRun: run({
+        status: "review",
+        humanSteps: [gate],
+        active: [{ stepId: "a", taskId: "x", seq: 1 }],
+        history: [{ ...record, outcome: null, endedAt: null, delegations: [helperRound("running")] }],
+      }),
+    });
+    expect(cardActions(task)).toEqual(["review-gate", "open"]);
+  });
+
+  // The step task `x` ran before (seq 1) and runs again now (seq 3): only the
+  // active execution's helpers are something to Stop.
+  test("a helper recorded on an earlier execution of the step offers no Stop", () => {
+    const task = makeTask({
+      column: "blocked",
+      pipelineId: "p1",
+      pipelineRun: run({
+        status: "blocked",
+        active: [{ stepId: "a", taskId: "x", seq: 3 }],
+        history: [
+          { ...record, seq: 1, delegations: [helperRound("running")] },
+          { ...record, seq: 3, outcome: "failed" as const, delegations: [helperRound("succeeded")] },
+        ],
+      }),
+    });
+    expect(cardActions(task)).toEqual(["answer"]);
+    expect(menu(task)).not.toContain("stop");
+  });
+
+  test("an archived card offers only Open, and no Stop in the menu, whatever its helpers do", () => {
+    const task = makeTask({
+      column: "blocked",
+      archivedAt: 5,
+      pipelineId: "p1",
+      pipelineRun: run({
+        status: "blocked",
+        active: [{ stepId: "a", taskId: "x", seq: 1 }],
+        history: [{ ...record, outcome: "failed" as const, delegations: [helperRound("running")] }],
+      }),
+    });
+    expect(cardActions(task)).toEqual(["open"]);
+    const entries = menu(task);
+    expect(entries).toContain("unarchive");
+    expect(entries).not.toContain("stop");
+  });
+});
+
 describe("cardActions", () => {
   for (const { name, task, expected } of MATRIX) {
     test(name, () => {

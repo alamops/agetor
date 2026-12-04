@@ -495,6 +495,29 @@ test("cmdLs --steps: also lists pipeline step tasks — `↳ `-prefixed title, p
   expect(stepRow.trimStart().startsWith("○")).toBe(true); // a step keeps its own column glyph
 });
 
+test("cmdLs: helper tasks are hidden by default, and --steps marks them as helpers, never as steps", async () => {
+  const rows = [
+    task({ id: "parent01", title: "Parent", pipelineId: "pipe-1" }),
+    task({
+      id: "helpaaaa",
+      title: "Review",
+      pipelineParentId: "parent01",
+      pipelineStepId: null,
+      helperOfTaskId: "stepaaaa-1234",
+    }),
+  ];
+  currentClient = makeClient(rows);
+  await cmdLs([], flags);
+  expect(outputs[0]!.split("\n").length).toBe(2); // header + only the parent row
+
+  outputs.length = 0;
+  await cmdLs(["--steps"], flags);
+  const helperRow = outputs[0]!.split("\n").find((l) => l.includes("helpaaaa"))!;
+  expect(helperRow).toContain("↳ Review");
+  expect(helperRow).toContain("helper of stepaaaa");
+  expect(helperRow).not.toContain("step of");
+});
+
 test("cmdLs: a plain task keeps its column glyph (no `»`) and no `↳`", async () => {
   currentClient = makeClient([task({ id: "t1", title: "Plain", column: "running" })]);
   await cmdLs([], flags);

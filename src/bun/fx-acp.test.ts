@@ -13,6 +13,7 @@ import path from "node:path";
 // erased at compile time and never pulls db.ts in at runtime).
 import {
   dropFxSession,
+  FX_MCP_UNSUPPORTED_STATUS,
   FX_STEER_DROPPED_STATUS,
   fxSessionActive,
   fxSessionNotFoundStatus,
@@ -201,6 +202,11 @@ const FAKE_ACP_SERVER_SRC = [
   "    ok(id, { agentCapabilities: { _meta: { fx: { steering: true } } } });",
   "    return;",
   "  }",
+  "  // A pipeline step's launch (FxLaunchOptions.mcpServers): fx 0.0.15's gate.",
+  "  if (process.env.FX_FAKE_MCP_HTTP) {",
+  '    ok(id, { agentCapabilities: { mcpCapabilities: { http: process.env.FX_FAKE_MCP_HTTP === "1", sse: false } } });',
+  "    return;",
+  "  }",
   "  ok(id, {});",
   "}",
   "",
@@ -249,6 +255,11 @@ const FAKE_ACP_SERVER_SRC = [
   "",
   "function handleSessionNew(id, params) {",
   '  capture("session/new", params);',
+  "  // An fx that echoes what it was sent, headers included, in its error.",
+  "  if (process.env.FX_FAKE_ECHO_PARAMS_ERROR) {",
+  '    fail(id, -32602, "bad params: " + JSON.stringify(params));',
+  "    return;",
+  "  }",
   "  sessionCounter = sessionCounter + 1;",
   '  const sessionId = "sess-" + scenario + "-" + sessionCounter;',
   "  const result = { sessionId: sessionId, modes: modesBlock() };",
@@ -876,6 +887,8 @@ function spawnFake(
     profileMcpServers?: boolean;
     /** `FxLaunchOptions.steerSettleGraceMs` (test-only override). */
     steerSettleGraceMs?: number;
+    /** `FxLaunchOptions.mcpServers`. */
+    mcpServers?: FxLaunchOptions["mcpServers"];
     /** What `onSteerDropped` reports back (whether the caller queued the
      *  text). Defaults to true, the orchestrator's answer outside a teardown. */
     steerQueued?: boolean;
@@ -906,6 +919,7 @@ function spawnFake(
     model: opts.model,
     speed: opts.speed,
     profileMcpServers: opts.profileMcpServers,
+    mcpServers: opts.mcpServers,
     onChunk,
     onSessionId: (id) => sessionIds.push(id),
     onSteerDropped: (text) => {
@@ -3196,5 +3210,86 @@ describe("steering (fx ≥0.0.13 _meta.fx.steer)", () => {
     // After settlement it is declined too.
     expect(agent.steer!("too late")).toBe(false);
     expect(steerReqs(captureFile)).toHaveLength(0);
+  }, 10_000);
+});
+
+/* ────────────────────────────────────────────────────────────────────────── *
+ * A pipeline step's `pipeline` MCP server (FxLaunchOptions.mcpServers).
+ * ────────────────────────────────────────────────────────────────────────── */
+
+describe("per-launch HTTP MCP server", () => {
+  const TOKEN = "feedfacecafebeef0123456789abcdef";
+  const entry = {
+    type: "http" as const,
+    name: "pipeline",
+    url: "http://127.0.0.1:4317/mcp/pipeline/step-1",
+    headers: [{ name: "Authorization", value: `Bearer ${TOKEN}` }],
+  };
+  const paramsOf = (captureFile: string, label: string) =>
+    readCaptured(captureFile).find((e) => e.label === label)?.msg as Record<string, unknown> | undefined;
+
+  test("session/new carries the entry when fx takes HTTP servers", async () => {
+    const { agent, captureFile, chunks } = spawnFake("happy", { mcpServers: [entry], env: { FX_FAKE_MCP_HTTP: "1" } });
+    expect(await agent.done).toBe(0);
+    expect(paramsOf(captureFile, "session/new")?.mcpServers).toEqual([entry]);
+    expect(chunks.some((c) => c.data === FX_MCP_UNSUPPORTED_STATUS)).toBe(false);
+  }, 10_000);
+
+  test("session/resume carries the entry", async () => {
+    const { agent, captureFile } = spawnFake("resume", {
+      resumeSessionId: "resume-mcp-1",
+      mcpServers: [entry],
+      env: { FX_FAKE_MCP_HTTP: "1" },
+    });
+    expect(await agent.done).toBe(0);
+    expect(paramsOf(captureFile, "session/resume")?.mcpServers).toEqual([entry]);
+  }, 10_000);
+
+  test("the session/load fallback carries the entry", async () => {
+    const { agent, captureFile } = spawnFake("resume-fallback", {
+      resumeSessionId: "resume-mcp-2",
+      mcpServers: [entry],
+      env: { FX_FAKE_MCP_HTTP: "1" },
+    });
+    expect(await agent.done).toBe(0);
+    expect(paramsOf(captureFile, "session/load")?.mcpServers).toEqual([entry]);
+  }, 10_000);
+
+  test("without the HTTP capability no server is sent and the turn says so", async () => {
+    const fresh = spawnFake("happy", { mcpServers: [entry], env: { FX_FAKE_MCP_HTTP: "0" } });
+    expect(await fresh.agent.done).toBe(0);
+    expect(paramsOf(fresh.captureFile, "session/new")?.mcpServers).toEqual([]);
+    expect(fresh.chunks.filter((c) => c.stream === "status" && c.data === FX_MCP_UNSUPPORTED_STATUS)).toHaveLength(1);
+
+    const resumed = spawnFake("resume", {
+      resumeSessionId: "resume-mcp-3",
+      mcpServers: [entry],
+      env: { FX_FAKE_MCP_HTTP: "0" },
+    });
+    expect(await resumed.agent.done).toBe(0);
+    expect(paramsOf(resumed.captureFile, "session/resume")).toBeDefined();
+    expect(paramsOf(resumed.captureFile, "session/resume")).not.toHaveProperty("mcpServers");
+  }, 10_000);
+
+  test("a launch with no server sends what it always sent, and says nothing", async () => {
+    const fresh = spawnFake("happy", { env: { FX_FAKE_MCP_HTTP: "1" } });
+    expect(await fresh.agent.done).toBe(0);
+    expect(paramsOf(fresh.captureFile, "session/new")?.mcpServers).toEqual([]);
+    const resumed = spawnFake("resume", { resumeSessionId: "resume-mcp-4", env: { FX_FAKE_MCP_HTTP: "0" } });
+    expect(await resumed.agent.done).toBe(0);
+    expect(paramsOf(resumed.captureFile, "session/resume")).not.toHaveProperty("mcpServers");
+    expect(resumed.chunks.some((c) => c.data === FX_MCP_UNSUPPORTED_STATUS)).toBe(false);
+  }, 10_000);
+
+  test("an fx error that echoes the params never puts the token in a chunk", async () => {
+    const { agent, chunks } = spawnFake("happy", {
+      mcpServers: [entry],
+      env: { FX_FAKE_MCP_HTTP: "1", FX_FAKE_ECHO_PARAMS_ERROR: "1" },
+    });
+    expect(await agent.done).toBe(1);
+    const text = chunks.map((c) => c.data).join("\n");
+    // Positive control: the echoed params did reach the transcript.
+    expect(text).toContain("Bearer [redacted]");
+    expect(text).not.toContain(TOKEN);
   }, 10_000);
 });

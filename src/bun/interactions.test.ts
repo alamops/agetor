@@ -1476,3 +1476,152 @@ test("an fx card registered without a harness keeps harness absent", async () =>
   const { answerFxPermission } = await import("./interactions.ts");
   answerFxPermission(id, { cancelled: true });
 });
+
+/* ── Antigravity ACP elicitation forms ────────────────────────────────── */
+
+/** One single-choice question with agy's `_other` field, a multi-select, a
+ *  boolean, a number and a plain string. */
+function antigravityElicitation(requestId = "1"): import("./antigravity-acp.ts").AntigravityElicitation {
+  return {
+    requestId,
+    message: "The agent has 5 questions.",
+    fields: [
+      {
+        key: "q1", question: "Which color should I use?", multiple: false, custom: true, otherKey: "q1_other", type: "string",
+        options: [{ value: "1", label: "Red" }, { value: "2", label: "Blue", description: "the sky one" }],
+      },
+      {
+        key: "q2", question: "Which sizes?", multiple: true, custom: true, otherKey: "q2_other", type: "array",
+        options: [{ value: "s", label: "Small" }, { value: "l", label: "Large" }],
+      },
+      {
+        key: "q3", question: "Continue?", multiple: false, custom: false, type: "boolean",
+        options: [{ value: "true", label: "Yes" }, { value: "false", label: "No" }],
+      },
+      { key: "q4", question: "How many?", multiple: false, custom: true, type: "integer", options: [] },
+      { key: "q5", question: "Name?", multiple: false, custom: true, type: "string", options: [] },
+    ],
+  };
+}
+
+const ANTIGRAVITY_ANSWERS = [
+  { selected: ["Red"], selectedOptionIds: ["2"] },
+  { selected: ["Small", "Large"], custom: " medium too " },
+  { selected: ["No"] },
+  { selected: [], custom: "7" },
+  { selected: [], custom: "ada" },
+];
+
+async function registerAntigravityCard(taskId: string, runId = "r1", requestId = "1") {
+  const { registerAntigravityAskQuestions } = await import("./interactions.ts");
+  return registerAntigravityAskQuestions({ taskId, runId, elicitation: antigravityElicitation(requestId) });
+}
+
+test("an Antigravity card is the form shape with source 'antigravity', one question per field", async () => {
+  const { listPendingForTask } = await import("./interactions.ts");
+  const card = await registerAntigravityCard("tAskShape");
+  expect(listPendingForTask("tAskShape")).toEqual([card.req]);
+  expect(card.req).toMatchObject({
+    kind: "ask_questions", taskId: "tAskShape", runId: "r1", source: "antigravity", delivery: "live",
+    allowCustom: true, allowReason: false, title: "The agent has 5 questions.",
+  });
+  expect(card.req.questions.map((q) => [q.id, q.multiSelect, q.allowCustom])).toEqual([
+    ["q1", false, true], ["q2", true, true], ["q3", false, false], ["q4", false, true], ["q5", false, true],
+  ]);
+  expect(card.req.questions[0]!.options).toEqual([
+    { id: "1", label: "Red" }, { id: "2", label: "Blue", description: "the sky one" },
+  ]);
+});
+
+test("a second registration of the same request returns the same card; the same id on another run does not", async () => {
+  const { listPendingForTask } = await import("./interactions.ts");
+  const first = await registerAntigravityCard("tAskIdem");
+  const again = await registerAntigravityCard("tAskIdem");
+  expect(again.id).toBe(first.id);
+  expect(again.answer).toBe(first.answer);
+  expect(listPendingForTask("tAskIdem")).toHaveLength(1);
+  // Each turn is its own child, so its JSON-RPC ids start again.
+  const nextRun = await registerAntigravityCard("tAskIdem", "r2");
+  expect(nextRun.id).not.toBe(first.id);
+  expect(listPendingForTask("tAskIdem")).toHaveLength(2);
+});
+
+test("answering an Antigravity card accepts with typed values and puts free text under agy's `_other` key", async () => {
+  const { answerAntigravityAsk, listPendingForTask, __testing } = await import("./interactions.ts");
+  const card = await registerAntigravityCard("tAskAccept");
+  expect(answerAntigravityAsk(card.id, { answers: ANTIGRAVITY_ANSWERS })).toEqual({ ok: true });
+  await expect(card.answer).resolves.toEqual({
+    action: "accept",
+    content: { q1: "2", q2: ["s", "l"], q2_other: "medium too", q3: false, q4: 7, q5: "ada" },
+  });
+  expect(listPendingForTask("tAskAccept")).toHaveLength(0);
+  expect(__testing.antigravityIndexSize()).toBe(0);
+  // Settled: a second answer finds nothing.
+  expect(answerAntigravityAsk(card.id, { skip: true })).toMatchObject({ ok: false, status: 404 });
+
+  // Typed text instead of an option on a single choice leaves the choice out.
+  const typed = await registerAntigravityCard("tAskAccept", "r2");
+  const answers = [{ selected: [], custom: "green" }, ...ANTIGRAVITY_ANSWERS.slice(1)];
+  expect(answerAntigravityAsk(typed.id, { answers })).toEqual({ ok: true });
+  const reply = await typed.answer;
+  expect(reply.action).toBe("accept");
+  if (reply.action !== "accept") throw new Error("expected accept");
+  expect(reply.content.q1_other).toBe("green");
+  expect("q1" in reply.content).toBe(false);
+});
+
+test("an answer that doesn't fit the form is a 400 and leaves the card open", async () => {
+  const { answerAntigravityAsk, listPendingForTask } = await import("./interactions.ts");
+  const card = await registerAntigravityCard("tAskBad");
+  const withAnswer = (index: number, answer: unknown) => ({
+    answers: ANTIGRAVITY_ANSWERS.map((a, i) => (i === index ? answer : a)),
+  });
+  const bad: Array<{ answers?: unknown; skip?: unknown }> = [
+    {},
+    { skip: "yes" },
+    { answers: ANTIGRAVITY_ANSWERS.slice(1) },
+    withAnswer(0, { selected: ["Green"] }),
+    withAnswer(0, { selected: ["Red", "Blue"] }),
+    withAnswer(2, { selected: [], custom: "maybe" }),
+    withAnswer(3, { selected: [], custom: "seven" }),
+    withAnswer(3, { selected: [], custom: "7.5" }),
+    withAnswer(4, { selected: [] }),
+  ];
+  for (const body of bad) expect(answerAntigravityAsk(card.id, body)).toMatchObject({ ok: false, status: 400 });
+  expect(listPendingForTask("tAskBad")).toHaveLength(1);
+});
+
+test("Skip and cancelPendingForTask both reply `cancel`; an unknown or foreign card is a 404", async () => {
+  const { answerAntigravityAsk, cancelPendingForTask, listPendingForTask, registerOpencodeAskQuestions, __testing } =
+    await import("./interactions.ts");
+  const skipped = await registerAntigravityCard("tAskSkip");
+  expect(answerAntigravityAsk(skipped.id, { skip: true })).toEqual({ ok: true });
+  await expect(skipped.answer).resolves.toEqual({ action: "cancel" });
+
+  const stopped = await registerAntigravityCard("tAskStop");
+  const resolved: string[] = [];
+  const { setResolvedBroadcaster } = await import("./interactions.ts");
+  setResolvedBroadcaster((r) => resolved.push(r.id));
+  cancelPendingForTask("tAskStop", "stop");
+  await expect(stopped.answer).resolves.toEqual({ action: "cancel" });
+  expect(resolved).toEqual([stopped.id]);
+  expect(listPendingForTask("tAskStop")).toHaveLength(0);
+  expect(__testing.antigravityIndexSize()).toBe(0);
+
+  expect(answerAntigravityAsk("nope", { skip: true })).toMatchObject({ ok: false, status: 404 });
+  const other = registerOpencodeAskQuestions({
+    taskId: "tAskForeign", runId: "r", sessionId: "s", formId: "f", fields: [],
+  });
+  expect(answerAntigravityAsk(other.id, { skip: true })).toMatchObject({ ok: false, status: 404 });
+  expect(listPendingForTask("tAskForeign")).toHaveLength(1);
+});
+
+test("registering an Antigravity card rolls back when the broadcaster throws", async () => {
+  const { setBroadcaster, listPendingForTask, __testing } = await import("./interactions.ts");
+  setBroadcaster(() => {
+    throw new Error("boom");
+  });
+  await expect(registerAntigravityCard("tAskThrow")).rejects.toThrow("boom");
+  expect(listPendingForTask("tAskThrow")).toHaveLength(0);
+  expect(__testing.antigravityIndexSize()).toBe(0);
+});

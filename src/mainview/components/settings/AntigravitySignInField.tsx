@@ -2,19 +2,34 @@ import { useId } from "react";
 import { Input } from "@/components/ui/input";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { ExternalLink } from "@/components/kanban/md-components";
 import {
-  ANTIGRAVITY_FAQ_URL,
-  ANTIGRAVITY_LIMITS_LINE,
+  ANTIGRAVITY_TERMS_URL,
   antigravitySignInClass,
   type AntigravitySignInClass,
 } from "../../../shared/antigravity-gate.ts";
 
 /**
  * The sign-in picker of an Antigravity harness (docs/architecture/harness-antigravity.md).
- * The class is config, not a login the agent holds: a Gemini API key or Gemini
- * Enterprise lifts the Google-account limits, and only an account with its own
- * home can carry one (the built-in row shares the user's own login).
+ * The class is config, not a login the agent holds: it chooses how `agy` is
+ * authenticated, and only an account with its own home can carry a Gemini API
+ * key or Gemini Enterprise (the built-in row shares the user's own login).
  */
+
+/** The link to Google's terms, wherever Antigravity is introduced or managed. */
+export function AntigravityTermsLink() {
+  return (
+    <ExternalLink href={ANTIGRAVITY_TERMS_URL} data-testid="antigravity-terms-link">
+      Antigravity terms
+    </ExternalLink>
+  );
+}
+
+const SIGN_IN_DESCRIPTION: Record<AntigravitySignInClass, string> = {
+  "google-account": "Uses the Google login agy holds for this account.",
+  "api-key": "Signs in with your Gemini API key.",
+  enterprise: "Signs in with Gemini Enterprise (Application Default Credentials).",
+};
 
 export const SIGN_IN_ITEMS: Array<{ value: AntigravitySignInClass; label: string }> = [
   { value: "google-account", label: "Google account" },
@@ -22,9 +37,13 @@ export const SIGN_IN_ITEMS: Array<{ value: AntigravitySignInClass; label: string
   { value: "enterprise", label: "Gemini Enterprise" },
 ];
 
-/** The class the env currently selects, for an account that has its own home. */
+/** The choice the env currently selects, for an account that has its own home.
+ *  A `GEMINI_API_KEY` marker that is still blank is the API-key choice (so the
+ *  key field appears to be typed into), although the account's class stays
+ *  Google until a key is there. */
 export function signInChoiceOf(env: Record<string, string>): AntigravitySignInClass {
-  return antigravitySignInClass({ kind: "antigravity", home: "/own-home", env });
+  const cls = antigravitySignInClass({ kind: "antigravity", home: "/own-home", env });
+  return cls === "google-account" && env.GEMINI_API_KEY !== undefined ? "api-key" : cls;
 }
 
 /** `env` with the sign-in applied: exactly one of the two markers, or neither. */
@@ -58,20 +77,21 @@ export function AntigravitySignInField({
     return (
       <div className="space-y-1" data-testid="antigravity-sign-in-note">
         <p className="text-2xs leading-snug text-muted-foreground">
-          Add an account with its own home to use an API key or Gemini Enterprise. {ANTIGRAVITY_LIMITS_LINE}{" "}
-          <a className="underline" href={ANTIGRAVITY_FAQ_URL} target="_blank" rel="noreferrer">FAQ</a>
+          Uses your own Google login. Add an account with its own home to use an API key or Gemini Enterprise.{" "}
+          <AntigravityTermsLink />
         </p>
       </div>
     );
   }
   const choice = signInChoiceOf(env);
   const apiKey = env.GEMINI_API_KEY ?? "";
+  const keyMissing = choice === "api-key" && apiKey.trim() === "";
   return (
     <div className="space-y-2" data-testid="antigravity-sign-in">
       <Field>
-        <FieldLabel>Sign-in</FieldLabel>
+        <FieldLabel>How this account signs in</FieldLabel>
         <SegmentedControl
-          aria-label="Antigravity sign-in"
+          aria-label="How this account signs in"
           testId="antigravity-sign-in-choice"
           value={choice}
           disabled={disabled}
@@ -79,12 +99,8 @@ export function AntigravitySignInField({
           onChange={(v) => onEnvChange(applySignIn(env, v as AntigravitySignInClass, v === "api-key" ? apiKey : ""))}
         />
         <FieldDescription>
-          {choice === "google-account"
-            ? ANTIGRAVITY_LIMITS_LINE
-            : choice === "api-key"
-              ? "Runs on your Gemini API key: Auto and Full access are available, and pipelines and the CLI can start turns."
-              : "Runs on Gemini Enterprise (Application Default Credentials): Auto and Full access are available, and pipelines and the CLI can start turns."}{" "}
-          <a className="underline" href={ANTIGRAVITY_FAQ_URL} target="_blank" rel="noreferrer">FAQ</a>
+          {keyMissing ? "Enter a key: without one this account signs in with the Google login." : SIGN_IN_DESCRIPTION[choice]}{" "}
+          <AntigravityTermsLink />
         </FieldDescription>
       </Field>
       {choice === "api-key" && (

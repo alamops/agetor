@@ -15,6 +15,8 @@ import { isImagePath } from "../shared/attachments.ts";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { SENT_FILES_TOOL_NAME } from "../shared/sent-files.ts";
 import type { ChunkHandler, SpawnedAgent } from "./claude-tmux.ts";
+// Type only: the module reaches the data dir, which this driver doesn't load.
+import type { AcpMcpServerHttp } from "./pipeline-mcp-registration.ts";
 import {
   answerFxPermission,
   registerFxPermission,
@@ -451,14 +453,23 @@ import {
  *     source instead, and a resumed response no longer repeats text already
  *     delivered. Neither needs a driver change here — chunks were already
  *     forwarded verbatim and rendered as markdown downstream by the webview.
+ *   - **Per-launch HTTP MCP server (0.0.15, V11).** A pipeline step's launch
+ *     passes `FxLaunchOptions.mcpServers` on `session/new`, `session/resume`
+ *     AND `session/load`, only when `initialize` answered
+ *     `agentCapabilities.mcpCapabilities.http === true`; without it the turn
+ *     says so and sends none. fx connects at the first `session/prompt`, and
+ *     yolo approves its calls by itself. The entry carries a bearer token, so
+ *     everything the driver emits for that launch has it redacted
+ *     (docs/plans/pipeline-subagents-v2-spike/results/VERDICTS.md).
  *   - **Project `.mcp.json` merges into ACP sessions (0.0.7+, unchanged
  *     through 0.0.10 — `mcp_servers.zig` is a 0-diff v0.0.8…v0.0.10)** —
  *     `session/new` AND `session/resume` merge the workspace's
  *     project-level `.mcp.json` MCP servers into the session (trust-gated by
- *     fx's own approval flow / `allow_acp_mcp`). This driver still passes
- *     `mcpServers: []` on every `session/new`/`session/load` call below, but
- *     a task `workdir` that itself carries a `.mcp.json` can still introduce
- *     MCP tools into the session via that merge. The user's PROFILE MCP
+ *     fx's own approval flow / `allow_acp_mcp`). This driver passes
+ *     `mcpServers: []` on every `session/new`/`session/load` call below unless
+ *     the launch carries its own (see above), but a task `workdir` that itself
+ *     carries a `.mcp.json` can still introduce MCP tools into the session via
+ *     that merge. The user's PROFILE MCP
  *     servers are a separate, opt-in source since 0.0.13 (see the
  *     0.0.11–0.0.14 facts block). MCP `tool_call`s are labelled
  *     `server · tool` from 0.0.14's `_meta.fx.toolCall.mcp`.
@@ -734,6 +745,9 @@ import {
 /* ────────────────────────────────────────────────────────────────────────── *
  * Small constants.
  * ────────────────────────────────────────────────────────────────────────── */
+
+/** Status line when a launch asked for an HTTP MCP server this fx can't take. */
+export const FX_MCP_UNSUPPORTED_STATUS = "this harness can't take the pipeline tool; delegate with a block instead";
 
 /** Timeout for every handshake RPC (`initialize`, `session/new`,
  *  `session/resume`, `session/load`) — NOT applied to `session/prompt`,
@@ -2434,6 +2448,13 @@ function killProc(state: FxSessionState): void {
  * Steering (fx ≥0.0.13) — see the file header's steering facts.
  * ────────────────────────────────────────────────────────────────────────── */
 
+/** `initialize.result.agentCapabilities.mcpCapabilities.http === true`. */
+function fxHttpMcpCapable(initResult: unknown): boolean {
+  const caps = (initResult as { agentCapabilities?: { mcpCapabilities?: { http?: unknown } } } | null | undefined)
+    ?.agentCapabilities;
+  return caps?.mcpCapabilities?.http === true;
+}
+
 /** `initialize.result.agentCapabilities._meta.fx.steering === true`. */
 function fxSteeringCapable(initResult: unknown): boolean {
   const caps = (initResult as { agentCapabilities?: { _meta?: { fx?: { steering?: unknown } } } } | null | undefined)
@@ -2908,6 +2929,8 @@ async function runFxTurn(
     speed?: Speed | null;
     /** See `FxLaunchOptions.profileMcpServers`. */
     profileMcpServers?: boolean;
+    /** See `FxLaunchOptions.mcpServers`. */
+    mcpServers?: AcpMcpServerHttp[];
   },
 ): Promise<void> {
   // A continue-recovery turn only makes sense against a prior session — fx
@@ -2978,6 +3001,11 @@ async function runFxTurn(
   }
   if (state.resolved) return;
   state.steeringSupported = fxSteeringCapable(initResult);
+  let mcpServers: AcpMcpServerHttp[] = [];
+  if (opts.mcpServers?.length) {
+    if (fxHttpMcpCapable(initResult)) mcpServers = opts.mcpServers;
+    else emit(state, "status", FX_MCP_UNSUPPORTED_STATUS, `fx:${state.runId}:${state.seq++}`);
+  }
 
   // 2. session/new | session/resume (+ session/load fallback)
   // `session/new`, used for a fresh turn and as the fallback when fx no
@@ -2986,7 +3014,7 @@ async function runFxTurn(
     let sessionResult: { sessionId?: string; configOptions?: unknown } | undefined;
     try {
       sessionResult = (await withTimeout(
-        sendRpc(state, "session/new", { cwd: opts.cwd, mcpServers: [], ...profileMcpMeta }),
+        sendRpc(state, "session/new", { cwd: opts.cwd, mcpServers, ...profileMcpMeta }),
         RPC_HANDSHAKE_TIMEOUT_MS,
         "session/new",
       )) as typeof sessionResult;
@@ -3043,7 +3071,12 @@ async function runFxTurn(
     let resumeResult: unknown;
     try {
       resumeResult = await withTimeout(
-        sendRpc(state, "session/resume", { sessionId: opts.resumeSessionId, ...profileMcpMeta }),
+        sendRpc(state, "session/resume", {
+          sessionId: opts.resumeSessionId,
+          // Resume carries the key only when there is a server to register.
+          ...(mcpServers.length ? { mcpServers } : {}),
+          ...profileMcpMeta,
+        }),
         RPC_HANDSHAKE_TIMEOUT_MS,
         "session/resume",
       );
@@ -3108,7 +3141,7 @@ async function runFxTurn(
           sendRpc(state, "session/load", {
             sessionId: opts.resumeSessionId,
             cwd: opts.cwd,
-            mcpServers: [],
+            mcpServers,
             ...profileMcpMeta,
           }),
           RPC_HANDSHAKE_TIMEOUT_MS,
@@ -3407,6 +3440,10 @@ export interface FxLaunchOptions {
    *  the harness toggle, `harness.profileMcpServers !== false`); `false`
    *  omits the `_meta` key entirely. */
   profileMcpServers?: boolean;
+  /** HTTP MCP servers to register on this launch's session (a pipeline step's
+   *  `pipeline` server). Their header values are secrets: they go to fx on
+   *  stdin only, and are redacted from everything the driver emits. */
+  mcpServers?: AcpMcpServerHttp[];
   onChunk: ChunkHandler;
   /** Fires once with fx's `sessionId`, immediately after `session/new`
    *  resolves on the first turn (persisted as `runs.fx_session_id`). Not
@@ -3420,6 +3457,17 @@ export interface FxLaunchOptions {
   onSteerDropped?: (text: string) => boolean;
   /** Test-only override of `STEER_SETTLE_GRACE_MS`. */
   steerSettleGraceMs?: number;
+}
+
+/** Strip the MCP servers' bearer tokens from emitted text: fx's errors and
+ *  stderr may echo the params it was sent, and chunks are persisted. */
+function redactMcpSecrets(onChunk: ChunkHandler, servers: AcpMcpServerHttp[] | undefined): ChunkHandler {
+  const secrets = (servers ?? [])
+    .flatMap((s) => s.headers.map((h) => h.value.replace(/^Bearer /, "")))
+    .filter(Boolean);
+  if (secrets.length === 0) return onChunk;
+  return (stream, data, lineUuid) =>
+    onChunk(stream, secrets.reduce((text, secret) => text.replaceAll(secret, "[redacted]"), data), lineUuid);
 }
 
 /**
@@ -3478,7 +3526,7 @@ export function spawnFxViaAcp(opts: FxLaunchOptions): SpawnedAgent {
     runId: opts.runId,
     proc,
     mode: opts.mode,
-    onChunk: opts.onChunk,
+    onChunk: redactMcpSecrets(opts.onChunk, opts.mcpServers),
     onSessionId: opts.onSessionId,
     nextRpcId: 1,
     pending: new Map(),
@@ -3532,6 +3580,7 @@ export function spawnFxViaAcp(opts: FxLaunchOptions): SpawnedAgent {
     model,
     speed: opts.speed,
     profileMcpServers: opts.profileMcpServers,
+    mcpServers: opts.mcpServers,
   }).catch((err) => {
     failTurn(state, `fx acp: unexpected driver error: ${errMessage(err)}`);
   });

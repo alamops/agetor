@@ -1,0 +1,265 @@
+{
+  "case": "R",
+  "started": "20261202T170820Z",
+  "notes": [],
+  "timings": {},
+  "agy_version": "1.5.22",
+  "client_capabilities": {
+    "fs": {
+      "readTextFile": false,
+      "writeTextFile": false
+    },
+    "terminal": false
+  },
+  "mcpCapabilities": null,
+  "session_id_saved_for_L": "6393fe1d-b070-439c-9a68-d687ac2e45be",
+  "scratch_name": "case-R-z4y7ma10",
+  "set_mode": {
+    "default": {
+      "result": {}
+    }
+  },
+  "set_model": {
+    "gemini-4-hydrogen-medium": {
+      "result": {}
+    }
+  },
+  "prompt_numbers": [
+    8
+  ],
+  "prompts": {
+    "R": {
+      "text": "Run the shell command `echo spike-permission-check` and tell me its output.",
+      "sent_t": 2.09,
+      "reply_t": 4.078,
+      "seconds": 1.987,
+      "reply": {
+        "result": {
+          "stopReason": "end_turn",
+          "usage": {
+            "inputTokens": 13966,
+            "outputTokens": 77,
+            "cachedReadTokens": 0,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 33,
+            "totalTokens": 14043
+          }
+        }
+      },
+      "meta": []
+    }
+  },
+  "update_kinds": {
+    "session_info_update": 1,
+    "usage_update": 1,
+    "tool_call": 1,
+    "tool_call_update": 3
+  },
+  "param_keys_seen": [
+    "sessionId",
+    "update"
+  ],
+  "update_keys_by_kind": {
+    "session_info_update": [
+      "sessionUpdate",
+      "title"
+    ],
+    "usage_update": [
+      "sessionUpdate",
+      "size",
+      "used"
+    ],
+    "tool_call": [
+      "args",
+      "kind",
+      "name",
+      "rawInput",
+      "sessionUpdate",
+      "status",
+      "title",
+      "toolCallId"
+    ],
+    "tool_call_update": [
+      "args",
+      "content",
+      "kind",
+      "name",
+      "rawInput",
+      "rawOutput",
+      "sessionUpdate",
+      "status",
+      "title",
+      "toolCallId"
+    ]
+  },
+  "session_ids_in_updates": 1,
+  "message_chunk_count": 0,
+  "message_chunk_sizes": [],
+  "assistant_text_head": "",
+  "assistant_text_tail": "",
+  "message_chunk_sample": null,
+  "tool_events": [
+    {
+      "t": 4.045,
+      "sessionId_matches": "6393fe1d-b070-439c-9a68-d687ac2e45be",
+      "update": {
+        "sessionUpdate": "tool_call",
+        "toolCallId": "call_4010393515013229471",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo permission check"
+        },
+        "status": "in_progress",
+        "kind": "execute",
+        "title": "echo spike-permission-check",
+        "rawInput": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo permission check"
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 4.06,
+      "sessionId_matches": "6393fe1d-b070-439c-9a68-d687ac2e45be",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_4010393515013229471",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo permission check"
+        },
+        "status": "pending",
+        "kind": "execute",
+        "title": "echo spike-permission-check",
+        "rawInput": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo permission check"
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 4.066,
+      "sessionId_matches": "6393fe1d-b070-439c-9a68-d687ac2e45be",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_4010393515013229471",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo permission check"
+        },
+        "status": "in_progress",
+        "kind": "execute",
+        "title": "echo spike-permission-check",
+        "rawInput": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo permission check"
+        }
+      },
+      "params_meta": null
+    },
+    {
+      "t": 4.069,
+      "sessionId_matches": "6393fe1d-b070-439c-9a68-d687ac2e45be",
+      "update": {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "call_4010393515013229471",
+        "name": "run_command",
+        "args": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo permission check"
+        },
+        "status": "failed",
+        "kind": "execute",
+        "title": "echo spike-permission-check",
+        "rawInput": {
+          "CommandLine": "echo spike-permission-check",
+          "WaitMsBeforeAsync": 5000,
+          "toolSummary": "Echo permission check"
+        },
+        "rawOutput": "permission check failed for unsandboxed \"echo spike-permission-check\": user denied permission to run command:\necho spike-permission-check\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action.",
+        "content": [
+          {
+            "type": "content",
+            "content": {
+              "type": "text",
+              "text": "permission check failed for unsandboxed \"echo spike-permission-check\": user denied permission to run command:\necho spike-permission-check\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."
+            }
+          }
+        ]
+      },
+      "params_meta": null
+    }
+  ],
+  "usage_updates": [
+    {
+      "sessionUpdate": "usage_update",
+      "used": 14043,
+      "size": 1048576
+    }
+  ],
+  "plan_updates": [],
+  "meta_in_updates": [],
+  "permission_requests": [
+    {
+      "request": {
+        "sessionId": "6393fe1d-b070-439c-9a68-d687ac2e45be",
+        "toolCall": {
+          "sessionUpdate": "tool_call",
+          "toolCallId": "call_4010393515013229471",
+          "name": "run_command",
+          "args": {
+            "CommandLine": "echo spike-permission-check",
+            "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Echo permission check"
+          },
+          "status": "pending",
+          "kind": "execute",
+          "title": "echo spike-permission-check",
+          "rawInput": {
+            "CommandLine": "echo spike-permission-check",
+            "WaitMsBeforeAsync": 5000,
+            "toolSummary": "Echo permission check"
+          }
+        },
+        "options": [
+          {
+            "optionId": "allow",
+            "name": "Allow",
+            "kind": "allow_once"
+          },
+          {
+            "optionId": "deny",
+            "name": "Deny",
+            "kind": "reject_once"
+          }
+        ]
+      },
+      "decision": {
+        "allow": false,
+        "reason": "kind is 'execute', not 'read'",
+        "outcome": {
+          "outcome": "selected",
+          "optionId": "deny"
+        }
+      }
+    }
+  ],
+  "elicitations": [],
+  "agent_requests": [
+    "session/request_permission"
+  ],
+  "exit_code": 0,
+  "stream_chunks_rescrubbed": 0
+}

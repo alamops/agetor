@@ -1,0 +1,3 @@
+{"t": "12:01:21", "http": "POST", "path": "/mcp", "auth": "match", "ua": "Cursor/1.0.0", "accept": "application/json, text/event-stream", "protocolHeader": null, "rpc": "initialize", "clientInfo": {"name": "Cursor", "version": "1.0.0"}, "requestedProtocol": "2025-11-25", "clientCapabilities": {"elicitation": {"form": {}}}, "status": 200}
+{"t": "12:01:21", "http": "POST", "path": "/mcp", "auth": "match", "ua": "Cursor/1.0.0", "accept": "application/json, text/event-stream", "protocolHeader": "2025-11-25", "rpc": "notifications/initialized", "status": 202}
+{"t": "12:01:21", "http": "GET", "path": "/mcp", "auth": "match", "ua": "Cursor/1.0.0", "accept": "text/event-stream", "protocolHeader": "2025-11-25", "status": 405}

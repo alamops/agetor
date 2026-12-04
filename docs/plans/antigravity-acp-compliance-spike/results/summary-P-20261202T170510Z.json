@@ -1,0 +1,106 @@
+{
+  "case": "P",
+  "started": "20261202T170510Z",
+  "notes": [],
+  "timings": {
+    "prompt_to_first_chunk_s": 2.043
+  },
+  "agy_version": "1.5.22",
+  "client_capabilities": {
+    "fs": {
+      "readTextFile": false,
+      "writeTextFile": false
+    },
+    "terminal": false
+  },
+  "mcpCapabilities": null,
+  "session_id_saved_for_L": "e4b51437-51c2-4b93-915a-38e9fe22b783",
+  "scratch_name": "case-P-4l6fo0x1",
+  "set_mode": {
+    "auto": {
+      "result": {}
+    }
+  },
+  "set_model": {
+    "gemini-4-hydrogen-medium": {
+      "result": {}
+    }
+  },
+  "prompt_numbers": [
+    1
+  ],
+  "prompts": {
+    "P": {
+      "text": "Reply with the single word READY.",
+      "sent_t": 2.254,
+      "reply_t": 4.372,
+      "seconds": 2.118,
+      "reply": {
+        "result": {
+          "stopReason": "end_turn",
+          "usage": {
+            "inputTokens": 14696,
+            "outputTokens": 20,
+            "cachedReadTokens": 0,
+            "cachedWriteTokens": 0,
+            "thoughtTokens": 18,
+            "totalTokens": 14716
+          }
+        }
+      },
+      "meta": []
+    }
+  },
+  "update_kinds": {
+    "session_info_update": 1,
+    "agent_message_chunk": 1,
+    "usage_update": 1
+  },
+  "param_keys_seen": [
+    "sessionId",
+    "update"
+  ],
+  "update_keys_by_kind": {
+    "session_info_update": [
+      "sessionUpdate",
+      "title"
+    ],
+    "agent_message_chunk": [
+      "content",
+      "sessionUpdate"
+    ],
+    "usage_update": [
+      "sessionUpdate",
+      "size",
+      "used"
+    ]
+  },
+  "session_ids_in_updates": 1,
+  "message_chunk_count": 1,
+  "message_chunk_sizes": [
+    5
+  ],
+  "assistant_text_head": "READY",
+  "assistant_text_tail": "READY",
+  "message_chunk_sample": {
+    "sessionUpdate": "agent_message_chunk",
+    "content": {
+      "type": "text",
+      "text": "READY"
+    }
+  },
+  "tool_events": [],
+  "usage_updates": [
+    {
+      "sessionUpdate": "usage_update",
+      "used": 14716,
+      "size": 1048576
+    }
+  ],
+  "plan_updates": [],
+  "meta_in_updates": [],
+  "permission_requests": [],
+  "elicitations": [],
+  "agent_requests": [],
+  "exit_code": 0
+}

@@ -1,0 +1,157 @@
+{
+  "mcpRoutes": {
+    "/api/mcp": {
+      "get": {
+        "operationId": "mcp.list",
+        "description": "Retrieve configured MCP servers and their connection status.",
+        "parameters": [
+          "location"
+        ]
+      }
+    },
+    "/api/experimental/mcp/{server}": {
+      "put": {
+        "operationId": "experimental.mcp.add",
+        "description": "Add an MCP server at runtime or replace an existing one, connecting it immediately.",
+        "parameters": [
+          "server",
+          "location"
+        ]
+      },
+      "delete": {
+        "operationId": "experimental.mcp.remove",
+        "description": "Stop an MCP server and remove it from the runtime set until restart.",
+        "parameters": [
+          "server",
+          "location"
+        ]
+      }
+    },
+    "/api/experimental/mcp/{server}/connect": {
+      "post": {
+        "operationId": "experimental.mcp.connect",
+        "description": "Connect an MCP server at runtime, overriding a disabled configuration until restart.",
+        "parameters": [
+          "server",
+          "location"
+        ]
+      }
+    },
+    "/api/experimental/mcp/{server}/disconnect": {
+      "post": {
+        "operationId": "experimental.mcp.disconnect",
+        "description": "Disconnect an MCP server at runtime, removing its tools until reconnected.",
+        "parameters": [
+          "server",
+          "location"
+        ]
+      }
+    },
+    "/api/mcp/resource": {
+      "get": {
+        "operationId": "mcp.resource.catalog",
+        "description": "Retrieve resources and resource templates from connected MCP servers.",
+        "parameters": [
+          "location"
+        ]
+      }
+    }
+  },
+  "sessionRequestBodyKeys": {
+    "POST /api/session": [
+      "agent",
+      "id",
+      "location",
+      "metadata",
+      "model",
+      "parentID",
+      "permissions",
+      "title"
+    ],
+    "PATCH /api/session/{sessionID}": [
+      "archived",
+      "metadata",
+      "permissions",
+      "title"
+    ],
+    "POST /api/session/{sessionID}/prompt": [
+      "agents",
+      "delivery",
+      "files",
+      "id",
+      "metadata",
+      "resume",
+      "skills",
+      "text"
+    ],
+    "PUT /api/session/{sessionID}/environment": [
+      "variables"
+    ]
+  },
+  "Mcp.RemoteConfigEncoded": {
+    "type": "object",
+    "properties": {
+      "type": {
+        "type": "string",
+        "enum": [
+          "remote"
+        ]
+      },
+      "url": {
+        "type": "string"
+      },
+      "headers": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "oauth": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Mcp.OAuthConfigEncoded"
+          },
+          {
+            "type": "boolean",
+            "enum": [
+              false
+            ]
+          }
+        ]
+      },
+      "disabled": {
+        "type": "boolean"
+      },
+      "codemode": {
+        "type": "boolean"
+      },
+      "timeout": {
+        "type": "object",
+        "properties": {
+          "startup": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "catalog": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          },
+          "execution": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "protocol": {
+        "$ref": "#/components/schemas/Mcp.Protocol"
+      }
+    },
+    "required": [
+      "type",
+      "url"
+    ],
+    "additionalProperties": false
+  },
+  "mcpServersOccurrencesInSpec": 0
+}

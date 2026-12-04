@@ -1,0 +1,12 @@
+Stub log of the one interactive-REPL prompt (claude 2.1.334, 2026-12-02).
+The .jsonl file was overwritten by a later stub restart. These are the lines
+as printed to the terminal right after the turn, cut at 220 characters. They
+are not a complete log file. The tool call is also in
+claude-session-tool-calls.jsonl and claude-repl-prompt-pane.txt.
+
+{"t": "11:57:06", "http": "POST", "path": "/mcp", "auth": "match", "ua": "claude-code/2.1.334 (cli)", "accept": "application/json, text/event-stream", "protocolHeader": "2026-07-28", "rpc": "server/discover", "status": 2
+{"t": "11:57:06", "http": "POST", "path": "/mcp", "auth": "match", "ua": "claude-code/2.1.334 (cli)", "accept": "application/json, text/event-stream", "protocolHeader": null, "rpc": "initialize", "clientInfo": {"name": "
+{"t": "11:57:06", "http": "POST", "path": "/mcp", "auth": "match", "ua": "claude-code/2.1.334 (cli)", "accept": "application/json, text/event-stream", "protocolHeader": "2025-11-25", "rpc": "notifications/initialized", "
+{"t": "11:57:06", "http": "GET", "path": "/mcp", "auth": "match", "ua": "claude-code/2.1.334 (cli)", "accept": "text/event-stream", "protocolHeader": "2025-11-25", "status": 405}
+{"t": "11:57:06", "http": "POST", "path": "/mcp", "auth": "match", "ua": "claude-code/2.1.334 (cli)", "accept": "application/json, text/event-stream", "protocolHeader": "2025-11-25", "rpc": "tools/list", "status": 200}
+{"t": "11:57:10", "http": "POST", "path": "/mcp", "auth": "match", "ua": "claude-code/2.1.334 (cli)", "accept": "application/json, text/event-stream", "protocolHeader": "2025-11-25", "rpc": "tools/call", "tool": "ping",

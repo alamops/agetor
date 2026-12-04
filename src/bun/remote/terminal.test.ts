@@ -359,17 +359,26 @@ describe("with a real tmux", () => {
 // ── the live tmux client's environment ───────────────────────────────────────────────────────────────────────────────────
 
 describe("the live tmux client", () => {
-  test("it runs with the core's live environment (PATH, what the core set) and TERM=xterm-256color, minus the master token", async () => {
+  test("it runs with the core's live environment (PATH, what the core set) and TERM=xterm-256color, minus the master token and TMUX", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agt-term-env-"));
     const out = path.join(dir, "env.txt");
     const bin = path.join(dir, "tmux");
     // Stands in for `tmux attach-session`: records the environment it was started with, then exits.
     writeFileSync(bin, `#!/bin/sh\nenv > "${out}.tmp" && mv "${out}.tmp" "${out}"\n`);
     chmodSync(bin, 0o755);
-    const saved = { bin: process.env.AGETOR_TMUX_BIN, probe: process.env.AGETOR_TERMINAL_ENV_PROBE, token: process.env.AGETOR_API_TOKEN };
+    const saved = {
+      bin: process.env.AGETOR_TMUX_BIN,
+      probe: process.env.AGETOR_TERMINAL_ENV_PROBE,
+      token: process.env.AGETOR_API_TOKEN,
+      tmux: process.env.TMUX,
+      pane: process.env.TMUX_PANE,
+    };
     process.env.AGETOR_TMUX_BIN = bin;
     process.env.AGETOR_TERMINAL_ENV_PROBE = "set-by-the-core";
     process.env.AGETOR_API_TOKEN = "master-token-must-not-reach-a-child";
+    // A core started from a shell inside tmux: the attach must not see it, or tmux refuses it as nested.
+    process.env.TMUX = "/private/tmp/tmux-501/other,1,0";
+    process.env.TMUX_PANE = "%3";
     try {
       const client = createLiveTerminalDeps().spawnClient("agetor-envprobe", { cols: 80, rows: 24 }, () => undefined);
       const deadline = Date.now() + 5000;
@@ -379,9 +388,17 @@ describe("the live tmux client", () => {
       expect(env.get("AGETOR_TERMINAL_ENV_PROBE")).toBe("set-by-the-core");
       expect(env.get("PATH")).toBe(process.env.PATH);
       expect(env.has("AGETOR_API_TOKEN")).toBe(false);
+      expect(env.has("TMUX")).toBe(false);
+      expect(env.has("TMUX_PANE")).toBe(false);
       client.kill();
     } finally {
-      for (const [key, value] of [["AGETOR_TMUX_BIN", saved.bin], ["AGETOR_TERMINAL_ENV_PROBE", saved.probe], ["AGETOR_API_TOKEN", saved.token]] as const) {
+      for (const [key, value] of [
+        ["AGETOR_TMUX_BIN", saved.bin],
+        ["AGETOR_TERMINAL_ENV_PROBE", saved.probe],
+        ["AGETOR_API_TOKEN", saved.token],
+        ["TMUX", saved.tmux],
+        ["TMUX_PANE", saved.pane],
+      ] as const) {
         if (value === undefined) delete process.env[key];
         else process.env[key] = value;
       }
