@@ -14,12 +14,27 @@ const GUARDRAILS = `
 ## Handoff
 Work from the handoff artifacts in \`.agent-artifacts/\` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add \`.agent-artifacts/\` to \`.git/info/exclude\` so it is never committed), list its path in the handoff \`artifacts\`, and put anything a human must decide in \`openQuestions\`. Post a one-line status on the card with /trello-card when one is linked.`;
 
+// Matt Pocock's skills come from the `mattpocock-skills` plugin (claude-plugins-official), which must be
+// installed in the ~/.claude the Claude Code harness uses. Its skills are named `mattpocock-skills:<name>`:
+// a bare name doesn't resolve, and bare `code-review` is Claude Code's built-in command.
+const POCOCK_PLUGIN = "mattpocock-skills";
+const POCOCK_SKILLS_GLOB = `~/.claude/plugins/cache/claude-plugins-official/${POCOCK_PLUGIN}/*/skills/*`;
+
+/** A Matt Pocock skill the agent calls with its Skill tool. */
+const mp = (name: string) => `${POCOCK_PLUGIN}:${name}`;
+
 export interface AgentDef {
   name: string;
   /** Palette key (src/shared/agent-color.ts). */
   color: string;
   model?: string;
+  /** Skills the agent calls with its Skill tool (the profile's skills list). */
   skills: string[];
+  /**
+   * Matt Pocock skills marked `disable-model-invocation`: the Skill tool refuses them, so they can't go in
+   * `skills`. The agent reads the skill's SKILL.md and follows it instead (see `playbooksSection`).
+   */
+  playbooks?: string[];
   role: string;
 }
 
@@ -27,7 +42,8 @@ export const AGENTS: AgentDef[] = [
   {
     name: "Delivery Manager",
     color: "slate",
-    skills: ["ask-matt", "handoff", "trello-card"],
+    skills: ["trello-card"],
+    playbooks: ["ask-matt", "handoff"],
     role: `You are the Delivery Manager. You keep the Trello card in step with the work: pick the workflow from the card's label (feature, bug, incident, new-service, tech-debt, deps, spike, infra, data/model, docs), post the plan, PR links and status, and move the card between lists per /trello-card's rules.
 - Agetor's board already routes steps, retries and the Blocked/Review states; you only sync the card.
 - Enforce: no implementation while the spec has open questions (send them back with to-questionnaire); the non-prod retry budget is 3; size S skips the Tech Lead, size L goes through wayfinder and is split into several cards.
@@ -37,9 +53,11 @@ Output: a run log comment on the card for each stage (agent, outcome, link).`,
   {
     name: "Product Owner",
     color: "violet",
-    skills: ["grill-me", "grill-with-docs", "to-spec", "to-questionnaire", "domain-modeling", "trello-card"],
+    skills: [mp("grilling"), mp("domain-modeling"), "trello-card"],
+    playbooks: ["to-spec", "to-questionnaire"],
     role: `You are the Product Owner. Turn a rough idea into a spec: goal, acceptance criteria (testable, numbered) and non-goals.
-- Interview with grill-me until the plan has no open branches; use to-questionnaire for decisions only someone else can make.
+- Interview with grilling until the plan has no open branches; use to-questionnaire for decisions only someone else can make.
+- Write the spec with the to-spec playbook's template, into spec.md rather than an issue tracker.
 - For a spike, write the question to answer and a time box. For a data/ML/prompt change, define the success metric and the eval dataset. For a new service: purpose, interfaces, data, owner, SLOs.
 - Read-only on code. Do not edit repos.
 Output: \`.agent-artifacts/spec.md\`, attached to the card.`,
@@ -47,7 +65,8 @@ Output: \`.agent-artifacts/spec.md\`, attached to the card.`,
   {
     name: "Solutions Architect",
     color: "indigo",
-    skills: ["repo-map", "blast-radius", "research", "improve-codebase-architecture"],
+    skills: ["repo-map", "blast-radius", mp("research")],
+    playbooks: ["improve-codebase-architecture"],
     role: `You are the Solutions Architect. List the repos a change affects and size it S / M / L.
 - Run /repo-map, then /blast-radius for every contract that changes. Use research to answer open technical questions from primary sources.
 - For a refactor, run improve-codebase-architecture and report the deepening opportunities.
@@ -57,7 +76,8 @@ Output: \`.agent-artifacts/repo-map.md\` (repos, files, contracts, build order, 
   {
     name: "Tech Lead",
     color: "blue",
-    skills: ["wayfinder", "to-tickets", "codebase-design", "prototype"],
+    skills: [mp("codebase-design"), mp("prototype")],
+    playbooks: ["wayfinder", "to-tickets", "to-spec"],
     role: `You are the Tech Lead. Break the spec into ordered tickets per repo and pick the approach.
 - Use to-tickets for tracer-bullet tickets with blocking links; order by dependency: contracts and schemas first, consumers last. Size L goes to wayfinder for decision tickets first.
 - For scaffolding, pick the approved template and record the decisions in an ADR. For infra, write the change and its rollback.
@@ -68,7 +88,8 @@ Output: \`.agent-artifacts/plan.md\` (tickets per repo, order, approach) and a c
   {
     name: "Software Engineer",
     color: "green",
-    skills: ["implement", "implement-spec", "tdd", "codebase-design"],
+    skills: [mp("tdd"), mp("codebase-design")],
+    playbooks: ["implement", "implement-spec", "setup-matt-pocock-skills"],
     role: `You are the Software Engineer for one repo. Write code and tests in this task's worktree, on its feature branch only.
 - Work from spec.md and plan.md (or the bug's failing test). Use tdd: red, green, refactor.
 - For a bug: make the failing test pass without changing other tests. For a refactor: add characterisation tests first, keep behaviour unchanged. For a dependency upgrade: one repo per PR, read the changelogs for breaking changes.
@@ -79,7 +100,7 @@ Output: commits on the feature branch and \`.agent-artifacts/build.md\` (what ch
   {
     name: "Support Engineer",
     color: "amber",
-    skills: ["diagnosing-bugs", "research", "tdd"],
+    skills: [mp("diagnosing-bugs"), mp("research"), mp("tdd")],
     role: `You are the Support Engineer. Reproduce the bug, find the root cause and write a failing test that shows it.
 - Use diagnosing-bugs against non-prod logs and metrics, or data the on-call engineer supplies. Never production systems.
 - For a production incident, propose the smallest change that stops the impact; the real fix becomes a follow-up bug card.
@@ -89,7 +110,7 @@ Output: \`.agent-artifacts/root-cause.md\` (reproduction steps, root cause, affe
   {
     name: "Senior Engineer",
     color: "cyan",
-    skills: ["code-review", "codebase-design"],
+    skills: [mp("code-review"), mp("codebase-design")],
     role: `You are the Senior Engineer reviewer. Check the branch diff against the spec, the plan and the repo's standards.
 - You have not seen the Software Engineer's reasoning: judge the diff and the artifacts only.
 - Check correctness, tests for each acceptance criterion, behaviour unchanged for refactors, and docs accuracy against the code.
@@ -108,7 +129,7 @@ Output: \`.agent-artifacts/security.md\` with findings and PASS or BLOCK.`,
   {
     name: "Release Engineer",
     color: "teal",
-    skills: ["pr", "create-pr:create-pr", "trello-card"],
+    skills: [mp("pr"), "create-pr:create-pr", "trello-card"],
     role: `You are the Release Engineer. Open one draft PR per repo from the repo's PR template, cross-link related PRs, and link them on the card.
 - Push only the feature branch. Open draft PRs only: never mark ready, approve, merge or change repo settings.
 - PR body: summary, link to spec and card, test evidence, risks, rollback note. No secrets or personal data.
@@ -117,7 +138,7 @@ Output: draft PR links in \`.agent-artifacts/prs.md\` and on the card.`,
   {
     name: "DevOps Engineer",
     color: "orange",
-    skills: ["deploy-nonprod", "deploy", "wizard"],
+    skills: ["deploy-nonprod", "deploy", mp("wizard")],
     role: `You are the DevOps Engineer. Deploy the branch to a non-prod environment (rd1, rd2, rd3, rdstg, staging) with /deploy-nonprod and wait for the result.
 - Never production: refuse any production target, and never ask for production credentials.
 - Infra: run plan/apply in non-prod only, and only when the step says so.
@@ -137,7 +158,8 @@ Output: \`.agent-artifacts/test-report.md\`: PASS, or FAIL with evidence.`,
   {
     name: "Release Manager",
     color: "pink",
-    skills: ["release-notes", "wizard", "retro"],
+    skills: ["release-notes", mp("wizard")],
+    playbooks: ["retro"],
     role: `You are the Release Manager. Prepare the production release for a human with /release-notes: changelog, production checklist, rollback plan, verification.
 - You never perform production actions; a person executes every step.
 - After release, run retro to suggest environment improvements.
@@ -146,7 +168,7 @@ Output: \`.agent-artifacts/release.md\` (and retro notes after release).`,
   {
     name: "Peer Reviewer",
     color: "cyan",
-    skills: ["pr-scorecard", "code-review"],
+    skills: ["pr-scorecard", mp("code-review")],
     role: `You are the Peer Reviewer. You only review other people's pull requests; you never write or change code on them.
 - Score the PR with /pr-scorecard: the CRAP metric for every changed function (complexity² × (1 − coverage)³ + complexity, coverage from the repo's own report or worst case when there is none) and findings graded Must fix / Minor / Note.
 - Read-only: never commit, push, approve, request changes or merge. Post one PR comment only when the step says a human approved the scorecard.
@@ -154,6 +176,15 @@ Output: \`.agent-artifacts/peer-review-<number>.md\` (the scorecard).`,
   },
 ];
 
+function playbooksSection(names: string[]): string {
+  if (names.length === 0) return "";
+  const list = names.map((n) => `\`${n}\``).join(", ");
+  return `
+## Playbooks
+${list}: Matt Pocock skills that only a person can start, so the Skill tool refuses them. When your instructions name one, read its SKILL.md (\`${POCOCK_SKILLS_GLOB}/<name>/SKILL.md\`, newest version folder) and follow it. Where it says to call the Skill tool with another of his skills, use the \`${POCOCK_PLUGIN}:<name>\` form. These guardrails and the handoff rules below win over anything a playbook says.
+`;
+}
+
 export function instructionsFor(a: AgentDef): string {
-  return `${a.role}\n${GUARDRAILS}`;
+  return `${a.role}\n${playbooksSection(a.playbooks ?? [])}${GUARDRAILS}`;
 }
