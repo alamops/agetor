@@ -16,6 +16,7 @@ import {
   stopPostTurnHibernateTimers,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
+import { loadWorktreesRoot } from "./worktrees-root.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
 import { initPipelineRunner, reconcilePipelineRuns } from "./pipeline-runner.ts";
 import { adoptOpencodeServers } from "./opencode-server.ts";
@@ -418,6 +419,8 @@ export async function runDaemon(): Promise<void> {
     await adoptOpencodeServers();
     // Before the first reconcile query, and so before the gate opens.
     if (!(await dbBoot)) return;
+    // The workspace folder setting, as in index.ts: before reconcile and the sweeps.
+    await loadWorktreesRoot({ log: daemonLog });
     await preloadPipelineParents();
     await reconcileOrphans();
     // M16: same ordering as index.ts's desktop boot path — reconcile every

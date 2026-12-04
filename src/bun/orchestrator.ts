@@ -314,7 +314,7 @@ import {
   shouldLazyPinBaseRef,
   workspacePathFor,
   worktreeIdForRepo,
-  resolveWorktreeRef,
+  locateWorktreeRef,
   removeWorktree,
   detachWorktree,
   findUncommittedCheckouts,
@@ -324,7 +324,6 @@ import {
   branchName,
   ensureUniqueBranch,
   fetchBranch,
-  WORKTREES_DIR,
   parseWorktreeGitPointer,
   pruneWorktrees,
   hasUncommittedChanges,
@@ -341,6 +340,7 @@ import {
   withTaskPrepareLock,
   type PreparedWorkdir,
 } from "./worktree.ts";
+import { isDefaultWorktreesRoot, isTaskIdSegment, ownedWorktreesRoots, owningWorktreesRoot, worktreesDir } from "./worktrees-root.ts";
 import {
   resolveRepositorySet,
   branchesPinnedByOtherTasks,
@@ -2107,7 +2107,8 @@ export async function withTaskRepositoryRoots(
 /**
  * The directories claude's startup `Adding a new directory:` dialog may be
  * auto-confirmed for: the task's own checkouts, exactly as `--add-dir` passes
- * them, plus the same path under the REAL path of agetor's worktrees root (the
+ * them, plus the same path under the REAL path of the agetor worktrees root it
+ * lives in (the default, configured or an earlier workspace folder; the
  * dialog prints the path claude resolved, so a symlinked data dir — `/tmp` is
  * `/private/tmp` on macOS — must not defeat the equality). Only the
  * agetor-owned root is resolved; nothing inside a checkout is stat-ed here.
@@ -2117,16 +2118,19 @@ export async function withTaskRepositoryRoots(
 function autoTrustDirectoriesFor(
   materialized: Array<TaskRepository & { worktreePath: string }>,
 ): AutoTrustDirectory[] {
-  let realRoot: string | null = null;
-  try {
-    realRoot = realpathSync(WORKTREES_DIR);
-  } catch {
-    /* the root is missing: only the as-passed spelling can match */
-  }
   return materialized.map((r) => {
     const paths = [r.worktreePath];
-    if (realRoot) {
-      const rel = relative(WORKTREES_DIR, r.worktreePath);
+    const root = owningWorktreesRoot(r.worktreePath);
+    let realRoot: string | null = null;
+    if (root) {
+      try {
+        realRoot = realpathSync(root);
+      } catch {
+        /* the root is missing: only the as-passed spelling can match */
+      }
+    }
+    if (root && realRoot) {
+      const rel = relative(root, r.worktreePath);
       if (rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)) {
         const real = join(realRoot, rel);
         if (!paths.includes(real)) paths.push(real);
@@ -14448,10 +14452,12 @@ export async function createTask(
   }
 
   // A multi-repository task's `workdir`/`worktreePath` are the per-task
-  // workspace root (`<WORKTREES_DIR>/<task-id>`) — the one cwd every agent,
-  // terminal and `@` expansion uses. Single-repository tasks are unchanged.
+  // workspace root (`<worktreesDir()>/<task-id>`, in the workspace folder
+  // configured now; the row keeps it if the setting changes later) — the one
+  // cwd every agent, terminal and `@` expansion uses. Single-repository tasks
+  // are unchanged.
   if (multiRepo) {
-    workdir = join(WORKTREES_DIR, id);
+    workdir = join(worktreesDir(), id);
     // Every repository attempts the same shared name. Each one is resolved
     // through `ensureUniqueBranch` against its OWN root, so a name that still
     // exists there as a ref — e.g. the branch an archived task left behind —
@@ -16212,7 +16218,9 @@ async function tryPostTurnHibernate(taskId: string): Promise<boolean> {
 }
 
 /**
- * Enumerate every git worktree materialized on disk under `WORKTREES_DIR` and
+ * Enumerate every git worktree materialized on disk under an owned worktrees
+ * root (`ownedWorktreesRoots()`: the default, configured and earlier workspace
+ * folders) and
  * cross-reference it against `tasks.list()` (the directory basename equals
  * the owning task's id by construction — see `worktreePath` in worktree.ts).
  * Backs `GET /worktrees`.
@@ -16226,25 +16234,39 @@ async function tryPostTurnHibernate(taskId: string): Promise<boolean> {
  *    agents/workflows still running, and the task hasn't been touched in
  *    over `WORKTREE_STALE_AFTER_MS`.
  *
- * Returns `[]` when `WORKTREES_DIR` doesn't exist yet (no worktree has ever
+ * Returns `[]` when no root exists yet (no worktree has ever
  * been created). Non-directory entries and dotfiles are skipped.
  */
 export async function listWorktrees(): Promise<WorktreeInfo[]> {
-  let entries: string[];
-  try {
-    entries = readdirSync(WORKTREES_DIR);
-  } catch {
-    return [];
+  // Every owned root: the default folder, the configured workspace folder and
+  // the earlier ones still trusted for teardown, so a task created before the
+  // setting changed keeps its row. A configured folder lists only task-id
+  // (UUID) children: anything else in it is the user's, never an "orphan"
+  // the page would offer to delete.
+  const entries: Array<{ root: string; name: string }> = [];
+  for (const root of ownedWorktreesRoots()) {
+    let names: string[];
+    try {
+      names = readdirSync(root);
+    } catch {
+      continue;
+    }
+    const configuredRoot = !isDefaultWorktreesRoot(root);
+    for (const name of names) {
+      if (configuredRoot && !isTaskIdSegment(name)) continue;
+      entries.push({ root, name });
+    }
   }
+  if (entries.length === 0) return [];
   const taskById = new Map((await tasks.list()).map((t) => [t.id, t]));
   // One grouped query for the whole listing (same pattern the `/tasks` route
   // uses, backed by migration 042's partial index) instead of a per-row
   // lookup — cheap enough to run unconditionally, unlike a git subprocess.
   const runningByTask = await subagents.runningCountsByTask();
   const out: WorktreeInfo[] = [];
-  for (const name of entries) {
+  for (const { root, name } of entries) {
     if (name.startsWith(".")) continue;
-    const dirPath = join(WORKTREES_DIR, name);
+    const dirPath = join(root, name);
     let isDir = false;
     try {
       isDir = statSync(dirPath).isDirectory();
@@ -16399,8 +16421,8 @@ async function removeEmptyWorkspace(dir: string): Promise<void> {
  * Refuses (rather than silently no-oping) when a task row for `id` still
  * exists — that worktree is owned, and the caller should archive the task
  * instead, which routes through the normal teardown path. `id` is validated
- * via `resolveWorktreeRef` so the resolved path can never escape
- * `WORKTREES_DIR`.
+ * via `locateWorktreeRef` (`resolveWorktreeRef` in each owned worktrees root)
+ * so the resolved path can never escape those roots.
  *
  * Awaits `pendingTeardown(id)` before touching the directory — the fleet
  * invariant every worktree-touching path follows, in case a stale teardown
@@ -16409,11 +16431,12 @@ async function removeEmptyWorkspace(dir: string): Promise<void> {
  * enumerate-and-kill of `agetor-*` sessions on the shared tmux socket.
  */
 export async function deleteOrphanWorktree(id: string): Promise<{ ok: true } | { error: string }> {
-  const resolved = resolveWorktreeRef(id);
+  const resolved = locateWorktreeRef(id);
   if (!resolved.ok) return resolved;
   const dirPath = resolved.value.path;
   const owningTaskId = resolved.value.taskId;
   const repoName = resolved.value.repoName;
+  const ownerRoot = resolved.value.root;
 
   let isDir = false;
   try {
@@ -16467,7 +16490,7 @@ export async function deleteOrphanWorktree(id: string): Promise<{ ok: true } | {
     }
     if (sourceRoot) await pruneWorktrees(sourceRoot);
     // A nested orphan: only the empty parent workspace is ours to remove.
-    if (repoName) await removeEmptyWorkspace(join(WORKTREES_DIR, owningTaskId));
+    if (repoName) await removeEmptyWorkspace(join(ownerRoot, owningTaskId));
   });
 
   return result;
@@ -16487,12 +16510,12 @@ export async function deleteOrphanWorktree(id: string): Promise<{ ok: true } | {
  *
  * For a task-backed id, resolves the live worktree dir + pinned base ref
  * from the task row (`worktreePath ?? workdir`, `baseRef`). For an orphan id
- * (no task row), uses the `WORKTREES_DIR/id` path directly with no base ref
+ * (no task row), uses the `<root>/id` path directly with no base ref
  * — `getAheadCount` degrades to its unknown-but-not-blocking `0` in that
  * case, same contract as everywhere else `baseRef` may be null.
  */
 export async function worktreeGitStatus(id: string): Promise<WorktreeGitStatus | { error: string }> {
-  const resolved = resolveWorktreeRef(id);
+  const resolved = locateWorktreeRef(id);
   if (!resolved.ok) return resolved;
 
   const owningTask = await tasks.get(resolved.value.taskId);

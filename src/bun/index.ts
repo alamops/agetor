@@ -39,6 +39,7 @@ import {
   subscribeGlobal,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
+import { loadWorktreesRoot } from "./worktrees-root.ts";
 import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
 import { createQuitLaunchGate, decideBeforeQuit } from "./quit-launch-gate.ts";
@@ -444,6 +445,9 @@ try {
   // reconcile, whose reattach of a `server=agetor` run needs the adopted server.
   await adoptOpencodeServers();
   await dbBoot;
+  // The workspace folder setting (worktrees-root.ts) before anything that
+  // creates, locates or tears down a worktree: reconcile, the sweeps, routes.
+  await loadWorktreesRoot();
   // Before the gate opens: every live step's parent is known when its first card registers.
   await preloadPipelineParents();
   await reconcileOrphans();

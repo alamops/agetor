@@ -736,6 +736,54 @@ test("tmux_source: the CLI token can't set it through PUT /preferences/:key; the
   }
 });
 
+// The workspace folder (docs/architecture/task-lifecycle.md § Workspace
+// folder) moves where the core writes worktrees: the CLI token may read it but
+// not change it, by either route; the earlier-folders list is server-managed.
+test("worktrees root: PUT /worktrees-root and PUT /preferences/worktreesRoot refuse the CLI token; the master is validated", async () => {
+  const root = await import("./worktrees-root.ts");
+  const headers = (token: string) => ({ ...bearer(token), "content-type": "application/json" });
+  const putRoot = (token: string, p: unknown) =>
+    fetch(`${APP}/worktrees-root`, { method: "PUT", headers: headers(token), body: JSON.stringify({ path: p }) });
+  const putPref = (token: string, key: string, value: string) =>
+    fetch(`${APP}/preferences/${key}`, { method: "PUT", headers: headers(token), body: JSON.stringify({ value }) });
+  const target = path.join(SCRATCH, "worktrees-root-ep");
+  try {
+    const read = await fetch(`${APP}/worktrees-root`, { headers: bearer(cli) });
+    expect(read.status).toBe(200);
+    expect(((await read.json()) as { isDefault: boolean }).isDefault).toBe(true);
+
+    for (const res of [await putRoot(cli, target), await putPref(cli, root.WORKTREES_ROOT_PREF, target)]) {
+      expect(res.status).toBe(403);
+      expect(((await res.json()) as { code: string }).code).toBe("desktop-only");
+    }
+    const history = await putPref(master, root.WORKTREES_ROOT_HISTORY_PREF, JSON.stringify(["/"]));
+    expect(history.status).toBe(403);
+    expect(((await history.json()) as { code: string }).code).toBe("server-managed");
+    expect(root.worktreesDir()).toBe(path.join(DATA_DIR, "worktrees"));
+
+    const bad = await putRoot(master, "relative/dir");
+    expect(bad.status).toBe(400);
+    await bad.text();
+    const badType = await putRoot(master, 42);
+    expect(badType.status).toBe(400);
+    await badType.text();
+
+    const ok = await putRoot(master, target);
+    expect(ok.status).toBe(200);
+    expect(((await ok.json()) as { path: string }).path).toBe(target);
+    expect(root.worktreesDir()).toBe(target);
+    expect(mods.db.preferences.get(root.WORKTREES_ROOT_PREF)).toBe(target);
+
+    const reset = await putPref(master, root.WORKTREES_ROOT_PREF, "");
+    expect(reset.status).toBe(204);
+    expect(root.worktreesDir()).toBe(path.join(DATA_DIR, "worktrees"));
+  } finally {
+    root.__setWorktreesRootForTests({ root: null, history: [] });
+    mods.db.preferences.delete(root.WORKTREES_ROOT_PREF);
+    mods.db.preferences.delete(root.WORKTREES_ROOT_HISTORY_PREF);
+  }
+});
+
 // ── harness-stack fix-round routes (TT-E) ───────────────────────────────────
 // Every route the fix round added is `app+cli`: no token is 401 in both modes,
 // the CLI token and the master both reach the handler (a handler answer, never

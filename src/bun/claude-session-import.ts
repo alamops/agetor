@@ -22,6 +22,7 @@ import { appendAndEmit } from "./run-emit-queue.ts";
 import { createTask, emitRunEvent } from "./orchestrator.ts";
 import { claudeModelIdFromArg } from "./agents.ts";
 import { coreSpawn } from "./core-spawn.ts";
+import { withOwnedWorktreesRoots } from "./worktrees-root.ts";
 import { replayJsonlLines, type JsonlReplayLine } from "./claude-tmux.ts";
 import { broadcastAppEvent } from "./quit-guard.ts";
 import {
@@ -164,7 +165,7 @@ async function scanOptions(opts: ImportClaudeSessionsOptions | undefined): Promi
     homeDir,
     env: opts?.env ?? process.env,
     ownedSessionIds: await hiddenClaudeSessionIds(),
-    worktreeRoots: opts?.worktreeRoots ?? (await discoverAgetorWorktreeRoots(homeDir)),
+    worktreeRoots: opts?.worktreeRoots ?? withOwnedWorktreesRoots(await discoverAgetorWorktreeRoots(homeDir)),
     harnesses: listed,
     encodePath: opts?.encodePath,
     listLive: opts?.listLive,

@@ -109,6 +109,7 @@ import type {
   WorktreeTeardownResult,
 } from "../../shared/types.ts";
 import type { RemoteDevicesResult, RemoteLogResult } from "../../shared/remote-types.ts";
+import type { WorktreesRootInfo } from "../../shared/worktrees-root.ts";
 import { TASK_EVENTS_REPLAY_META_EVENT, taskListPath, type TaskDelta, type TaskListOptions } from "../../shared/types.ts";
 import { isTaskDelta, taskDeltaPath } from "../../shared/task-delta.ts";
 import { parseReplayMeta } from "../../shared/task-stream-resume.ts";
@@ -1719,6 +1720,15 @@ export const api = {
     j<{ ok: true; source: "system" | "bundled" }>("/tmux-source", {
       method: "POST",
       body: JSON.stringify({ source }),
+    }),
+  /** The workspace folder new task worktrees go in (Settings → General). */
+  getWorktreesRoot: () => j<WorktreesRootInfo>("/worktrees-root"),
+  /** Change it; `null` returns to the default. Desktop-only on the core, which
+   *  validates, creates and marks the folder and answers 400 with the reason. */
+  setWorktreesRoot: (path: string | null) =>
+    j<WorktreesRootInfo>("/worktrees-root", {
+      method: "PUT",
+      body: JSON.stringify({ path }),
     }),
   listPreferences: () => j<Record<string, string>>("/preferences"),
   /** Hourly token totals across every scanned Claude account (Home's heat map). */

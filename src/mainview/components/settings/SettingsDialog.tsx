@@ -9,6 +9,7 @@ import { Dialog } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { HomeAgentSection } from "./HomeAgentSection";
+import { WorktreesRootSection } from "./WorktreesRootSection";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useConfirm } from "@/components/ui/confirm";
@@ -1439,6 +1440,8 @@ function GeneralSection({
             ))}
           </Select>
         </section>
+
+        <WorktreesRootSection />
 
         <ArchivedHistorySection />
       </SettingsGroup>

@@ -31,6 +31,7 @@ import {
   type ScanClaudeSessionsOptions,
 } from "./claude-session-scan.ts";
 import { resumeIncompleteImports } from "./claude-session-import.ts";
+import { withOwnedWorktreesRoots } from "./worktrees-root.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { broadcastAppEvent, hasAppEventListeners } from "./quit-guard.ts";
 
@@ -55,7 +56,7 @@ export async function claudeSessionScanOptions(): Promise<ScanClaudeSessionsOpti
     harnesses: (await harnesses.list())
       .filter((h) => h.kind === "claude-code")
       .map((h) => ({ id: h.id, kind: h.kind, home: h.home, env: h.env, bin: h.bin })),
-    worktreeRoots: await discoverAgetorWorktreeRoots(homeDir),
+    worktreeRoots: withOwnedWorktreesRoots(await discoverAgetorWorktreeRoots(homeDir)),
     ownedSessionIds: await hiddenClaudeSessionIds(),
   };
 }

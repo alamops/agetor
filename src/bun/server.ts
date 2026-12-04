@@ -332,6 +332,7 @@ import type {
 } from "../shared/types.ts";
 import { REMOTE_ACCESS_PREF_KEY, validateBranchName } from "../shared/types.ts";
 import { HOME_AGENT_PREF } from "../shared/home-chat.ts";
+import { WORKTREES_ROOT_HISTORY_PREF, WORKTREES_ROOT_PREF, setWorktreesRoot, worktreesRootInfo } from "./worktrees-root.ts";
 import { agentColorInputError } from "../shared/agent-color.ts";
 import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, subscribeAppEvents } from "./quit-guard.ts";
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
@@ -4658,6 +4659,24 @@ export function startApiServer(
             await preferences.set(req.params.key, cleaned);
             return new Response(null, { status: 204, headers: corsHeaders(req) });
           }
+          if (req.params.key === WORKTREES_ROOT_HISTORY_PREF) {
+            // The earlier workspace folders decide what teardown may delete:
+            // written only by `setWorktreesRoot`, for every caller.
+            return json(
+              { error: "this preference is managed by the server", code: "server-managed" },
+              { status: 403, headers: corsHeaders(req) },
+            );
+          }
+          if (req.params.key === WORKTREES_ROOT_PREF) {
+            // The workspace folder belongs to the desktop-only
+            // `PUT /worktrees-root`; this generic route must not be a way
+            // around that for the CLI token. The app caller gets the same
+            // validation, so the stored value and the in-memory folder agree.
+            if (callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
+            const result = await setWorktreesRoot(body.value.trim() === "" ? null : body.value);
+            if (!result.ok) return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
+            return new Response(null, { status: 204, headers: corsHeaders(req) });
+          }
           if (req.params.key === HOME_AGENT_PREF && callerOf(req) === "cli") {
             // Which agent profile Home chats run as (docs/architecture/
             // home-page.md) is the user's choice in Settings. The CLI token is
@@ -4905,6 +4924,25 @@ export function startApiServer(
           }
           await setTmuxSource(body.source as TmuxSource);
           return json({ ok: true, source: body.source }, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // The workspace folder new task worktrees are created in
+      // (docs/architecture/task-lifecycle.md § Workspace folder). Reading is
+      // `app+cli`; changing it is desktop-only (`app`): it moves where the
+      // core writes, and the CLI token is readable by every agent. The body's
+      // `path` is validated, created and marked by `setWorktreesRoot`; the
+      // app caller is never path-gated, and the CLI token never gets here.
+      "/worktrees-root": {
+        GET: authed((req) => json(worktreesRootInfo(), { headers: corsHeaders(req) })),
+        PUT: authed(async (req) => {
+          const body = (await req.json().catch(() => ({}))) as { path?: unknown };
+          if (body.path !== null && typeof body.path !== "string") {
+            return json({ error: "path (string or null) required" }, { status: 400, headers: corsHeaders(req) });
+          }
+          const result = await setWorktreesRoot(body.path);
+          if (!result.ok) return json({ error: result.error }, { status: 400, headers: corsHeaders(req) });
+          return json(result.info, { headers: corsHeaders(req) });
         }),
       },
 

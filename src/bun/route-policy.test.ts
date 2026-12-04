@@ -229,6 +229,7 @@ const DESKTOP_ONLY = [
   "POST /updates/check",
   "POST /window/focus",
   "POST /window/toggle-zoom",
+  "PUT /worktrees-root",
   "PUT /app/presence",
 ].sort();
 

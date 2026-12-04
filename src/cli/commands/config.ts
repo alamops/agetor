@@ -12,7 +12,11 @@ import { c, out, printJson, table } from "../output.ts";
  * 120; see `FX_AUTO_RESUME_PREF`/`FX_AUTO_RESUME_DELAY_PREF` in
  * `src/shared/types.ts`), and `archivedHistoryRetentionDays` (`"off"` or
  * whole days 1..3650, default 30 — the core refuses anything else and stores
- * an off-word like `0` as `"off"`). This command is generic over the k/v
+ * an off-word like `0` as `"off"`), and `worktreesRoot` (the workspace folder
+ * new task worktrees go in; absent = `<dataDir>/worktrees`; readable here,
+ * but only Settings → General can change it, so a write is refused 403
+ * `desktop-only`, docs/architecture/task-lifecycle.md § Workspace folder).
+ * This command is generic over the k/v
  * store, so no logic here is specific to any key — it prints the value the
  * core stored, and a refused write fails with the core's own message.
  */

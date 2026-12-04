@@ -2649,7 +2649,7 @@ export interface Task {
    * a multi-repository task (`multiRepo`) this is the source of truth: two or
    * more entries at creation, at least one after `removeTaskRepository`;
    * `workdir`/`worktreePath` both point at the per-task workspace root
-   * (`<dataDir>/worktrees/<task-id>`), and `branch`/`baseRef`/`prUrl`/
+   * (`<workspace folder>/<task-id>`, `<dataDir>/worktrees` by default), and `branch`/`baseRef`/`prUrl`/
    * `checkoutBranch` are `null`. A single-repository row stores `[]` in the
    * column and derives a one-entry array from those scalar columns here, so
    * the scalars stay authoritative as they update.
@@ -2829,13 +2829,14 @@ export const USAGE_SUPPORTED_KINDS = ["claude-code", "codex", "cursor", "antigra
 export const USAGE_ON_DEMAND_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["antigravity"]);
 
 /**
- * A git worktree materialized on disk under `dataDir/worktrees/`, as surfaced
+ * A git worktree materialized on disk under an owned worktrees root (the default
+ * `dataDir/worktrees/`, the configured workspace folder or an earlier one), as surfaced
  * by `GET /worktrees`. One row per directory found on disk — computed live by
  * `orchestrator.listWorktrees()` from fs + DB signals only (no git
  * subprocesses in the bulk listing).
  */
 export interface WorktreeInfo {
-  /** Directory basename under `dataDir/worktrees/` — equal to the owning task's id by construction. */
+  /** Directory basename under its worktrees root — equal to the owning task's id by construction. */
   id: string;
   /** Absolute worktree directory path on disk. */
   path: string;

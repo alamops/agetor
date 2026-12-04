@@ -2,7 +2,6 @@ import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
-import { dataDir } from "./db-path.ts";
 import { coreSpawn } from "./core-spawn.ts";
 import { readTextNoFollow } from "./no-follow.ts";
 import { readFileBytes } from "./core-file-read.ts";
@@ -13,10 +12,25 @@ import type { BranchInfo, Task, TaskDiff, TaskRepository, WorktreeTeardownResult
 import { MAX_BLOB_PREVIEW_BYTES } from "../shared/attachments.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
 import { lexicallyInsideRoot, pinnedBranchesFor } from "./task-repos.ts";
+import {
+  DEFAULT_WORKTREES_DIR,
+  isDefaultWorktreesRoot,
+  isInsideOwnedWorktreesRoot,
+  isTaskIdSegment,
+  ownedWorktreesRoots,
+  owningWorktreesRoot,
+  worktreesDir,
+} from "./worktrees-root.ts";
 
 export type { BranchInfo };
 
-export const WORKTREES_DIR = path.join(dataDir, "worktrees");
+/**
+ * The DEFAULT worktrees folder, `<dataDir>/worktrees`. New worktrees go to
+ * `worktreesDir()` (the configured folder, docs/architecture/task-lifecycle.md
+ * § Workspace folder) and ownership guards accept every `ownedWorktreesRoots()`
+ * entry; this constant stays exported for tests and the default's callers.
+ */
+export const WORKTREES_DIR = DEFAULT_WORKTREES_DIR;
 
 interface GitResult {
   ok: boolean;
@@ -585,18 +599,19 @@ async function gitCommonDirOf(dir: string): Promise<string | null> {
 }
 
 /**
- * The canonical form of a path under `WORKTREES_DIR`, built from the
- * realpath of `WORKTREES_DIR` (agetor's own directory) plus the lexical tail,
- * so nothing inside a task's directory is resolved in-process (D25). Paths
- * outside `WORKTREES_DIR` (tests, legacy rows) fall back to a best-effort
+ * The canonical form of a path under an owned worktrees root, built from the
+ * realpath of that root (agetor's own directory) plus the lexical tail, so
+ * nothing inside a task's directory is resolved in-process (D25). Paths
+ * outside every owned root (tests, legacy rows) fall back to a best-effort
  * realpath.
  */
 function canonicalCheckoutPath(dir: string): string {
   const abs = path.resolve(dir);
-  if (lexicallyInsideRoot(WORKTREES_DIR, abs)) {
-    let base = WORKTREES_DIR;
-    try { base = realpathSync(WORKTREES_DIR); } catch { /* not created yet */ }
-    return path.join(base, path.relative(path.resolve(WORKTREES_DIR), abs));
+  const owner = owningWorktreesRoot(abs, { allowRoot: true });
+  if (owner) {
+    let base = owner;
+    try { base = realpathSync(owner); } catch { /* not created yet */ }
+    return path.join(base, path.relative(owner, abs));
   }
   try { return realpathSync(abs); } catch { return abs; }
 }
@@ -1090,8 +1105,10 @@ export async function ensureUniqueBranch(
   return desired; // give up after 10k collisions — practically unreachable
 }
 
+/** Where a task's NEW worktree (or multi-repository workspace) goes: the
+ *  configured workspace folder. A row keeps whatever path it recorded. */
 export function worktreePath(task: Task): string {
-  return path.join(WORKTREES_DIR, task.id);
+  return path.join(worktreesDir(), task.id);
 }
 
 /**
@@ -1099,20 +1116,22 @@ export function worktreePath(task: Task): string {
  *
  * A multi row mirrors its workspace in BOTH `workdir` and `worktreePath`, so a
  * pipeline step — which copies its parent's workspace onto its own row — must
- * reuse that path instead of deriving a fresh `<WORKTREES_DIR>/<step-id>` from
+ * reuse that path instead of deriving a fresh `<worktreesDir()>/<step-id>` from
  * its own id (that would materialize a second, empty workspace and strand the
  * parent's repositories). Falls back to the canonical per-task path when the
- * mirrored path is absent or is not exactly `<WORKTREES_DIR>/<task.id>` or
- * `<WORKTREES_DIR>/<task.pipelineParentId>` (a hand-edited/corrupt row must
- * never widen the ownership boundary).
+ * mirrored path is absent or is not exactly `<root>/<task.id>` or
+ * `<root>/<task.pipelineParentId>` for an owned worktrees root `<root>` (the
+ * default folder, the configured one or an earlier one — a workspace stays
+ * where it was created when the setting changes). A hand-edited/corrupt row
+ * must never widen the ownership boundary.
  */
 export function workspacePathFor(task: Task): string {
   const mirrored = task.worktreePath ?? task.workdir;
-  // Require a direct child of WORKTREES_DIR: the root itself must never be
-  // adopted as a workspace (a hand-edited/corrupt row pointing at
-  // `WORKTREES_DIR` would make teardown rmdir the whole managed directory and
-  // preparation mkdir it). Deeper descendants are equally invalid — every
-  // workspace is exactly `<WORKTREES_DIR>/<task-id>`. And the folder must be
+  // Require a direct child of an owned root: a root itself must never be
+  // adopted as a workspace (a hand-edited/corrupt row pointing at a root
+  // would make teardown rmdir the whole managed directory and preparation
+  // mkdir it). Deeper descendants are equally invalid — every workspace is
+  // exactly `<root>/<task-id>`. And the folder must be
   // this task's own or its pipeline parent's: `workdir` is PATCHable, and
   // trusting any direct child let a task pointed at another task's workspace
   // adopt (and on teardown delete) that task's checkouts.
@@ -1120,7 +1139,7 @@ export function workspacePathFor(task: Task): string {
     const resolved = path.resolve(mirrored);
     const owner = path.basename(resolved);
     if (
-      path.dirname(resolved) === path.resolve(WORKTREES_DIR)
+      ownedWorktreesRoots().includes(path.dirname(resolved))
       && (owner === task.id || (task.pipelineParentId != null && owner === task.pipelineParentId))
     ) {
       return mirrored;
@@ -1138,7 +1157,8 @@ function workspaceOwnerIds(task: Pick<Task, "id" | "pipelineParentId">): string[
 }
 
 /**
- * Whether `wt` is exactly `<WORKTREES_DIR>/<owner>/<name>` for one of the
+ * Whether `wt` is exactly `<root>/<owner>/<name>`, for an owned worktrees
+ * root and one of the
  * task's owner ids (see {@link workspaceOwnerIds}) — the only shape a
  * multi-repository checkout ever has. Teardown refuses anything else, so a
  * `..`-bearing or hand-edited path stored on the row can never point a
@@ -1150,13 +1170,14 @@ export function isOwnedRepositoryCheckoutPath(
   wt: string,
 ): boolean {
   if (!isSafeSegment(name) || !wt || wt.includes("\0")) return false;
-  if (!lexicallyInsideRoot(WORKTREES_DIR, wt)) return false;
+  const root = owningWorktreesRoot(wt);
+  if (!root) return false;
   const resolved = path.resolve(wt);
   // A lexically normalized path that differs from the stored one carried
   // `.`/`..`/doubled separators — refuse rather than normalize.
   if (resolved !== wt) return false;
   return workspaceOwnerIds(task).some(
-    (owner) => isSafeSegment(owner) && resolved === path.join(path.resolve(WORKTREES_DIR), owner, name),
+    (owner) => isSafeSegment(owner) && resolved === path.join(root, owner, name),
   );
 }
 
@@ -1192,32 +1213,64 @@ export interface ResolvedWorktreeRef {
  * id (`<taskId>`, today's layout) or a nested multi-repo id
  * (`<taskId>__<slug>`). Every segment must be non-empty, not `.`/`..`, free of
  * `/` and `\`, and equal its own basename; the final path must be a direct
- * child of its parent, and the parent a direct child of `WORKTREES_DIR`. Any
- * violation is refused rather than normalized.
+ * child of its parent, and the parent a direct child of `root` — an owned
+ * worktrees root, the configured workspace folder by default. Under a
+ * configured (non-default) root the task id must also be UUID-shaped, so a
+ * folder the user keeps in there is never addressed. Any violation is refused
+ * rather than normalized.
  */
 export function resolveWorktreeRef(
   id: string,
+  root: string = worktreesDir(),
 ): { ok: true; value: ResolvedWorktreeRef } | { ok: false; error: string } {
+  const base = path.resolve(root);
+  if (!ownedWorktreesRoots().includes(base)) return { ok: false, error: "invalid worktree id" };
   if (!isSafeSegment(id)) return { ok: false, error: "invalid worktree id" };
   const sepAt = id.indexOf("__");
+  const taskId = sepAt < 0 ? id : id.slice(0, sepAt);
+  if (!isDefaultWorktreesRoot(base) && !isTaskIdSegment(taskId)) {
+    return { ok: false, error: "invalid worktree id" };
+  }
   if (sepAt < 0) {
-    const full = path.join(WORKTREES_DIR, id);
-    if (path.dirname(full) !== WORKTREES_DIR) return { ok: false, error: "invalid worktree id" };
+    const full = path.join(base, id);
+    if (path.dirname(full) !== base) return { ok: false, error: "invalid worktree id" };
     return { ok: true, value: { path: full, taskId: id, repoName: null } };
   }
-  const taskId = id.slice(0, sepAt);
   const repoName = id.slice(sepAt + 2);
   // Task ids are UUIDs and never contain an underscore, so the first `__` is
   // the unambiguous boundary even when the slug itself contains `__`.
   if (!isSafeSegment(taskId) || !isSafeSegment(repoName)) {
     return { ok: false, error: "invalid worktree id" };
   }
-  const parent = path.join(WORKTREES_DIR, taskId);
+  const parent = path.join(base, taskId);
   const full = path.join(parent, repoName);
-  if (path.dirname(parent) !== WORKTREES_DIR || path.dirname(full) !== parent) {
+  if (path.dirname(parent) !== base || path.dirname(full) !== parent) {
     return { ok: false, error: "invalid worktree id" };
   }
   return { ok: true, value: { path: full, taskId, repoName } };
+}
+
+/**
+ * {@link resolveWorktreeRef} across every owned worktrees root: the first root
+ * where the resolved path exists (an `lstat` of agetor's own root's child, not
+ * a read inside it), else the configured folder's resolution, so the caller
+ * reports "not found" exactly as before. Task ids are unique, so at most one
+ * root holds a given id in practice.
+ */
+export function locateWorktreeRef(
+  id: string,
+): { ok: true; value: ResolvedWorktreeRef & { root: string } } | { ok: false; error: string } {
+  for (const root of ownedWorktreesRoots()) {
+    const r = resolveWorktreeRef(id, root);
+    if (!r.ok) continue;
+    try {
+      lstatSync(r.value.path);
+      return { ok: true, value: { ...r.value, root } };
+    } catch { /* not in this root */ }
+  }
+  const fallback = resolveWorktreeRef(id);
+  if (!fallback.ok) return fallback;
+  return { ok: true, value: { ...fallback.value, root: path.resolve(worktreesDir()) } };
 }
 
 /** A `.git` pointer file is one `gitdir: <path>` line; anything bigger is not one. */
@@ -1394,7 +1447,7 @@ export async function prepareWorkdir(
     };
   }
 
-  mkdirSync(WORKTREES_DIR, { recursive: true });
+  mkdirSync(worktreesDir(), { recursive: true });
   const wt = worktreePath(task);
   // Branch name: pinned at create time (task.branch is set by createTask for
   // worktree-isolation tasks). Fall back to computing it for legacy rows
@@ -1676,12 +1729,11 @@ async function hasGitEntry(dir: string): Promise<boolean> {
  * checkout, a broken pointer, an unreadable one) is refused with an error
  * instead: a failed or timed-out read must never turn into `git worktree
  * remove --force` + `rm -rf` of a live checkout. Never recursive-deletes
- * outside `WORKTREES_DIR`.
+ * outside an owned worktrees root (or a root itself).
  */
 async function clearWorkspaceChild(target: string, root: string): Promise<string | null> {
   if (!existsSync(target)) return null;
-  const resolved = path.resolve(target);
-  if (resolved === path.resolve(WORKTREES_DIR) || !lexicallyInsideRoot(WORKTREES_DIR, target)) {
+  if (!isInsideOwnedWorktreesRoot(target)) {
     return `${target} is outside the managed worktrees directory`;
   }
   if (await hasGitEntry(target)) {
@@ -1725,7 +1777,7 @@ export async function withTaskPrepareLock<T>(taskId: string, fn: () => Promise<T
  * legacy row, whose `repositories` has one derived entry) delegates to
  * {@link prepareWorkdir} unchanged, so its behavior is byte-identical. A
  * multi-repository task gets a per-task workspace root
- * (`<WORKTREES_DIR>/<task-id>`) with one linked worktree per repository
+ * (`<worktreesDir()>/<task-id>`) with one linked worktree per repository
  * (`<workspace>/<slug>`) and returns the workspace as `cwd`.
  *
  * All-or-nothing: every repository is attempted (at most
@@ -1948,7 +2000,7 @@ async function prepareMultiRepoWorkdir(
         await git(["worktree", "remove", "--force", wt], a.root);
         if (branch) await git(["branch", "-D", branch], a.root);
         await git(["worktree", "prune"], a.root, 10_000);
-        if (existsSync(wt) && lexicallyInsideRoot(WORKTREES_DIR, wt)) {
+        if (existsSync(wt) && isInsideOwnedWorktreesRoot(wt)) {
           try { await rm(wt, { recursive: true, force: true }); }
           catch { /* best-effort — the boot sweep still lists the leftover */ }
         }
@@ -2028,7 +2080,7 @@ export async function workspaceHasOnlyAgetorScratch(dir: string): Promise<boolea
  * (written by `ensureInstalledForCwd` on every claude spawn, since the
  * workspace root is the cwd; `git worktree remove` can't clear it because the
  * root is not itself a worktree) is removed first so a completed teardown
- * doesn't strand `<WORKTREES_DIR>/<task-id>` forever. Anything else in
+ * doesn't strand `<root>/<task-id>` forever. Anything else in
  * `.claude` (or the root) is agent/user data and keeps the directory.
  *
  * The delete runs through task-dir-fs (D25): a child pinned to the verified
@@ -2367,8 +2419,9 @@ export async function getTaskDiffBlob(
  * Two-stage cleanup so we never leak a directory under our owned data dir:
  *   1. Ask git to remove the registered worktree + branch (works in the
  *      common case where `task.workdir` still points at the original repo).
- *   2. If the worktree path still exists and lives under `dataDir/worktrees/`
- *      (which we always construct it to), force-rm it. This catches the case
+ *   2. If the worktree path still exists and lives strictly inside an owned
+ *      worktrees root (`<dataDir>/worktrees`, the configured workspace folder
+ *      or an earlier one — we always construct it there), force-rm it. This catches the case
  *      where the user edited `task.workdir` after the worktree was created,
  *      so git in the new workdir doesn't know about this worktree.
  */
@@ -2390,14 +2443,14 @@ async function removeOneWorktree(root: string | null, wt: string, branches: stri
     // partial removes (e.g. workdir was changed after the worktree was created).
     await git(["worktree", "prune"], root, 10_000);
   }
-  const ownedPrefix = WORKTREES_DIR + path.sep;
-  // `startsWith` alone accepted `<WORKTREES_DIR>/../anything`; the lexical
-  // check normalizes first. (Multi-repository callers have already required
-  // the exact owned shape — see `locateRepositoryCheckout`.)
+  // Only strictly inside an owned worktrees root (the default folder, the
+  // configured one, or an earlier one), never a root itself. `startsWith`
+  // alone once accepted `<root>/../anything`; the lexical check normalizes
+  // first.
+  // (Multi-repository callers have already required the exact owned shape —
+  // see `locateRepositoryCheckout`.)
   if (
-    wt.startsWith(ownedPrefix)
-    && lexicallyInsideRoot(WORKTREES_DIR, wt)
-    && path.resolve(wt) !== path.resolve(WORKTREES_DIR)
+    isInsideOwnedWorktreesRoot(wt)
     && existsSync(wt)
   ) {
     // Async on purpose: a synchronous rmSync over a large worktree (e.g. one
@@ -2473,7 +2526,7 @@ export async function pruneWorktrees(root: string): Promise<void> {
  * multi-repository task (docs/architecture/multi-repo-tasks.md).
  *
  * - A recorded `worktreePath` is used only when it is exactly
- *   `<WORKTREES_DIR>/<task-id or pipeline-parent-id>/<entry name>`
+ *   `<root>/<task-id or pipeline-parent-id>/<entry name>` for an owned root
  *   ({@link isOwnedRepositoryCheckoutPath}); anything else on the row (a
  *   `..`-bearing or hand-edited path) is `refused` and never touched.
  * - With no recorded path, a prepare may still have materialized the checkout
@@ -2673,9 +2726,8 @@ export async function detachWorktree(
     // the branch around for a later re-attach.
     await git(["worktree", "prune"], root, 10_000);
   }
-  const ownedPrefix = WORKTREES_DIR + path.sep;
   if (
-    task.worktreePath.startsWith(ownedPrefix)
+    isInsideOwnedWorktreesRoot(task.worktreePath)
     && existsSync(task.worktreePath)
   ) {
     // Async on purpose: a synchronous rmSync over a large worktree (e.g. one

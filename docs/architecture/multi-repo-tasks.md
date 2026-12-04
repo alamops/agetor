@@ -67,8 +67,10 @@ to a `head`-only record; stored JSON never carries a `prUrl` key.
   `Repositories:` launch block, the extra roots, the per-repository tabs, diff,
   PR and terminal selector, the `@<repo>/` scope, "1 repository" on the card
   and "1 repo" in `agetor ls`.
-  `workdir` is the workspace root `<dataDir>/worktrees/<task-id>` from
-  creation. `worktreePath` is `null` until the first start materializes the
+  `workdir` is the workspace root `<workspace folder>/<task-id>` from
+  creation (the folder configured then, `<dataDir>/worktrees` by default; the
+  row keeps it when the setting changes, see
+  [task-lifecycle.md](task-lifecycle.md#workspace-folder)). `worktreePath` is `null` until the first start materializes the
   workspace, and from then on is that same root. `branch`, `baseRef`, `prUrl`
   and the scalar `checkoutBranch` are `null`. `issue_repo_path` names the
   repository whose remote matches `issueUrl` — only its PR gets `Closes #N`.
@@ -142,7 +144,7 @@ bound rather than a product cap. `createTask`:
    `baseRef` (CLI `--base-ref`) is the default for entries without one;
    omitted both means that repository's HEAD.
 6. Matches `issueUrl` against every repository's remote.
-7. Inserts `workdir = <dataDir>/worktrees/<task-id>`, `worktreePath = null`,
+7. Inserts `workdir = <worktreesDir()>/<task-id>`, `worktreePath = null`,
    and the entries with `branch` pinned but `worktreePath` null.
 
 A single-repository create with `existingBranch` treats a live (non-archived)
@@ -168,11 +170,13 @@ its presence, never its length):
   had just adopted. A later caller waits and then takes the reuse path. The
   single-repository path takes no lock.
 - **Workspace.** `workspacePathFor` accepts the row's mirrored
-  `worktreePath ?? workdir` only when it is exactly `<WORKTREES_DIR>/<task.id>`
-  or, for a pipeline step, `<WORKTREES_DIR>/<pipelineParentId>`; anything else
-  (the managed root itself, a deeper path, another task's workspace) falls
-  back to `<WORKTREES_DIR>/<task-id>`. A step therefore reuses its parent's
-  workspace instead of materializing an empty `<WORKTREES_DIR>/<step-id>`.
+  `worktreePath ?? workdir` only when it is exactly `<root>/<task.id>`
+  or, for a pipeline step, `<root>/<pipelineParentId>`, for any owned
+  worktrees root `<root>` (the default, configured or an earlier workspace
+  folder); anything else (a root itself, a deeper path, another task's
+  workspace) falls back to `<worktreesDir()>/<task-id>`. A step therefore
+  reuses its parent's workspace instead of materializing an empty
+  `<root>/<step-id>`.
 - **One checkout per repository** at `<workspace>/<name>` via
   `prepareRepoWorktree`, at most `MULTI_REPO_CONCURRENCY` (4) at a time.
 - **Reuse is proved by git common dir** (`isCheckoutOfRepo`): a directory is a
@@ -196,8 +200,8 @@ its presence, never its length):
     task-dir-fs (`taskDirLexists`), and a failed check counts as "has `.git`".
 - **All-or-nothing.** Every failure is collected and the error names every
   failed repository. Checkouts materialized in this attempt are rolled back
-  (`git worktree remove --force`, then an `rm` fallback inside
-  `WORKTREES_DIR`), and a branch is deleted only when this attempt minted it.
+  (`git worktree remove --force`, then an `rm` fallback strictly inside an
+  owned worktrees root), and a branch is deleted only when this attempt minted it.
   A worker that throws after it started materializing still triggers the
   rollback: its target is removed only when proved to be a checkout of that
   repository, and its branch is kept. Reused checkouts are left alone. A
@@ -533,8 +537,8 @@ unarchive re-attaches onto the same branches.
 
 - **Which checkout is touched** (`locateRepositoryCheckout`). A recorded
   `worktreePath` is used only when it is exactly
-  `<WORKTREES_DIR>/<task-id or pipeline-parent-id>/<entry name>`
-  (`isOwnedRepositoryCheckoutPath`: lexically inside, no `.`/`..` segments);
+  `<root>/<task-id or pipeline-parent-id>/<entry name>` for an owned worktrees
+  root (`isOwnedRepositoryCheckoutPath`: lexically inside, no `.`/`..` segments);
   anything else is refused and never touched (detach reports `failed` for
   that repository, delete skips it). An entry with no recorded path falls back
   to `<workspace>/<name>`, removed or detached only when git proves it is a
@@ -593,8 +597,9 @@ A multi row's Worktrees id is `<taskId>__<repo-slug>`. Task ids are UUIDs and
 contain no underscore, so the first `__` is the boundary. `resolveWorktreeRef`
 is the single id-to-path guard for `DELETE /worktrees/:id` and
 `GET /worktrees/:id/git-status`: every segment must be a safe basename, and the
-final path must be a direct child of its parent, itself a direct child of
-`WORKTREES_DIR`. `deleteOrphanWorktree` refuses **any** id whose task id still
+final path must be a direct child of its parent, itself a direct child of an
+owned worktrees root (a configured, non-default one only for a UUID task id).
+`locateWorktreeRef` tries each owned root and takes the first holding the id. `deleteOrphanWorktree` refuses **any** id whose task id still
 has a row, nested names included (a nested name under a live single task
 resolves inside its worktree, and a case variant can name a live checkout on a
 case-insensitive volume); only that task's own archive/delete teardown removes

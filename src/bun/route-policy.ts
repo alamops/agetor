@@ -357,6 +357,14 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
     GET: CLI,
     POST: APP,
   },
+  // The workspace folder setting (docs/architecture/task-lifecycle.md
+  // § Workspace folder). Changing it moves where the core writes worktrees,
+  // so PUT is desktop-only; its body `path` needs no gate (the app caller is
+  // never gated). `PUT /preferences/worktreesRoot` refuses the CLI token too.
+  "/worktrees-root": {
+    GET: CLI,
+    PUT: APP,
+  },
 
   // Harnesses, agents, saved prompts, pipelines and bundles.
   "/usage": { GET: CLI },

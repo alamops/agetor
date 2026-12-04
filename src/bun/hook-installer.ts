@@ -1,5 +1,5 @@
 import path from "node:path";
-import { dataDir } from "./db-path.ts";
+import { isInsideOwnedWorktreesRoot } from "./worktrees-root.ts";
 import { readTaskDirFile, taskDirExists, writeTaskDirFileAtomic } from "./task-dir-fs.ts";
 import { isValidPermissionEntry } from "../shared/claude-permissions.ts";
 
@@ -62,8 +62,9 @@ export async function ensureInstalled(cwd: string): Promise<InstalledPaths | nul
  * accidentally touching a user's source repo when isolation is off.
  */
 export async function ensureInstalledIfOwned(cwd: string): Promise<InstalledPaths | null> {
-  const owned = path.resolve(dataDir, "worktrees") + path.sep;
-  if (!path.resolve(cwd).startsWith(owned)) return null;
+  // Strictly inside an owned worktrees root: the default folder, the
+  // configured workspace folder or an earlier one (worktrees-root.ts).
+  if (!isInsideOwnedWorktreesRoot(cwd)) return null;
   // Guard against an exotic case where the dir was deleted between
   // prepareWorkdir and spawn (unlikely, but cheap to check).
   if (!(await taskDirExists(cwd))) return null;
@@ -278,8 +279,7 @@ export async function ensureInstalledForCwd(
   cwd: string,
   _mode?: string | null | undefined,
 ): Promise<InstalledPaths | null> {
-  const owned = path.resolve(dataDir, "worktrees") + path.sep;
-  if (path.resolve(cwd).startsWith(owned)) {
+  if (isInsideOwnedWorktreesRoot(cwd)) {
     if (!(await taskDirExists(cwd))) return null;
     return ensureInstalled(cwd);
   }
