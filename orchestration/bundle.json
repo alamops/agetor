@@ -742,17 +742,34 @@
     },
     {
       "name": "feature",
-      "description": "Build, review, draft PR, non-prod deploy and QA for one affected repo, with a QA → Software Engineer retry loop (about 3 attempts) and human gates at PR review and test sign-off. Launch one run per affected repo after the shape plan is approved.",
+      "description": "Build, human code check, review and security, draft PR, non-prod deploy and QA for one affected repo, with Senior Engineer → Software Engineer and QA → Software Engineer loops (QA about 3 attempts) and human gates at the code check, PR review and test sign-off. Launch one run per affected repo after the shape plan is approved.",
       "maxSteps": 20,
       "graph": {
         "steps": [
           {
             "id": "785e8455-d151-4313-9da2-dabb664d3922",
             "name": "Software Engineer",
-            "instructions": "Implement this repo's tickets from spec.md and plan.md with tdd on the feature branch. If the review or test report sends work back, fix exactly what it lists.",
+            "instructions": "Implement this repo's tickets from spec.md and plan.md with tdd on the feature branch. If the review or test report sends work back, fix exactly what it lists. Human review feedback, when present, comes first.",
             "agent": "software-engineer",
             "position": {
               "x": 0,
+              "y": 180
+            },
+            "subagents": {
+              "agents": [],
+              "cap": null
+            },
+            "transition": "choose",
+            "join": "any"
+          },
+          {
+            "id": "6ccce55b-e2ff-40bc-b2a8-71e4f2f13c55",
+            "name": "Code check",
+            "type": "human",
+            "instructions": "Look at the engineer's diff and build.md before review. Accept to send it to the Senior Engineer and Security Engineer, or Return with what to change (Resume continues the engineer's own session; Fresh starts a new one).",
+            "agent": null,
+            "position": {
+              "x": 300,
               "y": 180
             },
             "subagents": {
@@ -765,10 +782,10 @@
           {
             "id": "cd85a562-20a3-4674-bdbf-f50c3cdd1a49",
             "name": "Senior Engineer",
-            "instructions": "Review the branch diff against spec.md and plan.md. Write .agent-artifacts/review.md; pass, or changes needed with file:line findings.",
+            "instructions": "Review the branch diff against spec.md and plan.md. Write .agent-artifacts/review.md. Pass → next: \"pass\". Changes needed → next: \"changes\", with the file:line findings in the handoff.",
             "agent": "senior-engineer",
             "position": {
-              "x": 300,
+              "x": 600,
               "y": 0
             },
             "subagents": {
@@ -784,7 +801,7 @@
             "instructions": "Run /security-gate on the branch diff. Write .agent-artifacts/security.md; PASS or BLOCK.",
             "agent": "security-engineer",
             "position": {
-              "x": 300,
+              "x": 600,
               "y": 360
             },
             "subagents": {
@@ -800,7 +817,7 @@
             "instructions": "Only if review.md passes and security.md is PASS: open a draft PR from the repo template, cross-link related PRs, link it on the card. Otherwise stop and say what blocks it.",
             "agent": "release-engineer",
             "position": {
-              "x": 600,
+              "x": 900,
               "y": 180
             },
             "subagents": {
@@ -817,7 +834,7 @@
             "instructions": "Review the draft PR. Accept to deploy it to non-prod, or Return with changes.",
             "agent": null,
             "position": {
-              "x": 900,
+              "x": 1200,
               "y": 180
             },
             "subagents": {
@@ -833,7 +850,7 @@
             "instructions": "Deploy the branch to the non-prod environment named on the card (rd1/rd2/rd3/rdstg/staging) with /deploy-nonprod. Never production.",
             "agent": "devops-engineer",
             "position": {
-              "x": 1200,
+              "x": 1500,
               "y": 180
             },
             "subagents": {
@@ -849,7 +866,7 @@
             "instructions": "Run /smoke-test against the non-prod deploy and check every acceptance criterion. PASS → next: \"pass\". FAIL → next: \"fail\" with the report (attempt N of 3; after the 3rd failure set no next).",
             "agent": "qa-engineer",
             "position": {
-              "x": 1500,
+              "x": 1800,
               "y": 180
             },
             "subagents": {
@@ -866,7 +883,7 @@
             "instructions": "Review test-report.md. Accept to prepare the release, or Return with what is missing.",
             "agent": null,
             "position": {
-              "x": 1800,
+              "x": 2100,
               "y": 0
             },
             "subagents": {
@@ -882,7 +899,7 @@
             "instructions": "Write .agent-artifacts/release.md with /release-notes: changelog, production checklist, rollback plan. A human merges and releases.",
             "agent": "release-manager",
             "position": {
-              "x": 2100,
+              "x": 2400,
               "y": 0
             },
             "subagents": {
@@ -895,14 +912,20 @@
         ],
         "edges": [
           {
-            "id": "58b8f636-5b9f-49bb-8736-4ddd5402a769",
+            "id": "a7d16f42-b7e2-4d87-9233-3ed872520c60",
             "from": "785e8455-d151-4313-9da2-dabb664d3922",
+            "to": "6ccce55b-e2ff-40bc-b2a8-71e4f2f13c55",
+            "label": ""
+          },
+          {
+            "id": "2dfff0a0-ccd4-44ab-a2b3-c758f7c40b1b",
+            "from": "6ccce55b-e2ff-40bc-b2a8-71e4f2f13c55",
             "to": "cd85a562-20a3-4674-bdbf-f50c3cdd1a49",
             "label": ""
           },
           {
-            "id": "d35e99ba-7923-4963-8d81-af23461e054c",
-            "from": "785e8455-d151-4313-9da2-dabb664d3922",
+            "id": "7510a340-e358-471e-83fc-b74353b50c07",
+            "from": "6ccce55b-e2ff-40bc-b2a8-71e4f2f13c55",
             "to": "dc142786-43af-4c7c-8d87-62be9abf0ab5",
             "label": ""
           },
@@ -910,7 +933,13 @@
             "id": "c47e1cce-4a4a-4b20-bf4a-391c1e6579ee",
             "from": "cd85a562-20a3-4674-bdbf-f50c3cdd1a49",
             "to": "5f0e6a97-01aa-4938-b2a0-f354f2184d1d",
-            "label": ""
+            "label": "pass"
+          },
+          {
+            "id": "7ebd2dc9-7b9a-4672-ac56-bbc6ef959220",
+            "from": "cd85a562-20a3-4674-bdbf-f50c3cdd1a49",
+            "to": "785e8455-d151-4313-9da2-dabb664d3922",
+            "label": "changes"
           },
           {
             "id": "11f46690-afc0-402b-b5b5-70c4cd253b6e",
