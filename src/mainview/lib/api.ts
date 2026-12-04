@@ -954,8 +954,14 @@ export const api = {
    *  (same as `/tasks/:id/start`'s bounded-spawn-await shape, item 16) —
    *  NOT a `Task`: the route hands back the server result verbatim.
    *  `retry: false` to match every other run-mutating pipeline route. */
-  restartPipeline: (taskId: string) =>
-    j<{ runId: string; pending?: true }>(`/tasks/${encodeURIComponent(taskId)}/pipeline/restart`, { method: "POST" }, { retry: false }),
+  restartPipeline: (taskId: string, opts?: { from?: string; note?: string }) =>
+    j<{ runId: string; pending?: true }>(
+      `/tasks/${encodeURIComponent(taskId)}/pipeline/restart`,
+      opts && (opts.from !== undefined || opts.note !== undefined)
+        ? { method: "POST", body: JSON.stringify(opts) }
+        : { method: "POST" },
+      { retry: false },
+    ),
   listAgentModels: () => j<AgentModelMap>("/agent-models"),
   /** Per-harness model catalog (fx account-scoped, one entry per enabled
    *  harness) — see `HarnessModelMap`. */

@@ -955,6 +955,73 @@ test("M2: a finished pipeline refuses a plain Run (\"restart it explicitly\"); s
   await waitUntilIdle(parentId);
 });
 
+test("run from a step: restart begins at the named step (by name or agent), with the note as feedback; bad refs refuse without touching the run", async () => {
+  const { createTask } = await import("./orchestrator.ts");
+  const { tasks, pipelines } = await import("./db.ts");
+  const { newStep } = await import("../shared/pipeline.ts");
+  const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
+  const { startPipelineRun } = await import("./pipeline-runner.ts");
+
+  const pA = await makeProfile("from-a");
+  const pB = await makeProfile("from-b");
+  const pC = await makeProfile("from-c");
+  const A = newStep({ name: "A", agentProfileId: pA.id, instructions: `Do A. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
+  const B = newStep({ name: "B", agentProfileId: pB.id, instructions: `Do B. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
+  const C = newStep({ name: "C", agentProfileId: pC.id, instructions: `Do C. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
+  const H = newStep({ name: "H", type: "human", instructions: "look" });
+  const graph = {
+    steps: [A, B, C, H],
+    edges: [
+      { id: "e1", from: A.id, to: B.id, label: "" },
+      { id: "e2", from: B.id, to: C.id, label: "" },
+      { id: "e3", from: C.id, to: H.id, label: "" },
+    ],
+    startStepId: A.id,
+  };
+  const pipeline = pipelines.insert({ name: uniqueName("run-from-step"), graph, maxSteps: 25 });
+  const created = await createTask({ title: "run from step", prompt: "goal", workdir: freshWorkdir(), isolation: "none", pipelineId: pipeline.id });
+  if ("error" in created) throw new Error(created.error);
+  const parentId = created.task.id;
+  liveParentIds.push(parentId);
+
+  // Refusals leave the never-run task untouched.
+  for (const [ref, msg] of [["H", "human review step"], ["nope", "no step or agent named"]] as const) {
+    const r = await startPipelineRun(tasks.get(parentId)!, { restart: true, fromStep: ref });
+    expect("error" in r && r.error).toContain(msg);
+  }
+  const notRestart = await startPipelineRun(tasks.get(parentId)!, { fromStep: "B" });
+  expect("error" in notRestart && notRestart.error).toContain("restart");
+  expect(tasks.get(parentId)!.pipelineRun?.status ?? "idle").toBe("idle");
+  expect(tasks.get(parentId)!.pipelineRun?.history.length ?? 0).toBe(0);
+
+  // From step B by name, on a task that never ran: A is skipped.
+  const fromB = await startPipelineRun(tasks.get(parentId)!, { restart: true, fromStep: "b", note: "focus on the parser" });
+  if ("error" in fromB) throw new Error(fromB.error);
+  const atGate = await waitFor(() => {
+    const t = tasks.get(parentId);
+    return t?.pipelineRun?.status === "review" ? t : undefined;
+  }, 10000);
+  const executed = atGate.pipelineRun!.history.filter((h) => h.taskId !== null).map((h) => h.stepId);
+  expect(executed).toEqual([B.id, C.id]);
+  const stepB = tasks.stepsForParent(parentId).find((s) => s.pipelineStepId === B.id)!;
+  expect(stepB.prompt).toContain("The owner restarted the pipeline at this step.");
+  expect(stepB.prompt).toContain("## Human review feedback");
+  expect(stepB.prompt).toContain("focus on the parser");
+  const stepC = tasks.stepsForParent(parentId).find((s) => s.pipelineStepId === C.id)!;
+  expect(stepC.prompt).not.toContain("restarted the pipeline at this step");
+  expect(stepC.prompt).not.toContain("focus on the parser");
+
+  // From a run waiting at a gate, by the AGENT's name: a fresh run at C only.
+  const fromAgent = await startPipelineRun(tasks.get(parentId)!, { restart: true, fromStep: pC.name });
+  if ("error" in fromAgent) throw new Error(fromAgent.error);
+  const again = await waitFor(() => {
+    const t = tasks.get(parentId);
+    return t?.pipelineRun?.status === "review" && t.pipelineRun.startedAt !== atGate.pipelineRun!.startedAt ? t : undefined;
+  }, 10000);
+  expect(again.pipelineRun!.history.filter((h) => h.taskId !== null).map((h) => h.stepId)).toEqual([C.id]);
+  await waitUntilIdle(parentId);
+});
+
 test("a pipeline parked in Done survives a same-status persist, and Restart pulls the card back", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");

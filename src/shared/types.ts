@@ -1153,8 +1153,10 @@ export interface PipelinePendingLaunch {
   /** Return only: render the returned-execution copy in the prompt. */
   returned?: boolean;
   /** Return only: the owner's comment, rendered as trusted
-   *  `## Human review feedback`. */
+   *  `## Human review feedback`. A run-from-step restart's note rides here too. */
   humanFeedback?: string | null;
+  /** Run-from-step restart only: render the restarted-at-this-step copy. */
+  restarted?: boolean;
 }
 
 /** A single blocked pipeline execution (or a run-level block whose

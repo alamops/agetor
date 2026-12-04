@@ -7644,7 +7644,23 @@ export function startApiServer(
             return json({ error: "task is not a pipeline task" }, { status: 400, headers: corsHeaders(req) });
           }
           server.timeout(req, 0);
-          const result = await startPipelineRun(task, { restart: true });
+          // Optional body (docs/architecture/pipelines.md § Run from a step):
+          // `from` names the step to begin at (step id, step name or agent
+          // name), `note` is the owner's feedback for that first step.
+          const raw = await req.json().catch(() => ({}));
+          const body =
+            raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+          if (body.from !== undefined && (typeof body.from !== "string" || body.from.trim() === "")) {
+            return json({ error: "from must be a non-empty string" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (body.note !== undefined && body.note !== null && typeof body.note !== "string") {
+            return json({ error: "note must be a string" }, { status: 400, headers: corsHeaders(req) });
+          }
+          const result = await startPipelineRun(task, {
+            restart: true,
+            ...(typeof body.from === "string" ? { fromStep: body.from } : {}),
+            ...(typeof body.note === "string" ? { note: body.note } : {}),
+          });
           return "error" in result
             ? json({ error: result.error }, { status: 409, headers: corsHeaders(req) })
             : json(result, { headers: corsHeaders(req) });

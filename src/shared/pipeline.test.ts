@@ -36,6 +36,7 @@ import {
   pipelineStepProgress,
   renderHandoffFile,
   resolveNextSteps,
+  resolveRunFromStep,
   resolveStartStep,
   splitHandoffMessage,
   splitHandoffPromptSpans,
@@ -4282,5 +4283,72 @@ describe("running helpers of a run", () => {
     expect(pipelineHasRunningHelpers(state("succeeded", "blocked"))).toBe(false);
     expect(pipelineHasRunningHelpers(state("running", "cancelled"))).toBe(false);
     expect(pipelineHasRunningHelpers(null)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// resolveRunFromStep + the restarted-at-this-step prompt copy
+// (docs/architecture/pipelines.md § Run from a step)
+
+describe("resolveRunFromStep", () => {
+  const A = makeStep({ id: "a", name: "Build", agentProfileId: "p-eng" });
+  const H = makeStep({ id: "h", name: "Code check", type: "human" });
+  const B = makeStep({ id: "b", name: "Review", agentProfileId: "p-rev" });
+  const C = makeStep({ id: "c", name: "Fix", agentProfileId: "p-eng" });
+  const graph = { steps: [A, H, B, C], edges: [], startStepId: "a" };
+  const profiles = { "p-eng": { name: "Software Engineer" }, "p-rev": { name: "Senior Engineer" } };
+
+  test("an exact step id wins", () => {
+    expect(resolveRunFromStep(graph, "b", profiles)).toEqual({ step: B });
+  });
+  test("a step name matches case-insensitively, trimmed", () => {
+    expect(resolveRunFromStep(graph, "  review ", profiles)).toEqual({ step: B });
+  });
+  test("an agent name matches the one step that agent runs", () => {
+    expect(resolveRunFromStep(graph, "senior engineer", profiles)).toEqual({ step: B });
+  });
+  test("an agent that runs several steps is ambiguous and names them", () => {
+    const r = resolveRunFromStep(graph, "Software Engineer", profiles);
+    expect("error" in r && r.error).toContain("Build, Fix");
+  });
+  test("a human gate is refused, by id or by name", () => {
+    for (const ref of ["h", "Code check"]) {
+      const r = resolveRunFromStep(graph, ref, profiles);
+      expect("error" in r && r.error).toContain("human review step");
+    }
+  });
+  test("unknown and blank refs are errors", () => {
+    const r = resolveRunFromStep(graph, "nope", profiles);
+    expect("error" in r && r.error).toContain('no step or agent named "nope"');
+    expect("error" in resolveRunFromStep(graph, "  ", profiles)).toBe(true);
+  });
+});
+
+describe("composeStepPrompt: restarted at this step", () => {
+  const base = {
+    pipelineName: "P",
+    step: makeStep({ id: "s1", name: "Review", instructions: "Review it." }),
+    stepIndex: 1,
+    stepCap: 10,
+    goal: "g",
+    previous: [],
+    outgoing: [],
+    transition: "choose" as const,
+    subagentProfiles: [],
+    subagentCap: null,
+    inlineHandoff: true,
+    parallelSiblings: [],
+  };
+  test("says the owner restarted here instead of 'first step'", () => {
+    const prompt = composeStepPrompt({ ...base, restarted: true, humanFeedback: "focus on the parser" });
+    expect(prompt).toContain("The owner restarted the pipeline at this step.");
+    expect(prompt).not.toContain("This is the first step");
+    expect(prompt).toContain("## Human review feedback");
+    expect(prompt).toContain("focus on the parser");
+  });
+  test("a returned re-run keeps its own copy", () => {
+    const prompt = composeStepPrompt({ ...base, restarted: true, returned: true, humanFeedback: "x" });
+    expect(prompt).toContain("re-running this step at the owner's request");
+    expect(prompt).not.toContain("restarted the pipeline at this step");
   });
 });

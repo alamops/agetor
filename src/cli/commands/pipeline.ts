@@ -179,11 +179,13 @@ export async function cmdPipeline(args: string[], flags: Flags): Promise<void> {
     case "restart": {
       const ref = args[1];
       if (!ref) throw usageError("pipeline restart");
+      const f = parseRestartFlags(args.slice(2));
       const task = await resolvePipelineTask(client, ref);
-      // Mirrors `startTask`'s own response shape (this launches the start
+      // Mirrors `startTask`'s own response shape (this launches the first
       // step's agent synchronously, same as a plain Run) rather than
-      // returning the task — see `POST /tasks/:id/pipeline/restart`.
-      const res = await client.restartPipeline(task.id);
+      // returning the task — see `POST /tasks/:id/pipeline/restart`. The core
+      // resolves `--from` (step id, step name or agent name) itself.
+      const res = await client.restartPipeline(task.id, f.from !== undefined || f.note !== undefined ? f : undefined);
       if (flags.json) return printJson(res);
       if (res.pending) {
         out(
@@ -283,6 +285,27 @@ export function parseAdvanceFlags(args: string[]): AdvanceFlags {
     else if (a === "--finish") f.finish = true;
     else if (a === "--from") f.from = flagValue(args, ++i, a);
     else throw usageError("pipeline advance");
+  }
+  return f;
+}
+
+interface RestartFlags {
+  /** `--from <step|agent>` — begin the fresh run at that step: a step id, a
+   *  step name or the name of the agent that runs it (the core resolves it). */
+  from?: string;
+  /** `--note <text>` — human feedback for the first step. */
+  note?: string;
+}
+
+/** Pure flag parser for `agetor pipeline restart`. An unrecognized flag throws,
+ *  as for retry and advance. */
+export function parseRestartFlags(args: string[]): RestartFlags {
+  const f: RestartFlags = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--from") f.from = flagValue(args, ++i, a);
+    else if (a === "--note") f.note = flagValue(args, ++i, a);
+    else throw usageError("pipeline restart");
   }
   return f;
 }

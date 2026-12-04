@@ -70,6 +70,7 @@ const {
   pipelineShowLines,
   pipelineStatusLines,
   parseAdvanceFlags,
+  parseRestartFlags,
   parseRetryFlags,
   parseReviewFlags,
   resolveHumanGateRef,
@@ -862,6 +863,23 @@ test("parseRetryFlags: an unknown flag throws the pipeline-retry usage error, in
   expect(() => parseRetryFlags(["--bogus"])).toThrow(/usage: agetor pipeline retry/);
 });
 
+// ── parseRestartFlags ────────────────────────────────────────────────────
+
+test("parseRestartFlags: --from and --note", () => {
+  expect(parseRestartFlags(["--from", "Senior Engineer", "--note", "tighten the review"])).toEqual({
+    from: "Senior Engineer",
+    note: "tighten the review",
+  });
+});
+
+test("parseRestartFlags: no flags -> {}", () => {
+  expect(parseRestartFlags([])).toEqual({});
+});
+
+test("parseRestartFlags: an unknown flag throws the pipeline-restart usage error", () => {
+  expect(() => parseRestartFlags(["--bogus"])).toThrow(/usage: agetor pipeline restart/);
+});
+
 // ── pipelineStatusLines ──────────────────────────────────────────────────
 
 test("pipelineStatusLines: a task that never ran its pipeline reports so", () => {
@@ -1351,6 +1369,20 @@ test("cmdPipeline restart: resolves the task and calls restartPipeline", async (
   expect(restarted).toEqual(["parent-1"]);
   expect(outputs[0]).toContain("restarted pipeline");
   expect(outputs[0]).toContain("run-1".slice(0, 8));
+});
+
+test("cmdPipeline restart --from/--note: passes both to restartPipeline; bare restart sends no body", async () => {
+  const calls: unknown[] = [];
+  currentClient = makeClient({
+    listTasks: async () => [task()],
+    restartPipeline: async (_id: string, opts?: unknown) => {
+      calls.push(opts);
+      return { runId: "run-2" };
+    },
+  });
+  await cmdPipeline(["restart", "parent-1", "--from", "Senior Engineer", "--note", "check the tests"], flags);
+  await cmdPipeline(["restart", "parent-1"], flags);
+  expect(calls).toEqual([{ from: "Senior Engineer", note: "check the tests" }, undefined]);
 });
 
 test("cmdPipeline restart: pending: true prints the still-launching message", async () => {

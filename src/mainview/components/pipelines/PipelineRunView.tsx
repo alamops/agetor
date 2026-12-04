@@ -76,6 +76,7 @@ import { HumanStepPanel } from "./HumanStepPanel";
 import { StepEdge } from "./StepEdge";
 import { StepNode } from "./StepNode";
 import { SubagentDetailsDialog } from "./SubagentDetailsDialog";
+import { RestartFromStepDialog } from "./RestartFromStepDialog";
 import { SubagentEdge } from "./SubagentEdge";
 import { SubagentNode } from "./SubagentNode";
 
@@ -128,8 +129,8 @@ const TONE_CLASSES: Record<ResponseKindTone, string> = {
   muted: "bg-muted text-muted-foreground",
 };
 
-/** Statuses from which a run can be restarted from its start step,
- *  discarding the prior history — mirrors the server's own gate. */
+/** Statuses from which a run can be restarted (from its start step or any
+ *  agent step), discarding the prior history — mirrors the server's own gate. */
 const RESTARTABLE_STATUSES: PipelineRunStatus[] = ["done", "cancelled", "blocked", "review"];
 
 /** Block kinds Retry can re-attempt — everything except a missing/invalid
@@ -272,6 +273,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
   const [pipelineGraph, setPipelineGraph] = useState<PipelineGraph | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
+  const [restartOpen, setRestartOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   // Remembered per pipeline task across visits (`lib/pipeline-scroll-memory.ts`, D14).
   const [showGoal, setShowGoal] = useState(() => pipelineRunGoalOpen(taskId));
@@ -793,25 +795,22 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
     }
   }, [task, taskId, load, onMarkDone]);
 
-  const handleRestart = useCallback(async () => {
-    const ok = await confirm({
-      title: "Restart this pipeline?",
-      description: "This starts a fresh run from the start step. Previous run history will be cleared.",
-      confirmLabel: "Restart",
-      variant: "destructive",
-    });
-    if (!ok) return;
+  // Restart opens RestartFromStepDialog (pick the step, optional note); the
+  // dialog's own Restart button is the confirmation.
+  const handleRestart = useCallback(async (choice: { from?: string; note?: string }) => {
     setActionBusy(true);
     setActionError(null);
     try {
-      await api.restartPipeline(taskId);
+      await api.restartPipeline(taskId, choice.from !== undefined || choice.note !== undefined ? choice : undefined);
+      setRestartOpen(false);
       await load();
     } catch (err) {
+      setRestartOpen(false);
       setActionError(err instanceof ApiError ? err.message : "Failed to restart the run.");
     } finally {
       setActionBusy(false);
     }
-  }, [taskId, load, confirm]);
+  }, [taskId, load]);
 
   // The side panel's scroll position across visits (D12/D13): this view
   // remounts on every visit, and the panel itself first mounts on the first
@@ -1006,7 +1005,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
               size="sm"
               data-testid="pipeline-run-restart"
               disabled={actionBusy}
-              onClick={() => void handleRestart()}
+              onClick={() => setRestartOpen(true)}
               className="gap-1.5 text-muted-foreground"
             >
               <RotateCcw className="size-3.5" aria-hidden />
@@ -1057,6 +1056,14 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
               </ReactFlow>
             </PipelineCanvasContext.Provider>
           </ReactFlowProvider>
+          <RestartFromStepDialog
+            open={restartOpen}
+            onClose={() => setRestartOpen(false)}
+            graph={effectiveGraph ?? null}
+            profiles={run.snapshot?.profiles ?? {}}
+            busy={actionBusy}
+            onConfirm={(choice) => void handleRestart(choice)}
+          />
           <SubagentDetailsDialog
             open={detailsSatellite != null}
             onClose={() => setDetailsNodeId(null)}

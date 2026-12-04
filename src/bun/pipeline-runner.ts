@@ -106,6 +106,7 @@ import {
   randomHandoffNonce,
   renderHandoffFile,
   resolveNextSteps,
+  resolveRunFromStep,
   resolveStartStep,
   stepNameById,
   validatePipelineGraph,
@@ -1196,6 +1197,8 @@ type LaunchOptions = {
   returnToStepId?: string;
   returned?: boolean;
   humanFeedback?: string | null;
+  /** Run-from-step restart: the run begins at this (non-start) step. */
+  restarted?: boolean;
 };
 
 /** `PreviousArrival` → the persisted join/pending-block shape, keeping the
@@ -1230,6 +1233,7 @@ function pendingLaunch(stepId: string, previous: PreviousArrival[], opts?: Launc
     ...(opts?.returnToStepId ? { returnToStepId: opts.returnToStepId } : {}),
     ...(opts?.returned ? { returned: true } : {}),
     ...(opts?.humanFeedback ? { humanFeedback: opts.humanFeedback } : {}),
+    ...(opts?.restarted ? { restarted: true } : {}),
   };
 }
 
@@ -1500,6 +1504,7 @@ async function launchStep(
     parallelSiblings,
     humanFeedback: [feedback.join("\n\n"), opts?.humanFeedback?.trim() ?? ""].filter((s) => s.length > 0).join("\n\n") || null,
     returned: opts?.returned === true || opts?.returnToStepId != null,
+    restarted: opts?.restarted === true,
   };
   // M10: step tasks carry the parent's own references plus every handoff
   // file this launch just wrote.
@@ -1836,6 +1841,7 @@ async function retryPendingBlocks(
     if (pending.returnToStepId) launchOpts.returnToStepId = pending.returnToStepId;
     if (pending.returned) launchOpts.returned = true;
     if (pending.humanFeedback) launchOpts.humanFeedback = pending.humanFeedback;
+    if (pending.restarted) launchOpts.restarted = true;
     // Minor 15: `parent` here was already freshly refreshed once by this
     // call's sole caller, `performPipelineRetry` — skip `launchStep`'s own
     // redundant per-call refresh. Minor 7: go through `launchTarget`, not
@@ -1936,12 +1942,21 @@ async function performPipelineRetry(
  * set (the `POST /tasks/:id/pipeline/restart` route's explicit opt-in),
  * since re-running a finished pipeline from scratch is destructive to its
  * history and should never happen from a plain Run click.
+ *
+ * `opts.fromStep` (restart only) begins the fresh run at that step instead of
+ * the start step: a step id, step name or agent name, resolved against the
+ * freshly built snapshot by `resolveRunFromStep`. `opts.note` reaches the
+ * first step as trusted human feedback (docs/architecture/pipelines.md § Run
+ * from a step).
  */
 export async function startPipelineRun(
   parent: Task,
-  opts?: { restart?: boolean },
+  opts?: { restart?: boolean; fromStep?: string; note?: string | null },
 ): Promise<{ runId: string; pending?: true } | { error: string }> {
   if (launchesFrozen()) return { error: LAUNCHES_FROZEN_REASON };
+  if (opts?.fromStep !== undefined && !opts.restart) return { error: "running from a step is a restart" };
+  const note = normalizeHumanComment(opts?.note);
+  if ("error" in note) return { error: note.error.replace(/^comment/, "note") };
   return runExclusive(parent.id, async () => {
     if (launchesFrozen()) return { error: LAUNCHES_FROZEN_REASON };
     // Minor 5: a delete cascade tombstones the parent (and removes its row)
@@ -2032,7 +2047,13 @@ export async function startPipelineRun(
       return { error: "pipeline no longer exists, and this task has never run it" };
     }
 
-    const startStep = resolveStartStep(snapshot.graph);
+    const graphStart = resolveStartStep(snapshot.graph);
+    let startStep = graphStart;
+    if (opts?.fromStep !== undefined) {
+      const picked = resolveRunFromStep(snapshot.graph, opts.fromStep, snapshot.profiles);
+      if ("error" in picked) return { error: picked.error };
+      startStep = picked.step;
+    }
     if (!startStep) return { error: "pipeline has no resolvable start step" };
     // Defensive: the validator already forbids it, but a hand-edited stored
     // snapshot must never open a run on a gate (there would be no owner
@@ -2115,7 +2136,11 @@ export async function startPipelineRun(
     // rolled back for a pre-insert throw — instead of escaping this route
     // with the parent already flipped to `running` and no block to explain
     // it.
-    const result = await launchTarget(parentRow, run, startStep, [], { skipWorktreeRefresh: true });
+    const result = await launchTarget(parentRow, run, startStep, [], {
+      skipWorktreeRefresh: true,
+      ...(graphStart?.id !== startStep.id ? { restarted: true } : {}),
+      ...(note.value !== null ? { humanFeedback: note.value } : {}),
+    });
     checkJoinIncomplete(run);
     await persist(parentRow.id, run);
     if (!result.ok) {

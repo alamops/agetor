@@ -543,6 +543,7 @@ export const sanitizeBlockPending = (raw: unknown): PipelinePendingLaunch | null
     ...(returnToStepId !== undefined ? { returnToStepId } : {}),
     ...(rec.returned === true ? { returned: true } : {}),
     ...(humanFeedback !== undefined ? { humanFeedback } : {}),
+    ...(rec.restarted === true ? { restarted: true } : {}),
   };
 };
 

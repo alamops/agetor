@@ -714,6 +714,42 @@ export function resolveStartStep(g: PipelineGraph): PipelineStep | null {
   return candidates.length === 1 ? (candidates[0] ?? null) : null;
 }
 
+/**
+ * The step a "run from step" restart begins at (docs/architecture/pipelines.md
+ * § Run from a step): `ref` is an exact step id, else a unique case-insensitive
+ * trimmed step name, else the name of the agent (profile) assigned to exactly
+ * one agent step. A human gate can't begin a run (nothing would have reached
+ * it), so it is refused by name, and an agent name never matches one.
+ * `profiles` is the run snapshot's profile map.
+ */
+export function resolveRunFromStep(
+  g: PipelineGraph,
+  ref: string,
+  profiles: Record<string, { name: string }>,
+): { step: PipelineStep } | { error: string } {
+  const trimmed = ref.trim();
+  if (trimmed.length === 0) return { error: "name the step to run from" };
+  const lower = trimmed.toLowerCase();
+  const pick = (step: PipelineStep): { step: PipelineStep } | { error: string } =>
+    isHumanStep(step)
+      ? { error: `"${step.name}" is a human review step — run from an agent step` }
+      : { step };
+
+  const byId = g.steps.find((s) => s.id === trimmed);
+  if (byId) return pick(byId);
+  const byName = g.steps.filter((s) => s.name.trim().toLowerCase() === lower);
+  if (byName.length === 1) return pick(byName[0]!);
+  if (byName.length > 1) return { error: `several steps are named "${trimmed}"` };
+  const byAgent = g.steps.filter(
+    (s) => !isHumanStep(s) && s.agentProfileId !== null && profiles[s.agentProfileId]?.name.trim().toLowerCase() === lower,
+  );
+  if (byAgent.length === 1) return { step: byAgent[0]! };
+  if (byAgent.length > 1) {
+    return { error: `agent "${trimmed}" runs several steps (${byAgent.map((s) => s.name).join(", ")}) — name the step` };
+  }
+  return { error: `no step or agent named "${trimmed}" in this pipeline` };
+}
+
 /** Every outgoing edge of `stepId`, paired with its target step, in edge
  *  array order. Empty when `stepId` is terminal or unknown. */
 export function outgoingSteps(g: PipelineGraph, stepId: string): { step: PipelineStep; edge: PipelineEdge }[] {
@@ -1780,6 +1816,10 @@ export function composeStepPrompt(input: {
   /** True when this execution is a Return re-run of the step — replaces the
    *  "first step" copy with the owner-requested redo wording. */
   returned?: boolean;
+  /** True when the owner restarted the run AT this step, which is not the
+   *  pipeline's start step: earlier steps may have left work in the shared
+   *  worktree, but there is no handoff to read. */
+  restarted?: boolean;
 }): string {
   const parts: string[] = [];
   const nonce = input.nonce ?? randomHandoffNonce();
@@ -1799,7 +1839,10 @@ export function composeStepPrompt(input: {
     parts.push(
       input.returned
         ? "You are re-running this step at the owner's request — see the human review feedback below."
-        : "This is the first step — there is no prior handoff.",
+        : input.restarted
+          ? "The owner restarted the pipeline at this step. Earlier steps may already have run in this shared " +
+            "worktree: work from what they left there (their files and notes), as there is no prior handoff."
+          : "This is the first step — there is no prior handoff.",
     );
   } else {
     parts.push(HANDOFF_UNTRUSTED_CONTENT_WARNING.replaceAll("<nonce>", nonce));

@@ -1020,9 +1020,12 @@ export class AgetorClient {
    *  first step's agent synchronously, same as a plain start) rather than
    *  returning the task — 404 unknown parent, 400 not a pipeline task, 409
    *  every other failure (already running, snapshot build failed, …), all
-   *  propagating as a thrown `ApiError`. */
-  restartPipeline(taskId: string): Promise<{ runId: string; pending?: true }> {
-    return this.req("POST", `/tasks/${encodeURIComponent(taskId)}/pipeline/restart`, undefined, START_TIMEOUT_MS);
+   *  propagating as a thrown `ApiError`. `opts.from` begins the run at that
+   *  step (step id, step name or agent name) and `opts.note` reaches it as
+   *  human feedback. */
+  restartPipeline(taskId: string, opts?: { from?: string; note?: string }): Promise<{ runId: string; pending?: true }> {
+    const body = opts && (opts.from !== undefined || opts.note !== undefined) ? opts : undefined;
+    return this.req("POST", `/tasks/${encodeURIComponent(taskId)}/pipeline/restart`, body, START_TIMEOUT_MS);
   }
 
   // ── preferences (cross-session key/value store) ────────────────────────────

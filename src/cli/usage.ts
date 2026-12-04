@@ -485,9 +485,13 @@ export const USAGE: Record<string, string> = {
   valid on a single-edge or 'all' gate). --step names the gate when several
   are pending. 'agetor pipeline status <task-id>' lists pending gates.`,
 
-  "pipeline restart": `usage: agetor pipeline restart <task-id>
+  "pipeline restart": `usage: agetor pipeline restart <task-id> [--from <step|agent>] [--note <text>]
 
-  Restart the pipeline run from its start step, discarding current progress.`,
+  Restart the pipeline run, discarding current progress (files in the
+  worktree stay). By default the run begins at the start step; --from begins
+  it at another agent step, named by step id, step name, or the name of the
+  agent that runs it. --note reaches that first step as human review
+  feedback. A running pipeline must be stopped first.`,
 
   "pipeline status": `usage: agetor pipeline status <task-id>
 
