@@ -6,15 +6,18 @@ import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ReactFlowProvider, type NodeProps } from "@xyflow/react";
 import type { StepHelper, SubagentFlowNode, SubagentNodeData } from "@/lib/pipelines";
-import type { Task } from "../../../shared/types.ts";
+import { newStep } from "../../../shared/pipeline.ts";
+import type { AgentProfile, Harness, Task } from "../../../shared/types.ts";
 import { PipelineStripText, type PipelineStripInfo } from "../kanban/RunPanel.tsx";
 import { PipelineCanvasContext, type PipelineCanvasContextValue } from "./pipeline-canvas-context";
 import { SubagentHelperList } from "./SubagentDetailsDialog.tsx";
 import { SubagentNode } from "./SubagentNode.tsx";
+import { StepNode, type StepFlowNodeType } from "./StepNode.tsx";
 
 const canvas: PipelineCanvasContextValue = {
   startStepId: null,
   resolveProfile: () => ({ profile: null, profileDeleted: false }),
+  harnesses: [],
 };
 
 function node(data: Partial<SubagentNodeData>): string {
@@ -52,6 +55,57 @@ describe("SubagentNode", () => {
     const html = node({ visual: "idle", instanceCount: 0, pendingCount: 0 });
     expect(html).not.toContain("pipeline-subagent-attention");
     expect(html).not.toContain("pipeline-subagent-count");
+  });
+});
+
+// A live profile carries only its harness id; the chip must resolve that id
+// through the canvas context's harness rows to the harness's own kind.
+describe("StepNode agent chip", () => {
+  const liveProfile = { id: "p-codex", name: "Reviewer", harness: "codex-work", model: "", effort: null, mode: null, instructions: "", skills: [] } as unknown as AgentProfile;
+  const codexHarness = { id: "codex-work", kind: "codex", label: "Codex (work)" } as Harness;
+
+  function stepNode(harnesses: Harness[]): string {
+    const step = newStep({ id: "s1", agentProfileId: liveProfile.id });
+    const props = { data: { step } } as unknown as NodeProps<StepFlowNodeType>;
+    const value: PipelineCanvasContextValue = {
+      startStepId: null,
+      resolveProfile: () => ({ profile: liveProfile, profileDeleted: false }),
+      harnesses,
+    };
+    return renderToStaticMarkup(
+      <ReactFlowProvider>
+        <PipelineCanvasContext.Provider value={value}>
+          <StepNode {...props} />
+        </PipelineCanvasContext.Provider>
+      </ReactFlowProvider>,
+    );
+  }
+
+  test("shows the profile's harness icon and label, not Claude Code's", () => {
+    const html = stepNode([codexHarness]);
+    expect(html).toContain("<title>Codex</title>");
+    expect(html).not.toContain("<title>Claude Code</title>");
+    expect(html).toContain("Codex (work)");
+  });
+});
+
+describe("SubagentNode harness line", () => {
+  test("a live profile's harness id reads as its label", () => {
+    const liveProfile = { id: "p1", name: "Reviewer", harness: "codex-work" } as unknown as AgentProfile;
+    const props = { data: { stepId: "a", profileId: "p1" } } as unknown as NodeProps<SubagentFlowNode>;
+    const value: PipelineCanvasContextValue = {
+      startStepId: null,
+      resolveProfile: () => ({ profile: liveProfile, profileDeleted: false }),
+      harnesses: [{ id: "codex-work", kind: "codex", label: "Codex (work)" } as Harness],
+    };
+    const html = renderToStaticMarkup(
+      <ReactFlowProvider>
+        <PipelineCanvasContext.Provider value={value}>
+          <SubagentNode {...props} />
+        </PipelineCanvasContext.Provider>
+      </ReactFlowProvider>,
+    );
+    expect(html).toContain("Codex (work)");
   });
 });
 

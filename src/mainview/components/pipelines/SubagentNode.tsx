@@ -39,12 +39,16 @@ const VISUAL_TITLES: Record<SatelliteVisualState, string> = {
 
 function SubagentNodeImpl({ data }: NodeProps<SubagentFlowNode>) {
   const { stepId, profileId, visual = "idle", instanceCount = 0, pendingCount = 0 } = data;
-  const { resolveProfile } = usePipelineCanvasContext();
+  const { resolveProfile, harnesses } = usePipelineCanvasContext();
   const { profile, profileDeleted } = resolveProfile(profileId);
   const name = profile?.name ?? (profileDeleted ? "Deleted agent" : "Unknown agent");
-  // A frozen snapshot carries `harnessLabel`; a live `AgentProfile` only
-  // its harness id — either reads fine as the small secondary line.
-  const sub = profile ? ("harnessLabel" in profile ? profile.harnessLabel : profile.harness) : null;
+  // A frozen snapshot carries `harnessLabel`; a live `AgentProfile` only its
+  // harness id, resolved to the harness's label (the id while unloaded).
+  const sub = profile
+    ? "harnessLabel" in profile
+      ? profile.harnessLabel
+      : (harnesses.find((h) => h.id === profile.harness)?.label ?? profile.harness)
+    : null;
   const attention = pendingCount > 0;
 
   return (

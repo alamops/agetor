@@ -21,6 +21,7 @@ import { useConfirm } from "@/components/ui/confirm";
 import { useTheme } from "@/components/theme-provider";
 import { useAgentProfiles } from "@/lib/agent-profiles";
 import { api, ApiError } from "@/lib/api";
+import { useHarnesses } from "@/lib/use-harnesses";
 import {
   autoLayout,
   graphFromFlow,
@@ -41,7 +42,7 @@ import {
 } from "@/lib/pipelines";
 import { newStep, validatePipelineGraph } from "../../../shared/pipeline.ts";
 import { PIPELINE_LIMITS } from "../../../shared/types.ts";
-import type { Harness, Pipeline, PipelineEdge, PipelineGraph, PipelineInput, PipelineStep } from "../../../shared/types.ts";
+import type { Pipeline, PipelineEdge, PipelineGraph, PipelineInput, PipelineStep } from "../../../shared/types.ts";
 import { PipelineCanvasContext, type PipelineCanvasContextValue, type StepProfileResolution } from "./pipeline-canvas-context";
 import { StepEdge } from "./StepEdge";
 import { StepNode } from "./StepNode";
@@ -176,18 +177,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
   const { fitView } = useReactFlow();
   const { profiles, loaded: profilesLoaded, refresh: refreshProfiles } = useAgentProfiles();
 
-  const [harnesses, setHarnesses] = useState<Harness[]>([]);
-  useEffect(() => {
-    let cancelled = false;
-    api.listHarnesses()
-      .then((payload) => {
-        if (!cancelled) setHarnesses(payload.harnesses);
-      })
-      .catch(() => { /* the picker degrades to unresolved harness labels */ });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  const harnesses = useHarnesses();
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -249,8 +239,8 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
   );
 
   const canvasContextValue = useMemo<PipelineCanvasContextValue>(
-    () => ({ startStepId, resolveProfile }),
-    [startStepId, resolveProfile],
+    () => ({ startStepId, resolveProfile, harnesses }),
+    [startStepId, resolveProfile, harnesses],
   );
 
   // ---- Edge mutations (defined first: appendStep/addEdgeToGraph below
@@ -872,6 +862,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
         <SubagentDetailsDialog
           open={detailsSatellite != null}
           onClose={() => setDetailsNodeId(null)}
+          harnesses={harnesses}
           satellite={detailsSatellite}
           stepName={detailsStepName}
           cap={detailsStep?.subagents.cap ?? null}

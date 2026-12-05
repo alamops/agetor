@@ -4,7 +4,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
 import { satelliteStatusText, type SatelliteVisualState, type StepHelper, type SubagentSatellite } from "@/lib/pipelines";
-import type { AgentProfile, AgentProfileSnapshot, Task } from "../../../shared/types.ts";
+import type { AgentProfile, AgentProfileSnapshot, Harness, Task } from "../../../shared/types.ts";
 import { modelDisplayName } from "../../../shared/model-display.ts";
 
 const TITLE_ID = "subagent-details-title";
@@ -106,6 +106,7 @@ export function SubagentDetailsDialog({
   cap,
   profile,
   profileDeleted,
+  harnesses = [],
   onOpenTranscript,
   onOpenStep,
   onOpenSettingsAgents,
@@ -118,6 +119,9 @@ export function SubagentDetailsDialog({
   cap: number | null;
   profile: AgentProfileSnapshot | AgentProfile | null;
   profileDeleted: boolean;
+  /** Live harness rows, to resolve a live profile's harness id to its
+   *  label and kind (a frozen snapshot carries its own). */
+  harnesses?: Harness[];
   /** Run view only: open a helper task's panel. */
   onOpenTranscript?: (helperTask: Task) => void;
   /** Run view only: open the step task's panel on its main stream. */
@@ -128,7 +132,9 @@ export function SubagentDetailsDialog({
   if (!open || !satellite) return null;
 
   const name = profile?.name ?? (profileDeleted ? "Deleted agent" : "Unknown agent");
-  const harnessLabel = profile ? ("harnessLabel" in profile ? profile.harnessLabel : profile.harness) : null;
+  const liveHarness = profile && !("harnessKind" in profile) ? harnesses.find((h) => h.id === profile.harness) : undefined;
+  const harnessLabel = profile ? ("harnessLabel" in profile ? profile.harnessLabel : (liveHarness?.label ?? profile.harness)) : null;
+  const harnessKind = profile ? ("harnessKind" in profile ? profile.harnessKind : (liveHarness?.kind ?? null)) : null;
   const instructions = (profile?.instructions ?? "").trim();
   const skills = profile?.skills ?? [];
 
@@ -163,7 +169,7 @@ export function SubagentDetailsDialog({
             <dt className="text-muted-foreground">Harness</dt>
             <dd className="min-w-0">{harnessLabel ?? "—"}</dd>
             <dt className="text-muted-foreground">Model</dt>
-            <dd className="min-w-0">{profile?.model ? modelDisplayName("harnessKind" in profile ? profile.harnessKind : null, profile.model) : "—"}</dd>
+            <dd className="min-w-0">{profile?.model ? modelDisplayName(harnessKind, profile.model) : "—"}</dd>
             <dt className="text-muted-foreground">Effort</dt>
             <dd className="min-w-0">{profile?.effort ?? "default"}</dd>
             <dt className="text-muted-foreground">Mode</dt>
