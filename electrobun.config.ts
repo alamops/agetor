@@ -5,7 +5,7 @@ export default {
   app: {
     name: "Agetor",
     identifier: "sh.alamops.agetor",
-    version: "1.2.3",
+    version: "1.2.4",
     // Registers agetor:// so a clicked AgetorNotifier notification (our
     // bundled helper, native/notifier/ + src/bun/notifier.ts), which opens
     // `agetor://task/<id>`, routes back into this app as an "open-url"
