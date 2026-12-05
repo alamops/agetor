@@ -1605,7 +1605,11 @@ wireInteractionBroadcast();
  *  takes the first prompt, a few seconds after the spawn — or, on a big
  *  project, as late as the spawner's own boot timeout. Sized past
  *  `CLAUDE_BOOT_TIMEOUT_MS` so a slow boot whose previous owner handed off
- *  mid-launch is never killed as "JSONL missing" while it is still healthy. */
+ *  mid-launch is never killed as "JSONL missing" while it is still healthy.
+ *  It does not cover the spawner's busy-pane extension
+ *  (`CLAUDE_BOOT_WORKING_MAX_MS`): `reconcileOrphans` holds the boot gate while
+ *  it waits, so a session still inside slow startup hooks past this grace is
+ *  orphaned on a restore. */
 export const CLAUDE_JSONL_APPEAR_GRACE_MS = CLAUDE_BOOT_TIMEOUT_MS + 5_000;
 
 export async function reconcileOrphans(): Promise<number> {
