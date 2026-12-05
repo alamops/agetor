@@ -13,6 +13,7 @@ import { MultiSearchSelect, type MultiSearchSelectItem } from "@/components/ui/m
 import { useTheme } from "@/components/theme-provider";
 import { useAgentProfiles } from "@/lib/agent-profiles";
 import { api, ApiError } from "@/lib/api";
+import { useHarnesses } from "@/lib/use-harnesses";
 import { subscribePipelineGlobalEvents } from "@/lib/pipeline-events";
 import {
   historyExpansionKey,
@@ -265,6 +266,7 @@ function hasLiveExecution(steps: Task[], run: PipelineRunState | null): boolean 
 export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgents, onMarkDone, homeDir = null, focusGateStepId = null, focusGateSeq = null, focusGateNonce = null }: PipelineRunViewProps) {
   const { resolved } = useTheme();
   const { profiles: liveProfiles, loaded: liveProfilesLoaded } = useAgentProfiles();
+  const harnesses = useHarnesses();
   const confirm = useConfirm();
 
   const [task, setTask] = useState<Task | null>(null);
@@ -622,8 +624,8 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
   );
 
   const canvasContextValue = useMemo<PipelineCanvasContextValue>(
-    () => ({ startStepId: effectiveGraph?.startStepId ?? null, resolveProfile }),
-    [effectiveGraph?.startStepId, resolveProfile],
+    () => ({ startStepId: effectiveGraph?.startStepId ?? null, resolveProfile, harnesses }),
+    [effectiveGraph?.startStepId, resolveProfile, harnesses],
   );
 
   // ---- Subagent satellites (see PipelineEditor's twin block): one node
@@ -1060,6 +1062,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
           <SubagentDetailsDialog
             open={detailsSatellite != null}
             onClose={() => setDetailsNodeId(null)}
+            harnesses={harnesses}
             satellite={detailsSatellite}
             stepName={detailsStep?.name ?? ""}
             cap={detailsStep?.subagents.cap ?? null}

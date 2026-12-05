@@ -60,7 +60,7 @@ const VISUAL_CLASSES: Record<StepVisualState, string> = {
 
 function StepNodeImpl({ data, selected }: NodeProps<StepFlowNodeType>) {
   const { step, visual = "idle", readOnly, reminded, attention, gatePending, onAppend } = data;
-  const { startStepId, resolveProfile } = usePipelineCanvasContext();
+  const { startStepId, resolveProfile, harnesses } = usePipelineCanvasContext();
   const { profile, profileDeleted } = resolveProfile(step.agentProfileId ?? null);
   const isStart = startStepId === step.id;
   const human = step.type === "human";
@@ -152,7 +152,13 @@ function StepNodeImpl({ data, selected }: NodeProps<StepFlowNodeType>) {
             Pauses for your review
           </span>
         ) : profile ? (
-          <AgentProfileCard profile={profile} variant="chip" deleted={profileDeleted} className="max-w-full" />
+          <AgentProfileCard
+            profile={profile}
+            harnesses={harnesses}
+            variant="chip"
+            deleted={profileDeleted}
+            className="max-w-full"
+          />
         ) : profileDeleted ? (
           <span data-testid="pipeline-step-profile-deleted" className="text-xs text-danger">
             Deleted agent

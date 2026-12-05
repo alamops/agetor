@@ -1,5 +1,5 @@
 import { createContext, useContext } from "react";
-import type { AgentProfile, AgentProfileSnapshot } from "../../../shared/types.ts";
+import type { AgentProfile, AgentProfileSnapshot, Harness } from "../../../shared/types.ts";
 
 /** What {@link StepNode} needs to render one step's agent chip, resolved by
  *  whichever canvas (editor or run view) currently owns the lookup. */
@@ -13,11 +13,16 @@ export interface PipelineCanvasContextValue {
   /** The graph's current start step id, or `null` before one is set. */
   startStepId: string | null;
   resolveProfile: (agentProfileId: string | null) => StepProfileResolution;
+  /** Live harness rows. A live {@link AgentProfile} carries only its harness
+   *  id, so the agent chip needs these to show the harness's own icon and
+   *  label (a frozen snapshot carries its own). Empty until loaded. */
+  harnesses: Harness[];
 }
 
 const DEFAULT_CONTEXT_VALUE: PipelineCanvasContextValue = {
   startStepId: null,
   resolveProfile: () => ({ profile: null, profileDeleted: false }),
+  harnesses: [],
 };
 
 /**
