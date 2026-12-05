@@ -3728,7 +3728,8 @@ const sessions = new Map<string, SessionState>(); // taskId → state
 
 /** How long `spawnClaudeViaTmux` waits for a fresh session's JSONL before it
  *  reports the boot as stuck (re-armed while a startup question or the deferred
- *  first-prompt paste is still pending). Exported so the boot restore's
+ *  first-prompt paste is still pending, or while the pane shows claude working
+ *  — see `CLAUDE_BOOT_WORKING_MAX_MS`). Exported so the boot restore's
  *  "JSONL may still appear" grace (`CLAUDE_JSONL_APPEAR_GRACE_MS`) can be sized
  *  past it. */
 export const CLAUDE_BOOT_TIMEOUT_MS = 30_000;
@@ -3739,6 +3740,28 @@ let bootTimeoutOverrideMs: number | null = null;
 export function setBootTimeoutMs(ms: number | null): number | null {
   const prev = bootTimeoutOverrideMs;
   bootTimeoutOverrideMs = ms;
+  return prev;
+}
+
+/** How long after the boot wait starts it may keep re-arming because the pane
+ *  shows claude WORKING with no JSONL yet. Claude 2.1.337 creates the session
+ *  file only once its SessionStart hooks and the first prompt's
+ *  UserPromptSubmit hooks have finished (live probe 2026-12-04: 8 s + 15 s
+ *  hooks → file at 27.2 s; a real launch whose user-level hooks took 24 s +
+ *  4 s was killed at 30.7 s with the pane reading `✽ Unraveling… (running
+ *  UserPromptSubmit hook · 3s)`). Busy chrome is proof of progress, so it
+ *  re-arms the window; this cap keeps a spinner that never ends from holding
+ *  the run in `running` forever. Once it has passed, the next window that ends
+ *  without a JSONL fails the boot, so the wait is at most this plus one
+ *  `CLAUDE_BOOT_TIMEOUT_MS`. */
+export const CLAUDE_BOOT_WORKING_MAX_MS = 10 * 60_000;
+
+let bootWorkingMaxOverrideMs: number | null = null;
+/** Test seam for `CLAUDE_BOOT_WORKING_MAX_MS`. Pass `null` to restore the
+ *  default; returns the previous override. */
+export function setBootWorkingMaxMs(ms: number | null): number | null {
+  const prev = bootWorkingMaxOverrideMs;
+  bootWorkingMaxOverrideMs = ms;
   return prev;
 }
 
@@ -7780,6 +7803,30 @@ function paneShowsClaudeWorking(tail: string, opts?: { rosterLive?: boolean }): 
     .some((l) => WORKING_LINE_RE.test(l) && (rosterLive || !AGENT_ROSTER_ROW_RE.test(l)));
 }
 
+/** The hook event on claude's spinner line while a hook runs, e.g.
+ *  `✽ Transfiguring… (running SessionStart hook · 0s)` and `✽ Unraveling…
+ *  (running UserPromptSubmit hook · 3s)` (live captures, Claude Code 2.1.337,
+ *  2026-12-04). Group 1 is the event name. */
+const SPINNER_HOOK_RUNNING_RE = new RegExp(`^\\s*${SPINNER_GLYPH}\\s+\\S+…\\s*\\(running (\\w+) hooks?\\b`);
+
+/** What a boot pane says about a fresh session that has no JSONL yet:
+ *  `working` is `paneShowsClaudeWorking` over the scrape tail (the spinner,
+ *  `esc to interrupt`), and `hook` names the hook event the spinner line says
+ *  is running, or null. The boot JSONL wait re-arms while `working` holds
+ *  (`CLAUDE_BOOT_WORKING_MAX_MS`). Only a boolean and a `\w+` event name leave
+ *  this function, so the pane needs no masking first. */
+function bootPaneProgress(pane: string): { working: boolean; hook: string | null } {
+  const lines = pane.split("\n");
+  const tail = lines.slice(Math.max(0, lines.length - SCRAPE_TAIL_LINES)).join("\n");
+  if (!paneShowsClaudeWorking(tail)) return { working: false, hook: null };
+  const widget = tail.split("\n").filter((l) => l.trim().length > 0).slice(-WORKING_CHROME_WINDOW_LINES);
+  for (const line of widget) {
+    const m = SPINNER_HOOK_RUNNING_RE.exec(line);
+    if (m) return { working: true, hook: m[1] ?? null };
+  }
+  return { working: true, hook: null };
+}
+
 /** The agent rows of the background-agent roster in the bottom widget area
  *  (the same `WORKING_CHROME_WINDOW_LINES` window `paneShowsClaudeWorking`
  *  reads), joined — or `null` when there are none. Only rows carrying the
@@ -10349,7 +10396,19 @@ async function spawnClaudeViaTmuxInner(opts: ClaudeLaunchOptions): Promise<Spawn
     // resolves any pending prompt, so without this guard a window that *had*
     // seen a prompt would arm one more full BOOT_TIMEOUT_MS before the cleanup
     // branch runs.
+    //
+    // It also re-arms while the pane shows claude WORKING (`bootPaneProgress`):
+    // claude writes the file only after its SessionStart and first
+    // UserPromptSubmit hooks finish, and slow user-level hooks can take longer
+    // than one window on a perfectly healthy session. Bounded by
+    // `CLAUDE_BOOT_WORKING_MAX_MS` from the start of the wait.
     let found = false;
+    const bootWaitStartedAt = Date.now();
+    const workingMaxMs = bootWorkingMaxOverrideMs ?? CLAUDE_BOOT_WORKING_MAX_MS;
+    /** The last "still working" status line sent, so each stage is announced once. */
+    let lastWorkingNote: string | null = null;
+    /** True when the wait gave up at the working cap with claude still busy. */
+    let gaveUpWhileWorking = false;
     for (;;) {
       sawStartupPromptThisWindow = false;
       found = await waitForJsonlAt(jsonlPath, BOOT_TIMEOUT_MS);
@@ -10368,8 +10427,23 @@ async function spawnClaudeViaTmuxInner(opts: ClaudeLaunchOptions): Promise<Spawn
       // A replaced session's wait must not re-arm on the new session's dialogs
       // (same tmux name), nor go on to kill it below.
       if (sessions.get(opts.taskId) !== state) break;
-      if (blockedOnUser && (await tmux(["has-session", "-t", "=" + sessionName])).ok) continue;
-      break;
+      if (!(await tmux(["has-session", "-t", "=" + sessionName])).ok) break;
+      if (blockedOnUser) continue;
+      const progress = bootPaneProgress((await tmux(["capture-pane", "-p", "-t", sessionName])).stdout);
+      // The capture awaited: re-check the session is still this boot's.
+      if (sessions.get(opts.taskId) !== state) break;
+      if (!progress.working) break;
+      if (Date.now() - bootWaitStartedAt >= workingMaxMs) {
+        gaveUpWhileWorking = true;
+        break;
+      }
+      const note = progress.hook
+        ? `claude is still running its ${progress.hook} hook — waiting for its session file`
+        : "claude is still busy starting up — waiting for its session file";
+      if (note !== lastWorkingNote) {
+        lastWorkingNote = note;
+        opts.onChunk("status", note);
+      }
     }
     bootSettled = true;
     // Superseded (a respawn or teardown replaced this session, or a respawn is
@@ -10400,9 +10474,12 @@ async function spawnClaudeViaTmuxInner(opts: ClaudeLaunchOptions): Promise<Spawn
         ? (await tmux(["capture-pane", "-p", "-t", sessionName, "-S", "-200"])).stdout
         : "";
       const pane = paneRaw.trim() || "(empty — claude has not drawn any TUI output yet)";
-      const detail = stillAlive
-        ? `claude is up but hasn't written its JSONL yet after ${(BOOT_TIMEOUT_MS / 1000) | 0}s — pane content below`
-        : "claude exited before writing its JSONL — check `tmux` / `claude` are installed and you can run `claude` interactively in this cwd";
+      const waitedS = ((Date.now() - bootWaitStartedAt) / 1000) | 0;
+      const detail = !stillAlive
+        ? "claude exited before writing its JSONL — check `tmux` / `claude` are installed and you can run `claude` interactively in this cwd"
+        : gaveUpWhileWorking
+        ? `claude is still working but hasn't written its JSONL after ${waitedS}s (the most a busy startup is given) — pane content below`
+        : `claude is up but hasn't written its JSONL yet after ${waitedS}s — pane content below`;
       // `attachTailer` never ran, so the deferred breadcrumb would otherwise be
       // dropped: a launch whose pre-launch stages were slow and then timed out
       // is exactly the one worth naming. Three-stage form — there is no
@@ -12105,6 +12182,7 @@ export const __forTest = {
   matchNumberedModal,
   matchYesNoModal,
   matchStartupConsentDialog,
+  bootPaneProgress,
   clearedStabilityGate,
   /** Footer regex behind `matchNumberedModal`'s `confirmKey: "s"` — exposed
    *  so the scraper test suite can assert the pattern directly (positive/
