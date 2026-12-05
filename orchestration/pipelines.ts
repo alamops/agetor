@@ -32,7 +32,7 @@ export const PIPELINES: PipelineDef[] = [
       { key: "po", name: "Product Owner", agent: "Product Owner", at: [0, 0], instructions: "Turn the card's idea into .agent-artifacts/spec.md: goal, numbered acceptance criteria, non-goals. Grill until there are no open branches; route decisions only someone else can make through to-questionnaire." },
       { key: "sa", name: "Solutions Architect", agent: "Solutions Architect", at: [1, 0], instructions: "From spec.md, write .agent-artifacts/repo-map.md with /repo-map and /blast-radius. Size the change S/M/L; size L must go to wayfinder first." },
       { key: "tl", name: "Tech Lead", agent: "Tech Lead", at: [2, 0], instructions: "Write .agent-artifacts/plan.md: tracer-bullet tickets per repo with to-tickets, ordered contracts/schemas first and consumers last. Add a checklist per repo on the card." },
-      { key: "h", name: "Approve plan", agent: null, at: [3, 0], instructions: "Review spec.md, repo-map.md and plan.md. Accept to approve the plan (then launch one feature run per affected repo), or Return with what to change." },
+      { key: "h", name: "Approve plan", agent: null, at: [3, 0], instructions: "Review spec.md, repo-map.md and plan.md. Accept to approve the plan (then start one feature run per affected repo with Start another pipeline on this run), or Return with what to change." },
     ],
     edges: [["po", "sa"], ["sa", "tl"], ["tl", "h"]],
   },

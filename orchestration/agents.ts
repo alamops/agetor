@@ -12,7 +12,12 @@ const GUARDRAILS = `
 - Stop and ask a human when you would need new permissions, a secret, a production resource, or a change outside the planned repos.
 
 ## Handoff
-Work from the handoff artifacts in \`.agent-artifacts/\` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add \`.agent-artifacts/\` to \`.git/info/exclude\` so it is never committed), list its path in the handoff \`artifacts\`, and put anything a human must decide in \`openQuestions\`. Post a one-line status on the card with /trello-card when one is linked.`;
+Work from the handoff artifacts in \`.agent-artifacts/\` (worktree root) and the incoming handoff, not from earlier chat. Write your own artifact there (add \`.agent-artifacts/\` to \`.git/info/exclude\` so it is never committed), list its path in the handoff \`artifacts\`, and put anything a human must decide in \`openQuestions\`. Post a one-line status on the card with /trello-card when one is linked.
+
+## Starting another pipeline
+Only when your step's instructions or a human tell you to, start a separate pipeline run from your own shell (you are in this run's workspace, so it finds this run itself):
+\`agetor pipeline spawn --pipeline <name> [--fresh [--repo <repo>]] --note "<what it should do>"\`
+It gets this run's goal plus the note. Without \`--fresh\` it works in this workspace on the files left here, and can't start until this run finishes (add \`--no-start\` to queue it); \`--fresh\` gives it a new worktree in one of this task's repositories, where \`.agent-artifacts/\` doesn't exist, so put the absolute paths of the artifacts it needs in the note. List what you started in the handoff.`;
 
 // Matt Pocock's skills come from the `mattpocock-skills` plugin (claude-plugins-official), which must be
 // installed in the ~/.claude the Claude Code harness uses. Its skills are named `mattpocock-skills:<name>`:

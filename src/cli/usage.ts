@@ -421,7 +421,7 @@ export const USAGE: Record<string, string> = {
   original agent is unchanged.
   Edit the copy afterwards with 'agetor profile edit'.`,
 
-  pipeline: `usage: agetor pipeline <ls | show <ref> | rm <ref> | export <ref> [--out <file|->] [--force] | import <file|-> […] | retry <task> [--from <task>] | advance <task> [--next <step>… | --finish] [--from <task>] | review <task> (--accept | --return --comment <text>) [--comment <text>] [--next <step>…] [--step <step>] [--mode fresh|resume] | restart <task> | status <task>>
+  pipeline: `usage: agetor pipeline <ls | show <ref> | rm <ref> | export <ref> [--out <file|->] [--force] | import <file|-> […] | retry <task> [--from <task>] | advance <task> [--next <step>… | --finish] [--from <task>] | review <task> (--accept | --return --comment <text>) [--comment <text>] [--next <step>…] [--step <step>] [--mode fresh|resume] | restart <task> [--from <step|agent>] [--note <text>] | spawn [<task>] --pipeline <ref> [--fresh [--repo <repo>]] [--note <text>] [--no-start] | status <task>>
 
   Manage pipelines — named graphs of agent-profile-bound steps launched as
   one board task (built in the app's Pipelines editor; the CLI moves them
@@ -435,6 +435,8 @@ export const USAGE: Record<string, string> = {
                                         target its pipeline task instead)
     review decides a pending human gate (accept, or return to the previous
                                         step with a required comment).
+    spawn starts a separate pipeline from a pipeline task's run (or from
+                                        the workspace you're in).
   Launch a pipeline with 'agetor add --pipeline <id|name>'.`,
 
   "pipeline export": `usage: agetor pipeline export <ref> [--out <file|->] [--force]
@@ -492,6 +494,18 @@ export const USAGE: Record<string, string> = {
   it at another agent step, named by step id, step name, or the name of the
   agent that runs it. --note reaches that first step as human review
   feedback. A running pipeline must be stopped first.`,
+
+  "pipeline spawn": `usage: agetor pipeline spawn [<task-id>] --pipeline <id|name> [--fresh [--repo <name|path>]] [--note <text>] [--no-start]
+
+  Start a separate pipeline from an existing pipeline run: a new pipeline
+  task whose goal is the source task's goal plus --note. <task-id> may be the
+  pipeline task or one of its step tasks; omitted, it is the pipeline task
+  whose workspace holds the current directory, so an agent step can run this
+  from its own shell. By default the new run works in the source run's
+  workspace, on the files its steps left there (it can't start while the
+  source is running; use --no-start or --fresh). --fresh gives it its own new
+  worktree instead; --repo picks one of a multi-repository task's
+  repositories. --no-start leaves it in the backlog.`,
 
   "pipeline status": `usage: agetor pipeline status <task-id>
 

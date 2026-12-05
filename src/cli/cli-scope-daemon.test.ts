@@ -404,6 +404,11 @@ const ROWS: Record<ClientMethod, Row> = {
     why: "fresh run of the idle pipeline task (isolation:none, so no worktree to prepare)",
     call: () => client.restartPipeline(fx.pipelineTaskId),
   },
+  spawnPipeline: {
+    expect: [200],
+    why: "a separate pipeline task in the source's workspace, left in the backlog (start: false)",
+    call: () => client.spawnPipeline(fx.pipelineTaskId, { pipeline: fx.pipelineId, start: false }),
+  },
 
   // ── Agents (profiles) ──────────────────────────────────────────────────────
   listAgentProfiles: { expect: [200], why: "profile list", call: () => client.listAgentProfiles() },

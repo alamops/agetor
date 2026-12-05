@@ -3376,6 +3376,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                   focusGateNonce={view.gateFocusNonce ?? null}
                   onMarkDone={markDone}
                   onOpenTask={setSelected}
+                  onOpenPipelineRun={openPipelineRun}
                   onOpenSettingsAgents={openSettingsAgents}
                   onBack={() => setView(viewForTab(lastTabRef.current))}
                   homeDir={homeDir || null}

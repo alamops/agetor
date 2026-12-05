@@ -77,6 +77,7 @@ import { StepEdge } from "./StepEdge";
 import { StepNode } from "./StepNode";
 import { SubagentDetailsDialog } from "./SubagentDetailsDialog";
 import { RestartFromStepDialog } from "./RestartFromStepDialog";
+import { SpawnPipelineDialog, type SpawnPipelineChoice } from "./SpawnPipelineDialog";
 import { SubagentEdge } from "./SubagentEdge";
 import { SubagentNode } from "./SubagentNode";
 
@@ -161,6 +162,9 @@ interface PipelineRunViewProps {
   /** Open a step or helper task's panel. */
   onOpenTask: (task: Task) => void;
   onBack: () => void;
+  /** Open another pipeline task's run view: the one "Start another pipeline"
+   *  just created. Without it the new task is left on the board. */
+  onOpenPipelineRun?: (taskId: string) => void;
   /** Offered as "Edit in Settings" from a satellite's details. */
   onOpenSettingsAgents?: (profileId?: string) => void;
   /** Park a finished pipeline in the Done column. App passes the same
@@ -263,7 +267,7 @@ function hasLiveExecution(steps: Task[], run: PipelineRunState | null): boolean 
  * re-render (and therefore `<StoreUpdater>`'s own `setEdges`/`setNodes`
  * sync) entirely when a poll turns up nothing new to paint.
  */
-export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgents, onMarkDone, homeDir = null, focusGateStepId = null, focusGateSeq = null, focusGateNonce = null }: PipelineRunViewProps) {
+export function PipelineRunView({ taskId, onOpenTask, onOpenPipelineRun, onBack, onOpenSettingsAgents, onMarkDone, homeDir = null, focusGateStepId = null, focusGateSeq = null, focusGateNonce = null }: PipelineRunViewProps) {
   const { resolved } = useTheme();
   const { profiles: liveProfiles, loaded: liveProfilesLoaded } = useAgentProfiles();
   const confirm = useConfirm();
@@ -274,6 +278,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [restartOpen, setRestartOpen] = useState(false);
+  const [spawnOpen, setSpawnOpen] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   // Remembered per pipeline task across visits (`lib/pipeline-scroll-memory.ts`, D14).
   const [showGoal, setShowGoal] = useState(() => pipelineRunGoalOpen(taskId));
@@ -812,6 +817,25 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
     }
   }, [taskId, load]);
 
+  // "Start another pipeline" (docs/architecture/pipelines.md § Start another
+  // pipeline): a separate pipeline task from this run. A start that failed
+  // still created the task, so it opens either way and the error shows here.
+  const handleSpawn = useCallback(async (choice: SpawnPipelineChoice) => {
+    setActionBusy(true);
+    setActionError(null);
+    try {
+      const result = await api.spawnPipeline(taskId, choice);
+      setSpawnOpen(false);
+      if (result.startError) setActionError(`Created "${result.task.title}", but it didn't start: ${result.startError}`);
+      if (onOpenPipelineRun && !result.startError) onOpenPipelineRun(result.task.id);
+    } catch (err) {
+      setSpawnOpen(false);
+      setActionError(err instanceof ApiError ? err.message : "Failed to start the pipeline.");
+    } finally {
+      setActionBusy(false);
+    }
+  }, [taskId, onOpenPipelineRun]);
+
   // The side panel's scroll position across visits (D12/D13): this view
   // remounts on every visit, and the panel itself first mounts on the first
   // data commit (the "Loading pipeline run…" branch below renders without
@@ -998,6 +1022,20 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
               Retry
             </Button>
           )}
+          {task.archivedAt == null && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="pipeline-run-spawn"
+              disabled={actionBusy}
+              onClick={() => setSpawnOpen(true)}
+              className="gap-1.5 text-muted-foreground"
+            >
+              <Workflow className="size-3.5" aria-hidden />
+              Start another pipeline
+            </Button>
+          )}
           {showRestart && (
             <Button
               type="button"
@@ -1063,6 +1101,14 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
             profiles={run.snapshot?.profiles ?? {}}
             busy={actionBusy}
             onConfirm={(choice) => void handleRestart(choice)}
+          />
+          <SpawnPipelineDialog
+            open={spawnOpen}
+            onClose={() => setSpawnOpen(false)}
+            repositories={task.repositories ?? []}
+            sourceRunning={run.status === "running"}
+            busy={actionBusy}
+            onConfirm={(choice) => void handleSpawn(choice)}
           />
           <SubagentDetailsDialog
             open={detailsSatellite != null}

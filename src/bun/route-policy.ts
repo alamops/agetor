@@ -481,6 +481,10 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/tasks/:id/pipeline/retry": { POST: CLI },
   "/tasks/:id/pipeline/cancel": { POST: remote("respond", "none", "stop") },
   "/tasks/:id/pipeline/restart": { POST: CLI },
+  // Start a separate pipeline from this run (docs/architecture/pipelines.md
+  // § Start another pipeline). No path from the caller: the workspace and the
+  // repository come from the source task's own row.
+  "/tasks/:id/pipeline/spawn": { POST: CLI },
   // A pipeline step's own agent asking for helpers (MCP). GET and DELETE only
   // answer 405, behind the same token.
   "/mcp/pipeline/:stepTaskId": { POST: STEP, GET: STEP, DELETE: STEP },

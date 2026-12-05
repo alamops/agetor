@@ -71,6 +71,7 @@ import {
   runArchivedHistoryRetentionPass,
 } from "./retention.ts";
 import { advancePipeline, cancelPipelineRun, helperStatus, isPipelineStepTask, requestDelegation, retryPipelineStep, reviewHumanStep, startPipelineRun } from "./pipeline-runner.ts";
+import { spawnPipelineFrom } from "./pipeline-spawn.ts";
 import { handlePipelineMcp, MAX_BODY_BYTES, verifyStepToken, type PipelineMcpDeps } from "./pipeline-mcp.ts";
 import { effectiveContent, planSlug } from "./task-plans.ts";
 import { checkAllHarnesses } from "./agent-status.ts";
@@ -7663,6 +7664,44 @@ export function startApiServer(
           });
           return "error" in result
             ? json({ error: result.error }, { status: 409, headers: corsHeaders(req) })
+            : json(result, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Start a separate pipeline from this run, or from the run of the step
+      // `:id` names (docs/architecture/pipelines.md § Start another pipeline).
+      "/tasks/:id/pipeline/spawn": {
+        POST: authed(async (req) => {
+          server.timeout(req, 0);
+          const raw = await req.json().catch(() => null);
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+            return json({ error: "invalid body" }, { status: 400, headers: corsHeaders(req) });
+          }
+          const body = raw as Record<string, unknown>;
+          if (typeof body.pipeline !== "string" || body.pipeline.trim() === "") {
+            return json({ error: "pipeline must be a non-empty string" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (body.note !== undefined && body.note !== null && typeof body.note !== "string") {
+            return json({ error: "note must be a string" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (body.workspace !== undefined && body.workspace !== "shared" && body.workspace !== "fresh") {
+            return json({ error: "workspace must be \"shared\" or \"fresh\"" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (body.repository !== undefined && typeof body.repository !== "string") {
+            return json({ error: "repository must be a string" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (body.start !== undefined && typeof body.start !== "boolean") {
+            return json({ error: "start must be a boolean" }, { status: 400, headers: corsHeaders(req) });
+          }
+          const result = await spawnPipelineFrom(req.params.id, {
+            pipeline: body.pipeline,
+            ...(typeof body.note === "string" ? { note: body.note } : {}),
+            ...(body.workspace !== undefined ? { workspace: body.workspace } : {}),
+            ...(typeof body.repository === "string" ? { repository: body.repository } : {}),
+            ...(typeof body.start === "boolean" ? { start: body.start } : {}),
+          });
+          return "error" in result
+            ? json({ error: result.error }, { status: result.status, headers: corsHeaders(req) })
             : json(result, { headers: corsHeaders(req) });
         }),
       },

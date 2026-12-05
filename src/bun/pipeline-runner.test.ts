@@ -7258,3 +7258,118 @@ test("a harness whose class flips from API key to Google account mid-run still r
     ]);
   });
 });
+
+test("start another pipeline: from a run or one of its steps, in the shared workspace or a fresh worktree; refusals create nothing", async () => {
+  const { createTask } = await import("./orchestrator.ts");
+  const { tasks, pipelines } = await import("./db.ts");
+  const { newStep } = await import("../shared/pipeline.ts");
+  const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
+  const { spawnPipelineFrom } = await import("./pipeline-spawn.ts");
+  const { startPipelineRun } = await import("./pipeline-runner.ts");
+
+  const profile = await makeProfile("spawn");
+  const oneStep = (label: string) => {
+    const A = newStep({ name: "A", agentProfileId: profile.id, instructions: `Do A. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
+    return pipelines.insert({ name: uniqueName(label), graph: { steps: [A], edges: [], startStepId: A.id }, maxSteps: 25 });
+  };
+  const sourcePipeline = oneStep("spawn-source");
+  const target = oneStep("spawn-target");
+  const repo = await makeRepo();
+  const created = await createTask({ title: "the source run", prompt: "the goal", workdir: repo, isolation: "none", pipelineId: sourcePipeline.id });
+  if ("error" in created) throw new Error(created.error);
+  const sourceId = created.task.id;
+  liveParentIds.push(sourceId);
+  const plain = await createTask({ title: "plain", prompt: "p", workdir: freshWorkdir(), isolation: "none" });
+  if ("error" in plain) throw new Error(plain.error);
+
+  const before = tasks.list().length;
+  const refusals: [string, Parameters<typeof spawnPipelineFrom>[1], number][] = [
+    ["no-such-task", { pipeline: target.id }, 404],
+    [plain.task.id, { pipeline: target.id }, 400],
+    [sourceId, { pipeline: "no such pipeline" }, 400],
+    [sourceId, { pipeline: target.id, repository: repo }, 400],
+    [sourceId, { pipeline: target.id, note: "bad\u0007" }, 400],
+    [sourceId, { pipeline: target.id, workspace: "fresh", repository: "/elsewhere" }, 400],
+  ];
+  for (const [id, input, status] of refusals) {
+    const r = await spawnPipelineFrom(id, input);
+    expect("error" in r ? r.status : 0).toBe(status);
+  }
+  expect(tasks.list().length).toBe(before);
+
+  // Shared workspace, by pipeline NAME, left in the backlog.
+  const shared = await spawnPipelineFrom(sourceId, { pipeline: target.name.toUpperCase(), note: "  only the API  ", start: false });
+  if ("error" in shared) throw new Error(shared.error);
+  liveParentIds.push(shared.task.id);
+  expect(shared.task).toMatchObject({
+    title: `${target.name} · the source run`,
+    prompt: "the goal\n\nonly the API",
+    pipelineId: target.id,
+    workdir: repo,
+    isolation: "none",
+    column: "backlog",
+  });
+  expect(shared.runId).toBeUndefined();
+
+  // Run the source, then spawn from its STEP task: maps to the source, starts now.
+  const ran = await startPipelineRun(tasks.get(sourceId)!);
+  if ("error" in ran) throw new Error(ran.error);
+  await waitFor(() => (tasks.get(sourceId)?.pipelineRun?.status === "done" ? true : undefined));
+  const stepId = tasks.stepsForParent(sourceId)[0]!.id;
+  const fromStep = await spawnPipelineFrom(stepId, { pipeline: target.id });
+  if ("error" in fromStep) throw new Error(fromStep.error);
+  liveParentIds.push(fromStep.task.id);
+  expect(fromStep.startError).toBeUndefined();
+  expect(fromStep.task.title).toBe(`${target.name} · the source run`);
+  await waitFor(() => (tasks.get(fromStep.task.id)?.pipelineRun?.status === "done" ? true : undefined));
+  await waitUntilIdle(fromStep.task.id);
+
+  // A chain doesn't stack prefixes: spawning from the spawned run keeps one.
+  const chained = await spawnPipelineFrom(fromStep.task.id, { pipeline: sourcePipeline.id, start: false });
+  if ("error" in chained) throw new Error(chained.error);
+  liveParentIds.push(chained.task.id);
+  expect(chained.task.title).toBe(`${sourcePipeline.name} · the source run`);
+
+  // Fresh worktree in the source's repository.
+  const fresh = await spawnPipelineFrom(sourceId, { pipeline: target.id, workspace: "fresh", start: false });
+  if ("error" in fresh) throw new Error(fresh.error);
+  liveParentIds.push(fresh.task.id);
+  expect(fresh.task).toMatchObject({ workdir: repo, isolation: "worktree", pipelineId: target.id });
+});
+
+test("start another pipeline: a shared workspace is the source's own worktree, and the new run starts there", async () => {
+  const { createTask } = await import("./orchestrator.ts");
+  const { tasks, pipelines } = await import("./db.ts");
+  const { newStep } = await import("../shared/pipeline.ts");
+  const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
+  const { spawnPipelineFrom } = await import("./pipeline-spawn.ts");
+  const { startPipelineRun } = await import("./pipeline-runner.ts");
+
+  const profile = await makeProfile("spawn-wt");
+  const A = newStep({ name: "A", agentProfileId: profile.id, instructions: `Do A. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
+  const pipeline = pipelines.insert({ name: uniqueName("spawn-wt"), graph: { steps: [A], edges: [], startStepId: A.id }, maxSteps: 25 });
+  const repo = await makeRepo();
+  const created = await createTask({ title: "wt source", prompt: "goal", workdir: repo, isolation: "worktree", pipelineId: pipeline.id });
+  if ("error" in created) throw new Error(created.error);
+  const sourceId = created.task.id;
+  liveParentIds.push(sourceId);
+  const ran = await startPipelineRun(tasks.get(sourceId)!);
+  if ("error" in ran) throw new Error(ran.error);
+  await waitFor(() => (tasks.get(sourceId)?.pipelineRun?.status === "done" ? true : undefined));
+  const worktree = tasks.get(sourceId)!.worktreePath!;
+  expect(existsSync(worktree)).toBe(true);
+
+  const spawned = await spawnPipelineFrom(sourceId, { pipeline: pipeline.id });
+  if ("error" in spawned) throw new Error(spawned.error);
+  liveParentIds.push(spawned.task.id);
+  expect(spawned.startError).toBeUndefined();
+  expect(spawned.task).toMatchObject({ workdir: worktree, isolation: "none" });
+  await waitFor(() => (tasks.get(spawned.task.id)?.pipelineRun?.status === "done" ? true : undefined));
+  expect(tasks.stepsForParent(spawned.task.id)[0]!.workdir).toBe(worktree);
+  await waitUntilIdle(spawned.task.id);
+
+  // Deleting the spawned run leaves the source's worktree in place.
+  const { deleteTask } = await import("./orchestrator.ts");
+  await deleteTask(spawned.task.id);
+  expect(existsSync(worktree)).toBe(true);
+});

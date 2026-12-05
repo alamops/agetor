@@ -89,12 +89,19 @@ test("pipeline: 'pipelines' aliases to 'pipeline', with export/import subcommand
   expect(canonical("pipelines")).toBe("pipeline");
   expect(USAGE["pipeline"]).toBeDefined();
   expect(USAGE["pipeline"]!.split("\n", 1)[0]).toBe(
-    "usage: agetor pipeline <ls | show <ref> | rm <ref> | export <ref> [--out <file|->] [--force] | import <file|-> […] | retry <task> [--from <task>] | advance <task> [--next <step>… | --finish] [--from <task>] | review <task> (--accept | --return --comment <text>) [--comment <text>] [--next <step>…] [--step <step>] [--mode fresh|resume] | restart <task> | status <task>>",
+    "usage: agetor pipeline <ls | show <ref> | rm <ref> | export <ref> [--out <file|->] [--force] | import <file|-> […] | retry <task> [--from <task>] | advance <task> [--next <step>… | --finish] [--from <task>] | review <task> (--accept | --return --comment <text>) [--comment <text>] [--next <step>…] [--step <step>] [--mode fresh|resume] | restart <task> [--from <step|agent>] [--note <text>] | spawn [<task>] --pipeline <ref> [--fresh [--repo <repo>]] [--note <text>] [--no-start] | status <task>>",
   );
   expect(helpFor("pipelines", "export")).toBe(USAGE["pipeline export"]);
   expect(helpFor("pipeline", "import")).toBe(USAGE["pipeline import"]);
   expect(helpFor("pipeline", "rm")).toBe(USAGE["pipeline"]); // unknown sub → command block
   expect(usageError("pipeline").message).toBe(USAGE["pipeline"]!.split("\n", 1)[0]!);
+});
+
+test("pipeline spawn: its own block, with an optional task", () => {
+  const block = USAGE["pipeline spawn"];
+  expect(block).toBeDefined();
+  expect(block!.split("\n", 1)[0]!.startsWith("usage: agetor pipeline spawn [<task-id>] --pipeline <id|name>")).toBe(true);
+  expect(helpFor("pipeline", "spawn")).toBe(block);
 });
 
 // m7 review fix: retry/advance/restart/status are task-scoped subcommands

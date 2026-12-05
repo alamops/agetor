@@ -962,6 +962,17 @@ export const api = {
         : { method: "POST" },
       { retry: false },
     ),
+  /** Start a separate pipeline from this run, or from the run of the step
+   *  `taskId` names (docs/architecture/pipelines.md § Start another pipeline). */
+  spawnPipeline: (
+    taskId: string,
+    body: { pipeline: string; note?: string; workspace?: "shared" | "fresh"; repository?: string; start?: boolean },
+  ) =>
+    j<{ task: Task; runId?: string; pending?: true; startError?: string }>(
+      `/tasks/${encodeURIComponent(taskId)}/pipeline/spawn`,
+      { method: "POST", body: JSON.stringify(body) },
+      { retry: false },
+    ),
   listAgentModels: () => j<AgentModelMap>("/agent-models"),
   /** Per-harness model catalog (fx account-scoped, one entry per enabled
    *  harness) — see `HarnessModelMap`. */

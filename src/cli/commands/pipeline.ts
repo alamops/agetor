@@ -1,3 +1,5 @@
+import { realpathSync } from "node:fs";
+import path from "node:path";
 import { getClient, type Flags } from "../context.ts";
 import { c, out, printJson, table } from "../output.ts";
 import { flagValue } from "../args.ts";
@@ -198,6 +200,35 @@ export async function cmdPipeline(args: string[], flags: Flags): Promise<void> {
       return;
     }
 
+    case "spawn": {
+      // `<task>` is optional: from inside a task's workspace (an agent step's
+      // own shell) the source is found from the working directory.
+      const hasRef = args[1] !== undefined && !args[1].startsWith("--");
+      const f = parseSpawnFlags(args.slice(hasRef ? 2 : 1));
+      const sourceId = hasRef ? (await resolveTask(client, args[1]!)).id : await sourceTaskFromCwd(client);
+      const res = await client.spawnPipeline(sourceId, {
+        pipeline: f.pipeline,
+        ...(f.note !== undefined ? { note: f.note } : {}),
+        ...(f.fresh ? { workspace: "fresh" as const } : {}),
+        ...(f.repo !== undefined ? { repository: f.repo } : {}),
+        ...(f.noStart ? { start: false } : {}),
+      });
+      if (flags.json) return printJson(res);
+      const id = c.dim(res.task.id.slice(0, 8));
+      const title = escapeFreeText(res.task.title);
+      if (res.startError) {
+        out(`${c.yellow("!")} created ${id} ${title}, but it didn't start: ${escapeFreeText(res.startError)}`);
+        process.exitCode = 1;
+      } else if (f.noStart) {
+        out(`${c.cyan("+")} created ${id} ${title} ${c.dim("(backlog; start it with 'agetor run " + res.task.id.slice(0, 8) + "')")}`);
+      } else if (res.pending) {
+        out(`${c.yellow("▸")} started ${id} ${title} ${c.dim("(agent launch still in progress)")}`);
+      } else {
+        out(`${c.cyan("▶")} started ${id} ${title}`);
+      }
+      return;
+    }
+
     case "status": {
       const ref = args[1];
       if (!ref) throw usageError("pipeline status");
@@ -212,7 +243,7 @@ export async function cmdPipeline(args: string[], flags: Flags): Promise<void> {
       throw new Error(
         "unknown pipeline subcommand: " +
           sub +
-          " (use ls | show | rm | export | import | retry | advance | review | restart | status)",
+          " (use ls | show | rm | export | import | retry | advance | review | restart | spawn | status)",
       );
   }
 }
@@ -308,6 +339,85 @@ export function parseRestartFlags(args: string[]): RestartFlags {
     else throw usageError("pipeline restart");
   }
   return f;
+}
+
+interface SpawnFlags {
+  /** `--pipeline <id|name>` (required) — the pipeline to start. */
+  pipeline: string;
+  /** `--note <text>` — appended to the source's goal. */
+  note?: string;
+  /** `--fresh` — a new worktree instead of the source's workspace. */
+  fresh?: boolean;
+  /** `--repo <name|path>` — with `--fresh`, which of the source's repositories. */
+  repo?: string;
+  /** `--no-start` — leave the new task in the backlog. */
+  noStart?: boolean;
+}
+
+/** Pure flag parser for `agetor pipeline spawn`. An unrecognized flag throws,
+ *  as for retry and restart; `--pipeline` is required and `--repo` needs
+ *  `--fresh`. */
+export function parseSpawnFlags(args: string[]): SpawnFlags {
+  let pipeline: string | undefined;
+  const f: Omit<SpawnFlags, "pipeline"> = {};
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "--pipeline") pipeline = flagValue(args, ++i, a);
+    else if (a === "--note") f.note = flagValue(args, ++i, a);
+    else if (a === "--repo") f.repo = flagValue(args, ++i, a);
+    else if (a === "--fresh") f.fresh = true;
+    else if (a === "--no-start") f.noStart = true;
+    else throw usageError("pipeline spawn");
+  }
+  if (!pipeline || !pipeline.trim()) throw usageError("pipeline spawn");
+  if (f.repo !== undefined && !f.fresh) throw new Error("--repo only applies with --fresh");
+  return { pipeline, ...f };
+}
+
+/** True when `dir` is `root` or inside it. */
+function isWithin(dir: string, root: string): boolean {
+  const rel = path.relative(root, dir);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/**
+ * The pipeline task whose workspace holds one of `cwds` (the working
+ * directory as given and resolved): the deepest match among pipeline tasks,
+ * steps and helpers, a step or helper standing for its parent. Throws when
+ * none matches, or when the deepest workspace belongs to several pipeline
+ * tasks (a shared checkout) — the caller then names the task.
+ */
+export function findPipelineTaskForCwd(tasks: Task[], cwds: string[]): string {
+  let best: { depth: number; parents: Set<string> } | null = null;
+  for (const t of tasks) {
+    const parent = t.pipelineParentId ?? (t.pipelineId ? t.id : null);
+    if (!parent) continue;
+    for (const root of [t.worktreePath, t.workdir]) {
+      if (!root) continue;
+      if (!cwds.some((d) => isWithin(d, root))) continue;
+      const depth = path.resolve(root).length;
+      if (!best || depth > best.depth) best = { depth, parents: new Set([parent]) };
+      else if (depth === best.depth) best.parents.add(parent);
+    }
+  }
+  if (!best) throw new Error("no pipeline task's workspace holds this directory — name the task: agetor pipeline spawn <task-id> …");
+  if (best.parents.size > 1) {
+    const ids = [...best.parents].map((id) => id.slice(0, 8)).join(", ");
+    throw new Error(`this directory belongs to several pipeline tasks (${ids}) — name one: agetor pipeline spawn <task-id> …`);
+  }
+  return [...best.parents][0]!;
+}
+
+async function sourceTaskFromCwd(client: AgetorClient): Promise<string> {
+  const cwd = process.cwd();
+  const cwds = [cwd];
+  try {
+    const real = realpathSync(cwd);
+    if (real !== cwd) cwds.push(real);
+  } catch {
+    // The working directory may be gone; the given path is all there is.
+  }
+  return findPipelineTaskForCwd(await client.listTasks(), cwds);
 }
 
 interface RetryFlags {

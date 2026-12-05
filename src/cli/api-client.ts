@@ -1028,6 +1028,16 @@ export class AgetorClient {
     return this.req("POST", `/tasks/${encodeURIComponent(taskId)}/pipeline/restart`, body, START_TIMEOUT_MS);
   }
 
+  /** `POST /tasks/:id/pipeline/spawn` — start a separate pipeline from this
+   *  run (or from the run of the step `taskId` names). `START_TIMEOUT_MS`:
+   *  a fresh worktree and the first spawn are the slow git work it exists for. */
+  spawnPipeline(
+    taskId: string,
+    body: { pipeline: string; note?: string; workspace?: "shared" | "fresh"; repository?: string; start?: boolean },
+  ): Promise<{ task: Task; runId?: string; pending?: true; startError?: string }> {
+    return this.req("POST", `/tasks/${encodeURIComponent(taskId)}/pipeline/spawn`, body, START_TIMEOUT_MS);
+  }
+
   // ── preferences (cross-session key/value store) ────────────────────────────
   getPreferences(): Promise<Record<string, string>> {
     return this.req("GET", "/preferences");

@@ -71,6 +71,8 @@ const {
   pipelineStatusLines,
   parseAdvanceFlags,
   parseRestartFlags,
+  parseSpawnFlags,
+  findPipelineTaskForCwd,
   parseRetryFlags,
   parseReviewFlags,
   resolveHumanGateRef,
@@ -880,6 +882,49 @@ test("parseRestartFlags: an unknown flag throws the pipeline-restart usage error
   expect(() => parseRestartFlags(["--bogus"])).toThrow(/usage: agetor pipeline restart/);
 });
 
+// ── parseSpawnFlags / findPipelineTaskForCwd ─────────────────────────────
+
+test("parseSpawnFlags: every flag", () => {
+  expect(parseSpawnFlags(["--pipeline", "feature", "--fresh", "--repo", "api", "--note", "n", "--no-start"])).toEqual({
+    pipeline: "feature",
+    fresh: true,
+    repo: "api",
+    note: "n",
+    noStart: true,
+  });
+});
+
+test("parseSpawnFlags: --pipeline is required, unknown flags throw, --repo needs --fresh", () => {
+  expect(() => parseSpawnFlags([])).toThrow(/usage: agetor pipeline spawn/);
+  expect(() => parseSpawnFlags(["--pipeline", "x", "--bogus"])).toThrow(/usage: agetor pipeline spawn/);
+  expect(() => parseSpawnFlags(["--pipeline", "x", "--repo", "api"])).toThrow(/--repo only applies with --fresh/);
+});
+
+test("findPipelineTaskForCwd: a step's shared worktree maps to its parent; the deepest workspace wins", () => {
+  const tasks = [
+    task({ id: "parent-1", workdir: "/repo", worktreePath: "/wt/parent-1" }),
+    task({ id: "step-1", pipelineId: null, pipelineParentId: "parent-1", workdir: "/wt/parent-1", isolation: "none" }),
+    task({ id: "parent-2", workdir: "/repo", worktreePath: "/wt/parent-2" }),
+    task({ id: "plain", pipelineId: null, workdir: "/wt/parent-2/sub" }),
+  ];
+  expect(findPipelineTaskForCwd(tasks, ["/wt/parent-1/src"])).toBe("parent-1");
+  // A non-pipeline task's deeper folder doesn't count.
+  expect(findPipelineTaskForCwd(tasks, ["/wt/parent-2/sub/x"])).toBe("parent-2");
+  // The resolved path (the second entry) matches too.
+  expect(findPipelineTaskForCwd(tasks, ["/link", "/wt/parent-2"])).toBe("parent-2");
+});
+
+test("findPipelineTaskForCwd: no match, or a checkout two pipeline tasks share, asks for the task", () => {
+  const tasks = [
+    task({ id: "parent-1", workdir: "/repo", worktreePath: null, isolation: "none" }),
+    task({ id: "parent-2", workdir: "/repo", worktreePath: null, isolation: "none" }),
+  ];
+  expect(() => findPipelineTaskForCwd(tasks, ["/elsewhere"])).toThrow(/no pipeline task's workspace/);
+  expect(() => findPipelineTaskForCwd(tasks, ["/repo/src"])).toThrow(/several pipeline tasks \(parent-1, parent-2\)/);
+  // `/repo-other` is not inside `/repo`.
+  expect(() => findPipelineTaskForCwd(tasks, ["/repo-other"])).toThrow(/no pipeline task's workspace/);
+});
+
 // ── pipelineStatusLines ──────────────────────────────────────────────────
 
 test("pipelineStatusLines: a task that never ran its pipeline reports so", () => {
@@ -1347,6 +1392,58 @@ test("cmdPipeline advance: --next before a first Run (no snapshot) throws", asyn
   await expect(cmdPipeline(["advance", "parent-1", "--next", "Fix"], flags)).rejects.toThrow(
     /no run snapshot yet/,
   );
+});
+
+// ── cmdPipeline: spawn ───────────────────────────────────────────────────
+
+test("cmdPipeline spawn: a named task and flags reach spawnPipeline as the route's body", async () => {
+  const calls: [string, unknown][] = [];
+  currentClient = makeClient({
+    listTasks: async () => [task(), task({ id: "step-1", pipelineId: null, pipelineParentId: "parent-1" })],
+    spawnPipeline: async (id: string, body: unknown) => {
+      calls.push([id, body]);
+      return { task: task({ id: "new-task-1", title: "Bugfix · Fix the login bug" }), runId: "run-9" };
+    },
+  });
+  // A step task id is fine: the core maps it to its parent.
+  await cmdPipeline(["spawn", "step-1", "--pipeline", "bugfix", "--fresh", "--note", "only the API"], flags);
+  await cmdPipeline(["spawn", "parent-1", "--pipeline", "bugfix", "--no-start"], flags);
+  expect(calls).toEqual([
+    ["step-1", { pipeline: "bugfix", note: "only the API", workspace: "fresh" }],
+    ["parent-1", { pipeline: "bugfix", start: false }],
+  ]);
+  expect(outputs[0]).toContain("started");
+  expect(outputs[0]).toContain("Bugfix · Fix the login bug");
+  expect(outputs[1]).toContain("backlog");
+});
+
+test("cmdPipeline spawn: with no task, the source comes from the working directory", async () => {
+  const cwd = process.cwd();
+  const calls: string[] = [];
+  currentClient = makeClient({
+    listTasks: async () => [task({ id: "parent-cwd", workdir: "/nowhere", worktreePath: cwd })],
+    spawnPipeline: async (id: string) => {
+      calls.push(id);
+      return { task: task({ id: "new-task-2" }) };
+    },
+  });
+  await cmdPipeline(["spawn", "--pipeline", "feature"], flags);
+  expect(calls).toEqual(["parent-cwd"]);
+});
+
+test("cmdPipeline spawn: a start error is printed and sets a failing exit code", async () => {
+  currentClient = makeClient({
+    listTasks: async () => [task()],
+    spawnPipeline: async () => ({ task: task({ id: "new-task-3" }), startError: "agent not found" }),
+  });
+  const before = process.exitCode;
+  try {
+    await cmdPipeline(["spawn", "parent-1", "--pipeline", "feature"], flags);
+    expect(outputs[0]).toContain("didn't start: agent not found");
+    expect(process.exitCode).toBe(1);
+  } finally {
+    process.exitCode = before;
+  }
 });
 
 // ── cmdPipeline: restart (task-scoped) ───────────────────────────────────
