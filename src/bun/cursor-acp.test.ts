@@ -528,6 +528,18 @@ test("skip sends the nested skipped outcome and the turn succeeds", async () => 
   expect(result.outcome).toEqual({ outcome: "skipped" });
 });
 
+test("a skipped reply with a reason sends it in the nested outcome and the turn succeeds", async () => {
+  const { agent, taskId, capture } = launch("skip");
+  await waitFor(() => listPendingForTask(taskId).length === 1);
+  const pending = listPendingForTask(taskId)[0]!;
+  const reason = 'Here are my answers: "Which option?"="Beta. Notes: darker".';
+  answerCursorAsk(pending.id, { outcome: "skipped", reason });
+  expect(await agent.done).toBe(0);
+  await waitFor(() => readCapture(capture).some((row) => row.label === "ask-result"));
+  const result = readCapture(capture).find((row) => row.label === "ask-result")!.msg as { outcome: { outcome: string; reason?: string } };
+  expect(result.outcome).toEqual({ outcome: "skipped", reason });
+});
+
 test("cancel sends the nested cancelled outcome and does not succeed", async () => {
   const { agent, taskId, capture } = launch("cancel");
   await waitFor(() => listPendingForTask(taskId).length === 1);
@@ -707,6 +719,29 @@ test("fake ask marker blocks until the card is answered", async () => {
   expect(JSON.parse(result?.data ?? "{}")).toEqual({
     toolUseId: "fake-ask-1",
     content: "skipped",
+    isError: false,
+  });
+});
+
+test("fake ask result shows the reason of a skipped reply, and a plain skip stays the bare word", async () => {
+  __testing.reset();
+  const taskId = `task-${randomUUID()}`;
+  const chunks: Chunk[] = [];
+  const agent = spawnFakeCursorAsk({
+    taskId,
+    runId: "run-fake-reason",
+    prompt: FAKE_CURSOR_ASK_PROMPT_MARKER,
+    onChunk: (stream, data, lineUuid) => chunks.push({ stream, data, lineUuid }),
+  });
+  await waitFor(() => listPendingForTask(taskId).length === 1);
+  const pending = listPendingForTask(taskId)[0]!;
+  const reason = 'Here are my answers: "Pick one"="Alpha. Notes: x".';
+  answerCursorAsk(pending.id, { outcome: "skipped", reason });
+  expect(await agent.done).toBe(0);
+  const result = chunks.find((c) => c.stream === "tool_result");
+  expect(JSON.parse(result?.data ?? "{}")).toEqual({
+    toolUseId: "fake-ask-1",
+    content: { skipped: true, reason },
     isError: false,
   });
 });

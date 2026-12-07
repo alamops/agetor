@@ -56,18 +56,14 @@ import { fileScopeForTask, multiRepoFileScopes } from "../../../shared/file-scop
 import {
   emptyOpencodeDrafts,
   opencodeAnswerBody,
-  opencodeAnswerSummary,
-  opencodeCanSubmit,
   opencodeOptionValue,
   OPENCODE_REASON_ALLOW_HINT,
   OPENCODE_REJECT_REASON_HELP,
   opencodePermissionBody,
   opencodePermissionOptionBlocked,
-  opencodeSetCustom,
-  opencodeTogglePick,
 } from "@/lib/opencode-interactions";
-import { cursorAskCanAdvance, cursorAskCardHeading, cursorAskFromToolUse, cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromValues, cursorAskToolFooter, cursorAskWireCustom } from "../../../shared/cursor-ask.ts";
-import { CURSOR_ASK_FREEFORM } from "../../../shared/cursor-ask-verdict.ts";
+import { cursorAskCardHeading, cursorAskFromToolUse, cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromValues, cursorAskToolFooter } from "../../../shared/cursor-ask.ts";
+import { askDraftAnswered, askTextPlaceholder, toggleAskPick, type AskDraft } from "../../../shared/ask-draft.ts";
 import { foldToolUseRevisions, supersededToolUseIndexes } from "../../../shared/tool-use-revisions.ts";
 import { isMacPlatform } from "@/lib/platform";
 import { FIND_SHORTCUT_BLOCKING_LAYERS, isFindShortcut } from "@/lib/find-shortcut";
@@ -2530,7 +2526,8 @@ function RunPanelBody({
   // would only sit in `fxTurnQueue` behind an unanswered card. Either way the
   // gate keeps the UX consistent across kinds: answer via the card above, or
   // press Stop to cancel cleanly first. AskUserQuestion's own card carries a
-  // per-question "Custom answer" field, so custom input isn't lost.
+  // per-question text box (a note with an option, or your own answer), so typed
+  // input isn't lost.
   const modalPending = interactions.length > 0;
 
   const [input, setInput] = useState("");
@@ -4969,10 +4966,11 @@ function RunPanelBody({
                   onAskAnswerWithheld={(reason) => {
                     // Same informational framing as `send()`'s withheld branch
                     // above: claude was showing some OTHER blocking modal when
-                    // the free-text ask-card answer tried to land as a
-                    // follow-up turn, so the server re-stashed it into the
-                    // backlog tray instead of losing it. Refresh the tray right
-                    // away and toast (not toast.error — nothing failed).
+                    // the ask-card answer tried to land as a follow-up turn, or
+                    // its notes field couldn't be confirmed, so the server
+                    // re-stashed the answer into the backlog tray instead of
+                    // losing it. Refresh the tray right away and toast (not
+                    // toast.error — nothing failed).
                     toast(reason);
                     // Captured before the async gap — see `currentTaskIdRef`'s
                     // doc comment: this panel may have switched to a different
@@ -6376,11 +6374,13 @@ const RunEventList = memo(function RunEventList({
    *  needs it; cursor/codex/gemini tasks would otherwise pay the same
    *  per-tool_use JSON-parse cost for a value nothing consumes). */
   agentKind?: AgentKind;
-  /** Forwarded to `AskQuestionsCard` — fires when a free-text ask-card answer
-   *  came back `{ ok: false, withheld: true, savedToBacklog: true, reason }`
-   *  (some OTHER blocking modal was up when the answer tried to land as a
-   *  follow-up turn), so the caller can toast the outcome and refresh the
-   *  backlog tray exactly like the composer's own withheld branch. */
+  /** Forwarded to `AskQuestionsCard` — fires when an ask-card answer came back
+   *  `{ ok: false, withheld: true, savedToBacklog: true, reason }`: some OTHER
+   *  blocking modal was up when the answer tried to land as a follow-up turn, or
+   *  the Claude drive couldn't confirm a note in Claude's notes field and saved
+   *  the answer to the Messages tray instead of sending it. The caller toasts the
+   *  outcome and refreshes the backlog tray exactly like the composer's own
+   *  withheld branch. */
   onAskAnswerWithheld?: (reason: string) => void;
 }) {
   // Index tool_results by their tool_use_id so the tool-use card can show
@@ -7859,7 +7859,7 @@ const ToolUseBlock = memo(function ToolUseBlock({
           data-testid={cursorAsk ? "cursor-ask-waiting" : undefined}
         >
           {call.name === "AskUserQuestion"
-            ? "Claude is asking — answer it in the card above (it has a custom-answer field for anything not listed)."
+            ? "Claude is asking — answer it in the card above (its text box takes a note with an option, or your own answer)."
             : cursorAsk
               ? cursorFooter
               : "Claude is waiting for plan approval — use the card above. To reject or request changes, press Stop, then send a message."}
@@ -9386,7 +9386,8 @@ function summarizeToolInput(toolName: string, input: unknown): string {
 }
 
 type AskCardRequest = Extract<PendingInteraction, { kind: "ask_questions" }>;
-type AskCardDraft = { selected: string[]; custom: string };
+type AskCardDraft = AskDraft;
+const EMPTY_ASK_DRAFT: AskCardDraft = { selected: [], custom: "" };
 
 /** Cards that are a form: option ids and/or typed text per field, validated by
  *  the server against the fields it registered. */
@@ -9394,7 +9395,26 @@ function isFormAsk(source: AskCardRequest["source"]): boolean {
   return source === "opencode" || source === "antigravity";
 }
 
-/** The body the card posts to `POST /ask-questions/:id/answer`. */
+/** Whether question `q` of a `source` card takes typed text. A form card (OpenCode,
+ *  Antigravity) says so per field; Claude's and Cursor's questions always do: the
+ *  text is a note beside a pick, or a custom answer when nothing is picked. A
+ *  question that takes none shows no text box. */
+export function askTakesText(source: AskCardRequest["source"], q: { allowCustom?: boolean }): boolean {
+  return isFormAsk(source) ? q.allowCustom === true : true;
+}
+
+/** Every question needs a pick, or non-blank text where it takes text. This is the
+ *  gate for both Review and Submit, whatever the source. */
+export function askCardCanSubmit(
+  req: Pick<AskCardRequest, "source" | "questions">,
+  answers: readonly AskCardDraft[],
+): boolean {
+  return req.questions.every((q, qi) => askDraftAnswered(answers[qi] ?? EMPTY_ASK_DRAFT, askTakesText(req.source, q)));
+}
+
+/** The body the card posts to `POST /ask-questions/:id/answer`. A pick and text
+ *  travel together for every source and both question kinds: the receiving side
+ *  decides what a note beside a single choice becomes. */
 export function askCardAnswerBody(
   req: Pick<AskCardRequest, "source" | "questions">,
   answers: readonly AskCardDraft[],
@@ -9403,10 +9423,7 @@ export function askCardAnswerBody(
   const cursor = req.source === "cursor";
   return {
     answers: answers.map((a, qi) => {
-      const multi = req.questions[qi]?.multiSelect === true;
-      const custom = cursor
-        ? cursorAskWireCustom(multi, a.custom)
-        : (a.custom.trim() || undefined);
+      const custom = a.custom.trim() || undefined;
       if (!cursor) return { selected: a.selected, custom };
       const picks = cursorAskPicksFromValues(req.questions[qi]?.options ?? [], a.selected);
       return { ...picks, custom };
@@ -9414,12 +9431,102 @@ export function askCardAnswerBody(
   };
 }
 
+/** The answer lines of one question on the review step: `→ Red`, then a `Note:`
+ *  line below it when there is a note. Line breaks in either are kept. */
+export function AskReviewAnswer({ review, qi }: { review: AskAnswerReview; qi: number }) {
+  return (
+    <>
+      <div className="mt-0.5 whitespace-pre-wrap text-[12px] text-primary" data-testid={`ask-questions-review-answer-${qi}`}>
+        → {review.lead}
+      </div>
+      {review.note !== undefined && (
+        <div className="mt-0.5 whitespace-pre-wrap text-[12px] text-muted-foreground" data-testid={`ask-questions-review-note-${qi}`}>
+          Note: {review.note}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** The extra handlers of a single-choice radio: picked, it unselects. `picked` is
+ *  the render's value, so on the click that picks an option it is still false and
+ *  only `onChange` acts, and the browser sends no change for a checked radio.
+ *  Space on a checked radio sends no click either (measured in Chromium and
+ *  WebKit), so the keyboard route is handled on `keydown`. A fast double-click
+ *  is two clicks: on an unpicked option it ends unpicked. */
+export function askRadioHandlers(
+  picked: boolean,
+  unselect: () => void,
+): { onClick: () => void; onKeyDown: (e: { key: string; preventDefault: () => void }) => void } {
+  return {
+    onClick: () => {
+      if (picked) unselect();
+    },
+    onKeyDown: (e) => {
+      if (picked && (e.key === " " || e.key === "Spacebar")) {
+        e.preventDefault();
+        unselect();
+      }
+    },
+  };
+}
+
+/** One question's answer as the review step shows it: the lead line (`→ Red`, or
+ *  `→ text` when text is the whole answer) and, for a single choice with both a
+ *  pick and text, the text as a separate note line below it. */
+export interface AskAnswerReview {
+  lead: string;
+  note?: string;
+}
+
+/** The label the review shows for a picked value. The value is what the radio
+ *  carries: an option id for Cursor, the form's option value
+ *  (`opencodeOptionValue`: the id, else the label) for OpenCode and Antigravity,
+ *  and the label for Claude. An unknown value is shown as it is. */
+export function askPickLabel(
+  source: AskCardRequest["source"],
+  options: ReadonlyArray<{ id?: string; label: string }>,
+  key: string,
+): string {
+  if (source === "cursor") {
+    const opt = options.find((option) => option.id === key);
+    return opt ? cursorAskOptionChoiceLabel(opt, options) : key;
+  }
+  const opt = isFormAsk(source)
+    ? options.find((option) => opencodeOptionValue(option) === key)
+    : options.find((option) => option.label === key);
+  return opt ? opt.label : key;
+}
+
+/** What the review step shows for one question. `pickLabel` turns a picked value
+ *  (a label, or an option id) into what the card shows for it. Multiple choice
+ *  keeps one line: the picks and the text as one more item. Text the question
+ *  doesn't take is not shown, as it isn't sent. */
+export function askAnswerReview(
+  q: { multiSelect?: boolean; allowCustom?: boolean },
+  source: AskCardRequest["source"],
+  d: AskCardDraft,
+  pickLabel: (value: string) => string,
+): AskAnswerReview {
+  const text = askTakesText(source, q) ? d.custom.trim() : "";
+  const picks = d.selected.map(pickLabel);
+  if (q.multiSelect === true) {
+    const pieces = text ? [...picks, text] : picks;
+    return { lead: pieces.length > 0 ? pieces.join(", ") : "(no answer)" };
+  }
+  if (picks.length > 0) return text ? { lead: picks.join(", "), note: text } : { lead: picks.join(", ") };
+  return { lead: text || "(no answer)" };
+}
+
 /**
  * Card for claude's built-in AskUserQuestion (scraper-sourced from the tmux
  * pane), and for the Cursor, OpenCode and Antigravity asks (`req.source`).
  * One claude tool call can carry multiple sub-questions; we render each with
- * its own radio/checkbox group + free-text "Custom answer" field. A single
- * Send button at the bottom commits all of them.
+ * its own radio/checkbox group + a text box that takes a note next to a pick,
+ * or your own answer when nothing is picked. A single Send button at the
+ * bottom commits all of them. Every source draws its draft through
+ * `src/shared/ask-draft.ts`: picking never touches the text, and clicking the
+ * picked radio again (or pressing Space on it) unselects it.
  *
  * The wire format includes rich `options` with descriptions, and the answer
  * round-trip goes through `/ask-questions/:id/answer` — the server plans the
@@ -9434,15 +9541,16 @@ export function AskQuestionsCard({
 }: {
   req: Extract<PendingInteraction, { kind: "ask_questions" }>;
   onResolved: (id: string) => void;
-  /** Fires when the free-text answer path came back withheld-and-saved (see
-   *  `RunEventList`'s `onAskAnswerWithheld` doc). Undefined for the
-   *  drive-a-numbered-modal path, which can't withhold. */
+  /** Fires when the answer came back withheld-and-saved (see `RunEventList`'s
+   *  `onAskAnswerWithheld` doc): either the message fallback was held by some
+   *  other blocking modal, or the Claude drive couldn't confirm a note in
+   *  Claude's own notes field and saved the answer to the Messages tray instead
+   *  of sending it. */
   onWithheld?: (reason: string) => void;
 }) {
-  // One entry per question. selected = picked option labels; custom = optional free-text.
-  const [answers, setAnswers] = useState<Array<{ selected: string[]; custom: string }>>(
-    () => emptyOpencodeDrafts(req.questions),
-  );
+  // One entry per question. selected = picked option values; custom = the text
+  // box (a note beside a pick, or a custom answer when nothing is picked).
+  const [answers, setAnswers] = useState<AskDraft[]>(() => emptyOpencodeDrafts(req.questions));
   const [submitting, setSubmitting] = useState(false);
   // Two-phase flow mirroring claude's native modal: answer every question,
   // then a review screen ("✔ Submit" tab) before the final submit.
@@ -9455,46 +9563,21 @@ export function AskQuestionsCard({
   // starts empty for every new card.
   const [skipReason, setSkipReason] = useState("");
 
-  const togglePick = (qi: number, label: string, multi: boolean) => {
-    setAnswers((cur) =>
-      cur.map((a, i) => {
-        if (i !== qi) return a;
-        // Form cards: choosing a single-select option clears typed text.
-        if (form) return opencodeTogglePick(a, label, multi);
-        if (multi) {
-          return a.selected.includes(label)
-            ? { ...a, selected: a.selected.filter((s) => s !== label) }
-            : { ...a, selected: [...a.selected, label] };
-        }
-        return { ...a, selected: [label] };
-      }),
-    );
+  // Changing a pick never touches the text; a single choice's picked option
+  // is unselected by clicking it again (`toggleAskPick`, shared by every card).
+  const togglePick = (qi: number, value: string, multi: boolean) => {
+    setAnswers((cur) => cur.map((a, i) => (i === qi ? toggleAskPick(a, value, multi) : a)));
   };
 
   const setCustom = (qi: number, value: string) =>
-    setAnswers((cur) =>
-      cur.map((a, i) => {
-        if (i !== qi) return a;
-        // Form cards: typing into a single-select clears the picked option.
-        if (form) return opencodeSetCustom(a, value, req.questions[qi]?.multiSelect === true);
-        return { ...a, custom: value };
-      }),
-    );
+    setAnswers((cur) => cur.map((a, i) => (i === qi ? { ...a, custom: value } : a)));
 
   const cursor = req.source === "cursor";
-  /** Cursor cannot deliver typed text. A selected option is the answer;
-   *  leftover custom text must not hide that pick, replace it, or count
-   *  as an answer by itself. */
-  const cursorIgnoresCustom = cursor && CURSOR_ASK_FREEFORM === "unsupported";
+  const agentName = form ? formAgent : cursor ? "Cursor" : "Claude";
 
-  // Every question needs a real answer before Review or submit. Claude
-  // accepts the custom field. Cursor with unsupported freeform does not
-  // accept typed text alone, or typed text added to a multi-select.
-  const canSubmit = form
-    ? opencodeCanSubmit(req.questions, answers)
-    : cursor
-    ? cursorAskCanAdvance(req.questions, answers)
-    : answers.every((a) => a.selected.length > 0 || a.custom.trim().length > 0);
+  // Every question needs a pick, or text where the question takes text, before
+  // Review or submit.
+  const canSubmit = askCardCanSubmit(req, answers);
 
   const submit = async () => {
     if (!canSubmit || submitting) return;
@@ -9505,12 +9588,15 @@ export function AskQuestionsCard({
       // doc), so keeping it up wouldn't let the user retry: on the drive
       // path no Escape is sent, and a modal that is still open is simply
       // re-collected by the pane scraper as a fresh card. A withheld-and-saved
-      // outcome (some OTHER blocking modal came up while delivering the
-      // follow-up turn) is purely informational — surface it exactly like the
+      // outcome is purely informational — surface it exactly like the
       // composer's own withheld branch (toast + backlog refresh); any other
       // failed delivery gets its own toast so the vanished card isn't silent.
+      // Two routes produce it: some OTHER blocking modal came up while
+      // delivering the follow-up turn, or the drive couldn't confirm a note in
+      // Claude's notes field and saved the answer to the Messages tray, with
+      // nothing sent.
       if (res.withheld && res.savedToBacklog) {
-        onWithheld?.(res.reason ?? "claude is waiting on a prompt — your answer was saved to the backlog tray");
+        onWithheld?.(res.reason ?? "Your answer was saved to the Messages tray");
       } else if (!res.ok) {
         // The server's own `reason` is the most specific explanation; the
         // copy below is the fallback when it sent none. `delivery` says what
@@ -9523,12 +9609,11 @@ export function AskQuestionsCard({
         if (res.delivery === undefined) {
           toast(reason || "This question was already resolved");
         } else {
-          const who = cursor ? "Cursor" : "Claude";
           toast.error(
             reason
               || (res.delivery === "message"
-                ? `Answer didn't reach ${who} — answer it in the terminal or resend from the composer`
-                : `Answer didn't reach ${who} — a fresh card will appear; answer it there or in the terminal`),
+                ? `Answer didn't reach ${agentName} — answer it in the terminal or resend from the composer`
+                : `Answer didn't reach ${agentName} — a fresh card will appear; answer it there or in the terminal`),
           );
         }
       }
@@ -9543,16 +9628,11 @@ export function AskQuestionsCard({
         onResolved(req.id);
         return;
       }
-      // Cursor rejects a custom-only answer while that input is unsupported.
-      // The card stays up so an option can still be picked.
-      if (e instanceof ApiError && e.status === 400 && req.source === "cursor") {
-        toast.error(e.message || "Cursor cannot accept a custom answer — pick an option");
-        return;
-      }
-      // A form answer is validated against the fields it was registered with;
-      // the card stays up so the user can fix it.
-      if (e instanceof ApiError && e.status === 400 && form) {
-        toast.error(e.message || `${formAgent} could not accept this answer`);
+      // The server validates an answer against the questions it registered
+      // (an unknown option, text on a field that takes none, an empty answer).
+      // The card stays up so the user can fix it.
+      if (e instanceof ApiError && e.status === 400 && (form || cursor)) {
+        toast.error(e.message || `${agentName} could not accept this answer`);
         return;
       }
       // The card was settled meanwhile (the turn ended), so there is nothing
@@ -9606,31 +9686,19 @@ export function AskQuestionsCard({
         ? cursorAskCardHeading(req.delivery, req.followupCause)
         : "Claude is asking";
 
-  const displayPick = (qi: number, key: string): string => {
-    const options = req.questions[qi]?.options ?? [];
-    const opt = cursor
-      ? options.find((option) => option.id === key)
-      : options.find((option) => option.label === key);
-    if (!opt) return key;
-    return cursor ? cursorAskOptionChoiceLabel(opt, options) : opt.label;
-  };
+  const displayPick = (qi: number, key: string): string =>
+    askPickLabel(req.source, req.questions[qi]?.options ?? [], key);
 
-  /** One-line summary of the user's answer to question `qi` (picked labels +
-   *  any custom text), for the review screen. Mirrors the native "→ a, b".
-   *  A single-select question's custom text REPLACES the pick (the drive and
-   *  the follow-up message both send custom only); multi-select adds it.
-   *  Cursor with unsupported freeform is the exception: a selected option
-   *  stays visible, and custom text is shown only when it is the whole answer.
-   *  Cursor picks are option ids; the summary shows the label. */
-  const answerSummary = (qi: number): string => {
-    const a = answers[qi] ?? { selected: [], custom: "" };
-    if (form) return opencodeAnswerSummary(req.questions[qi]!, a);
-    const custom = a.custom.trim();
-    const keys = !req.questions[qi]?.multiSelect && custom && !cursorIgnoresCustom ? [] : [...a.selected];
-    const pieces = keys.map((key) => displayPick(qi, key));
-    if (custom && !(cursorIgnoresCustom && a.selected.length > 0)) pieces.push(custom);
-    return pieces.length ? pieces.join(", ") : "(no answer)";
-  };
+  /** The user's answer to question `qi` for the review screen: `→ Red`, and for
+   *  a single choice with text, the text as a `Note:` line below it (text alone
+   *  is `→ text`). Cursor picks are option ids; the review shows the label. */
+  const answerReview = (qi: number): AskAnswerReview =>
+    askAnswerReview(
+      req.questions[qi] ?? {},
+      req.source,
+      answers[qi] ?? EMPTY_ASK_DRAFT,
+      (key) => displayPick(qi, key),
+    );
 
   return (
     <div className="rounded-md border border-primary/60 bg-card p-3 ring-1 ring-primary/40" data-testid="ask-questions-card">
@@ -9657,7 +9725,7 @@ export function AskQuestionsCard({
             {req.questions.map((q, qi) => (
               <div key={qi} className="rounded-md border border-border/40 bg-muted/20 p-2">
                 <div className="whitespace-pre-wrap text-[12px] font-medium">{q.question}</div>
-                <div className="mt-0.5 text-[12px] text-primary">→ {answerSummary(qi)}</div>
+                <AskReviewAnswer review={answerReview(qi)} qi={qi} />
               </div>
             ))}
           </div>
@@ -9701,6 +9769,7 @@ export function AskQuestionsCard({
                           name={`q-${req.id}-${qi}`}
                           checked={picked}
                           onChange={() => togglePick(qi, value, Boolean(q.multiSelect))}
+                          {...(q.multiSelect ? {} : askRadioHandlers(picked, () => togglePick(qi, value, false)))}
                           className="mt-0.5"
                         />
                         <span className="text-[12px]">
@@ -9716,26 +9785,20 @@ export function AskQuestionsCard({
                     );
                   })}
                 </div>
-                {(!form || q.allowCustom === true) && (
-                  <Textarea
-                    value={answers[qi]?.custom ?? ""}
-                    onChange={(e) => setCustom(qi, e.target.value)}
-                    data-testid={form ? `ask-questions-custom-${qi}` : undefined}
-                    placeholder={
-                      form
-                        ? q.multiSelect
-                          ? "Type your own answer — added to the selection"
-                          : "Type your own answer — replaces the selection"
-                        : cursorIgnoresCustom
-                          ? "Custom answer — Cursor can't accept typed text; pick an option"
-                          : q.multiSelect
-                            ? "Custom answer — added to the selection"
-                            : "Custom answer — replaces the selection"
-                    }
-                    rows={2}
-                    className="mt-2 text-[12px]"
-                  />
-                )}
+                {askTakesText(req.source, q) && (() => {
+                  const placeholder = askTextPlaceholder(answers[qi] ?? EMPTY_ASK_DRAFT);
+                  return (
+                    <Textarea
+                      value={answers[qi]?.custom ?? ""}
+                      onChange={(e) => setCustom(qi, e.target.value)}
+                      data-testid={`ask-questions-custom-${qi}`}
+                      aria-label={placeholder}
+                      placeholder={placeholder}
+                      rows={2}
+                      className="mt-2 text-[12px]"
+                    />
+                  );
+                })()}
               </div>
             ))}
           </div>

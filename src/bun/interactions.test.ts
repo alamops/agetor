@@ -1277,7 +1277,8 @@ test("opencodeAskAnswerFromBody maps ids, labels and typed text, and refuses eve
   expect(bad([{ custom: "   " }, { selected: ["X"] }])).toContain('answer required for "color"');
   expect(bad([{ selected: ["Red"] }, { custom: "free" }])).toContain("does not accept a typed answer");
   expect(bad([{ selected: ["Red", "Blue"] }, { selected: ["X"] }])).toContain("takes one option");
-  expect(bad([{ selected: ["Red"], custom: "also" }, { selected: ["X"] }])).toContain("not both");
+  // Text on a field that takes none is refused even beside a pick.
+  expect(bad([{ selected: ["Red"] }, { selected: ["X"], custom: "z" }])).toContain("does not accept a typed answer");
   expect(bad([{ custom: "x".repeat(4097) }, { selected: ["X"] }])).toContain("too long");
   expect(bad([{ custom: 5 }, { selected: ["X"] }])).toContain("must be a string");
   expect(bad([{ selected: "Red" }, { selected: ["X"] }])).toContain("invalid answer");
@@ -1291,6 +1292,32 @@ test("opencodeAskAnswerFromBody maps ids, labels and typed text, and refuses eve
   const proto = [{ key: "__proto__", question: "?", multiple: false, custom: true, options: [] }];
   const r = opencodeAskAnswerFromBody(proto, [{ custom: "v" }]);
   expect(r.ok && Object.keys(r.answer)).toEqual(["__proto__"]);
+});
+
+test("OpenCode: a single choice with a pick and a note is one joined typed answer, with no option value", async () => {
+  const { opencodeAskAnswerFromBody } = await import("./interactions.ts");
+  const fields = [
+    { key: "q", question: "Color?", multiple: false, custom: true,
+      options: [{ value: "r", label: "Red" }, { value: "b", label: "Blue" }] },
+    { key: "use", question: "Use Redis?", multiple: false, custom: true, options: [{ value: "y", label: "Use Redis?" }] },
+    { key: "tags", question: "Tags?", multiple: true, custom: true, options: [{ value: "x", label: "X" }, { value: "y", label: "Y" }] },
+  ];
+  // By label, by id (ids win), and a label that already ends in `?`.
+  expect(opencodeAskAnswerFromBody(fields.slice(0, 1), [{ selected: ["Red"], custom: "x" }]))
+    .toEqual({ ok: true, answer: { q: "Red. Notes: x" } });
+  expect(opencodeAskAnswerFromBody(fields.slice(0, 1), [{ selected: ["Red"], selectedOptionIds: ["b"], custom: "  darker  " }]))
+    .toEqual({ ok: true, answer: { q: "Blue. Notes: darker" } });
+  expect(opencodeAskAnswerFromBody(fields.slice(1, 2), [{ selected: ["Use Redis?"], custom: "x" }]))
+    .toEqual({ ok: true, answer: { use: "Use Redis? Notes: x" } });
+  // A multi-line note keeps its lines.
+  expect(opencodeAskAnswerFromBody(fields.slice(0, 1), [{ selected: ["Red"], custom: "a\nb" }]))
+    .toEqual({ ok: true, answer: { q: "Red. Notes: a\nb" } });
+  // Pick alone and text alone are unchanged.
+  expect(opencodeAskAnswerFromBody(fields.slice(0, 1), [{ selected: ["Red"] }])).toEqual({ ok: true, answer: { q: "r" } });
+  expect(opencodeAskAnswerFromBody(fields.slice(0, 1), [{ custom: "teal" }])).toEqual({ ok: true, answer: { q: "teal" } });
+  // Multiple choice is unchanged: the values, then the text as one more item, no `Notes:`.
+  expect(opencodeAskAnswerFromBody(fields.slice(2), [{ selected: ["X", "Y"], custom: "more" }]))
+    .toEqual({ ok: true, answer: { tags: ["x", "y", "more"] } });
 });
 
 test("a step's FIRST card carries pipelineParentId synchronously once its parent is noted", async () => {
@@ -1568,6 +1595,36 @@ test("answering an Antigravity card accepts with typed values and puts free text
   if (reply.action !== "accept") throw new Error("expected accept");
   expect(reply.content.q1_other).toBe("green");
   expect("q1" in reply.content).toBe(false);
+});
+
+test("Antigravity: a single choice with a pick and a note is `<q>_other: \"Red. Notes: x\"` with no `<q>`; multiple choice is unchanged", async () => {
+  const { answerAntigravityAsk } = await import("./interactions.ts");
+  const card = await registerAntigravityCard("tAskNote");
+  const answers = [
+    { selected: ["Red"], custom: "x" },
+    { selected: ["Small", "Large"], custom: " medium too " },
+    ...ANTIGRAVITY_ANSWERS.slice(2),
+  ];
+  expect(answerAntigravityAsk(card.id, { answers })).toEqual({ ok: true });
+  const reply = await card.answer;
+  if (reply.action !== "accept") throw new Error("expected accept");
+  expect(reply.content).toEqual({
+    q1_other: "Red. Notes: x", q2: ["s", "l"], q2_other: "medium too", q3: false, q4: 7, q5: "ada",
+  });
+  expect("q1" in reply.content).toBe(false);
+
+  // A pick alone still answers `<q>`, and no `_other`.
+  const plain = await registerAntigravityCard("tAskNote", "r2");
+  expect(answerAntigravityAsk(plain.id, { answers: ANTIGRAVITY_ANSWERS })).toEqual({ ok: true });
+  const plainReply = await plain.answer;
+  if (plainReply.action !== "accept") throw new Error("expected accept");
+  expect(plainReply.content.q1).toBe("2");
+  expect("q1_other" in plainReply.content).toBe(false);
+
+  // Text beside a pick on a field that takes none is still a 400, and the card stays.
+  const refused = await registerAntigravityCard("tAskNote", "r3");
+  const noText = ANTIGRAVITY_ANSWERS.map((a, i) => (i === 2 ? { selected: ["No"], custom: "why" } : a));
+  expect(answerAntigravityAsk(refused.id, { answers: noText })).toMatchObject({ ok: false, status: 400 });
 });
 
 test("an answer that doesn't fit the form is a 400 and leaves the card open", async () => {

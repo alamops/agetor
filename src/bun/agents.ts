@@ -25,10 +25,12 @@ import { attachSubagentWatcher, settleSubagentById, type SubagentWatcherHandle }
 import {
   CLAUDE_API_ERROR_STATUS_PREFIX,
   CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX,
+  clearFakeAskQuestions,
   clearFakePromptPane,
   encodeProjectPath,
   jsonlPathFor,
   openContinuationRun,
+  registerFakeAskQuestions,
   registerFakePromptPane,
   spawnClaudeViaTmux,
   toClaudeModeString,
@@ -65,7 +67,7 @@ import { copilotHome } from "./copilot-home.ts";
 import { claudeConfigDirFor, claudeConfigDirOverrideFor, claudeRootFor, ROOT_ENV_KEYS } from "./harness-config-root.ts";
 import { fakeCopilotScript, playFakeCopilotTurn } from "./copilot-fake.ts";
 import { copilotUsagePath, spawnCopilotViaTmux, type CopilotSubagentSink } from "./copilot-tmux.ts";
-import { answerFxPermission, registerFxPermission } from "./interactions.ts";
+import { answerFxPermission, registerFxPermission, type AskQuestion } from "./interactions.ts";
 import { gitWritableRoots } from "./worktree.ts";
 import { antigravityFallbackBin } from "./antigravity-bin.ts";
 
@@ -1496,6 +1498,64 @@ export const FAKE_CODEX_LIMIT_PROMPT_MARKER = "__agetor_fake_codex_limit__";
  */
 export const FAKE_CLAUDE_ENTER_PROMPT_MARKER = "__agetor_fake_claude_enter_prompt__";
 export const FAKE_CLAUDE_PASTE_CODE_PROMPT_MARKER = "__agetor_fake_claude_paste_code__";
+
+/**
+ * Fake Claude question card (plan docs/plans/claude-answer-notes.md, T7): Claude's
+ * native AskUserQuestion modal needs a real tmux pane, which e2e does not have, so
+ * this marker registers a REAL `scraper` card (`registerFakeAskQuestions`) and
+ * holds the turn until the real answer route answers it. `driveAskAnswers` hands
+ * the plan it would have typed to the fake instead of tmux; the turn then emits
+ * `ask steps: <JSON>` as an assistant message and ends, so an e2e can assert the
+ * exact key and text sequence. Honoured only under `AGETOR_CLAUDE_DRIVER=fake`.
+ *
+ * `__agetor_fake_claude_ask__` is one ordinary single-choice question
+ * (Red / Green / Blue). Suffixes, in any order: `:preview` makes it the preview
+ * layout (options with previews, no Type row, so a note goes to claude's own
+ * notes field), `:multi` a multiple-choice question, `:two` a preview question
+ * followed by an ordinary one, and `:fail` makes the FIRST drive answer
+ * `"notes-abort"` (the answer is saved to the Messages tray and nothing is sent),
+ * after which the same questions are registered again, as the scraper would.
+ */
+export const FAKE_CLAUDE_ASK_PROMPT_MARKER = "__agetor_fake_claude_ask__";
+const FAKE_CLAUDE_ASK_RE = new RegExp(`${FAKE_CLAUDE_ASK_PROMPT_MARKER}((?::(?:preview|multi|two|fail))*)`);
+const FAKE_ASK_REREGISTER_MS = 400;
+
+function fakeClaudeAskQuestions(flags: Set<string>): AskQuestion[] {
+  const ordinary: AskQuestion = {
+    question: "Which color?",
+    header: "Color",
+    multiSelect: false,
+    options: [
+      { label: "Red", description: "A warm color" },
+      { label: "Green", description: "A natural color" },
+      { label: "Blue", description: "A cool color" },
+    ],
+    hasTypeRow: true,
+  };
+  const preview: AskQuestion = {
+    question: "Which layout do you prefer?",
+    header: "Layout",
+    multiSelect: false,
+    options: [
+      { label: "Sidebar", preview: "+------+-----------+\n| Nav  | Content   |\n+------+-----------+" },
+      { label: "Topbar", preview: "+------------------+\n| Nav              |\n| Content          |\n+------------------+" },
+      { label: "Tabs", preview: "+--+--+--+\n|A |B |C |\n+--+--+--+" },
+    ],
+    hasTypeRow: false,
+  };
+  const multi: AskQuestion = {
+    question: "Which toppings?",
+    header: "Toppings",
+    multiSelect: true,
+    options: [{ label: "Ham" }, { label: "Egg" }, { label: "Cheese" }],
+    hasTypeRow: true,
+  };
+  if (flags.has("two")) return [preview, ordinary];
+  if (flags.has("multi")) return [multi];
+  if (flags.has("preview")) return [preview];
+  return [ordinary];
+}
+
 const FAKE_ENTER_ONLY_PANE = "\n Login successful. Press Enter to continue…\n";
 const FAKE_PASTE_CODE_PANE =
   "\n Browser didn't open? Use the url below to sign in\n\n"
@@ -3728,6 +3788,28 @@ async function makeFakeAgent(
         },
       }).catch((err: unknown) => console.warn("[agetor] fake prompt pane failed:", err));
     });
+  } else if (fakeOpts.kind !== "codex" && FAKE_CLAUDE_ASK_RE.test(prompt)) {
+    // Held until the card is answered; see FAKE_CLAUDE_ASK_PROMPT_MARKER's doc comment.
+    const flags = new Set((FAKE_CLAUDE_ASK_RE.exec(prompt)![1] ?? "").split(":").filter(Boolean));
+    const questions = fakeClaudeAskQuestions(flags);
+    let failOnce = flags.has("fail");
+    const register = (): void => {
+      void registerFakeAskQuestions(taskId, questions, (plan) => {
+        if (failOnce) {
+          failOnce = false;
+          timers.push(setTimeout(() => { if (!killed) register(); }, FAKE_ASK_REREGISTER_MS));
+          return "notes-abort";
+        }
+        clearFakeAskQuestions(taskId);
+        if (!killed) {
+          onChunk("assistant", `ask steps: ${JSON.stringify(plan.steps)}`);
+          onChunk("status", "turn complete");
+          resolveDone(0);
+        }
+        return true;
+      }).catch((err: unknown) => console.warn("[agetor] fake ask card failed:", err));
+    };
+    after(20, register);
   } else if (prompt.includes(FAKE_CLAUDE_DONE_REJECT_PROMPT_MARKER)) {
     // Test hook: reject `done` (see FAKE_CLAUDE_DONE_REJECT_PROMPT_MARKER's
     // doc comment). The orchestrator has already echoed the prompt by now;
@@ -3961,6 +4043,7 @@ async function makeFakeAgent(
       // promise).
       for (const t of timers) clearTimeout(t);
       clearFakePromptPane(taskId);
+      clearFakeAskQuestions(taskId);
       realWatcherHandle?.detach();
       realWatcherHandle = undefined;
       // Mirror the real fx driver's settlement discipline: a still-open

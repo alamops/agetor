@@ -142,7 +142,7 @@ import {
   type PromptAction,
 } from "./claude-tmux.ts";
 import { formatAnswersMessage, planAskAnswers } from "./claude-questions.ts";
-import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
+import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, cursorAskReply, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
 import {
   MULTI_REPO_CONCURRENCY,
   getAheadCount,
@@ -8345,7 +8345,10 @@ export function startApiServer(
       // answer as a normal follow-up turn. The same fallback runs when the drive returns
       // `"typed-abort"`: the typed step couldn't be delivered or verified, so
       // the modal (now holding stray text) is dismissed and the answer goes as
-      // a follow-up message instead. Then drop the card.
+      // a follow-up message instead. A drive that returns `"notes-abort"` could not
+      // confirm Claude's notes field: nothing is sent to Claude, the answer text is
+      // saved to the task's Messages tray (`withheld`, `savedToBacklog`). Then drop
+      // the card.
       "/ask-questions/:id/answer": {
         POST: authed(async (req) => {
           const body = (await req.json().catch(() => ({}))) as Partial<AskQuestionsAnswer> & { skip?: unknown };
@@ -8363,8 +8366,10 @@ export function startApiServer(
             // An ACP elicitation form: the answer body is the OpenCode one, and
             // answering releases the driver's awaiter. No in-flight claim: there
             // is no await between the lookup above and the settle, so a second
-            // submit finds the card gone. An elicitation reply carries no words,
-            // so a reason is refused, never ignored.
+            // submit finds the card gone. An elicitation reply carries only the picked
+            // or typed text, apart from the owner-approved `Notes:` join (`Option.
+            // Notes: text`, `joinAnswerNote`) for a pick plus a note, so a reason
+            // is refused, never ignored.
             if ((body as { message?: unknown }).message !== undefined) {
               return json({ error: "this question takes no reason" }, { status: 400, headers: corsHeaders(req) });
             }
@@ -8477,6 +8482,14 @@ export function startApiServer(
               if (sanitised.length === 0) {
                 return json({ error: "answers required" }, { status: 400, headers: corsHeaders(req) });
               }
+              // The text goes out on the wire now (a `skipped` reply's reason, or the
+              // follow-up message), so it gets the same length cap as the form cards'.
+              for (const a of sanitised) {
+                const checked = normalizeReplyText(a.custom, "custom answer");
+                if (!checked.ok) {
+                  return json({ error: checked.error }, { status: 400, headers: corsHeaders(req) });
+                }
+              }
               const mapped = cursorAskAnswersFromLabels(
                 pending.questions.map((q) => ({
                   id: q.id ?? "",
@@ -8488,28 +8501,30 @@ export function startApiServer(
               if (!mapped.ok) {
                 return json({ error: mapped.error }, { status: 400, headers: corsHeaders(req) });
               }
-              const empty = mapped.answers.length === 0 || mapped.answers.some((a) => a.selectedOptionIds.length === 0 && !a.freeformText);
+              const empty = mapped.answers.length === 0 || mapped.answers.some((a) => a.selectedOptionIds.length === 0 && !a.text);
               if (empty) {
                 return json({ error: "answers required" }, { status: 400, headers: corsHeaders(req) });
               }
+              const askQuestionsForReply = pending.questions.map((q) => ({
+                question: q.question,
+                multiSelect: q.multiSelect,
+                options: q.options.map((o) => ({ id: o.id, label: o.label })),
+              }));
               const followup = pending.delivery === "restart-followup";
               if (followup) {
-                // The mapper already dropped leftover custom text. The
-                // follow-up must name those option labels, not the raw
-                // answers (single-select custom would replace the pick).
-                // `followup` is the decision to send, captured before the
-                // await, so a later delivery change cannot report a message
-                // that this request did not send.
-                const refused = await sendRestart(formatCursorAskFollowup(
-                  pending.questions.map((q) => ({
-                    question: q.question,
-                    options: q.options.map((o) => ({ id: o.id, label: o.label })),
-                  })),
-                  mapped.answers,
-                ));
+                // The follow-up names every question and answer, including a
+                // note or custom text (`Red. Notes: x`). `followup` is the
+                // decision to send, captured before the await, so a later
+                // delivery change cannot report a message that this request
+                // did not send. A refused send returns before the card is
+                // answered, so the card stays open.
+                const refused = await sendRestart(formatCursorAskFollowup(askQuestionsForReply, mapped.answers));
                 if (refused) return refused;
               }
-              const ok = answerCursorAsk(req.params.id, { outcome: "answered", answers: mapped.answers });
+              // A pick alone is the plain `answered` reply; any text is a `skipped`
+              // reply whose reason names every answer. The stored outcome is that
+              // wire outcome, on a follow-up card too.
+              const ok = answerCursorAsk(req.params.id, cursorAskReply(askQuestionsForReply, mapped.answers));
               if (followup) {
                 return json({ ok, delivery: "message" as const }, { headers: corsHeaders(req) });
               }
@@ -8590,10 +8605,33 @@ export function startApiServer(
                   reason = r.reason;
                 }
               };
+              // `"notes-abort"`: the drive could not confirm Claude's notes field. Nothing is
+              // sent to Claude (no Escape, no message): the answer text goes to the task's
+              // Messages tray so the user's words are not lost, and the response says so.
+              const saveWithheldNotes = async (): Promise<void> => {
+                let saved = false;
+                try {
+                  saved = (await dbOp("orchestrator.restashText", [pending.taskId, formatAnswersMessage(specs, sanitised)])) === "saved";
+                } catch (err) {
+                  // Unknown is not "saved": never claim a save the tray did not confirm.
+                  console.warn("[agetor] notes-abort: could not save the answer to the Messages tray:", err);
+                }
+                ok = false;
+                if (saved) {
+                  withheld = true;
+                  savedToBacklog = true;
+                  reason = "Claude's notes field couldn't be confirmed, so nothing was sent — your answer is saved in the Messages tray";
+                } else {
+                  savedToBacklog = false;
+                  reason = "Claude's notes field couldn't be confirmed, so nothing was sent";
+                }
+              };
               if (plan.mode === "drive") {
                 const driven = await driveAskAnswers(pending.taskId, plan);
                 if (driven === "typed-abort") {
                   await deliverAsMessage();
+                } else if (driven === "notes-abort") {
+                  await saveWithheldNotes();
                 } else {
                   ok = driven;
                 }

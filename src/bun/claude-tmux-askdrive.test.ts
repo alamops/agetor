@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,6 +7,10 @@ import path from "node:path";
 // point AGETOR_DATA_DIR at a scratch dir before the import, mirroring
 // claude-tmux-scraper.test.ts.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-askdrive-"));
+
+// Every ask-drive wait is now up to 2 s (20 × 100 ms), so a drive that fails on purpose
+// takes several seconds — longer under the machine load these suites run at.
+setDefaultTimeout(30_000);
 
 import { __forTest, dismissAskModalForMessage, driveAskAnswers, matchStartupConsentDialog } from "./claude-tmux.ts";
 import type { AskModalKind, DriveStep } from "./claude-questions.ts";
@@ -206,6 +210,33 @@ describe("paneShowsTypedAnswer", () => {
     // If `.*` were live regex, this pane (different literal text) would match.
     expect(paneShowsTypedAnswer("❯ 4. a (b) [c] $d ^e zzz\n", text)).toBe(false);
     expect(paneShowsTypedAnswer("❯ 4. a b c d e\n", text)).toBe(false);
+  });
+});
+
+describe("paneShowsTypedAnswer — tall and multi-line answers (2.1.337)", () => {
+  const ROWS = Array.from({ length: 22 }, (_, i) => `row ${i + 1} has text;`);
+  const TALL = ROWS.join("\n");
+
+  test("an answer so tall its own `❯` row scrolled off still lands (the visible tail is the end of the answer)", () => {
+    const pane = readFileSync(path.join(import.meta.dir, "fixtures/askuserquestion/v337_type_scrolled.txt"), "utf8");
+    const answer = ROWS.slice(0, 22).join("\n") + "\nrow 2\nEND";
+    expect(paneShowsTypedAnswer(pane, answer)).toBe(true);
+    // ...but not an unrelated answer.
+    expect(paneShowsTypedAnswer(pane, "something else entirely")).toBe(false);
+  });
+
+  test("a multiple-choice answer with the typed text above the `Submit` row lands", () => {
+    const pane = readFileSync(path.join(import.meta.dir, "fixtures/askuserquestion/v337_type_multi.txt"), "utf8");
+    const answer = "extra thin w00-abcdef w01-abcdef w02-abcdef w03-abcdef w04-abcdef w05-abcdef w06-abcdef w07-abcdef";
+    expect(paneShowsTypedAnswer(pane, answer)).toBe(true);
+    expect(paneShowsTypedAnswer(pane, "unrelated words that never appear")).toBe(false);
+  });
+
+  test("a multi-line answer echoed across continuation rows lands; an empty focused Type row never does", () => {
+    const pane = "Pick\n  3. green\n❯ 4. first line\n     second line\n  5. Chat about this\n\nEnter to select · Esc to cancel\n";
+    expect(paneShowsTypedAnswer(pane, "first line\nsecond line")).toBe(true);
+    expect(paneShowsTypedAnswer(TALL, TALL)).toBe(false); // no Chat row, no echo
+    expect(paneShowsTypedAnswer("❯ 4. Type something.\n  5. Chat about this\n", "Type something.")).toBe(false);
   });
 });
 
@@ -832,5 +863,361 @@ describe("dismissAskModalForMessage — screens that are still a modal on 2.1.33
     const fake = makeScriptedTmux([{ minEsc: 0, pane: askFx("v337_notes_text") }, { minEsc: 2, pane: CLEAN }]);
     expect(await withScripted(fake, (taskId) => dismissAskModalForMessage(taskId))).toBe(true);
     expect(fake.sendKeys()).toEqual([["Escape"], ["Escape"]]);
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// driveAskAnswers — notes (2.1.337). A small stateful fake of claude's preview
+// layout: the notes row is closed / open-empty / holding text, `n` opens it,
+// typed text and pastes land in it only while it is open, `Ctrl+U` clears it,
+// `Escape` leaves it (and, pressed with the field closed, DECLINES the whole
+// question), `Enter` advances. Every key the driver sends is logged, along with
+// the field's state when an `Escape` arrived.
+// ────────────────────────────────────────────────────────────────────────────
+
+interface NotesSimOpts {
+  /** Text already sitting in the notes field (left over from the terminal). */
+  leftover?: string;
+  /** No notes row at all (an ordinary layout / an older claude). */
+  noNotesRow?: boolean;
+  /** Typed and pasted text never reaches the field. */
+  dropText?: boolean;
+  /** `Enter` is swallowed: the modal never moves on. */
+  swallowEnter?: boolean;
+  /** After an `Escape` the pane keeps showing the empty placeholder (a slow repaint). */
+  staleEscape?: boolean;
+  /** Number of options (cursor rows). */
+  options?: number;
+  /** From the Nth `Enter` on, the pane is the review screen; one more Enter closes. */
+  reviewAt?: number;
+  /** After the first `Enter`, the next question is an ordinary one with a Type row. */
+  q2Type?: boolean;
+}
+
+interface NotesSim {
+  dir: string;
+  calls(): string[][];
+  state(): { focused: boolean; text: string; gone: boolean; enters: number; esc: number; cursor: number; typed: string };
+  escapes(): Array<{ focused: boolean; text: string }>;
+  /** Every `send-keys` argv after `-t <session>`, flattened to the key list. */
+  keys(): string[];
+}
+
+function makeNotesSim(opts: NotesSimOpts = {}): NotesSim {
+  const dir = mkdtempSync(path.join(tmpdir(), "agetor-notes-sim-"));
+  scratchDirs.push(dir);
+  const logPath = path.join(dir, "log.jsonl");
+  const statePath = path.join(dir, "state.json");
+  const escPath = path.join(dir, "esc.jsonl");
+  writeFileSync(statePath, JSON.stringify({ focused: false, text: opts.leftover ?? "", gone: false, enters: 0, esc: 0, buf: "", cursor: 0, typed: "" }));
+  const script = `#!${process.execPath}
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+const cfg = ${JSON.stringify(opts)};
+const raw = process.argv.slice(2);
+const a = raw[0] === "-L" ? raw.slice(2) : raw;
+appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(a) + "\\n");
+const st = JSON.parse(readFileSync(${JSON.stringify(statePath)}, "utf8"));
+const nOpts = cfg.options ?? 3;
+const cmd = a[0];
+const q2 = cfg.q2Type && st.enters >= 1 && !st.gone;
+if (cmd === "load-buffer") st.buf = readFileSync(0, "utf8");
+else if (cmd === "paste-buffer") {
+  if (q2) st.typed += st.buf;
+  else if (st.focused && !cfg.dropText) st.text += st.buf;
+} else if (cmd === "send-keys") {
+  const rest = a.slice(3);
+  const last = rest[rest.length - 1];
+  if (rest.includes("-l")) {
+    const t = last.replace(/\\\\;$/, ";");
+    if (q2) st.typed += t;
+    else if (st.focused && !cfg.dropText) st.text += t;
+  } else if (rest.includes("C-u")) { if (st.focused) st.text = ""; }
+  else if (last === "n") { if (!st.focused) st.focused = true; else st.text += "n"; }
+  else if (last === "Down") st.cursor = (st.cursor + 1) % (nOpts + 1);
+  else if (last === "Up") st.cursor = (st.cursor + nOpts) % (nOpts + 1);
+  else if (last === "Escape") {
+    appendFileSync(${JSON.stringify(escPath)}, JSON.stringify({ focused: st.focused, text: st.text }) + "\\n");
+    st.esc++;
+    if (st.focused) st.focused = false; else st.gone = true;
+  } else if (last === "Enter" && !cfg.swallowEnter) {
+    st.enters++;
+    if (cfg.reviewAt === undefined || st.enters > cfg.reviewAt) st.gone = true;
+    else { st.focused = false; st.text = ""; st.cursor = 0; }
+  }
+}
+writeFileSync(${JSON.stringify(statePath)}, JSON.stringify(st));
+if (cmd === "capture-pane") {
+  const rule = "─".repeat(80);
+  let pane = "";
+  if (st.gone) pane = "❯ \\n";
+  else if (cfg.reviewAt !== undefined && st.enters >= cfg.reviewAt) {
+    pane = [rule, "Review your answers", "", " ● Q?", "   → A", "", "❯ 1. Submit answers", "  2. Cancel"].join("\\n");
+  } else if (q2) {
+    const echo = st.typed === "" ? "Type something." : st.typed.split("\\n").join("\\n     ");
+    pane = [rule, " ☐ Pick", "", "Pick one", "", "  1. A", "  2. B", "❯ 3. " + echo, "  4. Chat about this", rule, "", "Enter to select · ↑/↓ to navigate · Esc to cancel"].join("\\n");
+  } else {
+    const rows = [rule, " ☐ Layout", "", "Which layout do you prefer?", ""];
+    for (let i = 0; i < nOpts; i++) rows.push((st.cursor === i ? "❯ " : "  ") + (i + 1) + ". Option" + (i + 1) + "                      ┌────────────────────┐");
+    rows.push("                                  └────────────────────┘", "");
+    if (!cfg.noNotesRow) {
+      const state = cfg.staleEscape && st.esc >= 1 ? "empty" : st.text !== "" ? "text" : st.focused ? "empty" : "closed";
+      if (state === "closed") rows.push("                                  Notes: press n to add notes");
+      else if (state === "empty") rows.push("                                  Notes: Add notes on this design…");
+      else {
+        const lines = st.text.split("\\n");
+        rows.push("                                  Notes: " + lines[0]);
+        for (const l of lines.slice(1)) rows.push("                                         " + l);
+      }
+    }
+    rows.push("", rule, "  Chat about this", "");
+    rows.push(cfg.noNotesRow ? "Enter to select · ↑/↓ to navigate · Esc to cancel" : "Enter to select · ↑/↓ to navigate · n to add notes · ctrl+g to edit in Vim · Esc");
+    if (!cfg.noNotesRow) rows.push("to cancel");
+    pane = rows.join("\\n");
+  }
+  process.stdout.write(pane);
+}
+`;
+  const binPath = path.join(dir, "tmux");
+  writeFileSync(binPath, script);
+  chmodSync(binPath, 0o755);
+  const calls = (): string[][] => {
+    if (!existsSync(logPath)) return [];
+    return readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]);
+  };
+  return {
+    dir,
+    calls,
+    state: () => JSON.parse(readFileSync(statePath, "utf8")),
+    escapes: () => (existsSync(escPath) ? readFileSync(escPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []),
+    keys: () =>
+      calls()
+        .filter((c) => c[0] === "send-keys")
+        .map((c) => c.slice(3))
+        .map((r) => (r.includes("-l") ? "-l:" + r[r.length - 1] : r.includes("C-u") ? "C-u" : r[r.length - 1]!)),
+  };
+}
+
+async function withSim<T>(sim: NotesSim, fn: (taskId: string) => Promise<T>): Promise<T> {
+  const prevBin = process.env.AGETOR_TMUX_BIN;
+  process.env.AGETOR_TMUX_BIN = path.join(sim.dir, "tmux");
+  const taskId = `notes-${Math.random().toString(36).slice(2, 10)}`;
+  const state = __forTest.installSession(taskId, path.join(sim.dir, "s.jsonl"));
+  state.lastChunk = () => {};
+  try {
+    return await fn(taskId);
+  } finally {
+    __forTest.uninstallSession(taskId);
+    if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
+    else process.env.AGETOR_TMUX_BIN = prevBin;
+  }
+}
+
+const noteStep = (text: string | null): DriveStep => ({ type: "note", text });
+const FLAT = (...steps: DriveStep[]) => ({ steps, confirmsReview: false });
+
+describe("driveAskAnswers — the notes step (driver cells)", () => {
+  test("closed field + text: n, wait for the open field, type, wait for the text, Enter", async () => {
+    const sim = makeNotesSim();
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT("Down", noteStep("use a darker shade"), "Enter"))).toBe(true);
+    });
+    expect(sim.keys()).toEqual(["Down", "n", "-l:use a darker shade", "Enter"]);
+    expect(sim.escapes()).toEqual([]);
+  });
+
+  test("open empty field + text: no `n`, the text goes straight in", async () => {
+    const sim = makeNotesSim();
+    await withSim(sim, async (id) => {
+      // `n` first by hand (the field is open when the step starts).
+      expect(await driveAskAnswers(id, FLAT("Down", noteStep("a"), "Enter"))).toBe(true);
+    });
+    // Starting closed, the first `n` is the driver's; now start open instead.
+    const open = makeNotesSim();
+    writeFileSync(path.join(open.dir, "state.json"), JSON.stringify({ ...open.state(), focused: true }));
+    await withSim(open, async (id) => {
+      expect(await driveAskAnswers(id, FLAT(noteStep("hello"), "Enter"))).toBe(true);
+    });
+    expect(open.keys()).toEqual(["-l:hello", "Enter"]);
+  });
+
+  test("closed field + no note: continue, no key besides the plan's own", async () => {
+    const sim = makeNotesSim();
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT("Down", noteStep(null), "Enter"))).toBe(true);
+    });
+    expect(sim.keys()).toEqual(["Down", "Enter"]);
+  });
+
+  test("open empty field + no note: one Escape (sent only while the empty placeholder shows), then continue", async () => {
+    const sim = makeNotesSim();
+    writeFileSync(path.join(sim.dir, "state.json"), JSON.stringify({ ...sim.state(), focused: true }));
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT(noteStep(null), "Enter"))).toBe(true);
+    });
+    expect(sim.keys()).toEqual(["Escape", "Enter"]);
+    expect(sim.escapes()).toEqual([{ focused: true, text: "" }]);
+  });
+
+  test("leftover text + no note: n, clear, Escape, then the pick — the leftover is gone before Enter", async () => {
+    const sim = makeNotesSim({ leftover: "left over\nfrom the terminal" });
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT("Down", noteStep(null), "Enter"))).toBe(true);
+    });
+    const keys = sim.keys();
+    expect(keys.slice(0, 2)).toEqual(["Down", "n"]);
+    expect(keys.slice(2, -2).every((k) => k === "C-u")).toBe(true);
+    expect(keys.slice(-2)).toEqual(["Escape", "Enter"]);
+    expect(sim.escapes()).toEqual([{ focused: true, text: "" }]);
+  });
+
+  test("a pane that still reads empty after the Escape never earns a second Escape (it would decline the question)", async () => {
+    const sim = makeNotesSim({ leftover: "old", staleEscape: true });
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT("Down", noteStep(null), "Enter"))).toBe("notes-abort");
+    });
+    expect(sim.state().esc).toBe(1);
+    expect(sim.state().gone).toBe(false);
+  });
+
+  test("leftover text + a note: n, clear, type the note (not appended to the leftover), Enter", async () => {
+    const sim = makeNotesSim({ leftover: "old" });
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT(noteStep("fresh"), "Enter"))).toBe(true);
+    });
+    const keys = sim.keys();
+    expect(keys[0]).toBe("n");
+    expect(keys.slice(-2)).toEqual(["-l:fresh", "Enter"]);
+    expect(keys.includes("C-u")).toBe(true);
+    expect(sim.state().text).toBe("fresh");
+  });
+
+  test("no notes row + a note: notes-abort; no n, text or Enter, and the first question's cursor goes back to option 1", async () => {
+    const sim = makeNotesSim({ noNotesRow: true });
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT("Down", noteStep("x"), "Enter"))).toBe("notes-abort");
+    });
+    const keys = sim.keys();
+    expect(keys).not.toContain("n");
+    expect(keys).not.toContain("Enter");
+    expect(keys).not.toContain("Escape");
+    expect(keys.some((k) => k.startsWith("-l"))).toBe(false);
+    expect(keys[0]).toBe("Down");
+    // Only navigation after that: the collector registers a card from option 1.
+    expect(keys.slice(1).every((k) => k === "Up" || k === "Down")).toBe(true);
+    expect(sim.state().gone).toBe(false);
+  });
+
+  test("no notes row + no note (an older claude): continue as before", async () => {
+    const sim = makeNotesSim({ noNotesRow: true });
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT("Down", noteStep(null), "Enter"))).toBe(true);
+    });
+    expect(sim.keys()).toEqual(["Down", "Enter"]);
+  });
+
+  test("a note that never lands: cleaned up, notes-abort, no Enter; first question → the cursor ends on option 1", async () => {
+    const sim = makeNotesSim({ dropText: true });
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT("Down", "Down", noteStep("lost"), "Enter"))).toBe("notes-abort");
+    });
+    const keys = sim.keys();
+    expect(keys.includes("Enter")).toBe(false);
+    // n opened it, the text was sent, then cleanup: one Escape at the empty placeholder, then Up × 2.
+    expect(keys.slice(0, 4)).toEqual(["Down", "Down", "n", "-l:lost"]);
+    expect(keys.filter((k) => k === "Escape")).toHaveLength(1);
+    expect(keys.slice(-2)).toEqual(["Up", "Up"]);
+    expect(sim.state()).toMatchObject({ focused: false, text: "", cursor: 0, gone: false });
+    for (const e of sim.escapes()) expect(e).toEqual({ focused: true, text: "" });
+  }, 30_000);
+
+  test("a note that never lands on the SECOND question: cleaned up, but no Up or Left is sent", async () => {
+    const sim = makeNotesSim({ dropText: true, reviewAt: 2 });
+    await withSim(sim, async (id) => {
+      const plan = { steps: ["Enter", "Down", noteStep("lost"), "Enter", "Enter"] as DriveStep[], confirmsReview: true };
+      expect(await driveAskAnswers(id, plan)).toBe("notes-abort");
+    });
+    const keys = sim.keys();
+    expect(keys.includes("Up") || keys.includes("Left")).toBe(false);
+    expect(keys.filter((k) => k === "Escape")).toHaveLength(1);
+    expect(keys.filter((k) => k === "Enter")).toHaveLength(1); // only the first question's Enter
+  }, 30_000);
+
+  test("a swallowed final Enter after a note: false, and the field was cleaned up afterwards", async () => {
+    const sim = makeNotesSim({ swallowEnter: true });
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT("Down", noteStep("typed"), "Enter"))).toBe(false);
+    });
+    const keys = sim.keys();
+    expect(keys.slice(0, 3)).toEqual(["Down", "n", "-l:typed"]);
+    expect(keys.includes("C-u")).toBe(true);
+    expect(keys.filter((k) => k === "Escape")).toHaveLength(1);
+    expect(sim.state()).toMatchObject({ focused: false, text: "" });
+    for (const e of sim.escapes()) expect(e).toEqual({ focused: true, text: "" });
+  }, 30_000);
+
+  test("an Escape is never recorded while the field holds text or is closed (it would decline the question)", async () => {
+    for (const opts of [{ leftover: "x" }, { dropText: true }, {}]) {
+      const sim = makeNotesSim(opts);
+      await withSim(sim, (id) => driveAskAnswers(id, FLAT(noteStep(opts.dropText ? "t" : null), "Enter")));
+      for (const e of sim.escapes()) expect(e).toEqual({ focused: true, text: "" });
+      expect(sim.state().gone === true && sim.state().esc > 0 && sim.escapes().length === 0).toBe(false);
+    }
+  }, 60_000);
+
+  test("a single-line note ending in `;` survives (sent as `\;`)", async () => {
+    const sim = makeNotesSim();
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT(noteStep("all done;"), "Enter"))).toBe(true);
+    });
+    expect(sim.keys()).toEqual(["n", "-l:all done\\;", "Enter"]);
+    expect(sim.state().text).toBe("all done;");
+  });
+
+  test("a multi-line note is one bracketed paste (load-buffer on stdin, paste-buffer -p -r -d), never C-j keystrokes", async () => {
+    const sim = makeNotesSim();
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT(noteStep("line one\nline two;\n\nafter a blank line"), "Enter"))).toBe(true);
+    });
+    const calls = sim.calls();
+    const load = calls.find((c) => c[0] === "load-buffer")!;
+    expect(load.slice(0, 3)).toEqual(["load-buffer", "-b", expect.stringContaining("agetor-ask-")]);
+    expect(load[load.length - 1]).toBe("-");
+    const paste = calls.find((c) => c[0] === "paste-buffer")!;
+    expect(paste.slice(0, 4)).toEqual(["paste-buffer", "-p", "-r", "-d"]);
+    expect(sim.keys().includes("-l:line one")).toBe(false);
+    expect(sim.keys().some((k) => k === "C-j")).toBe(false);
+    expect(sim.state().text).toBe("line one\nline two;\n\nafter a blank line");
+  });
+});
+
+describe("driveAskAnswers — typed text with line breaks and the two-question order", () => {
+  test("a multi-line typed answer is pasted into the Type row and the echo check accepts it", async () => {
+    const fake = makeFakeTmux({ emptyPaneOnEnter: true });
+    fake.setPane(TYPE_ROW_PANE);
+    // The fake never repaints on a paste; script the echo with a pane that already shows both rows.
+    const fakeBin = path.join(path.dirname(fake.logPath), "tmux");
+    const original = readFileSync(fakeBin, "utf8");
+    const echoed = "Pick a colour\n  3. green\n❯ 4. first line\n     second line\n  5. Chat about this\n\nEnter to select · Esc to cancel\n";
+    writeFileSync(fakeBin, original.replace('appendFileSync(', `if (argv.includes("paste-buffer")) writeFileSync(${JSON.stringify(fake.panePath)}, ${JSON.stringify(echoed)});\nappendFileSync(`));
+    await withDrive(fake, async ({ taskId }) => {
+      const ok = await driveAskAnswers(taskId, FLAT("Down", "Down", "Down", { type: "text", text: "first line\nsecond line" }, "Enter"));
+      expect(ok).toBe(true);
+      expect(fake.calls().some((a) => a[0] === "paste-buffer" && a.includes("-p") && a.includes("-r") && a.includes("-d"))).toBe(true);
+      expect(fake.calls().some((a) => a[0] === "send-keys" && a.includes("-l"))).toBe(false);
+    });
+  });
+
+  test("a preview question with a note, then an ordinary one with a note: exact key order, one review Enter", async () => {
+    const sim = makeNotesSim({ q2Type: true, reviewAt: 2 });
+    await withSim(sim, async (id) => {
+      // Q2's Type row sits after two options; the sim's Q2 pane shows it focused.
+      const plan = {
+        steps: ["Down", noteStep("n1"), "Enter", "Down", "Down", { type: "text", text: "B. Notes: n2" }, "Enter", "Enter"] as DriveStep[],
+        confirmsReview: true,
+      };
+      expect(await driveAskAnswers(id, plan)).toBe(true);
+    });
+    expect(sim.keys()).toEqual(["Down", "n", "-l:n1", "Enter", "Down", "Down", "-l:B. Notes: n2", "Enter", "Enter"]);
+    expect(sim.state().enters).toBe(3);
   });
 });

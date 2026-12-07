@@ -12,6 +12,7 @@ import {
   parseAskModal,
   parseModalPane,
   planAskAnswers,
+  readNotesField,
   stripPreviewColumn,
   type AskAnswer,
   type AskQuestionSpec,
@@ -438,24 +439,23 @@ describe("planAskAnswers — message fallbacks", () => {
     { question: "Which color?", multiSelect: false, options: ["Red", "Green", "Blue"] },
   ];
 
-  // Plan change (2.1.284): a typed custom answer is DRIVEN through the native
-  // "Type something" row, so these two no longer fall back. What still falls
-  // back for custom text is the untypeable cases (multi-line / over-long).
-  test("multi-line custom answer falls back to message mode", () => {
+  // A typed custom answer is DRIVEN through the native "Type something" row
+  // (2.1.284), line breaks included (2.1.337 notes work). What still falls back
+  // for custom text is the untypeable cases (control characters / over-long).
+  test("multi-line custom answer is driven: line breaks are allowed", () => {
     const plan = planAskAnswers(specs, [{ selected: [], custom: "Magenta\nor pink" }]);
-    expect(plan.mode).toBe("message");
-    if (plan.mode === "message") {
-      expect(plan.reason).toBe("multiline-custom");
-      expect(plan.text).toContain("Magenta");
-      expect(plan.text).toContain("Which color?");
-    }
+    expect(plan).toEqual({
+      mode: "drive",
+      steps: ["Down", "Down", "Down", { type: "text", text: "Magenta\nor pink" }, "Enter"],
+      confirmsReview: false,
+    });
   });
 
-  test("custom text alongside a pick: the typed text wins and is driven", () => {
+  test("custom text alongside a pick is a note: one answer, `Red. Notes: …`", () => {
     const plan = planAskAnswers(specs, [{ selected: ["Red"], custom: "or maybe pink" }]);
     expect(plan).toEqual({
       mode: "drive",
-      steps: ["Down", "Down", "Down", { type: "text", text: "or maybe pink" }, "Enter"],
+      steps: ["Down", "Down", "Down", { type: "text", text: "Red. Notes: or maybe pink" }, "Enter"],
       confirmsReview: false,
     });
   });
@@ -917,8 +917,8 @@ describe("paneWrapRisk — long-token wrap and scrollback", () => {
   });
 });
 
-describe("formatAnswersMessage — single-select custom wins", () => {
-  test("single-select: only the custom text; multi-select keeps picks + custom", () => {
+describe("formatAnswersMessage — single-select pick + text", () => {
+  test("single-select: the option plus its note; multi-select keeps picks + custom", () => {
     const specs: AskQuestionSpec[] = [
       { question: "Color?", multiSelect: false, options: ["Red", "Blue"] },
       { question: "Toppings?", multiSelect: true, options: ["Ham", "Olives"] },
@@ -927,7 +927,12 @@ describe("formatAnswersMessage — single-select custom wins", () => {
       { selected: ["Red"], custom: "purple" },
       { selected: ["Ham"], custom: "peppers" },
     ]);
-    expect(msg).toBe('Here are my answers: "Color?"="purple", "Toppings?"="Ham, peppers".');
+    expect(msg).toBe('Here are my answers: "Color?"="Red. Notes: purple", "Toppings?"="Ham, peppers".');
+    // Text alone is still the custom answer; the join keeps a note's own line breaks.
+    expect(formatAnswersMessage(specs.slice(0, 1), [{ selected: [], custom: "purple" }]))
+      .toBe('Here are my answers: "Color?"="purple".');
+    expect(formatAnswersMessage(specs.slice(0, 1), [{ selected: ["Blue"], custom: "a\r\nb" }]))
+      .toBe('Here are my answers: "Color?"="Blue. Notes: a\nb".');
   });
 });
 
@@ -947,9 +952,9 @@ describe("planAskAnswers — hasTypeRow and unsafe custom text", () => {
     }
   });
 
-  test("no Type row but a pick only → still driven; hasTypeRow true/undefined → typed", () => {
+  test("no Type row but a pick only → still driven (with a notes-field check); hasTypeRow true/undefined → typed", () => {
     expect(planAskAnswers([spec(false)], [{ selected: ["B"] }])).toEqual({
-      mode: "drive", steps: ["Down", "Enter"], confirmsReview: false,
+      mode: "drive", steps: ["Down", { type: "note", text: null }, "Enter"], confirmsReview: false,
     });
     for (const h of [true, undefined]) {
       const plan = planAskAnswers([spec(h)], [{ selected: [], custom: "purple" }]);
@@ -965,10 +970,11 @@ describe("planAskAnswers — hasTypeRow and unsafe custom text", () => {
     }
   });
 
-  test("a newline still reports multiline-custom (checked before unsafe-custom)", () => {
+  test("a line break is fine, but a tab beside it is still `unsafe-custom`", () => {
     const plan = planAskAnswers([spec()], [{ selected: [], custom: "a\nb\tc" }]);
     expect(plan.mode).toBe("message");
-    if (plan.mode === "message") expect(plan.reason).toBe("multiline-custom");
+    if (plan.mode === "message") expect(plan.reason).toBe("unsafe-custom");
+    expect(planAskAnswers([spec()], [{ selected: [], custom: "a\nb" }]).mode).toBe("drive");
   });
 });
 
@@ -988,19 +994,14 @@ describe("planAskAnswers — 2.1.284 typed custom answers", () => {
     });
   });
 
-  test("single flat question with a pick AND a custom answer: custom wins (same steps)", () => {
+  test("single flat question with a pick AND text: the option and its note in one typed answer", () => {
     const withPick = planAskAnswers(
       [single(["Red", "Blue", "Green"])],
       [{ selected: ["Blue"], custom: "purple" }],
     );
-    const customOnly = planAskAnswers(
-      [single(["Red", "Blue", "Green"])],
-      [{ selected: [], custom: "purple" }],
-    );
-    expect(withPick).toEqual(customOnly);
     expect(withPick).toEqual({
       mode: "drive",
-      steps: ["Down", "Down", "Down", { type: "text", text: "purple" }, "Enter"],
+      steps: ["Down", "Down", "Down", { type: "text", text: "Blue. Notes: purple" }, "Enter"],
       confirmsReview: false,
     });
   });
@@ -1052,10 +1053,13 @@ describe("planAskAnswers — 2.1.284 typed custom answers", () => {
     });
   });
 
-  test("custom text containing a newline → message mode, reason multiline-custom", () => {
+  test("custom text containing a newline is driven as one multi-line text step", () => {
     const plan = planAskAnswers([single(["A", "B"])], [{ selected: [], custom: "line one\nline two" }]);
-    expect(plan.mode).toBe("message");
-    if (plan.mode === "message") expect(plan.reason).toBe("multiline-custom");
+    expect(plan).toEqual({
+      mode: "drive",
+      steps: ["Down", "Down", { type: "text", text: "line one\nline two" }, "Enter"],
+      confirmsReview: false,
+    });
   });
 
   test("custom text over ASK_TYPED_ANSWER_MAX_CHARS → custom-too-long; exactly the max is driven", () => {
@@ -1155,5 +1159,194 @@ describe("Claude 2.1.337 screens (v337_* captures)", () => {
       v284_footer_wrapped: "question", v284_review: "review", v284_typed_single: null,
     };
     for (const [name, kind] of Object.entries(expected)) expect(detectAskModal(fx(name))).toBe(kind);
+  });
+});
+
+describe("readNotesField", () => {
+  test("the three states of the preview layout's notes row", () => {
+    expect(readNotesField(fx("v337_notes_closed"))).toEqual({ state: "closed" });
+    expect(readNotesField(fx("v337_notes_empty"))).toEqual({ state: "empty" });
+    expect(readNotesField(fx("v337_notes_text"))).toEqual({
+      state: "text",
+      text: "line one\nline two\n\nafter a blank line",
+    });
+  });
+
+  test("an ordinary layout (no notes row) and older panes read as null", () => {
+    expect(readNotesField(fx("single_select"))).toBeNull();
+    expect(readNotesField(fx("v284_footer_wrapped"))).toBeNull();
+    expect(readNotesField("")).toBeNull();
+  });
+
+  test("text typed in the field is read from the column after the label, ignoring the options at its left", () => {
+    const pane = [
+      "❯ 1. Sidebar                      ┌────────┐",
+      "  2. Topbar                       └────────┘",
+      "",
+      "                                  Notes: use a darker",
+      "  4. Fourth option                       shade please",
+      "",
+      "─".repeat(80),
+      "  Chat about this",
+    ].join("\n");
+    expect(readNotesField(pane)).toEqual({ state: "text", text: "use a darker\nshade please" });
+  });
+
+  test("a note that is literally the placeholder words still reads as that state (the field cannot tell)", () => {
+    const pane = "                                  Notes: Add notes on this design…\n" + "─".repeat(80);
+    expect(readNotesField(pane)).toEqual({ state: "empty" });
+  });
+
+  test("the lowest Notes row wins and the continuation stops at the next rule", () => {
+    const pane = [
+      "          Notes: older scrollback",
+      "                                  Notes: the real one",
+      "─".repeat(80),
+      "                                  not part of it",
+    ].join("\n");
+    expect(readNotesField(pane)).toEqual({ state: "text", text: "the real one" });
+  });
+});
+
+describe("planAskAnswers — notes with a pick (plan §3.2 planner table)", () => {
+  const ordinary = (options: string[] = ["Red", "Green", "Blue"], hasTypeRow?: boolean): AskQuestionSpec => ({
+    question: "Which color?", multiSelect: false, options, ...(hasTypeRow !== undefined ? { hasTypeRow } : {}),
+  });
+  const preview = (options: string[] = ["Red", "Green", "Blue"]): AskQuestionSpec => ({
+    question: "Which layout?", multiSelect: false, options, hasTypeRow: false,
+  });
+  const reasonOf = (plan: ReturnType<typeof planAskAnswers>): string | null => (plan.mode === "message" ? plan.reason : null);
+
+  test("row 1: an unknown label, or more than one pick, falls back before any text is typed", () => {
+    expect(reasonOf(planAskAnswers([ordinary()], [{ selected: ["Pink"], custom: "x" }]))).toBe("unknown-option");
+    expect(reasonOf(planAskAnswers([ordinary()], [{ selected: ["Red", "Blue"], custom: "x" }]))).toBe("unknown-option");
+    expect(reasonOf(planAskAnswers([preview()], [{ selected: ["Pink"], custom: "x" }]))).toBe("unknown-option");
+  });
+
+  test("row 2: no pick and no text → empty-answer (blank text counts as none)", () => {
+    expect(reasonOf(planAskAnswers([ordinary()], [{ selected: [] }]))).toBe("empty-answer");
+    expect(reasonOf(planAskAnswers([ordinary()], [{ selected: [], custom: " \n " }]))).toBe("empty-answer");
+    expect(reasonOf(planAskAnswers([preview()], [{ selected: [] }]))).toBe("empty-answer");
+  });
+
+  test("row 3: control characters other than a line break → unsafe-custom, in the note and in the option label", () => {
+    expect(reasonOf(planAskAnswers([ordinary()], [{ selected: ["Red"], custom: "a\tb" }]))).toBe("unsafe-custom");
+    expect(reasonOf(planAskAnswers([preview()], [{ selected: ["Red"], custom: "a\u001bb" }]))).toBe("unsafe-custom");
+    // The label is part of the typed text in the ordinary layout…
+    expect(reasonOf(planAskAnswers([ordinary(["Re\td", "Blue"])], [{ selected: ["Re\td"], custom: "x" }]))).toBe("unsafe-custom");
+    // …but not in the preview layout, where only the note is typed.
+    expect(planAskAnswers([preview(["Re\td", "Blue"])], [{ selected: ["Re\td"], custom: "x" }]).mode).toBe("drive");
+  });
+
+  test("row 4: text alone for a question with no Type row → no-type-row", () => {
+    expect(reasonOf(planAskAnswers([preview()], [{ selected: [], custom: "x" }]))).toBe("no-type-row");
+  });
+
+  test("row 5: pick + note in the preview layout → moves, {note}, Enter; option 1 needs Down, Up first", () => {
+    expect(planAskAnswers([preview()], [{ selected: ["Blue"], custom: "darker" }])).toEqual({
+      mode: "drive", steps: ["Down", "Down", { type: "note", text: "darker" }, "Enter"], confirmsReview: false,
+    });
+    expect(planAskAnswers([preview()], [{ selected: ["Red"], custom: "darker" }])).toEqual({
+      mode: "drive", steps: ["Down", "Up", { type: "note", text: "darker" }, "Enter"], confirmsReview: false,
+    });
+  });
+
+  test("row 5: the note alone is limited to 400 characters in the preview layout", () => {
+    const fits = planAskAnswers([preview(["A", "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"])], [{ selected: ["B".repeat(56)], custom: "x".repeat(400) }]);
+    expect(fits.mode).toBe("drive");
+    expect(reasonOf(planAskAnswers([preview()], [{ selected: ["Red"], custom: "x".repeat(401) }]))).toBe("custom-too-long");
+  });
+
+  test("row 5: a multi-line note keeps its line breaks (CRLF and CR become LF) and is trimmed", () => {
+    const plan = planAskAnswers([preview()], [{ selected: ["Green"], custom: "  one\r\ntwo\rthree \n" }]);
+    expect(plan).toEqual({
+      mode: "drive", steps: ["Down", { type: "note", text: "one\ntwo\nthree" }, "Enter"], confirmsReview: false,
+    });
+  });
+
+  test("row 6: a plain pick in the preview layout still emits {note: null} so leftover text is caught", () => {
+    expect(planAskAnswers([preview()], [{ selected: ["Green"] }])).toEqual({
+      mode: "drive", steps: ["Down", { type: "note", text: null }, "Enter"], confirmsReview: false,
+    });
+    expect(planAskAnswers([preview()], [{ selected: ["Red"] }])).toEqual({
+      mode: "drive", steps: [{ type: "note", text: null }, "Enter"], confirmsReview: false,
+    });
+  });
+
+  test("row 7: pick + note in the ordinary layout is ONE typed answer, `Option. Notes: note`", () => {
+    expect(planAskAnswers([ordinary()], [{ selected: ["Green"], custom: "darker" }])).toEqual({
+      mode: "drive",
+      steps: ["Down", "Down", "Down", { type: "text", text: "Green. Notes: darker" }, "Enter"],
+      confirmsReview: false,
+    });
+    // hasTypeRow true and undefined are the same layout.
+    expect(planAskAnswers([ordinary(undefined, true)], [{ selected: ["Green"], custom: "darker" }])).toEqual(
+      planAskAnswers([ordinary()], [{ selected: ["Green"], custom: "darker" }]),
+    );
+  });
+
+  test("row 7: the 400-character limit covers the option, `. Notes: ` and the note together", () => {
+    const label = "Red";
+    const room = ASK_TYPED_ANSWER_MAX_CHARS - `${label}. Notes: `.length;
+    expect(planAskAnswers([ordinary()], [{ selected: [label], custom: "x".repeat(room) }]).mode).toBe("drive");
+    const over = planAskAnswers([ordinary()], [{ selected: [label], custom: "x".repeat(room + 1) }]);
+    expect(reasonOf(over)).toBe("custom-too-long");
+    if (over.mode === "message") expect(over.text).toContain("Red. Notes: " + "x".repeat(room + 1)); // the fallback carries option AND note
+  });
+
+  test("row 7: a label that ends in punctuation gets no extra period", () => {
+    const plan = planAskAnswers([ordinary(["Use Redis?", "No"])], [{ selected: ["Use Redis?"], custom: "x" }]);
+    expect(plan.mode === "drive" && plan.steps.find((st) => typeof st === "object")).toEqual({ type: "text", text: "Use Redis? Notes: x" });
+  });
+
+  test("row 8: text alone in the ordinary layout is a custom answer, line breaks allowed", () => {
+    expect(planAskAnswers([ordinary()], [{ selected: [], custom: "a\nb" }])).toEqual({
+      mode: "drive", steps: ["Down", "Down", "Down", { type: "text", text: "a\nb" }, "Enter"], confirmsReview: false,
+    });
+    expect(reasonOf(planAskAnswers([ordinary()], [{ selected: [], custom: "x".repeat(401) }]))).toBe("custom-too-long");
+  });
+
+  test("row 9: a plain pick in the ordinary layout is unchanged", () => {
+    expect(planAskAnswers([ordinary()], [{ selected: ["Blue"] }])).toEqual({
+      mode: "drive", steps: ["Down", "Down", "Enter"], confirmsReview: false,
+    });
+  });
+
+  test("multiple choice: the text is one more item, never prefixed with `Notes:`, line breaks allowed", () => {
+    const multi: AskQuestionSpec = { question: "Toppings?", multiSelect: true, options: ["Ham", "Egg"] };
+    const plan = planAskAnswers([multi], [{ selected: ["Ham", "Egg"], custom: "no\nonions" }]);
+    expect(plan).toEqual({
+      mode: "drive",
+      steps: ["Enter", "Down", "Enter", "Down", { type: "text", text: "no\nonions" }, "Down", "Enter", "Enter"],
+      confirmsReview: true,
+    });
+    expect(JSON.stringify(plan)).not.toContain("Notes:");
+    expect(formatAnswersMessage([multi], [{ selected: ["Ham"], custom: "no\nonions" }])).toBe(
+      'Here are my answers: "Toppings?"="Ham, no\nonions".',
+    );
+  });
+
+  test("two questions: a preview note then an ordinary note end on exactly one review Enter", () => {
+    const plan = planAskAnswers(
+      [preview(), ordinary(["A", "B"])],
+      [{ selected: ["Green"], custom: "n1" }, { selected: ["B"], custom: "n2" }],
+    );
+    expect(plan).toEqual({
+      mode: "drive",
+      steps: [
+        "Down", { type: "note", text: "n1" }, "Enter",
+        "Down", "Down", { type: "text", text: "B. Notes: n2" }, "Enter",
+        "Enter",
+      ],
+      confirmsReview: true,
+    });
+  });
+
+  test("the message fallback names the option and the note (formatAnswersMessage)", () => {
+    const plan = planAskAnswers([preview()], [{ selected: [], custom: "x" }]);
+    expect(plan.mode === "message" && plan.text).toBe('Here are my answers: "Which layout?"="x".');
+    expect(formatAnswersMessage([preview()], [{ selected: ["Red"], custom: "darker" }])).toBe(
+      'Here are my answers: "Which layout?"="Red. Notes: darker".',
+    );
   });
 });

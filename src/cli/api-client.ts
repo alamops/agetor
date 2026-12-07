@@ -155,6 +155,19 @@ export class ApiError extends Error {
   }
 }
 
+/** The answer route's reply for a question card (`POST /ask-questions/:id/answer`).
+ *  On `ok: false` the core says why in `reason`; `withheld` + `savedToBacklog`
+ *  mean nothing was sent and the answer text is saved in the Messages tray.
+ *  `delivery` says whether keys were driven or a follow-up message was sent. */
+export interface AnswerAskQuestionsResult {
+  ok: boolean;
+  error?: string;
+  withheld?: boolean;
+  savedToBacklog?: boolean;
+  reason?: string;
+  delivery?: "drive" | "message";
+}
+
 export interface ClaudeSessionSummary {
   sessionId: string;
   cwd: string;
@@ -426,11 +439,13 @@ export class AgetorClient {
     return this.req("GET", `/tasks/${encodeURIComponent(taskId)}/interactions/pending`);
   }
   /** `{ skip: true }` skips the card. `message` is the reason an OpenCode
-   *  skip may carry (the core refuses it elsewhere); omitted ⇒ none. */
+   *  skip may carry (the core refuses it elsewhere); omitted ⇒ none.
+   *  A single-choice answer may carry `{ selected, custom }` together: the core
+   *  joins them as the option plus a note. */
   answerAskQuestions(
     id: string,
     answers: AskQuestionsAnswer["answers"] | { skip: true; message?: string },
-  ): Promise<{ ok: boolean; error?: string }> {
+  ): Promise<AnswerAskQuestionsResult> {
     if (!Array.isArray(answers)) {
       return this.req("POST", `/ask-questions/${encodeURIComponent(id)}/answer`, {
         skip: true,

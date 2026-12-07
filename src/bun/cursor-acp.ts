@@ -116,12 +116,14 @@ export function cursorAskRpcResult(answer: CursorAskAnswer): Record<string, unkn
         answers: answer.answers.map((a) => ({
           questionId: a.questionId,
           selectedOptionIds: a.selectedOptionIds,
-          ...(a.freeformText !== undefined ? { freeformText: a.freeformText } : {}),
         })),
       },
     };
   }
-  if (answer.outcome === "skipped") return { outcome: { outcome: "skipped" } };
+  if (answer.outcome === "skipped") {
+    // `reason` is present only when the user typed text; Cursor surfaces it as the rejection text.
+    return { outcome: { outcome: "skipped", ...(answer.reason !== undefined ? { reason: answer.reason } : {}) } };
+  }
   return { outcome: { outcome: "cancelled" } };
 }
 
@@ -301,6 +303,7 @@ function pinnedAsk(toolCallId: string, title: string, questions: unknown[]): str
 
 function fakeAskResultContent(answer: CursorAskAnswer): unknown {
   if (answer.outcome === "answered") return { answered: true, answers: answer.answers };
+  if (answer.outcome === "skipped" && answer.reason !== undefined) return { skipped: true, reason: answer.reason };
   return answer.outcome;
 }
 

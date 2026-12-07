@@ -95,6 +95,18 @@ test("typed text is sent under the field's other key", async () => {
   expect(await a.answer).toEqual({ action: "accept", content: { q1: ["1"], q2_other: "teal" } });
 });
 
+test("a single choice with a pick and a note is `<q>_other: Option. Notes: note` with no `<q>`; a multiple choice keeps its picks", async () => {
+  const a = await card("t-agy-note");
+  const res = await post(a.id, {
+    answers: [{ selected: ["Red"], selectedOptionIds: ["1"], custom: "dark" }, { selected: ["Blue"], selectedOptionIds: ["2"], custom: "  use it  " }],
+  });
+  expect(res.status).toBe(200);
+  expect(await a.answer).toEqual({
+    action: "accept",
+    content: { q1: ["1"], q1_other: "dark", q2_other: "Blue. Notes: use it" },
+  });
+});
+
 test("skip resolves cancel", async () => {
   const a = await card("t-agy-skip");
   const res = await post(a.id, { skip: true });

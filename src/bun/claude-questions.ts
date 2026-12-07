@@ -101,14 +101,15 @@
  *      on that row would UN-check it — so the advance goes Down onto the real
  *      `Next`/`Submit` row and Enter there;
  *    - Enter on an EMPTY Type row declines the whole modal — never send it.
- * A custom answer that can't be typed safely (multi-line, containing control
- * characters, over `ASK_TYPED_ANSWER_MAX_CHARS`, or for a question with no Type
+ * A custom answer that can't be typed safely (containing control characters other
+ * than a line break, over `ASK_TYPED_ANSWER_MAX_CHARS`, or for a question with no Type
  * row — the preview layout, where typed characters would be hotkeys) falls back
  * to `mode: "message"`: Esc to dismiss the modal, then send the formatted answer
  * as a normal follow-up.
  */
 
 import { createHash } from "node:crypto";
+import { joinAnswerNote } from "../shared/answer-note.ts";
 import type { AskQuestion } from "./interactions.ts";
 
 /** A tmux key name we send via `send-keys` (no `-l`, so these are keys). */
@@ -133,18 +134,25 @@ export interface AskQuestionSpec {
 export interface AskAnswer {
   /** Picked option labels (must be a subset of the spec's `options`). */
   selected: string[];
-  /** Free-text "Other" answer. Typed into the modal's native "Type something"
-   *  row and driven like any pick — unless it is multiline, contains control
-   *  characters, is over {@link ASK_TYPED_ANSWER_MAX_CHARS}, or the question has
-   *  no Type row (`spec.hasTypeRow === false`), in which case the whole submit
-   *  falls back to message mode. */
+  /** Free text. Beside a pick on a single-select question it is a NOTE: in the
+   *  ordinary layout it is joined to the option (`Red. Notes: …`, see
+   *  `joinAnswerNote`) and typed into the "Type something" row; in the preview
+   *  layout it goes into claude's own notes field and the option is picked
+   *  normally. Alone it is a custom ("Other") answer typed into the Type row.
+   *  Line breaks are allowed. Control characters other than a line break, text
+   *  over {@link ASK_TYPED_ANSWER_MAX_CHARS} (the joined text, in the ordinary
+   *  layout) and a custom answer for a question with no Type row
+   *  (`spec.hasTypeRow === false`) fall the whole submit back to message mode. */
   custom?: string;
 }
 
-/** One driver action for a `drive` plan: a tmux key, or literal text typed into
- *  the modal's inline "Type something" input (`send-keys -l`, never a key
- *  name — so the type system stops a text step being sent as a key). */
-export type DriveStep = NavKey | { type: "text"; text: string };
+/** One driver action for a `drive` plan: a tmux key, literal text typed into
+ *  the modal's inline "Type something" input (`send-keys -l`, or a bracketed
+ *  paste when it has line breaks — never a key name, so the type system stops a
+ *  text step being sent as a key), or the preview layout's native notes field:
+ *  `{type:"note", text}` opens it and enters the text, `{type:"note", text:null}`
+ *  makes sure it holds nothing (leftover text there would be sent with the pick). */
+export type DriveStep = NavKey | { type: "text"; text: string } | { type: "note"; text: string | null };
 
 /**
  * How to deliver the answer back to claude:
@@ -703,6 +711,45 @@ export function isLossyAskPane(tail: string): boolean {
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
+ * The preview layout's native notes field (claude 2.1.337)
+ * ────────────────────────────────────────────────────────────────────────── */
+
+/** What the pane shows in the notes field: `closed` (`Notes: press n to add
+ *  notes`), `empty` (open, `Notes: Add notes on this design…`) or the text. */
+export type NotesField = { state: "closed" | "empty" } | { state: "text"; text: string };
+
+const NOTES_ROW_RE = /^(.*?\s{2,})Notes: ?(.*)$/;
+/** `Notes: ` is 7 columns wide; the text (and its continuation rows) start there. */
+const NOTES_LABEL_COLS = 7;
+
+/**
+ * Read the notes field off a pane capture, or null when the pane has no notes row
+ * (an ordinary layout, or an older claude). From the bottom row up, the first row
+ * `<≥2 spaces>Notes: …` is the field; its text starts at the column after the
+ * label, and every row below it down to the next `─` rule continues it (the field
+ * wraps, and a long note shows only its last rows). Whatever sits left of that
+ * column (the option list shares these rows) is ignored.
+ */
+export function readNotesField(pane: string): NotesField | null {
+  const rows = pane.split("\n").map((r) => r.replace(/\s+$/, ""));
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const m = NOTES_ROW_RE.exec(rows[i]!);
+    if (!m) continue;
+    const column = m[1]!.length + NOTES_LABEL_COLS;
+    const parts = [m[2]!];
+    for (let j = i + 1; j < rows.length; j++) {
+      if (/^─{3,}$/.test(rows[j]!.trim())) break;
+      parts.push(rows[j]!.slice(column));
+    }
+    const text = parts.join("\n").trim();
+    if (/^press n to add notes$/i.test(text)) return { state: "closed" };
+    if (/^Add notes on this design…?$/.test(text) || text === "") return { state: "empty" };
+    return { state: "text", text };
+  }
+  return null;
+}
+
+/* ────────────────────────────────────────────────────────────────────────── *
  * Answer-keystroke planning
  * ────────────────────────────────────────────────────────────────────────── */
 
@@ -716,12 +763,18 @@ export function isLossyAskPane(tail: string): boolean {
 export function formatAnswersMessage(specs: AskQuestionSpec[], answers: AskAnswer[]): string {
   const parts = specs.map((spec, i) => {
     const a = answers[i] ?? { selected: [] as string[] };
-    const custom = a.custom && a.custom.trim() ? a.custom.trim() : null;
-    // A single-select question has exactly one answer, and the typed drive lets
-    // the custom text win over any pick — the message must say the same.
-    const pieces = custom !== null && !spec.multiSelect ? [] : [...a.selected];
-    if (custom !== null) pieces.push(custom);
-    const value = pieces.length ? pieces.join(", ") : "(no answer)";
+    const custom = a.custom && a.custom.trim() ? a.custom.trim().replace(/\r\n?/g, "\n") : null;
+    // A single-select question has exactly one answer: a pick with text is the
+    // option plus its note (`Red. Notes: …`, the same words the typed drive
+    // sends), text alone is the custom answer.
+    let value: string;
+    if (!spec.multiSelect && custom !== null) {
+      value = a.selected[0] !== undefined ? joinAnswerNote(a.selected[0], custom) : custom;
+    } else {
+      const pieces = [...a.selected];
+      if (custom !== null) pieces.push(custom);
+      value = pieces.length ? pieces.join(", ") : "(no answer)";
+    }
     const escape = (s: string) => s.replace(/"/g, '\\"');
     return `"${escape(spec.question)}"="${escape(value)}"`;
   });
@@ -736,13 +789,16 @@ export const ASK_TYPED_ANSWER_MAX_CHARS = 400;
 
 /** Reasons a submit falls back to message-mode. Exported for assertions. */
 export type MessageFallbackReason =
-  | "multiline-custom"
   | "unsafe-custom"
   | "custom-too-long"
   | "no-type-row"
   | "empty-answer"
   | "unknown-option"
   | "arity-mismatch";
+
+/** Control characters other than a line break (`\n`, 0x0a): a tab, ESC or any other
+ *  C0/C1 char would act as a key (focus move, dismiss…), not text. */
+const UNSAFE_TYPED_CHARS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
 
 /**
  * Plan how to deliver `answers` for `specs` to the native modal.
@@ -753,26 +809,42 @@ export type MessageFallbackReason =
  * Every question is validated up-front; any fallback reason aborts the whole
  * plan to message mode before a single step is emitted.
  *
- * The drive sequence follows the observed 2.1.284 state machine (see the header
- * comment). Per question the cursor starts on option 1, the Type row sits at
- * index `options.length`, and the `Next`/`Submit` row is one below it:
- *   - single-select WITH custom text: `Down × options.length`, type the text,
- *     `Enter` (auto-advances). The Type row is one choice, so custom wins over
- *     any `selected` pick for that question;
- *   - single-select without custom: `Down × idx`, `Enter` (auto-advances);
- *   - multiSelect: for each picked option in ascending index order, arrow to
- *     it and Enter (toggle). Then, with custom text: `Down` onto the Type row,
- *     type the text (which auto-checks it), `Down` onto `Next`/`Submit`,
- *     `Enter` — never `Enter` on the Type row (it un-checks the typed text) and
- *     never on an empty Type row (it declines the modal). Without custom text:
- *     `Right` to advance to the next tab;
- *   - a single single-select question resolves on that Enter (no review
- *     screen); every other shape ends on the review screen, so a trailing Enter
- *     confirms "1. Submit answers". `confirmsReview` mirrors that split (`false`
- *     for the singleFlat case, `true` otherwise) so the driver knows whether the
- *     last step needs to wait for the review screen to render before it's safe
- *     to send.
- * Custom text is trimmed; an empty/whitespace custom counts as absent.
+ * The drive sequence follows the observed 2.1.284 / 2.1.337 state machine (see
+ * the header comment). Per question the cursor starts on option 1, the Type row
+ * sits at index `options.length`, and the `Next`/`Submit` row is one below it.
+ * Text is trimmed and `\r\n` / `\r` become `\n`; an empty/whitespace text counts as
+ * absent. A single-select question, in order (the first row that applies wins):
+ *   1. an unknown label, or more than one pick → message `unknown-option`
+ *      (checked before any text is typed);
+ *   2. no pick and no text → `empty-answer`;
+ *   3. control characters other than `\n` in what would be typed (the option
+ *      label included, in the ordinary layout) → `unsafe-custom`;
+ *   4. no pick, text, preview layout (`hasTypeRow === false`: typed characters
+ *      would be hotkeys) → `no-type-row`;
+ *   5. pick + text, preview layout → the note goes to claude's own notes field:
+ *      the moves (`Down × idx`, or `Down, Up` for option 1, because `n` on a
+ *      freshly opened modal records "(no option selected)"), `{note: text}`,
+ *      `Enter`. Over {@link ASK_TYPED_ANSWER_MAX_CHARS} → `custom-too-long`;
+ *   6. pick, no text, preview layout → `Down × idx`, `{note: null}`, `Enter`:
+ *      the driver still checks the notes field, because text left in it would be
+ *      sent with this pick;
+ *   7. pick + text, ordinary layout → one answer typed into the Type row,
+ *      `joinAnswerNote(label, text)` (`Red. Notes: …`), so `Down × options`,
+ *      `{text: joined}`, `Enter`. The joined text over the limit → `custom-too-long`;
+ *   8. no pick, text, ordinary layout → `Down × options`, `{text}`, `Enter`;
+ *   9. pick, no text, ordinary layout → `Down × idx`, `Enter` (auto-advances).
+ * multiSelect: for each picked option in ascending index order, arrow to it and
+ * Enter (toggle). Then, with text: `Down` onto the Type row, type it (which
+ * auto-checks it), `Down` onto `Next`/`Submit`, `Enter` — never `Enter` on the
+ * Type row (it un-checks the typed text) and never on an empty Type row (it
+ * declines the modal). Without text: `Right` to advance to the next tab. The
+ * text is one more item, never prefixed with `Notes:`; line breaks are allowed.
+ *
+ * A single single-select question resolves on its Enter (no review screen);
+ * every other shape ends on the review screen, so a trailing Enter confirms
+ * "1. Submit answers". `confirmsReview` mirrors that split (`false` for the
+ * singleFlat case, `true` otherwise) so the driver knows whether the last step
+ * needs to wait for the review screen to render before it's safe to send.
  */
 export function planAskAnswers(specs: AskQuestionSpec[], answers: AskAnswer[]): SubmitPlan {
   const fallback = (reason: MessageFallbackReason): SubmitPlan => ({
@@ -783,52 +855,65 @@ export function planAskAnswers(specs: AskQuestionSpec[], answers: AskAnswer[]): 
 
   if (specs.length !== answers.length) return fallback("arity-mismatch");
 
+  type Planned =
+    | { kind: "multi"; idxs: number[]; custom: string | null }
+    | { kind: "single"; idx: number; text: string | null; layout: "ordinary" | "preview" };
+  const perQuestion: Planned[] = [];
+
   // Validate every question up-front: resolve picks to option indexes and vet
-  // the custom text. Bail to message-mode on any empty answer, unplaceable
-  // label or untypeable custom text (defensive — the card only ever submits
-  // labels from the spec, but an unknown label must never be driven as a blind
-  // keypress, and a multi-line/over-long text must never be typed).
-  const perQuestion: Array<{ idxs: number[]; custom: string | null }> = [];
+  // the text. Bail to message-mode on any empty answer, unplaceable label or
+  // untypeable text (defensive — the card only ever submits labels from the
+  // spec, but an unknown label must never be driven as a blind keypress, and
+  // unsafe or over-long text must never be typed).
   for (let qi = 0; qi < specs.length; qi++) {
     const spec = specs[qi]!;
     const answer = answers[qi]!;
-    const custom = answer.custom != null && answer.custom.trim() !== "" ? answer.custom.trim() : null;
-    if (custom !== null) {
-      if (/[\r\n]/.test(custom)) return fallback("multiline-custom");
-      // Typed text is sent as literal keystrokes: a tab, ESC or any other C0/C1
-      // control char would act as a key (focus move, dismiss…), not text.
-      if (/[\u0000-\u001f\u007f-\u009f]/.test(custom)) return fallback("unsafe-custom");
-      if (custom.length > ASK_TYPED_ANSWER_MAX_CHARS) return fallback("custom-too-long");
-      // No inline Type row (preview layout): typed characters would be hotkeys.
-      if (spec.hasTypeRow === false) return fallback("no-type-row");
-      if (!spec.multiSelect) {
-        // The Type row is one choice: typed text replaces any highlighted pick.
-        perQuestion.push({ idxs: [], custom });
-        continue;
+    const raw = answer.custom != null ? answer.custom.replace(/\r\n?/g, "\n").trim() : "";
+    const text = raw !== "" ? raw : null;
+    const sel = answer.selected ?? [];
+
+    if (spec.multiSelect) {
+      if (text !== null) {
+        if (UNSAFE_TYPED_CHARS.test(text)) return fallback("unsafe-custom");
+        if (text.length > ASK_TYPED_ANSWER_MAX_CHARS) return fallback("custom-too-long");
+        // No inline Type row: typed characters would be hotkeys.
+        if (spec.hasTypeRow === false) return fallback("no-type-row");
       }
+      if (text === null && sel.length === 0) return fallback("empty-answer");
+      const idxs = new Set<number>();
+      for (const label of sel) {
+        const idx = spec.options.indexOf(label);
+        if (idx < 0) return fallback("unknown-option");
+        idxs.add(idx);
+      }
+      perQuestion.push({ kind: "multi", idxs: [...idxs].sort((a, b) => a - b), custom: text });
+      continue;
     }
-    const sel = answer.selected;
-    if (custom === null && (!sel || sel.length === 0)) return fallback("empty-answer");
-    const idxs = new Set<number>();
-    for (const label of sel ?? []) {
-      const idx = spec.options.indexOf(label);
+
+    // Single-select.
+    if (sel.length > 1) return fallback("unknown-option");
+    let idx = -1;
+    if (sel.length === 1) {
+      idx = spec.options.indexOf(sel[0]!);
       if (idx < 0) return fallback("unknown-option");
-      idxs.add(idx);
     }
-    if (!spec.multiSelect && idxs.size !== 1) {
-      // A single-select question can only carry one pick; more than one means
-      // the card and spec disagree — don't guess, fall back.
-      return fallback("unknown-option");
-    }
-    perQuestion.push({ idxs: [...idxs].sort((a, b) => a - b), custom });
+    if (idx < 0 && text === null) return fallback("empty-answer");
+    const layout = spec.hasTypeRow === false ? "preview" : "ordinary";
+    const joined = idx >= 0 && text !== null && layout === "ordinary" ? joinAnswerNote(spec.options[idx]!, text) : null;
+    const typed = joined ?? text;
+    if (typed !== null && UNSAFE_TYPED_CHARS.test(typed)) return fallback("unsafe-custom");
+    if (idx < 0 && text !== null && layout === "preview") return fallback("no-type-row");
+    if (typed !== null && typed.length > ASK_TYPED_ANSWER_MAX_CHARS) return fallback("custom-too-long");
+    perQuestion.push({ kind: "single", idx, text, layout });
   }
 
   const steps: DriveStep[] = [];
   const singleFlat = specs.length === 1 && !specs[0]!.multiSelect;
 
   specs.forEach((spec, qi) => {
-    const { idxs, custom } = perQuestion[qi]!;
-    if (spec.multiSelect) {
+    const planned = perQuestion[qi]!;
+    if (planned.kind === "multi") {
+      const { idxs, custom } = planned;
       let cursor = 0;
       for (const idx of idxs) {
         const delta = idx - cursor;
@@ -848,12 +933,21 @@ export function planAskAnswers(specs: AskQuestionSpec[], answers: AskAnswer[]): 
         // multiSelect Enter only toggles — advance to the next tab explicitly.
         steps.push("Right");
       }
-    } else if (custom !== null) {
+      return;
+    }
+    const { idx, text, layout } = planned;
+    if (layout === "preview") {
+      // idx >= 0 here (a text-only answer was refused above). `n` on option 1
+      // needs a `Down, Up` first, or claude records "(no option selected)".
+      if (text !== null && idx === 0) steps.push("Down", "Up");
+      else for (let i = 0; i < idx; i++) steps.push("Down");
+      steps.push({ type: "note", text });
+      steps.push("Enter"); // selects the focused option AND auto-advances one tab (except singleFlat)
+    } else if (text !== null) {
       for (let i = 0; i < spec.options.length; i++) steps.push("Down");
-      steps.push({ type: "text", text: custom });
+      steps.push({ type: "text", text: idx >= 0 ? joinAnswerNote(spec.options[idx]!, text) : text });
       steps.push("Enter"); // submits the typed text AND auto-advances one tab (except singleFlat)
     } else {
-      const idx = idxs[0]!;
       for (let i = 0; i < idx; i++) steps.push("Down");
       steps.push("Enter"); // selects AND auto-advances one tab (except singleFlat)
     }

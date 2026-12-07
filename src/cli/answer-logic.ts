@@ -1,5 +1,6 @@
 import type { AnyRequest, AskQuestion, AskQuestionsRequest, FxPermissionRequest, TmuxPromptRequest } from "../bun/interactions.ts";
 import { oauthCodeErrorText, validateOAuthCode } from "../shared/oauth-code.ts";
+import { escapeFreeText } from "../shared/terminal-text.ts";
 import { flagValue } from "./args.ts";
 
 /** Sentinel option value for the "type a free-text answer" choice — distinctive
@@ -13,6 +14,9 @@ export const CUSTOM_OPTION = "__agetor_custom__";
  * custom free-text. Strips the {@link CUSTOM_OPTION} sentinel from `picks` and
  * trims the custom text. Returns `null` when the result would be empty — the
  * contract requires at least one of `selected` / `custom` per question.
+ * A single choice with both is an option plus a note: they travel together in
+ * one answer and the core joins them (`joinAnswerNote`, src/shared/answer-note.ts),
+ * so nothing here writes the joined text.
  */
 export function buildAskAnswer(
   picks: string[],
@@ -22,6 +26,38 @@ export function buildAskAnswer(
   const text = custom?.trim() ?? "";
   if (selected.length === 0 && text === "") return null;
   return text ? { selected, custom: text } : { selected };
+}
+
+/** Whether a question takes typed text, for the note box and the Other row. A
+ *  form question (OpenCode, Antigravity) says so itself; Claude and Cursor
+ *  questions always do. A question that takes none shows no box. */
+export function askQuestionTakesText(req: AskQuestionsRequest, q: AskQuestion): boolean {
+  return isFormAsk(req) ? q.allowCustom === true : true;
+}
+
+/** The option positions a dashboard note (`n`) belongs to, or null when the
+ *  highlighted row is not an option (Other, Skip). Single choice: the
+ *  highlighted option. Multiple choice: the ticked rows in tick order, plus the
+ *  highlighted one when it is not ticked yet. */
+export function noteTargetIndexes(
+  multi: boolean,
+  optionCount: number,
+  cursor: number,
+  toggled: ReadonlySet<number>,
+): number[] | null {
+  if (cursor < 0 || cursor >= optionCount) return null;
+  if (!multi) return [cursor];
+  const ticked = [...toggled].filter((i) => i < optionCount);
+  return ticked.includes(cursor) ? ticked : [...ticked, cursor];
+}
+
+/** The line printed for an answer the core accepted the request for but did not
+ *  deliver (`ok: false`): the server's own `reason` (or `error`), escaped, or
+ *  `fallback` when it sent none. The reason may name a note the card saved to
+ *  the Messages tray, so it is shown as written. */
+export function askAnswerFailureText(res: { reason?: string; error?: string }, fallback: string): string {
+  const text = res.reason ?? res.error;
+  return text !== undefined && text.trim() !== "" ? escapeFreeText(text) : fallback;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -151,9 +187,6 @@ function assembleOpencodeEntry(
   if (text !== undefined && q.allowCustom !== true) {
     return { ok: false, error: "This question does not take a typed answer — pick an option." };
   }
-  if (!q.multiSelect && picked.length > 0 && text !== undefined) {
-    return { ok: false, error: "Pick an option or type an answer, not both." };
-  }
   const ids = picked.every((o) => o.id !== undefined) ? picked.map((o) => o.id!) : undefined;
   return {
     ok: true,
@@ -167,9 +200,9 @@ function assembleOpencodeEntry(
 
 /** One form question's answer from the picks (option ids, plus
  *  {@link CUSTOM_OPTION} for the typed-text row) and the typed text. Ids go
- *  out as `selectedOptionIds` (the labels too, for older readers). A
- *  single-select takes an option or typed text, never both; typed text needs
- *  the question's `allowCustom`. A pick equal to {@link CUSTOM_OPTION} is the
+ *  out as `selectedOptionIds` (the labels too, for older readers). Typed text
+ *  needs the question's `allowCustom`; next to a single-select pick it is a
+ *  note the core joins to the option. A pick equal to {@link CUSTOM_OPTION} is the
  *  typed-text row, so a caller whose picks may hold a model-chosen id uses
  *  {@link buildOpencodeAnswerByIndex} instead. */
 export function buildOpencodeAnswer(q: AskQuestion, picks: string[], custom: string | null): OpencodeAskResult {

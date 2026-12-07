@@ -1,17 +1,19 @@
 import { useEffect, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { ApiError, type AgetorClient } from "../api-client.ts";
+import { ApiError, type AgetorClient, type AnswerAskQuestionsResult } from "../api-client.ts";
 import type { AnyRequest, AskQuestionsRequest, FxPermissionRequest } from "../../bun/interactions.ts";
 import {
+  askAnswerFailureText,
+  askQuestionTakesText,
   buildAskAnswer,
   buildOpencodeAnswerByIndex,
   isFormAsk,
   isOpencodePermission,
+  noteTargetIndexes,
   OPENCODE_REJECT_OPTION,
   planOpencodePermissionReply,
 } from "../answer-logic.ts";
 import { escapeControlChars, escapeFreeText } from "../../shared/terminal-text.ts";
-import { CURSOR_ASK_FREEFORM } from "../../shared/cursor-ask-verdict.ts";
 import { cursorAskOptionChoiceLabel, cursorAskOptionValue, cursorAskPicksFromValues } from "../../shared/cursor-ask.ts";
 import { sanitizeDrop } from "./paste.ts";
 import {
@@ -37,7 +39,12 @@ const SKIP = "Skip";
  * reason (none skips the action and the agent continues); a question has the "Other" row only
  * where it takes typed text; and a "Skip" row that also asks for a reason.
  * An Antigravity question is the same form card, and its Skip asks for none.
- * Esc always just closes the
+ * On any question that takes typed text, `n` on an option opens the text box
+ * as a note for it: single choice sends the option and the note together;
+ * multiple choice sends the ticked rows plus the highlighted one, with the
+ * text (the core joins an option and its note). Esc in the box returns to the
+ * list; on Other, Skip or a question that takes no text, `n` does nothing.
+ * Esc otherwise always just closes the
  * overlay (`onCancel`) without answering — the interaction stays pending for
  * a later `agetor answer` / re-open, it does not submit a rejection to the
  * server. Mounted only in answer mode, so its useInput owns the keyboard.
@@ -65,6 +72,9 @@ export function AnswerOverlay({
   const [answers, setAnswers] = useState<Array<{ selected: string[]; selectedOptionIds?: string[]; custom?: string }>>([]);
   // null = picking options; a string = typing a custom answer for this question.
   const [custom, setCustom] = useState<string | null>(null);
+  // Set while the text box is a note (`n`): the option positions it belongs to.
+  // null = the box, when open, is the Other row's custom answer.
+  const [noteIndexes, setNoteIndexes] = useState<number[] | null>(null);
   const [hint, setHint] = useState("");
   // OpenCode only: null = no reason being typed; a string = typing the reason
   // for a Reject (`reject`) or a Skip (`skip`). Enter with nothing typed sends
@@ -105,6 +115,12 @@ export function AnswerOverlay({
 
   const labels = optionLabels(req, qIndex);
 
+  // Leave the text box (the note or the Other row) for the option list.
+  const closeTextBox = () => {
+    setCustom(null);
+    setNoteIndexes(null);
+  };
+
   // Record this question's answer, then advance or submit. Returns false when
   // the (selected, custom) pair is empty so the caller can surface a hint.
   // `indexes` are the picked rows' positions in `question.options`: a form
@@ -114,37 +130,25 @@ export function AnswerOverlay({
     if (!req || req.kind !== "ask_questions") return true;
     const question = req.questions[qIndex];
     let posted: { selected: string[]; selectedOptionIds?: string[]; custom?: string };
-    // The typed text a Cursor card cannot take (a form card never sets it).
-    let typed: string | undefined;
     if (isFormAsk(req) && question) {
       // Option ids and typed text, checked against what the question takes.
       const built = buildOpencodeAnswerByIndex(question, indexes, customText);
       if (!built.ok) {
         setHint(built.error);
-        setCustom(null);
+        closeTextBox();
         return false;
       }
       posted = built.entry;
     } else {
+      // Option(s) and text together go out as one answer; the core joins a
+      // single choice's pick and note.
       const entry = buildAskAnswer(selected, customText);
       if (!entry) return false;
       posted = entry;
-      typed = entry.custom;
       if (req.source === "cursor" && question) {
         const mapped = cursorAskPicksFromValues(question.options, entry.selected);
         posted = entry.custom ? { ...mapped, custom: entry.custom } : mapped;
       }
-    }
-    if (
-      req.source === "cursor"
-      && CURSOR_ASK_FREEFORM === "unsupported"
-      && typed
-    ) {
-      // Options plus typed text (multi-select Other) must not submit: Cursor
-      // would receive only the options, and the overlay would say answered.
-      setHint("Cursor cannot accept a custom answer — pick an option");
-      setCustom(null);
-      return false;
     }
     const next = [...answers, posted];
     if (qIndex + 1 < req.questions.length) {
@@ -152,23 +156,20 @@ export function AnswerOverlay({
       setQIndex((i) => i + 1);
       setCursor(0);
       setToggled(new Set());
-      setCustom(null);
+      closeTextBox();
       setHint("");
     } else {
       setSubmitting(true);
       client
         .answerAskQuestions(req.id, next)
-        .then((r) => onDone(r.ok ? "✓ answered" : "answer failed"))
+        .then((r) => onDone(r.ok ? "✓ answered" : failedText(r, "answer failed")))
         .catch((e) => {
           // A 400 leaves the card pending. Closing the overlay here stranded
           // the question with no way to pick an option except reopening.
           if (e instanceof ApiError && e.status === 400) {
             setSubmitting(false);
-            setCustom(null);
-            setHint(
-              shown(req, e.message)
-                || (req.source === "cursor" ? "Cursor cannot accept a custom answer — pick an option" : "could not answer"),
-            );
+            closeTextBox();
+            setHint(escapeFreeText(e.message) || "could not answer");
             return;
           }
           onDone(`! ${(e as Error).message}`);
@@ -182,13 +183,13 @@ export function AnswerOverlay({
     setSubmitting(true);
     client
       .answerAskQuestions(r.id, { skip: true, ...(message ? { message } : {}) })
-      .then((res) => onDone(res.ok ? "✓ skipped" : "answer failed"))
+      .then((res) => onDone(res.ok ? "✓ skipped" : failedText(res, "answer failed")))
       .catch((e) => {
         // A 400 leaves the card pending. Closing here stranded Skip
         // the same way a refused submit used to.
         if (e instanceof ApiError && e.status === 400) {
           setSubmitting(false);
-          setHint(shown(r, e.message) || "could not skip");
+          setHint(escapeFreeText(e.message) || "could not skip");
           return;
         }
         onDone(`! ${(e as Error).message}`);
@@ -275,13 +276,18 @@ export function AnswerOverlay({
         return;
       }
 
-      // Typing a custom (free-text) answer.
+      // Typing a custom (free-text) answer, or a note on the chosen option(s).
       if (custom !== null) {
-        if (key.escape) return setCustom(null); // back to the option list
+        if (key.escape) return closeTextBox(); // back to the option list
         if (key.return) {
           const text = custom.trim();
-          if (!text) return setCustom(null);
+          if (!text) return closeTextBox();
           const q = req.kind === "ask_questions" ? req.questions[qIndex] : undefined;
+          if (q && noteIndexes) {
+            // A note: the chosen option(s) and the text, as one answer.
+            commitAnswer(noteIndexes.map((i) => optionPickValue(req, q.options[i]!)), text, noteIndexes);
+            return;
+          }
           const indexes = q?.multiSelect ? [...toggled].filter((i) => i < q.options.length) : [];
           const selected = q ? indexes.map((i) => optionPickValue(req, q.options[i]!)) : [];
           commitAnswer(selected, text, indexes);
@@ -322,6 +328,16 @@ export function AnswerOverlay({
           }
           postSkip(req);
           return;
+        }
+        // `n`: a note for the highlighted option (and, in a multiple choice,
+        // the ticked ones). Nothing on Other, Skip or a question with no text.
+        if (input === "n" && !key.ctrl && !key.meta) {
+          if (!askQuestionTakesText(req, q)) return;
+          const targets = noteTargetIndexes(!!q.multiSelect, q.options.length, cursor, toggled);
+          if (!targets) return;
+          setHint("");
+          setNoteIndexes(targets);
+          return setCustom("");
         }
         if (q.multiSelect && input === " ") {
           setHint("");
@@ -396,6 +412,20 @@ export function AnswerOverlay({
   if (!req) return <Text dimColor>nothing pending — esc to close</Text>;
 
   const multi = req.kind === "ask_questions" && !!req.questions[qIndex]?.multiSelect;
+  const question = req.kind === "ask_questions" ? req.questions[qIndex] : undefined;
+  // `n note` is listed only where it works: on an option of a question that
+  // takes typed text.
+  const canNote =
+    req.kind === "ask_questions" && !!question && askQuestionTakesText(req, question)
+    && noteTargetIndexes(multi, question.options.length, cursor, toggled) !== null;
+  const keyHint = ["↑/↓ move", multi ? "space tick" : null, "enter answer", canNote ? "n note" : null, "esc close"]
+    .filter(Boolean)
+    .join(" · ");
+  // The options a note in progress belongs to, as labels (model text, escaped).
+  const noteTargets =
+    question && noteIndexes
+      ? noteIndexes.map((i) => escapeControlChars(question.options[i]?.label ?? "")).join(", ")
+      : null;
   const width = (process.stdout.columns || 80) - 6;
   return (
     <Box flexDirection="column">
@@ -451,7 +481,12 @@ export function AnswerOverlay({
           </Text>
         </Box>
       ) : custom !== null ? (
-        <Box marginTop={1} width={width}>
+        <Box flexDirection="column" marginTop={1} width={width}>
+          {noteTargets ? (
+            <Text dimColor wrap="truncate-end">
+              Note for {noteTargets} (Enter sends, Esc goes back)
+            </Text>
+          ) : null}
           <Text wrap="truncate-start">
             <Text color="cyan">✎ </Text>
             {custom}
@@ -467,11 +502,19 @@ export function AnswerOverlay({
               {label}
             </Text>
           ))}
+          {req.kind === "ask_questions" ? <Text dimColor>{keyHint}</Text> : null}
         </Box>
       )}
       {hint ? <Text color="yellow">{hint}</Text> : null}
     </Box>
   );
+}
+
+/** The closing line for an answer the core did not deliver: its own reason,
+ *  escaped, or `fallback` when it gave none. */
+function failedText(r: AnswerAskQuestionsResult, fallback: string): string {
+  const text = askAnswerFailureText(r, "");
+  return text === "" ? fallback : `! ${text}`;
 }
 
 function optionPickValue(req: AnyRequest, option: { id?: string; label: string }): string {
