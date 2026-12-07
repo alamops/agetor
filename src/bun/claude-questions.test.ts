@@ -13,6 +13,7 @@ import {
   parseModalPane,
   planAskAnswers,
   readNotesField,
+  readQuestionNotesField,
   stripPreviewColumn,
   type AskAnswer,
   type AskQuestionSpec,
@@ -713,6 +714,30 @@ describe("parseModalPane — 2.1.284 real captures", () => {
   });
 });
 
+describe("parseModalPane — the cursor's own option number (review M3)", () => {
+  test("option rows scrolled off the top: cursorIndex counts visible rows, cursorOptionIndex the rendered number", () => {
+    const pane = [
+      "  3. Third", "", "  Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to cancel",
+    ].join("\n");
+    const visibleOnly = parseModalPane(pane);
+    expect(visibleOnly?.cursorOptionIndex).toBe(-1);
+    const onTwo = parseModalPane(["❯ 2. Second", "  3. Third", "", "  Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"].join("\n"));
+    expect(onTwo?.cursorIndex).toBe(0);
+    expect(onTwo?.cursorOptionIndex).toBe(1);
+  });
+
+  test("a full pane agrees with cursorIndex", () => {
+    const p = parseModalPane([" ☐ Pick", "", "Which?", "", "  1. A", "❯ 2. B", "  3. C", "  Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"].join("\n"));
+    expect(p?.cursorIndex).toBe(1);
+    expect(p?.cursorOptionIndex).toBe(1);
+  });
+
+  test("the cursor on the Type row is not an option", () => {
+    const p = parseModalPane([" ☐ Pick", "", "Which?", "", "  1. A", "  2. B", "❯ 3. Type something.", "  4. Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to cancel"].join("\n"));
+    expect(p?.cursorOptionIndex).toBe(-1);
+  });
+});
+
 describe("parseModalPane — question gutter + paragraphs", () => {
   test("a 3-row gutter question joins with single spaces and drops every `│`", () => {
     const p = parseModalPane(
@@ -954,7 +979,7 @@ describe("planAskAnswers — hasTypeRow and unsafe custom text", () => {
 
   test("no Type row but a pick only → still driven (with a notes-field check); hasTypeRow true/undefined → typed", () => {
     expect(planAskAnswers([spec(false)], [{ selected: ["B"] }])).toEqual({
-      mode: "drive", steps: ["Down", { type: "note", text: null }, "Enter"], confirmsReview: false,
+      mode: "drive", steps: [{ type: "notes-settle" }, "Down", { type: "note", text: null, index: 1 }, "Enter"], confirmsReview: false,
     });
     for (const h of [true, undefined]) {
       const plan = planAskAnswers([spec(h)], [{ selected: [], custom: "purple" }]);
@@ -1208,6 +1233,23 @@ describe("readNotesField", () => {
   });
 });
 
+describe("readQuestionNotesField (review S1)", () => {
+  test("reads the field of every 2.1.337 question screen, wrapped footer included", () => {
+    expect(readQuestionNotesField(fx("v337_notes_closed"))).toEqual({ state: "closed" });
+    expect(readQuestionNotesField(fx("v337_notes_empty"))).toEqual({ state: "empty" });
+    expect(readQuestionNotesField(fx("v337_notes_text"))).toEqual(readNotesField(fx("v337_notes_text")));
+  });
+
+  test("an indented `Notes:` row in ordinary output, or on a screen that is not a question, reads as null", () => {
+    const output = ["Here is the summary:", "", "    Notes: remember to rotate the keys", "", "❯ "].join("\n");
+    expect(readNotesField(output)).not.toBeNull(); // the pure reader cannot tell
+    expect(readQuestionNotesField(output)).toBeNull();
+    // A review screen has no field either.
+    const review = fx("v337_review");
+    expect(readQuestionNotesField(review + "\n                                  Notes: leftover")).toBeNull();
+  });
+});
+
 describe("planAskAnswers — notes with a pick (plan §3.2 planner table)", () => {
   const ordinary = (options: string[] = ["Red", "Green", "Blue"], hasTypeRow?: boolean): AskQuestionSpec => ({
     question: "Which color?", multiSelect: false, options, ...(hasTypeRow !== undefined ? { hasTypeRow } : {}),
@@ -1242,12 +1284,12 @@ describe("planAskAnswers — notes with a pick (plan §3.2 planner table)", () =
     expect(reasonOf(planAskAnswers([preview()], [{ selected: [], custom: "x" }]))).toBe("no-type-row");
   });
 
-  test("row 5: pick + note in the preview layout → moves, {note}, Enter; option 1 needs Down, Up first", () => {
+  test("row 5: pick + note in the preview layout → notes-settle, moves, {note, index}, Enter; option 1 needs Down, Up first", () => {
     expect(planAskAnswers([preview()], [{ selected: ["Blue"], custom: "darker" }])).toEqual({
-      mode: "drive", steps: ["Down", "Down", { type: "note", text: "darker" }, "Enter"], confirmsReview: false,
+      mode: "drive", steps: [{ type: "notes-settle" }, "Down", "Down", { type: "note", text: "darker", index: 2 }, "Enter"], confirmsReview: false,
     });
     expect(planAskAnswers([preview()], [{ selected: ["Red"], custom: "darker" }])).toEqual({
-      mode: "drive", steps: ["Down", "Up", { type: "note", text: "darker" }, "Enter"], confirmsReview: false,
+      mode: "drive", steps: [{ type: "notes-settle" }, "Down", "Up", { type: "note", text: "darker", index: 0 }, "Enter"], confirmsReview: false,
     });
   });
 
@@ -1260,16 +1302,16 @@ describe("planAskAnswers — notes with a pick (plan §3.2 planner table)", () =
   test("row 5: a multi-line note keeps its line breaks (CRLF and CR become LF) and is trimmed", () => {
     const plan = planAskAnswers([preview()], [{ selected: ["Green"], custom: "  one\r\ntwo\rthree \n" }]);
     expect(plan).toEqual({
-      mode: "drive", steps: ["Down", { type: "note", text: "one\ntwo\nthree" }, "Enter"], confirmsReview: false,
+      mode: "drive", steps: [{ type: "notes-settle" }, "Down", { type: "note", text: "one\ntwo\nthree", index: 1 }, "Enter"], confirmsReview: false,
     });
   });
 
-  test("row 6: a plain pick in the preview layout still emits {note: null} so leftover text is caught", () => {
+  test("row 6: a plain pick in the preview layout still emits {note: null, index} so leftover text is caught, and settles the field before moving", () => {
     expect(planAskAnswers([preview()], [{ selected: ["Green"] }])).toEqual({
-      mode: "drive", steps: ["Down", { type: "note", text: null }, "Enter"], confirmsReview: false,
+      mode: "drive", steps: [{ type: "notes-settle" }, "Down", { type: "note", text: null, index: 1 }, "Enter"], confirmsReview: false,
     });
     expect(planAskAnswers([preview()], [{ selected: ["Red"] }])).toEqual({
-      mode: "drive", steps: [{ type: "note", text: null }, "Enter"], confirmsReview: false,
+      mode: "drive", steps: [{ type: "notes-settle" }, { type: "note", text: null, index: 0 }, "Enter"], confirmsReview: false,
     });
   });
 
@@ -1334,7 +1376,7 @@ describe("planAskAnswers — notes with a pick (plan §3.2 planner table)", () =
     expect(plan).toEqual({
       mode: "drive",
       steps: [
-        "Down", { type: "note", text: "n1" }, "Enter",
+        { type: "notes-settle" }, "Down", { type: "note", text: "n1", index: 1 }, "Enter",
         "Down", "Down", { type: "text", text: "B. Notes: n2" }, "Enter",
         "Enter",
       ],

@@ -6,7 +6,7 @@
 | Source | Pipeline task text (quoted in §1), `docs/plans/claude-answer-notes-investigation.md`, the owner's grill (decisions cited below as *owner (grill)*; the record itself stays out of git) |
 | Flags | none |
 | Gates | grilled by owner; plan not approved yet; built unattended, so the changes in §11 are unratified |
-| Status | implemented on the branch (waves 1–4 committed); review pending. Live check T10: cases 1, 2, 3, 4, 6, 7, 8 passed on Claude 2.1.337 (Haiku); cases 5, 9, 10 and the Sonnet/Opus runs were not done (see §10) |
+| Status | implemented on the branch (waves 1–4 committed); code review round 3 clean (round 1 and 2 fixes included); T9 e2e complete. Live check T10 on Claude 2.1.337 (Haiku): cases 1–8 and 10 passed, M2 and M3 passed on 2026-12-07, Sonnet and Opus passed in the review runs, case 9 was not run (superseded; see §10) |
 | Review page | <https://claude.ai/artifact/GpuXnktFMcVBXRgYVVbWdo> (private to the owner). Every plan change updates this file and that page |
 | Branch | `feature/agetor-claude-code-answers` (the task's branch; no `implement/<slug>` cut) |
 | Base SHA | `7c2f89ea` for this build (waves 1a/1b were already committed on the branch); planned against `1714df1b`, v1.2.4 |
@@ -120,10 +120,16 @@ export function askTextPlaceholder(d: AskDraft): string;
 const FOOTER_SIGNATURE = /Esc[ \t]*\n?[ \t]*to[ \t]*\n?[ \t]*cancel/;
 /** 2.1.333+: the review screen is recognised by its last two rows. The old signature still counts. */
 const REVIEW_CHOICES = /(?:^|\n)[ \t]*[❯›]?[ \t]*1\.[ \t]*Submit answers[ \t]*\n[ \t]*[❯›]?[ \t]*2\.[ \t]*Cancel\s*$/;
-export type DriveStep = NavKey | { type: "text"; text: string } | { type: "note"; text: string | null };
+export type DriveStep =
+  | NavKey
+  | { type: "text"; text: string }
+  | { type: "notes-settle" }                                // review M1: runs BEFORE the moves
+  | { type: "note"; text: string | null; index: number };   // index = the option the cursor must be on
 export type NotesField = { state: "closed" | "empty" } | { state: "text"; text: string };
 /** null = no notes row on the pane. */
 export function readNotesField(pane: string): NotesField | null;
+/** The only reader the driver uses (review S1): null unless `detectAskModal(pane) === "question"`. */
+export function readQuestionNotesField(pane: string): NotesField | null;
 
 // src/bun/claude-tmux.ts
 driveAskAnswers(...): Promise<boolean | "typed-abort" | "notes-abort">;
@@ -153,15 +159,17 @@ export function cursorAskReply(questions, answers):
 | 2 | none | none | any | message `empty-answer` |
 | 3 | any | control characters other than `\n` in what would be typed, option label included | any | message `unsafe-custom` |
 | 4 | none | yes | previews (`hasTypeRow === false`) | message `no-type-row` |
-| 5 | yes | yes | previews | over 400 (note alone) → message `custom-too-long`; else moves, `{note: text}`, `Enter`. Moves = `Down × idx`, or `Down, Up` for option 1 |
-| 6 | yes | none | previews | `Down × idx`, `{note: null}`, `Enter` |
+| 5 | yes | yes | previews | over 400 (note alone) → message `custom-too-long`; else `notes-settle`, moves, `{note: text, index: idx}`, `Enter`. Moves = `Down × idx`, or `Down, Up` for option 1 |
+| 6 | yes | none | previews | `notes-settle`, `Down × idx`, `{note: null, index: idx}`, `Enter` |
 | 7 | yes | yes | ordinary | `joinAnswerNote` over 400 → message `custom-too-long`; else `Down × options`, `{text: joined}`, `Enter` |
 | 8 | none | yes | ordinary | as today, line breaks allowed |
 | 9 | yes | none | ordinary | as today |
 
 Multiple choice is unchanged except that line breaks are allowed. The `multiline-custom` reason is deleted. `formatAnswersMessage` uses `joinAnswerNote` for a single choice with both.
 
-**Driver, `note` step:**
+**Driver, `notes-settle` step (review M1):** claude ignores Up and Down while its notes field has focus, so the field is closed and emptied BEFORE the plan's moves. One read (no wait: the card is on screen). No question or no notes row → continue; `closed` → continue; `empty` → `Escape`, wait for closed; `text` → `n`, clear, `Escape`, wait for closed. A wait that times out → cleanup, `notes-abort`. A settle that follows an `Enter` (a later question) first waits until the pane shows a question other than the one the Enter left (`askQuestionKey`: text and option labels); if none appears in 2 s it is a `notes-abort` with no cleanup keys, because the old frame says nothing about the new question (review S4).
+
+**Driver, `note` step.** First the cursor: the cursor row's own option number (`parseModalPane(...).cursorOptionIndex`, not the position among visible rows) must equal the step's `index`, positively read (polled up to 2 s for a repaint); otherwise cleanup and `notes-abort` with nothing typed. Once the note landed it is read again (three reads) before the Enter, and only a DIFFERENT option, positively read, aborts: a long note can scroll the option rows off a short pane, and an unreadable cursor is not a wrong one (review M3). The notes field is read only while `detectAskModal` says `question` (review S1), so an indented `Notes:` row in ordinary output is never typed into, cleared or escaped.
 
 | Field on screen | `text: null` | `text: "…"` |
 | --- | --- | --- |
@@ -179,7 +187,7 @@ Multiple choice is unchanged except that line breaks are allowed. The `multiline
 
 **Review rule (S6).** When `confirmsReview` is set, a missing modal counts as success only after the confirm Enter was sent. Otherwise keep polling, then return false.
 
-**Route, `notes-abort`:** nothing is sent to Claude (no `dismissAskModalForMessage`, no `sendInput`). The answer text from `formatAnswersMessage` goes to the task's Messages tray with the existing op `orchestrator.restashText`. The response is `{ok: false, delivery: "drive", withheld: true, savedToBacklog: true, reason: "Claude's notes field couldn't be confirmed, so nothing was sent — your answer is saved in the Messages tray"}`. If the op answers `skipped` (task archived or deleted): no `withheld`, `savedToBacklog: false`, and the reason ends at "nothing was sent". Then `resolveAskCard`, as for any failed drive. The card already shows this response shape as a toast and refreshes the tray.
+**Route, `notes-abort`:** nothing is sent to Claude (no `dismissAskModalForMessage`, no `sendInput`). The answer text from `formatAnswersMessage` goes to the task's Messages tray with the existing op `orchestrator.restashText`. The response is `{ok: false, delivery: "drive", withheld: true, savedToBacklog: true, reason: "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent — your answer is saved in the Messages tray"}`. If the op answers `skipped` (task archived or deleted): no `withheld`, `savedToBacklog: false`, and the reason ends at "nothing was sent". Then `resolveAskCard`, as for any failed drive. The card already shows this response shape as a toast and refreshes the tray.
 
 **Form cards** (`formPicksFromBody`): single choice with option and text → no value, `typed = joinAnswerNote(option label, text)`. The existing mappers then produce `{key: joined}` for OpenCode and `{<q>_other: joined}` for Antigravity.
 
@@ -327,11 +335,12 @@ T3–T6 change interfaces that the others in the wave use, so they code against 
 | --- | --- | --- |
 | I1 | `Notes:` is written in one place | `joinAnswerNote` |
 | I2 | Changing a pick never changes the text | `toggleAskPick` |
-| I3 | Claude's notes field holds exactly what the card submitted before Enter | the driver's `note` step |
+| I3 | Claude's notes field holds exactly what the card submitted before Enter, and the cursor is on the picked option | the driver's `notes-settle` and `note` steps |
 | I4 | Outside the message fallback, `Escape` goes to a preview question only while the empty placeholder is visible | the driver's clear/cleanup helper |
-| I5 | Nothing is typed before the target field is seen on screen | the `text` and `note` guards |
+| I5 | Nothing is typed before the target field is seen on screen; the notes field is never read off a pane that is not a question | the `text` and `note` guards, `readQuestionNotesField` |
 | I6 | Success on a multi-question card requires a confirmed review | `driveAskAnswers` |
 | I7 | Text containing control characters other than a line break is never typed or pasted | `planAskAnswers` |
+| I8 | The notes field is closed before any Up/Down of a preview pick (claude ignores arrows while it has focus) | `notes-settle` step, emitted by `planAskAnswers` |
 
 ### 7.2 Draft transitions (every source)
 
@@ -358,7 +367,7 @@ T3–T6 change interfaces that the others in the wave use, so they code against 
 ### 7.4 Runtime and trust
 
 - One core process. `askAnswersInFlight` keeps one answer per card; the driver runs inside `queueTmuxOp`, so a user message can't interleave. The scraper keeps reading the pane during a drive, which is why T2 must land before T3.
-- Core quits mid-drive: the modal stays open in tmux; after reattach the scraper makes a new card, and I3 removes a half-typed note at the next answer.
+- Core quits mid-drive: the modal stays open in tmux, possibly with the notes field open and holding text. After reattach the scraper makes a new card; at the next answer the `notes-settle` step (I8) closes and empties the field BEFORE the moves, and the `note` step checks the cursor (I3). Without the settle, the moves are swallowed and the Enter submits the option that was already focused (review M1, reproduced live).
 - Input comes from the app, the CLI token or a paired phone, all through one route with unchanged permissions. The new capability is a line break inside a field that was just confirmed on screen. Escape sequences can't ride in the paste (I7).
 
 ### 7.5 Risks
@@ -366,7 +375,8 @@ T3–T6 change interfaces that the others in the wave use, so they code against 
 | Risk | Handling |
 | --- | --- |
 | Claude rewords these screens again | The note guard fails closed; I6 turns a silent loss into a visible error |
-| Someone types in Claude's notes field in a terminal, then answers from the card | The card wins and that text is cleared (I3) |
+| Someone types in Claude's notes field in a terminal, then answers from the card | The field is settled first (I8), then the card's note is entered; the cursor is checked before Enter (I3) |
+| A `Notes:` row in ordinary REPL output (not a question) | The driver reads the field only on a question screen (I5), so it never sends `Escape`, `Ctrl+U` or text into the REPL |
 | Cursor's model ignores the rejection reason | Unproven by decision; the harness doc says so. A pick without text is unaffected |
 | Antigravity's model doesn't see `_other` alone | Unproven by decision; the option name is inside the same text |
 | The user finishes the question in the terminal during a multi-question drive | Agetor says "not delivered" although it was answered; rare, and better than the reverse |
@@ -377,7 +387,7 @@ T3–T6 change interfaces that the others in the wave use, so they code against 
 - **For the owner:** P1–P4 (§3.3) are my additions.
 - Assumed: a label already ending in `.`, `!` or `?` gets no extra period.
 - Assumed wording: placeholders `Type your own answer` / `Add a note (optional)`; review prefix `Note:`.
-- Unproven: extra `Ctrl+U` on an empty field (T10 case 10); picking option 1 after a cleanup (case 5); notes on Claude versions other than 2.1.337 (guarded by I5).
+- Unproven: notes on Claude versions other than 2.1.337 (guarded by I5). An extra `Ctrl+U` on an empty field (case 10) and a plain pick of option 1 after a cleanup (case 5) were exercised live and are harmless (§10).
 - No one-way door is open.
 
 ## 9. Completeness ledger
@@ -410,22 +420,26 @@ Run on 2026-12-06 against the real `claude` 2.1.337, through a headless core bui
 | 6 Two questions (previews + ordinary), a note on each, through the review screen | **passed** | `Tabs` with `notes: layout note`, and `"Which color?"="Green. Notes: color note"`; the run ended in Review, so the 2.1.337 review screen was recognised and confirmed |
 | 7 Multiple choice, two ticks + note | **passed** | `"Ham, Cheese, extra crispy"` (as before: no `Notes:` on a multiple choice) |
 | 8 Note over 400 characters | **passed** | the route answered `delivery: "message"` and one follow-up message carried `Red. Notes: …` with the whole note |
-| 5 Text left in the notes field by hand, then a plain pick of option 1 | **not run** | needs a person typing into the pane; covered by the driver tests (`leftover text + no note`) only |
+| 5 Text left in the notes field by hand, then a plain pick of option 1 | **passed** (code review, Haiku, 2.1.337) | a plain pick of option 1 recorded `Sidebar` with no notes (the leftover was cleared and the field closed first) |
 | 9 Plain two-question card on the unmodified base build | **not run** | the §2.2 inference is superseded: the review screen is recognised by its last two rows and case 6 confirms it on the branch build |
-| 10 Extra `Ctrl+U` on an empty notes field | **not run** | the driver sends `Ctrl+U` only when the field reads as holding text; unproven on a real pane |
-| Sonnet and Opus runs (D19) | **not run** | Haiku only |
+| 10 Extra `Ctrl+U` on an empty notes field | **passed** (exercised by case 5) | an extra `Ctrl+U` on an empty field is harmless |
+| Sonnet and Opus runs (D19) | **passed** (code review) | Sonnet 5.5 (case 1) and Opus 5.5 (case 3) both quote the option and the note back correctly |
+| M1 (code review round 1): a preview pick of option 2 while the notes field is open | **reproduced, then fixed and re-run** | Before the fix, with the field open: card pick `Topbar`, Claude recorded `Sidebar` (Up/Down are ignored while the field has focus), route answered `ok: true`; reproduced twice. After the fix (2026-12-06, Haiku, 2.1.337): the field opened by hand and holding `stale hand-typed`, card pick `Topbar` + note `keep it narrow` → Claude received `"Which layout?"="Topbar" selected preview:\nTOPBAR notes: keep it narrow`, the stale text was gone, and the task was deleted afterwards |
+| M2 and M3 (code review round 2): a `☐` in the focused preview, and a five-line note on a 14-row pane | **passed** (code review round 3, 2026-12-07, Haiku, 2.1.337) | Fixed against the stateful simulator first (`previewGlyph`, `paneRows: 14`), red before the fix. Live: a plain pick, and a note that itself starts with the glyph, with a `☐` in the focused preview; the five-line note on a 14-row pane; a five-paragraph question on 80×24; and a multiple choice plus two preview questions with the same option labels (twice). Every answer reached Claude as picked; the tasks were deleted |
 
-Nothing in cases 1–8 needed a code change.
+Nothing in cases 1–8 needed a code change; the code review's live run of cases 5 and 10 found M1, which did (§11).
 
 ## 11. Changes made during the build (the owner has not approved these)
 
 - **Cursor text cap.** Any Cursor text (a note or a custom answer) is capped at 4096 characters per answer, as the other form cards are; the `skipped` reason is the sum of the answers and is not capped further. The joined form text (`Option. Notes: note`) is checked against the same 4096.
-- **Planner row 6 is built as written:** a plain pick of option 1 in the preview layout sends no `Down, Up` first. Case 5 (a hand-typed leftover note, then a plain pick) is covered only by driver tests and was not run live.
+- **Planner row 6 is built as written:** a plain pick of option 1 in the preview layout sends no `Down, Up` first. Case 5 (a hand-typed leftover note, then a plain pick) passed live in code review round 1 (§10).
 - **After a `notes-abort` on the first question the cursor goes back to option 1 even when no notes row is on screen** (review finding 3), and never on a later question or on a different question than the one that held the note (finding 5). Only navigation keys are sent.
-- **No second `Escape` in one drive** (review finding 2): the pane can still read "empty" after the first `Escape` when it repaints slowly, and a second one outside the field would decline the question.
+- **No second `Escape` while the first is unconfirmed** (review finding 2, refined in round 2 S5): the pane can still read "empty" after the first `Escape` when it repaints slowly, and a second one outside the field would decline the question. The guard clears as soon as the field is SEEN closed, so a field the note step opens again after the settle step still gets its own `Escape` in the cleanup.
 - **The review step shows option labels, not values, for OpenCode and Antigravity cards** (review finding 1; `askPickLabel`).
 - **Known and left as is:** `noteLanded` accepts a note whose visible text is a suffix of the planned note (review finding 4; the plan specified it for notes that scroll), and `readNotesField` can read a continuation row that starts with `Notes: ` as the field (finding 6; the suffix check still holds).
 - **Fake Claude question card** (`FAKE_CLAUDE_ASK_PROMPT_MARKER`, T7) has a `:multi` suffix beyond the plan.
+- **Code review round 1 fixes.** M1: a preview pick starts with a `{type:"notes-settle"}` step and its `{type:"note"}` step carries `index`, which the driver checks against the cursor before typing or Enter (I3, I8; the `DriveStep` type and the planner rows 5 and 6 changed, nothing else reads the steps: the route only passes the plan on, and the fake Claude agent echoes it). S1: every driver read of the notes field goes through `readQuestionNotesField` (I5). The note step now also needs a readable question on screen, so a no-note preview pick on a pane that shows no question is a `notes-abort` instead of an Enter into ordinary output. The test simulator now ignores Up/Down while its field has focus, as claude does. S2 (three e2e cases: two questions, double-click, line breaks on the review step) was added in the Test Writer step, with a fourth for the multiple choice.
+- **Code review round 2 fixes.** M2: `sliceModalRegion` takes only a row that starts with `☐`/`☒` (or `←`) as the modal's top, so a `☐` in a preview box no longer cuts the options off and turns a correct pick into a `notes-abort`. M3: `ParsedQuestionPane.cursorOptionIndex` is the cursor row's own option number; the note step needs it positively read before typing, and after the note landed aborts only on a different option, so a note that scrolls the option rows off a short pane is kept; `focusFirstOption` uses it too. S4: a settle step after an `Enter` waits for a different question before it reads the field. S5: the one-Escape guard (`escapeSent`) clears once the field is seen closed. S6: the status line says `answer not sent` when no note was planned, and the route's `notes-abort` reason reads `Claude's notes field or the picked option couldn't be confirmed, so nothing was sent`. S7 and the `paneShowsTypedAnswer` comment: this file and the architecture doc brought up to date.
 
 ## Appendix A — Claude 2.1.337 screens for the `v337_*` fixtures
 

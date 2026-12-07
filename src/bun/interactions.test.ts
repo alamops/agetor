@@ -1597,6 +1597,20 @@ test("answering an Antigravity card accepts with typed values and puts free text
   expect("q1" in reply.content).toBe(false);
 });
 
+test("the length cap of a form answer covers the option, `. Notes: ` and the note together", async () => {
+  const { opencodeAskAnswerFromBody, OPENCODE_REPLY_TEXT_MAX: max } = await import("./interactions.ts");
+  const fields = [{ key: "q", question: "Color?", multiple: false, custom: true, options: [{ value: "r", label: "Red" }] }];
+  const room = max - "Red. Notes: ".length;
+  const fits = "x".repeat(room);
+  expect(opencodeAskAnswerFromBody(fields, [{ selected: ["Red"], custom: fits }]))
+    .toEqual({ ok: true, answer: { q: `Red. Notes: ${fits}` } });
+  // One more character is refused, never cut, although the note alone is under the cap...
+  const over = opencodeAskAnswerFromBody(fields, [{ selected: ["Red"], custom: `${fits}x` }]);
+  expect(over).toEqual({ ok: false, error: `custom answer is too long (max ${max} chars with the option)` });
+  // ...and the same text with no pick is a custom answer that fits.
+  expect(opencodeAskAnswerFromBody(fields, [{ custom: `${fits}x` }])).toEqual({ ok: true, answer: { q: `${fits}x` } });
+});
+
 test("Antigravity: a single choice with a pick and a note is `<q>_other: \"Red. Notes: x\"` with no `<q>`; multiple choice is unchanged", async () => {
   const { answerAntigravityAsk } = await import("./interactions.ts");
   const card = await registerAntigravityCard("tAskNote");

@@ -95,6 +95,118 @@ test.describe("Claude question card: notes beside a pick", () => {
     await expect(review).toBeEnabled();
   });
 
+  test("a double-click on an unpicked option is two clicks: it ends unpicked, and the text stays", async ({ page, request, backend }) => {
+    const title = `claude-ask-dblclick ${randomUUID()}`;
+    await createAndStart(request, backend, MARKER, title);
+    const { card } = await openTask(page, backend, title);
+
+    const red = card.getByRole("radio", { name: "Red" });
+    const text = card.getByTestId("ask-questions-custom-0");
+    const review = card.getByRole("button", { name: "Review answers →" });
+
+    await red.dblclick();
+    await expect(red).not.toBeChecked();
+    await expect(text).toHaveAttribute("placeholder", "Type your own answer");
+    await expect(review).toBeDisabled();
+    // A third click picks it, so the two before it really were one pick and one unpick.
+    await red.click();
+    await expect(red).toBeChecked();
+    await expect(review).toBeEnabled();
+    // The same on another option: the pick moves there, then goes away, and the note is kept.
+    await text.fill("kept text");
+    await card.getByRole("radio", { name: "Blue" }).dblclick();
+    await expect(card.getByRole("radio", { checked: true })).toHaveCount(0);
+    await expect(text).toHaveValue("kept text");
+  });
+
+  test("a multi-line note keeps its line breaks on the review step, through Back, and in the answer", async ({ page, request, backend }) => {
+    const title = `claude-ask-lines ${randomUUID()}`;
+    await createAndStart(request, backend, MARKER, title);
+    const { panel, card } = await openTask(page, backend, title);
+
+    const note = "line one\nline two;\n\nafter a blank line";
+    await card.getByRole("radio", { name: "Green" }).check();
+    await card.getByTestId("ask-questions-custom-0").fill(note);
+    await card.getByRole("button", { name: "Review answers →" }).click();
+    await expect(card.getByTestId("ask-questions-review-answer-0")).toHaveText("→ Green");
+    // `innerText` is the text as laid out: without `pre-wrap` the breaks read as spaces.
+    const shown = card.getByTestId("ask-questions-review-note-0");
+    await expect(shown).toBeVisible();
+    expect(await shown.evaluate((el) => (el as HTMLElement).innerText)).toBe(`Note: ${note}`);
+
+    await card.getByRole("button", { name: "← Back" }).click();
+    await expect(card.getByRole("radio", { name: "Green" })).toBeChecked();
+    await expect(card.getByTestId("ask-questions-custom-0")).toHaveValue(note);
+    await card.getByRole("button", { name: "Review answers →" }).click();
+    await card.getByRole("button", { name: "Submit answers" }).click();
+    expect(await askSteps(panel)).toEqual(["Down", "Down", "Down", { type: "text", text: `Green. Notes: ${note}` }, "Enter"]);
+  });
+
+  test("a two-question card: each question keeps its own pick and note, and both are sent in one go", async ({ page, request, backend }) => {
+    const title = `claude-ask-two ${randomUUID()}`;
+    const taskId = await createAndStart(request, backend, `${MARKER}:two`, title);
+    const { panel, card } = await openTask(page, backend, title);
+
+    const review = card.getByRole("button", { name: "Review answers →" });
+    const layoutNote = card.getByTestId("ask-questions-custom-0");
+    const colorNote = card.getByTestId("ask-questions-custom-1");
+    const topbar = card.getByRole("radio", { name: "Topbar" });
+    const red = card.getByRole("radio", { name: "Red" });
+
+    await topbar.check();
+    await layoutNote.fill("keep it narrow");
+    // One answered question is not enough.
+    await expect(review).toBeDisabled();
+    await red.check();
+    await colorNote.fill("use a darker shade");
+    await expect(review).toBeEnabled();
+    // Unselecting on one question leaves the other one alone.
+    await red.click();
+    await expect(red).not.toBeChecked();
+    await expect(topbar).toBeChecked();
+    await expect(layoutNote).toHaveValue("keep it narrow");
+    await expect(layoutNote).toHaveAttribute("placeholder", "Add a note (optional)");
+    await expect(colorNote).toHaveAttribute("placeholder", "Type your own answer");
+    await red.check();
+
+    await review.click();
+    await expect(card.getByTestId("ask-questions-review-answer-0")).toHaveText("→ Topbar");
+    await expect(card.getByTestId("ask-questions-review-note-0")).toHaveText("Note: keep it narrow");
+    await expect(card.getByTestId("ask-questions-review-answer-1")).toHaveText("→ Red");
+    await expect(card.getByTestId("ask-questions-review-note-1")).toHaveText("Note: use a darker shade");
+    await card.getByRole("button", { name: "Submit answers" }).click();
+
+    // Previews first (Claude's own notes field), then the ordinary question, then the review Enter.
+    expect(await askSteps(panel)).toEqual([
+      { type: "notes-settle" }, "Down", { type: "note", text: "keep it narrow", index: 1 }, "Enter",
+      "Down", "Down", "Down", { type: "text", text: "Red. Notes: use a darker shade" }, "Enter",
+      "Enter",
+    ]);
+    await expect.poll(() => column(request, backend, taskId), { timeout: 15_000 }).toBe("review");
+  });
+
+  test("a multiple choice sends its ticks and the text as one more item, with no `Notes:`", async ({ page, request, backend }) => {
+    const title = `claude-ask-multi ${randomUUID()}`;
+    await createAndStart(request, backend, `${MARKER}:multi`, title);
+    const { panel, card } = await openTask(page, backend, title);
+
+    const egg = card.getByRole("checkbox", { name: "Egg" });
+    await card.getByRole("checkbox", { name: "Ham" }).check();
+    await egg.check();
+    await card.getByRole("checkbox", { name: "Cheese" }).check();
+    await card.getByTestId("ask-questions-custom-0").fill("extra crispy");
+    await egg.click();
+    await expect(egg).not.toBeChecked();
+    await card.getByRole("button", { name: "Review answers →" }).click();
+    await expect(card.getByTestId("ask-questions-review-answer-0")).toHaveText("→ Ham, Cheese, extra crispy");
+    await expect(card.getByTestId("ask-questions-review-note-0")).toHaveCount(0);
+    await card.getByRole("button", { name: "Submit answers" }).click();
+    // Tick Ham, tick Cheese, type on the Type row, then the Submit row and the review Enter.
+    expect(await askSteps(panel)).toEqual([
+      "Enter", "Down", "Down", "Enter", "Down", { type: "text", text: "extra crispy" }, "Down", "Enter", "Enter",
+    ]);
+  });
+
   test("an option with a note is typed as one answer, `Green. Notes: …`, and the turn goes on", async ({ page, request, backend }) => {
     const title = `claude-ask-note ${randomUUID()}`;
     const taskId = await createAndStart(request, backend, MARKER, title);
@@ -147,7 +259,7 @@ test.describe("Claude question card: notes beside a pick", () => {
     await card.getByRole("button", { name: "Review answers →" }).click();
     await card.getByRole("button", { name: "Submit answers" }).click();
     const steps = (await askSteps(panel)) as unknown[];
-    expect(steps).toContainEqual({ type: "note", text: "keep it narrow" });
+    expect(steps).toContainEqual({ type: "note", text: "keep it narrow", index: 1 });
     expect(JSON.stringify(steps)).not.toContain("Notes:");
   });
 
@@ -175,6 +287,6 @@ test.describe("Claude question card: notes beside a pick", () => {
     await again.getByTestId("ask-questions-custom-0").fill("a careful note");
     await again.getByRole("button", { name: "Review answers →" }).click();
     await again.getByRole("button", { name: "Submit answers" }).click();
-    expect(await askSteps(panel)).toContainEqual({ type: "note", text: "a careful note" });
+    expect(await askSteps(panel)).toContainEqual({ type: "note", text: "a careful note", index: 0 });
   });
 });

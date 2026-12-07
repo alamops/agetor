@@ -8336,17 +8336,19 @@ export function startApiServer(
       // (planAskAnswers + driveAskAnswers, which verifies-and-retries the
       // review-screen confirm rather than trusting send-keys exit codes). A
       // typed custom answer is driven too: it is typed into the modal's native
-      // `Type something` row and verified on the pane before Enter. Only what
-      // can't be driven — multiline, over-long or control-character custom
-      // text, custom text for a question with no `Type something` row (the
-      // preview layout), an unknown option, an arity mismatch — falls back to
+      // `Type something` row (or, beside a pick in the preview layout, Claude's
+      // own notes field) and verified on the pane before Enter; line breaks are
+      // allowed. Only what can't be driven — over-long or control-character
+      // custom text, text with no pick for a question with no `Type something`
+      // row (the preview layout), an unknown option, an arity mismatch — falls back to
       // Esc'ing the modal (dismissAskModalForMessage, which verifies the modal
       // left the pane and clears any leftover composer draft) and posting the
       // answer as a normal follow-up turn. The same fallback runs when the drive returns
       // `"typed-abort"`: the typed step couldn't be delivered or verified, so
       // the modal (now holding stray text) is dismissed and the answer goes as
       // a follow-up message instead. A drive that returns `"notes-abort"` could not
-      // confirm Claude's notes field: nothing is sent to Claude, the answer text is
+      // confirm Claude's notes field or that its cursor is on the picked option:
+      // nothing is sent to Claude, the answer text is
       // saved to the task's Messages tray (`withheld`, `savedToBacklog`). Then drop
       // the card.
       "/ask-questions/:id/answer": {
@@ -8605,7 +8607,7 @@ export function startApiServer(
                   reason = r.reason;
                 }
               };
-              // `"notes-abort"`: the drive could not confirm Claude's notes field. Nothing is
+              // `"notes-abort"`: the drive could not confirm Claude's notes field or the picked option. Nothing is
               // sent to Claude (no Escape, no message): the answer text goes to the task's
               // Messages tray so the user's words are not lost, and the response says so.
               const saveWithheldNotes = async (): Promise<void> => {
@@ -8620,10 +8622,10 @@ export function startApiServer(
                 if (saved) {
                   withheld = true;
                   savedToBacklog = true;
-                  reason = "Claude's notes field couldn't be confirmed, so nothing was sent — your answer is saved in the Messages tray";
+                  reason = "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent — your answer is saved in the Messages tray";
                 } else {
                   savedToBacklog = false;
-                  reason = "Claude's notes field couldn't be confirmed, so nothing was sent";
+                  reason = "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent";
                 }
               };
               if (plan.mode === "drive") {

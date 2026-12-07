@@ -42,7 +42,7 @@ import {
   runViaTmuxControlClient,
   subscribeSessionGone,
 } from "./tmux-control.ts";
-import { detectAskModal, isLossyAskPane, parseModalPane, readNotesField, type AskModalKind, type DriveStep, type NavKey, type NotesField, type ParsedQuestionPane } from "./claude-questions.ts";
+import { detectAskModal, isLossyAskPane, parseModalPane, readQuestionNotesField, type AskModalKind, type DriveStep, type NavKey, type NotesField, type ParsedQuestionPane } from "./claude-questions.ts";
 
 /**
  * Driver that hosts Claude Code's interactive REPL inside a per-task tmux
@@ -3040,15 +3040,17 @@ function isTypedRowContinuation(line: string): boolean {
 /**
  * Whether the pane shows a typed answer echoed in the modal's Type row:
  *  1. an EMPTY focused `Type something` row → false (nothing landed);
- *  2. single-line text: the `❯ N. <text…>` (single-select) or `❯ N. [✔] <text…>`
- *     (multi-select, where typing auto-checks the row) row is joined with its
+ *  2. the `❯ N. <text…>` (single-select) or `❯ N. [✔] <text…>`
+ *     (multi-select, where typing auto-checks the row) row — tried for multi-line
+ *     text too, whose first {@link ASK_TYPED_ECHO_PREFIX_CHARS} collapsed characters
+ *     can sit on that row — is joined with its
  *     indented continuation rows (a long answer soft-wraps, and a CJK / long-word
  *     wrap can land inside the first 40 chars), whitespace is collapsed on both
  *     sides, and the first {@link ASK_TYPED_ECHO_PREFIX_CHARS} characters of the
  *     collapsed text must be a prefix of the joined row's label. Whitespace is
  *     then ignored entirely in the comparison: a wrap can insert a break where
  *     the text has none (CJK) or swallow the space at the break;
- *  3. otherwise (multi-line text, or an answer so tall its own `❯` row scrolled
+ *  3. otherwise (no row matched, e.g. an answer so tall its own `❯` row scrolled
  *     off the pane): take every row above the rule that sits above the last
  *     `Chat about this` row (also trying it without a trailing `Next` / `Submit`
  *     row) — it lands when that text ends with the answer, or is non-empty and
@@ -3146,6 +3148,10 @@ interface AskNotesCtx {
   /** The question text on screen when a note step began: cleanup moves the cursor
    *  only while that same question is still the one showing. */
   noteQuestion?: string;
+  /** The question on screen when the last `Enter` that leaves a question was sent
+   *  (see {@link askQuestionKey}): a later `notes-settle` step waits until a
+   *  DIFFERENT question shows, so it never acts on the previous question's frame. */
+  questionKey?: string;
 }
 
 async function sendAskKeys(ctx: AskNotesCtx, args: string[]): Promise<boolean> {
@@ -3163,7 +3169,7 @@ async function waitAskNotes(
   for (let i = 0; i < ASK_WAIT_POLLS; i++) {
     if (i > 0 || sleepFirst) await Bun.sleep(ASK_WAIT_POLL_MS);
     if (!ctx.stillCurrent()) return undefined;
-    const field = readNotesField(await captureTail(ctx.state));
+    const field = readQuestionNotesField(await captureTail(ctx.state));
     if (want(field)) return field;
   }
   return undefined;
@@ -3182,7 +3188,7 @@ function noteLanded(note: string, visible: string): boolean {
 async function clearAskNotes(ctx: AskNotesCtx): Promise<boolean> {
   for (let round = 0; round <= ASK_NOTES_CLEAR_ROUNDS; round++) {
     if (!ctx.stillCurrent()) return false;
-    const field = readNotesField(await captureTail(ctx.state));
+    const field = readQuestionNotesField(await captureTail(ctx.state));
     if (field?.state === "empty") return true;
     if (field === null || field.state === "closed" || round === ASK_NOTES_CLEAR_ROUNDS) return false;
     if (!(await sendAskKeys(ctx, ["-N", "20", "C-u"]))) return false;
@@ -3196,36 +3202,118 @@ async function clearAskNotes(ctx: AskNotesCtx): Promise<boolean> {
  *  placeholder (plan invariant I4), then the field must read closed. */
 async function escapeEmptyAskNotes(ctx: AskNotesCtx): Promise<boolean> {
   if (!ctx.stillCurrent()) return false;
-  const field = readNotesField(await captureTail(ctx.state));
+  const field = readQuestionNotesField(await captureTail(ctx.state));
   if (field?.state !== "empty") return false;
   ctx.escapeSent = true;
   if (!(await sendAskKeys(ctx, ["Escape"]))) return false;
-  return (await waitAskNotes(ctx, (f) => f?.state === "closed", true)) !== undefined;
+  if ((await waitAskNotes(ctx, (f) => f?.state === "closed", true)) === undefined) return false;
+  // The field was SEEN closed, so the Escape took effect: a field opened again later
+  // in this drive (a note step after the settle step) earns its own Escape. When it
+  // never reads closed the flag stays, and no second Escape follows.
+  ctx.escapeSent = false;
+  return true;
+}
+
+/** Leave an open notes field closed and empty: clear any text (`n` focuses a field
+ *  that is open but not focused; in a focused one it only types an `n`, which the
+ *  clear removes), then one `Escape` once the placeholder shows. */
+async function closeAskNotesField(ctx: AskNotesCtx, field: NotesField): Promise<boolean> {
+  if (field.state === "closed") return true;
+  if (field.state === "text" && (!(await sendAskKeys(ctx, ["n"])) || !(await clearAskNotes(ctx)))) return false;
+  return escapeEmptyAskNotes(ctx);
 }
 
 /**
- * One `{type:"note"}` step (plan §3.2 driver table). Nothing is typed before the
- * field is seen on screen (I5); the field must hold exactly the planned text (or
- * nothing) before the Enter that follows (I3). `"abort"` = the field could not be
- * confirmed (the caller cleans up and reports `notes-abort`); `"gone"` = the
- * session was superseded.
+ * The `{type:"notes-settle"}` step: leave the notes field closed and empty BEFORE
+ * the plan's Up/Down moves, because claude ignores the arrow keys while the field
+ * has focus (a field left open by hand, or by a core that was killed mid-note,
+ * would swallow every move and the Enter would submit the option already focused).
+ * One read, no wait: the card is on screen when a drive starts. No notes row (or no
+ * question on screen) → nothing to settle; the note step decides what that means.
  */
-async function driveAskNoteStep(ctx: AskNotesCtx, text: string | null): Promise<"ok" | "abort" | "gone"> {
+async function driveAskNotesSettle(ctx: AskNotesCtx): Promise<"ok" | "abort" | "gone"> {
+  const field = readQuestionNotesField(await captureTail(ctx.state));
+  if (!ctx.stillCurrent()) return "gone";
+  if (!field) return "ok";
+  const closed = await closeAskNotesField(ctx, field);
+  return ctx.stillCurrent() ? (closed ? "ok" : "abort") : "gone";
+}
+
+/** The cursor as the pane shows it: `"on"` = on option `index`; `"off"` = on a
+ *  DIFFERENT option, positively read; `"unknown"` = no readable cursor row (a short
+ *  pane scrolled the option rows off, or no question can be parsed); `undefined` =
+ *  the session was superseded. The option is the cursor row's own rendered number,
+ *  never its position among the rows that happen to be visible. Polled while a
+ *  repaint may still be pending. */
+async function waitAskCursor(
+  ctx: AskNotesCtx,
+  index: number,
+  polls: number = ASK_WAIT_POLLS,
+): Promise<"on" | "off" | "unknown" | undefined> {
+  let verdict: "off" | "unknown" = "unknown";
+  for (let i = 0; i < polls; i++) {
+    if (i > 0) await Bun.sleep(ASK_WAIT_POLL_MS);
+    if (!ctx.stillCurrent()) return undefined;
+    const parsed = parseModalPane(sliceModalRegion(await tmuxPaneIo(ctx.state).capture()));
+    if (parsed === null || parsed.cursorOptionIndex < 0) { verdict = "unknown"; continue; }
+    if (parsed.cursorOptionIndex === index) return "on";
+    verdict = "off";
+  }
+  return verdict;
+}
+
+/** Reads after the note landed: one repaint is enough to see which option the
+ *  cursor is on, and an unreadable one is not worth waiting out. */
+const ASK_CURSOR_RECHECK_POLLS = 3;
+
+/** Identity of the question on screen: its text and option labels. Null when no
+ *  question can be parsed (a repaint in between). */
+function askQuestionKey(parsed: ParsedQuestionPane | null): string | null {
+  return parsed === null ? null : `${parsed.questionText}\n${parsed.options.map((o) => o.label).join("\n")}`;
+}
+
+async function readAskQuestionKey(ctx: AskNotesCtx): Promise<string | null> {
+  return askQuestionKey(parseModalPane(sliceModalRegion(await tmuxPaneIo(ctx.state).capture())));
+}
+
+/** Wait until the pane shows a question other than `ctx.questionKey`, the one the
+ *  last `Enter` left. `"abort"` when the next question never appeared: the Enter may
+ *  not have landed, and the old screen must not be settled or driven. Nothing
+ *  recorded → nothing to wait for. */
+async function waitAskNextQuestion(ctx: AskNotesCtx): Promise<"ok" | "abort" | "gone"> {
+  const left = ctx.questionKey;
+  if (left === undefined) return "ok";
+  for (let i = 0; i < ASK_WAIT_POLLS; i++) {
+    if (i > 0) await Bun.sleep(ASK_WAIT_POLL_MS);
+    if (!ctx.stillCurrent()) return "gone";
+    const key = await readAskQuestionKey(ctx);
+    if (key !== null && key !== left) return "ok";
+  }
+  return ctx.stillCurrent() ? "abort" : "gone";
+}
+
+/**
+ * One `{type:"note"}` step (plan §3.2 driver table). The cursor must be on option
+ * `index` before anything is typed or Enter is sent (a move that did not land would
+ * submit another option), nothing is typed before the field is seen on screen (I5),
+ * and the field must hold exactly the planned text (or nothing) before the Enter
+ * that follows (I3). `"abort"` = the cursor or the field could not be confirmed
+ * (the caller cleans up and reports `notes-abort`); `"gone"` = the session was
+ * superseded.
+ */
+async function driveAskNoteStep(ctx: AskNotesCtx, text: string | null, index: number): Promise<"ok" | "abort" | "gone"> {
   const verdict = (ok: boolean): "ok" | "abort" | "gone" => (ctx.stillCurrent() ? (ok ? "ok" : "abort") : "gone");
+  const onPick = await waitAskCursor(ctx, index);
+  if (onPick === undefined) return "gone";
+  // Before anything is typed the cursor must be POSITIVELY read on the picked option.
+  if (onPick !== "on") return "abort";
   const field = await waitAskNotes(ctx, (f) => f !== null, false);
   if (!ctx.stillCurrent()) return "gone";
   // No notes row: an older claude (or a layout without one) — nothing to check,
   // but nothing can be delivered either.
   if (!field) return text === null ? "ok" : "abort";
 
-  if (text === null) {
-    if (field.state === "closed") return "ok";
-    if (field.state === "text") {
-      // Leftover text would be sent with this pick: `n` focuses the field, then clear it.
-      if (!(await sendAskKeys(ctx, ["n"])) || !(await clearAskNotes(ctx))) return verdict(false);
-    }
-    return verdict(await escapeEmptyAskNotes(ctx));
-  }
+  if (text === null) return verdict(await closeAskNotesField(ctx, field));
 
   if (field.state === "closed") {
     if (!(await sendAskKeys(ctx, ["n"]))) return verdict(false);
@@ -3236,7 +3324,13 @@ async function driveAskNoteStep(ctx: AskNotesCtx, text: string | null): Promise<
   }
   if (!(await enterAskText(ctx.state, text))) return verdict(false);
   const landed = await waitAskNotes(ctx, (f) => f?.state === "text" && noteLanded(text, f.text), true);
-  return verdict(landed !== undefined);
+  if (landed === undefined) return verdict(false);
+  // The note went in; the Enter that follows must still find the picked option. A
+  // long note can scroll the option rows off a short pane, so an unreadable cursor
+  // is not a wrong one: only a DIFFERENT option, positively read, aborts.
+  const after = await waitAskCursor(ctx, index, ASK_CURSOR_RECHECK_POLLS);
+  if (after === undefined) return "gone";
+  return verdict(after !== "off");
 }
 
 /**
@@ -3249,7 +3343,7 @@ async function driveAskNoteStep(ctx: AskNotesCtx, text: string | null): Promise<
  */
 async function cleanupAskNotes(ctx: AskNotesCtx, firstQuestion: boolean): Promise<void> {
   if (!ctx.stillCurrent()) return;
-  let field = readNotesField(await captureTail(ctx.state));
+  let field = readQuestionNotesField(await captureTail(ctx.state));
   if (field !== null) {
     if (field.state === "text") {
       if (!(await clearAskNotes(ctx))) return;
@@ -3300,9 +3394,13 @@ async function cleanupAskNotes(ctx: AskNotesCtx, firstQuestion: boolean): Promis
  *       modal may be dirty (typed text sitting in the row), so the CALLER must
  *       run the message-mode fallback (Escape + follow-up message), not
  *       re-collect it.
+ *     - A `{type:"notes-settle"}` step (`driveAskNotesSettle`) runs before a
+ *       preview pick's moves and leaves the notes field closed and empty: claude
+ *       ignores Up/Down while the field has focus.
  *     - A `{type:"note"}` step (the preview layout's own notes field, see
- *       `driveAskNoteStep`) checks the field before and after, and either leaves
- *       it holding exactly the planned text or nothing. If that cannot be
+ *       `driveAskNoteStep`) checks the cursor is on the picked option, then the
+ *       field before and after, and either leaves the field holding exactly the
+ *       planned text or nothing. If that cannot be
  *       confirmed the drive cleans the field up (`cleanupAskNotes`), sends nothing
  *       further, emits a status line and returns `"notes-abort"`: the answer was
  *       NOT delivered and nothing was sent to claude, so the CALLER keeps the
@@ -3347,6 +3445,10 @@ export async function driveAskAnswers(
   if (steps.length === 0) return true;
   let typedAbort = false;
   let notesAbort = false;
+  const hasNote = steps.some((st) => typeof st === "object" && st.type === "note" && st.text !== null);
+  // A settle step after an Enter belongs to a LATER question: remember the question
+  // each Enter leaves, so the settle can wait for the next one (review S4).
+  const trackQuestions = steps.some((st, i) => typeof st === "object" && st.type === "notes-settle" && steps.slice(0, i).includes("Enter"));
   /** Set once a note step starts typing: whether it belongs to the FIRST question
    *  (every earlier step is a plain `Up` / `Down`), for the cleanup's cursor reset. */
   let notesTyped: { firstQuestion: boolean } | null = null;
@@ -3370,16 +3472,27 @@ export async function driveAskAnswers(
         const step = body[si]!;
         bumpKeystroke(state);
         if (typeof step === "string") {
+          if (step === "Enter" && trackQuestions) ctx.questionKey = (await readAskQuestionKey(ctx)) ?? undefined;
           if (!(await tmux(["send-keys", "-t", state.sessionName, step])).ok) return;
-        } else if (step.type === "note") {
-          const firstQuestion = body.slice(0, si).every((b) => b === "Down" || b === "Up");
-          if (step.text !== null) notesTyped = { firstQuestion };
-          ctx.noteQuestion = parseModalPane(sliceModalRegion(await tmuxPaneIo(state).capture()))?.questionText;
-          const res = await driveAskNoteStep(ctx, step.text);
+        } else if (step.type === "note" || step.type === "notes-settle") {
+          if (step.type === "notes-settle" && trackQuestions && body.slice(0, si).includes("Enter")) {
+            const next = await waitAskNextQuestion(ctx);
+            if (next === "gone") return;
+            if (next === "abort") {
+              // The old screen's state says nothing about the new question: no cleanup keys.
+              notesAbort = true;
+              status("answer not sent — the next question didn't appear on screen, so nothing more was sent");
+              return;
+            }
+          }
+          const firstQuestion = body.slice(0, si).every((b) => b === "Down" || b === "Up" || (typeof b === "object" && b.type === "notes-settle"));
+          if (step.type === "note" && step.text !== null) notesTyped = { firstQuestion };
+          ctx.noteQuestion ??= parseModalPane(sliceModalRegion(await tmuxPaneIo(state).capture()))?.questionText;
+          const res = step.type === "note" ? await driveAskNoteStep(ctx, step.text, step.index) : await driveAskNotesSettle(ctx);
           if (res === "gone") return;
           if (res === "abort") {
             notesAbort = true;
-            status("note not delivered — Claude's notes field couldn't be confirmed, nothing was sent");
+            status(`${hasNote ? "note not delivered" : "answer not sent"} — Claude's notes field or the picked option couldn't be confirmed, nothing was sent`);
             await cleanupAskNotes(ctx, firstQuestion);
             return;
           }
@@ -4719,7 +4832,10 @@ function sliceModalRegion(fullText: string): string {
   if (footer < 0) return fullText;
   let top = Math.max(0, footer - 80); // bounded fallback if no header is found
   for (let i = footer; i >= top; i--) {
-    if (/[☐☒]/.test(lines[i]!)) { top = Math.max(0, i - 1); break; }
+    // Only a row that STARTS with the glyph (the flat header, or the tab bar's
+    // leading `←`) is the header: a `☐` inside the focused option's preview box sits
+    // further right, and taking it for the top cut the options off the region.
+    if (/^\s*(?:←\s*)?[☐☒]/.test(lines[i]!)) { top = Math.max(0, i - 1); break; }
   }
   return lines.slice(top, footer + 1).join("\n");
 }
@@ -4781,7 +4897,9 @@ async function focusFirstOption(
   let extraUps = 0;
   for (let attempt = 0; attempt < maxUps + 3; attempt++) {
     const p = parseModalPane(sliceModalRegion(await io.capture()));
-    if (p && p.cursorIndex === 0) return true;
+    // The cursor row's own option number: `cursorIndex` is a position among the
+    // visible rows, which is not option 1 once the top of the list scrolled off.
+    if (p && p.cursorOptionIndex === 0) return true;
     if (p) {
       if (extraUps >= maxUps) break;
       if (!(await io.send("Up"))) break;

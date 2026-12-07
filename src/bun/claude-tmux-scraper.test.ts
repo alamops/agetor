@@ -3144,6 +3144,30 @@ describe("sliceModalRegion", () => {
     expect(region.endsWith("Esc\nto cancel")).toBe(true);
   });
 
+  test("a `☐` / `☒` inside the focused preview box is not the modal's header (review M2)", () => {
+    const box = (l: string): string => " ".repeat(34) + l;
+    const pane = [
+      "older output", "", " ☐ Layout", "", "Which layout?", "",
+      "❯ 1. Tasks" + " ".repeat(24) + "┌────────────────────┐",
+      "  2. Plain" + " ".repeat(25) + "│ ☐ buy milk         │",
+      box("│ ☒ walk the dog     │"),
+      box("└────────────────────┘"), "",
+      "  Chat about this", "", "Enter to select · ↑/↓ to navigate · Esc to cancel",
+    ].join("\n");
+    const region = sliceModalRegion(pane);
+    expect(region).toContain("☐ Layout");
+    expect(region).toContain("Which layout?");
+    expect(region).toContain("1. Tasks");
+    expect(region).not.toContain("older output");
+  });
+
+  test("the tab bar (leading `←`) still marks the top", () => {
+    const pane = ["older", "", "←  ☐ Size  ☒ Color  ✔ Submit  →", "", "Which?", "❯ 1. A", "  2. B", "  Chat about this", "", "Enter to select · Esc to cancel"].join("\n");
+    const region = sliceModalRegion(pane);
+    expect(region).toContain("✔ Submit");
+    expect(region).not.toContain("older");
+  });
+
   test("no footer at all → the full text, unchanged", () => {
     expect(sliceModalRegion("a\nb\nc")).toBe("a\nb\nc");
   });

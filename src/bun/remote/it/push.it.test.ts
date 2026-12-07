@@ -49,7 +49,7 @@ afterEach(() => {
   received = [];
   respondWith = 200;
   db.run(`DELETE FROM remote_devices`);
-  presence.setNativeWindowFocus(false);
+  presence.__testing.reset(); // also clears `lastFocusedAt`, which would silence pushes for two minutes
   presence.setAppAttached(true);
 });
 
@@ -149,8 +149,11 @@ describe("pushes", () => {
     await addDevice("Ana");
     const r = rig();
     presence.setAppAttached(false);
+    // Flushed one by one: pushes in flight together can reach the gateway in any order.
     await r.policy.handleEvent(r.interaction("t1", "i1"));
+    await r.flush();
     await r.policy.handleEvent(r.runStatus("t1", "failed")); // a second, different event for the same task
+    await r.flush();
     await r.policy.handleEvent(r.interaction("t2", "i3"));
     await r.flush();
     const c = received.map((x) => x.body.collapse);

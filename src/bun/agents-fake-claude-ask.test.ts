@@ -97,7 +97,7 @@ describe("fake Claude question card", () => {
       if (plan.mode !== "drive") throw new Error("expected a drive plan");
       expect(await driveAskAnswers(t.taskId, plan)).toBe(true);
       await t.agent.done;
-      expect(stepsOf(t.chunks)).toEqual(["Down", { type: "note", text: "keep it narrow" }, "Enter"]);
+      expect(stepsOf(t.chunks)).toEqual([{ type: "notes-settle" }, "Down", { type: "note", text: "keep it narrow", index: 1 }, "Enter"]);
       resolveScrapedAskQuestions(card!.id);
     } finally {
       t.cleanup();
@@ -144,7 +144,7 @@ describe("fake Claude question card", () => {
       expect(formatAnswersMessage(specs, answers)).toContain("Sidebar. Notes: a note");
       expect(await driveAskAnswers(t.taskId, plan)).toBe(true); // second drive succeeds
       await t.agent.done;
-      expect(stepsOf(t.chunks)).toEqual([{ type: "note", text: "a note" }, "Enter"].length ? ["Down", "Up", { type: "note", text: "a note" }, "Enter"] : []);
+      expect(stepsOf(t.chunks)).toEqual([{ type: "notes-settle" }, "Down", "Up", { type: "note", text: "a note", index: 0 }, "Enter"]);
       resolveScrapedAskQuestions(again!.id);
     } finally {
       t.cleanup();

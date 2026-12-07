@@ -195,6 +195,7 @@ describe("real tmux -C integration", () => {
   const prevSock = process.env.AGETOR_TMUX_SOCKET;
   const prevBin = process.env.AGETOR_TMUX_BIN;
   const prevFlag = process.env.AGETOR_TMUX_CONTROL_MODE;
+  const prevLcAll = process.env.LC_ALL;
   let privateSocket: string | null = null;
 
   afterEach(async () => {
@@ -203,6 +204,8 @@ describe("real tmux -C integration", () => {
       Bun.spawnSync([REAL_TMUX, "-L", privateSocket, "kill-server"], { stdout: "ignore", stderr: "ignore" });
     }
     privateSocket = null;
+    if (prevLcAll === undefined) delete process.env.LC_ALL;
+    else process.env.LC_ALL = prevLcAll;
     if (prevSock === undefined) delete process.env.AGETOR_TMUX_SOCKET;
     else process.env.AGETOR_TMUX_SOCKET = prevSock;
     if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
@@ -233,6 +236,9 @@ describe("real tmux -C integration", () => {
     process.env.AGETOR_TMUX_SOCKET = privateSocket;
     process.env.AGETOR_TMUX_BIN = REAL_TMUX;
     delete process.env.AGETOR_TMUX_CONTROL_MODE;
+    // With no UTF-8 locale (a shell without LANG) tmux's `show-buffer` prints a tab as `_`;
+    // `capture-pane`, which the drivers read, is the same either way.
+    process.env.LC_ALL = "en_US.UTF-8";
 
     // Without live server hint, runViaTmuxControlClient does not auto-start a server.
     expect(await runViaTmuxControlClient(["has-session", "-t", "=agetor-smoke"])).toBeNull();

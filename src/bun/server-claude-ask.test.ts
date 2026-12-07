@@ -37,7 +37,7 @@ afterEach(() => {
 
 let spies: Array<{ mockRestore: () => void }> = [];
 
-const NOTE_REASON = "Claude's notes field couldn't be confirmed, so nothing was sent";
+const NOTE_REASON = "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent";
 
 async function post(id: string, body: unknown): Promise<Response> {
   return fetch(url(`/ask-questions/${id}/answer`), {
@@ -185,4 +185,85 @@ test("a failed drive (false) is not a notes-abort: no tray item, no claim", asyn
   const body = await res.json() as Record<string, unknown>;
   expect(body).toEqual({ ok: false, delivery: "drive" });
   expect(tasks.get("t-fail")!.backlog).toHaveLength(0);
+});
+
+test("notes-abort when the tray write itself fails makes no claim of a save, and still answers", async () => {
+  const dbAsync = await import("./db-async.ts");
+  const { tasks } = await import("./db.ts");
+  const { listPendingForTask } = await import("./interactions.ts");
+  const card = await seedCard("t-na-throw");
+  const { dismiss, send } = stubDrive("notes-abort");
+  const realOp = dbAsync.op;
+  const failed: string[] = [];
+  spies.push(
+    spyOn(dbAsync, "op").mockImplementation(((name: string, args: never) => {
+      if (name !== "orchestrator.restashText") return (realOp as (n: string, a: never) => unknown)(name, args);
+      failed.push(name);
+      return Promise.reject(new Error("database worker is restarting"));
+    }) as unknown as typeof dbAsync.op),
+    spyOn(console, "warn").mockImplementation(() => {}),
+  );
+
+  const res = await post(card.id, BODY);
+  expect(res.status).toBe(200);
+  expect(await res.json()).toEqual({ ok: false, delivery: "drive", savedToBacklog: false, reason: NOTE_REASON });
+  expect(failed).toHaveLength(1);
+  expect(dismiss).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(tasks.get("t-na-throw")!.backlog).toHaveLength(0);
+  expect(listPendingForTask("t-na-throw")).toHaveLength(0);
+});
+
+test("line breaks in a note reach the driver: joined in the ordinary layout, its own note step in the preview one", async () => {
+  // CRLF is what a phone or a pasted Windows text sends.
+  const body = { answers: [{ selected: ["Blue"], custom: "  line one\r\nline two;\n\nlast  " }] };
+  const ordinary = await seedCard("t-nl", { typeRow: true });
+  const preview = await seedCard("t-nl-preview");
+  const { drive, send } = stubDrive(true);
+
+  expect(await (await post(ordinary.id, body)).json()).toEqual({ ok: true, delivery: "drive" });
+  expect(await (await post(preview.id, body)).json()).toEqual({ ok: true, delivery: "drive" });
+  expect(drive.mock.calls.map((c) => [c[0], c[1].steps])).toEqual([
+    ["t-nl", ["Down", "Down", { type: "text", text: "Blue. Notes: line one\nline two;\n\nlast" }, "Enter"]],
+    ["t-nl-preview", [{ type: "notes-settle" }, "Down", { type: "note", text: "line one\nline two;\n\nlast", index: 1 }, "Enter"]],
+  ]);
+  expect(send).not.toHaveBeenCalled();
+});
+
+// What can't go into the question is sent as one message instead, and nothing is typed.
+const UNDRIVABLE: Array<{ name: string; typeRow: boolean; answer: { selected: string[]; custom: string }; says: string }> = [
+  { name: "a note that makes the joined answer 401 characters", typeRow: true,
+    answer: { selected: ["Red"], custom: "x".repeat(401 - "Red. Notes: ".length) }, says: `Red. Notes: ${"x".repeat(389)}` },
+  { name: "a 401-character note on a question with previews", typeRow: false,
+    answer: { selected: ["Red"], custom: "y".repeat(401) }, says: `Red. Notes: ${"y".repeat(401)}` },
+  // An ESC typed or pasted into the question would be a key press: it declines the question.
+  { name: "a note with an escape character", typeRow: true, answer: { selected: ["Red"], custom: "dark\u001b[201~er" }, says: "Red. Notes: dark" },
+  { name: "a note with an escape character on a question with previews", typeRow: false, answer: { selected: ["Red"], custom: "dark\u001b[201~er" }, says: "Red. Notes: dark" },
+  { name: "text with no pick on a question with previews", typeRow: false, answer: { selected: [], custom: "neither" }, says: "neither" },
+];
+for (const [i, c] of UNDRIVABLE.entries()) {
+  test(`${c.name} is never driven: the question is dismissed and one message carries the answer`, async () => {
+    const { tasks } = await import("./db.ts");
+    const id = `t-msg-${i}`;
+    const card = await seedCard(id, { typeRow: c.typeRow });
+    const { drive, dismiss, send } = stubDrive(true);
+
+    const res = await post(card.id, { answers: [c.answer] });
+    expect(await res.json()).toEqual({ ok: true, delivery: "message" });
+    expect(drive).not.toHaveBeenCalled();
+    expect(dismiss).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![1]).toContain(c.says);
+    if (c.answer.selected.length === 0) expect(send.mock.calls[0]![1]).not.toContain("Notes:");
+    expect(tasks.get(id)!.backlog).toHaveLength(0);
+  });
+}
+
+test("a joined answer of exactly 400 characters is still typed into the question", async () => {
+  const card = await seedCard("t-400", { typeRow: true });
+  const { drive, dismiss } = stubDrive(true);
+  const custom = "x".repeat(400 - "Red. Notes: ".length);
+  expect(await (await post(card.id, { answers: [{ selected: ["Red"], custom }] })).json()).toEqual({ ok: true, delivery: "drive" });
+  expect(drive.mock.calls[0]![1].steps).toContainEqual({ type: "text", text: `Red. Notes: ${custom}` });
+  expect(dismiss).not.toHaveBeenCalled();
 });

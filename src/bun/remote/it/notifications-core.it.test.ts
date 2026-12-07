@@ -7,8 +7,9 @@ import { installNotificationPolicy, type NotificationDecision, type Notification
 import * as presence from "../../presence.ts";
 
 afterEach(() => {
-  presence.setNativeWindowFocus(false);
-  presence.setWebviewPresence({ focused: false, selectedTaskId: null, view: null });
+  // A full reset, not just "focus off": losing focus stamps `lastFocusedAt`, which keeps the phone quiet for two more minutes, in the
+  // next test file of this process too.
+  presence.__testing.reset();
   presence.setAppAttached(true);
 });
 

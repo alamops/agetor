@@ -150,9 +150,16 @@ export interface AskAnswer {
  *  the modal's inline "Type something" input (`send-keys -l`, or a bracketed
  *  paste when it has line breaks — never a key name, so the type system stops a
  *  text step being sent as a key), or the preview layout's native notes field:
- *  `{type:"note", text}` opens it and enters the text, `{type:"note", text:null}`
- *  makes sure it holds nothing (leftover text there would be sent with the pick). */
-export type DriveStep = NavKey | { type: "text"; text: string } | { type: "note"; text: string | null };
+ *  `{type:"notes-settle"}` leaves it closed and empty (claude ignores Up/Down while
+ *  it has focus, so this runs BEFORE the moves), `{type:"note", text, index}` opens
+ *  it and enters the text, `{type:"note", text:null, index}` makes sure it holds
+ *  nothing (leftover text there would be sent with the pick). A note step first
+ *  checks that the cursor is on option `index`, and refuses to go on if it is not. */
+export type DriveStep =
+  | NavKey
+  | { type: "text"; text: string }
+  | { type: "notes-settle" }
+  | { type: "note"; text: string | null; index: number };
 
 /**
  * How to deliver the answer back to claude:
@@ -295,6 +302,11 @@ export interface ParsedQuestionPane {
   /** 0-based cursor position among `options`, or -1 when the cursor is elsewhere
    *  (including on the Type row, which is not an option). */
   cursorIndex: number;
+  /** The 0-based option NUMBER of the cursor row — its own rendered `❯ N.` minus
+   *  one — or -1 when the cursor is not on a real option. Unlike
+   *  {@link cursorIndex} (a position among the VISIBLE rows) it stays right when
+   *  option rows scrolled off the top of a short pane. */
+  cursorOptionIndex: number;
   /** True when the modal has an inline "Type something" row. Detected
    *  structurally: the numbered row directly above the numbered `Chat about
    *  this` row IS the Type row whatever its label (once text is typed it reads
@@ -500,6 +512,7 @@ export function parseModalPane(tail: string): ParsedQuestionPane | null {
   if (kept.length === 0) return null;
   const multiSelect = kept.some((r) => r.checkbox !== null);
   const cursorIndex = kept.findIndex((r) => r.cursor);
+  const cursorOptionIndex = cursorIndex >= 0 ? kept[cursorIndex]!.num - 1 : -1;
   const windowed = raw.some((r) => r.edge);
 
   // A per-option description renders on the line right below it (e.g. "Add
@@ -601,6 +614,7 @@ export function parseModalPane(tail: string): ParsedQuestionPane | null {
     multiSelect,
     options,
     cursorIndex,
+    cursorOptionIndex,
     hasTypeRow,
     complete,
     windowed,
@@ -749,6 +763,16 @@ export function readNotesField(pane: string): NotesField | null {
   return null;
 }
 
+/**
+ * {@link readNotesField}, but only while a question is on screen: an indented
+ * `Notes:` row in ordinary REPL output (or on a screen that is not the question)
+ * is not claude's field, and the driver must never type, clear or `Escape` into it.
+ * Every driver read goes through this one.
+ */
+export function readQuestionNotesField(pane: string): NotesField | null {
+  return detectAskModal(pane) === "question" ? readNotesField(pane) : null;
+}
+
 /* ────────────────────────────────────────────────────────────────────────── *
  * Answer-keystroke planning
  * ────────────────────────────────────────────────────────────────────────── */
@@ -822,12 +846,15 @@ const UNSAFE_TYPED_CHARS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
  *   4. no pick, text, preview layout (`hasTypeRow === false`: typed characters
  *      would be hotkeys) → `no-type-row`;
  *   5. pick + text, preview layout → the note goes to claude's own notes field:
- *      the moves (`Down × idx`, or `Down, Up` for option 1, because `n` on a
- *      freshly opened modal records "(no option selected)"), `{note: text}`,
- *      `Enter`. Over {@link ASK_TYPED_ANSWER_MAX_CHARS} → `custom-too-long`;
- *   6. pick, no text, preview layout → `Down × idx`, `{note: null}`, `Enter`:
- *      the driver still checks the notes field, because text left in it would be
- *      sent with this pick;
+ *      `notes-settle` (claude ignores Up/Down while the notes field has focus, so a
+ *      field left open would swallow the moves), the moves (`Down × idx`, or
+ *      `Down, Up` for option 1, because `n` on a freshly opened modal records
+ *      "(no option selected)"), `{note: text, index: idx}`, `Enter`. Over
+ *      {@link ASK_TYPED_ANSWER_MAX_CHARS} → `custom-too-long`;
+ *   6. pick, no text, preview layout → `notes-settle`, `Down × idx`,
+ *      `{note: null, index: idx}`, `Enter`: the driver still checks the notes
+ *      field, because text left in it would be sent with this pick, and checks
+ *      the cursor is on `idx` before that Enter;
  *   7. pick + text, ordinary layout → one answer typed into the Type row,
  *      `joinAnswerNote(label, text)` (`Red. Notes: …`), so `Down × options`,
  *      `{text: joined}`, `Enter`. The joined text over the limit → `custom-too-long`;
@@ -937,11 +964,13 @@ export function planAskAnswers(specs: AskQuestionSpec[], answers: AskAnswer[]): 
     }
     const { idx, text, layout } = planned;
     if (layout === "preview") {
-      // idx >= 0 here (a text-only answer was refused above). `n` on option 1
+      // idx >= 0 here (a text-only answer was refused above). The field is
+      // settled first: arrow keys do nothing while it has focus. `n` on option 1
       // needs a `Down, Up` first, or claude records "(no option selected)".
+      steps.push({ type: "notes-settle" });
       if (text !== null && idx === 0) steps.push("Down", "Up");
       else for (let i = 0; i < idx; i++) steps.push("Down");
-      steps.push({ type: "note", text });
+      steps.push({ type: "note", text, index: idx });
       steps.push("Enter"); // selects the focused option AND auto-advances one tab (except singleFlat)
     } else if (text !== null) {
       for (let i = 0; i < spec.options.length; i++) steps.push("Down");
