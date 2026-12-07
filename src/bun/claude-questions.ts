@@ -21,8 +21,8 @@
  * is documented inline so a future claude version that changes the bindings can
  * be re-validated against fresh captures.
  *
- * Observed state machine (claude 2.1.284)
- * ───────────────────────────────────────
+ * Observed state machine (claude 2.1.284, re-checked on 2.1.337)
+ * ───────────────────────────────────────────────────────────────
  * Every modal starts with a full-width `─` rule; the footer is
  * `Enter to select · ↑/↓ to navigate · Esc to cancel` (flat) or
  * `Enter to select · Tab/Arrow keys to navigate · Esc to cancel` (tabbed). With
@@ -66,16 +66,30 @@
  *          Review your answers
  *           ● <question>
  *             → <answer, answer>
- *          Ready to submit your answers?
- *          ❯ 1. Submit answers
- *            2. Cancel
+ *          Ready to submit your answers?      ← gone on 2.1.333+ (measured on
+ *          ❯ 1. Submit answers                  2.1.337): the screen now ends
+ *            2. Cancel                          on the two choices alone
  *      Enter (cursor defaults to "1. Submit answers") submits everything.
+ *      `detectAskModal` recognises the review screen by either signature.
  *      `planAskAnswers` marks this shape with `confirmsReview: true`, so the
  *      driver (`driveAskAnswers` in claude-tmux.ts) withholds that final
  *      Enter until the review screen is actually rendered — and, once sent,
  *      re-verifies the modal actually closed rather than trusting the
  *      keystroke's exit code, since the review screen's full-summary repaint
- *      is Ink's heaviest and can swallow a keystroke arriving mid-repaint.
+ *      is Ink's heaviest and can swallow a keystroke arriving mid-repaint. A
+ *      modal that vanishes before the confirm Enter was ever sent is NOT a
+ *      success (the user declined, or the screen was not recognised).
+ *
+ * Claude 2.1.337 additions (measured, Haiku, 80x24):
+ *    - the footer wraps `… · Esc` / `to cancel` as well as `… · Esc to` /
+ *      `cancel`, notably while the preview layout's notes field has focus;
+ *    - the preview layout (options with a `preview`) has a native notes row,
+ *      `Notes: press n to add notes` (closed) → `Notes: Add notes on this
+ *      design…` (open, empty) → `Notes: <text>`. It exists only in that layout.
+ *      `n` opens it (from option 1 only after `Down, Up`), `Escape` inside it
+ *      leaves it and keeps the text, `Escape` outside it declines the question.
+ *      Text left in the field is sent with a later plain pick, even of another
+ *      option.
  *
  * The "Type something." row (the Other / custom entry) is an INLINE TEXT INPUT
  * in 2.1.284: typing fills it (`❯ 4. purple`, the row keeps its number), and
@@ -165,9 +179,18 @@ export type SubmitPlan =
 const QUESTION_SIGNATURE = /Chat about this/;
 const REVIEW_SIGNATURE = /Ready to submit your answers\?/;
 const SUBMIT_CHOICE = /\bSubmit answers\b/;
-/** `Esc to cancel` — at 80 cols the tabbed footer with the `ctrl+g to edit in
- *  Vim` hint WRAPS as `… · Esc to` / `cancel`, so tolerate one line break. */
-const FOOTER_SIGNATURE = /Esc to[ \t]*\n?[ \t]*cancel/;
+/** `Esc to cancel` — at 80 cols the footer WRAPS whenever it carries the `ctrl+g
+ *  to edit in Vim` hint or the notes hint (`… · Esc to` / `cancel`, and on 2.1.337
+ *  with the notes field focused `… · Esc` / `to cancel`), so tolerate a line break
+ *  after `Esc` and after `to`. */
+const FOOTER_SIGNATURE = /Esc[ \t]*\n?[ \t]*to[ \t]*\n?[ \t]*cancel/;
+/** 2.1.333+: the review screen no longer says "Ready to submit your answers?", so
+ *  it is recognised by its last two rows, `1. Submit answers` / `2. Cancel`, with
+ *  nothing after them. The old signature still counts (2.1.284–2.1.332). */
+const REVIEW_CHOICES = /(?:^|\n)[ \t]*[❯›]?[ \t]*1\.[ \t]*Submit answers[ \t]*\n[ \t]*[❯›]?[ \t]*2\.[ \t]*Cancel\s*$/;
+/** The first row of every question footer (`Enter to select · …`). It is never
+ *  part of an option's description, whether or not the rest of the footer wrapped. */
+const FOOTER_FIRST_ROW = /^Enter to (?:select|submit)\b/;
 
 /** Tab bar line, e.g. `←  ☐ Toppings  ☒ Size  ✔ Submit  →`. Its presence (or
  *  any `[ ]`/`[✔]` checkbox option) marks the multi-question / multiSelect
@@ -196,6 +219,7 @@ export interface ParsedAskModal {
  */
 export function detectAskModal(tail: string): AskModalKind | null {
   if (REVIEW_SIGNATURE.test(tail) && SUBMIT_CHOICE.test(tail)) return "review";
+  if (REVIEW_CHOICES.test(tail)) return "review";
   if (QUESTION_SIGNATURE.test(tail) && FOOTER_SIGNATURE.test(tail)) return "question";
   return null;
 }
@@ -478,7 +502,7 @@ export function parseModalPane(tail: string): ParsedQuestionPane | null {
     // The preview layout renders "Chat about this" as a bare, unnumbered row
     // directly under the last option — never part of that option's description.
     || l.trim() === "Chat about this"
-    || /^(Next|Submit)$/.test(l.trim()) || /Esc to cancel/.test(l) || OPTION_RE.test(l)
+    || /^(Next|Submit)$/.test(l.trim()) || /Esc to cancel/.test(l) || FOOTER_FIRST_ROW.test(l.trim()) || OPTION_RE.test(l)
     // TUI chrome that the pane sometimes interleaves with options: an option's
     // multi-line `preview`/description collapsed to "✂ N lines hidden" / "── N
     // lines hidden ──", and the "press n to add notes" hint. Never part of a
@@ -636,7 +660,7 @@ export function paneWrapRisk(tail: string): boolean {
   const isNoiseRow = (l: string): boolean => {
     const t = l.trim();
     return t === "" || /^[─-]{3,}$/.test(t) || t === "Chat about this" || /^(Next|Submit)$/.test(t)
-      || /Esc to cancel/.test(l) || /✂|\blines hidden\b/.test(l) || /^Notes:|press n to add notes/i.test(t);
+      || /Esc to cancel/.test(l) || FOOTER_FIRST_ROW.test(t) || /✂|\blines hidden\b/.test(l) || /^Notes:|press n to add notes/i.test(t);
   };
   for (let i = scanStart; i < lines.length; i++) {
     const l = lines[i]!;

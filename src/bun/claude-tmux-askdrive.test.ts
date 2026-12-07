@@ -79,6 +79,29 @@ describe("decideAskDriveStep — kind='question'", () => {
   });
 });
 
+describe("decideAskDriveStep — confirmRequired (the plan ends on a review screen)", () => {
+  test("the modal gone before any confirm Enter was sent is NOT done: wait, so the caller times out to false", () => {
+    for (const resends of [0, 1, ASK_VERIFY_MAX_RESENDS]) {
+      expect(decideAskDriveStep(null, false, resends, true)).toBe("wait");
+    }
+  });
+  test("the modal gone after the confirm Enter was sent is done", () => {
+    expect(decideAskDriveStep(null, true, 0, true)).toBe("done");
+    expect(decideAskDriveStep(null, true, ASK_VERIFY_MAX_RESENDS, true)).toBe("done");
+  });
+  test("review and question rows decide exactly as without it", () => {
+    for (const confirmSent of [false, true]) {
+      for (const resends of [0, ASK_VERIFY_MAX_RESENDS]) {
+        expect(decideAskDriveStep("review", confirmSent, resends, true)).toBe(decideAskDriveStep("review", confirmSent, resends));
+        expect(decideAskDriveStep("question", confirmSent, resends, true)).toBe("wait");
+      }
+    }
+  });
+  test("a plan with no review screen (confirmRequired false) still ends when the modal closes", () => {
+    expect(decideAskDriveStep(null, false, 0, false)).toBe("done");
+  });
+});
+
 test("decideAskDriveStep — exhaustive table over kind × confirmSent × resends", () => {
   // Belt-and-suspenders: walk the full grid so a regression in any single
   // combination names itself instead of hiding behind the grouped cases
@@ -732,5 +755,82 @@ describe("dismissAskModalForMessage — over a scripted fake tmux", () => {
 
   test("an unknown task → false without touching tmux", async () => {
     expect(await dismissAskModalForMessage("no-such-task-" + Math.random())).toBe(false);
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────────
+// driveAskAnswers over a review screen (plan S6, I6): success needs the confirm
+// Enter to have been sent. Claude 2.1.333+ renders the review screen without
+// "Ready to submit your answers?" (fixture v337_review).
+// ────────────────────────────────────────────────────────────────────────────
+
+const askFx = (name: string): string => readFileSync(path.join(import.meta.dir, "fixtures/askuserquestion", `${name}.txt`), "utf8");
+const enterCount = (fake: FakeTmux): number =>
+  fake.calls().filter((a) => a[0] === "send-keys" && a[a.length - 1] === "Enter").length;
+
+describe("driveAskAnswers — confirmsReview (the review screen gate)", () => {
+  const PLAN = { steps: ["Right", "Enter"] as DriveStep[], confirmsReview: true };
+
+  test("the 2.1.337 review screen: exactly one confirm Enter, and true once the modal closes", async () => {
+    const fake = makeFakeTmux({ emptyPaneOnEnter: true });
+    fake.setPane(askFx("v337_review"));
+    await withDrive(fake, async ({ taskId, sessionName }) => {
+      expect(await driveAskAnswers(taskId, PLAN)).toBe(true);
+      expect(fake.calls().filter((a) => a[0] === "send-keys")).toEqual([
+        ["send-keys", "-t", sessionName, "Right"],
+        ["send-keys", "-t", sessionName, "Enter"],
+      ]);
+    });
+  });
+
+  test("the older review screen ('Ready to submit your answers?') still confirms once", async () => {
+    const fake = makeFakeTmux({ emptyPaneOnEnter: true });
+    fake.setPane(askFx("v284_review"));
+    await withDrive(fake, async ({ taskId }) => {
+      expect(await driveAskAnswers(taskId, PLAN)).toBe(true);
+      expect(enterCount(fake)).toBe(1);
+    });
+  });
+
+  test("the modal gone before any review screen: false, and NO Enter was sent", async () => {
+    const fake = makeFakeTmux({ emptyPaneOnEnter: true });
+    fake.setPane("❯ \n");
+    await withDrive(fake, async ({ taskId }) => {
+      expect(await driveAskAnswers(taskId, PLAN)).toBe(false);
+      expect(enterCount(fake)).toBe(0);
+    });
+  });
+
+  test("a confirm Enter that is swallowed is resent at most ASK_VERIFY_MAX_RESENDS times, then false", async () => {
+    const fake = makeFakeTmux({ emptyPaneOnEnter: false });
+    fake.setPane(askFx("v337_review"));
+    await withDrive(fake, async ({ taskId }) => {
+      expect(await driveAskAnswers(taskId, PLAN)).toBe(false);
+      expect(enterCount(fake)).toBe(1 + ASK_VERIFY_MAX_RESENDS);
+    });
+  });
+
+  test("a flat single-question plan (confirmsReview false) still succeeds when the modal closes", async () => {
+    const fake = makeFakeTmux({ emptyPaneOnEnter: true });
+    fake.setPane("Pick a colour\n❯ 1. red\n  2. blue\n\nEnter to select · Esc to cancel\n");
+    await withDrive(fake, async ({ taskId }) => {
+      expect(await driveAskAnswers(taskId, { steps: ["Enter"], confirmsReview: false })).toBe(true);
+    });
+  });
+});
+
+describe("dismissAskModalForMessage — screens that are still a modal on 2.1.337", () => {
+  const CLEAN = `\n${"─".repeat(80)}\n❯ \n${"─".repeat(80)}\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n`;
+
+  test("the review screen is not 'gone': a second Escape is needed", async () => {
+    const fake = makeScriptedTmux([{ minEsc: 0, pane: askFx("v337_review") }, { minEsc: 2, pane: CLEAN }]);
+    expect(await withScripted(fake, (taskId) => dismissAskModalForMessage(taskId))).toBe(true);
+    expect(fake.sendKeys()).toEqual([["Escape"], ["Escape"]]);
+  });
+
+  test("a focused notes field (footer wrapped `Esc` / `to cancel`) is not 'gone' either", async () => {
+    const fake = makeScriptedTmux([{ minEsc: 0, pane: askFx("v337_notes_text") }, { minEsc: 2, pane: CLEAN }]);
+    expect(await withScripted(fake, (taskId) => dismissAskModalForMessage(taskId))).toBe(true);
+    expect(fake.sendKeys()).toEqual([["Escape"], ["Escape"]]);
   });
 });

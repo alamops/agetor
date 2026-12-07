@@ -1,0 +1,9 @@
+❯ 3. [✔] extra thin
+         w00-abcdef w01-abcdef w02-abcdef w03-abcdef w04-abcdef w05-abcdef
+         w06-abcdef w07-abcdef
+     Submit
+────────────────────────────────────────────────────────────────────────────────
+  4. Chat about this
+
+Enter to select · Tab/Arrow keys to navigate · ctrl+g to edit in Vim · Esc to
+cancel

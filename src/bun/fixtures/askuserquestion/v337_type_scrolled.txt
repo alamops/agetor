@@ -1,0 +1,10 @@
+     row 20 has text;
+     row 21 has text;
+     row 22 has text;
+     row 2
+     END
+────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+ ↑ 17 more lines
+Enter to select · Tab/Arrow keys to navigate · ctrl+g to edit in Vim · Esc to
+cancel

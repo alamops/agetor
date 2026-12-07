@@ -1105,3 +1105,55 @@ describe("planAskAnswers — 2.1.284 typed custom answers", () => {
     if (plan.mode === "message") expect(plan.reason).toBe("unknown-option");
   });
 });
+
+describe("Claude 2.1.337 screens (v337_* captures)", () => {
+  test("the review screen without 'Ready to submit your answers?' is 'review'", () => {
+    expect(detectAskModal(fx("v337_review"))).toBe("review");
+    expect(detectAskModal(fx("v337_review_scrolled"))).toBe("review");
+    expect(parseAskModal(fx("v337_review"))!.kind).toBe("review");
+    expect(parseModalPane(fx("v337_review"))).toBeNull();
+  });
+
+  test("the review choices only count as the LAST two rows, so a question quoting them is not a review", () => {
+    expect(detectAskModal("❯ 1. Submit answers\n  2. Cancel\nmore text below")).toBeNull();
+    expect(detectAskModal("1. Submit answers\n3. Cancel")).toBeNull();
+    // Trailing blank rows after the choices are fine.
+    expect(detectAskModal("Review\n❯ 1. Submit answers\n  2. Cancel\n\n\n")).toBe("review");
+  });
+
+  test("the preview layout's notes row in all three states keeps the question detectable", () => {
+    for (const name of ["v337_notes_empty", "v337_notes_closed", "v337_notes_text"]) {
+      expect(detectAskModal(fx(name))).toBe("question");
+    }
+  });
+
+  test("a footer wrapped as `Esc` / `to cancel` (notes field focused) still detects", () => {
+    const wrapped = fx("v337_notes_text");
+    expect(wrapped).toContain("Esc\nto cancel");
+    expect(detectAskModal(wrapped)).toBe("question");
+    expect(parseModalPane(wrapped)).not.toBeNull();
+  });
+
+  test("a typed answer that scrolled its own row off screen is still a question", () => {
+    expect(detectAskModal(fx("v337_type_scrolled"))).toBe("question");
+    expect(detectAskModal(fx("v337_type_multi"))).toBe("question");
+  });
+
+  test("the notes states parse as options without the notes text or footer leaking into a description", () => {
+    for (const name of ["v337_notes_empty", "v337_notes_closed", "v337_notes_text"]) {
+      const p = parseModalPane(fx(name))!;
+      expect(p.options.map((o) => o.label)).toEqual(["Sidebar", "Topbar", "Tabs"]);
+      for (const o of p.options) expect(o.description ?? "").not.toMatch(/Notes|Enter to|Esc/);
+      expect(p.cursorIndex).toBe(0);
+    }
+  });
+
+  test("the rules above leave every older fixture where it was", () => {
+    const expected: Record<string, "question" | "review" | null> = {
+      single_select: "question", single_with_other: "question", multi_initial_toppings: "question",
+      multi_toppings_toggled: "question", multi_size_tab: "question", review_submit: "review",
+      v284_footer_wrapped: "question", v284_review: "review", v284_typed_single: null,
+    };
+    for (const [name, kind] of Object.entries(expected)) expect(detectAskModal(fx(name))).toBe(kind);
+  });
+});

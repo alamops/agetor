@@ -2954,7 +2954,12 @@ type AskDriveStep = "done" | "send-enter" | "wait" | "fail";
  *    not resend — the confirm, which is the robust choice.)
  *
  * `kind === null` (the modal has left the pane) is `"done"` regardless of
- * phase or resend count — the only success case. `"question"` is always
+ * phase or resend count — the only success case — EXCEPT when `confirmRequired`
+ * (the plan ends on a review screen) and the confirm Enter was never sent: then
+ * the modal was declined, cancelled, or its review screen was not recognised,
+ * and reporting success would be a lie (the answers were never submitted), so
+ * it is `"wait"` and the caller's attempt budget turns it into `false`.
+ * `"question"` is always
  * `"wait"`: mid-drive it's normal progress toward the review screen, and
  * during verification it's treated as a teardown transient rather than a
  * fresh mis-drive (a genuine mis-drive times out via the caller's attempt
@@ -2964,8 +2969,9 @@ function decideAskDriveStep(
   kind: AskModalKind | null,
   confirmSent: boolean,
   resends: number,
+  confirmRequired = false,
 ): AskDriveStep {
-  if (kind === null) return "done";
+  if (kind === null) return confirmRequired && !confirmSent ? "wait" : "done";
   if (kind === "review") {
     if (!confirmSent) return "send-enter";
     return resends < ASK_VERIFY_MAX_RESENDS ? "send-enter" : "fail";
@@ -3087,6 +3093,9 @@ function escapeTypedTrailingSemicolon(text: string): string {
  *     rendered, then sends the confirm Enter. A mis-drive that never reaches
  *     the review screen within the window is not force-confirmed with a
  *     blind Enter — it falls through to verification, which will time out.
+ *     A modal that leaves the pane BEFORE the confirm Enter was sent is not a
+ *     success either (declined or unrecognised review screen): the result is
+ *     `false` and no Enter went out.
  *  3. Always verifies (including singleFlat): polls
  *     (`ASK_VERIFY_POLL_MS` / `ASK_VERIFY_POLL_ATTEMPTS`) until the modal is
  *     gone, resending the confirm on a `"review"` sighting (bounded by
@@ -3169,26 +3178,28 @@ export async function driveAskAnswers(
       for (let attempt = 0; attempt < ASK_REVIEW_POLL_ATTEMPTS && !confirmSent; attempt++) {
         await Bun.sleep(ASK_REVIEW_POLL_MS);
         if (!stillCurrent()) return;
-        const step = decideAskDriveStep(detectAskModal(await captureTail(state)), confirmSent, 0);
-        if (step === "done") { ok = true; return; }
+        const step = decideAskDriveStep(detectAskModal(await captureTail(state)), confirmSent, 0, true);
         if (step === "send-enter") {
           bumpKeystroke(state);
           if (!(await tmux(["send-keys", "-t", state.sessionName, "Enter"])).ok) return;
           confirmSent = true;
         }
-        // "wait" — review screen not up yet; keep polling. ("fail" cannot
-        // occur here — decideAskDriveStep only returns it once confirmSent.)
+        // "wait" — review screen not up yet (or the modal vanished before any
+        // review screen: never a success, see decideAskDriveStep); keep
+        // polling. ("done" and "fail" cannot occur here — "done" needs the
+        // confirm sent and "fail" only follows a resend.)
       }
       // Attempts exhausted without a "review" sighting: don't send a blind
       // Enter (see doc comment). Fall through to verification below, which
-      // times out to false if the modal genuinely never resolves.
+      // still waits for a review screen and times out to false — it never
+      // reports success for a confirm that was not sent.
     }
 
     let resends = 0;
     for (let attempt = 0; attempt < ASK_VERIFY_POLL_ATTEMPTS; attempt++) {
       await Bun.sleep(ASK_VERIFY_POLL_MS);
       if (!stillCurrent()) return;
-      const step = decideAskDriveStep(detectAskModal(await captureTail(state)), confirmSent, resends);
+      const step = decideAskDriveStep(detectAskModal(await captureTail(state)), confirmSent, resends, confirmsReview);
       if (step === "done") { ok = true; return; }
       if (step === "fail") return;
       if (step === "send-enter") {
@@ -4444,9 +4455,14 @@ function sliceModalRegion(fullText: string): string {
   let footer = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     if (/Esc to cancel/.test(lines[i]!)) { footer = i; break; }
-    // A footer that wrapped at the pane edge: `… · Esc to` / `cancel`. The
-    // footer ends on the successor row.
-    if (/Esc to\s*$/.test(lines[i]!) && lines[i + 1]?.trim() === "cancel") { footer = i + 1; break; }
+    // A footer that wrapped at the pane edge: `… · Esc to` / `cancel` or, with
+    // the notes field focused on 2.1.337, `… · Esc` / `to cancel`. The footer
+    // ends on the successor row.
+    const next = lines[i + 1]?.trim();
+    if (
+      (/Esc to\s*$/.test(lines[i]!) && next === "cancel")
+      || (/Esc\s*$/.test(lines[i]!) && next === "to cancel")
+    ) { footer = i + 1; break; }
   }
   if (footer < 0) return fullText;
   let top = Math.max(0, footer - 80); // bounded fallback if no header is found

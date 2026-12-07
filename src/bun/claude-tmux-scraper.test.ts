@@ -3128,6 +3128,22 @@ describe("sliceModalRegion", () => {
     expect(region).not.toContain("scrollback");
   });
 
+  test("a footer wrapped as `… Esc` / `to cancel` (2.1.337, notes field focused) ends on the successor row", () => {
+    const pane = ["scrollback 1. x", "", " ☐ Pick", "Which?", "❯ 1. A", "  2. B", "", "Enter to select · n to add notes · ctrl+g to edit in Vim · Esc", "to cancel", "", "❯ prompt"].join("\n");
+    const region = sliceModalRegion(pane);
+    expect(region.endsWith("Esc\nto cancel")).toBe(true);
+    expect(region).not.toContain("prompt");
+    expect(region).not.toContain("scrollback");
+  });
+
+  test("the v337 notes capture slices from its header to the wrapped footer", () => {
+    const pane = readFileSync(path.join(import.meta.dir, "fixtures", "askuserquestion", "v337_notes_text.txt"), "utf8");
+    const region = sliceModalRegion("older output\n" + pane + "\n");
+    expect(region).toContain("☐ Layout");
+    expect(region).not.toContain("older output");
+    expect(region.endsWith("Esc\nto cancel")).toBe(true);
+  });
+
   test("no footer at all → the full text, unchanged", () => {
     expect(sliceModalRegion("a\nb\nc")).toBe("a\nb\nc");
   });
