@@ -5,11 +5,11 @@
 | Date | 2026-12-06 |
 | Source | Pipeline task text (quoted in §1), `docs/plans/claude-answer-notes-investigation.md`, the owner's grill (decisions cited below as *owner (grill)*; the record itself stays out of git) |
 | Flags | none |
-| Gates | grilled by owner; plan not approved yet |
-| Status | planned |
+| Gates | grilled by owner; plan not approved yet; built unattended, so the changes in §11 are unratified |
+| Status | implemented on the branch (waves 1–4 committed); review pending. Live check T10: cases 1, 2, 3, 4, 6, 7, 8 passed on Claude 2.1.337 (Haiku); cases 5, 9, 10 and the Sonnet/Opus runs were not done (see §10) |
 | Review page | <https://claude.ai/artifact/GpuXnktFMcVBXRgYVVbWdo> (private to the owner). Every plan change updates this file and that page |
-| Branch | TBD (stay on the task's branch, `feature/agetor-claude-code-answers`; do not cut `implement/<slug>`) |
-| Base SHA | TBD (planned against `1714df1b`, v1.2.4) |
+| Branch | `feature/agetor-claude-code-answers` (the task's branch; no `implement/<slug>` cut) |
+| Base SHA | `7c2f89ea` for this build (waves 1a/1b were already committed on the branch); planned against `1714df1b`, v1.2.4 |
 
 Evidence labels: **measured** = seen on a real Claude Code 2.1.337 terminal or in a test run; **read** = read in code or installed files; **judgment** = a choice with no proof behind it.
 
@@ -399,7 +399,33 @@ T3–T6 change interfaces that the others in the wave use, so they code against 
 
 ## 10. Live results
 
-Filled in by T10.
+Run on 2026-12-06 against the real `claude` 2.1.337, through a headless core built from this branch (`AGETOR_DATA_DIR=$HOME/.agetor-dev`, port 4319), model `claude-haiku-5-5`, the owner's Claude account as D19 allows. Every case went through the real card and the real `POST /ask-questions/:id/answer` route; what Claude received is quoted from its own `tool_result`. Every task was deleted afterwards (0 left in the dev database). Machine load was 100–230 during the runs.
+
+| Case | Result | What Claude received |
+| --- | --- | --- |
+| 1 Ordinary, option + one-line note | **passed** | `"Which color?"="Green. Notes: use a darker shade"` |
+| 2 Ordinary, multi-line note ending in `;` | **passed** | `Blue. Notes: line one` + line break + `line two;` as one answer |
+| 3 Previews, option 1 + note | **passed** | the selected preview and `notes: keep it narrow` (the note went to Claude's own notes field) |
+| 4 Previews, option 2 + multi-line note | **passed** | the Topbar preview and `notes: first line` + line break + `second line` |
+| 6 Two questions (previews + ordinary), a note on each, through the review screen | **passed** | `Tabs` with `notes: layout note`, and `"Which color?"="Green. Notes: color note"`; the run ended in Review, so the 2.1.337 review screen was recognised and confirmed |
+| 7 Multiple choice, two ticks + note | **passed** | `"Ham, Cheese, extra crispy"` (as before: no `Notes:` on a multiple choice) |
+| 8 Note over 400 characters | **passed** | the route answered `delivery: "message"` and one follow-up message carried `Red. Notes: …` with the whole note |
+| 5 Text left in the notes field by hand, then a plain pick of option 1 | **not run** | needs a person typing into the pane; covered by the driver tests (`leftover text + no note`) only |
+| 9 Plain two-question card on the unmodified base build | **not run** | the §2.2 inference is superseded: the review screen is recognised by its last two rows and case 6 confirms it on the branch build |
+| 10 Extra `Ctrl+U` on an empty notes field | **not run** | the driver sends `Ctrl+U` only when the field reads as holding text; unproven on a real pane |
+| Sonnet and Opus runs (D19) | **not run** | Haiku only |
+
+Nothing in cases 1–8 needed a code change.
+
+## 11. Changes made during the build (the owner has not approved these)
+
+- **Cursor text cap.** Any Cursor text (a note or a custom answer) is capped at 4096 characters per answer, as the other form cards are; the `skipped` reason is the sum of the answers and is not capped further. The joined form text (`Option. Notes: note`) is checked against the same 4096.
+- **Planner row 6 is built as written:** a plain pick of option 1 in the preview layout sends no `Down, Up` first. Case 5 (a hand-typed leftover note, then a plain pick) is covered only by driver tests and was not run live.
+- **After a `notes-abort` on the first question the cursor goes back to option 1 even when no notes row is on screen** (review finding 3), and never on a later question or on a different question than the one that held the note (finding 5). Only navigation keys are sent.
+- **No second `Escape` in one drive** (review finding 2): the pane can still read "empty" after the first `Escape` when it repaints slowly, and a second one outside the field would decline the question.
+- **The review step shows option labels, not values, for OpenCode and Antigravity cards** (review finding 1; `askPickLabel`).
+- **Known and left as is:** `noteLanded` accepts a note whose visible text is a suffix of the planned note (review finding 4; the plan specified it for notes that scroll), and `readNotesField` can read a continuation row that starts with `Notes: ` as the field (finding 6; the suffix check still holds).
+- **Fake Claude question card** (`FAKE_CLAUDE_ASK_PROMPT_MARKER`, T7) has a `:multi` suffix beyond the plan.
 
 ## Appendix A — Claude 2.1.337 screens for the `v337_*` fixtures
 
