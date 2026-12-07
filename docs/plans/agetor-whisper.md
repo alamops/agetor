@@ -6,7 +6,7 @@
 | Source | Pipeline task text (quoted in §2), `docs/plans/agetor-whisper-investigation.md`, the owner's grill decisions (kept out of git) |
 | Flags | none |
 | Gates | Grilled by the owner. This plan is waiting for the owner's review |
-| Status | executing (wave 1) |
+| Status | wave 1 done (committed); wave 2 next |
 | Branch | `feature/agetor-whisper` |
 | Base SHA | `1714df1b77af1ef6104ad8d3d6ccb223d768ab51` (v1.2.4) |
 
@@ -101,7 +101,7 @@ Arabic and Hindi are weak even on turbo. The scoring isn't tuned for them, so re
 | File | Source | Bytes | SHA-256 |
 |---|---|---|---|
 | `ggml-large-v3-turbo-q5_0.bin` (MIT) | Hugging Face `ggerganov/whisper.cpp` @ `5359861c739e955e79d9a303bcbc70fb988958b1` | 574041195 | `394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2` |
-| `ggml-small-q5_1.bin` (Apache-2.0) | same | 190085487 | `ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb` |
+| `ggml-small-q5_1.bin` (MIT, corrected during execution: OpenAI Whisper weights are MIT) | same | 190085487 | `ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb` |
 | Silero VAD v6.2.0 (MIT) | `models/for-tests-silero-v6.2.0-ggml.bin` in the whisper.cpp source | 885098 | `2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987` |
 
 - whisper.cpp v1.9.6 is commit `96ec4d9823e9d0211944172da35f9f29134af990` (MIT).
@@ -466,3 +466,21 @@ No one-way decision is unratified. Please check these first:
 | More model benchmarks | Out of scope | owner (grill), D20 |
 | Live text while speaking, auto-send, AI clean-up | Out of scope | owner (grill), D7, D8, D17 |
 | Linux and Windows | Out of scope | Agetor ships for Apple Silicon Macs only |
+
+## 10. Execution notes (added during execution, not owner-reviewed)
+
+Wave 1 (T1, T2, T3) passed task verification first time. A read-only wave review then found two must-fix defects, both fixed and re-proved before the commit.
+
+| Change | Reason |
+|---|---|
+| Whisper small's licence is MIT, not Apache-2.0 (§2.4, `DICTATION_MODELS`) | OpenAI releases every Whisper weight set under MIT. The plan said Apache-2.0 |
+| The helper's build cache is `.cache/dictation-build`, not inside `vendor/` | `verify-vendor-signing` walks `vendor/` and flagged 79 unsigned objects, which would have failed every signed release |
+| The helper turns a lone UTF-16 surrogate in a JSON string into U+FFFD, and `cleanWord` cuts words by code point | One cut emoji in the words list made the helper reject the line and exit on every request |
+| The helper refuses a language id past the loaded model's table (small has 99, so `yue` is refused) | Otherwise Whisper small read Cantonese as its translate token |
+| `decodeDictationBody` ignores an unknown language hint, caps the request id at 128 characters and cleans project words | Wave 2's service must not hand the helper an odd value |
+
+Rules wave 2 and later must follow (from the review):
+- T8's service passes `languageHint` only from `DICTATION_LANGUAGES`, and imports `DRAFT_TEXT_MAX_LENGTH` from `backlog-ops.ts` for the append route (server.ts has its own copy for `PUT`; don't add a third).
+- T4's helper client ignores the helper's stderr and never logs it. A helper answer `{id:null, error:"bad-request"}` means the helper is exiting.
+- T9 hides `yue` (`DICTATION_SMALL_UNSUPPORTED_LANGUAGES`) while the light model is chosen.
+- T14 documents `AGETOR_DICTATION_TRACE` (phase timings only), the `.cache/dictation-build` location and that `.build-stamp` ships in the app.

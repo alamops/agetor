@@ -39,6 +39,15 @@
 // Always rebuilds: Bun.build of the entries takes well under a second, and a
 // stale-check would need the whole src/ import graph as inputs.
 //
+// ALSO ENSURES vendor/dictation EXISTS. electrobun.config.ts copies that folder
+// into the app (the dictation helper, docs/plans/agetor-whisper.md), and
+// `electrobun dev` aborts when a build.copy source is missing. vendor/ is
+// gitignored and `bun run dev` never runs `vendor:dictation`, so a checkout that
+// has never built the helper would not start. This script runs first in every
+// dev and release build (the preBuild hook), so it creates an EMPTY folder when
+// there is none and leaves an existing one (a built helper) alone. An empty
+// folder ships no helper: the app then reports that dictation isn't in this build.
+//
 // SMOKE TESTS (no Electrobun build needed):
 //
 //   # headless core — creds file appears in the data dir; SIGTERM removes it
@@ -69,6 +78,8 @@ const ENTRIES = [
 ];
 
 const BUILD_ID_DIR = path.join(REPO_ROOT, "vendor", "build-id");
+/** electrobun.config.ts copies this folder into the app; it must exist even when the helper was never built. */
+const DICTATION_DIR = path.join(REPO_ROOT, "vendor", "dictation");
 
 /** Every file whose content decides what the bundles contain. */
 async function hashSourceTree(): Promise<string> {
@@ -111,6 +122,9 @@ function fail(msg: string): never {
 }
 
 async function main() {
+  // Never touches a built helper: recursive mkdir is a no-op on an existing folder. Skipped for `--out` (tests build into a temp dir).
+  if (!CUSTOM_OUT) await mkdir(DICTATION_DIR, { recursive: true });
+
   // Start from an empty dir so a renamed or removed entry never leaves a stale
   // bundle behind for electrobun to copy into the app.
   await rm(OUT_DIR, { recursive: true, force: true });
