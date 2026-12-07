@@ -23,7 +23,7 @@
  * `enabled` is true until the status says otherwise, so the mic is visible on
  * the very first paint (D12). T7's provider calls `ensureStatus()` on mount.
  */
-import { useSyncExternalStore } from "react";
+import { useMemo, useRef, useSyncExternalStore } from "react";
 import type {
   DictationFieldKind,
   DictationModelId,
@@ -160,6 +160,56 @@ export function getDictationSnapshot(): DictationSnapshot {
 /** The dictation snapshot for a component. Re-renders on every change except the meter's level (`useDictationLevel`). */
 export function useDictation(): DictationSnapshot {
   return useSyncExternalStore(subscribeDictation, getDictationSnapshot, getDictationSnapshot);
+}
+
+/** Shallow equality of two plain objects (or identical values), for `useDictationSelector`. */
+export function shallowEqual<T>(a: T, b: T): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  const ka = Object.keys(a) as (keyof T)[];
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every((k) => Object.is(a[k], b[k]));
+}
+
+/**
+ * A `getSnapshot` for `useSyncExternalStore` that returns the previous
+ * selection while `isEqual` says the new one is the same, so a component that
+ * selects a slice re-renders only when that slice changes.
+ */
+export function createSelectorReader<T>(
+  read: () => DictationSnapshot,
+  select: () => ((s: DictationSnapshot) => T),
+  isEqual: (a: T, b: T) => boolean,
+): () => T {
+  let last: { snap: DictationSnapshot; value: T } | null = null;
+  return () => {
+    const snap = read();
+    if (last && last.snap === snap) return last.value;
+    const value = select()(snap);
+    const stable = last && isEqual(last.value, value) ? last.value : value;
+    last = { snap, value: stable };
+    return stable;
+  };
+}
+
+/**
+ * Like `useDictation`, for one slice of the snapshot: the component re-renders
+ * only when `isEqual` (default `Object.is`) says the selected value changed. The
+ * recording timer, for one, ticks the whole snapshot every second.
+ */
+export function useDictationSelector<T>(
+  select: (s: DictationSnapshot) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const selectRef = useRef(select);
+  selectRef.current = select;
+  const equalRef = useRef(isEqual);
+  equalRef.current = isEqual;
+  const getSnapshot = useMemo(
+    () => createSelectorReader(getDictationSnapshot, () => selectRef.current, (a, b) => equalRef.current(a, b)),
+    [],
+  );
+  return useSyncExternalStore(subscribeDictation, getSnapshot, getSnapshot);
 }
 
 export function subscribeDictationLevel(fn: () => void): () => void {

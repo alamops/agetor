@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { toast } from "sonner";
 import {
   AlertCircle, BookmarkPlus, ChevronDown, ChevronRight, FileMinus, FilePen, FilePlus,
@@ -19,6 +19,8 @@ import {
 } from "@/lib/diff-selection";
 import { BinaryFilePreview, binaryFileBasename, binaryPreviewSides } from "./BinaryFilePreview";
 import { binaryPreviewKind } from "../../../shared/attachments.ts";
+import { registerSink } from "../../lib/dictation/controller.ts";
+import { formatTranscript } from "../../../shared/dictation.ts";
 import { multiRepoFileScopes } from "../../../shared/file-scope.ts";
 import { isMultiRepoTask } from "../../../shared/multi-repo.ts";
 import { selectedRepositoryName } from "@/lib/multi-repo-ui";
@@ -115,6 +117,18 @@ export function DiffDialog({ open, task, onClose }: Props) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
+
+  // The compose box unmounts when the last selected line is cleared mid-recording;
+  // `draft` outlives it, so a transcript that lands then is appended to the draft.
+  // The id is per instance (the board and a human pipeline step each mount a
+  // DiffDialog) and the sink exists only while the dialog is open.
+  const composeSinkId = `diff-dialog-compose:${useId()}`;
+  useEffect(() => {
+    if (!open) return;
+    return registerSink(composeSinkId, (spoken) =>
+      setDraft((prev) => prev + formatTranscript(spoken, "prose", prev)),
+    );
+  }, [open, composeSinkId]);
 
   // Click-and-drag multi-line selection. `dragRange` is the *pending* drag's
   // React-visible state — it stays null while a drag is armed-but-not-yet-
@@ -857,6 +871,7 @@ export function DiffDialog({ open, task, onClose }: Props) {
                 rows={2}
                 disabled={busy}
                 className="relative h-16 min-h-0 w-full resize-none text-xs"
+                dictate={{ kind: "prose", sinkId: composeSinkId }}
               />
               {hasFileScope && (
                 <AtFileAutocomplete

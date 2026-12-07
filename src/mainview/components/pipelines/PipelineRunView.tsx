@@ -1350,12 +1350,14 @@ function AdvanceForm({
         onChange={(e) => setPurpose(e.target.value)}
         placeholder="Purpose (optional)"
         className="min-h-[44px] text-xs"
+        dictate="prose"
       />
       <Textarea
         value={summary}
         onChange={(e) => setSummary(e.target.value)}
         placeholder="Summary (optional)"
         className="min-h-[44px] text-xs"
+        dictate="prose"
       />
       <Button
         type="button"

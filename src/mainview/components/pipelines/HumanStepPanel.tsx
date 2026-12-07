@@ -270,6 +270,7 @@ export function HumanStepPanel({
             placeholder="Comment — required to return, optional to accept"
             className="min-h-[70px] text-xs"
             disabled={archived}
+            dictate="prose"
           />
 
           <div className="mt-2 flex flex-wrap items-center gap-2">

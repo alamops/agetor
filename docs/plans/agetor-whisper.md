@@ -6,7 +6,7 @@
 | Source | Pipeline task text (quoted in §2), `docs/plans/agetor-whisper-investigation.md`, the owner's grill decisions (kept out of git) |
 | Flags | none |
 | Gates | Grilled by the owner. This plan is waiting for the owner's review |
-| Status | waves 1 to 3 done (committed); wave 4 next |
+| Status | waves 1 to 4 done (committed); wave 5 (tests) next |
 | Branch | `feature/agetor-whisper` |
 | Base SHA | `1714df1b77af1ef6104ad8d3d6ccb223d768ab51` (v1.2.4) |
 
@@ -510,3 +510,19 @@ Rules wave 2 and later must follow (from the review):
 | T9: reuse `DictationModelRow`, send partial settings, hide `yue` while the light model is chosen, call `refreshStatus()` when the section mounts, add the microphone to the isolation text at `SettingsDialog.tsx` ~1441 | Review and T8 notes |
 | T11: a mic on the message-search `SearchInput` uses `placement="inline"`: check overlap with the history button | Review |
 | Known limit: the settings write is four sequential preference writes under a lock, not one named op | Every field is valid on its own. Only a crash between them leaves a mix |
+
+### 10.3 Wave 4 review: changes and rules for wave 5 and the docs
+
+| Change or rule | Reason |
+|---|---|
+| RunPanel registers its task sink for the whole life of `RunPanelBody` (`[task.id]`), not only while the composer shows. `append` touches refs and state only | With the composer hidden a server append would be overwritten by the body's own autosave |
+| The Settings words box also commits on unmount while focused | WebKit may not fire `blur` when a dialog closes |
+| `DiffDialog` sink id is `diff-dialog-compose:<useId>`, registered only while open | Two DiffDialog instances exist (App and HumanStepPanel) |
+| `DictationMic` reads the store through `useDictationSelector` | An idle mic must not re-render on another mic's timer tick |
+| `e2e/at-file-autocomplete.spec.ts` finds the backdrop through the nearest ancestor that holds one | A dictated textarea has its own wrapper div, so the textarea's parent is no longer the shared parent |
+| TT5 guard: allowlist the non-literal `dictate` sites (PromptComposer `dictate={dictate}`, NewTaskForm `titleDictate`, the conditionals `suggestMode ? null : "prose"` and `cursorIgnoresCustom ? null : {...}`); also assert every text `Textarea`/`Input` has `dictate` or is on the exclusion list (bundle JSON, env vars, the words box, identifier inputs that are not search) | Review |
+| TT5: a dictated field's `className` holds no `flex-1`, `grow`, `shrink-0`, `min-w-0`, `col-span-*`, `h-full`, `absolute`, margins or fixed widths (they belong on `wrapperClassName`; `SearchInput` allowed) | Layout rule |
+| TT4: install a fake `getUserMedia` with `addInitScript`; a hold is `mouse.down()`, about 600 ms, `mouse.up()`; scope mic locators with `getByTestId("dictation-mic")` inside the field; use `expect.poll` for the field-vanished tick; delay `PUT /tasks/:id/draft` with `page.route` for the §7.4 race; add a hidden-composer case | Review |
+| TT3: RunPanel exports `joinDictatedText`, `adoptDictatedDraft`, `runPanelProjectWords`, `worktreeBranchSlug`; reset sinks with `__resetControllerForTests` | Review |
+| T14 docs: `run-panel.md` records the sink contract (registered for the body's life, `append`/`adopt` semantics, every whole-draft PUT goes through `trackDraftWrite`) | Review |
+| Not fixed (accepted): recording pill covers the border of `h-7` inputs; a stale hidden `yue` setting under the small model; two concurrent settings PUTs can resolve out of order; milestone titles carry a mic (T12 reads them as titles); each mic is a Tab stop | Low impact |

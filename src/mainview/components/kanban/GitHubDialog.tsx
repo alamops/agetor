@@ -3736,6 +3736,9 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
         <div className="relative md:col-span-2">
           <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
+            dictate="search"
+            // Room for the "GH" toggle only when it renders.
+            wrapperClassName={caps.searchSyntax ? "[&>div]:right-11 [&>input[data-dictation-kind]]:pr-[4.5rem]" : undefined}
             {...IDENTIFIER_INPUT_PROPS}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -4434,6 +4437,7 @@ function PullComposer({
       </div>
       <div className="grid gap-2">
         <Input
+          dictate="title"
           value={title}
           onChange={(e) => onTitleChange(e.target.value)}
           placeholder="Title"
@@ -4459,6 +4463,7 @@ function PullComposer({
           />
         </div>
         <Textarea
+          dictate="prose"
           value={body}
           onChange={(e) => onBodyChange(e.target.value)}
           placeholder="Markdown body..."
@@ -4578,6 +4583,7 @@ function IssueComposer({
       </div>
       <div className="grid gap-2">
         <Input
+          dictate="title"
           value={title}
           onChange={(e) => onTitleChange(e.target.value)}
           placeholder="Title"
@@ -4585,6 +4591,7 @@ function IssueComposer({
           disabled={submitting}
         />
         <Textarea
+          dictate="prose"
           value={body}
           onChange={(e) => onBodyChange(e.target.value)}
           placeholder="Markdown body..."
@@ -4704,7 +4711,7 @@ function LabelManager({
           <span className="size-4 shrink-0 rounded-full border border-border/60" style={{ backgroundColor: labelSwatch(color) }} />
           <Input {...IDENTIFIER_INPUT_PROPS} value={color} onChange={(e) => setColor(e.target.value)} placeholder="hex" className="h-8 w-20 text-xs" disabled={creating || !authenticated} />
         </div>
-        <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
+        <Input dictate="title" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
         <Button
           size="sm"
           disabled={creating || !name.trim() || !authenticated}
@@ -4789,7 +4796,7 @@ function LabelRow({
             <span className="size-4 shrink-0 rounded-full border border-border/60" style={{ backgroundColor: labelSwatch(color) }} />
             <Input {...IDENTIFIER_INPUT_PROPS} value={color} onChange={(e) => setColor(e.target.value)} placeholder="hex" className="h-7 w-20 text-xs" disabled={busy === "save"} />
           </div>
-          <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description" className="h-7 text-xs" disabled={busy === "save"} />
+          <Input dictate="title" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description" className="h-7 text-xs" disabled={busy === "save"} />
         </div>
         {error && (
           <div className="mt-1 flex items-center gap-1 text-[11px] text-danger">
@@ -4926,9 +4933,9 @@ function MilestoneManager({
         </div>
       </div>
       <div className="mb-2 grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.4fr)_auto]">
-        <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" className="h-8 text-xs" disabled={creating || !authenticated} />
+        <Input dictate="title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" className="h-8 text-xs" disabled={creating || !authenticated} />
         <Input type="date" value={dueOn} onChange={(e) => setDueOn(e.target.value)} title="Due date (optional)" className="h-8 w-36 text-xs" disabled={creating || !authenticated} />
-        <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
+        <Input dictate="title" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
         <Button
           size="sm"
           disabled={creating || !title.trim() || !authenticated}
@@ -5031,9 +5038,9 @@ function MilestoneRow({
     return (
       <div className="rounded border border-border/60 p-2">
         <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.4fr)]">
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} className="h-7 text-xs" disabled={busy === "save"} />
+          <Input dictate="title" value={title} onChange={(e) => setTitle(e.target.value)} className="h-7 text-xs" disabled={busy === "save"} />
           <Input type="date" value={dueOn} onChange={(e) => setDueOn(e.target.value)} title="Due date" className="h-7 w-36 text-xs" disabled={busy === "save"} />
-          <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description" className="h-7 text-xs" disabled={busy === "save"} />
+          <Input dictate="title" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description" className="h-7 text-xs" disabled={busy === "save"} />
         </div>
         {error && (
           <div className="mt-1 flex items-center gap-1 text-[11px] text-danger">
@@ -5198,16 +5205,18 @@ function ReleasesManager({
           list="github-dialog-release-tags"
           disabled={creating || !authenticated}
         />
-        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Release title (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
+        <Input dictate="title" value={name} onChange={(e) => setName(e.target.value)} placeholder="Release title (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
         <datalist id="github-dialog-release-tags">
           {tags.map((t) => <option key={t.name} value={t.name} />)}
         </datalist>
       </div>
       <Textarea
+        dictate="prose"
+        wrapperClassName="mb-2"
         value={body}
         onChange={(e) => setBody(e.target.value)}
         placeholder="Release notes (optional, markdown)"
-        className="mb-2 min-h-16 resize-y text-xs"
+        className="min-h-16 resize-y text-xs"
         disabled={creating || !authenticated}
       />
       <div className="mb-2 flex flex-wrap items-center gap-3">
@@ -5310,9 +5319,9 @@ function ReleaseRow({
       <div className="rounded border border-border/60 p-2">
         <div className="grid gap-2 md:grid-cols-[minmax(0,0.6fr)_minmax(0,1fr)]">
           <span className="flex items-center truncate rounded border border-border/60 px-2 text-[11px] text-muted-foreground">{release.tagName}</span>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Release title" className="h-7 text-xs" disabled={busy === "save"} />
+          <Input dictate="title" value={name} onChange={(e) => setName(e.target.value)} placeholder="Release title" className="h-7 text-xs" disabled={busy === "save"} />
         </div>
-        <Textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Release notes" className="mt-2 min-h-16 resize-y text-xs" disabled={busy === "save"} />
+        <Textarea dictate="prose" wrapperClassName="mt-2" value={body} onChange={(e) => setBody(e.target.value)} placeholder="Release notes" className="min-h-16 resize-y text-xs" disabled={busy === "save"} />
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <input type="checkbox" checked={draft} disabled={busy === "save"} onChange={(e) => setDraft(e.target.checked)} />
@@ -6321,14 +6330,17 @@ function DiscussionsPanel({
               ))}
             </Select>
             <Input
+              dictate="title"
+              wrapperClassName="flex-1"
               value={newTitle}
               onChange={(e) => onNewTitleChange(e.target.value)}
               placeholder="Title"
-              className="h-8 flex-1 text-xs"
+              className="h-8 text-xs"
               disabled={createBusy}
             />
           </div>
           <Textarea
+            dictate="prose"
             value={newBody}
             onChange={(e) => onNewBodyChange(e.target.value)}
             placeholder="Write your discussion…"
@@ -6554,6 +6566,7 @@ function DiscussionDetailView({
           </div>
           <div className="mt-2 rounded border border-border/50 bg-background/40 p-1.5">
             <Textarea
+              dictate="prose"
               value={commentDraft}
               onChange={(e) => onCommentDraftChange(e.target.value)}
               placeholder={authenticated ? "Add a comment…" : "Sign in to GitHub to comment"}
@@ -7758,6 +7771,7 @@ function ItemEditor({
       )}
       <div className="grid gap-2">
         <Input
+          dictate="title"
           value={title}
           onChange={(e) => onTitleChange(e.target.value)}
           placeholder="Title"
@@ -7765,6 +7779,7 @@ function ItemEditor({
           disabled={busy}
         />
         <Textarea
+          dictate="prose"
           value={body}
           onChange={(e) => onBodyChange(e.target.value)}
           placeholder="Markdown body..."
@@ -8297,6 +8312,7 @@ function PullActionGrid({
           )}
         </div>
         <Textarea
+          dictate="prose"
           value={reviewDraft}
           onChange={(e) => onReviewDraftChange(e.target.value)}
           placeholder={pendingCount > 0 ? "Optional review summary — submits the queued comments" : "Review note..."}
@@ -8393,6 +8409,7 @@ function PullActionGrid({
       <div className="min-w-0">
         <div className="mb-1 text-[11px] font-medium uppercase text-muted-foreground">Close</div>
         <Textarea
+          dictate="prose"
           value={closeDraft}
           onChange={(e) => onCloseDraftChange(e.target.value)}
           placeholder="Optional close comment..."
@@ -9086,6 +9103,7 @@ function ReviewComments({
                 )}
                 <div className="border-t border-border/50 p-2">
                   <Textarea
+                    dictate="prose"
                     value={draft}
                     onChange={(e) => onDraftChange(comment.id, e.target.value)}
                     placeholder="Reply..."
@@ -9193,6 +9211,7 @@ function Conversation({
 
       <div className="mt-3 rounded-md border border-border/60 bg-card p-2">
         <Textarea
+          dictate="prose"
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}
           placeholder="Add a comment..."
@@ -9310,6 +9329,7 @@ function EditableCommentBody({
     return (
       <div className="px-3 py-2">
         <Textarea
+          dictate="prose"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           className="min-h-20 resize-y text-sm"
@@ -9874,6 +9894,7 @@ function DiffBody({
             {selected && target && (
               <div className="border-y border-border/50 bg-background px-3 py-2 font-sans">
                 <Textarea
+                  dictate={suggestMode ? null : "prose"}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder={suggestMode

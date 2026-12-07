@@ -132,7 +132,9 @@ export function StepPanel({
           value={step.instructions}
           maxLength={PIPELINE_LIMITS.instructions}
           onChange={(e) => onChange({ ...step, instructions: e.target.value })}
-          className="mt-1 min-h-[120px]"
+          className="min-h-[120px]"
+          wrapperClassName="mt-1"
+          dictate="prose"
           placeholder={human ? "What should the reviewer check before accepting?" : "What should this step do?"}
         />
       </div>

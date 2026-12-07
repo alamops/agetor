@@ -52,9 +52,10 @@ import { DICTATION_LIMITS, type DictationFieldKind } from "../../../shared/dicta
 import { releaseDictation, startDictation, tapDictation } from "../../lib/dictation/controller.ts";
 import {
   getDictationSnapshot,
+  shallowEqual,
   subscribeDictation,
-  useDictation,
   useDictationLevel,
+  useDictationSelector,
 } from "../../lib/dictation/store.ts";
 import { isMacPlatform } from "../../lib/platform.ts";
 import { cn } from "@/lib/utils";
@@ -221,12 +222,20 @@ export interface DictationMicProps {
  * pointer events while the pill appears around it.
  */
 export function DictationMic({ fieldRef, options, placement, className }: DictationMicProps): React.ReactElement {
-  const snap = useDictation();
+  // Only the slice this mic shows: the timer ticks every second, and a mic on
+  // another field must not re-render for it.
+  const rec = useDictationSelector(
+    (s) => {
+      const r = s.recording;
+      const el = fieldRef.current;
+      const isMine = r.phase !== "idle" && el !== null && r.targetEl === el;
+      return { phase: r.phase, mine: isMine, seconds: isMine ? r.seconds : 0 };
+    },
+    shallowEqual,
+  );
   const reduced = usePrefersReducedMotion();
-  const rec = snap.recording;
-  const el = fieldRef.current;
   const sessionActive = rec.phase !== "idle";
-  const mine = sessionActive && el !== null && rec.targetEl === el;
+  const mine = rec.mine;
   const otherBusy = sessionActive && !mine;
   const transcribing = mine && rec.phase === "transcribing";
   const starting = mine && rec.phase === "starting";

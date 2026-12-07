@@ -132,6 +132,7 @@ export function KanbanFilters({
           placeholder="Search title, prompt, workdir, branch…"
           aria-label="Search tasks"
           className="pl-8"
+          dictate="search"
           onKeyDown={(e) => {
             // Owner decision: Escape leaves the field but keeps the query
             // (no clear) — just blur so focus returns to the board.

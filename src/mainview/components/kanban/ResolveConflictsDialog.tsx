@@ -10,7 +10,7 @@ import { promptByteOverage } from "../../../shared/prompt-limits.ts";
 import { createAndStartTask, TaskLaunchPickers, useTaskLaunch } from "./TaskLaunchPickers";
 import { WorkspaceSection } from "./WorkspaceSection";
 import { LaunchFooter } from "./LaunchFooter";
-import { PromptComposer } from "./PromptComposer";
+import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptComposer";
 import { useWorktreeOptions } from "./WorktreeOptions";
 import { launchGate, submitPicks } from "@/lib/launch-state";
 import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
@@ -66,6 +66,13 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onMa
   const fileScope = useMemo(
     () => (open && context ? { dir: context.path, ref: context.headRef } : null),
     [open, context?.path, context?.headRef],
+  );
+
+  // Voice dictation's expected words (D10): the repository's folder name and
+  // the PR's two branches. The composer adds the `@` file names itself.
+  const dictation = useMemo(
+    () => ({ projectWords: dictationProjectWords([projectNameOf(context?.path), context?.headRef, context?.baseRef]) }),
+    [context?.path, context?.headRef, context?.baseRef],
   );
 
   // Reset per-open transient state (prompt dirtiness, errors, references,
@@ -261,6 +268,7 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onMa
                   onReferencesChange={setReferences}
                   setReferences={setReferences}
                   fileScope={fileScope}
+                  dictation={dictation}
                   startingFolder={context.path}
                   rows={8}
                   footer={overage && (

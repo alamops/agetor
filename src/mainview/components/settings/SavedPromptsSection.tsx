@@ -201,6 +201,7 @@ function PromptForm({
           value={form.content}
           onChange={(e) => onChange({ ...form, content: e.target.value })}
           rows={5}
+          dictate="prose"
         />
       </div>
 

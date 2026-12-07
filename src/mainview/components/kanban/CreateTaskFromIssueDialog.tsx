@@ -23,7 +23,7 @@ import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
 import { useProjectSelection } from "./ProjectSelection";
 import { repositoryFileScopes } from "@/lib/repo-selection";
 import { selectionPayload } from "@/lib/worktree-payload";
-import { PromptComposer } from "./PromptComposer";
+import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptComposer";
 import { TaskTypePicker } from "./TaskTypePicker";
 
 /** The exact sibling of `ResolveConflictsContext` for issues: enough to
@@ -127,6 +127,13 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
   const fileScopes = useMemo(
     () => (multiRepo ? repositoryFileScopes(repos, wt.effectiveIsolate) : null),
     [multiRepo, repos, wt.effectiveIsolate],
+  );
+
+  // Voice dictation's expected words (D10): each selected repository's folder
+  // name and base branch. The composer adds the `@` file names itself.
+  const dictation = useMemo(
+    () => ({ projectWords: dictationProjectWords(repos.flatMap((r) => [projectNameOf(r.root ?? r.path), r.baseRef])) }),
+    [repos],
   );
 
   // Reset per-open transient state, then fetch the thread this dialog was
@@ -420,6 +427,7 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
                   setReferences={setReferences}
                   fileScope={fileScope}
                   fileScopes={fileScopes}
+                  dictation={dictation}
                   startingFolder={context.path}
                   rows={12}
                   footer={overage && (

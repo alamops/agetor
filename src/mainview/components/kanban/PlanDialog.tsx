@@ -15,6 +15,8 @@ import {
   MdImageScopeContext,
   type MdImageScope,
 } from "./md-components";
+import { registerSink } from "../../lib/dictation/controller.ts";
+import { formatTranscript } from "../../../shared/dictation.ts";
 import type { AgentKind, Task, TaskPlan } from "../../../shared/types.ts";
 
 /** Status pill for a plan card / the PlanDialog header — same four-state
@@ -348,6 +350,16 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
 
   const busy = saving || closeSaving;
 
+  // The edit box unmounts when the user flips to Preview mid-recording; `text`
+  // outlives it, so a transcript that lands then is appended to the draft.
+  useEffect(
+    () =>
+      registerSink("plan-dialog-edit", (spoken) =>
+        setText((prev) => prev + formatTranscript(spoken, "prose", prev)),
+      ),
+    [],
+  );
+
   return (
     <Dialog
       open
@@ -412,6 +424,7 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
             onChange={(e) => setText(e.target.value)}
             disabled={busy}
             className="min-h-[320px] font-mono text-xs"
+            dictate={{ kind: "prose", sinkId: "plan-dialog-edit" }}
           />
         ) : (
           <MdImageScopeContext.Provider value={mdImageScope}>

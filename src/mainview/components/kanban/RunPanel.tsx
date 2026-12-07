@@ -177,9 +177,11 @@ import { modelDisplayName } from "../../../shared/model-display.ts";
 import { parseIssueUrl } from "../../../shared/issue-task.ts";
 import { BOARD_DRAG_SELECTOR } from "@/lib/board-keyboard";
 import { draftsEqual, normalizeDraft } from "@/lib/draft";
+import { registerSink, registerTaskSink, trackDraftWrite } from "@/lib/dictation/controller";
 import { createEventDeduper } from "@/lib/event-dedup";
 import { collapseRepeatedStatusChips } from "@/lib/status-collapse";
 import { isHiddenToolEvent } from "../../../shared/tool-visibility.ts";
+import { formatTranscript } from "../../../shared/dictation.ts";
 import { createEventBuffer } from "@/lib/event-buffer";
 import { createInteractionRefetchTracker, mergeRefetchedInteractions } from "@/lib/interaction-refetch";
 import {
@@ -201,7 +203,7 @@ import {
   ReferencesPicker,
   captureDroppedOrPastedItems,
 } from "./ReferencesPicker";
-import { PromptComposer, usePromptCapture, useAgentCapabilities, useSavedPrompts } from "./PromptComposer";
+import { PromptComposer, dictationProjectWords, projectNameOf, usePromptCapture, useAgentCapabilities, useSavedPrompts } from "./PromptComposer";
 import { MessageHistoryPicker } from "./MessageHistoryPicker";
 import { TerminalView } from "./TerminalView";
 import { deriveTodoProgress } from "@/lib/todo-progress";
@@ -741,6 +743,67 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
     </>
   );
 });
+
+/**
+ * Voice dictation delivery into the send box (docs/plans/agetor-whisper.md
+ * §7.4). The pure rules live here so they can be exercised without rendering
+ * the panel.
+ *
+ * `joinDictatedText` is the server's `drafts.append` rule (`backlog-ops.ts`):
+ * a draft with text gets a blank line and the transcript after it, an empty
+ * one takes the transcript as it is.
+ */
+export function joinDictatedText(existing: string, text: string): string {
+  return existing.trim() ? `${existing}\n\n${text}` : text;
+}
+
+/** What `adoptDictatedDraft` decided for the composer. */
+export type DictationAdoption =
+  | { kind: "server"; draft: TaskDraft | null }
+  | { kind: "local"; text: string };
+
+/**
+ * The run panel opened a task while the server was appending a transcript to
+ * its draft (§7.4 rule 4). An untouched composer takes the server's draft; one
+ * the user has edited keeps its own text, with the transcript added unless it
+ * is already there.
+ */
+export function adoptDictatedDraft(
+  pristine: boolean,
+  currentText: string,
+  text: string,
+  serverDraft: TaskDraft | null,
+): DictationAdoption {
+  if (pristine) return { kind: "server", draft: serverDraft };
+  if (!text.trim() || currentText.includes(text)) return { kind: "local", text: currentText };
+  return { kind: "local", text: joinDictatedText(currentText, text) };
+}
+
+/**
+ * A worktree branch is `agetor/<short-id>-<slug>`: only the slug words are
+ * worth priming the speech model with. Any other branch name passes through.
+ */
+export function worktreeBranchSlug(branch: string | null | undefined): string | null | undefined {
+  if (!branch) return branch;
+  return /^agetor\/[0-9a-f]{4,}-(.+)$/i.exec(branch)?.[1] ?? branch;
+}
+
+/**
+ * The names the speech model is primed with for this task: its repository
+ * folder, branches and attached files. The composer adds the scope's own
+ * repository and branch and the `@` tokens in the text on top of these.
+ */
+export function runPanelProjectWords(
+  task: Pick<Task, "workdir" | "branch" | "baseBranch">,
+  refs: readonly TaskReference[],
+): string[] {
+  return dictationProjectWords([
+    projectNameOf(task.workdir),
+    worktreeBranchSlug(task.branch),
+    task.baseBranch,
+    ...refs.map((ref) => projectNameOf(ref.path)),
+  ]);
+}
 
 /**
  * Inner content of the slide-over. Split out so the wrapper can manage mount /
@@ -2597,11 +2660,22 @@ function RunPanelBody({
   const writeDraft = (targetTaskId: string, next: TaskDraft | null) => {
     const gen = ++draftGenRef.current;
     const p = next ? api.setTaskDraft(targetTaskId, next) : api.clearTaskDraft(targetTaskId);
+    // A dictated transcript for this task waits for the write (a late whole-
+    // draft PUT would overwrite the server append — §7.4 rule 3).
+    trackDraftWrite(targetTaskId, p);
     void p
       .then(() => {
         if (gen === draftGenRef.current) lastSavedDraftRef.current = next;
       })
       .catch(() => {});
+  };
+
+  // A draft clear (send / save for later) is a whole-draft write too: a
+  // dictated transcript for that task waits for it, like for `writeDraft`.
+  const clearDraftTracked = (targetTaskId: string) => {
+    const p = api.clearTaskDraft(targetTaskId);
+    trackDraftWrite(targetTaskId, p);
+    void p.catch(() => {});
   };
 
   // Seed (or reseed on task switch) the composer from the server-persisted
@@ -2730,6 +2804,75 @@ function RunPanelBody({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // ── Voice dictation into the send box (docs/plans/agetor-whisper.md §7.4) ─
+  // While this body shows a task it is that task's dictation sink (even with
+  // the composer hidden): a transcript that finishes after the user left the
+  // field (a task switch, the composer swapped for a read-only footer) lands
+  // here when this task is showing, and otherwise goes through the
+  // server's atomic draft append, which waits for the draft writes tracked in
+  // `writeDraft` / `clearDraftTracked`. Both functions below are refreshed
+  // every render and read through refs, so the registered sink never holds a
+  // stale closure. Nothing here is per-task state: the sink is re-registered
+  // for every `task.id`, and the refs it reads are re-seeded by the effect
+  // above.
+  const dictationAppendRef = useRef<(text: string) => void>(() => {});
+  const dictationAdoptRef = useRef<(fresh: Task, text: string) => void>(() => {});
+  dictationAppendRef.current = (text: string) => {
+    if (!text.trim()) return;
+    const next = joinDictatedText(inputRef.current, text);
+    // Written synchronously, like typing: a poll that lands before the next
+    // render must not see an untouched composer and overwrite the text.
+    draftPristineRef.current = false;
+    inputRef.current = next;
+    setInput(next);
+  };
+  dictationAdoptRef.current = (fresh: Task, text: string) => {
+    const outcome = adoptDictatedDraft(
+      draftPristineRef.current,
+      inputRef.current,
+      text,
+      fresh.draft ?? null,
+    );
+    if (outcome.kind === "server") {
+      // The seed path: an untouched composer takes the server's draft and
+      // treats it as saved, so nothing is written back.
+      const draft = outcome.draft;
+      setInput(draft?.text ?? "");
+      setSendRefs(draft?.references ?? []);
+      inputRef.current = draft?.text ?? "";
+      sendRefsRef.current = draft?.references ?? [];
+      lastSavedDraftRef.current = draft;
+      return;
+    }
+    if (outcome.text === inputRef.current) return;
+    draftPristineRef.current = false;
+    inputRef.current = outcome.text;
+    setInput(outcome.text);
+  };
+  // Registered for the whole life of the body, not only while the composer is
+  // mounted: with it hidden (a background-agent tab, an archived task, a
+  // pipeline footer) the body still owns `input` and the debounced autosave
+  // below, so an append through the server would be overwritten by that
+  // autosave. `append` touches only refs and state, never the field's DOM node.
+  useEffect(() => {
+    return registerTaskSink(task.id, {
+      append: (text) => dictationAppendRef.current(text),
+      adopt: (fresh, text) => dictationAdoptRef.current(fresh, text),
+    });
+  }, [task.id]);
+  const dictationTaskTitleRef = useRef(task.title);
+  dictationTaskTitleRef.current = task.title;
+  const dictationTaskTitle = useCallback(() => dictationTaskTitleRef.current, []);
+  const sendProjectWords = useMemo(
+    () => runPanelProjectWords(task, sendRefs),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [task.workdir, task.branch, task.baseBranch, sendRefs],
+  );
+  const sendDictation = useMemo(
+    () => ({ taskId: task.id, taskTitle: dictationTaskTitle, projectWords: sendProjectWords }),
+    [task.id, dictationTaskTitle, sendProjectWords],
+  );
 
   const [sending, setSending] = useState(false);
   const [sendHint, setSendHint] = useState<string | null>(null);
@@ -3486,7 +3629,7 @@ function RunPanelBody({
         // has since switched away — the message was sent, so A's stashed
         // draft should go either way. `sentTaskId` (not the possibly-stale
         // `task.id` closure) is what was actually sent to.
-        void api.clearTaskDraft(sentTaskId).catch(() => {});
+        clearDraftTracked(sentTaskId);
         // Drop the frozen JSONL snapshot — the auto-rebuild effect set
         // it from the last finished run, and the live SSE stream now
         // carries the new turn's events. Without this, the display
@@ -3533,7 +3676,7 @@ function RunPanelBody({
           lastSavedDraftRef.current = null;
           draftPristineRef.current = false;
         }
-        void api.clearTaskDraft(sentTaskId).catch(() => {});
+        clearDraftTracked(sentTaskId);
         void api.getTask(sentTaskId).then((fresh) => {
           if (currentTaskIdRef.current !== sentTaskId) return;
           setBacklogItems(fresh.backlog);
@@ -3592,7 +3735,7 @@ function RunPanelBody({
         lastSavedDraftRef.current = null;
         draftPristineRef.current = false;
       }
-      void api.clearTaskDraft(sentTaskId).catch(() => {});
+      clearDraftTracked(sentTaskId);
     } catch (e) {
       if (currentTaskIdRef.current === sentTaskId) {
         setSendHint(e instanceof Error ? e.message : String(e));
@@ -4722,6 +4865,7 @@ function RunPanelBody({
               }}
               placeholder="Search messages…"
               className="h-8 pl-8 text-xs"
+              dictate="search"
             />
           </div>
           <span aria-live="polite" className="shrink-0 text-[11px] tabular-nums text-muted-foreground">
@@ -5292,6 +5436,10 @@ function RunPanelBody({
               </Tooltip>
             }
             textareaAriaLabel="Message"
+            // The mic sits bottom-right of the box and the history trigger top-
+            // right (`inputAdornment`): a 64 px box fits both, and the
+            // dictated textarea's own `pr-10` clears them for the text.
+            dictation={sendDictation}
             rows={2}
             textareaClassName="h-16 min-h-0 w-full resize-none pr-8 text-sm"
             textareaTestId="send-textarea"
@@ -5675,6 +5823,18 @@ function BacklogItemRow({
     }
   }, [editing]);
 
+  // A dictated transcript for this editor: the sink keeps the text when the
+  // editor element is swapped out while it is being transcribed. Registered
+  // only while the editor is open — once it is closed there is nowhere to put
+  // the text and the controller says so (docs/plans/agetor-whisper.md §7.2).
+  const dictationSinkId = `backlog-edit:${item.id}`;
+  useEffect(() => {
+    if (!editing || readOnly) return;
+    return registerSink(dictationSinkId, (text) => {
+      if (text.trim()) setDraft((cur) => cur + formatTranscript(text, "prose", cur));
+    });
+  }, [editing, readOnly, dictationSinkId]);
+
   // `readOnly` wins over `editing` — an archived task can never open the editor
   // (the Edit button is hidden), but guard here too so a stale `editingId` from
   // just before an archive can't strand the row in an uncommittable form.
@@ -5696,6 +5856,7 @@ function BacklogItemRow({
             rows={2}
             autoFocus
             className="relative min-h-0 w-full resize-none text-xs"
+            dictate={{ kind: "prose", sinkId: dictationSinkId }}
           />
           {hasFileScope && (
             <AtFileAutocomplete
@@ -9455,6 +9616,52 @@ export function AskQuestionsCard({
   // starts empty for every new card.
   const [skipReason, setSkipReason] = useState("");
 
+  const setCustom = (qi: number, value: string) =>
+    setAnswers((cur) =>
+      cur.map((a, i) => {
+        if (i !== qi) return a;
+        // Form cards: typing into a single-select clears the picked option.
+        if (form) return opencodeSetCustom(a, value, req.questions[qi]?.multiSelect === true);
+        return { ...a, custom: value };
+      }),
+    );
+  const askCustomSinkId = (qi: number) => `ask-custom:${req.id}:${qi}`;
+  const askSkipReasonSinkId = `ask-skip-reason:${req.id}`;
+  // Dictated text for the custom-answer boxes and the skip reason. Registered
+  // for as long as the card exists, so a transcript that finishes after the
+  // box left the screen (the review step) still lands in the answer.
+  const dictationAppendRef = useRef<{ custom: (qi: number, text: string) => void; skip: (text: string) => void }>({
+    custom: () => {},
+    skip: () => {},
+  });
+  dictationAppendRef.current = {
+    custom: (qi, text) => {
+      if (!text.trim()) return;
+      setAnswers((cur) => {
+        const a = cur[qi];
+        if (!a) return cur;
+        const joined = a.custom + formatTranscript(text, "prose", a.custom);
+        const next = form ? opencodeSetCustom(a, joined, req.questions[qi]?.multiSelect === true) : { ...a, custom: joined };
+        return cur.map((x, i) => (i === qi ? next : x));
+      });
+    },
+    skip: (text) => {
+      if (text.trim()) setSkipReason((cur) => cur + formatTranscript(text, "prose", cur));
+    },
+  };
+  useEffect(() => {
+    const undo: Array<() => void> = [];
+    req.questions.forEach((q, qi) => {
+      if (form ? q.allowCustom === true : !(req.source === "cursor" && CURSOR_ASK_FREEFORM === "unsupported")) {
+        undo.push(registerSink(`ask-custom:${req.id}:${qi}`, (text) => dictationAppendRef.current.custom(qi, text)));
+      }
+    });
+    if (opencode && req.allowReason === true) {
+      undo.push(registerSink(`ask-skip-reason:${req.id}`, (text) => dictationAppendRef.current.skip(text)));
+    }
+    return () => undo.forEach((f) => f());
+  }, [req.id, req.questions, req.source, req.allowReason, form, opencode]);
+
   const togglePick = (qi: number, label: string, multi: boolean) => {
     setAnswers((cur) =>
       cur.map((a, i) => {
@@ -9470,16 +9677,6 @@ export function AskQuestionsCard({
       }),
     );
   };
-
-  const setCustom = (qi: number, value: string) =>
-    setAnswers((cur) =>
-      cur.map((a, i) => {
-        if (i !== qi) return a;
-        // Form cards: typing into a single-select clears the picked option.
-        if (form) return opencodeSetCustom(a, value, req.questions[qi]?.multiSelect === true);
-        return { ...a, custom: value };
-      }),
-    );
 
   const cursor = req.source === "cursor";
   /** Cursor cannot deliver typed text. A selected option is the answer;
@@ -9733,7 +9930,9 @@ export function AskQuestionsCard({
                             : "Custom answer — replaces the selection"
                     }
                     rows={2}
-                    className="mt-2 text-[12px]"
+                    className="text-[12px]"
+                    wrapperClassName="mt-2"
+                    dictate={cursorIgnoresCustom ? null : { kind: "prose", sinkId: askCustomSinkId(qi) }}
                   />
                 )}
               </div>
@@ -9751,7 +9950,9 @@ export function AskQuestionsCard({
                 data-testid="ask-questions-skip-reason"
                 placeholder="Why you are skipping"
                 rows={2}
-                className="mt-1 text-[12px]"
+                className="text-[12px]"
+                wrapperClassName="mt-1"
+                dictate={{ kind: "prose", sinkId: askSkipReasonSinkId }}
               />
               <p className="mt-1 text-[11px] text-muted-foreground">
                 Skip — the agent continues without an answer. A reason you type is sent along with it.
@@ -10055,6 +10256,16 @@ function FxPermissionCard({
   const opencode = req.harness === "opencode";
   const antigravity = req.harness === "antigravity";
   const [reason, setReason] = useState("");
+  // Dictated text for the reject reason; the sink keeps it when the box leaves
+  // the screen while it is being transcribed. Registered for the card's life.
+  const rejectReasonSinkId = `permission-reason:${req.id}`;
+  const showsReason = opencode && req.allowReason === true;
+  useEffect(() => {
+    if (!showsReason) return;
+    return registerSink(rejectReasonSinkId, (text) => {
+      if (text.trim()) setReason((cur) => cur + formatTranscript(text, "prose", cur));
+    });
+  }, [showsReason, rejectReasonSinkId]);
 
   // `{ ok: false }` (HTTP 200) means the request was already resolved
   // server-side — a sibling `answer`/`cancel` call won the race — so the
@@ -10150,7 +10361,9 @@ function FxPermissionCard({
             data-testid="permission-reason"
             placeholder="Why you are rejecting this"
             rows={2}
-            className="mt-1 text-[12px]"
+            className="text-[12px]"
+            wrapperClassName="mt-1"
+            dictate={{ kind: "prose", sinkId: rejectReasonSinkId }}
           />
           <p className="mt-1 text-[11px] text-muted-foreground">
             {OPENCODE_REJECT_REASON_HELP}

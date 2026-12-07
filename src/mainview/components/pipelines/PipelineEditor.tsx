@@ -748,7 +748,9 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
           onChange={(e) => setDescription(e.target.value)}
           placeholder="Description (optional)"
           maxLength={PIPELINE_LIMITS.description}
-          className="h-8 min-w-[160px] flex-1"
+          className="h-8"
+          wrapperClassName="min-w-[160px] flex-1"
+          dictate="title"
         />
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
           Max steps

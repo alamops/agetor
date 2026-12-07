@@ -349,6 +349,7 @@ function AgentProfileFormBody({
           onChange={(e) => setForm({ ...form, instructions: e.target.value })}
           rows={5}
           placeholder="General instructions this agent should always follow…"
+          dictate="prose"
         />
       </Field>
 
