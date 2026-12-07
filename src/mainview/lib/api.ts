@@ -109,6 +109,12 @@ import type {
   WorktreeTeardownResult,
 } from "../../shared/types.ts";
 import type { RemoteDevicesResult, RemoteLogResult } from "../../shared/remote-types.ts";
+import type {
+  DictationErrorCode,
+  DictationModelId,
+  DictationSettings,
+  DictationStatus,
+} from "../../shared/dictation.ts";
 import { TASK_EVENTS_REPLAY_META_EVENT, taskListPath, type TaskDelta, type TaskListOptions } from "../../shared/types.ts";
 import { isTaskDelta, taskDeltaPath } from "../../shared/task-delta.ts";
 import { parseReplayMeta } from "../../shared/task-stream-resume.ts";
@@ -463,6 +469,30 @@ function isStackChangedBody(body: unknown): body is HarnessStackChanged {
     && (body as { code?: unknown }).code === "stack-changed"
     && typeof (body as { stack?: unknown }).stack === "object"
     && (body as { stack?: unknown }).stack !== null;
+}
+
+/** Codes the dictation routes answer with (`{ code }` in the error body); the
+ *  controller maps each to a notice. Kept beside the type so the check below
+ *  can't drift from `DictationErrorCode`. */
+const DICTATION_ERROR_CODES: readonly DictationErrorCode[] = [
+  "busy", "helper-missing", "helper-crashed", "model-missing", "model-mismatch", "timeout",
+  "cancelled", "too-long", "bad-request", "no-space", "network", "internal",
+];
+
+/** A non-2xx answer from a `/dictation/*` route, with the server's
+ *  `DictationErrorCode` (or the one its status implies: 409 busy, 413
+ *  too-long, 400 bad-request) so callers branch on `code`, not on text.
+ *  `code` is null when the body carried none and the status implies none. */
+export class DictationApiError extends ApiError {
+  readonly code: DictationErrorCode | null;
+  constructor(cause: ApiError) {
+    super(cause.message, cause.status, cause.body);
+    this.name = "DictationApiError";
+    const raw = cause.body && typeof cause.body === "object" ? (cause.body as { code?: unknown }).code : undefined;
+    const fromBody = DICTATION_ERROR_CODES.find((c) => c === raw);
+    this.code = fromBody
+      ?? (cause.status === 409 ? "busy" : cause.status === 413 ? "too-long" : cause.status === 400 ? "bad-request" : null);
+  }
 }
 
 function j<T>(
@@ -2140,6 +2170,72 @@ export const api = {
     }),
   clearTaskDraft: (taskId: string) =>
     j<Task>(`/tasks/${taskId}/draft`, { method: "DELETE" }),
+  /** Append dictated text to a task's draft in one server transaction
+   *  (docs/plans/agetor-whisper.md §7.4). `retry: false`: a replay after a lost
+   *  response would append the text twice. */
+  appendTaskDraft: (taskId: string, text: string) =>
+    j<Task>(`/tasks/${encodeURIComponent(taskId)}/draft/append`, {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    }, { retry: false }),
+
+  // Voice dictation (docs/plans/agetor-whisper.md §3.11). Every route is
+  // desktop-only (`APP`); the CLI token and a phone get 403.
+  getDictation: () => j<DictationStatus>("/dictation"),
+  /** Validates and stores the settings; answers the fresh status. */
+  putDictationSettings: (settings: DictationSettings) =>
+    j<DictationStatus>("/dictation/settings", { method: "PUT", body: JSON.stringify(settings) }),
+  /** Start or resume a model download. Progress arrives as `dictation_model` events. */
+  startDictationModelDownload: (id: DictationModelId) =>
+    j<unknown>(`/dictation/models/${encodeURIComponent(id)}/download`, { method: "POST" }).then(() => undefined),
+  /** Cancel a download; the `.partial` file stays so a retry resumes. */
+  cancelDictationModelDownload: (id: DictationModelId) =>
+    j<unknown>(`/dictation/models/${encodeURIComponent(id)}/download`, { method: "DELETE" }).then(() => undefined),
+  /** Unload the model and delete its file and any `.partial`. */
+  removeDictationModel: (id: DictationModelId) =>
+    j<unknown>(`/dictation/models/${encodeURIComponent(id)}`, { method: "DELETE" }).then(() => undefined),
+  /** Start the helper and load the model, and reset its idle timer. Fire and
+   *  forget: a failure is swallowed here, because a warm-up that didn't happen
+   *  only means the load runs when the recording stops. */
+  warmDictation: (): Promise<void> =>
+    j<unknown>("/dictation/warm", { method: "POST" }).then(() => undefined, () => undefined),
+  /** Language of the first seconds of a recording (the framed body from
+   *  `encodeDictationBody`). Never rejects: any failure answers `language: null`,
+   *  so the final transcribe detects it instead. */
+  detectDictationLanguage: (body: Uint8Array): Promise<{ language: string | null }> =>
+    j<{ language: string | null }>("/dictation/detect", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: body as BodyInit,
+    }, { retry: false }).then(
+      (r) => ({ language: r && typeof r.language === "string" ? r.language : null }),
+      () => ({ language: null }),
+    ),
+  /** Transcribe a finished recording. Rejects with a `DictationApiError` (its
+   *  `code` is the server's `DictationErrorCode`); an aborted `signal` rejects
+   *  with the fetch's own AbortError. `retry: false`: the audio was already
+   *  taken, so a replay would only meet 409 busy. */
+  transcribeDictation: async (
+    body: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<{ text: string; language: string | null; noSpeech: boolean }> => {
+    try {
+      return await j<{ text: string; language: string | null; noSpeech: boolean }>("/dictation/transcribe", {
+        method: "POST",
+        headers: { "content-type": "application/octet-stream" },
+        body: body as BodyInit,
+        signal,
+      }, { retry: false });
+    } catch (e) {
+      throw e instanceof ApiError ? new DictationApiError(e) : e;
+    }
+  },
+  /** Cancel an in-flight transcription by its request id. An unknown id is a 204. */
+  cancelDictationTranscribe: (requestId: string) =>
+    j<unknown>(`/dictation/transcribe/${encodeURIComponent(requestId)}`, { method: "DELETE" }).then(() => undefined),
+  /** Open System Settings → Privacy → Microphone (a no-op on a headless core). */
+  openMicrophoneSettings: () =>
+    j<unknown>("/dictation/open-mic-settings", { method: "POST" }).then(() => undefined),
   /**
    * Open a file or directory with the OS default app. `path` may be absolute
    * or, when `taskId` is supplied, relative to the task's cwd

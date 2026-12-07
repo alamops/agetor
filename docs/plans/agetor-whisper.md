@@ -6,7 +6,7 @@
 | Source | Pipeline task text (quoted in §2), `docs/plans/agetor-whisper-investigation.md`, the owner's grill decisions (kept out of git) |
 | Flags | none |
 | Gates | Grilled by the owner. This plan is waiting for the owner's review |
-| Status | wave 1 done (committed); wave 2 next |
+| Status | waves 1 and 2 done (committed); wave 3 next |
 | Branch | `feature/agetor-whisper` |
 | Base SHA | `1714df1b77af1ef6104ad8d3d6ccb223d768ab51` (v1.2.4) |
 
@@ -484,3 +484,16 @@ Rules wave 2 and later must follow (from the review):
 - T4's helper client ignores the helper's stderr and never logs it. A helper answer `{id:null, error:"bad-request"}` means the helper is exiting.
 - T9 hides `yue` (`DICTATION_SMALL_UNSUPPORTED_LANGUAGES`) while the light model is chosen.
 - T14 documents `AGETOR_DICTATION_TRACE` (phase timings only), the `.cache/dictation-build` location and that `.build-stamp` ships in the app.
+
+### 10.1 Wave 2 review: rules for waves 3 and 4
+
+| Task | Rule |
+|---|---|
+| T8 | Always `await helper.warm(model)` before `transcribe` or `detect`: they don't load a model. A `model-missing` right after a successful warm is `helper-crashed`, never `model-missing` (the webview would reopen setup for a ready model) |
+| T8 | `detect` must not hold the transcribe busy slot. Only a second `transcribe` gets 409 |
+| T8 | `helper.unload()` and `close()` fail pending calls with `cancelled`: don't unload on a model switch while a transcribe or verify is in flight. On quit call `models.shutdown()` before `helper.close()` |
+| T8 | Map both `DictationError` and `DictationModelError` (both have `.code`) to `{code, error}` bodies: 409 busy, 413 over 20 MB, 400 for a bad frame, odd byte count or over 600 s. A null `languageHint` becomes `"auto"`. Words come from `expectedWords(user, project)`. The `models.verify` adapter is `(p, m) => helper.verify({path: p, bytes: m.bytes, sha256: m.sha256})`. The webview cancels by its `requestId`; also hook the request's abort signal if Bun exposes it |
+| T8 | The service validates `languageHint` against `DICTATION_LANGUAGES`, caps request ids, and passes no `base` or `catalog` to the model manager |
+| T7 | A field needs `data-dictation-kind` and must not be disabled or read-only. The notice host renders every notice (errors have no timeout) and calls `runNoticeAction` / `dismissNotice`. While a session is active other mics are unavailable: show that. `setupRequested` opens the setup panel, and `clearDictationSetupRequest()` clears it. The setup UI reads `body.code` from a failed start (`no-space`, `bad-request`, `internal`) |
+| T10, T11 | New Task registers a `sinkId` sink. RunPanel calls `registerTaskSink(taskId, …)`, routes its draft PUTs through `trackDraftWrite`, and passes `taskTitle`. Without a registered task sink the controller appends through the server even when the user never left the task |
+| G0 | Confirm `navigator.mediaDevices` and `AudioWorklet` exist on `views://`, that `resume()` completes without a user gesture, and that a 16 kHz context accepts the mic |
