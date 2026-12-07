@@ -479,19 +479,37 @@ const DICTATION_ERROR_CODES: readonly DictationErrorCode[] = [
   "cancelled", "too-long", "bad-request", "no-space", "network", "internal",
 ];
 
+/** The server's `DictationErrorCode` from any `ApiError` (`body.code`, checked
+ *  against the list above), or the one its status implies: 409 busy, 413
+ *  too-long, 400 bad-request. Null when the body carried none and the status
+ *  implies none. Reads the parsed body, so it works on a plain `ApiError`. */
+export function dictationErrorCodeFrom(cause: ApiError): DictationErrorCode | null {
+  const raw = cause.body && typeof cause.body === "object" ? (cause.body as { code?: unknown }).code : undefined;
+  const fromBody = DICTATION_ERROR_CODES.find((c) => c === raw);
+  return fromBody
+    ?? (cause.status === 409 ? "busy" : cause.status === 413 ? "too-long" : cause.status === 400 ? "bad-request" : null);
+}
+
 /** A non-2xx answer from a `/dictation/*` route, with the server's
- *  `DictationErrorCode` (or the one its status implies: 409 busy, 413
- *  too-long, 400 bad-request) so callers branch on `code`, not on text.
- *  `code` is null when the body carried none and the status implies none. */
+ *  `DictationErrorCode` (see `dictationErrorCodeFrom`) so callers branch on
+ *  `code`, not on text. `code` is null when the body carried none and the
+ *  status implies none. */
 export class DictationApiError extends ApiError {
   readonly code: DictationErrorCode | null;
   constructor(cause: ApiError) {
     super(cause.message, cause.status, cause.body);
     this.name = "DictationApiError";
-    const raw = cause.body && typeof cause.body === "object" ? (cause.body as { code?: unknown }).code : undefined;
-    const fromBody = DICTATION_ERROR_CODES.find((c) => c === raw);
-    this.code = fromBody
-      ?? (cause.status === 409 ? "busy" : cause.status === 413 ? "too-long" : cause.status === 400 ? "bad-request" : null);
+    this.code = dictationErrorCodeFrom(cause);
+  }
+}
+
+/** Run a dictation route call; a non-2xx answer rejects as a `DictationApiError`
+ *  (anything else, such as a network failure, passes through unchanged). */
+async function dictationCall<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (e) {
+    throw e instanceof ApiError && !(e instanceof DictationApiError) ? new DictationApiError(e) : e;
   }
 }
 
@@ -2182,18 +2200,20 @@ export const api = {
   // Voice dictation (docs/plans/agetor-whisper.md §3.11). Every route is
   // desktop-only (`APP`); the CLI token and a phone get 403.
   getDictation: () => j<DictationStatus>("/dictation"),
-  /** Validates and stores the settings; answers the fresh status. */
-  putDictationSettings: (settings: DictationSettings) =>
-    j<DictationStatus>("/dictation/settings", { method: "PUT", body: JSON.stringify(settings) }),
+  /** Validates and stores the settings; answers the fresh status. A patch: a
+   *  field left out keeps its stored value, so a caller sends only what it
+   *  changes and can't overwrite an edit made elsewhere. */
+  putDictationSettings: (settings: Partial<DictationSettings>) =>
+    dictationCall(() => j<DictationStatus>("/dictation/settings", { method: "PUT", body: JSON.stringify(settings) })),
   /** Start or resume a model download. Progress arrives as `dictation_model` events. */
   startDictationModelDownload: (id: DictationModelId) =>
-    j<unknown>(`/dictation/models/${encodeURIComponent(id)}/download`, { method: "POST" }).then(() => undefined),
+    dictationCall(() => j<unknown>(`/dictation/models/${encodeURIComponent(id)}/download`, { method: "POST" })).then(() => undefined),
   /** Cancel a download; the `.partial` file stays so a retry resumes. */
   cancelDictationModelDownload: (id: DictationModelId) =>
-    j<unknown>(`/dictation/models/${encodeURIComponent(id)}/download`, { method: "DELETE" }).then(() => undefined),
+    dictationCall(() => j<unknown>(`/dictation/models/${encodeURIComponent(id)}/download`, { method: "DELETE" })).then(() => undefined),
   /** Unload the model and delete its file and any `.partial`. */
   removeDictationModel: (id: DictationModelId) =>
-    j<unknown>(`/dictation/models/${encodeURIComponent(id)}`, { method: "DELETE" }).then(() => undefined),
+    dictationCall(() => j<unknown>(`/dictation/models/${encodeURIComponent(id)}`, { method: "DELETE" })).then(() => undefined),
   /** Start the helper and load the model, and reset its idle timer. Fire and
    *  forget: a failure is swallowed here, because a warm-up that didn't happen
    *  only means the load runs when the recording stops. */
@@ -2219,16 +2239,12 @@ export const api = {
     body: Uint8Array,
     signal?: AbortSignal,
   ): Promise<{ text: string; language: string | null; noSpeech: boolean }> => {
-    try {
-      return await j<{ text: string; language: string | null; noSpeech: boolean }>("/dictation/transcribe", {
-        method: "POST",
-        headers: { "content-type": "application/octet-stream" },
-        body: body as BodyInit,
-        signal,
-      }, { retry: false });
-    } catch (e) {
-      throw e instanceof ApiError ? new DictationApiError(e) : e;
-    }
+    return dictationCall(() => j<{ text: string; language: string | null; noSpeech: boolean }>("/dictation/transcribe", {
+      method: "POST",
+      headers: { "content-type": "application/octet-stream" },
+      body: body as BodyInit,
+      signal,
+    }, { retry: false }));
   },
   /** Cancel an in-flight transcription by its request id. An unknown id is a 204. */
   cancelDictationTranscribe: (requestId: string) =>

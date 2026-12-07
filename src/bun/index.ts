@@ -12,7 +12,7 @@ import { writeFileSync, existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import Electrobun, { ApplicationMenu, BrowserWindow, Screen, Updater, Utils } from "electrobun/bun";
 import { rehydratePath } from "./login-path.ts";
-import { startApiServer, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
+import { startApiServer, closeDictation, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
 import { CLI_TOKEN, DEFAULT_API_HOST, resolveApiHost } from "./api-config.ts";
 import { installCoreLog, registerLogSecret } from "./core-log.ts";
 import { onRevChanged, runs, preferences, setTaskDecorations } from "./db-async.ts";
@@ -390,7 +390,7 @@ async function confirmKeepOff(): Promise<boolean> {
       type: "warning",
       title: "Permission isolation is off",
       message:
-        "Agents and Agetor's background programs would run with Agetor's macOS permissions.",
+        "Agents and Agetor's background programs would run with Agetor's macOS permissions, including the microphone if you allowed it.",
       detail:
         "It was turned off in Settings, or by something that edited Agetor's database. Keep it off only if you turned it off yourself.",
       buttons: ["Turn it back on", "Keep it off"],
@@ -747,6 +747,9 @@ const quitSequencer = createQuitSequencer({
         await Promise.race([launchesFreezing, Bun.sleep(3_000)]);
         // Sessions end and the relay link closes before the process goes (a quit hands the mailbox to whoever serves the port next).
         await Promise.race([remoteGateway?.stop() ?? Promise.resolve(), Bun.sleep(1_000)]).catch(() => undefined);
+        // Voice dictation: model downloads stop (their `.partial` files stay), then the helper's stdin closes so it frees its model
+        // and exits. Bounded: a helper that is slow to leave is killed by its own timer, and one that outlives the core sees EOF anyway.
+        await Promise.race([closeDictation(), Bun.sleep(2_000)]).catch(() => undefined);
         const { completely, stopSupervisor, backgroundArmed } = quitDecision;
         // Only when a supervisor is alive to read it (`stopSupervisor`): a request
         // written with none running would otherwise linger for the next supervisor

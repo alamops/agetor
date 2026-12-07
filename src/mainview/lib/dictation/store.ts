@@ -12,7 +12,8 @@
  *               the meter updates ~15 times a second, so it has its own channel and
  *               never re-renders a subscriber that only wants the phase
  *   Status:     ensureStatus() (load once, single-flight, null on failure), refreshStatus(),
- *               updateDictationSettings(settings), isDictationEnabled()
+ *               updateDictationSettings(patch), isDictationEnabled()
+ *               every status that lands drops a `downloads` entry stuck on downloading/verifying that the server no longer reports
  *   Models:     applyDictationModelEvent(event), startModelDownload(id), cancelModelDownload(id), removeModel(id)
  *   Setup:      requestDictationSetup(), clearDictationSetupRequest()  (the `setupRequested` flag)
  *   Notices:    pushNotice(n), dismissNotice(id), onNoticeDismissed(fn)
@@ -209,8 +210,36 @@ export function resetRecordingState(): void {
 let statusInflight: Promise<DictationStatus | null> | null = null;
 let statusDirty = false;
 
+/**
+ * A download overlay whose last event said `downloading` or `verifying` while
+ * the server's own state for that model is neither: the terminal event
+ * (`ready`, `failed`, `cancelled`, `removed`) was missed, so the row would sit
+ * on its progress bar forever. The server's status wins; the entry is dropped.
+ */
+function pruneStaleDownloads(
+  downloads: DictationSnapshot["downloads"],
+  status: DictationStatus,
+): DictationSnapshot["downloads"] {
+  let next: DictationSnapshot["downloads"] | null = null;
+  for (const id of Object.keys(downloads) as DictationModelId[]) {
+    const phase = downloads[id]?.phase;
+    if (phase !== "downloading" && phase !== "verifying") continue;
+    const state = status.models.find((m) => m.id === id)?.state;
+    if (state === "downloading" || state === "verifying") continue;
+    next ??= { ...downloads };
+    delete next[id];
+  }
+  return next ?? downloads;
+}
+
 function applyStatus(status: DictationStatus): void {
-  set({ status, statusFailed: false, statusLoading: false, enabled: status.settings.enabled });
+  set({
+    status,
+    statusFailed: false,
+    statusLoading: false,
+    enabled: status.settings.enabled,
+    downloads: pruneStaleDownloads(snapshot.downloads, status),
+  });
 }
 
 /**
@@ -257,7 +286,7 @@ export function ensureStatus(): Promise<DictationStatus | null> {
 }
 
 /** Store new settings through the one writer route and adopt the status it answers. Rejects with the route's error. */
-export async function updateDictationSettings(settings: DictationSettings): Promise<DictationStatus> {
+export async function updateDictationSettings(settings: Partial<DictationSettings>): Promise<DictationStatus> {
   const status = await dictationApi().putDictationSettings(settings);
   applyStatus(status);
   return status;

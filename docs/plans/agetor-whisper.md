@@ -6,7 +6,7 @@
 | Source | Pipeline task text (quoted in §2), `docs/plans/agetor-whisper-investigation.md`, the owner's grill decisions (kept out of git) |
 | Flags | none |
 | Gates | Grilled by the owner. This plan is waiting for the owner's review |
-| Status | waves 1 and 2 done (committed); wave 3 next |
+| Status | waves 1 to 3 done (committed); wave 4 next |
 | Branch | `feature/agetor-whisper` |
 | Base SHA | `1714df1b77af1ef6104ad8d3d6ccb223d768ab51` (v1.2.4) |
 
@@ -497,3 +497,16 @@ Rules wave 2 and later must follow (from the review):
 | T7 | A field needs `data-dictation-kind` and must not be disabled or read-only. The notice host renders every notice (errors have no timeout) and calls `runNoticeAction` / `dismissNotice`. While a session is active other mics are unavailable: show that. `setupRequested` opens the setup panel, and `clearDictationSetupRequest()` clears it. The setup UI reads `body.code` from a failed start (`no-space`, `bad-request`, `internal`) |
 | T10, T11 | New Task registers a `sinkId` sink. RunPanel calls `registerTaskSink(taskId, …)`, routes its draft PUTs through `trackDraftWrite`, and passes `taskTitle`. Without a registered task sink the controller appends through the server even when the user never left the task |
 | G0 | Confirm `navigator.mediaDevices` and `AudioWorklet` exist on `views://`, that `resume()` completes without a user gesture, and that a 16 kHz context accepts the mic |
+
+### 10.2 Wave 3 review: changes and rules for wave 4
+
+| Change or rule | Reason |
+|---|---|
+| `GET /preferences` omits `dictation.*` for every caller but the app | The user's expected words may hold client or project names. The app reads them through `GET /dictation` |
+| `PUT /dictation/settings` takes a partial patch. A model switch or removal while a transcribe or verify is running unloads the old model afterwards, not at once | A late unload must not cancel an in-flight request |
+| `/dictation/transcribe` opts out of Bun's 255 s idle timeout | A 10-minute recording can take longer |
+| The `dictate` prop is `DictateProp | null`: use `null` to switch the mic off. Never switch between `undefined` and a value | `undefined` renders the bare field, so the toggle remounts it |
+| T10 to T13: layout classes that sat on the field (`flex-1`, `h-full`, `col-span-*`, `w-*`, `min-w-0`, `shrink-0`, margins) go on `wrapperClassName`. Run `launch-layout` and `task-card-bounds` | A dictated field gets a `relative` wrapper `div` |
+| T9: reuse `DictationModelRow`, send partial settings, hide `yue` while the light model is chosen, call `refreshStatus()` when the section mounts, add the microphone to the isolation text at `SettingsDialog.tsx` ~1441 | Review and T8 notes |
+| T11: a mic on the message-search `SearchInput` uses `placement="inline"`: check overlap with the history button | Review |
+| Known limit: the settings write is four sequential preference writes under a lock, not one named op | Every field is valid on its own. Only a crash between them leaves a mix |

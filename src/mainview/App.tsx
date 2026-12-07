@@ -68,6 +68,8 @@ import { runStatusToastKind } from "@/lib/run-status-toast";
 import { OwedPipelineAlerts } from "@/lib/owed-pipeline-alerts";
 import { findTaskById } from "@/lib/notification-open";
 import { publishCloneProgress } from "@/lib/clone-progress";
+import { DictationProvider } from "@/components/dictation/DictationProvider";
+import { applyDictationModelEvent } from "@/lib/dictation/store";
 import { publishBackgroundStatus } from "@/lib/background";
 import { publishRemoteChanged, remoteActionToast } from "@/lib/remote-access-store";
 import { applyPhoneTerminalEvent, seedPhoneTerminals } from "@/lib/phone-terminal";
@@ -1424,6 +1426,12 @@ function AppInner() {
         // Forwarded to the module store CloneProjectDialog subscribes to —
         // never opens its own event stream (see clone-progress.ts for why).
         publishCloneProgress(ev);
+        return;
+      }
+      if (ev.type === "dictation_model") {
+        // A dictation model's download progress: folded into the dictation
+        // store the setup panel reads, never a stream of its own.
+        applyDictationModelEvent(ev);
         return;
       }
       if (ev.type === "agent_models_changed") {
@@ -2991,6 +2999,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
           <CoreBusyBanner />
           <ErrorToast error={error} onDismiss={() => setError(null)} />
           <Toaster panelOpen={panelMounted} />
+          <DictationProvider />
           <AnimatePresence mode="wait">
             {view.kind === "board" && (
               <motion.div
