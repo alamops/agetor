@@ -20,9 +20,10 @@ const WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "../test-data-dir.ts";
 
 // The test process itself touches no data folder; the pins keep anything it imports away from the machine's own.
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "kit-")));
@@ -36,7 +37,7 @@ for (const d of [DATA, HOME_DIR, CLAUDE_CONFIG, CODEX_HOME_DIR]) mkdirSync(d, { 
 writeFileSync(path.join(CLAUDE_CONFIG, ".claude.json"), "{}"); // an account that has been used: the login pre-flight reads it
 writeFileSync(NOTIFIER_LOG, "");
 const ENV_KEYS = ["AGETOR_DATA_DIR", "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"];
-const SAVED_ENV = new Map(ENV_KEYS.map((k) => [k, process.env[k]]));
+const restoreEnv = snapshotTestEnv(ENV_KEYS);
 process.env.AGETOR_DATA_DIR = DATA;
 process.env.HOME = HOME_DIR;
 process.env.CLAUDE_CONFIG_DIR = CLAUDE_CONFIG;
@@ -168,11 +169,9 @@ afterAll(async () => {
   } catch (e) {
     leak = e;
   }
-  for (const [k, v] of SAVED_ENV) {
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
-  }
-  if (process.env.AGETOR_TEST_RETAIN_TMPDIR !== "1") rmSync(ROOT, { recursive: true, force: true }); // kept for inspection on request
+  restoreEnv();
+  // One db.ts singleton serves a whole `bun test` run: when its sqlite (or the pinned data dir) is this file's, the data dir stays.
+  if (process.env.AGETOR_TEST_RETAIN_TMPDIR !== "1") rmTestRoot(ROOT, DATA); // kept for inspection on request
   if (leak) throw leak;
 });
 
@@ -503,6 +502,58 @@ describe.skipIf(WINDOWS_SKIP)("a core killed with SIGKILL: Claude on a real host
       else expect([200, 204]).toContain((await api("DELETE", `/tasks/${id}`)).status);
     },
     120_000,
+  );
+
+  test(
+    "K4b: kill the moment the host's .launch is written, before it can be up: one run, kept while the host is unknown, one delivery",
+    async () => {
+      const first = await startCore();
+      const id = await createTask("k4b", "start of the world");
+      // Only a session's agent counts: the model-catalog probe a core runs now and then also starts the stub, without a session id.
+      const sessionLaunches = (): number => readStubLog(STUB_LOG).filter((e) => e.dir === "argv" && e.argv.includes("--input-format") && e.argv.some((a) => a.startsWith("--session-id"))).length;
+      const launchesBefore = sessionLaunches();
+      // The kill lands as soon as `hosts/<id>.launch` exists. Depending on the race the host was already spawned (it
+      // comes up and the new core finds it, as in K4) or never started: then there is only a fresh `.launch`, the host
+      // is "unknown (starting)" for 30 s, the run stays `running` (never `failed`), and when the registry says dead the
+      // same run starts again once. Both ends are one run, one delivery, one agent for the one start.
+      const hostsDir = path.join(DATA, "hosts");
+      const seen = new Promise<void>((resolve) => {
+        const timer = setInterval(() => {
+          try {
+            if (readdirSync(hostsDir).some((n) => n.endsWith(".launch") || n.endsWith(".json"))) {
+              clearInterval(timer);
+              resolve();
+            }
+          } catch {
+            /* no hosts folder yet */
+          }
+        }, 1);
+      });
+      const starting = startTask(id).catch(() => undefined); // the core dies under this request
+      await seen;
+      await killCore(first);
+      await starting;
+
+      await startCore();
+      await Bun.sleep(1_500);
+      expect((await runsOf(id)).map((r) => r.status)).not.toContain("failed"); // an unknown host never fails a run
+      await untilSettled(id, 100_000);
+      const runs = await runsOf(id);
+      expect(runs.length).toBe(1);
+      expect(runs[0]!.status).toBe("succeeded");
+      const messages = messagesOf(id);
+      expect(messages.length).toBe(1);
+      expect(messages[0]!.state).toBe("delivered");
+      expect(timesStubReceived(messages[0]!.id)).toBe(1);
+      expect(sessionLaunches()).toBe(launchesBefore + 1);
+      expect((await eventsOf(id)).map((e) => e.data).join("\n")).toContain("stub reply: start of the world");
+      expect(await exitEvents(id)).toHaveLength(1);
+      expect((await settledPosts(id)).length).toBe(1);
+      const host = hostOfTask(id);
+      if (host) await removeTask(id, host);
+      else expect([200, 204]).toContain((await api("DELETE", `/tasks/${id}`)).status);
+    },
+    180_000,
   );
 
   test(

@@ -390,7 +390,9 @@ import {
   startRunOnLiveHost,
   stopSdkTask,
 } from "./claude-sdk-driver.ts";
-import { endHostLeftovers, listHosts, readHostState, stopHost, cleanupHostFiles, hostLiveness } from "./host/registry.ts";
+import { endHostLeftovers, findHostsOfTask, listHosts, readHostState, stopHost, cleanupHostFiles, hostLiveness } from "./host/registry.ts";
+import { hostPaths } from "./host/paths.ts";
+import { readTextNoFollow } from "./no-follow.ts";
 import { claimForRun, enqueueMessage, listForTask, moveToTray, removeQueued, requeue, startRunForMessage } from "./queued-inputs.ts";
 import type { RunStartWrite } from "./db-core/ops/orchestrator-ops.ts";
 import { CLAUDE_AUTO_TRUST_PREF, isClaudeAutoTrustOn } from "../shared/claude-auto-trust.ts";
@@ -17082,45 +17084,106 @@ async function bootSdkRun(
     if (!first || first.attempts >= 2) return false;
     return relaunchSdkRun(task, row.id, first.id, first.expanded, { claimed: false });
   };
-  if (hostId === null) {
-    // The core ended between the run's write and the host's id being recorded: a host this run started, if any, is
-    // adopted by its state file; otherwise the run starts again.
+  /** The host this run started, if one exists: by its state file, or (not up yet) by the `.launch` that names the run. */
+  const hostOfRun = async (): Promise<string | null> => {
     for (const h of await listHosts(dataDir)) {
-      const st = readHostState(dataDir, h.id);
-      if (st.kind === "ok" && st.state.mode === "claude-sdk" && st.state.runId === row.id) {
-        hostId = h.id;
-        await runs.setHostId(row.id, h.id);
-        break;
+      if (h.hasState) {
+        const st = readHostState(dataDir, h.id);
+        if (st.kind === "ok" && st.state.mode === "claude-sdk" && st.state.runId === row.id) return h.id;
+      } else if (h.hasLaunch && launchFileRunId(h.id) === row.id) {
+        return h.id;
       }
     }
-    if (hostId === null) return sdkDriverEnabled() ? await restart() : false;
-  }
+    return null;
+  };
   const cwd = task.worktreePath ?? task.workdir;
   const onChunk = makeChunkHandler(row.id, row.task_id, "claude-code", task.mode);
-  const attached = await attachSdkRun({
-    taskId: row.task_id,
-    runId: row.id,
-    hostId,
-    cwd,
-    sessionId: row.claude_session_id ?? "",
-    readConfigDir: claudeConfigDirFor(harness),
-    onChunk,
-    onSessionId: (sessionId) => queueRunPatch(row.id, { claudeSessionId: sessionId }),
-    msgIds: sent.map((m) => m.id),
-    onOrphan: () => orphan(row),
-  });
-  if (attached.kind === "never-started") {
-    await endHostLeftovers(dataDir, hostId).catch(() => undefined);
-    await cleanupHostFiles(dataDir, hostId, { allRunsSettled: true }).catch(() => undefined);
-    return await restart();
+  /** Follow the run's host (alive, unknown or dead with a log): the session settles it from the host's records alone. */
+  const attach = async (id: string, late: boolean): Promise<boolean> => {
+    const attached = await attachSdkRun({
+      taskId: row.task_id,
+      runId: row.id,
+      hostId: id,
+      cwd,
+      sessionId: row.claude_session_id ?? "",
+      readConfigDir: claudeConfigDirFor(harness),
+      onChunk,
+      onSessionId: (sessionId) => queueRunPatch(row.id, { claudeSessionId: sessionId }),
+      msgIds: sent.map((m) => m.id),
+      onOrphan: () => orphan(row),
+    });
+    if (attached.kind === "never-started") {
+      await endHostLeftovers(dataDir, id).catch(() => undefined);
+      await cleanupHostFiles(dataDir, id, { allRunsSettled: true }).catch(() => undefined);
+      return await restart();
+    }
+    if (awaitingTrust) sdkBootHooks.onAwaitingTrust({ taskId: row.task_id, runId: row.id, hostId: id });
+    // Registered in `active` BEFORE the replay starts (attachDoneHandler begins it), so a settle finds its run.
+    registerActiveRun(row.id, row.task_id, task, attached.agent);
+    if (!late) bootLimitHold.add(row.id);
+    attachDoneHandler(row.id, row.task_id, attached.agent);
+    onChunk("status", attached.liveness.kind === "dead" ? "reading what the agent host logged while agetor was away" : attached.liveness.kind === "unknown" && late ? "the agent host is still starting — reconnecting" : "reconnected to the agent host after agetor restart");
+    return true;
+  };
+  if (hostId === null) {
+    // The core ended between the run's write and the host's id being recorded: a host this run started, if any, is
+    // adopted by its state file or its `.launch` (a host not up yet is row 5, "unknown (starting)": followed, and
+    // the registry decides when it is dead); otherwise the run starts again.
+    const found = await hostOfRun();
+    if (found !== null) {
+      hostId = found;
+      await runs.setHostId(row.id, found);
+    } else {
+      if (!sdkDriverEnabled()) return false;
+      if (!first || first.attempts >= 2) return false;
+      if (!(await taskHasUnverifiedHost(task.id))) return await restart();
+      // A host of this task whose state is not known yet (row 5): the run stays; the registry is asked again, with a
+      // bounded backoff, until that host is dead (start the run again, once) or has started (follow it). Never a failed run.
+      void (async () => {
+        let delay = 200;
+        for (;;) {
+          await new Promise((r) => setTimeout(r, delay));
+          delay = Math.min(delay * 2, 2000);
+          const current = await runs.get(row.id).catch(() => null);
+          if (!current || current.status !== "running" || (await tasks.get(row.task_id).catch(() => null)) == null) return;
+          const started = await hostOfRun();
+          if (started !== null) {
+            await runs.setHostId(row.id, started);
+            if (!(await attach(started, true))) orphan(row);
+            return;
+          }
+          if (await taskHasUnverifiedHost(task.id)) continue;
+          if (!(await restart())) orphan(row);
+          return;
+        }
+      })().catch((err: unknown) => console.warn(`[agetor] following the agent host of run ${row.id} failed:`, err));
+      onChunk("status", "the agent host is still starting — reconnecting");
+      return true;
+    }
   }
-  if (awaitingTrust) sdkBootHooks.onAwaitingTrust({ taskId: row.task_id, runId: row.id, hostId });
-  // Registered in `active` BEFORE the replay starts (attachDoneHandler begins it), so a settle finds its run.
-  registerActiveRun(row.id, row.task_id, task, attached.agent);
-  bootLimitHold.add(row.id);
-  attachDoneHandler(row.id, row.task_id, attached.agent);
-  onChunk("status", attached.liveness.kind === "dead" ? "reading what the agent host logged while agetor was away" : "reconnected to the agent host after agetor restart");
-  return true;
+  return await attach(hostId, false);
+}
+
+/** The run id a host's `.launch` names; null when there is no such file or it can't be read. */
+function launchFileRunId(hostId: string): string | null {
+  try {
+    const l = JSON.parse(readTextNoFollow(hostPaths(dataDir, hostId).launch, { maxBytes: 1 << 20 })) as { runId?: unknown };
+    return typeof l.runId === "string" ? l.runId : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a host of this task is alive or not verified dead (what `launchHost` refuses on): then a start must wait, never fail. */
+async function taskHasUnverifiedHost(taskId: string): Promise<boolean> {
+  const { owned, ambiguous } = await findHostsOfTask(dataDir, taskId);
+  for (const id of owned) {
+    if ((await hostLiveness(dataDir, id)).kind !== "dead") return true;
+  }
+  for (const id of ambiguous) {
+    if ((await hostLiveness(dataDir, id, { startingGraceMs: 0 })).kind !== "dead") return true;
+  }
+  return false;
 }
 
 /**

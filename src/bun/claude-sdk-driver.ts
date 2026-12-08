@@ -359,8 +359,11 @@ export class SdkSession {
       liveness: async (): Promise<SessionLiveness> => {
         if (this.ended) return "gone";
         if (this.client.connected) return "alive";
+        // Only the host's own records, or the client's `gone` (the registry said dead AND the whole log was handed
+        // over first), end a run here: a probe that says unknown or dead is never a death of the session, so a loaded
+        // core cannot settle a run on a guess.
         const l = await hostLiveness(dataDir, this.hostId).catch(() => null);
-        return l === null || l.kind === "unknown" ? "unreachable" : l.kind === "alive" ? "alive" : "gone";
+        return l !== null && l.kind === "alive" ? "alive" : "unreachable";
       },
       agentPid: () => this.agentPid,
       interrupt: async () => {

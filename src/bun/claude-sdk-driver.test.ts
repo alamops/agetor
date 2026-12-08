@@ -140,9 +140,14 @@ function stubLaunches(): Array<{ pid: number; argv: string[] }> {
 }
 
 async function hostIdOf(runId: string): Promise<string> {
-  const run = (await runs.get(runId)) as (Awaited<ReturnType<typeof runs.get>> & { hostId?: string | null }) | null;
-  if (!run?.hostId) throw new Error(`run ${runId} has no host`);
-  return run.hostId;
+  // The start answers before the launch is done (a bounded spawn): the host's id is written when the launcher returns.
+  const end = Date.now() + 10_000;
+  for (;;) {
+    const run = (await runs.get(runId)) as (Awaited<ReturnType<typeof runs.get>> & { hostId?: string | null }) | null;
+    if (run?.hostId) return run.hostId;
+    if (Date.now() > end) throw new Error(`run ${runId} has no host`);
+    await Bun.sleep(20);
+  }
 }
 
 async function start(id: string): Promise<string> {
@@ -1003,4 +1008,71 @@ describe.skipIf(WINDOWS_SKIP)("cards: rows, idempotence, withdrawal", () => {
     expect(driver.hostCardIdsOfTask(id)).toEqual([]);
     await orchestrator.deleteTask(id);
   }, 60_000);
+});
+
+/**
+ * K4, the window before the host exists (§3.2, §3.3 row 5): the first core died after writing `hosts/<id>.launch` and
+ * before the host's state file. Built from a real start, then reduced to what that crash leaves: no `.json`, no log,
+ * the run without its host id, the message still `sending`, and a fresh `.launch`.
+ */
+async function leaveOnlyALaunchFile(label: string, launchRunId: (runId: string) => string): Promise<{ id: string; runId: string; hostId: string; launchFile: string; before: number }> {
+  process.env.CLAUDE_STUB_READ_DELAY_MS = "5000";
+  const id = await newTask(label, `read me late ${label}`);
+  const before = stubLaunches().length;
+  const runId = await start(id);
+  await until(async () => stubLaunches().length === before + 1, 10_000, "the agent to launch");
+  const hostId = await hostIdOf(runId);
+  await until(async () => readRecords(DATA, hostId).some((r) => r.k === "launched"), 10_000, "the launched record");
+  driver.__disposeSdkDriverForTest();
+  process.kill(await hostPidOf(hostId), "SIGKILL");
+  process.kill(stubLaunches().at(-1)!.pid, "SIGKILL");
+  await until(async () => (await registry.hostLiveness(DATA, hostId)).kind === "dead", 10_000, "the host to be dead");
+  for (const f of hostFilesOf(hostId)) rmSync(path.join(DATA, "hosts", f), { force: true });
+  const { db } = await import("./db.ts");
+  db.query("UPDATE runs SET host_id = NULL WHERE id = ?").run(runId);
+  const launchFile = path.join(DATA, "hosts", `${hostId}.launch`);
+  writeFileSync(launchFile, JSON.stringify({ v: 1, id: hostId, key: "k".repeat(64), mode: "claude-sdk", taskId: id, runId: launchRunId(runId), argv: [], cwd: "/", env: {}, idleMs: null }), { mode: 0o600 }); // as the launcher writes it
+  process.env.CLAUDE_STUB_READ_DELAY_MS = "0"; // the new agent reads at once
+  return { id, runId, hostId, launchFile, before };
+}
+
+async function expectRunKeptWhileStarting(t: { id: string; runId: string; hostId: string; launchFile: string; before: number }, adopted: boolean): Promise<void> {
+  await restartCore();
+  await Bun.sleep(1500);
+  // a `.launch` that names the run is its host (followed, its id recorded); one that does not only holds the start back
+  expect(((await runs.get(t.runId)) as { hostId?: string | null } | null)?.hostId ?? null).toBe(adopted ? t.hostId : null);
+  expect((await runs.get(t.runId))?.status).toBe("running"); // unknown never settles a run
+  expect((await runs.listForTask(t.id)).length).toBe(1);
+  expect(await columnOf(t.id)).toBe("running");
+  expect(stubLaunches().length).toBe(t.before + 1); // not started again while the first host may still come up
+  expect((await eventsOf(t.id, "status")).some((e) => e.startsWith("failed to start agent"))).toBe(false);
+  expect(existsSync(t.launchFile)).toBe(true);
+  // 30 s later, with no host: dead, and only now the same run starts again, once, with the same message
+  const old = new Date(Date.now() - 3_600_000);
+  utimesSync(t.launchFile, old, old);
+  await until(async () => (await runs.get(t.runId))?.status === "succeeded", 60_000, "the same run to be started again and finish");
+  expect((await runs.listForTask(t.id)).length).toBe(1);
+  expect(stubLaunches().length).toBe(t.before + 2);
+  const msg = (await messagesOf(t.id))[0]!;
+  expect(msg.state).toBe("delivered");
+  expect(msg.attempts).toBe(2);
+  await orchestrator.deleteTask(t.id);
+}
+
+describe.skipIf(WINDOWS_SKIP)("K4: the core died between writing the .launch and the host starting", () => {
+  test("a fresh .launch naming the run: the run is kept (row 5), and started again once only when the registry says dead (row 6)", async () => {
+    try {
+      await expectRunKeptWhileStarting(await leaveOnlyALaunchFile("k4a", (runId) => runId), true);
+    } finally {
+      delete process.env.CLAUDE_STUB_READ_DELAY_MS;
+    }
+  }, 120_000);
+
+  test("a fresh .launch of the task that does not name the run: the run still waits for the registry, never a failed start", async () => {
+    try {
+      await expectRunKeptWhileStarting(await leaveOnlyALaunchFile("k4b", () => "another-run"), false);
+    } finally {
+      delete process.env.CLAUDE_STUB_READ_DELAY_MS;
+    }
+  }, 120_000);
 });
