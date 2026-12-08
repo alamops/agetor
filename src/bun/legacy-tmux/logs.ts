@@ -1,0 +1,481 @@
+// Old one-shot runs (Codex, Gemini, Copilot, OpenCode 1.x) after the update (T54, plan §7.5 rows 1 to 3).
+//
+// An earlier Agetor ran each of these as `sh -c 'exec <agent> ... > <log> 2>&1'` in a tmux session and read the
+// run's end from its log (a terminal event) or an exit file. Neither needs tmux: this follows the SAME files
+// with the SAME mappers and the SAME line ids, so a row saved before the update is never saved twice.
+//
+//   process alive          follow the log, settle when it ends
+//   process gone, end seen settle with the real result
+//   process gone, no end   load the output, then report an orphan (the caller marks the run orphaned)
+//
+// The mapper functions come from the old drivers (T70 moves them; update the imports here when it does).
+
+import { open } from "node:fs/promises";
+import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
+import type { ChunkHandler } from "../agent-types.ts";
+import { codexExitLimitSignal, mapCodexEvent, type CodexMapSeq } from "../codex-tmux.ts";
+import {
+  createCopilotMapCtx,
+  finalizeCopilotTurn,
+  mapCopilotEvent,
+  type CopilotMapCtx,
+  type CopilotSubagentSink,
+} from "../copilot-tmux.ts";
+import { mapGeminiEvent } from "../gemini-tmux.ts";
+import { createOpencodeLineProcessor } from "../opencode-tmux.ts";
+import { READ_NOFOLLOW, readTextNoFollow } from "../no-follow.ts";
+import { HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } from "../../shared/types.ts";
+import {
+  endLegacyProcess,
+  findRunProcesses,
+  noteLeftAlone,
+  stillThere,
+  type AgentMatch,
+  type ProcessDeps,
+} from "./processes.ts";
+
+export type OneShotKind = "codex" | "gemini" | "copilot" | "opencode";
+
+export interface OneShotPaths {
+  log: string;
+  /** The exit-code file (Copilot, OpenCode), or null for a kind that ends in its log. */
+  exit: string | null;
+  /** Copilot's `--usage-output-file`. */
+  usage: string | null;
+  /** Every file of the run an earlier Agetor wrote: the log is the one the agent holds open. */
+  all: string[];
+}
+
+/** Where an earlier Agetor wrote a run's files. They derive from the run id alone, so a run of the old build is
+ *  found without any state of its own. */
+export function oneShotPaths(kind: OneShotKind, dataDirPath: string, runId: string): OneShotPaths {
+  const dir = path.join(dataDirPath, `${kind}-logs`);
+  const log = path.join(dir, `${runId}.jsonl`);
+  switch (kind) {
+    case "codex":
+      return { log, exit: null, usage: null, all: [log, path.join(dir, `${runId}.prompt.txt`)] };
+    case "gemini":
+      return { log, exit: null, usage: null, all: [log] };
+    case "copilot":
+      return {
+        log,
+        exit: path.join(dir, `${runId}.exit`),
+        usage: path.join(dir, `${runId}.usage.json`),
+        all: [log, path.join(dir, `${runId}.prompt.txt`), path.join(dir, `${runId}.exit`), path.join(dir, `${runId}.usage.json`)],
+      };
+    case "opencode":
+      return { log, exit: path.join(dir, `${runId}.exit`), usage: null, all: [log, path.join(dir, `${runId}.prompt`), path.join(dir, `${runId}.exit`)] };
+  }
+}
+
+/** The exit code in an exit file, or null when it is absent or not a number. */
+function readExitFile(file: string | null): number | null {
+  if (!file) return null;
+  let raw: string;
+  try {
+    raw = readTextNoFollow(file).trim();
+  } catch {
+    return null;
+  }
+  if (!/^-?\d+$/.test(raw)) return null;
+  const code = Number.parseInt(raw, 10);
+  return Number.isFinite(code) ? code : null;
+}
+
+// -- reading the log ---------------------------------------------------------------------------------------------
+
+const READ_STEP_BYTES = 64 * 1024;
+/** A pass over a big log yields to the event loop this often (the repository's cooperative-job slice). */
+const SLICE_MS = 20;
+
+/** Reads a log from the start, a complete line at a time, without ever following a link. */
+class LogReader {
+  private offset = 0;
+  private partial = "";
+  private readonly decoder = new StringDecoder("utf8");
+
+  constructor(private readonly file: string) {}
+
+  /**
+   * Hand every complete line written so far to `onLine`. `final`: the writer is gone, so a last line with no
+   * newline is complete. Returns false when the file could not be read (absent, a link, not a file).
+   */
+  async drain(onLine: (line: string) => void, final: boolean): Promise<boolean> {
+    let handle: Awaited<ReturnType<typeof open>>;
+    try {
+      handle = await open(this.file, READ_NOFOLLOW);
+    } catch {
+      return false;
+    }
+    try {
+      if (!(await handle.stat()).isFile()) return false;
+      const buf = Buffer.alloc(READ_STEP_BYTES);
+      let sliceStart = Date.now();
+      for (;;) {
+        const { bytesRead } = await handle.read(buf, 0, buf.length, this.offset);
+        if (bytesRead <= 0) break;
+        this.offset += bytesRead;
+        const lines = (this.partial + this.decoder.write(buf.subarray(0, bytesRead))).split("\n");
+        this.partial = lines.pop() ?? "";
+        for (const line of lines) {
+          if (line.trim() !== "") onLine(line);
+          if (Date.now() - sliceStart >= SLICE_MS) {
+            await new Promise<void>((r) => setImmediate(r));
+            sliceStart = Date.now();
+          }
+        }
+      }
+    } finally {
+      await handle.close();
+    }
+    if (final && this.partial.trim() !== "") {
+      const last = this.partial;
+      this.partial = "";
+      onLine(last);
+    }
+    return true;
+  }
+}
+
+// -- the mappers ---------------------------------------------------------------------------------------------------
+
+/** What the caller (the orchestrator) supplies for the kinds that need more than a chunk handler. */
+export interface CopilotFollowDeps {
+  sessionId: string;
+  copilotHome: string;
+  mode: string | null;
+  model: string | null;
+  turnStartedAt: number;
+  sink?: CopilotSubagentSink;
+}
+
+export interface OpencodeFollowDeps {
+  major: 1 | 2;
+  model?: string | null;
+  onSubagent?: Parameters<typeof createOpencodeLineProcessor>[0]["onSubagent"];
+  /** awaited before `done` resolves (the turn-end subagent refresh) */
+  beforeSettle?: (info: { code: number; sessionId: string | null }) => Promise<void>;
+}
+
+interface Mapper {
+  feed(line: string): void;
+  /** The run has ended in its own files; the exit code the old driver would have settled with, else null. */
+  ended(): boolean;
+  /** Emit what the end of a turn adds (usage, plan, limit) and return the code to settle with. */
+  settle(): Promise<number>;
+  /** After the process is gone with no end: a code only when what the log holds still ends the run. */
+  settleAfterDeath(): number | null;
+  /** The code a mid-follow death settles with (the old driver's `lastCode ?? 1`). */
+  deathCode(): number;
+}
+
+const BEFORE_SETTLE_MAX_MS = 10_000;
+
+function createMapper(
+  kind: OneShotKind,
+  paths: OneShotPaths,
+  runId: string,
+  emit: ChunkHandler,
+  copilot: CopilotFollowDeps | undefined,
+  opencode: OpencodeFollowDeps | undefined,
+  onSessionId: ((id: string) => void) | undefined,
+): Mapper {
+  let lineNo = 0;
+  const strayLine = (line: string): void => emit("stderr", line.trim(), `legacy:line:${runId}:${lineNo}`);
+  switch (kind) {
+    case "codex": {
+      const seq: CodexMapSeq = { n: 0 };
+      let code: number | null = null;
+      let sessionSent = false;
+      return {
+        feed(line) {
+          lineNo += 1;
+          let evt: unknown;
+          try { evt = JSON.parse(line); } catch { strayLine(line); return; }
+          if (!evt || typeof evt !== "object") return;
+          const res = mapCodexEvent(evt as Parameters<typeof mapCodexEvent>[0], emit, seq);
+          if (res.threadId && !sessionSent) {
+            sessionSent = true;
+            onSessionId?.(res.threadId);
+          }
+          if (typeof res.done === "number") code = res.done;
+        },
+        ended: () => code !== null,
+        settle: async () => code ?? 1,
+        settleAfterDeath() {
+          if (code !== null) return code;
+          // A codex that printed a usage-limit `error` and exited: the exit is the end, and the limit is real.
+          const limit = codexExitLimitSignal(seq);
+          if (!limit) return null;
+          emit("status", `${HARNESS_LIMIT_STATUS_PREFIX}${JSON.stringify(limit)}`, `exit:${seq.n++}:limit`);
+          return 1;
+        },
+        deathCode: () => code ?? 1,
+      };
+    }
+    case "gemini": {
+      const seq = { n: 0 };
+      let code: number | null = null;
+      return {
+        feed(line) {
+          lineNo += 1;
+          let evt: unknown;
+          try { evt = JSON.parse(line); } catch { strayLine(line); return; }
+          if (!evt || typeof evt !== "object") return;
+          const res = mapGeminiEvent(evt as Parameters<typeof mapGeminiEvent>[0], emit, seq);
+          if (typeof res.done === "number") code = res.done;
+        },
+        ended: () => code !== null,
+        settle: async () => code ?? 1,
+        settleAfterDeath: () => code,
+        deathCode: () => code ?? 1,
+      };
+    }
+    case "copilot": {
+      if (!copilot) throw new Error("a Copilot run needs its Copilot settings");
+      const ctx: CopilotMapCtx = createCopilotMapCtx({
+        runId,
+        model: copilot.model,
+        mode: copilot.mode,
+        turnStartedAt: copilot.turnStartedAt,
+        sink: copilot.sink,
+      });
+      let lastCode: number | null = null;
+      let index = 0;
+      const settleWith = (exit: number | null): number => {
+        let code = lastCode ?? (exit === null || exit !== 0 ? 1 : 0);
+        if (exit !== null && exit !== 0 && code === 0) code = 1;
+        let usageText: string | null = null;
+        if (paths.usage) { try { usageText = readTextNoFollow(paths.usage); } catch { /* none */ } }
+        finalizeCopilotTurn({
+          runId,
+          code,
+          mode: copilot.mode,
+          sessionId: copilot.sessionId,
+          copilotHome: copilot.copilotHome,
+          turnStartedAt: copilot.turnStartedAt,
+          ctx,
+          usageText,
+          emit,
+          sink: copilot.sink,
+        });
+        return code;
+      };
+      return {
+        feed(line) {
+          const res = mapCopilotEvent(line, index++, ctx);
+          for (const c of res.chunks) emit(c.stream, c.data, c.lineUuid);
+          if (res.done !== undefined && lastCode === null) lastCode = res.done;
+        },
+        ended: () => lastCode !== null || readExitFile(paths.exit) !== null,
+        settle: async () => settleWith(readExitFile(paths.exit)),
+        settleAfterDeath() {
+          const exit = readExitFile(paths.exit);
+          return lastCode === null && exit === null ? null : settleWith(exit);
+        },
+        deathCode: () => lastCode ?? 1,
+      };
+    }
+    case "opencode": {
+      if (!opencode) throw new Error("an OpenCode run needs its OpenCode settings");
+      const proc = createOpencodeLineProcessor({
+        onChunk: emit,
+        onSessionId,
+        onSubagent: opencode.onSubagent,
+        seenLineUuids: undefined,
+        major: opencode.major,
+        model: opencode.model ?? null,
+      });
+      const settleWith = async (exit: number): Promise<number> => {
+        const r = proc.result();
+        let code = exit;
+        if (code === 0 && r.failed) code = 1;
+        if (code !== 0 && !r.lastError) emit("status", `opencode: exited with code ${code}`, "opencode:exit:1");
+        if (opencode.beforeSettle) {
+          const hook = opencode.beforeSettle;
+          const sessionId = proc.result().sessionId;
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          try {
+            await Promise.race([
+              Promise.resolve().then(() => hook({ code, sessionId })),
+              new Promise<void>((r2) => { timer = setTimeout(r2, BEFORE_SETTLE_MAX_MS); }),
+            ]);
+          } catch { /* a failing hook never strands the run */ } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+        return code;
+      };
+      return {
+        feed: (line) => proc.feed(line),
+        ended: () => readExitFile(paths.exit) !== null,
+        settle: async () => settleWith(readExitFile(paths.exit) ?? 1),
+        // OpenCode ends only in its exit file; `ended()` has already covered a file that exists.
+        settleAfterDeath: () => null,
+        deathCode: () => 1,
+      };
+    }
+  }
+}
+
+// -- the follower ------------------------------------------------------------------------------------------------------
+
+export interface OneShotFollowOptions {
+  kind: OneShotKind;
+  runId: string;
+  dataDirPath: string;
+  deps: ProcessDeps;
+  /** The run's chunk handler (`makeChunkHandler`). */
+  onChunk: ChunkHandler;
+  /** Line ids already saved for this run: replaying the log never saves a row twice. */
+  seenLineUuids: Set<string>;
+  onSessionId?: (id: string) => void;
+  copilot?: CopilotFollowDeps;
+  opencode?: OpencodeFollowDeps;
+  /** Called once the run has settled and its process is gone (the caller sweeps an idle tmux server). */
+  afterSettle?: () => Promise<void>;
+  /** How often the log is read while the process lives. */
+  pollMs?: number;
+  /** How often the process table is read while the process lives. */
+  livenessMs?: number;
+  /** How long after the process is gone its last bytes are given to reach the file. */
+  graceMs?: number;
+  /** Copilot: the longest wait for the exit file after its `result` event. */
+  exitFileWaitMs?: number;
+}
+
+export type OneShotFollow =
+  | { kind: "orphan"; reason: "gone-no-end" }
+  | { kind: "follow"; done: Promise<number>; kill: () => void };
+
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Follow one run of an earlier Agetor. See the file's header for the three outcomes. The returned handle
+ * is what the orchestrator's reattach path takes (`done`, `kill`); a one-shot takes no input mid-turn.
+ */
+export async function followOneShot(opts: OneShotFollowOptions): Promise<OneShotFollow> {
+  const paths = oneShotPaths(opts.kind, opts.dataDirPath, opts.runId);
+  const pollMs = opts.pollMs ?? 150;
+  const livenessMs = opts.livenessMs ?? 1_000;
+  const graceMs = opts.graceMs ?? 250;
+  const exitWaitMs = opts.exitFileWaitMs ?? 2_000;
+  const seen = opts.seenLineUuids;
+  const emit: ChunkHandler = (stream, data, lineUuid) => {
+    if (lineUuid) {
+      if (seen.has(lineUuid)) return;
+      seen.add(lineUuid);
+    }
+    opts.onChunk(stream, data, lineUuid);
+  };
+  const mapper = createMapper(opts.kind, paths, opts.runId, emit, opts.copilot, opts.opencode, opts.onSessionId);
+  const reader = new LogReader(paths.log);
+  const query = { logPaths: [paths.log] };
+  const drain = (final: boolean): Promise<boolean> => reader.drain((line) => mapper.feed(line), final);
+
+  // 1. Everything the log holds now.
+  await drain(false);
+  let matches: AgentMatch[] = [];
+  let certain = true;
+  if (!mapper.ended()) {
+    const found = await findRunProcesses(opts.deps, query);
+    matches = found.matches;
+    certain = found.certain;
+    if (matches.length === 0 && certain) {
+      // The process is gone and the log has no end. Its last bytes are in the file already; read them whole.
+      await drain(true);
+      const code = mapper.ended() ? await mapper.settle() : mapper.settleAfterDeath();
+      if (code === null) return { kind: "orphan", reason: "gone-no-end" };
+      return { kind: "follow", done: Promise.resolve(code).then((c) => finish(c, [])), kill: () => undefined };
+    }
+  } else {
+    const found = await findRunProcesses(opts.deps, query);
+    matches = found.matches;
+  }
+
+  let stopped = false;
+  let resolveDone: (code: number) => void = () => undefined;
+  const done = new Promise<number>((r) => { resolveDone = r; });
+
+  /** Settle the run: its own end is in the files. A process that lingers after its end is ended, verified. */
+  async function finish(code: number, left: AgentMatch[]): Promise<number> {
+    for (const m of left) await endLegacyProcess(m.proc, opts.deps);
+    try { await opts.afterSettle?.(); } catch (err) {
+      noteLeftAlone(0, `the tmux sweep after a run failed (${err instanceof Error ? err.name : "error"})`);
+    }
+    return code;
+  }
+
+  const settleRun = async (final: AgentMatch[]): Promise<void> => {
+    if (stopped) return;
+    const code = await mapper.settle();
+    resolveDone(await finish(code, final));
+  };
+
+  const run = async (): Promise<void> => {
+    let lastLive = Date.now();
+    for (;;) {
+      if (stopped) return;
+      await drain(false);
+      if (stopped) return;
+      if (mapper.ended()) {
+        // Copilot's `result` comes before its exit file: wait a short while for the file, as the old driver did.
+        if (opts.kind === "copilot" && readExitFile(paths.exit) === null) {
+          const until = Date.now() + exitWaitMs;
+          while (readExitFile(paths.exit) === null && Date.now() < until && !stopped) await sleep(50);
+          if (stopped) return;
+          await drain(false);
+        }
+        const again = await findRunProcesses(opts.deps, query);
+        await settleRun(again.matches);
+        return;
+      }
+      if (Date.now() - lastLive >= livenessMs) {
+        lastLive = Date.now();
+        const alive = matches.length > 0 ? await stillThere(matches, opts.deps) : "unknown";
+        if (alive === false || (alive === "unknown" && matches.length === 0)) {
+          const refound = await findRunProcesses(opts.deps, query);
+          if (refound.matches.length > 0) matches = refound.matches;
+          else if (refound.certain) {
+            await sleep(graceMs);
+            await drain(true);
+            if (stopped) return;
+            if (mapper.ended()) { await settleRun([]); return; }
+            const code = mapper.settleAfterDeath();
+            if (code !== null) { resolveDone(await finish(code, [])); return; }
+            // Gone mid-turn with nothing that ends it: say so, as the old driver did, and fail the run.
+            emit("status", `${SESSION_DIED_STATUS_PREFIX}the agent process ended unexpectedly - task blocked`);
+            resolveDone(await finish(mapper.deathCode(), []));
+            return;
+          }
+        }
+      }
+      await sleep(pollMs);
+    }
+  };
+  void run().catch((err: unknown) => {
+    if (stopped) return;
+    stopped = true;
+    noteLeftAlone(0, `following a run failed (${err instanceof Error ? err.name : "error"})`);
+    resolveDone(1);
+  });
+
+  return {
+    kind: "follow",
+    done,
+    kill: () => {
+      if (stopped) return;
+      stopped = true;
+      void (async () => {
+        // The run is cancelled: end its verified processes, give the log a beat, then let `done` go.
+        const found = matches.length > 0 ? matches : (await findRunProcesses(opts.deps, query)).matches;
+        for (const m of found) await endLegacyProcess(m.proc, opts.deps);
+        await sleep(graceMs);
+        await drain(true).catch(() => false);
+        try { await opts.afterSettle?.(); } catch { /* best effort */ }
+        resolveDone(mapper.deathCode());
+      })();
+    },
+  };
+}

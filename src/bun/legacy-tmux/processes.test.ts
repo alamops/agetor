@@ -1,0 +1,386 @@
+// T54, plan §7.5: finding the agent of an old tmux run and ending it, and the tmux server rule.
+// Fake process table for every row; a PRIVATE tmux socket (and only sessions this file starts) for the real checks.
+
+const WINDOWS = process.platform === "win32";
+
+import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { systemProcessTable } from "../host/process-tree.ts";
+import {
+  cmdHasSessionId,
+  cmdNamesPath,
+  deriveLegacySocketName,
+  endIdleLegacyServers,
+  endLegacyProcess,
+  findRunProcesses,
+  legacySocketIdentity,
+  matchAgentProcesses,
+  ownsSocket,
+  parseTmuxCommand,
+  serverHoldsOnlyControl,
+  systemProcessDeps,
+  tokenizeCommand,
+} from "./processes.ts";
+import { FakeProcs, OUR_SOCKET, T0 } from "./test-table.ts";
+
+// Pinned before anything that reads them is loaded (tmux-resolution.ts reads the data folder).
+const HOME_DIR = mkdtempSync(path.join(tmpdir(), "agt-t54-home-"));
+process.env.HOME = HOME_DIR;
+process.env.AGETOR_DATA_DIR = path.join(HOME_DIR, "data");
+process.env.CLAUDE_CONFIG_DIR = path.join(HOME_DIR, "claude");
+process.env.CODEX_HOME = path.join(HOME_DIR, "codex");
+const { deriveTmuxSocketName, tmuxSocketName } = await import("../tmux-resolution.ts");
+const { rmTestRoot } = await import("../test-data-dir.ts");
+afterAll(() => { rmTestRoot(HOME_DIR, process.env.AGETOR_DATA_DIR!); });
+
+const SID = "5b0e2a52-6f6a-4a64-9d8a-0c4d4a8f1c11";
+
+describe("our socket", () => {
+  test("derive and pick the same name tmux-resolution.ts did (T70 deletes this test with that file)", () => {
+    for (const d of ["/h/.agetor", "/h/.agetor-dev", "/h/ünï code/.x y", "/h/-weird", "/h/.-y", "/", "/h/..."]) {
+      expect(deriveLegacySocketName(d)).toBe(deriveTmuxSocketName(d));
+    }
+    expect(legacySocketIdentity("/h/.agetor-dev", {}).name).toBe("agetor-dev");
+    expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "custom" }).name).toBe("custom");
+    expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "default" })).toEqual({ name: null, path: null });
+    expect(legacySocketIdentity("/h/.agetor", { NODE_ENV: "test" }).name).toBe("agetor-test");
+    // under `bun test` the live function agrees with ours
+    expect(legacySocketIdentity("/h/.agetor").name).toBe(tmuxSocketName());
+  });
+
+  test("a command line names our socket by -L, by -S, or as a server's title; the default socket is never ours", () => {
+    const mine = { name: "agetor-test", path: "/s/agetor-test" };
+    const own = (cmd: string): boolean => { const p = parseTmuxCommand(cmd); return p !== null && ownsSocket(p, mine); };
+    expect(own("tmux -L agetor-test new-session -d -s a")).toBe(true);
+    expect(own("/opt/homebrew/bin/tmux -Lagetor-test new-session")).toBe(true);
+    expect(own("tmux -S /s/agetor-test new-session")).toBe(true);
+    expect(own("tmux: server (/tmp/tmux-501/agetor-test)")).toBe(true);
+    expect(own("C:\\psmux\\tmux.exe -L agetor-test new-session -d")).toBe(true);
+    expect(own("tmux -L agetor new-session -d -s a")).toBe(false); // someone else's socket
+    expect(own("tmux -L agetor-testing new-session")).toBe(false); // a longer name is not ours
+    expect(own("tmux -S /s/other new-session")).toBe(false);
+    expect(own("tmux: server (/tmp/tmux-501/default)")).toBe(false);
+    expect(own("tmux new-session -d -s a")).toBe(false); // no socket named: the default one
+    expect(parseTmuxCommand("sh -c tmux -L agetor-test x")).toBeNull(); // not a tmux program
+    expect(parseTmuxCommand("tmux -L agetor-test -CC new-session -A -s _agetor-ctl")?.control).toBe(true);
+    const none = { name: null, path: null };
+    expect(ownsSocket(parseTmuxCommand("tmux -L agetor-test new-session")!, none)).toBe(false);
+  });
+
+  test("tokens respect quotes, and a session id or a path is found only as a whole word", () => {
+    expect(tokenizeCommand(`claude --session-id ${SID} -p 'a b' "c d"`)).toEqual(["claude", "--session-id", SID, "-p", "a b", "c d"]);
+    expect(cmdHasSessionId(`claude --session-id ${SID}`, SID)).toBe(true);
+    expect(cmdHasSessionId(`claude --resume=${SID}`, SID)).toBe(true);
+    expect(cmdHasSessionId(`claude -p ${SID}`, SID)).toBe(false); // not the value of a session flag
+    expect(cmdHasSessionId(`claude --session-id ${SID}x`, SID)).toBe(false);
+    expect(cmdNamesPath("bun run-capture.js --stdout /d/a.jsonl -- codex", "/d/a.jsonl")).toBe(true);
+    expect(cmdNamesPath("cat /d/a.jsonl.bak", "/d/a.jsonl")).toBe(false);
+    expect(cmdNamesPath("cat /x/d/a.jsonl", "/d/a.jsonl")).toBe(false);
+  });
+});
+
+describe("matching the agent of a run (§7.5: below our server, plus a session id or the log path)", () => {
+  test("a claude below our server with the session id matches; the topmost of a chain is the match", () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    f.add(200, 100, `zsh -c claude --session-id ${SID}`);
+    f.add(201, 200, `claude --session-id ${SID}`);
+    const m = matchAgentProcesses(f.procs, OUR_SOCKET, { sessionId: SID, logPaths: [] }, "darwin");
+    expect(m.map((x) => x.proc.pid)).toEqual([200]);
+    expect(m[0]!.how).toBe("session-id");
+    expect(m[0]!.server?.pid).toBe(100);
+  });
+
+  test("the same command line below ANOTHER socket, or below no tmux at all, is not ours", () => {
+    const other = new FakeProcs();
+    other.add(100, 1, "tmux -L agetor new-session -d -s agetor-old1 sh -c claude");
+    other.add(200, 100, `claude --session-id ${SID}`);
+    expect(matchAgentProcesses(other.procs, OUR_SOCKET, { sessionId: SID, logPaths: [] }, "darwin")).toEqual([]);
+    const loose = new FakeProcs();
+    loose.add(200, 1, `claude --session-id ${SID}`);
+    expect(matchAgentProcesses(loose.procs, OUR_SOCKET, { sessionId: SID, logPaths: [] }, "darwin")).toEqual([]);
+    const control = new FakeProcs();
+    control.add(100, 1, "tmux -N -L agetor-test -C new-session -A -s _agetor-ctl sleep 0.5");
+    control.add(200, 100, `claude --session-id ${SID}`);
+    expect(matchAgentProcesses(control.procs, OUR_SOCKET, { sessionId: SID, logPaths: [] }, "darwin")).toEqual([]);
+  });
+
+  test("a codex has neither in its arguments: it is matched by the log it holds open, and only then", () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c exec codex");
+    f.add(200, 100, "codex exec --json --color never -");
+    f.add(300, 100, "codex exec --json --color never -"); // another run's codex
+    const log = "/d/codex-logs/r1.jsonl";
+    expect(matchAgentProcesses(f.procs, OUR_SOCKET, { logPaths: [log] }, "darwin")).toEqual([]);
+    const m = matchAgentProcesses(f.procs, OUR_SOCKET, { logPaths: [log], openers: new Set([200]) }, "darwin");
+    expect(m.map((x) => [x.proc.pid, x.how])).toEqual([[200, "open-log"]]);
+  });
+
+  test("a process that is not a descendant of the server cannot match through the open file either", () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s a sh -c x");
+    f.add(900, 1, "tail -f /d/codex-logs/r1.jsonl");
+    expect(matchAgentProcesses(f.procs, OUR_SOCKET, { logPaths: ["/d/codex-logs/r1.jsonl"], openers: new Set([900]) }, "darwin")).toEqual([]);
+  });
+
+  test("Windows: the run-capture command line that names the log, or claude --session-id; no ancestry; no open-file match", () => {
+    const f = new FakeProcs();
+    f.add(10, 1, "bun C:\\app\\run-capture.js --stdout C:\\d\\codex-logs\\r1.jsonl --exit-code C:\\d\\x -- codex exec -");
+    f.add(11, 1, "tail C:\\d\\codex-logs\\r1.jsonl"); // names the log but is not the capture helper
+    f.add(12, 1, `claude --session-id ${SID}`);
+    f.add(13, 1, "codex exec -");
+    const query = { sessionId: SID, logPaths: ["C:\\d\\codex-logs\\r1.jsonl"], openers: new Set([13]) };
+    const m = matchAgentProcesses(f.procs, OUR_SOCKET, query, "win32");
+    expect(m.map((x) => x.proc.pid).sort()).toEqual([10, 12]);
+  });
+});
+
+describe("findRunProcesses", () => {
+  test("asks for the open file only when the command lines found nothing and a server of ours has processes below it", async () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s a sh -c x");
+    f.add(200, 100, "codex exec -");
+    let asked = 0;
+    const deps = f.deps([200], { openFiles: async () => { asked += 1; return new Set([200]); } });
+    expect((await findRunProcesses(deps, { logPaths: ["/d/c.jsonl"] })).matches.map((m) => m.proc.pid)).toEqual([200]);
+    expect(asked).toBe(1);
+    f.add(300, 100, "claude --session-id " + SID);
+    asked = 0;
+    await findRunProcesses(deps, { sessionId: SID, logPaths: ["/d/c.jsonl"] });
+    expect(asked).toBe(0);
+  });
+
+  test("a failed file lookup is not 'gone': the answer says it is not certain", async () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s a sh -c x");
+    f.add(200, 100, "codex exec -");
+    const out = await findRunProcesses(f.deps("lookup-failed"), { logPaths: ["/d/c.jsonl"] });
+    expect(out).toEqual({ matches: [], certain: false });
+    f.listFails = true;
+    expect((await findRunProcesses(f.deps(), { logPaths: [] })).certain).toBe(false);
+  });
+});
+
+describe("ending a process (§7.5: a process failing a check is left alone, noted without its command line)", () => {
+  let warn: ReturnType<typeof spyOn>;
+  beforeEach(() => { warn = spyOn(console, "warn").mockImplementation(() => undefined); });
+  afterEach(() => { warn.mockRestore(); });
+
+  test("a verified process and its children are signalled, leaves first", async () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s a sh -c x");
+    const agent = f.add(200, 100, "claude --session-id " + SID);
+    f.add(201, 200, "/bin/zsh -c source /c/shell-snapshots/snapshot-zsh-1.sh && eval sleep");
+    expect(await endLegacyProcess(agent, f.deps())).toBe("ended");
+    expect(f.signals.map((s) => s.pid)).toEqual([201, 200]);
+    expect(f.signalled(100)).toBe(false); // the tmux server is not this call's to end
+  });
+
+  test("a pid reused by another process (another start time) is never signalled", async () => {
+    const f = new FakeProcs();
+    const agent = { pid: 200, ppid: 100, start: T0, cmd: "claude --session-id " + SID };
+    f.add(200, 1, "something-else", "2026-12-08T10:00:00Z");
+    expect(await endLegacyProcess(agent, f.deps())).toBe("gone");
+    expect(f.signals).toEqual([]);
+  });
+
+  test("a changed command line is left alone and noted by pid only, never with the command line", async () => {
+    const f = new FakeProcs();
+    const agent = { pid: 200, ppid: 100, start: T0, cmd: "claude --session-id " + SID };
+    f.add(200, 100, "claude --session-id SECRET-DIFFERENT --token hunter2");
+    expect(await endLegacyProcess(agent, f.deps())).toBe("left-alone");
+    expect(f.signals).toEqual([]);
+    const logged = warn.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n");
+    expect(logged).toContain("pid 200");
+    expect(logged).not.toContain("hunter2");
+    expect(logged).not.toContain(SID);
+    expect(logged).not.toContain("claude");
+  });
+
+  test("a process table that cannot be read leaves everything alone", async () => {
+    const f = new FakeProcs();
+    const agent = f.add(200, 100, "claude");
+    f.listFails = true;
+    expect(await endLegacyProcess(agent, f.deps())).toBe("left-alone");
+    expect(f.signals).toEqual([]);
+  });
+
+  test("pid 1 and the core's own pid are never signalled", async () => {
+    const f = new FakeProcs();
+    const init = f.add(1, 0, "launchd");
+    expect(await endLegacyProcess(init, f.deps())).toBe("left-alone");
+    expect(f.signals).toEqual([]);
+  });
+});
+
+describe("the tmux server (§7.5: ended only when it owns our socket and only _agetor-ctl is left)", () => {
+  test("only the control session left: the server is ended, and nothing else", async () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c exec codex");
+    f.add(101, 100, "sleep 0.5");
+    f.add(900, 1, "some-other-program");
+    expect(await endIdleLegacyServers(f.deps())).toEqual({ ended: 1, kept: 0 });
+    expect(f.signals.map((s) => s.pid)).toEqual([101, 100]);
+  });
+
+  test("a live agent below it: the server is kept and nothing is signalled", async () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c exec codex");
+    f.add(101, 100, "sleep 0.5");
+    f.add(200, 100, "codex exec --json -");
+    expect(await endIdleLegacyServers(f.deps())).toEqual({ ended: 0, kept: 1 });
+    expect(f.signals).toEqual([]);
+  });
+
+  test("a server of another socket, a control client, and an attached client are never ended", async () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor new-session -d -s a sh"); // the production socket of this machine
+    f.add(110, 1, "tmux new-session -d -s b sh"); // the default socket
+    f.add(120, 500, "tmux -N -L agetor-test -C new-session -A -s _agetor-ctl sleep 0.5"); // our control client
+    f.add(130, 500, "tmux -L agetor-test attach-session -t x"); // a person's client
+    f.add(140, 1, "tmux -L agetor-test -CC new-session -A -s y"); // control-mode, daemon-shaped
+    expect(await endIdleLegacyServers(f.deps())).toEqual({ ended: 0, kept: 0 });
+    expect(f.signals).toEqual([]);
+  });
+
+  test("a tmux command of ours that is still running under a live parent is a client, not a server, and is not counted", async () => {
+    const f = new FakeProcs();
+    f.add(500, 1, "zsh");
+    f.add(501, 500, "tmux -L agetor-test has-session -t agetor-x");
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s a sh");
+    expect(await endIdleLegacyServers(f.deps())).toEqual({ ended: 1, kept: 0 });
+    expect(f.signalled(501)).toBe(false);
+  });
+
+  test("the default socket is never ended, even when the identity is the default", async () => {
+    const f = new FakeProcs();
+    f.add(110, 1, "tmux new-session -d -s b sh");
+    f.add(111, 110, "sleep 0.5");
+    const deps = f.deps([], { identity: { name: null, path: null } });
+    expect(await endIdleLegacyServers(deps)).toEqual({ ended: 0, kept: 0 });
+    expect(f.signals).toEqual([]);
+  });
+
+  test("a session that appears between the check and the signal stops it (the check and the signal use one snapshot)", async () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s a sh");
+    f.add(101, 100, "sleep 0.5");
+    f.beforeListSync = () => { f.add(200, 100, "codex exec --json -"); };
+    const out = await endIdleLegacyServers(f.deps());
+    expect(out).toEqual({ ended: 0, kept: 1 });
+    expect(f.signals).toEqual([]);
+  });
+
+  test("the control pane in the moment before its shell has exec'd sleep still counts as the control session", async () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "tmux -L agetor-test new-session -d -s a sh");
+    f.add(101, 100, "/bin/zsh -c sleep 0.5");
+    expect(await endIdleLegacyServers(f.deps())).toEqual({ ended: 1, kept: 0 });
+    const g = new FakeProcs();
+    g.add(100, 1, "tmux -L agetor-test new-session -d -s a sh");
+    g.add(101, 100, "/bin/zsh -c sleep 300"); // a different pane
+    expect(await endIdleLegacyServers(g.deps())).toEqual({ ended: 0, kept: 1 });
+  });
+
+  test("a server whose parent is still alive is a client in disguise, not the daemon", () => {
+    const f = new FakeProcs();
+    const server = f.add(100, 500, "tmux -L agetor-test new-session -d -s a sh");
+    f.add(500, 1, "zsh");
+    expect(serverHoldsOnlyControl(server, f.procs, OUR_SOCKET)).toBe(false);
+  });
+});
+
+// -- a real tmux, on a PRIVATE socket ----------------------------------------------------------------------------
+//
+// tmux is started only here, in a test, on a socket named for this file and a TMUX_TMPDIR of its own: the machine's
+// own tmux servers (the production `agetor` socket, any other) are never named, never listed, never signalled.
+
+const REAL_TMUX = Bun.which("tmux");
+const realSkip = WINDOWS || !REAL_TMUX;
+const SOCKET = `agt-t54-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+const TMUX_TMP = mkdtempSync(path.join(tmpdir(), "agt-t54-tmux-"));
+const mySocket = { name: SOCKET, path: null };
+
+function tmux(...args: string[]): { code: number; out: string } {
+  const r = Bun.spawnSync([REAL_TMUX!, "-f", "/dev/null", "-L", SOCKET, ...args], {
+    env: { ...process.env, TMUX_TMPDIR: TMUX_TMP, TMUX: "" },
+    stdin: "ignore",
+  });
+  return { code: r.exitCode ?? -1, out: r.stdout.toString() };
+}
+
+afterAll(() => {
+  if (REAL_TMUX && !WINDOWS) tmux("kill-server"); // our own private socket only
+  rmSync(TMUX_TMP, { recursive: true, force: true });
+});
+
+async function waitFor(what: () => boolean | Promise<boolean>, ms = 8000): Promise<boolean> {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (await what()) return true;
+    await Bun.sleep(40);
+  }
+  return false;
+}
+
+describe(`real tmux on a private socket${realSkip ? " (SKIPPED: " + (WINDOWS ? "tmux server processes differ on Windows; psmux is covered by the fake table" : "tmux is not installed") + ")" : ""}`, () => {
+  const deps = () => ({ ...systemProcessDeps("/unused"), identity: mySocket, termWaitMs: 3000 });
+
+  test.skipIf(realSkip)("the agent below the server is found by its session id and ended; then the tmux server goes, once only the control session is left", async () => {
+    // an "agent" whose command line carries a session id, below a real server
+    const agent = path.join(TMUX_TMP, "agent.sh");
+    await Bun.write(agent, "#!/bin/sh\nsleep 300\n");
+    const { chmodSync } = await import("node:fs");
+    chmodSync(agent, 0o755);
+    // the control session the old build kept: a pane that exits at once and stays dead
+    expect(tmux("start-server", ";", "set-option", "-g", "exit-empty", "off", ";", "set-option", "-g", "remain-on-exit", "on", ";", "new-session", "-d", "-s", "_agetor-ctl", "sleep 0.5").code).toBe(0);
+    expect(tmux("new-session", "-d", "-s", "agetor-t1", `${agent} --session-id ${SID}`).code).toBe(0);
+
+    const found = await (async () => {
+      let r = await findRunProcesses(deps(), { sessionId: SID, logPaths: [] });
+      await waitFor(async () => { r = await findRunProcesses(deps(), { sessionId: SID, logPaths: [] }); return r.matches.length > 0; });
+      return r;
+    })();
+    expect(found.matches.length).toBeGreaterThan(0);
+    const serverPid = found.matches[0]!.server!.pid;
+
+    // while the agent lives, the server is kept
+    expect(await endIdleLegacyServers(deps())).toMatchObject({ ended: 0, kept: 1 });
+    expect(tmux("has-session", "-t", "agetor-t1").code).toBe(0);
+
+    for (const m of found.matches) expect(await endLegacyProcess(m.proc, deps())).toBe("ended");
+    // the pane died; the server (with remain-on-exit it keeps the dead panes) holds only the control session now
+    await waitFor(async () => (await findRunProcesses(deps(), { sessionId: SID, logPaths: [] })).matches.length === 0);
+    // wait for the process table to show exactly what the end check looks for (a loaded machine takes a while to
+    // reap the dead pane's processes): the server holds only the control pane
+    expect(
+      await waitFor(async () => {
+        const list = await systemProcessTable().list();
+        const server = list === "lookup-failed" ? undefined : list.find((p) => p.pid === serverPid);
+        return list !== "lookup-failed" && server !== undefined && serverHoldsOnlyControl(server, list, mySocket);
+      }, 15000),
+    ).toBe(true);
+    const result = await endIdleLegacyServers(deps());
+    expect(result.ended).toBe(1);
+    expect(await waitFor(async () => (await systemProcessTable().read(serverPid)) === null)).toBe(true);
+  });
+
+  test.skipIf(realSkip)("a server of ANOTHER private socket with only a control session is left running", async () => {
+    const otherName = `${SOCKET}-other`;
+    const spawn = (...args: string[]) => Bun.spawnSync([REAL_TMUX!, "-f", "/dev/null", "-L", otherName, ...args], {
+      env: { ...process.env, TMUX_TMPDIR: TMUX_TMP, TMUX: "" },
+      stdin: "ignore",
+    });
+    try {
+      expect(spawn("start-server", ";", "set-option", "-g", "exit-empty", "off", ";", "set-option", "-g", "remain-on-exit", "on", ";", "new-session", "-d", "-s", "_agetor-ctl", "sleep 0.5").exitCode).toBe(0);
+      await Bun.sleep(900);
+      const result = await endIdleLegacyServers(deps());
+      expect(result.ended).toBe(0);
+      expect(spawn("has-session", "-t", "_agetor-ctl").exitCode).toBe(0); // still there
+    } finally {
+      spawn("kill-server"); // the one this test started
+    }
+  });
+});
