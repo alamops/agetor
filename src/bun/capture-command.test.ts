@@ -2,11 +2,30 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { buildWindowsCaptureArgv, runCaptureHelperPath } from "./capture-command.ts";
+import { buildPosixCaptureTail, buildWindowsCaptureArgv, runCaptureHelperPath } from "./capture-command.ts";
 
 const onWindows = process.platform === "win32";
 
 describe("capture-command", () => {
+  test("the POSIX tail is byte-identical for self-contained scripts", () => {
+    expect(buildPosixCaptureTail({ argv: ["codex", "exec"], stdoutPath: "out" }, "exec codex")).toEqual([
+      "sh", "-c", "exec codex",
+    ]);
+  });
+
+  test("the POSIX tail carries OpenCode's positional env/log/argv", () => {
+    expect(
+      buildPosixCaptureTail(
+        {
+          argv: ["opencode", "serve"],
+          stdoutPath: "out",
+          posixArgs: ["sh", "env.sh", "out.log", "opencode", "serve"],
+        },
+        'exec >"$2" 2>&1; . "$1"; shift 2; exec "$@"',
+      ),
+    ).toEqual(["sh", "-c", 'exec >"$2" 2>&1; . "$1"; shift 2; exec "$@"', "sh", "env.sh", "out.log", "opencode", "serve"]);
+  });
+
   test("the Windows argv puts the terminator immediately before the child argv", () => {
     const argv = buildWindowsCaptureArgv({
       argv: [process.execPath, "-e", "console.log(1)"],

@@ -611,6 +611,7 @@ async function launchTmux(
       stderrPath: opencodeLogPath(state.runId),
       appendStdout: true,
       exitCodePath: opencodeExitPath(state.runId),
+      posixArgs: ["sh", ...argv],
     },
     opencodeInnerScript(state.runId),
   );

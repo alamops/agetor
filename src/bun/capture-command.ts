@@ -33,6 +33,10 @@ export interface CaptureCommandInput {
   unset?: readonly string[];
   /** Variables to remove only when their value is a classic `ghp_` token. */
   stripClassicTokens?: readonly string[];
+  /** Extra argv after `<sh> -c <script>` on POSIX. Scripts that read `"$1"`,
+   *  `"$2"` or `"$@"` (the OpenCode drivers) need this; codex/gemini scripts
+   *  are self-contained. Ignored on Windows. */
+  posixArgs?: readonly string[];
 }
 
 /**
@@ -76,6 +80,11 @@ export function buildWindowsCaptureArgv(input: CaptureCommandInput): string[] {
   return argv;
 }
 
+/** The POSIX tail; exported so its byte shape is testable from Windows too. */
+export function buildPosixCaptureTail(input: CaptureCommandInput, posixScript: string): string[] {
+  return ["sh", "-c", posixScript, ...(input.posixArgs ?? [])];
+}
+
 /**
  * The tmux `new-session` argv tail after `--`. POSIX keeps `posixScript`
  * (already built by the driver so its own tests pin every byte); Windows uses
@@ -84,5 +93,5 @@ export function buildWindowsCaptureArgv(input: CaptureCommandInput): string[] {
 export function buildCaptureTail(input: CaptureCommandInput, posixScript: string): string[] {
   return IS_WINDOWS
     ? buildWindowsCaptureArgv(input)
-    : ["sh", "-c", posixScript, "sh", ...input.argv];
+    : buildPosixCaptureTail(input, posixScript);
 }

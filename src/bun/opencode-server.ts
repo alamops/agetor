@@ -866,6 +866,7 @@ async function launchInTmux(spec: OpencodeServerSpec, password: string): Promise
       stdoutPath: logPath(spec.harnessId),
       stderrPath: logPath(spec.harnessId),
       envFile: envPath(spec.harnessId),
+      posixArgs: ["sh", envPath(spec.harnessId), logPath(spec.harnessId), spec.bin, "serve", "--hostname", "127.0.0.1", "--port", "0"],
     },
     TMUX_INNER_SCRIPT,
   );
