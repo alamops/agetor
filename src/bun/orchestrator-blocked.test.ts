@@ -200,7 +200,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator moves task to 'blocked' when a ru
 test.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator moves task to 'blocked' when claude's TUI rejects the message as an unknown slash command", async () => {
   const { createTask, startTask, subscribeGlobal } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
-  const { CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } = await import("./claude-tmux.ts");
+  const { CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } = await import("./claude-transcript.ts");
 
   // The fake driver emits the same `CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX`
   // sentinel the real pane scraper emits when claude's TUI rejects a

@@ -190,7 +190,7 @@ import {
   syncOpencodeChildFromServer,
 } from "./opencode-subagents.ts";
 import { isRec, str, type Rec } from "./opencode-map-helpers.ts";
-import type { SpawnedAgent } from "./claude-tmux.ts";
+import type { SpawnedAgent } from "./agent-types.ts";
 import { OPENCODE_DEFAULT_MODEL, opencodeResumeFailedStatusLine } from "../shared/opencode.ts";
 import type { RunEventStream } from "../shared/types.ts";
 

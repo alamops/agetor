@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { SESSION_DIED_STATUS_PREFIX } from "../shared/types.ts";
-import type { LocalSettingInfo } from "./claude-tmux.ts";
+import type { LocalSettingInfo } from "./agent-types.ts";
 import { registerTmuxPrompt, activeTmuxPromptsForTask } from "./interactions.ts";
 
 // A turn slot / sendTurn the test starts is the code under test: a rejection of
@@ -26,18 +26,8 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
 // static import would be hoisted above this assignment and capture the
 // wrong data dir (db.ts reads the env var at module load).
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-tmux-local-cmd-"));
-const {
-  __forTest,
-  dismissTmuxPrompt,
-  sendSlashCommand,
-  sendTurn,
-  dropSession,
-  markTmuxPromptAnswered,
-  rebuildEventsFromJsonl,
-  mirrorModelViaPicker,
-  CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX,
-  CLAUDE_API_ERROR_STATUS_PREFIX,
-} = await import("./claude-tmux.ts");
+const { __forTest, dismissTmuxPrompt, sendSlashCommand, sendTurn, dropSession, markTmuxPromptAnswered, rebuildEventsFromJsonl, mirrorModelViaPicker } = await import("./claude-tmux.ts");
+const { CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX, CLAUDE_API_ERROR_STATUS_PREFIX } = await import("./claude-transcript.ts");
 
 const {
   isLocalCommandStdoutEvent,

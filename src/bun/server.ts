@@ -135,13 +135,13 @@ import {
   dismissAskModalForMessage,
   driveAskAnswers,
   healWindowSize,
-  jsonlPathFor,
   rebuildEventsFromJsonl,
   resolveAskCard,
   sessionExists,
   sessionNameFor,
   type PromptAction,
 } from "./claude-tmux.ts";
+import { jsonlPathFor } from "./claude-session-path.ts";
 import { formatAnswersMessage, planAskAnswers } from "./claude-questions.ts";
 import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, cursorAskReply, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
 import {

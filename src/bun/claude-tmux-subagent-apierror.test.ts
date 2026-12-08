@@ -8,13 +8,8 @@ import { randomUUID } from "node:crypto";
 // same convention as claude-tmux-death.test.ts / claude-turn-routing.test.ts.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-tmux-subagent-apierror-"));
 
-const {
-  __forTest,
-  CLAUDE_API_ERROR_STATUS_PREFIX,
-  formatApiErrorDetail,
-  setActiveRunProbe,
-  setHeldSessionProbe,
-} = await import("./claude-tmux.ts");
+const { __forTest, setActiveRunProbe, setHeldSessionProbe } = await import("./claude-tmux.ts");
+const { CLAUDE_API_ERROR_STATUS_PREFIX, formatApiErrorDetail } = await import("./claude-transcript.ts");
 
 interface Recorded { stream: string; data: string }
 function recorder() {

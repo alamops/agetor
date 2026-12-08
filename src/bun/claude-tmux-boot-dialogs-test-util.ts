@@ -52,18 +52,8 @@ export async function setupBootDialogsHarness() {
   const savedDataDir = process.env.AGETOR_DATA_DIR;
   process.env.AGETOR_DATA_DIR = testDataDir;
 
-  const {
-    spawnClaudeViaTmux,
-    dropSession,
-    jsonlPathFor,
-    setBootTimeoutMs,
-    setDeferredPromptTimeoutMs,
-    markTmuxPromptAnswered,
-    sessionNameFor,
-    claudeBootsInFlight,
-    answerTmuxPromptInPane,
-    __forTest,
-  } = await import("./claude-tmux.ts");
+  const { spawnClaudeViaTmux, dropSession, setBootTimeoutMs, setDeferredPromptTimeoutMs, markTmuxPromptAnswered, sessionNameFor, claudeBootsInFlight, answerTmuxPromptInPane, __forTest } = await import("./claude-tmux.ts");
+  const { jsonlPathFor } = await import("./claude-session-path.ts");
   const { activeTmuxPromptsForTask, answerTmuxPrompt } = await import("./interactions.ts");
   const { tasks, runs } = await import("./db.ts");
   const { makeTask } = await import("../cli/test-fixtures.ts");

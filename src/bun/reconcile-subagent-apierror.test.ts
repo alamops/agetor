@@ -46,7 +46,7 @@ function priorApiError(db: typeof import("./db.ts").db, runId: string, prefix: s
 
 test("priorApiError query ignores a subagent-tagged api-error row (subagent_id set)", async () => {
   const { db, runs, tasks } = await import("./db.ts");
-  const { CLAUDE_API_ERROR_STATUS_PREFIX } = await import("./claude-tmux.ts");
+  const { CLAUDE_API_ERROR_STATUS_PREFIX } = await import("./claude-transcript.ts");
 
   const taskId = `task-subagent-apierror-${randomUUID()}`;
   const runId = `run-subagent-apierror-${randomUUID()}`;
@@ -111,7 +111,7 @@ test("priorApiError query ignores a subagent-tagged api-error row (subagent_id s
 
 test("priorApiError query matches a main-tailer api-error row (subagent_id NULL)", async () => {
   const { db, runs, tasks } = await import("./db.ts");
-  const { CLAUDE_API_ERROR_STATUS_PREFIX } = await import("./claude-tmux.ts");
+  const { CLAUDE_API_ERROR_STATUS_PREFIX } = await import("./claude-transcript.ts");
 
   const taskId = `task-main-apierror-${randomUUID()}`;
   const runId = `run-main-apierror-${randomUUID()}`;

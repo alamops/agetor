@@ -26,7 +26,7 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import { encodeProjectPath } from "./claude-tmux.ts";
+import { encodeProjectPath } from "./claude-session-path.ts";
 import {
   harnesses,
   harnessOrphanedCopies,

@@ -268,7 +268,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stacks routes", () => {
       // manual-switch marker are already persisted — not still in flight.
       const sessionId = randomUUID();
       db.runs.update(runId, { status: "succeeded", endedAt: Date.now(), exitCode: 0, claudeSessionId: sessionId });
-      const { encodeProjectPath } = await import("./claude-tmux.ts");
+      const { encodeProjectPath } = await import("./claude-session-path.ts");
       const projectDir = path.join(DATA_DIR, "homes", "api-a", "projects", encodeProjectPath(DATA_DIR));
       mkdirSync(projectDir, { recursive: true, mode: 0o700 });
       writeFileSync(
@@ -299,7 +299,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stacks routes", () => {
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a crash mid-manual-switch is completed at boot (R15-S3)", async () => {
     const { reconcileHarnessFailover } = await import("./orchestrator.ts");
-    const { encodeProjectPath } = await import("./claude-tmux.ts");
+    const { encodeProjectPath } = await import("./claude-session-path.ts");
     const created = await call("POST", "/harness-stacks", {
       label: "manual crash",
       kind: "claude-code",
@@ -977,7 +977,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("review S1 / S10 route guards", () => {
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("rebuild-events anchor", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("anchors on the user's last real message, not a hidden harness-stack continuation", async () => {
-    const { encodeProjectPath } = await import("./claude-tmux.ts");
+    const { encodeProjectPath } = await import("./claude-session-path.ts");
     const cwd = path.join(DATA_DIR, `anchor-cwd-${randomUUID().slice(0, 8)}`);
     const sessionId = randomUUID();
     const taskId = seedTaskRow({ workdir: cwd });
@@ -1192,7 +1192,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude file readers follow claudeConfigDir
     const envHome = path.join(DATA_DIR, "envhomes", id);
     mkdirSync(envHome, { recursive: true });
     db.harnesses.insert({ id, kind: "claude-code", label: id, home: null, env: { HOME: envHome } } as never);
-    const { encodeProjectPath } = await import("./claude-tmux.ts");
+    const { encodeProjectPath } = await import("./claude-session-path.ts");
     const cwd = path.join(DATA_DIR, `envhome-cwd-${randomUUID().slice(0, 8)}`);
     const sessionId = randomUUID();
     const taskId = seedTaskRow({ workdir: cwd, agent: id });

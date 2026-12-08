@@ -23,28 +23,10 @@ process.env.AGETOR_TMUX_BIN = "/bin/echo";
 // happens to load first) can silently open the real ~/.agetor-dev database.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-claude-tmux-"));
 
-const {
-  buildClaudeSessionEnv,
-  CLAUDE_API_ERROR_STATUS_PREFIX,
-  CLAUDE_MODE_ACCEPT_EDITS,
-  CLAUDE_MODE_AUTO,
-  CLAUDE_MODE_BYPASS,
-  CLAUDE_MODE_DEFAULT,
-  CLAUDE_MODE_PLAN,
-  cycleDistance,
-  cycleOrderFor,
-  cycleToMode,
-  encodeProjectPath,
-  healWindowSize,
-  jsonlPathFor,
-  mapJsonlEventToChunks,
-  parseSessionActivityLine,
-  pinClaudeConfigDir,
-  rebuildEventsFromJsonl,
-  replayJsonlLines,
-  sessionNameFor,
-  toClaudeModeString,
-} = await import("./claude-tmux.ts");
+const { buildClaudeSessionEnv, cycleToMode, healWindowSize, parseSessionActivityLine, pinClaudeConfigDir, rebuildEventsFromJsonl, replayJsonlLines, sessionNameFor } = await import("./claude-tmux.ts");
+const { CLAUDE_API_ERROR_STATUS_PREFIX, mapJsonlEventToChunks } = await import("./claude-transcript.ts");
+const { CLAUDE_MODE_ACCEPT_EDITS, CLAUDE_MODE_AUTO, CLAUDE_MODE_BYPASS, CLAUDE_MODE_DEFAULT, CLAUDE_MODE_PLAN, cycleDistance, cycleOrderFor, toClaudeModeString } = await import("./claude-modes.ts");
+const { encodeProjectPath, jsonlPathFor } = await import("./claude-session-path.ts");
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("jsonlPathFor with home=null falls back to the system homedir", () => {
   const prev = process.env.CLAUDE_CONFIG_DIR;
@@ -498,7 +480,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("formatTurnDuration: rolls 59999ms over to '1m'
   // inside the `< 60_000` branch, 59999ms would render as "60s" — visually
   // jarring next to a turn that's clearly already a minute. The roll-over
   // matters for any duration that lands within 500ms of a minute boundary.
-  const { mapJsonlEventToChunks } = await import("./claude-tmux.ts");
+  const { mapJsonlEventToChunks } = await import("./claude-transcript.ts");
   const cases: Array<{ ms: number; expected: string }> = [
     { ms: 250, expected: "250ms" },
     { ms: 1500, expected: "1.5s" },

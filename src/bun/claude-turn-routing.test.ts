@@ -337,7 +337,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("an unambiguous 'gone' probe routes a follow-up
 
   const { tasks, runs } = await import("./db.ts");
   const { sendInput } = await import("./orchestrator.ts");
-  const { __forTest, dropSession, jsonlPathFor } = await import("./claude-tmux.ts");
+  const { __forTest, dropSession } = await import("./claude-tmux.ts");
+  const { jsonlPathFor } = await import("./claude-session-path.ts");
 
   const taskId = `task-gone-${randomUUID()}`;
   const priorRunId = `run-gone-${randomUUID()}`;
@@ -460,7 +461,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a large (>4KB) follow-up resume never embeds t
 
   const { db, tasks, runs } = await import("./db.ts");
   const { sendInput } = await import("./orchestrator.ts");
-  const { __forTest, dropSession, jsonlPathFor } = await import("./claude-tmux.ts");
+  const { __forTest, dropSession } = await import("./claude-tmux.ts");
+  const { jsonlPathFor } = await import("./claude-session-path.ts");
   const { CLAUDE_PROMPT_ARGV_MAX_BYTES } = await import("./agents.ts");
 
   const taskId = `task-large-${randomUUID()}`;
@@ -622,7 +624,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a resume spawn with a deferred large prompt st
 
   const { tasks, runs } = await import("./db.ts");
   const { sendInput } = await import("./orchestrator.ts");
-  const { __forTest, dropSession, jsonlPathFor } = await import("./claude-tmux.ts");
+  const { __forTest, dropSession } = await import("./claude-tmux.ts");
+  const { jsonlPathFor } = await import("./claude-session-path.ts");
   const { CLAUDE_PROMPT_ARGV_MAX_BYTES } = await import("./agents.ts");
 
   const taskId = `task-boots-${randomUUID()}`;
@@ -736,7 +739,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("cancelling a run while its large prompt is def
 
   const { tasks, runs } = await import("./db.ts");
   const { sendInput, cancelRun } = await import("./orchestrator.ts");
-  const { __forTest, dropSession, jsonlPathFor } = await import("./claude-tmux.ts");
+  const { __forTest, dropSession } = await import("./claude-tmux.ts");
+  const { jsonlPathFor } = await import("./claude-session-path.ts");
   const { CLAUDE_PROMPT_ARGV_MAX_BYTES } = await import("./agents.ts");
 
   const taskId = `task-cancel-deferred-${randomUUID()}`;
@@ -908,7 +912,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a failed deferred paste (load-buffer errors) s
 
   const { tasks, runs } = await import("./db.ts");
   const { sendInput } = await import("./orchestrator.ts");
-  const { __forTest, dropSession, jsonlPathFor } = await import("./claude-tmux.ts");
+  const { __forTest, dropSession } = await import("./claude-tmux.ts");
+  const { jsonlPathFor } = await import("./claude-session-path.ts");
   const { CLAUDE_PROMPT_ARGV_MAX_BYTES } = await import("./agents.ts");
 
   const taskId = `task-paste-fail-${randomUUID()}`;
@@ -1026,7 +1031,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a small (<=4KB) follow-up resume still embeds 
   process.env.AGETOR_CLAUDE_BIN = "/bin/echo"; // harmless stub launch command
 
   const { tasks, runs } = await import("./db.ts");
-  const { __forTest, dropSession, jsonlPathFor } = await import("./claude-tmux.ts");
+  const { __forTest, dropSession } = await import("./claude-tmux.ts");
+  const { jsonlPathFor } = await import("./claude-session-path.ts");
   const { sendInput } = await import("./orchestrator.ts");
 
   const taskId = `task-small-${randomUUID()}`;
@@ -1131,7 +1137,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("spawnClaudeViaTmux pins state.launchEffort fro
   const { bin } = fakeRoutingTmuxBin(1, "can't find session: =agetor-launch-effort");
   process.env.AGETOR_TMUX_BIN = bin;
 
-  const { __forTest, spawnClaudeViaTmux, dropSession, jsonlPathFor } = await import("./claude-tmux.ts");
+  const { __forTest, spawnClaudeViaTmux, dropSession } = await import("./claude-tmux.ts");
+  const { jsonlPathFor } = await import("./claude-session-path.ts");
 
   const taskId = `task-launch-effort-${randomUUID()}`;
   const sessionId = randomUUID();
@@ -1179,7 +1186,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("spawnClaudeViaTmux with no CLAUDE_CODE_EFFORT_
   const { bin } = fakeRoutingTmuxBin(1, "can't find session: =agetor-launch-effort-none");
   process.env.AGETOR_TMUX_BIN = bin;
 
-  const { __forTest, spawnClaudeViaTmux, dropSession, jsonlPathFor } = await import("./claude-tmux.ts");
+  const { __forTest, spawnClaudeViaTmux, dropSession } = await import("./claude-tmux.ts");
+  const { jsonlPathFor } = await import("./claude-session-path.ts");
 
   const taskId = `task-launch-effort-none-${randomUUID()}`;
   const sessionId = randomUUID();

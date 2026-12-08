@@ -776,7 +776,7 @@ async function folderExists(cwd: string): Promise<boolean> {
 }
 
 async function collect(opts: ScanClaudeSessionsOptions): Promise<Collected[]> {
-  const encode = opts.encodePath ?? (await import("./claude-tmux.ts")).encodeProjectPath;
+  const encode = opts.encodePath ?? (await import("./claude-session-path.ts")).encodeProjectPath;
   const harnesses = opts.harnesses ?? [];
   // A full list may skip what it will hide anyway. A lookup by id must still
   // find owned and hidden sessions (the commit path refuses them by name).

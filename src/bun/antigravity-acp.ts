@@ -46,7 +46,8 @@ import { AGY_INTERNAL_FLAGS, ANTIGRAVITY_SIGN_IN_HINT } from "../shared/antigrav
 import type { AntigravitySignInClass } from "../shared/antigravity-gate.ts";
 import { FX_USAGE_STATUS_PREFIX } from "../shared/types.ts";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
-import { killSessionByName, sessionNameFor, type ChunkHandler, type SpawnedAgent } from "./claude-tmux.ts";
+import { killSessionByName, sessionNameFor } from "./claude-tmux.ts";
+import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { dataDir } from "./db-path.ts";
 import { runs } from "./db-async.ts";
 import {

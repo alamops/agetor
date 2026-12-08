@@ -11,7 +11,7 @@ const dataDir = mkdtempSync(path.join(tmpdir(), "agetor-compaction-"));
 process.env.AGETOR_DATA_DIR = dataDir;
 
 const { __forTest } = await import("./claude-tmux.ts");
-import type { ChunkHandler } from "./claude-tmux.ts";
+import type { ChunkHandler } from "./agent-types.ts";
 
 afterAll(() => {
   rmTestDataDir(dataDir);

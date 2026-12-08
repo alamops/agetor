@@ -360,7 +360,7 @@ import {
 import path from "node:path";
 import { runs, subagents as subagentsDb, tasks, type AppendedEvent } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
-import { formatApiErrorDetail, mapParsedEventToChunks } from "./claude-tmux.ts";
+import { formatApiErrorDetail, mapParsedEventToChunks } from "./claude-transcript.ts";
 import {
   createTranscriptClient,
   TranscriptClientError,

@@ -185,11 +185,8 @@ import {
   forgetPipelineParent,
 } from "./interactions.ts";
 import {
-  CLAUDE_API_ERROR_STATUS_PREFIX,
-  CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX,
   cycleToMode,
   type CycleResult,
-  type ContinuationHooks,
   dropSession,
   killSessionByName,
   reattachSession,
@@ -207,7 +204,6 @@ import {
   sessionNameFor,
   probeSessionActivity,
   probeAllSessionActivities,
-  jsonlPathFor,
   interruptTaskSession,
   setContinuationRunFactory,
   setHeldSessionProbe,
@@ -217,8 +213,10 @@ import {
   claudeBootsInFlight,
   claudeTmuxOpsInFlight,
   CLAUDE_BOOT_TIMEOUT_MS,
-  type LocalSettingInfo,
 } from "./claude-tmux.ts";
+import { CLAUDE_API_ERROR_STATUS_PREFIX, CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } from "./claude-transcript.ts";
+import { type ContinuationHooks, type LocalSettingInfo } from "./agent-types.ts";
+import { jsonlPathFor } from "./claude-session-path.ts";
 import {
   parseClaudeLocalSetting,
   describeLocalSettingSync,

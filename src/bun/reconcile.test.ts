@@ -234,7 +234,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reattach pre-seed SQL: detects a prior api-err
   // scoped to the reattached run id), and a same-run row with the prefix
   // on the wrong stream (must NOT match — only `status` rows count).
   const { db, runs, tasks } = await import("./db.ts");
-  const { CLAUDE_API_ERROR_STATUS_PREFIX } = await import("./claude-tmux.ts");
+  const { CLAUDE_API_ERROR_STATUS_PREFIX } = await import("./claude-transcript.ts");
 
   const taskId = `task-preseed-${randomUUID()}`;
   const targetRunId = `run-preseed-target-${randomUUID()}`;

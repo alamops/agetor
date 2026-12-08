@@ -128,7 +128,7 @@ function writeJsonl(jsonlPath: string): void {
 
 async function reattachInputs() {
   const { tasks } = await import("./db.ts");
-  const { jsonlPathFor } = await import("./claude-tmux.ts");
+  const { jsonlPathFor } = await import("./claude-session-path.ts");
   const taskId = newTaskId();
   const cwd = tempDir("agetor-jsonl-wait-cwd-");
   const sessionId = randomUUID();
@@ -204,7 +204,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the grace is sized past claude's own boot time
 /** A `running` claude run row (with a live session) whose JSONL is missing. */
 async function seedRunningClaudeRun(startedAt: number) {
   const { tasks, runs } = await import("./db.ts");
-  const { jsonlPathFor, sessionNameFor } = await import("./claude-tmux.ts");
+  const { sessionNameFor } = await import("./claude-tmux.ts");
+  const { jsonlPathFor } = await import("./claude-session-path.ts");
   const taskId = newTaskId();
   const runId = `run-${randomUUID()}`;
   const sessionId = randomUUID();

@@ -2,7 +2,7 @@ import { AGENT_OPTIONS } from "../shared/types.ts";
 import { claudeModelIdFromArg } from "./agents.ts";
 import { getDiscoveredModels } from "./agent-discovery.ts";
 import { EFFORT_ID_RE } from "../shared/effort-check.ts";
-import type { LocalSettingInfo } from "./claude-tmux.ts";
+import type { LocalSettingInfo } from "./agent-types.ts";
 
 /**
  * Pure parsing helpers for claude's own `/model` / `/effort` local-command

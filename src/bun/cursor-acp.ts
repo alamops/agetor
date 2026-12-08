@@ -32,7 +32,7 @@ import type { Subprocess } from "bun";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { CURSOR_ASK_RESUME } from "../shared/cursor-ask-verdict.ts";
 import { FX_USAGE_STATUS_PREFIX } from "../shared/types.ts";
-import type { ChunkHandler, SpawnedAgent } from "./claude-tmux.ts";
+import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
 import { listOpenCursorAsks, runs } from "./db-async.ts";
 import {
   cancelPendingForTask,

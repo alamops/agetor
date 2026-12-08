@@ -28,7 +28,8 @@ const savedClaudeBin = process.env.AGETOR_CLAUDE_BIN;
 process.env.AGETOR_CLAUDE_BIN = "claude";
 
 const { spawnAgent, resolveClaudeResume } = await import("./agents.ts");
-const { dropSession, jsonlPathFor, setBootTimeoutMs, sessionNameFor, claudeBootsInFlight } = await import("./claude-tmux.ts");
+const { dropSession, setBootTimeoutMs, sessionNameFor, claudeBootsInFlight } = await import("./claude-tmux.ts");
+const { jsonlPathFor } = await import("./claude-session-path.ts");
 const { snapshotHarnessState } = await import("./test-harness-state.ts");
 const restoreHarnesses = snapshotHarnessState();
 

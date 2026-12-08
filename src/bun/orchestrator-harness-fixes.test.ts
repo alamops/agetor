@@ -47,7 +47,7 @@ let db: typeof import("./db.ts");
 let orch: typeof import("./orchestrator.ts");
 let stacks: typeof import("./harness-stacks.ts");
 let failover: typeof import("./harness-failover.ts");
-let claude: typeof import("./claude-tmux.ts");
+let claudeSessionPath: typeof import("./claude-session-path.ts");
 let shared: typeof import("../shared/harness-stack.ts");
 let restore: () => void;
 let seq = 0;
@@ -59,7 +59,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   orch = await import("./orchestrator.ts");
   stacks = await import("./harness-stacks.ts");
   failover = await import("./harness-failover.ts");
-  claude = await import("./claude-tmux.ts");
+  claudeSessionPath = await import("./claude-session-path.ts");
   shared = await import("../shared/harness-stack.ts");
 });
 
@@ -145,7 +145,7 @@ const settledRuns = (taskId: string, n: number) => () => {
 const sortedRuns = (taskId: string) => [...db.runs.listForTask(taskId)].sort((a, b) => a.startedAt - b.startedAt);
 const statusLines = (runId: string) => db.runs.events(runId).filter((e) => e.stream === "status").map((e) => e.data);
 const transcriptOn = (h: string, task: Task, sid: string) =>
-  path.join(h, "projects", claude.encodeProjectPath(task.worktreePath ?? task.workdir), `${sid}.jsonl`);
+  path.join(h, "projects", claudeSessionPath.encodeProjectPath(task.worktreePath ?? task.workdir), `${sid}.jsonl`);
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("codex limits (M1)", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("a Codex turn that exited 0 is never settled as a limit; Claude keeps its signal", () => {

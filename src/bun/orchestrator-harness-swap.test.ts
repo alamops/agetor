@@ -43,6 +43,7 @@ let orch: typeof import("./orchestrator.ts");
 let stacks: typeof import("./harness-stacks.ts");
 let failover: typeof import("./harness-failover.ts");
 let claude: typeof import("./claude-tmux.ts");
+let claudeSessionPath: typeof import("./claude-session-path.ts");
 let restore: () => void;
 let seq = 0;
 
@@ -53,6 +54,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   stacks = await import("./harness-stacks.ts");
   failover = await import("./harness-failover.ts");
   claude = await import("./claude-tmux.ts");
+  claudeSessionPath = await import("./claude-session-path.ts");
 });
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
@@ -140,7 +142,7 @@ function statusLines(runId: string): string[] {
  * that needs "this account already has a conversation" must write it itself.
  */
 function seedPriorConversation(task: Task, harnessId: string, sessionId: string): string {
-  const encoded = claude.encodeProjectPath(task.workdir);
+  const encoded = claudeSessionPath.encodeProjectPath(task.workdir);
   const transcript = path.join(home(harnessId), "projects", encoded, `${sessionId}.jsonl`);
   mkdirSync(path.dirname(transcript), { recursive: true, mode: 0o700 });
   writeFileSync(
@@ -200,7 +202,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(formatHarnessSwapNotice(notice!)).not.toContain("Agetor");
 
     // The transcript really moved to the backup account.
-    const { encodeProjectPath } = await import("./claude-tmux.ts");
+    const { encodeProjectPath } = await import("./claude-session-path.ts");
     const copied = path.join(homeB, "projects", encodeProjectPath(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
     expect(existsSync(copied)).toBe(true);
     expect(existsSync(path.join(homeA, "projects"))).toBe(true);
@@ -518,7 +520,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(blocked.harnessState?.allExhausted).toBeTruthy();
     // The first turn recorded a session id AND a transcript on A. Delete the
     // file: the retry then has a recorded conversation it cannot move.
-    const { encodeProjectPath } = await import("./claude-tmux.ts");
+    const { encodeProjectPath } = await import("./claude-session-path.ts");
     const transcript = path.join(homeA, "projects", encodeProjectPath(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
     expect(existsSync(transcript)).toBe(true);
     unlinkSync(transcript);
@@ -953,7 +955,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(prompts[0]).toBe(wrapHarnessStackContinuation(`${task.prompt}\n\n${folded}`));
     // No tool_use on the first turn → no transfer, no handoff on the backup.
     expect(db.harnessSessionHandoffs.get(task.id, idB, "claude_session_id")).toBeNull();
-    const { encodeProjectPath } = await import("./claude-tmux.ts");
+    const { encodeProjectPath } = await import("./claude-session-path.ts");
     const copied = path.join(homeB, "projects", encodeProjectPath(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
     expect(existsSync(copied)).toBe(false);
     // The new run's first status is still the visible notice, but it must not

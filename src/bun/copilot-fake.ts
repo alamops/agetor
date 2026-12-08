@@ -1,4 +1,4 @@
-import type { SpawnedAgent, ChunkHandler } from "./claude-tmux.ts";
+import type { SpawnedAgent, ChunkHandler } from "./agent-types.ts";
 import {
   createCopilotMapCtx,
   finalizeCopilotTurn,

@@ -14,7 +14,7 @@ import { fxRecoverySummaryLine, isFxRecoveryResumable, parseFxRecoveryMeta } fro
 import { isImagePath } from "../shared/attachments.ts";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { SENT_FILES_TOOL_NAME } from "../shared/sent-files.ts";
-import type { ChunkHandler, SpawnedAgent } from "./claude-tmux.ts";
+import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
 // Type only: the module reaches the data dir, which this driver doesn't load.
 import type { AcpMcpServerHttp } from "./pipeline-mcp-registration.ts";
 import {

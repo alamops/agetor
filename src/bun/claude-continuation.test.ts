@@ -31,7 +31,7 @@ const {
   sessionHasTurn,
   sendTurn,
 } = await import("./claude-tmux.ts");
-import type { ContinuationHooks, SpawnedAgent, ChunkHandler } from "./claude-tmux.ts";
+import type { ContinuationHooks, SpawnedAgent, ChunkHandler } from "./agent-types.ts";
 import type { ContinuationTrigger } from "../shared/types.ts";
 
 // Safety net for the whole file: several tests below arm a REAL

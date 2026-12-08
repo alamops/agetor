@@ -23,20 +23,17 @@ import { acpMcpServer, claudeMcpArgs, codexMcpArgs } from "./pipeline-mcp-regist
 import { GEMINI_PROMPT_ARGV_MAX_BYTES } from "../shared/prompt-limits.ts";
 import { attachSubagentWatcher, settleSubagentById, type SubagentWatcherHandle } from "./claude-subagents.ts";
 import {
-  CLAUDE_API_ERROR_STATUS_PREFIX,
-  CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX,
   clearFakeAskQuestions,
   clearFakePromptPane,
-  encodeProjectPath,
-  jsonlPathFor,
   openContinuationRun,
   registerFakeAskQuestions,
   registerFakePromptPane,
   spawnClaudeViaTmux,
-  toClaudeModeString,
-  type ChunkHandler,
-  type SpawnedAgent,
 } from "./claude-tmux.ts";
+import { CLAUDE_API_ERROR_STATUS_PREFIX, CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } from "./claude-transcript.ts";
+import { encodeProjectPath, jsonlPathFor } from "./claude-session-path.ts";
+import { toClaudeModeString } from "./claude-modes.ts";
+import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { spawnCodexViaTmux } from "./codex-tmux.ts";
 import { createCursorMapCtx, flushCursorThinking, mapCursorEvent } from "./cursor-tmux.ts";
 import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorViaAcp, spawnFakeCursorAsk } from "./cursor-acp.ts";

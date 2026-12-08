@@ -31,9 +31,8 @@ import {
   sessionExistsByName,
   sessionLiveness,
   sessionNameFor,
-  type ChunkHandler,
-  type SpawnedAgent,
 } from "./claude-tmux.ts";
+import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { openReadNoFollow, readTextNoFollow } from "./no-follow.ts";
 
 /**

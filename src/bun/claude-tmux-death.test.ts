@@ -14,16 +14,8 @@ import type { Task } from "../shared/types.ts";
 // Pre-set AGETOR_DATA_DIR before claude-tmux.ts's transitive db.ts import.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-tmux-death-"));
 
-const {
-  __forTest,
-  sessionLiveness,
-  fileWrittenWithin,
-  deathTickOutcome,
-  reattachSession,
-  jsonlPathFor,
-  dropSession,
-  setHeldSessionProbe,
-} = await import("./claude-tmux.ts");
+const { __forTest, sessionLiveness, fileWrittenWithin, deathTickOutcome, reattachSession, dropSession, setHeldSessionProbe } = await import("./claude-tmux.ts");
+const { jsonlPathFor } = await import("./claude-session-path.ts");
 // Dynamic import (not a static top-level one) so it resolves AFTER the
 // AGETOR_DATA_DIR assignment above — a static import would be hoisted and
 // run before that assignment, capturing the wrong data dir (db.ts reads the

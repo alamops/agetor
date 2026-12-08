@@ -16,7 +16,8 @@ afterEach(() => {
 // Pre-set AGETOR_DATA_DIR before claude-tmux.ts's transitive db.ts import.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-tmux-unknown-cmd-"));
 
-const { __forTest, CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } = await import("./claude-tmux.ts");
+const { __forTest } = await import("./claude-tmux.ts");
+const { CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } = await import("./claude-transcript.ts");
 // Dynamic import (not a static top-level one) so it resolves AFTER the
 // AGETOR_DATA_DIR assignment above — a static import would be hoisted and
 // run before that assignment, capturing the wrong data dir (db.ts reads the

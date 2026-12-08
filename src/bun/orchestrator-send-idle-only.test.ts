@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import type { ContinuationHooks } from "./claude-tmux.ts";
+import type { ContinuationHooks } from "./agent-types.ts";
 import type { ContinuationTrigger } from "../shared/types.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 

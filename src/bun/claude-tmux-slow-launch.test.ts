@@ -37,14 +37,8 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 const testDataDir = mkdtempSync(path.join(tmpdir(), "agetor-slow-launch-data-"));
 process.env.AGETOR_DATA_DIR = testDataDir;
 
-const {
-  SLOW_LAUNCH_WARN_MS,
-  setSlowLaunchWarnMs,
-  formatSlowLaunchStatus,
-  spawnClaudeViaTmux,
-  dropSession,
-  jsonlPathFor,
-} = await import("./claude-tmux.ts");
+const { SLOW_LAUNCH_WARN_MS, setSlowLaunchWarnMs, formatSlowLaunchStatus, spawnClaudeViaTmux, dropSession } = await import("./claude-tmux.ts");
+const { jsonlPathFor } = await import("./claude-session-path.ts");
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   // Leave the module-level seam at its default for any other test file that

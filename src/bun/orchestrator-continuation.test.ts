@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { ColumnId } from "../shared/types.ts";
-import type { ContinuationHooks, SpawnedAgent } from "./claude-tmux.ts";
+import type { ContinuationHooks, SpawnedAgent } from "./agent-types.ts";
 import { CONTINUATION_STATUS_TEXT, type ContinuationTrigger } from "../shared/types.ts";
 
 /*

@@ -158,7 +158,7 @@ const args = parseArgs(process.argv.slice(2));
 
 const { db, dataDir, tasks, runs, subagents, harnesses } = await import("../src/bun/db.ts");
 const { attachSubagentWatcher, detachWatcherFor } = await import("../src/bun/claude-subagents.ts");
-const { jsonlPathFor } = await import("../src/bun/claude-tmux.ts");
+const { jsonlPathFor } = await import("../src/bun/claude-session-path.ts");
 const { runArchivedHistoryRetentionPass, dbStats, compactDatabase, stopRetentionTimers } = await import(
   "../src/bun/retention.ts"
 );

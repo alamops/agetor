@@ -51,7 +51,7 @@ beforeAll(async () => {
   // already captured) — claude-tmux.ts statically imports `{ tasks }` from
   // db.ts, so a top-level static import here would risk winning the
   // module-load race against this file's own env-var assignment above.
-  ({ encodeProjectPath } = await import("./claude-tmux.ts"));
+  ({ encodeProjectPath } = await import("./claude-session-path.ts"));
 });
 
 afterAll(() => {
