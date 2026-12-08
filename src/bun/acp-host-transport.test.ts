@@ -208,12 +208,12 @@ interface Raw {
   capture: string;
 }
 
-async function launchRaw(scenario: string, o: { frozenVersion?: number; dataDir?: string } = {}): Promise<Raw> {
+async function launchRaw(scenario: string, o: { frozenVersion?: number; dataDir?: string; resumeSessionId?: string } = {}): Promise<Raw> {
   const dataDir = o.dataDir ?? makeDataDir("ah-");
   if (!o.dataDir) dirs.push(dataDir);
   const ids = newRun();
   const capture = path.join(dataDir, `cap-${ids.runId}.jsonl`);
-  const frozen = { ...cursor.freezeCursorDriver({ ...ids, cwd: dataDir, mode: "plan", model: "composer-1" }), ...(o.frozenVersion !== undefined ? { version: o.frozenVersion } : {}) };
+  const frozen = { ...cursor.freezeCursorDriver({ ...ids, cwd: dataDir, mode: "plan", model: "composer-1", ...(o.resumeSessionId !== undefined ? { resumeSessionId: o.resumeSessionId } : {}) }), ...(o.frozenVersion !== undefined ? { version: o.frozenVersion } : {}) };
   const r = await launchHost({
     dataDir,
     mode: "acp",
@@ -252,6 +252,10 @@ interface AttachOpts {
   steerText?: (msg: string) => Promise<string | null>;
   source?: (real: ReturnType<typeof acp.hostClientSource>) => ReturnType<typeof acp.hostClientSource>;
   chunks?: ReturnType<typeof sink>;
+  pageRecords?: number;
+  resumeSessionId?: string;
+  driverVersion?: number;
+  handshakeOrders?: Parameters<typeof cursor.spawnCursorViaAcp>[0]["handshakeOrders"];
 }
 
 async function attach(h: { dataDir: string; hostId: string; taskId: string; runId: string }, o: AttachOpts = {}): Promise<Attached> {
@@ -260,8 +264,9 @@ async function attach(h: { dataDir: string; hostId: string; taskId: string; runI
   const cards: HostRun["cards"] = [];
   const mode = o.mode === undefined ? "plan" : o.mode;
   const model = o.model ?? "composer-1";
-  const frozen = { ...cursor.freezeCursorDriver({ ...ids, cwd: h.dataDir, mode, model }), ...(o.frozenVersion !== undefined ? { version: o.frozenVersion } : {}) };
-  const real = o.source ? o.source(acp.hostClientSource(new HostClient({ dataDir: h.dataDir, id: h.hostId }))) : undefined;
+  const frozen = { ...cursor.freezeCursorDriver({ ...ids, cwd: h.dataDir, mode, model, ...(o.resumeSessionId !== undefined ? { resumeSessionId: o.resumeSessionId } : {}) }), ...(o.frozenVersion !== undefined ? { version: o.frozenVersion } : {}) };
+  const plain = acp.hostClientSource(new HostClient({ dataDir: h.dataDir, id: h.hostId }), { dataDir: h.dataDir, id: h.hostId }, { ...(o.pageRecords !== undefined ? { pageRecords: o.pageRecords } : {}) });
+  const real = o.source ? o.source(plain) : undefined;
   const made = await acp.createAcpHostTransport({
     dataDir: h.dataDir,
     taskId: ids.taskId,
@@ -284,6 +289,9 @@ async function attach(h: { dataDir: string; hostId: string; taskId: string; runI
     onChunk: chunks.onChunk,
     transport: made.transport,
     registerAsk: scriptedAsk(cards),
+    ...(o.resumeSessionId !== undefined ? { resumeSessionId: o.resumeSessionId } : {}),
+    ...(o.driverVersion !== undefined ? { driverVersion: o.driverVersion } : {}),
+    ...(o.handshakeOrders ? { handshakeOrders: o.handshakeOrders } : {}),
   });
   disposers.push(() => made.transport.dispose());
   return { agent, transport: made.transport, chunks, cards };
@@ -324,8 +332,10 @@ function scriptedSource(records: HostRecord[], o: { upTo?: number; manual?: bool
   let handlers: Parameters<ReturnType<typeof acp.hostClientSource>["start"]>[0] | null = null;
   const deliver = (): void => {
     const slice = records.slice(0, o.upTo ?? records.length);
+    const scan = new acp.AcpWindowScanner();
+    for (const r of slice) scan.add(r);
+    handlers!.window(scan.info());
     for (const r of slice) handlers!.record(r);
-    handlers!.connected(slice.length > 0 ? slice[slice.length - 1]!.seq : 0);
   };
   return {
     source: {
@@ -608,7 +618,7 @@ describe.skipIf(WINDOWS_SKIP)("rules 1 and 3: sending is off while replaying; th
     await sleep(30);
     expect(d.transport.replaying).toBe(false);
     // initialize is in the log, so it is not sent again; session/new was never sent, so it is, now
-    expect(d.script.sent.map((c) => [c.id, c.type, JSON.parse(String(c.line)).method])).toEqual([[`acp:${run.runId}:w2`, "stdin-line", "session/new"]]);
+    expect(d.script.sent.map((c) => [c.id, c.type, JSON.parse(String(c.line)).method])).toEqual([[`acp:${run.runId}:req:2:session/new`, "stdin-line", "session/new"]]);
     d.transport.dispose();
   }, 30_000);
 
@@ -968,5 +978,272 @@ describe.skipIf(WINDOWS_SKIP)("the entry points T60 calls", () => {
     expect(cursor.parseFrozenCursorDriver(st.kind === "ok" ? st.state.driver : null)).not.toBeNull();
     expect(cursor.parseFrozenCursorDriver({ version: 0 })).toBeNull();
     run.agent.dispose();
+  }, 60_000);
+});
+
+// ======================================================================================================================
+// command ids: a function of the line, so a core that restarts cannot shift them
+// ======================================================================================================================
+
+describe.skipIf(WINDOWS_SKIP)("command ids are a function of the line the driver writes", () => {
+  test("a second card answered after a restart is run by the host: both answers reach the agent once", async () => {
+    const run = await startOnHost("two", { mode: "plan" });
+    await waitUntil(() => run.cards.length === 2, 10_000, "both cards");
+    run.cards[0]!.answer({ outcome: "answered", answers: [{ questionId: "q1", selectedOptionIds: ["a"] }] });
+    await waitUntil(() => hostRecords(run.dataDir, run.hostId).some((r) => r.k === "sent" && r.outcome !== undefined), 10_000, "the first answer");
+    run.agent.dispose(); // the core restarts with one card answered
+
+    // The new driver does not write the answered request's reply again, so every ordinal after it would be one behind.
+    const b = await attach(run);
+    await waitUntil(() => b.cards.length === 1, 10_000, "the open card again");
+    b.cards[0]!.answer({ outcome: "answered", answers: [{ questionId: "q2", selectedOptionIds: ["d"] }] });
+    expect(await finish(b)).toBe(0);
+    await waitUntil(() => readCursorAcpCapture(run.capture).some((r) => r.label === "ask-result"), 10_000, "the agent's results");
+    const results = readCursorAcpCapture(run.capture).filter((r) => r.label === "ask-result");
+    expect(results).toHaveLength(1);
+    expect(results[0]!.msg as unknown[]).toHaveLength(2);
+    const answersSeen = readCursorAcpCapture(run.capture).filter((r) => r.label === "in" && (r.msg as { result?: unknown }).result !== undefined);
+    expect(answersSeen).toHaveLength(2);
+    const recs = hostRecords(run.dataDir, run.hostId);
+    expect(recs.filter((r) => r.k === "sent" && r.outcome !== undefined)).toHaveLength(2);
+    const cmdIds = recs.filter((r) => r.k === "cmd" && r.type === "stdin-line").map((r) => (r.k === "cmd" ? r.id : ""));
+    expect(cmdIds.filter((id) => id.includes(":resp:"))).toHaveLength(2);
+    expect(new Set(cmdIds).size).toBe(cmdIds.length);
+  }, 60_000);
+
+  const records0: HostRecord[] = [
+    rec(1, { k: "cmd", id: FIRST_MSG, type: "prompt", msg: FIRST_MSG }),
+    rec(2, { k: "launched", agent: { pid: 1, start: "s", cmd: "c" } }),
+    rec(3, { k: "sent", rpc: 1, method: "initialize" }),
+    rec(4, { k: "out", line: ok(1, { protocolVersion: 1 }) }),
+    // the agent asked for something this driver does not know; the first core answered -32601, which the log records
+    rec(5, { k: "out", line: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "foo/bar", params: {} }) }),
+    rec(6, { k: "sent", rpc: 7, outcome: "error" }),
+  ];
+
+  test("a request answered with -32601 in the log is not written again, and what the driver writes next has the id of its own line", async () => {
+    const run = newRun();
+    const d = drive(records0, run);
+    await notReplaying(d);
+    await sleep(30);
+    // session/new, whatever came before it in the log, is `req:2:session/new`; the answered request left no gap
+    expect(d.script.sent.map((c) => c.id)).toEqual([`acp:${run.runId}:req:2:session/new`]);
+    d.transport.dispose();
+  }, 30_000);
+
+  test("every kind of line has its own id: responses and requests by rpc id, notifications by method and count, the rest by count", async () => {
+    const run = newRun();
+    const script = scriptedSource([]);
+    const t = new acp.AcpHostTransport({ source: script.source, runId: run.runId, firstMsg: FIRST_MSG, driverVersion: { frozen: 1, current: 1 }, answersPermissions: true });
+    t.onStdout(() => {});
+    t.onStderr(() => {});
+    t.onStdoutEnd(() => {});
+    t.start({ cancel() {}, logOnly() {}, detached() {} });
+    await waitUntil(() => !t.replaying, 5_000, "the replay to end");
+    const w = (o: unknown) => t.writeLine(typeof o === "string" ? o : JSON.stringify({ jsonrpc: "2.0", ...(o as object) }));
+    w({ id: 4, method: "session/prompt", params: {} });
+    w({ id: 9, result: {} });
+    w({ id: "abc", result: {} });
+    w({ method: "session/cancel", params: {} });
+    w({ method: "session/cancel", params: {} });
+    w("not json at all");
+    w("{still not json");
+    w({ id: "x".repeat(400), method: "m" });
+    await sleep(20);
+    const ids = script.sent.map((c) => c.id);
+    expect(ids.slice(0, 7)).toEqual([
+      `acp:${run.runId}:req:4:session/prompt`,
+      `acp:${run.runId}:resp:9`,
+      `acp:${run.runId}:resp:s:abc`,
+      `acp:${run.runId}:note:session/cancel:1`,
+      `acp:${run.runId}:note:session/cancel:2`,
+      `acp:${run.runId}:other:1`,
+      `acp:${run.runId}:other:2`,
+    ]);
+    expect(ids[7]!.length).toBeLessThanOrEqual(acp.MAX_COMMAND_ID_CHARS);
+    expect(new Set(ids).size).toBe(ids.length);
+    t.dispose();
+  }, 30_000);
+
+  test("a line held through a replay and sent at its end has the same id in every core", async () => {
+    const idsOf = async (): Promise<string[]> => {
+      const run = { taskId: "t", runId: "run-fixed" };
+      const d = drive(records0, run);
+      await notReplaying(d);
+      await sleep(30);
+      const out = d.script.sent.map((c) => c.id);
+      d.transport.dispose();
+      return out;
+    };
+    expect(await idsOf()).toEqual(await idsOf());
+  }, 30_000);
+});
+
+// ======================================================================================================================
+// the session/load history gate stays closed in log-only until the session reply
+// ======================================================================================================================
+
+describe.skipIf(WINDOWS_SKIP)("log-only does not let the history of session/load in", () => {
+  test("a resumed run frozen with a newer driver saves the live run's rows, not the previous transcript", async () => {
+    const h = await launchRaw("replay", { resumeSessionId: "sess-old" });
+    const a = await attach(h, { resumeSessionId: "sess-old" });
+    expect(await finish(a)).toBe(0);
+    const liveRows = normalized(h.runId);
+    expect(liveRows.map((r) => r.data).join("|")).not.toContain("REPLAY_");
+    expect(liveRows.some((r) => r.data.includes("LIVE_TURN"))).toBe(true);
+    // the host's log holds the replayed history before the session reply
+    expect(hostRecords(h.dataDir, h.hostId).some((r) => r.k === "out" && r.line.includes("REPLAY_ASSISTANT"))).toBe(true);
+
+    const fresh = newRun();
+    const b = await attach(h, { as: fresh, resumeSessionId: "sess-old", frozenVersion: 2, currentVersion: 1 });
+    expect(await finish(b)).toBe(0);
+    expect(b.transport.logOnly).toBe(true);
+    expect(normalized(fresh.runId)).toEqual(liveRows);
+    expect(rowsOf(fresh.runId).some((r) => r.data.includes("REPLAY_"))).toBe(false);
+  }, 60_000);
+
+  test("the same when the replay stalls after the session reply", async () => {
+    const h = await launchRaw("replay", { resumeSessionId: "sess-old" });
+    const a = await attach(h, { resumeSessionId: "sess-old" });
+    expect(await finish(a)).toBe(0);
+    const fresh = newRun();
+    const b = await attach(h, { as: fresh, resumeSessionId: "sess-old", model: "", stallMs: 300 });
+    expect(await finish(b)).toBe(0);
+    expect(b.transport.logOnly).toBe(true);
+    expect(normalized(fresh.runId)).toEqual(normalized(h.runId));
+  }, 60_000);
+});
+
+// ======================================================================================================================
+// rule 5: an older driver version keeps its request order
+// ======================================================================================================================
+
+describe.skipIf(WINDOWS_SKIP)("rule 5: an older driver keeps the request order it was frozen with", () => {
+  // Version 1 asked for the mode before the model; version 2 (the code) asks for the model first.
+  const ORDERS = {
+    1: ["initialize", "session", "mode", "model"],
+    2: ["initialize", "session", "model", "mode"],
+  } as const;
+
+  test("a run frozen at version 1 and replayed by code at version 2 sends and expects the old order, with no log-only", async () => {
+    const h = await launchRaw("thinking");
+    const a = await attach(h, { frozenVersion: 1, currentVersion: 1, driverVersion: 1, handshakeOrders: ORDERS });
+    expect(await finish(a)).toBe(0);
+    const sentMethods = hostRecords(h.dataDir, h.hostId).filter((r) => r.k === "sent").map((r) => (r.k === "sent" ? r.method : ""));
+    expect(sentMethods).toEqual(["initialize", "session/new", "session/set_mode", "session/set_config_option", "session/prompt"]);
+    const live = normalized(h.runId);
+
+    const fresh = newRun();
+    const b = await attach(h, { as: fresh, frozenVersion: 1, currentVersion: 2, driverVersion: 1, handshakeOrders: ORDERS, stallMs: 2_000 });
+    expect(await finish(b)).toBe(0);
+    expect(b.transport.logOnly).toBe(false);
+    expect(normalized(fresh.runId)).toEqual(live);
+
+    // control: the new order against that log stalls and goes log-only
+    const control = newRun();
+    const c = await attach(h, { as: control, frozenVersion: 1, currentVersion: 2, driverVersion: 2, handshakeOrders: ORDERS, stallMs: 300 });
+    expect(await finish(c)).toBe(0);
+    expect(c.transport.logOnly).toBe(true);
+    expect(normalized(control.runId)).toEqual(live);
+  }, 60_000);
+
+  test("cursorHandshakeOrder: each version's own order, and the current one for a version with no entry", () => {
+    expect(cursor.cursorHandshakeOrder(1)).toEqual(["initialize", "session", "model", "mode"]);
+    expect(cursor.cursorHandshakeOrder(1)).toEqual(cursor.CURSOR_HANDSHAKE_ORDERS[1]!);
+    expect(cursor.cursorHandshakeOrder(1, ORDERS)).toEqual(["initialize", "session", "mode", "model"]);
+    expect(cursor.cursorHandshakeOrder(2, ORDERS)).toEqual(["initialize", "session", "model", "mode"]);
+    expect(cursor.cursorHandshakeOrder(99)).toEqual(cursor.CURSOR_HANDSHAKE_ORDERS[cursor.CURSOR_ACP_DRIVER_VERSION]!);
+  });
+});
+
+// ======================================================================================================================
+// a card the user cancelled is a cancel to the agent over a host
+// ======================================================================================================================
+
+describe.skipIf(WINDOWS_SKIP)("a cancelled card cancels the turn at the agent, so the host's policy applies", () => {
+  test("the agent gets session/cancel after the card's cancelled answer, once; a replay writes nothing more and does not stop the host early", async () => {
+    const run = await startOnHost("ask", { mode: "plan" });
+    await waitUntil(() => run.cards.length === 1, 10_000, "the card");
+    run.cards[0]!.answer({ outcome: "cancelled" });
+    expect(await finish(run)).toBe(1);
+    const recs = hostRecords(run.dataDir, run.hostId);
+    const sent = recs.filter((r) => r.k === "sent");
+    const answerAt = sent.findIndex((r) => r.k === "sent" && r.outcome === "cancelled");
+    const cancelAt = sent.findIndex((r) => r.k === "sent" && r.method === "session/cancel");
+    expect(answerAt).toBeGreaterThanOrEqual(0);
+    expect(cancelAt).toBeGreaterThan(answerAt);
+    expect(sent.filter((r) => r.k === "sent" && r.method === "session/cancel")).toHaveLength(1);
+    await waitUntil(() => stubReceived(run.capture, "session/cancel").length === 1, 10_000, "the agent's cancel");
+
+    // the log cut at the recorded cancel: the driver is not ended by it (it was the card's, not a Stop)
+    const cancel = recs.find((r) => r.k === "sent" && r.method === "session/cancel")!;
+    const d = drive(recs, newRun(), { upTo: cancel.seq });
+    let ended = false;
+    void d.agent.done.then(() => {
+      ended = true;
+    });
+    await notReplaying(d);
+    await sleep(300);
+    expect(ended).toBe(false);
+    expect(d.script.sent.filter((c) => c.type === "stdin-line")).toEqual([]); // its cancel is the one the log holds
+    // and the whole log ends it with the agent's reply
+    const full = drive(recs, newRun());
+    expect(await finish(full)).toBe(1);
+    expect(stubReceived(run.capture, "session/cancel")).toHaveLength(1);
+  }, 60_000);
+});
+
+// ======================================================================================================================
+// the history is read in pages
+// ======================================================================================================================
+
+describe.skipIf(WINDOWS_SKIP)("the history is replayed in pages of bounded size", () => {
+  test("no more than a page of records is ahead of the walk, the order is kept, and the rows are the live run's", async () => {
+    const l = await live("thinking");
+    expect(hostRecords(l.dataDir, l.hostId).length).toBeGreaterThan(10);
+    const stats = { sinceDrain: 0, max: 0, pages: 0, seqs: [] as number[] };
+    const fresh = newRun();
+    const b = await attach(l, {
+      as: fresh,
+      pageRecords: 3,
+      source: (real) => ({
+        start: (h) =>
+          real.start({
+            ...h,
+            record: (r) => {
+              stats.sinceDrain++;
+              stats.max = Math.max(stats.max, stats.sinceDrain);
+              stats.seqs.push(r.seq);
+              h.record(r);
+            },
+            drained: async () => {
+              await h.drained();
+              stats.sinceDrain = 0;
+              stats.pages++;
+            },
+          }),
+        send: (c) => real.send(c),
+        close: () => real.close(),
+      }),
+    });
+    expect(await finish(b)).toBe(0);
+    expect(stats.max).toBeLessThanOrEqual(3);
+    expect(stats.pages).toBeGreaterThanOrEqual(3);
+    expect(stats.seqs).toEqual([...stats.seqs].sort((x, y) => x - y)); // in order, each once
+    expect(new Set(stats.seqs).size).toBe(stats.seqs.length);
+    expect(normalized(fresh.runId)).toEqual(l.rows);
+  }, 60_000);
+
+  test("a record the agent writes after the window arrives live, behind the pages", async () => {
+    const run = await startOnHost("hold", { mode: "plan" });
+    await waitUntil(() => sentOf(hostRecords(run.dataDir, run.hostId), "session/prompt").length === 1, 10_000, "the prompt");
+    run.agent.dispose();
+    const b = await attach(run, { pageRecords: 2 });
+    await waitUntil(() => !b.transport.replaying, 10_000, "the replay to end");
+    const raw = new HostClient({ dataDir: run.dataDir, id: run.hostId });
+    await raw.connect(0);
+    await raw.send({ id: "stop-3", type: "stdin-line", line: JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "sess-new" } }) });
+    raw.close();
+    expect(await b.agent.done).toBe(1); // the agent's own cancelled reply, from the tail
   }, 60_000);
 });

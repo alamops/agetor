@@ -34,6 +34,10 @@
  * on the result line itself, so a later line in the same stdout chunk is
  * this turn's own update.
  *
+ * Request order is versioned: `CURSOR_HANDSHAKE_ORDERS` holds the order of every driver version, `driverVersion` (the run's
+ * frozen one) picks it, and a change of order is a new version with a new entry, so a run frozen under an older
+ * version is replayed in the order its log holds (§3.1 rule 5).
+ *
  * Determinism under replay: every row's id is a function of the run and of the
  * host log record it came from (`cursor-events.ts`), never of a counter shared
  * with another run, a clock or a random number, so replaying the whole log, or
@@ -122,6 +126,11 @@ export interface CursorAcpLaunch {
   transport?: AcpTransport;
   /** Default: `registerCursorAskQuestions` (the card id is chosen there). */
   registerAsk?: CursorRegisterAsk;
+  /** The driver version the run was frozen with: it picks the request order (`CURSOR_HANDSHAKE_ORDERS`), so a run
+   *  started under an older order is replayed in that order (§3.1 rule 5). Default: this code's own version. */
+  driverVersion?: number;
+  /** The request order of each driver version. Tests give another table; production uses `CURSOR_HANDSHAKE_ORDERS`. */
+  handshakeOrders?: CursorHandshakeOrders;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -404,6 +413,9 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
   let settled = false;
   let killed = false;
   let userCancelled = false;
+  /** Cards a user cancelled that the log shows answered, and the recorded cancels that were those cards' (not a Stop). */
+  let cardCancelsSeen = 0;
+  let cancelsReplayed = 0;
   /** The core let go of the transport: nothing more is emitted and nothing settles. */
   let detached = false;
   /** The handshake was abandoned: lines are only mapped (§3.1 rule 5). */
@@ -688,6 +700,21 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     settle(ok ? 0 : 1);
   }
 
+  /**
+   * Over a host the launch policy answers `session/request_permission`, and it cannot see that a user cancelled a
+   * card: only the agent's own `session/cancel` turns its `cancelWhenStopped` on. So a cancelled card is also a
+   * cancel to the agent; later permission requests of the turn are then answered `cancelled`, as the direct
+   * driver answers them after `userCancelled`. A direct child needs no cancel: the driver answers by itself.
+   */
+  function cancelTurnForCard(): void {
+    if (!transport.answersPermissions || killed || !sessionId) return;
+    try {
+      writeMsg({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
+    } catch {
+      /* the transport is closed */
+    }
+  }
+
   async function handleRequest(id: number | string, method: string, params: unknown, meta: AcpLineMeta): Promise<void> {
     if (method === "session/request_permission") {
       // Over a host, the host's launch policy answers (P7): a second answer would reach the agent twice.
@@ -719,7 +746,10 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
       // Answered while this core was away, or before an earlier replay: no card and no second answer. The row is
       // what a live run saved; the result row comes from the `tool_call_update` that follows in the log.
       if (toolCallId) emitAsk(toolCallId, title, questions);
-      if (meta.answered === "cancelled") userCancelled = true;
+      if (meta.answered === "cancelled") {
+        userCancelled = true;
+        cardCancelsSeen++;
+      }
       return;
     }
     // A line already sitting in the stdout buffer is parsed after `kill()`.
@@ -765,6 +795,7 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
       } catch {
         /* kill already closed stdin */
       }
+      if (answer.outcome === "cancelled") cancelTurnForCard();
     } finally {
       askInFlight--;
       // The reply is in the pipe. Killing in this same turn can SIGKILL the
@@ -827,7 +858,16 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
       void handleRequest(id as number | string, msg.method, msg.params, meta);
       return;
     }
+    if (meta.sessionReply && hasOutcome && !msg.error) {
+      // The history `session/load` replays comes before this reply and is not this run's: the gate opens on it.
+      acceptSessionUpdates = true;
+      const reported = isRecord(msg.result) ? asString(msg.result.sessionId) : undefined;
+      sessionId = reported ?? sessionId;
+      if (sessionId) opts.onSessionId?.(sessionId);
+      return;
+    }
     if (msg.method === "session/update" && isRecord(msg.params)) {
+      if (!acceptSessionUpdates) return;
       const update = isRecord(msg.params.update) ? msg.params.update : msg.params;
       onUpdate(update, meta.seq);
       return;
@@ -878,42 +918,43 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     if (!settled && !detached) settle(typeof code === "number" ? code : 1);
   });
 
+  const order = cursorHandshakeOrder(opts.driverVersion ?? CURSOR_ACP_DRIVER_VERSION, opts.handshakeOrders);
   void (async () => {
     try {
-      await step(
-        sendRpc("initialize", {
-          protocolVersion: 1,
-          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-          clientInfo: { name: "agetor", version: "0" },
-        }),
-        "initialize",
-      );
-      if (settled) return;
-
-      const sessionMethod = opts.resumeSessionId ? "session/load" : "session/new";
-      const sessionParams = opts.resumeSessionId
-        ? { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [] }
-        : { cwd: opts.cwd, mcpServers: [] };
-      const sessionResult = await step(sendRpc(sessionMethod, sessionParams), sessionMethod);
-      if (settled) return;
-      const reported = isRecord(sessionResult) ? asString(sessionResult.sessionId) : undefined;
-      sessionId = reported ?? opts.resumeSessionId ?? null;
-      if (!sessionId) {
-        fail("cursor acp: session response had no sessionId");
-        return;
-      }
-      opts.onSessionId?.(sessionId);
-
-      if (opts.model.trim().length > 0) {
-        await step(
-          sendRpc("session/set_config_option", { sessionId, configId: "model", value: opts.model }),
-          "session/set_config_option",
-        );
-        if (settled) return;
-      }
-
-      if (opts.mode === "plan" || opts.mode === "ask") {
-        await step(sendRpc("session/set_mode", { sessionId, modeId: opts.mode }), "session/set_mode");
+      for (const name of order) {
+        if (name === "initialize") {
+          await step(
+            sendRpc("initialize", {
+              protocolVersion: 1,
+              clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+              clientInfo: { name: "agetor", version: "0" },
+            }),
+            "initialize",
+          );
+        } else if (name === "session") {
+          const sessionMethod = opts.resumeSessionId ? "session/load" : "session/new";
+          const sessionParams = opts.resumeSessionId
+            ? { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [] }
+            : { cwd: opts.cwd, mcpServers: [] };
+          const sessionResult = await step(sendRpc(sessionMethod, sessionParams), sessionMethod);
+          if (settled) return;
+          const reported = isRecord(sessionResult) ? asString(sessionResult.sessionId) : undefined;
+          sessionId = reported ?? opts.resumeSessionId ?? null;
+          if (!sessionId) {
+            fail("cursor acp: session response had no sessionId");
+            return;
+          }
+          opts.onSessionId?.(sessionId);
+        } else if (name === "model") {
+          if (opts.model.trim().length > 0) {
+            await step(
+              sendRpc("session/set_config_option", { sessionId, configId: "model", value: opts.model }),
+              "session/set_config_option",
+            );
+          }
+        } else if (name === "mode" && (opts.mode === "plan" || opts.mode === "ask")) {
+          await step(sendRpc("session/set_mode", { sessionId, modeId: opts.mode }), "session/set_mode");
+        }
         if (settled) return;
       }
 
@@ -930,11 +971,20 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
   })();
 
   transport.start({
-    // A recorded Stop is the user's Stop again.
-    cancel: () => agent.kill(),
+    cancel: () => {
+      // A cancel the driver itself wrote when a user cancelled a question card is that, not a Stop: it is written
+      // again (the log's own is matched) and the run goes on to the agent's reply, as it did when it was live.
+      if (cancelsReplayed++ < cardCancelsSeen) {
+        cancelTurnForCard();
+        return;
+      }
+      // A recorded Stop is the user's Stop again.
+      agent.kill();
+    },
     logOnly: () => {
+      // The session gate stays as it is: a handshake cut off before the session reply must not let the
+      // history of `session/load` in as this run's rows. The reply, when the log holds it, opens it.
       logOnly = true;
-      acceptSessionUpdates = true;
       abandonHandshake();
     },
     detached: () => {
@@ -953,6 +1003,27 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
  *  a run frozen under an older version keeps that order (§3.1 rule 5). Version 1: `initialize`, `session/new` or
  *  `session/load`, `session/set_config_option` (model, when set), `session/set_mode` (plan and ask), `session/prompt`. */
 export const CURSOR_ACP_DRIVER_VERSION = 1;
+
+/** One step of the handshake before `session/prompt`: `initialize`; `session/new` or `session/load`;
+ *  `session/set_config_option` (the model, when one is set); `session/set_mode` (plan and ask). */
+export type CursorHandshakeStep = "initialize" | "session" | "model" | "mode";
+export type CursorHandshakeOrders = Readonly<Record<number, readonly CursorHandshakeStep[]>>;
+
+/** The request order of every driver version this code can still reproduce. A change of order is a new version with
+ *  a new entry here; the entries of older versions stay, so a run frozen under one is replayed in its own order
+ *  (the log holds those requests in that order, and the walk waits for each, F34). */
+export const CURSOR_HANDSHAKE_ORDERS: CursorHandshakeOrders = {
+  1: ["initialize", "session", "model", "mode"],
+};
+
+/** The order of `version`; a version with no entry (only the current one can lack it) gets the current order. */
+export function cursorHandshakeOrder(version: number, orders: CursorHandshakeOrders = CURSOR_HANDSHAKE_ORDERS): readonly CursorHandshakeStep[] {
+  const own = orders[version];
+  if (own) return own;
+  const current = orders[CURSOR_ACP_DRIVER_VERSION];
+  if (!current) throw new RangeError(`no handshake order for the current Cursor driver version ${CURSOR_ACP_DRIVER_VERSION}`);
+  return current;
+}
 
 /** What a Cursor host stores as its frozen driver options (`HostLaunch.driver`): no secrets, no environment. */
 export interface CursorFrozenDriver extends AcpFrozenDriver {
@@ -1008,6 +1079,9 @@ export interface CursorHostSeams {
   registerAsk?: CursorRegisterAsk;
   /** Replay stall limit (§3.1 rule 5); tests lower it. */
   stallMs?: number;
+  /** The size of one page of the replayed history (`REPLAY_PAGE_RECORDS`, `REPLAY_PAGE_BYTES`). */
+  pageRecords?: number;
+  pageBytes?: number;
 }
 
 export interface CursorHostLaunch extends Omit<CursorAcpLaunch, "transport"> {
@@ -1064,6 +1138,8 @@ export async function spawnCursorOnHost(opts: CursorHostLaunch & CursorHostSeams
     },
     steerText: opts.steerText ?? defaultSteerText,
     ...(opts.stallMs !== undefined ? { stallMs: opts.stallMs } : {}),
+    ...(opts.pageRecords !== undefined ? { pageRecords: opts.pageRecords } : {}),
+    ...(opts.pageBytes !== undefined ? { pageBytes: opts.pageBytes } : {}),
   });
   if (made.outcome === "failed") return made;
   const agent = spawnCursorViaAcp({ ...opts, transport: made.transport });
@@ -1115,6 +1191,8 @@ export async function reattachCursorOnHost(opts: CursorReattach): Promise<Cursor
     how: { attach: { hostId: opts.hostId, acp: { autoReply: CURSOR_HOST_ACP_POLICY.autoReply } } },
     steerText,
     ...(opts.stallMs !== undefined ? { stallMs: opts.stallMs } : {}),
+    ...(opts.pageRecords !== undefined ? { pageRecords: opts.pageRecords } : {}),
+    ...(opts.pageBytes !== undefined ? { pageBytes: opts.pageBytes } : {}),
   });
   if (made.outcome === "failed") return { outcome: "no-state", reason: made.message };
   const agent = spawnCursorViaAcp({
@@ -1128,6 +1206,7 @@ export async function reattachCursorOnHost(opts: CursorReattach): Promise<Cursor
     onChunk: opts.onChunk,
     ...(opts.onSessionId ? { onSessionId: opts.onSessionId } : {}),
     transport: made.transport,
+    driverVersion: frozen.version,
     ...(opts.registerAsk ? { registerAsk: opts.registerAsk } : {}),
   });
   return { outcome: "ready", agent: hostAgent(agent, made.transport), transport: made.transport, frozen };

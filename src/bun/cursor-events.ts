@@ -13,7 +13,10 @@ import type { ChunkHandler } from "./agent-types.ts";
  *      `assistant:<run>:<record seq>:<index>`, `thinking:<run>:<record seq>:<index>`,
  *      `status:<run>:<record seq>:<index>`, `stderr:<run>:<record seq>:<index>`
  *    and, for a tool row, `tool_call:<run>:<tool call id>:started|completed` (the run id is in it; the
- *    agent's own tool call id is stable across a replay and is also what an ask card's cancel row uses).
+ *    agent's own tool call id is stable across a replay). The cancel row of an ask card (`interactions.ts`,
+ *    `recordCursorAskToolResult`) still writes the old `tool_call:<tool call id>:completed`; T30 changes it to
+ *    `cursorToolLineUuid(runId, toolCallId, "completed")`, and until then a cancelled card's result row is not
+ *    the row the driver would save under the new id.
  *    The index counts the rows of one kind issued for one record. No shared counters, no clock, no randomness.
  */
 

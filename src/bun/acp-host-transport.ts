@@ -25,15 +25,27 @@
 //     really sent, in order: a handshake cut off by a crash simply continues.
 //  4. An inbound request with no `outcome` record goes to the driver's handler and becomes a card again
 //     (`meta.answered` is undefined).
-//  5. A frozen driver newer than the code goes log-only at once; an older one keeps its own request order (the
-//     driver reads `version`). If replay makes no progress for `REPLAY_STALL_MS`, the run goes LOG-ONLY: the
+//  5. A frozen driver newer than the code goes log-only at once; an older one keeps its own request order: the
+//     transport only reports `older` and does not go log-only; the driver is built with the frozen `version` (cursor-acp.ts:
+//     `driverVersion` picks the order from `CURSOR_HANDSHAKE_ORDERS`), so what it writes matches what the log holds. If replay makes no progress for `REPLAY_STALL_MS`, the run goes LOG-ONLY: the
 //     driver is switched to mapping lines (`logOnly`), every `sent` wait is skipped, and the turn ends when
 //     every `session/prompt` has a reply (`meta.allPromptsReplied`). A working agent is never ended for this.
 //     If no prompt had been sent, the host is stopped and `restartNeeded` resolves (§3.3 row 6).
 //
+// Command ids are a function of the LINE a driver writes, never of a counter of writes: `acp:<run>:req:<rpc id>:<method>`
+// for a request, `acp:<run>:resp:<rpc id>` for a response, `acp:<run>:note:<method>:<k>` for the k-th notification of
+// that method and `acp:<run>:other:<k>` for a line that is not JSON-RPC. The host acknowledges an id it has already
+// run and does not run it again, so a line a driver writes again after a restart is not run twice, and a different
+// line never reuses an id: a driver that does not write an answered request again (`meta.answered`) cannot shift the
+// ids of what it writes next.
+//
+// The history is read in pages (`REPLAY_PAGE_RECORDS` records or `REPLAY_PAGE_BYTES` bytes), each one only after the
+// walk has taken the last: the host client's connection delivers the live tail, from the record after the window.
+//
 // This class never settles a run. A lost connection is the host client's business (it reconnects); `dispose`
 // detaches the driver without resolving anything; `gone` is only reported. T60 decides what each means.
 
+import { createHash } from "node:crypto";
 import type { Subprocess } from "bun";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { HostClient, HostClientClosedError, HostGoneError, forEachLogFromAsync } from "./host/client.ts";
@@ -47,6 +59,12 @@ export const REPLAY_STALL_MS = 10_000;
 export const REPLAY_SLICE_MS = 20;
 /** A line longer than this is not parsed by the transport to classify it (a request or a prompt reply is small). */
 export const MAX_CLASSIFY_LINE_CHARS = 256 * 1024;
+/** Replay reads the log in pages of at most this many records... */
+export const REPLAY_PAGE_RECORDS = 2_000;
+/** ...or this many bytes of inbound lines, whichever comes first, so the walk's memory is bounded. */
+export const REPLAY_PAGE_BYTES = 8 * 1024 * 1024;
+/** The host refuses a command id longer than this; a longer one is replaced by its hash. */
+export const MAX_COMMAND_ID_CHARS = 256;
 /** The direct transport's stdout buffer limit without a newline. */
 export const DIRECT_MAX_STDOUT_BUFFER_BYTES = 8 * 1024 * 1024;
 
@@ -59,6 +77,8 @@ export interface AcpLineMeta {
   /** Inbound request whose answer the log already holds: its outcome (`selected:<id>`, `cancelled`,
    *  `answered`, `skipped`, `form:<action>`, `error`). The driver makes no card and writes no answer. */
   answered?: string;
+  /** The line is the reply to a recorded `session/new` or `session/load`: history the agent replays before it is not this turn's. */
+  sessionReply?: boolean;
   /** The line belongs to a replay: sending is off. */
   replay: boolean;
   /** Log-only mode: the line is only mapped. */
@@ -236,13 +256,47 @@ export function createDirectAcpTransport(opts: DirectAcpTransportOptions): AcpTr
 
 // -- the record source (the host client, or a script in a test) -----------------------------------------------
 
+/** What the walk needs to know about the whole replay window before it starts (the answer of a request comes after it). */
+export interface AcpWindowInfo {
+  /** The last record of the window: the host's last record when the log was scanned. */
+  lastSeq: number;
+  /** `<id type>:<id>` of an inbound request the log holds an answer for, to the answer's outcome. */
+  answered: Map<string, string>;
+  /** How many `session/prompt` requests the window holds. */
+  prompts: number;
+  /** The first `prompt` command's `queued_inputs` id. */
+  firstMsg: string | null;
+}
+
+/** Collects `AcpWindowInfo` from records, one at a time (it keeps no record). */
+export class AcpWindowScanner {
+  private last = 0;
+  private readonly answered = new Map<string, string>();
+  private prompts = 0;
+  private first: string | null = null;
+
+  add(rec: HostRecord): void {
+    this.last = rec.seq;
+    if (rec.k === "cmd" && rec.type === "prompt" && this.first === null) this.first = rec.msg ?? rec.id;
+    if (rec.k !== "sent") return;
+    if (rec.rpc !== undefined && rec.outcome !== undefined && rec.method === undefined) this.answered.set(rpcKey(rec.rpc), rec.outcome);
+    if (rec.method === "session/prompt") this.prompts++;
+  }
+
+  info(): AcpWindowInfo {
+    return { lastSeq: this.last, answered: this.answered, prompts: this.prompts, firstMsg: this.first };
+  }
+}
+
 export interface AcpRecordHandlers {
+  /** Before any record: what the replay window holds. */
+  window(info: AcpWindowInfo): void;
   /** One record, in order, each `seq` once. */
   record(rec: HostRecord): void;
-  /** A connection is ready; `lastSeq` is the host's last record at that moment. */
-  connected(lastSeq: number): void;
   /** The host is dead; every record its log holds has been delivered. */
   gone(reason: HostLivenessReason): void;
+  /** Resolves when the walk has taken every record delivered so far (a source pages its history on it). */
+  drained(): Promise<void>;
 }
 
 /** Where the host's records come from and where commands go. The host client is the only real one. */
@@ -252,23 +306,84 @@ export interface AcpRecordSource {
   close(): void;
 }
 
-/** The source over a real `HostClient`: a connection from record 1 (P3). */
-export function hostClientSource(client: HostClient): AcpRecordSource {
+export interface HostClientSourceOptions {
+  pageRecords?: number;
+  pageBytes?: number;
+}
+
+const recordBytes = (rec: HostRecord): number => (rec.k === "out" || rec.k === "err" ? rec.line.length : 64);
+
+/**
+ * The source over a real `HostClient` (P3). The history comes from the log file in pages, each read after the walk
+ * took the last (a first pass only collects `AcpWindowInfo`); the client's connection then starts after the window
+ * and delivers the tail, and says when the host is dead. The commands go through the client.
+ */
+export function hostClientSource(client: HostClient, where: { dataDir: string; id: string }, o: HostClientSourceOptions = {}): AcpRecordSource {
+  const pageRecords = o.pageRecords ?? REPLAY_PAGE_RECORDS;
+  const pageBytes = o.pageBytes ?? REPLAY_PAGE_BYTES;
+  let closed = false;
+  let connecting = false;
+
+  async function run(h: AcpRecordHandlers): Promise<void> {
+    const scan = new AcpWindowScanner();
+    try {
+      await forEachLogFromAsync(where.dataDir, where.id, 0, (rec) => scan.add(rec), { cancelled: () => closed });
+    } catch (e) {
+      // No log yet (a host that is still starting) or one that cannot be read: the connection delivers it whole.
+      if ((e as NodeJS.ErrnoException).code !== "ENOENT") console.warn(`[acp-host-transport] could not scan the host log: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    const info = scan.info();
+    h.window(info);
+    let after = 0;
+    try {
+      while (!closed && after < info.lastSeq) {
+        let count = 0;
+        let bytes = 0;
+        let last = after;
+        const full = (): boolean => count >= pageRecords || bytes >= pageBytes;
+        await forEachLogFromAsync(
+          where.dataDir,
+          where.id,
+          after,
+          (rec) => {
+            if (full() || rec.seq > info.lastSeq) return;
+            count++;
+            bytes += recordBytes(rec);
+            last = rec.seq;
+            h.record(rec);
+          },
+          { cancelled: () => closed || full() },
+        );
+        if (last === after) break; // the file holds no more than the scan saw: the connection takes it from here
+        after = last;
+        await h.drained();
+      }
+    } catch (e) {
+      console.warn(`[acp-host-transport] paging the host log stopped: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (closed) return;
+    connecting = true;
+    client.on("record", (rec) => h.record(rec));
+    client.on("gone", ({ reason }) => h.gone(reason));
+    // The promise rejects when the host is dead before it could connect (its records were delivered first)
+    // and after `close()`; both are reported through `gone` and `dispose`.
+    client.connect(after).catch((e: unknown) => {
+      if (!(e instanceof HostGoneError) && !(e instanceof HostClientClosedError)) {
+        console.warn(`[acp-host-transport] the host connection failed: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    });
+  }
+
   return {
     start(h) {
-      client.on("record", (rec) => h.record(rec));
-      client.on("connected", ({ lastSeq }) => h.connected(lastSeq));
-      client.on("gone", ({ reason }) => h.gone(reason));
-      // The promise rejects when the host is dead before it could connect (its records were delivered first)
-      // and after `close()`; both are reported through `gone` and `dispose`.
-      client.connect(0).catch((e: unknown) => {
-        if (!(e instanceof HostGoneError) && !(e instanceof HostClientClosedError)) {
-          console.warn(`[acp-host-transport] the host connection failed: ${e instanceof Error ? e.message : String(e)}`);
-        }
-      });
+      void run(h);
     },
     send: (cmd) => client.send(cmd),
-    close: () => client.close(),
+    close() {
+      closed = true;
+      // A client that never connected has nothing to close (its `close` assumes a first `connect`).
+      if (connecting) client.close();
+    },
   };
 }
 
@@ -305,8 +420,8 @@ interface Held {
   kind: WriteKind;
   line: string;
   msg?: string;
-  /** The write's ordinal: the command id is a function of it, so a line sent twice is run once by the host. */
-  n: number;
+  /** The host command id: a function of the line (see the header), so a line sent twice is run once by the host. */
+  cmdId: string;
 }
 
 interface Classified {
@@ -342,6 +457,14 @@ function writeKey(c: Classified | null): { key: string; kind: WriteKind } {
   if (c.method !== undefined) return { key: `note:${c.method}`, kind: "notification" };
   if (c.id !== undefined) return { key: `resp:${rpcKey(c.id)}`, kind: "response" };
   return { key: "", kind: "other" };
+}
+
+const idPart = (id: AcpRpcId): string => (typeof id === "number" ? String(id) : `s:${id}`);
+
+/** The host command id of a request or response line, and the base of a notification's. Never longer than the host takes. */
+function boundedCommandId(id: string, runId: string, kind: string): string {
+  if (id.length <= MAX_COMMAND_ID_CHARS) return id;
+  return `acp:${runId}:${kind}:sha256:${createHash("sha256").update(id).digest("hex")}`;
 }
 
 function recordKey(rec: Extract<HostRecord, { k: "sent" }>): string {
@@ -387,7 +510,8 @@ export class AcpHostTransport implements AcpTransport {
   private head = 0;
   private windowEnd: number | null = null;
   private lastQueuedSeq = 0;
-  private windowPrepared = false;
+  private effectsStarted = false;
+  private drainedWaiters: Array<() => void> = [];
   private draining = false;
   private replayingFlag = true;
   private logOnlyFlag = false;
@@ -401,8 +525,11 @@ export class AcpHostTransport implements AcpTransport {
   private promptsInWindow = 0;
   private firstMsgFromLog: string | null = null;
 
+  private sessionRpcs = new Set<string>();
   private held: Held[] = [];
-  private writes = 0;
+  /** Notifications written, by method, and lines that are not JSON-RPC: they number the command ids of those. */
+  private noteWrites = new Map<string, number>();
+  private otherWrites = 0;
   private heldKill = false;
   private waiter: Waiter | null = null;
   private restartResolve!: (reason: string) => void;
@@ -428,9 +555,10 @@ export class AcpHostTransport implements AcpTransport {
       this.logOnlyReason = `the run's driver version ${String(core.driverVersion.frozen)} is newer than this code's ${core.driverVersion.current}`;
     }
     core.source.start({
+      window: (info) => this.onWindow(info),
       record: (rec) => this.onRecord(rec),
-      connected: (lastSeq) => this.onConnected(lastSeq),
       gone: (reason) => this.handleGone(reason),
+      drained: () => this.whenDrained(),
     });
   }
 
@@ -481,7 +609,7 @@ export class AcpHostTransport implements AcpTransport {
     if (this.disposed || this.exitedFlag) return;
     const c = classify(line);
     const { key, kind } = writeKey(c);
-    const held: Held = { key, kind, line, n: ++this.writes, ...(meta.msg !== undefined ? { msg: meta.msg } : {}) };
+    const held: Held = { key, kind, line, cmdId: this.commandId(c, kind), ...(meta.msg !== undefined ? { msg: meta.msg } : {}) };
     if (c?.method === "session/prompt" && held.msg === undefined) held.msg = this.firstMsg() ?? undefined;
     if (!this.replayingFlag) {
       this.sendLine(held);
@@ -509,6 +637,7 @@ export class AcpHostTransport implements AcpTransport {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.resolveDrained();
     if (this.waiter) this.satisfyWaiter(this.waiter, "ok");
     try {
       this.hooks?.detached();
@@ -521,9 +650,23 @@ export class AcpHostTransport implements AcpTransport {
     return this.o.firstMsg ?? this.firstMsgFromLog;
   }
 
+  /** The id the host dedupes by: the same line gets the same id in every core, whatever else was written before it. */
+  private commandId(c: Classified | null, kind: WriteKind): string {
+    const run = this.o.runId;
+    if (c && kind === "request") return boundedCommandId(`acp:${run}:req:${idPart(c.id!)}:${c.method}`, run, "req");
+    if (c && kind === "response") return boundedCommandId(`acp:${run}:resp:${idPart(c.id!)}`, run, "resp");
+    if (c && kind === "notification") {
+      const k = (this.noteWrites.get(c.method!) ?? 0) + 1;
+      this.noteWrites.set(c.method!, k);
+      return boundedCommandId(`acp:${run}:note:${c.method}:${k}`, run, "note");
+    }
+    this.otherWrites++;
+    return `acp:${run}:other:${this.otherWrites}`;
+  }
+
   private sendLine(h: Held): void {
     const cmd: HostCommand = {
-      id: `acp:${this.o.runId}:w${h.n}`,
+      id: h.cmdId,
       type: "stdin-line",
       line: h.line,
       ...(h.msg !== undefined ? { msg: h.msg } : {}),
@@ -551,11 +694,6 @@ export class AcpHostTransport implements AcpTransport {
     void this.drain();
   }
 
-  private onConnected(lastSeq: number): void {
-    if (this.windowEnd === null) this.windowEnd = lastSeq;
-    void this.drain();
-  }
-
   private handleGone(reason: HostLivenessReason): void {
     if (this.disposed) return;
     this.goneReason = reason;
@@ -564,21 +702,32 @@ export class AcpHostTransport implements AcpTransport {
     for (const cb of this.goneCbs) cb(reason);
   }
 
-  /** Every record up to the window's end is queued: replay can start (the lookahead needs all of them). */
+  /** The source knows the replay window: the walk can start (it never needs a record before it is delivered). */
   private windowReady(): boolean {
-    return this.windowEnd !== null && (this.windowEnd === 0 || this.lastQueuedSeq >= this.windowEnd);
+    return this.windowEnd !== null;
   }
 
-  private prepareWindow(): void {
-    this.windowPrepared = true;
-    for (let i = this.head; i < this.queue.length; i++) {
-      const rec = this.queue[i]!;
-      if (rec.seq > this.windowEnd!) break;
-      if (rec.k === "cmd" && rec.type === "prompt" && this.firstMsgFromLog === null) this.firstMsgFromLog = rec.msg ?? rec.id;
-      if (rec.k !== "sent") continue;
-      if (rec.rpc !== undefined && rec.outcome !== undefined && rec.method === undefined) this.answeredIn.set(rpcKey(rec.rpc), rec.outcome);
-      if (rec.method === "session/prompt") this.promptsInWindow++;
-    }
+  private onWindow(info: AcpWindowInfo): void {
+    if (this.disposed || this.windowEnd !== null) return;
+    this.windowEnd = info.lastSeq;
+    this.answeredIn = info.answered;
+    this.promptsInWindow = info.prompts;
+    this.firstMsgFromLog = info.firstMsg;
+    void this.drain();
+  }
+
+  /** Resolves once the walk has taken every record delivered so far. */
+  private whenDrained(): Promise<void> {
+    if (this.disposed || this.head >= this.queue.length) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.drainedWaiters.push(resolve);
+    });
+  }
+
+  private resolveDrained(): void {
+    const waiters = this.drainedWaiters;
+    this.drainedWaiters = [];
+    for (const w of waiters) w();
   }
 
   /** Walk what is queued, in order, one record at a time. Only one walk runs; a record that arrives meanwhile is queued. */
@@ -587,16 +736,22 @@ export class AcpHostTransport implements AcpTransport {
     if (!this.windowReady()) return;
     this.draining = true;
     try {
-      if (!this.windowPrepared) {
-        this.prepareWindow();
+      if (!this.effectsStarted) {
+        this.effectsStarted = true;
         this.sliceStart = performance.now();
         if (this.logOnlyFlag) this.enterLogOnlyEffects();
       }
       for (;;) {
-        if (this.disposed) return;
+        if (this.disposed) {
+          this.resolveDrained();
+          return;
+        }
         if (this.replayingFlag && this.windowEnd !== null && (this.windowEnd === 0 || this.walked >= this.windowEnd)) this.endReplay();
         const rec = this.queue[this.head];
-        if (!rec) break;
+        if (!rec) {
+          this.resolveDrained();
+          break;
+        }
         this.head++;
         if (this.head > COMPACT_AFTER && this.head * 2 > this.queue.length) {
           this.queue = this.queue.slice(this.head);
@@ -681,6 +836,7 @@ export class AcpHostTransport implements AcpTransport {
         const a = this.answeredIn.get(rpcKey(c.id));
         if (a !== undefined) meta.answered = a;
       }
+      if (c.isReply && c.id !== undefined && this.sessionRpcs.has(rpcKey(c.id))) meta.sessionReply = true;
       if (c.isReply && c.id !== undefined && this.prompts.has(rpcKey(c.id))) {
         this.promptReplies.add(rpcKey(c.id));
         meta.promptReply = true;
@@ -692,6 +848,7 @@ export class AcpHostTransport implements AcpTransport {
 
   private async onSent(rec: SentRecord): Promise<void> {
     if (rec.method === "session/prompt" && rec.rpc !== undefined) this.prompts.add(rpcKey(rec.rpc));
+    if ((rec.method === "session/new" || rec.method === "session/load") && rec.rpc !== undefined) this.sessionRpcs.add(rpcKey(rec.rpc));
     if (!this.replayingFlag || this.logOnlyFlag) return; // live: our own write, echoed. Log-only: history only
     if (rec.outcome !== undefined && rec.method === undefined) return; // an answer: handed over with its request (meta.answered)
     if (rec.method === "session/cancel") {
@@ -810,6 +967,9 @@ export interface CreateAcpHostTransportOptions {
   steerText?: (msg: string) => Promise<string | null>;
   stallMs?: number;
   sliceMs?: number;
+  /** The size of one page of the replayed history (`REPLAY_PAGE_RECORDS`, `REPLAY_PAGE_BYTES`). */
+  pageRecords?: number;
+  pageBytes?: number;
   /** Test seam: records come from here instead of a `HostClient`. */
   source?: AcpRecordSource;
 }
@@ -883,7 +1043,13 @@ export async function createAcpHostTransport(opts: CreateAcpHostTransportOptions
     permissions = opts.how.attach.acp.autoReply.kind !== "none";
     firstMsg = (await readFirstPromptMsg(opts.dataDir, hostId)) ?? undefined;
   }
-  const source = opts.source ?? hostClientSource(new HostClient({ dataDir: opts.dataDir, id: hostId }));
+  const source =
+    opts.source ??
+    hostClientSource(
+      new HostClient({ dataDir: opts.dataDir, id: hostId }),
+      { dataDir: opts.dataDir, id: hostId },
+      { ...(opts.pageRecords !== undefined ? { pageRecords: opts.pageRecords } : {}), ...(opts.pageBytes !== undefined ? { pageBytes: opts.pageBytes } : {}) },
+    );
   const transport = new AcpHostTransport({
     source,
     runId: opts.runId,
