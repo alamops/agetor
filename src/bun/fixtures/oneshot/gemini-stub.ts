@@ -17,10 +17,12 @@
  * accepted (the stub does not model gemini's own session store).
  *
  * Also: `--version` prints `0.54.0`.
- * Markers: see stub-util.ts (success, long, permission, error, crash, silent, hang), and
+ * Markers: see stub-util.ts (success, long, permission, error, crash, silent, hang, linger), and
  *   permission   a `write_file` tool call: it succeeds under `--yolo`; in plan mode (no
  *                `--yolo`) its `tool_result` has status `error` and the turn still ends with
  *                a successful `result`
+ *   linger       the success turn including its `result`, then the process keeps running until a
+ *                signal ends it
  *   error        a top-level `error` event and a `result` with status `error`, exit 1
  *   __stub_untrusted__
  *                what gemini does in a directory it does not trust when `--skip-trust` is
@@ -92,5 +94,7 @@ if (argv.includes("--version")) {
         await assistant("Hello from the gemini stub.");
         await outLine(JSON.stringify({ type: "result", status: "success", stats, timestamp: ts() }));
     }
+    // A CLI that prints its terminal event and then does not leave (a child holding its pipes, a hung shutdown).
+    if (scenario.kind === "linger") hangForever();
   }
 }

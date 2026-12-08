@@ -17,7 +17,7 @@
  * as the discovery sets it).
  *
  * The session id is `--session-id`; a resume passes the same id and gets it back in `result`.
- * Markers: see stub-util.ts (success, long, permission, error, crash, silent, hang), and
+ * Markers: see stub-util.ts (success, long, permission, error, crash, silent, hang, linger), and
  *   permission  a `bash` tool call: it succeeds with `--allow-all` (or COPILOT_ALLOW_ALL=true);
  *               otherwise, with `--no-ask-user`, it fails (`success:false`, permission denied)
  *   error       copilot's not-logged-in text on stderr ("No authentication information found"),
@@ -150,6 +150,9 @@ async function runTurn(prompt: string): Promise<void> {
   }
   writeUsage();
   await result(0);
+  // A CLI that prints its terminal event and then does not leave (a hung shutdown); no signal handler,
+  // so SIGINT or SIGTERM ends it the default way.
+  if (scenario.kind === "linger") hangForever();
 
   async function abortAndExit(): Promise<void> {
     await ev("abort", { reason: "user_abort" });
