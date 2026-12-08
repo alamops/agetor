@@ -26,12 +26,19 @@ async function revParse(cwd: string, ref: string): Promise<string> {
 async function makeRepo(): Promise<string> {
   const repo = mkdtempSync(path.join(tmpdir(), "agetor-wt-repo-"));
   await git(["init", "-b", "main"], repo);
-  await git(["config", "user.email", "test@example.com"], repo);
-  await git(["config", "user.name", "test"], repo);
+  await setGitIdentity(repo);
   writeFileSync(path.join(repo, "README"), "hi\n");
   await git(["add", "."], repo);
   await git(["commit", "-m", "init"], repo);
   return repo;
+}
+
+/** A clone does not inherit the source repo's local identity, and CI runners
+ *  have no global user.name/user.email. Without this, a test that commits in
+ *  a clone silently no-ops (the `git` helper ignores exit codes). */
+async function setGitIdentity(dir: string): Promise<void> {
+  await git(["config", "user.email", "test@example.com"], dir);
+  await git(["config", "user.name", "test"], dir);
 }
 
 // Run git and capture stdout — used where we need the actual output (branch
@@ -1247,6 +1254,7 @@ test("gitPull refuses to fast-forward a diverged branch", async () => {
   const origin = await makeRepo();
   const clone = mkdtempSync(path.join(tmpdir(), "agetor-wt-pull-diverged-"));
   await git(["clone", origin, clone], path.dirname(clone));
+  await setGitIdentity(clone);
 
   // A local commit on the clone…
   writeFileSync(path.join(clone, "local.txt"), "L\n");
@@ -1276,6 +1284,7 @@ test("gitPull refuses a non-checked-out branch that has diverged from its upstre
 
   const clone = mkdtempSync(path.join(tmpdir(), "agetor-wt-pull-other-diverged-"));
   await git(["clone", origin, clone], path.dirname(clone));
+  await setGitIdentity(clone);
   // Materialize a local `feature`, give it a local-only commit, then switch back
   // to main so `feature` is the non-checked-out branch we pull.
   await git(["checkout", "feature"], clone);
