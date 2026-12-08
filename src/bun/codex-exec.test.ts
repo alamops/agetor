@@ -9,7 +9,11 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
+// Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
+// CLAUDE_CONFIG_DIR makes the next file's claude login probe read this file's empty home.
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 // Pinned before anything else loads (CLAUDE.md): nothing here may touch the real home or data dir.
 const ROOT = mkdtempSync(path.join(tmpdir(), "cxe-"));
 process.env.HOME = path.join(ROOT, "home");
@@ -25,9 +29,11 @@ const { oneshotStubArgv } = await import("./fixtures/oneshot/index.ts");
 const { readLogFrom } = await import("./host/client.ts");
 const { makeDataDir, pidAlive, readState, waitUntil } = await import("./host/host-test-util.ts");
 const { coreSpawn } = await import("./core-spawn.ts");
+// The data dir the code under test really uses: frozen at the FIRST import of db-path.ts in the process, which in a
+// batched `bun test` may be another file's dir, not this file's AGETOR_DATA_DIR.
+const { dataDir: liveDataDir } = await import("./db-path.ts");
 const { HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
 const { pipelineMcpRegistration } = await import("./pipeline-mcp-registration.ts");
-const { rmTestDataDir } = await import("./test-data-dir.ts");
 type HostRecord = import("./host/protocol.ts").HostRecord;
 type RunEventStream = import("../shared/types.ts").RunEventStream;
 
@@ -36,8 +42,8 @@ const cleanups: Array<() => void> = [];
 afterAll(() => {
   for (const c of cleanups) c();
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
-  rmTestDataDir(path.join(ROOT, "data"));
-  rmSync(ROOT, { recursive: true, force: true });
+  restoreEnv();
+  rmTestRoot(ROOT, path.join(ROOT, "data"));
 });
 
 let counter = 0;
@@ -168,8 +174,8 @@ describe.skipIf(WINDOWS)("the launch is the one codex-tmux.ts makes", () => {
     }
     const call = readFileSync(tmuxLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]).find((a) => a.includes("new-session"))!;
     const inner = call[call.length - 1]!;
-    const promptFile = path.join(process.env.AGETOR_DATA_DIR!, "codex-logs", `${runId}.prompt.txt`);
-    const suffix = ` < '${promptFile}' > '${path.join(process.env.AGETOR_DATA_DIR!, "codex-logs", `${runId}.jsonl`)}' 2>&1`;
+    const promptFile = path.join(liveDataDir, "codex-logs", `${runId}.prompt.txt`);
+    const suffix = ` < '${promptFile}' > '${path.join(liveDataDir, "codex-logs", `${runId}.jsonl`)}' 2>&1`;
     expect(inner.endsWith(suffix)).toBe(true);
     const execAt = /(?:^|; )exec ('.*)$/s.exec(inner.slice(0, inner.length - suffix.length));
     const e: Record<string, string> = {};

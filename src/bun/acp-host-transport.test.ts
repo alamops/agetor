@@ -11,14 +11,17 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
+// Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
+// CLAUDE_CONFIG_DIR makes the next file's claude login probe read this file's empty home.
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 const ROOT = mkdtempSync(path.join(tmpdir(), "aht-"));
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 
-const { rmTestDataDir } = await import("./test-data-dir.ts");
 const { cursorAcpStubArgv, cursorAcpStubEnv, readCursorAcpCapture } = await import("./fixtures/cursor/acp-stub.ts");
 const { db, runs, tasks } = await import("./db.ts");
 const { makeTask } = await import("../cli/test-fixtures.ts");
@@ -55,8 +58,9 @@ afterAll(() => {
       /* gone */
     }
   }
+  restoreEnv();
   for (const d of dirs) {
-    if (d === ROOT) rmTestDataDir(ROOT);
+    if (d === ROOT) rmTestRoot(ROOT, path.join(ROOT, "data"));
     else rmSync(d, { recursive: true, force: true });
   }
 });

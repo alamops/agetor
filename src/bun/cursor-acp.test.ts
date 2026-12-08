@@ -8,9 +8,12 @@ import { randomUUID } from "node:crypto";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { rmTestDataDir } from "./test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
 import { cursorAcpStubArgv, cursorAcpStubEnv, readCursorAcpCapture } from "./fixtures/cursor/acp-stub.ts";
 
+// Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
+// CLAUDE_CONFIG_DIR makes the next file's claude login probe read this file's empty home.
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 const dataDir = mkdtempSync(path.join(tmpdir(), "agetor-cursor-acp-"));
 process.env.AGETOR_DATA_DIR = dataDir;
 // A test never reads or writes the real home or an agent's own config dirs.
@@ -42,6 +45,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
 });
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
+  restoreEnv();
   rmSync(scratch, { recursive: true, force: true });
   rmSync(homeRoot, { recursive: true, force: true });
   // Never a raw rmSync of the data dir: bun test shares one db.ts singleton, and

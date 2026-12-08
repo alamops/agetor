@@ -9,9 +9,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { classifyTmuxChoice } from "../shared/tmux-choice-class.ts";
 import { makeRun, makeTask } from "./db-rpc-test-util.ts";
-import { rmTestDataDir } from "./test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
 
 // Top level, before any import that opens the database.
+// Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
+// CLAUDE_CONFIG_DIR makes the next file's claude login probe read this file's empty home.
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]);
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-claude-trust-it-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.CLAUDE_CONFIG_DIR = path.join(DATA_DIR, "claude");
@@ -27,6 +30,7 @@ const ct = await import("./claude-trust.ts");
 const { tasks, runs, trust } = dbm;
 
 afterAll(() => {
+  restoreEnv();
   rmTestDataDir(DATA_DIR);
 });
 afterEach(() => {

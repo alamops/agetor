@@ -3,16 +3,23 @@
 // hosts is `codex-exec.test.ts`.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
+// Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
+// CLAUDE_CONFIG_DIR makes the next file's claude login probe read this file's empty home.
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 const ROOT = mkdtempSync(path.join(tmpdir(), "osh-"));
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
-afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
+afterAll(() => {
+  restoreEnv();
+  rmTestRoot(ROOT, path.join(ROOT, "data"));
+});
 
 const { OneshotHostLostError, createOneshotRun, findHostsOfRun, hostProcessGone, oneshotChunkId } = await import("./oneshot-host.ts");
 const { ensureHostsDir, hostPaths } = await import("./host/paths.ts");

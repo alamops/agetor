@@ -9,9 +9,12 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { makeRun, makeTask } from "./db-rpc-test-util.ts";
-import { rmTestDataDir } from "./test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
 
 // Top level, before any import that opens the database.
+// Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
+// CLAUDE_CONFIG_DIR makes the next file's claude login probe read this file's empty home.
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME"]);
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-queue-module-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.CLAUDE_CONFIG_DIR = path.join(DATA_DIR, "claude");
@@ -23,6 +26,7 @@ const qm = await import("./queued-inputs.ts");
 const { tasks, runs } = dbm;
 
 afterAll(() => {
+  restoreEnv();
   rmTestDataDir(DATA_DIR);
 });
 
