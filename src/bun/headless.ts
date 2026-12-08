@@ -11,6 +11,7 @@ import {
   reconcileHarnessFailover,
   reconcileOrphans,
   reconcilePendingHarnessSwaps,
+  releaseBootLimitSettlements,
   rearmFxAutoResumes,
   reapIdleSessions,
   stopFxAutoResumeTimers,
@@ -499,6 +500,8 @@ export async function runDaemon(): Promise<void> {
 
   // The boot restore is done: let the routes through.
   markBootReady();
+  // A usage limit the boot replay of an agent host's log found: its account switch runs now, not before the routes opened.
+  releaseBootLimitSettlements();
 
   // Task-list push: one throttled `tasks-changed` event per task revision or
   // decoration change on the global SSE stream (task-change-push.ts).

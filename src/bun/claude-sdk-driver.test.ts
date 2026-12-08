@@ -7,9 +7,10 @@
 
 const WINDOWS_SKIP = process.platform === "win32";
 
-import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, existsSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { CLAUDE_REJECT_MESSAGE } from "./claude-sdk-options.ts";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, existsSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import path from "node:path";
 
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "csd-")));
@@ -34,11 +35,23 @@ process.env.AGETOR_CLAUDE_ARGS = "";
 process.env.AGETOR_HARNESS_AUTO_ENABLE = "0";
 process.env.AGETOR_API_PORT = "4467";
 
+// Other files of the same `bun test` process set their own values for these when they are loaded, which can be after this
+// file's top level: take them back before each of this file's tests (beforeEach); afterAll hands back what was there before this file loaded.
+const OURS = new Map(ENV_KEYS.map((k) => [k, process.env[k]]));
+beforeEach(() => {
+  for (const [k, v] of OURS) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+});
 const { claudeStubPath, readStubLog, stubIn } = await import("./fixtures/claude/index.ts");
 process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
+OURS.set("AGETOR_CLAUDE_BIN", process.env.AGETOR_CLAUDE_BIN);
+
 
 const { pidAlive, waitUntil, readRecords } = await import("./host/host-test-util.ts");
 const { dataDir: DATA } = await import("./db-path.ts");
+OURS.set("AGETOR_DATA_DIR", DATA); // the folder the shared db.ts singleton really uses
 const { tasks, runs, queuedInputs } = await import("./db-async.ts");
 const { startApiServer, API_TOKEN } = await import("./server.ts");
 const orchestrator = await import("./orchestrator.ts");
@@ -72,7 +85,17 @@ afterAll(async () => {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
   }
-  rmSync(ROOT, { recursive: true, force: true });
+  // One db.ts singleton serves every file of the run: when its sqlite lives in this file's data dir, `rmTestDataDir` keeps
+  // it, and so must the rest of the cleanup (removing the folder under the open connection fails the files after this one
+  // with SQLITE_IOERR_VNODE).
+  const { rmTestDataDir } = await import("./test-data-dir.ts");
+  const removed = rmTestDataDir(DATA);
+  const dataRoot = realpathSync(path.dirname(DATA)) === ROOT ? DATA : null;
+  for (const entry of readdirSync(ROOT)) {
+    if (!removed && dataRoot !== null && path.join(ROOT, entry) === dataRoot) continue;
+    rmSync(path.join(ROOT, entry), { recursive: true, force: true });
+  }
+  if (removed) rmSync(ROOT, { recursive: true, force: true });
 });
 
 async function newTask(title: string, prompt: string, mode: string | null = "bypass"): Promise<string> {
@@ -129,9 +152,27 @@ async function start(id: string): Promise<string> {
 }
 
 /** A simulated core restart: the driver's clients and tailers are dropped (the hosts keep running), then boot runs again. */
-async function restartCore(): Promise<void> {
+async function restartCore(opts: { release?: boolean } = {}): Promise<void> {
   driver.__disposeSdkDriverForTest();
   await orchestrator.reconcileOrphans();
+  // `markBootReady()` is next in a real boot: a limit the replay found switches accounts only after it.
+  if (opts.release !== false) orchestrator.releaseBootLimitSettlements();
+}
+
+/** The control responses the stub received (permission and plan answers), in order. */
+function answersSeen(): Array<{ behavior?: string; message?: string; interrupt?: boolean; updatedPermissions?: Array<{ mode?: string }> }> {
+  return stubIn(readStubLog(STUB_LOG)).flatMap((m) => {
+    const r = (m.response as { response?: Record<string, unknown> } | undefined)?.response;
+    return m.type === "control_response" && r && typeof r.behavior === "string" ? [r as never] : [];
+  });
+}
+
+function stubTexts(): string {
+  return JSON.stringify(readStubLog(STUB_LOG).filter((e) => e.dir === "out"));
+}
+
+async function trayTexts(taskId: string): Promise<string[]> {
+  return ((await tasks.get(taskId))?.backlog ?? []).map((m) => m.text);
 }
 
 async function messagesOf(taskId: string): Promise<Array<{ id: string; state: string; raw: string; attempts: number }>> {
@@ -216,9 +257,9 @@ describe.skipIf(WINDOWS_SKIP)("a Claude task on an agent host", () => {
   }, 40_000);
 });
 
-async function enqueueMessageForTest(taskId: string, prompt: string): Promise<string> {
+async function enqueueMessageForTest(taskId: string, prompt: string, source: "launch" | "turn" = "launch"): Promise<string> {
   const { enqueueMessage } = await import("./queued-inputs.ts");
-  const row = await enqueueMessage({ taskId, harnessId: "claude-code", source: "launch", raw: prompt, expanded: prompt });
+  const row = await enqueueMessage({ taskId, harnessId: "claude-code", source, raw: prompt, expanded: prompt });
   if (!row) throw new Error("no task");
   return row.id;
 }
@@ -271,7 +312,13 @@ describe.skipIf(WINDOWS_SKIP)("cards, restart, stop and delete", () => {
     await until(async () => !(await runs.listForTask(id)).some((r) => r.status === "running"), 20_000, "the refused turn to end");
     const hostId = await hostIdOf((await runs.listForTask(id))[0]!.id);
     const answered = readRecords(DATA, hostId).filter((r) => r.k === "answered");
-    expect(answered.length).toBe(2);
+    expect(answered.map((r) => (r as { outcome: string }).outcome)).toEqual(["allow", "deny"]);
+    // what Claude was told: the first allowed, the second refused with today's refusal text, and the turn is ended
+    const seen = answersSeen().slice(-2);
+    expect(seen[0]!.behavior).toBe("allow");
+    expect(seen[1]!.behavior).toBe("deny");
+    expect(seen[1]!.message).toBe(CLAUDE_REJECT_MESSAGE);
+    expect(seen[1]!.interrupt).toBe(true);
     await orchestrator.deleteTask(id);
   }, 60_000);
 
@@ -330,6 +377,8 @@ describe.skipIf(WINDOWS_SKIP)("stop, delete, archive, a dead host", () => {
     expect((await runs.listForTask(id)).length).toBe(1);
     await until(async () => ((await tasks.get(id))?.backlog ?? []).some((m) => m.text.includes("a message the agent never reads")), 10_000, "the tray");
     expect((await messagesOf(id)).some((m) => m.raw === "a message the agent never reads" && m.state === "delivered")).toBe(false);
+    // the agent never ran it: nothing it wrote mentions the message (its text only ever reached its input)
+    expect(stubTexts()).not.toContain("a message the agent never reads");
     // the host ended with the stop, and its files are gone (P18)
     await until(async () => hostFilesOf(hostId).length === 0, 10_000, "the host files to be deleted");
     // the next message resumes the conversation on a new host
@@ -371,9 +420,12 @@ describe.skipIf(WINDOWS_SKIP)("stop, delete, archive, a dead host", () => {
     const hostId = await hostIdOf(runId);
     const hostPid = await hostPidOf(hostId);
     const agentPid = stubLaunches().at(-1)!.pid;
+    await orchestrator.sendInput(runId, "unread when the host died");
     process.kill(hostPid, "SIGKILL");
     await until(async () => (await runs.get(runId))?.status === "failed", 30_000, "the run to fail");
-    expect((await eventsOf(id)).join("\n")).toMatch(/agent host stopped unexpectedly|session ended/);
+    expect(await eventsOf(id, "stderr")).toContain("the agent host stopped unexpectedly");
+    expect((await eventsOf(id, "status")).some((e) => e.includes("the agent host stopped unexpectedly — task blocked"))).toBe(true);
+    await until(async () => (await trayTexts(id)).includes("unread when the host died"), 10_000, "the unread message in the tray");
     await until(async () => !pidAlive(agentPid), 15_000, "the agent to be ended with its host");
     expect(await columnOf(id)).toBe("blocked");
     const launches = stubLaunches().length;
@@ -420,12 +472,14 @@ describe.skipIf(WINDOWS_SKIP)("boot and the end of the agent", () => {
     await until(async () => (await eventsOf(id)).some((e) => e.includes("Bash") || e.includes("Read")), 10_000, "the hanging tool call");
     const hostId = await hostIdOf(runId);
     const hostPid = await hostPidOf(hostId);
+    await orchestrator.sendInput(runId, "unread when the core was away");
     driver.__disposeSdkDriverForTest();
     process.kill(hostPid, "SIGKILL");
     await until(async () => !pidAlive(hostPid), 10_000, "the host to die");
     await restartCore();
     await until(async () => (await runs.get(runId))?.status === "orphaned", 20_000, "the run to be orphaned");
     expect(await columnOf(id)).toBe("ready");
+    await until(async () => (await trayTexts(id)).includes("unread when the core was away"), 10_000, "the unread message in the tray");
     await until(async () => hostFilesOf(hostId).length === 0, 15_000, "the dead host's files to be deleted");
     await orchestrator.deleteTask(id);
   }, 60_000);
@@ -465,5 +519,488 @@ describe.skipIf(WINDOWS_SKIP)("boot and the end of the agent", () => {
     } finally {
       delete process.env.CLAUDE_STUB_READ_DELAY_MS;
     }
+  }, 60_000);
+});
+
+// -- the fix round: §3.4 rules 2 to 4, §3.3 rows 5 to 8, §7.4, §7.2 ----------------------------------------------------------
+
+/** Wait until the hanging tool call of a `__stub_hang__` turn is in the transcript. */
+async function untilHanging(id: string): Promise<void> {
+  await until(async () => (await eventsOf(id)).some((e) => e.includes("Bash") || e.includes("Read")), 30_000, "the hanging tool call");
+}
+
+let injectedSeq = 1_000_000;
+function turnRecord(extra: Record<string, unknown>): never {
+  injectedSeq += 1;
+  return { seq: injectedSeq, at: Date.now(), k: "turn", uuids: [], ok: true, ...extra } as never;
+}
+
+describe.skipIf(WINDOWS_SKIP)("§3.4: which run a turn ends", () => {
+  test("rule 2: a turn with no ids of ours and no task-notification origin ends the OLDEST open run", async () => {
+    const id = await newTask("r2", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    const session = driver.__sdkSessionForTest(id)!;
+    await session.__injectRecordForTest(turnRecord({ uuids: [] }));
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 10_000, "the run to settle");
+    expect(await columnOf(id)).toBe("review");
+    await orchestrator.deleteTask(id);
+  }, 40_000);
+
+  test("rule 2: a task-notification turn belongs to a continuation run, never to the regular run", async () => {
+    const id = await newTask("r2b", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    const session = driver.__sdkSessionForTest(id)!;
+    await session.__injectRecordForTest(turnRecord({ uuids: [], origin: "task-notification" }));
+    await Bun.sleep(300);
+    expect((await runs.get(runId))?.status).toBe("running");
+    await orchestrator.deleteTask(id);
+  }, 40_000);
+
+  test("rule 3 before rule 4: a stopped run ends cancelled at its turn even with a folded message unread, and the message goes to the tray", async () => {
+    const id = await newTask("r3", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    await orchestrator.sendInput(runId, "never read: folded behind the hang");
+    const session = driver.__sdkSessionForTest(id)!;
+    const first = (await messagesOf(id)).find((m) => m.raw === "hang here __stub_hang__")!;
+    session.runs[0]!.stopRequested = true;
+    await session.__injectRecordForTest(turnRecord({ uuids: [first.id] }));
+    await until(async () => (await runs.get(runId))?.status !== "running", 10_000, "the stopped run to end");
+    await until(async () => (await trayTexts(id)).includes("never read: folded behind the hang"), 10_000, "the unread message in the tray");
+    // the host is alive: only what waited moved (hostMayRead), nothing was delivered by the move
+    expect(session.ended).toBe(false);
+    expect((await messagesOf(id)).some((m) => m.raw === "never read: folded behind the hang")).toBe(false);
+    await orchestrator.deleteTask(id);
+  }, 40_000);
+
+  test("rule 4: a message folded in and not yet read keeps the run open at the turn that ended without it", async () => {
+    const id = await newTask("r4", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    await orchestrator.sendInput(runId, "folded and unread");
+    const first = (await messagesOf(id)).find((m) => m.raw === "hang here __stub_hang__")!;
+    const session = driver.__sdkSessionForTest(id)!;
+    await session.__injectRecordForTest(turnRecord({ uuids: [first.id] }));
+    await Bun.sleep(300);
+    expect((await runs.get(runId))?.status).toBe("running");
+    await orchestrator.deleteTask(id);
+  }, 40_000);
+
+  test("a failed turn after a rejected rate limit carries the structured limit signal; an auth error is the turn's text", async () => {
+    const id = await newTask("lim", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    const session = driver.__sdkSessionForTest(id)!;
+    await session.__injectRecordForTest({ seq: ++injectedSeq, at: Date.now(), k: "sdk", ev: { ev: "limit", status: "rejected", rateLimitType: "five_hour", resetsAt: 1_900_000_000 } } as never);
+    await session.__injectRecordForTest(turnRecord({ ok: false, error: "something unrelated to limits", uuids: [(await messagesOf(id))[0]!.id] }));
+    await until(async () => (await runs.get(runId))?.status !== "running", 10_000, "the run to settle");
+    const evs = await eventsOf(id, "status");
+    expect(evs.some((e) => e.startsWith("harness-limit: ") && e.includes('"resetAtMs":1900000000000'))).toBe(true);
+    await orchestrator.deleteTask(id);
+
+    const id2 = await newTask("auth", "hang here __stub_hang__");
+    const runId2 = await start(id2);
+    await untilHanging(id2);
+    const s2 = driver.__sdkSessionForTest(id2)!;
+    await s2.__injectRecordForTest({ seq: ++injectedSeq, at: Date.now(), k: "sdk", ev: { ev: "auth", status: "required", message: "Please run /login to sign in" } } as never);
+    await s2.__injectRecordForTest(turnRecord({ ok: false, uuids: [(await messagesOf(id2))[0]!.id] }));
+    await until(async () => (await runs.get(runId2))?.status !== "running", 10_000, "the run to settle");
+    expect((await eventsOf(id2, "status")).some((e) => e.startsWith("api error: ") && e.includes("Please run /login"))).toBe(true);
+    expect(await columnOf(id2)).toBe("blocked");
+    await orchestrator.deleteTask(id2);
+  }, 60_000);
+});
+
+async function forceDisconnect(taskId: string): Promise<void> {
+  const client = driver.__sdkSessionForTest(taskId)!.client as unknown as { conn: unknown; endConnection(c: unknown): void; connected: boolean };
+  client.endConnection(client.conn);
+  await until(async () => !client.connected, 2000, "the connection to drop");
+}
+
+describe.skipIf(WINDOWS_SKIP)("§7.4: when a message waits", () => {
+  test("a lost connection: the message stays queued (the host can't be told from gone), the task shows reconnecting, it is sent on reconnect", async () => {
+    const id = await newTask("s6", "work __stub_sleep_1500__");
+    const runId = await start(id);
+    await until(async () => (await eventsOf(id)).some((e) => e.includes("stub sleep")), 10_000, "the tool call");
+    const launches = stubLaunches().length;
+    await forceDisconnect(id);
+    const sent = await orchestrator.sendInput(runId, "sent while disconnected");
+    expect(sent.delivered).toBe(true);
+    // still waiting: not folded, no new host
+    const now = (await messagesOf(id)).find((m) => m.raw === "sent while disconnected")!;
+    expect(now.state).toBe("queued");
+    expect(stubLaunches().length).toBe(launches);
+    expect((await eventsOf(id, "status")).some((e) => e.includes("reconnecting to the agent host"))).toBe(true);
+    // after the reconnect it goes
+    await until(async () => (await messagesOf(id)).find((m) => m.raw === "sent while disconnected")?.state !== "queued", 10_000, "the message to be sent");
+    await waitColumn(id, "review");
+    expect((await messagesOf(id)).find((m) => m.raw === "sent while disconnected")?.state).toBe("delivered");
+    expect(stubLaunches().length).toBe(launches);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("a question is open: a new message waits in the queue (no fold) until the card is answered, then it is sent", async () => {
+    const id = await newTask("s11", "ask me __stub_ask__", "ask");
+    const runId = await start(id);
+    await until(async () => interactions.activeAskQuestionsForTask(id).length === 1, 15_000, "the question card");
+    const sent = await orchestrator.sendInput(runId, "wait for the answer first");
+    expect(sent.delivered).toBe(true);
+    const waiting = (await messagesOf(id)).find((m) => m.raw === "wait for the answer first")!;
+    expect(waiting.state).toBe("queued");
+    await Bun.sleep(300);
+    expect(stubIn(readStubLog(STUB_LOG)).some((m) => m.uuid === waiting.id)).toBe(false);
+    const card = interactions.activeAskQuestionsForTask(id)[0]!;
+    const answers = card.questions.map((q) => ({ selected: [q.options[0]!.label] }));
+    expect((await post(`/ask-questions/${card.id}/answer`, { answers })).status).toBe(200);
+    await until(async () => stubIn(readStubLog(STUB_LOG)).some((m) => m.uuid === waiting.id), 15_000, "the waiting message to reach the agent");
+    await waitColumn(id, "review");
+    expect((await messagesOf(id)).find((m) => m.id === waiting.id)?.state).toBe("delivered");
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("messages go in queue order: an earlier waiting message is sent before the new one", async () => {
+    const id = await newTask("order", "work __stub_sleep_1500__");
+    const runId = await start(id);
+    await until(async () => (await eventsOf(id)).some((e) => e.includes("stub sleep")), 10_000, "the tool call");
+    const earlier = await enqueueMessageForTest(id, "the earlier one", "turn");
+    const sent = await orchestrator.sendInput(runId, "the later one");
+    expect(sent.delivered).toBe(true);
+    await waitColumn(id, "review");
+    const texts = stubIn(readStubLog(STUB_LOG)).flatMap((m) => {
+      const c = (m.message as { content?: unknown } | undefined)?.content;
+      return m.type === "user" && typeof c === "string" ? [{ uuid: m.uuid, text: c }] : [];
+    });
+    const at = (t: string): number => texts.findIndex((x) => x.text === t);
+    expect(at("the earlier one")).toBeGreaterThanOrEqual(0);
+    expect(at("the earlier one")).toBeLessThan(at("the later one"));
+    expect(texts[at("the earlier one")]!.uuid).toBe(earlier);
+    expect((await messagesOf(id)).filter((m) => m.state !== "delivered").length).toBe(0);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("a refused send leaves nothing queued: the retry sends the message once", async () => {
+    const id = await newTask("s7", "first");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    const release = orchestrator.__holdStartClaimForTest(id);
+    const refused = await orchestrator.sendInput(runId, "retry me");
+    expect(refused.delivered).toBe(false);
+    expect((await messagesOf(id)).some((m) => m.raw === "retry me")).toBe(false);
+    await release();
+    const again = await orchestrator.sendInput(runId, "retry me");
+    expect(again.delivered).toBe(true);
+    await waitColumn(id, "review");
+    const sentTexts = stubIn(readStubLog(STUB_LOG)).filter((m) => (m.message as { content?: unknown } | undefined)?.content === "retry me");
+    expect(sentTexts.length).toBe(1);
+    expect((await messagesOf(id)).filter((m) => m.raw === "retry me").length).toBe(1);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+});
+
+async function hostPidOfRun(runId: string): Promise<number> {
+  return hostPidOf(await hostIdOf(runId));
+}
+
+describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died before it read", () => {
+  test("S1: a host that takes no message ends, and the same run starts again through a new host with the same message", async () => {
+    const id = await newTask("s1", "first");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    const hostPid = await hostPidOfRun(runId);
+    const launches = stubLaunches().length;
+    driver.__setSendTimeoutForTest(700);
+    try {
+      process.kill(hostPid, "SIGSTOP"); // alive, connected, and silent
+      const sent = await orchestrator.sendInput(runId, "to a silent host");
+      expect(sent.delivered).toBe(true);
+      await waitColumn(id, "review");
+    } finally {
+      driver.__setSendTimeoutForTest(15_000);
+    }
+    await until(async () => !pidAlive(hostPid), 10_000, "the silent host to be ended");
+    expect(stubLaunches().length).toBe(launches + 1);
+    expect(stubLaunches().at(-1)!.argv.some((a) => a.startsWith("--resume="))).toBe(true);
+    const msg = (await messagesOf(id)).find((m) => m.raw === "to a silent host")!;
+    expect(msg.state).toBe("delivered");
+    expect(msg.attempts).toBe(2);
+    expect((await runs.listForTask(id)).length).toBe(2);
+    expect((await eventsOf(id)).join("\n")).toContain("stub reply: to a silent host");
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+
+  test("S2: a host killed before the agent read the message, no exit in its log: boot starts the run again once", async () => {
+    process.env.CLAUDE_STUB_READ_DELAY_MS = "5000";
+    try {
+      const id = await newTask("s2", "read me late");
+      const before = stubLaunches().length;
+      const runId = await start(id);
+      await until(async () => stubLaunches().length === before + 1, 10_000, "the agent to launch");
+      const hostId = await hostIdOf(runId);
+      await until(async () => readRecords(DATA, hostId).some((r) => r.k === "launched"), 10_000, "the launched record");
+      driver.__disposeSdkDriverForTest();
+      process.kill(await hostPidOf(hostId), "SIGKILL");
+      await until(async () => (await registry.hostLiveness(DATA, hostId)).kind === "dead", 10_000, "the host to be dead");
+      process.env.CLAUDE_STUB_READ_DELAY_MS = "0"; // the new agent reads at once
+      await restartCore();
+      await waitColumn(id, "review");
+      expect((await runs.listForTask(id)).length).toBe(1);
+      expect(stubLaunches().length).toBe(before + 2);
+      const msg = (await messagesOf(id))[0]!;
+      expect(msg.state).toBe("delivered");
+      expect(msg.attempts).toBe(2);
+      await orchestrator.deleteTask(id);
+    } finally {
+      delete process.env.CLAUDE_STUB_READ_DELAY_MS;
+    }
+  }, 90_000);
+
+  test("(n) a second failure before the read is not tried a third time: live it fails with the message in the tray, at boot (row 8) it is orphaned", async () => {
+    process.env.CLAUDE_STUB_READ_DELAY_MS = "5000";
+    try {
+      const id = await newTask("n2", "never read twice");
+      const before = stubLaunches().length;
+      const runId = await start(id);
+      await until(async () => stubLaunches().length === before + 1, 10_000, "the first agent");
+      const hostId1 = await hostIdOf(runId);
+      process.kill(stubLaunches().at(-1)!.pid, "SIGKILL"); // the agent dies unread: sent again (attempt 2)
+      await until(async () => stubLaunches().length === before + 2, 20_000, "the second agent");
+      await until(async () => (await hostIdOf(runId).catch(() => hostId1)) !== hostId1, 10_000, "the second host to be recorded");
+      const hostId2 = await hostIdOf(runId);
+      await until(async () => readRecords(DATA, hostId2).some((r) => r.k === "launched"), 10_000, "the second launched record");
+      // the core goes away and the second host is killed too: no third try, row 8
+      driver.__disposeSdkDriverForTest();
+      process.kill(await hostPidOf(hostId2), "SIGKILL");
+      await until(async () => (await registry.hostLiveness(DATA, hostId2)).kind === "dead", 10_000, "the second host to be dead");
+      await restartCore();
+      await until(async () => (await runs.get(runId))?.status === "orphaned", 20_000, "the run to be orphaned");
+      expect(stubLaunches().length).toBe(before + 2);
+      expect(await columnOf(id)).toBe("ready");
+      await until(async () => (await trayTexts(id)).includes("never read twice"), 10_000, "the message in the tray");
+      await orchestrator.deleteTask(id);
+
+      // live: the second failure fails the run, message in the tray
+      const id2 = await newTask("n3", "never read, live");
+      const b2 = stubLaunches().length;
+      const run2 = await start(id2);
+      await until(async () => stubLaunches().length === b2 + 1, 10_000, "the agent");
+      process.kill(stubLaunches().at(-1)!.pid, "SIGKILL");
+      await until(async () => stubLaunches().length === b2 + 2, 20_000, "the second agent");
+      process.kill(stubLaunches().at(-1)!.pid, "SIGKILL");
+      await until(async () => (await runs.get(run2))?.status === "failed", 20_000, "the run to fail");
+      expect(stubLaunches().length).toBe(b2 + 2);
+      expect((await eventsOf(id2)).join("\n")).toContain("the agent ended before its turn did");
+      await until(async () => (await trayTexts(id2)).includes("never read, live"), 10_000, "the message in the tray");
+      await orchestrator.deleteTask(id2);
+    } finally {
+      delete process.env.CLAUDE_STUB_READ_DELAY_MS;
+    }
+  }, 120_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("boot: the second pass, a limit found by the replay", () => {
+  test("a usage limit found by a boot replay settles the run first, the account switch waits for markBootReady()", async () => {
+    process.env.CLAUDE_STUB_READ_DELAY_MS = "1000"; // the agent reads the message (and hits the limit) after the core is gone
+    try {
+      const id = await newTask("lim-boot", "limit now __stub_limit__");
+      const runId = await start(id);
+      const hostId = await hostIdOf(runId);
+      await until(async () => readRecords(DATA, hostId).some((r) => r.k === "launched"), 10_000, "the agent to be launched");
+      driver.__disposeSdkDriverForTest(); // the core is away while the host works its turn out
+      await until(async () => readRecords(DATA, hostId).some((r) => r.k === "turn"), 15_000, "the host to log the failed turn");
+      await restartCore({ release: false });
+      // replayed and recorded, but the switch has not run: the run is held, the routes would be open at this point
+      await until(async () => (await eventsOf(id, "status")).some((e) => e.includes("switching once agetor is ready")), 15_000, "the held limit settlement");
+      expect((await runs.get(runId))?.status).toBe("running");
+      orchestrator.releaseBootLimitSettlements(); // right after markBootReady()
+      await until(async () => (await runs.get(runId))?.status !== "running", 15_000, "the run to settle");
+      expect((await runs.get(runId))?.status).toBe("failed");
+      expect((await eventsOf(id, "status")).some((e) => e.includes("harness-limit: "))).toBe(true);
+      await orchestrator.deleteTask(id);
+    } finally {
+      delete process.env.CLAUDE_STUB_READ_DELAY_MS;
+    }
+  }, 90_000);
+
+  test("second pass: an idle host that is alive stays connected, and the next message runs on it", async () => {
+    const id = await newTask("sp-alive", "first");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    const hostId = await hostIdOf(runId);
+    const launches = stubLaunches().length;
+    await restartCore();
+    await until(async () => driver.sdkSessionOpen(id), 10_000, "the idle host to be reconnected");
+    expect(driver.sdkHostIdOfTask(id)).toBe(hostId);
+    const sent = await orchestrator.sendInput(runId, "after the restart"); // the connection may not be back yet: the message waits for it
+    expect(sent.delivered).toBe(true);
+    await until(async () => (await runs.listForTask(id)).length === 2, 15_000, "the message's run");
+    await waitColumn(id, "review");
+    expect(stubLaunches().length).toBe(launches);
+    expect((await runs.listForTask(id)).length).toBe(2);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("second pass: a stray .launch file with no state and no log is deleted, a host of a task that is gone is stopped and deleted", async () => {
+    const id = await newTask("sp-gone", "first");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    const hostId = await hostIdOf(runId);
+    const hostPid = await hostPidOf(hostId);
+    driver.__disposeSdkDriverForTest();
+    const { db } = await import("./db.ts");
+    db.query("DELETE FROM tasks WHERE id = ?").run(id); // the task is gone, its host is not
+    // a launch file the launcher never finished with (it holds the agent's environment); written now, since a launch cleans such strays
+    const launchFile = path.join(DATA, "hosts", "abcdef012345.launch");
+    writeFileSync(launchFile, JSON.stringify({ env: { SECRET: "x" } }));
+    const old = new Date(Date.now() - 3_600_000); // past the starting grace: a launch in progress is not a stray
+    utimesSync(launchFile, old, old);
+    await restartCore();
+    await until(async () => !existsSync(launchFile), 10_000, "the stray .launch to be deleted");
+    await until(async () => !pidAlive(hostPid), 15_000, "the host of the gone task to be stopped");
+    await until(async () => hostFilesOf(hostId).length === 0, 15_000, "its files to be deleted");
+  }, 60_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("the switch, delete and archive", () => {
+  test("S8: the switch refuses the real ~/.agetor by any name", async () => {
+    const real = path.join(userInfo().homedir, ".agetor");
+    const tmp = realpathSync(mkdtempSync(path.join(ROOT, "guard-")));
+    expect(driver.sdkDriverEnabled(tmp)).toBe(true);
+    expect(driver.sdkDriverEnabled(path.join(tmp, "missing"))).toBe(false); // unresolvable: refused
+    if (!existsSync(real)) return; // the user's folder does not exist here: nothing to alias
+    const link = path.join(tmp, "link");
+    symlinkSync(real, link);
+    expect(driver.sdkDriverEnabled(real)).toBe(false);
+    expect(driver.sdkDriverEnabled(`${real}/`)).toBe(false);
+    expect(driver.sdkDriverEnabled(path.join(real, "sub", ".."))).toBe(false);
+    expect(driver.sdkDriverEnabled(link)).toBe(false);
+    expect(driver.sdkDriverEnabled(path.relative(process.cwd(), real))).toBe(false);
+    if (process.platform === "darwin") expect(driver.sdkDriverEnabled(path.join(userInfo().homedir, ".AGETOR"))).toBe(false);
+    const home = process.env.HOME;
+    process.env.HOME = tmp; // an overridden $HOME does not move the guard
+    try {
+      expect(driver.sdkDriverEnabled(real)).toBe(false);
+    } finally {
+      process.env.HOME = home;
+    }
+    const was = process.env.AGETOR_CLAUDE_DRIVER;
+    process.env.AGETOR_CLAUDE_DRIVER = "tmux";
+    try {
+      expect(driver.sdkDriverEnabled(tmp)).toBe(false);
+    } finally {
+      process.env.AGETOR_CLAUDE_DRIVER = was;
+    }
+  });
+
+  test("S9: an unreachable host is not waited for, and the cleanup loops of one host are one", async () => {
+    const id = await newTask("s9", "hang here __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    const hostId = await hostIdOf(runId);
+    const hostPid = await hostPidOf(hostId);
+    const a = driver.cleanupHostFilesWhenDead(hostId, { withTask: false, waitMs: 1500 });
+    const b = driver.cleanupHostFilesWhenDead(hostId, { withTask: false, waitMs: 1500 });
+    expect(a).toBe(b);
+    await a; // the host is alive: nothing deleted
+    expect(hostFilesOf(hostId).length).toBeGreaterThan(0);
+    await forceDisconnect(id);
+    const t0 = Date.now();
+    await driver.stopSdkTask(id, { withTask: true });
+    expect(Date.now() - t0).toBeLessThan(3500); // not the 5 s wait for an answer nobody can give
+    expect(pidAlive(hostPid)).toBe(false);
+    expect(hostFilesOf(hostId)).toEqual([]); // no .log left for a deleted task
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("(i) a worktree task: the host and the agent are gone before the worktree is removed", async () => {
+    const repo = realpathSync(mkdtempSync(path.join(ROOT, "repo-")));
+    for (const args of [["init", "-q", "-b", "main"], ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init"]]) {
+      const r = Bun.spawnSync(["git", ...args], { cwd: repo });
+      expect(r.exitCode).toBe(0);
+    }
+    const created = await orchestrator.createTask({ title: "wt", prompt: "hang here __stub_hang__", agent: "claude-code", workdir: repo, isolation: "worktree", model: "haiku-4.5", effort: "low", mode: "bypass" });
+    if ("error" in created) throw new Error(created.error);
+    const id = created.task.id;
+    const runId = await start(id);
+    // The agent has the prompt (its transcript is not looked for: in a combined run the data folder can sit under /tmp, a link
+    // to /private/tmp, and the stub names its transcript after the real path).
+    await until(async () => stubIn(readStubLog(STUB_LOG)).some((m) => JSON.stringify(m).includes("hang here __stub_hang__")), 30_000, "the agent to get the prompt");
+    await Bun.sleep(300);
+    const task = (await tasks.get(id))!;
+    const worktree = task.worktreePath!;
+    expect(existsSync(worktree)).toBe(true);
+    const hostId = await hostIdOf(runId);
+    const hostPid = await hostPidOf(hostId);
+    const agentPid = stubLaunches().at(-1)!.pid;
+    let violation: string | null = null;
+    let watching = true;
+    const watcher = (async () => {
+      while (watching) {
+        // the moment the worktree is gone, no process of the task may be left
+        if (!existsSync(worktree) && (pidAlive(hostPid) || pidAlive(agentPid))) violation = "the worktree was removed while the host or agent still ran";
+        await Bun.sleep(2);
+      }
+    })();
+    await orchestrator.deleteTask(id);
+    watching = false;
+    await watcher;
+    expect(violation).toBeNull();
+    expect(pidAlive(hostPid) || pidAlive(agentPid)).toBe(false);
+    expect(hostFilesOf(hostId)).toEqual([]);
+  }, 90_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("cards: rows, idempotence, withdrawal", () => {
+  test("(f) the plan rows map to the modes: auto, manual approve, and Tell Claude what to change refuses", async () => {
+    const id = await newTask("f-auto", "plan it __stub_plan__", "plan");
+    await start(id);
+    await until(async () => interactions.activeTmuxPromptsForTask(id).length === 1, 15_000, "the plan card");
+    const card = interactions.activeTmuxPromptsForTask(id)[0]!;
+    expect((await post(`/tmux-prompts/${card.id}/answer`, { key: card.choices[0]!.key })).status).toBe(200);
+    await waitColumn(id, "review");
+    const auto = answersSeen().at(-1)!;
+    expect(auto.behavior).toBe("allow");
+    expect(auto.updatedPermissions?.[0]?.mode).toBe("auto");
+    await orchestrator.deleteTask(id);
+
+    const id2 = await newTask("f-revise", "plan it __stub_plan__", "plan");
+    await start(id2);
+    await until(async () => interactions.activeTmuxPromptsForTask(id2).length === 1, 15_000, "the plan card");
+    const card2 = interactions.activeTmuxPromptsForTask(id2)[0]!;
+    expect((await post(`/tmux-prompts/${card2.id}/answer`, { key: card2.choices[2]!.key })).status).toBe(200);
+    await until(async () => !(await runs.listForTask(id2)).some((r) => r.status === "running"), 20_000, "the revised turn to end");
+    const revise = answersSeen().at(-1)!;
+    expect(revise.behavior).toBe("deny");
+    expect(revise.message).toBe(CLAUDE_REJECT_MESSAGE);
+    await orchestrator.deleteTask(id2);
+  }, 90_000);
+
+  test("a card answered twice, and a late answer after the turn ended, send one command and the late one is refused", async () => {
+    const id = await newTask("idem", "ask me __stub_ask__", "ask");
+    const runId = await start(id);
+    await until(async () => interactions.activeAskQuestionsForTask(id).length === 1, 15_000, "the question card");
+    const card = interactions.activeAskQuestionsForTask(id)[0]!;
+    const hostId = await hostIdOf(runId);
+    const answers = card.questions.map((q) => ({ selected: [q.options[0]!.label] }));
+    const [one, two] = await Promise.all([post(`/ask-questions/${card.id}/answer`, { answers }), post(`/ask-questions/${card.id}/answer`, { answers })]);
+    expect([one.status, two.status].filter((s) => s === 200).length).toBeGreaterThanOrEqual(1);
+    await waitColumn(id, "review");
+    const late = await post(`/ask-questions/${card.id}/answer`, { answers });
+    expect(((await late.json().catch(() => ({}))) as { ok?: boolean }).ok).not.toBe(true); // the card is gone: nothing was sent
+    expect(readRecords(DATA, hostId).filter((r) => r.k === "answered").length).toBe(1);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("Stop withdraws the open cards of the host", async () => {
+    const id = await newTask("stopcard", "ask me __stub_ask__", "ask");
+    const runId = await start(id);
+    await until(async () => interactions.activeAskQuestionsForTask(id).length === 1, 15_000, "the question card");
+    expect(driver.hostCardIdsOfTask(id).length).toBeGreaterThan(0);
+    expect(await orchestrator.cancelRun(runId)).toBe(true);
+    await until(async () => (await runs.get(runId))?.status === "cancelled", 20_000, "the run to be cancelled");
+    expect(interactions.activeAskQuestionsForTask(id).length).toBe(0);
+    expect(driver.hostCardIdsOfTask(id)).toEqual([]);
+    await orchestrator.deleteTask(id);
   }, 60_000);
 });

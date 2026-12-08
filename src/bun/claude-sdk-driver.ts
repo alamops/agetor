@@ -17,8 +17,8 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, realpathSync } from "node:fs";
+import { userInfo } from "node:os";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
 import { queuedInputs, runs } from "./db-async.ts";
@@ -56,9 +56,9 @@ import {
   type AskQuestionsAnswer,
   type TmuxPromptChoice,
 } from "./interactions.ts";
-import { markDelivered, moveToTray, withTaskQueue } from "./queued-inputs.ts";
+import { markDelivered, moveToTray, requeue, withTaskQueue } from "./queued-inputs.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
-import { SESSION_DIED_STATUS_PREFIX } from "../shared/types.ts";
+import { HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } from "../shared/types.ts";
 
 // -- the test switch (T60 removes this switch) -----------------------------------------------------------------------
 
@@ -72,8 +72,30 @@ export const SDK_DRIVER_ENV = "AGETOR_CLAUDE_DRIVER";
  */
 export function sdkDriverEnabled(dir: string = dataDir): boolean {
   if (process.env[SDK_DRIVER_ENV] !== "sdk") return false;
-  const real = path.join(homedir(), ".agetor");
-  return path.resolve(dir) !== path.resolve(real);
+  // The user's real folder is where the account's database lives, whatever name reaches it: a symlink, a relative
+  // path, a trailing slash, `x/..`, a case variant on a case-insensitive disk. The home comes from the account
+  // database, not `$HOME` (which a test or a shell may set to anything). A folder that cannot be resolved is refused.
+  let home: string;
+  try {
+    home = userInfo().homedir;
+  } catch {
+    return false;
+  }
+  const real = canonicalFolder(path.join(home, ".agetor"), true);
+  const given = canonicalFolder(dir, false);
+  if (given === null || real === null) return false;
+  return given !== real;
+}
+
+function canonicalFolder(p: string, fallbackToResolved: boolean): string | null {
+  let out: string;
+  try {
+    out = realpathSync(path.resolve(p));
+  } catch {
+    if (!fallbackToResolved) return null;
+    out = path.resolve(p);
+  }
+  return process.platform === "darwin" || process.platform === "win32" ? out.toLowerCase() : out;
 }
 
 // -- hooks the orchestrator lends ------------------------------------------------------------------------------------
@@ -88,9 +110,14 @@ export interface SdkDriverHooks {
    * did, the old handle is dropped without settling.
    */
   resendUnread(taskId: string, runId: string, messageId: string): Promise<boolean>;
+  /**
+   * The session can take messages again (its connection came back, a card was answered or withdrawn): the messages
+   * that waited in the queue (§7.4) go now. Fire and forget; the caller handles its own failures.
+   */
+  queueMayDrain(taskId: string): void;
 }
 
-let hooks: SdkDriverHooks = { openingContinuationRunId: () => null, resendUnread: async () => false };
+let hooks: SdkDriverHooks = { openingContinuationRunId: () => null, resendUnread: async () => false, queueMayDrain: () => {} };
 export function setSdkDriverHooks(h: SdkDriverHooks): void {
   hooks = h;
 }
@@ -146,6 +173,12 @@ export interface SdkSpawnArgs {
   onSessionId?: (sessionId: string) => void;
 }
 
+let sendTimeoutMs = 15_000;
+/** Test seam: how long a `prompt` command may stay unanswered. */
+export function __setSendTimeoutForTest(ms: number): void {
+  sendTimeoutMs = ms;
+}
+
 /** What a run entry carries. */
 interface RunEntry {
   runId: string;
@@ -181,6 +214,22 @@ interface HostCardInfo {
 }
 
 const sessions = new Map<string, SdkSession>(); // taskId -> the session of the task's current host
+
+/**
+ * Boot (N5): every run of a task is added to its session before the first replay starts, or a record could be
+ * handled before the run it belongs to exists. While held, `begin()` of a replaying session is parked.
+ */
+let beginsHeld = false;
+const parkedBegins = new Set<SdkSession>();
+export function holdSdkBegins(): void {
+  beginsHeld = true;
+}
+export function releaseSdkBegins(): void {
+  beginsHeld = false;
+  const parked = [...parkedBegins];
+  parkedBegins.clear();
+  for (const s of parked) s.begin();
+}
 const hostCards = new Map<string, HostCardInfo>(); // card id -> info
 
 /** Close every client and tailer without stopping any host: a quit with "keep", and a test's simulated core restart. */
@@ -256,6 +305,8 @@ export class SdkSession {
   private resolveExited!: () => void;
   agentPid: number | null = null;
   limitRejected: string | null = null;
+  /** The structured limit the last `limit` event carried (what the account switch needs), cleared at the end of the turn. */
+  private limitSignal: { resetAtMs: number | null; type: string | null } | null = null;
   authError: string | null = null;
   tasksNow: Array<{ taskId: string; description: string }> = [];
   stopUnread: string[] = [];
@@ -272,7 +323,7 @@ export class SdkSession {
   private fileWait: ReturnType<typeof setTimeout> | null = null;
   private unsubscribers: Array<() => void> = [];
   private goneListeners = new Set<() => void>();
-  private disposed = false;
+  disposed = false;
   private sawLaunch = false;
   private sawEnd = false;
 
@@ -338,13 +389,22 @@ export class SdkSession {
   /** Connect and start handling records (from record 1). */
   begin(): void {
     if (this.begun) return;
+    if (beginsHeld && this.replayMode) {
+      parkedBegins.add(this);
+      return;
+    }
     this.begun = true;
     this.unsubscribers.push(
       this.client.on("connected", (e) => {
         this.replayUntil = e.lastSeq;
         this.chain = this.chain.then(() => {
           if (e.lastSeq === 0) this.finishReplay();
+          else if (this.replayFinished) this.kick();
         });
+      }),
+      this.client.on("disconnected", () => {
+        if (this.disposed || this.ended) return;
+        for (const run of this.runs) if (!run.settled) run.onChunk("status", "reconnecting to the agent host");
       }),
       this.client.on("record", (r) => {
         this.chain = this.chain.then(() => this.handle(r)).catch((e: unknown) => {
@@ -378,6 +438,25 @@ export class SdkSession {
       }).catch((e: unknown) => console.warn(`[claude-sdk-driver] re-creating a card failed:`, e));
     }
     if (!this.ended) this.watchForFile();
+    this.kick();
+  }
+
+  /** Messages that waited for this session go now (§7.4). */
+  private kick(): void {
+    if (this.disposed || this.ended) return;
+    try {
+      hooks.queueMayDrain(this.taskId);
+    } catch {
+      /* the drain's own failures are the orchestrator's */
+    }
+  }
+
+  /** What holds a new message back, if anything: the connection is down, or a card of this host is open (§7.4). */
+  gate(): "ok" | "reconnecting" | "card" {
+    if (this.ended || this.disposed) return "ok";
+    if (!this.client.connected) return "reconnecting";
+    for (const info of hostCards.values()) if (info.session === this) return "card";
+    return "ok";
   }
 
   /** Attach the tailer as soon as Claude has written its session file (it can be late: no clock ends the wait). */
@@ -471,6 +550,11 @@ export class SdkSession {
     return this.runs.find((r) => !r.settled && r.msgIds.has(msg));
   }
 
+  /** An open run that is not a continuation: the host is working for a message of ours. */
+  hasRegularOpenRun(): boolean {
+    return this.runs.some((r) => !r.settled && !r.continuation);
+  }
+
   /** The run a new message folds into: the newest open one. */
   currentRun(): RunEntry | undefined {
     for (let i = this.runs.length - 1; i >= 0; i -= 1) if (!this.runs[i]!.settled) return this.runs[i];
@@ -481,7 +565,19 @@ export class SdkSession {
 
   /** Send a message to the agent (`prompt` carries the queued_inputs id as the SDK uuid, P10). */
   async sendPrompt(a: { msg: string; text: string; priority?: "now" | "next" | "later"; images?: string[] }): Promise<void> {
-    await this.send("prompt", { msg: a.msg, text: a.text, ...(a.priority ? { priority: a.priority } : {}), ...(a.images ? { images: a.images } : {}) }, `prompt-${a.msg}`);
+    // A command stays pending through a lost connection: bounded, so a message never holds a task's start claim forever.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bound = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("the agent host did not answer in time")), sendTimeoutMs);
+    });
+    try {
+      await Promise.race([
+        this.send("prompt", { msg: a.msg, text: a.text, ...(a.priority ? { priority: a.priority } : {}), ...(a.images ? { images: a.images } : {}) }, `prompt-${a.msg}`),
+        bound,
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   /** Stop (P19): `stop` asks the host to interrupt, stop the background tasks and end the session; unread ids come back in the `sdk stop` event. */
@@ -507,9 +603,16 @@ export class SdkSession {
   async stopAndConfirm(timeoutMs = 5000): Promise<void> {
     for (const r of this.runs) r.stopRequested = true;
     if (!this.ended) {
-      if (this.client.connected) await this.send("stop", {}, `stop-${this.hostId}`).catch(() => undefined);
-      const timer = new Promise<"timeout">((r) => setTimeout(() => r("timeout"), timeoutMs));
+      // A host that cannot be reached cannot confirm anything: it is ended by force at once (§7.2, never more than 5 s).
+      const reachable = this.client.connected;
+      // Not awaited: a command stays pending through a lost connection, and the wait below is the bound.
+      if (reachable) void this.send("stop", {}, `stop-${this.hostId}`).catch(() => undefined);
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const timer = new Promise<"timeout">((r) => {
+        timeout = setTimeout(() => r("timeout"), reachable ? timeoutMs : 0);
+      });
       const outcome = await Promise.race([this.exited.then(() => "exited" as const), timer]);
+      clearTimeout(timeout);
       if (outcome === "timeout") {
         await stopHost(dataDir, this.hostId, { force: true }).catch(() => undefined);
         await this.onGone();
@@ -589,7 +692,13 @@ export class SdkSession {
   private onSdk(ev: ClaudeControlEvent): void {
     switch (ev.ev) {
       case "limit":
-        this.limitRejected = ev.status === "rejected" ? `usage limit (${ev.rateLimitType ?? "limit"})` : null;
+        if (ev.status === "rejected") {
+          this.limitRejected = `usage limit (${ev.rateLimitType ?? "limit"})`;
+          this.limitSignal = { resetAtMs: typeof ev.resetsAt === "number" ? (ev.resetsAt < 1e12 ? ev.resetsAt * 1000 : ev.resetsAt) : null, type: ev.rateLimitType ?? null };
+        } else {
+          this.limitRejected = null;
+          this.limitSignal = null;
+        }
         return;
       case "tasks":
         this.tasksNow = ev.tasks.map((t) => ({ taskId: t.taskId, description: t.description }));
@@ -681,6 +790,8 @@ export class SdkSession {
     hostCards.delete(cardId);
     if (info.kind === "question") resolveScrapedAskQuestions(cardId);
     else if (findTmuxPromptById(cardId)) answerTmuxPrompt(cardId, { key: "__external__" });
+    // A message that waited for the card goes now (§7.4).
+    this.kick();
   }
 
   // -- the end of a turn (§3.4) ---------------------------------------------------------------------------------------
@@ -691,7 +802,7 @@ export class SdkSession {
       if (replay) await drainUntil(this.tailer, r.at).catch(() => undefined);
       else await drainForTurnEnd(this.tailer).catch(() => undefined);
     };
-    // 1. The run this turn belongs to: by the ids it read.
+    // 1. The run this turn belongs to (§3.4 rules 1 and 2): by the ids it read.
     const rows = (await Promise.all(r.uuids.map((u) => queuedInputs.get(u).catch(() => null)))).filter((x) => x !== null && x !== undefined);
     let run = this.runs.find((x) => !x.settled && r.uuids.some((u) => x.msgIds.has(u)));
     if (!run && rows.length > 0) {
@@ -701,15 +812,27 @@ export class SdkSession {
       if (!run) return;
     }
     if (!run) {
-      // A turn with none of our ids (a finished background task, a wake-up) settles the continuation run the
-      // transcript opened: reading its lines is what opens it.
       await drain();
-      run = this.runs.find((x) => !x.settled && x.continuation);
+      if (r.uuids.length === 0 && r.origin !== "task-notification") {
+        // Rule 2: a turn that read none of our messages and did not come from a finished background task ends the
+        // OLDEST open run of ours; only a notification-origin turn (or ids that are not ours) belongs to a run the
+        // transcript opened.
+        run = this.runs.find((x) => !x.settled && !x.continuation) ?? this.runs.find((x) => !x.settled && x.continuation);
+      } else {
+        // A finished background task, a wake-up: the continuation run the transcript opened (reading its lines opens it).
+        run = this.runs.find((x) => !x.settled && x.continuation);
+      }
       if (!run) return;
     } else {
       await drain();
     }
-    // 2. A message folded into the run that Claude has not read keeps the run open (rule 4): it starts its own turn.
+    // 2. Rule 3 comes before rule 4: a stopped run ends cancelled now, whatever it still holds unread.
+    if (run.stopRequested) {
+      for (const u of r.uuids) await markDelivered(u, run.runId).catch(() => undefined);
+      await this.finishStopped(run);
+      return;
+    }
+    // 3. A message folded into the run that Claude has not read keeps the run open (rule 4): it starts its own turn.
     for (const m of run.msgIds) {
       if (r.uuids.includes(m)) continue;
       if (!(await hasRead(this.tailer, m).catch(() => false))) {
@@ -718,12 +841,20 @@ export class SdkSession {
       }
     }
     for (const m of new Set([...r.uuids, ...run.msgIds])) await markDelivered(m, run.runId).catch(() => undefined);
-    if (run.stopRequested) {
-      await this.finishStopped(run);
-      return;
-    }
     if (!r.ok) {
-      const text = r.error ?? "the turn failed";
+      let text = r.error ?? "the turn failed";
+      if (this.limitRejected) {
+        // The host reported a rejected rate limit: the structured signal the account switch reads, whatever the text says.
+        const l = this.limitSignal;
+        run.onChunk(
+          "status",
+          `${HARNESS_LIMIT_STATUS_PREFIX}${JSON.stringify({ reason: "quota", resetAtMs: l?.resetAtMs ?? null, message: text.slice(0, 300), source: "claude-api-error" })}`,
+        );
+      } else if (this.authError && !text.includes(this.authError)) {
+        text = r.error ? `${text} — ${this.authError}` : this.authError;
+      }
+      this.limitRejected = null;
+      this.limitSignal = null;
       run.onChunk("status", `${CLAUDE_API_ERROR_STATUS_PREFIX}${text}`);
       await this.settleRun(run, 1);
       return;
@@ -761,8 +892,11 @@ export class SdkSession {
   private async settleMessages(runId: string, ids: readonly string[]): Promise<void> {
     for (const id of ids) {
       if (await hasRead(this.tailer, id).catch(() => false)) await markDelivered(id, runId).catch(() => undefined);
+      else await requeue(id).catch(() => undefined); // not read: waiting again, so it can go to the tray
     }
-    await moveToTray(this.taskId, { hostMayRead: false }).catch((e: unknown) => console.warn(`[claude-sdk-driver] moving unread messages to the tray failed:`, e));
+    // While the host is alive it may still read the queue: only what waits moves (every unread message was put back
+    // to waiting above). Once the host has ended nothing can deliver, so everything left moves.
+    await moveToTray(this.taskId, { hostMayRead: !this.ended }).catch((e: unknown) => console.warn(`[claude-sdk-driver] moving unread messages to the tray failed:`, e));
   }
 
   private removeRun(run: RunEntry): void {
@@ -837,6 +971,9 @@ export class SdkSession {
       for (const run of [...this.runs]) {
         if (run.stopRequested) {
           await this.finishStopped(run);
+        } else if (await this.resendIfUnread(run)) {
+          // §3.3 row 6 / rule 7: the host died before Claude read the message: the same run starts again, once.
+          continue;
         } else if (run.bootReplay && run.onOrphan) {
           // §3.3 row 8: replayed, nothing ended the run in the log: the run is orphaned, not failed.
           run.settled = true;
@@ -913,9 +1050,31 @@ export class SdkSession {
     if (sessions.get(this.taskId) === this) sessions.delete(this.taskId);
   }
 
+  /**
+   * Drop a run's handle without settling it and end the host by force: the host did not answer, so it is not trusted
+   * with the conversation any more (a new host resumes it). The run row stays `running`: the caller starts it again.
+   */
+  async abandonRun(run: RunEntry): Promise<void> {
+    run.settled = true;
+    this.removeRun(run);
+    await stopHost(dataDir, this.hostId, { force: true }).catch(() => undefined);
+    await endHostLeftovers(dataDir, this.hostId).catch(() => undefined);
+    if (this.runs.length === 0) {
+      this.markEnded();
+      this.disposeWithoutStopping();
+      void cleanupHostFilesWhenDead(this.hostId, { withTask: false, waitMs: 30_000 });
+    }
+  }
+
   /** Whether the host can take a message now: a live connection to a host that has not ended. */
   get usable(): boolean {
-    return !this.ended && !this.disposed;
+    return !this.ended && !this.disposed && this.client.connected;
+  }
+
+  /** Test seam: handle a record as if the host had written it. */
+  __injectRecordForTest(r: HostRecord): Promise<void> {
+    this.chain = this.chain.then(() => this.handle(r)).catch((e: unknown) => console.warn(`[claude-sdk-driver] handling an injected record failed:`, e));
+    return this.chain;
   }
 }
 
@@ -998,6 +1157,20 @@ export function liveSdkSession(taskId: string): SdkSession | null {
   return s && s.usable ? s : null;
 }
 
+/**
+ * What holds a message of this task back (§7.4): "reconnecting" (the host can't be told apart from gone: the message
+ * stays in the queue), "card" (a question, permission or plan is open: the message waits for the answer), or "ok".
+ */
+export function sdkSendGate(taskId: string): "ok" | "reconnecting" | "card" {
+  return sessions.get(taskId)?.gate() ?? "ok";
+}
+
+/** Whether a session exists for the task and its host has not ended (connected or not). */
+export function sdkSessionOpen(taskId: string): boolean {
+  const s = sessions.get(taskId);
+  return !!s && !s.ended && !s.disposed;
+}
+
 /** The task's open run, if a live host serves one: where a message folds. */
 export function openSdkRunOf(taskId: string): string | null {
   return liveSdkSession(taskId)?.currentRun()?.runId ?? null;
@@ -1021,24 +1194,29 @@ export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: str
 /**
  * A new run on the host that is already serving the task (idle between turns): the run's handle, and `deliver`, which
  * sends the message once the caller has registered the run. Null when no usable host is there, or it is busy.
+ *
+ * A `deliver` that throws keeps the message id on the run: the host may have taken it (a command can be answered after
+ * the wait ran out), and rule 7 needs the id to send it again if the agent ends before reading it. The caller either
+ * lets that happen or calls `abandon`, which ends the host (it can no longer be trusted) and drops the run's handle
+ * without settling, so the caller can start the same run on a new host.
  */
 export function startRunOnLiveHost(
   taskId: string,
   a: { runId: string; msg: string; text: string; onChunk: ChunkHandler; images?: string[] },
-): { agent: SdkAgent; hostId: string; deliver: () => Promise<void> } | null {
+): { agent: SdkAgent; hostId: string; deliver: () => Promise<void>; abandon: () => Promise<void> } | null {
   const s = liveSdkSession(taskId);
-  if (!s || s.currentRun()) return null;
+  // A continuation run the transcript opened is no reason to start another host: this run waits behind it on the same host
+  // (the host's `turn` for the continuation carries the task-notification origin, which settles the continuation, not this run).
+  if (!s || s.hasRegularOpenRun()) return null;
   const { agent, entry } = s.addRun({ runId: a.runId, onChunk: a.onChunk, msgId: a.msg });
   return {
     agent,
     hostId: s.hostId,
     deliver: async () => {
-      try {
-        await s.sendPrompt({ msg: a.msg, text: a.text, images: a.images });
-      } catch (e) {
-        entry.msgIds.delete(a.msg);
-        throw e;
-      }
+      await s.sendPrompt({ msg: a.msg, text: a.text, images: a.images });
+    },
+    abandon: async () => {
+      await s.abandonRun(entry);
     },
   };
 }
@@ -1149,37 +1327,56 @@ export async function sdkHostsOfTask(taskId: string): Promise<string[]> {
 
 // -- stop, delete, archive (§7.2) -------------------------------------------------------------------------------------
 
+const cleaning = new Map<string, Promise<boolean>>();
+
 /**
  * P18: delete a host's files once its process is gone. `cleanupHostFiles` refuses while the host is alive (a host
- * that has just written `exit` is, for a moment), so this asks again until the host is gone or `waitMs` is over.
+ * that has just written `exit` is, for a moment), so this asks again until the host is gone or `waitMs` is over. One
+ * loop per host: a second caller joins the first (and a task delete, which says the runs need not have settled, is
+ * never held to the weaker answer of a loop started earlier).
  */
-export async function cleanupHostFilesWhenDead(hostId: string, opts: { withTask: boolean; waitMs: number }): Promise<boolean> {
-  const end = Date.now() + opts.waitMs;
-  for (;;) {
-    const r = await cleanupHostFiles(dataDir, hostId, { allRunsSettled: true, withTask: opts.withTask }).catch(() => null);
-    if (r?.kind === "deleted") return true;
-    if (r === null || r.reason === "runs-open" || Date.now() >= end) return false;
-    await new Promise((res) => setTimeout(res, 100));
-  }
+export function cleanupHostFilesWhenDead(hostId: string, opts: { withTask: boolean; waitMs: number; allRunsSettled?: boolean }): Promise<boolean> {
+  const existing = cleaning.get(hostId);
+  if (existing && !opts.withTask) return existing;
+  const self: { p?: Promise<boolean> } = {};
+  const run = (async (): Promise<boolean> => {
+    const end = Date.now() + opts.waitMs;
+    try {
+      for (;;) {
+        const r = await cleanupHostFiles(dataDir, hostId, { allRunsSettled: opts.allRunsSettled ?? true, withTask: opts.withTask }).catch(() => null);
+        if (r?.kind === "deleted") return true;
+        if (r === null || r.reason === "runs-open" || Date.now() >= end) return false;
+        await new Promise((res) => setTimeout(res, 100));
+      }
+    } finally {
+      if (cleaning.get(hostId) === self.p) cleaning.delete(hostId);
+    }
+  })();
+  self.p = run;
+  cleaning.set(hostId, run);
+  return run;
 }
 
 /**
- * End every host of a task and confirm it (5 s, then by force) before the caller removes the worktree; delete the
- * files with the task. Used by delete and archive; Stop uses `SpawnedAgent.kill`.
+ * End every host of a task and confirm it before the caller removes the worktree (§7.2: never more than 5 s); the
+ * files go with the task. Used by delete and archive; Stop uses `SpawnedAgent.kill`. A host that cannot be reached
+ * (no connection) is not asked: it is ended by force at once.
  */
 export async function stopSdkTask(taskId: string, opts: { withTask: boolean }): Promise<void> {
   const s = sessions.get(taskId);
   if (s) {
-    await s.stopAndConfirm();
+    await s.stopAndConfirm(5000);
     s.disposeWithoutStopping();
   }
+  const taskRuns = await runs.listForTask(taskId).catch(() => [] as Awaited<ReturnType<typeof runs.listForTask>>);
   for (const id of await sdkHostsOfTask(taskId).catch(() => [] as string[])) {
     const res = await stopHost(dataDir, id, { force: false, exitWaitMs: 5000 }).catch(() => null);
     if (res && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
     await endHostLeftovers(dataDir, id).catch(() => undefined);
-    await cleanupHostFilesWhenDead(id, { withTask: opts.withTask, waitMs: 5000 });
+    // A delete takes the files with the task; an archive keeps them only while a run served by this host is still open.
+    const open = taskRuns.some((r) => (r as { hostId?: string | null }).hostId === id && r.status === "running");
+    await cleanupHostFilesWhenDead(id, { withTask: opts.withTask, allRunsSettled: opts.withTask || !open, waitMs: 5000 });
   }
-  // A host this session knew whose state file is already gone (it exited and was cleaned): nothing more to end.
 }
 
 // -- answering a card (the routes in server.ts) -----------------------------------------------------------------------
@@ -1210,7 +1407,7 @@ export async function answerHostPrompt(cardId: string, a: { key?: string; reject
   if (!info || info.kind === "question") return null;
   let value: ClaudeAnswer | undefined;
   if (a.reject) value = info.kind === "elicitation" ? { action: "cancel" } : { decision: "deny", message: CLAUDE_REJECT_MESSAGE };
-  else if (a.key !== undefined) value = info.keys[a.key];
+  else if (a.key !== undefined && Object.hasOwn(info.keys, a.key)) value = info.keys[a.key];
   if (!value) return { ok: false, status: 400, error: "that is not one of the card's choices" };
   return sendAnswer(info, value);
 }

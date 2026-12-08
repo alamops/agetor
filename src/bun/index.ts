@@ -32,6 +32,7 @@ import {
   reconcileHarnessFailover,
   reconcileOrphans,
   reconcilePendingHarnessSwaps,
+  releaseBootLimitSettlements,
   rearmFxAutoResumes,
   sweepArchivedTeardowns,
   reapIdleSessions,
@@ -650,6 +651,8 @@ startPeriodicDiscovery();
 
 // The boot restore above is done: let the routes through (boot-gate.ts).
 markBootReady();
+// A usage limit the boot replay of an agent host's log found: its account switch runs now, not before the routes opened.
+releaseBootLimitSettlements();
 
 // The Companion gateway (docs/architecture/remote-gateway.md): composed once the routes are up, in whichever core owns the port. With the
 // Companion compiled out this is a no-op that never touches the key helper. It stops in the quit sequence below.

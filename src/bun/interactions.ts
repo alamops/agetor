@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 // and a failure is logged, never thrown into a registration or an answer.
 import { insertCursorAsk, op, resolveCursorAsk, runs, tasks } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
+import { cursorToolLineUuid } from "./cursor-events.ts";
 import { joinAnswerNote } from "../shared/answer-note.ts";
 import { questionText } from "../shared/cursor-ask.ts";
 import { noteDecorationChanged } from "./task-decoration-rev.ts";
@@ -494,7 +495,7 @@ let emitRunEvent: RunEventEmitter = () => { /* installed by the orchestrator */ 
  * The live child usually sends this as `tool_call_update` `completed`.
  * Cancel (Stop, archive, delete) and a fake answer have no such update,
  * so the block would stay forced open. A second write for the same tool
- * id is a no-op (`INSERT OR IGNORE` on `tool_call:<id>:completed`). A
+ * id is a no-op (`INSERT OR IGNORE` on `tool_call:<run>:<id>:completed`). A
  * missing run row is ignored: the card still resolves.
  */
 export function recordCursorAskToolResult(args: {
@@ -509,7 +510,8 @@ export function recordCursorAskToolResult(args: {
     content: args.content,
     isError: false,
   });
-  const lineUuid = `tool_call:${args.toolCallId}:completed`;
+  // The id the cursor driver writes for the same call's result: the second write is a no-op.
+  const lineUuid = cursorToolLineUuid(args.runId, args.toolCallId, "completed");
   // Fire-and-forget by design: callers are sync (cancelPendingForTask, a route
   // that does not need the row). `appendAndEmit` keeps this run's live sends in
   // id order; a missing run row (insert throws) is ignored like before.

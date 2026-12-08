@@ -378,16 +378,20 @@ import {
   beginSdkAgent,
   foldIntoSdkRun,
   hasSdkSession,
+  holdSdkBegins,
   liveSdkSession,
   openSdkRunOf,
+  releaseSdkBegins,
   sdkDriverEnabled,
   sdkHostIdOfTask,
+  sdkSendGate,
+  sdkSessionOpen,
   setSdkDriverHooks,
   startRunOnLiveHost,
   stopSdkTask,
 } from "./claude-sdk-driver.ts";
 import { endHostLeftovers, listHosts, readHostState, stopHost, cleanupHostFiles, hostLiveness } from "./host/registry.ts";
-import { claimForRun, enqueueMessage, listForTask, moveToTray, requeue, startRunForMessage } from "./queued-inputs.ts";
+import { claimForRun, enqueueMessage, listForTask, moveToTray, removeQueued, requeue, startRunForMessage } from "./queued-inputs.ts";
 import type { RunStartWrite } from "./db-core/ops/orchestrator-ops.ts";
 import { CLAUDE_AUTO_TRUST_PREF, isClaudeAutoTrustOn } from "../shared/claude-auto-trust.ts";
 import type { AutoTrustDirectory } from "./claude-prompt-screens.ts";
@@ -1661,6 +1665,9 @@ export async function reconcileOrphans(): Promise<number> {
   const staleTasks = await op("orchestrator.getTasks", [stale.map((row) => row.task_id)]);
   const staleHarnesses = await op("orchestrator.resolveHarnesses", [stale.map((row) => row.agent)]);
 
+  // Every run of a host's task is added to its session before the first replay starts (N5).
+  holdSdkBegins();
+  const hostTaskIds = new Set<string>();
   for (const [index, row] of stale.entries()) {
     const task = staleTasks[index] ?? null;
     const prevColumn: ColumnId | null = task?.column ?? null;
@@ -1682,6 +1689,7 @@ export async function reconcileOrphans(): Promise<number> {
       }
       if (handled) {
         reattachedTaskIds.add(row.task_id);
+        hostTaskIds.add(row.task_id);
         const id = sdkHostIdOfTask(row.task_id);
         if (id) claimedHosts.add(id);
         continue;
@@ -1903,15 +1911,23 @@ export async function reconcileOrphans(): Promise<number> {
   }
 
   // §3.3 second pass: the host files no running run claimed.
-  if (sdkDriverEnabled() || hostRows.size > 0) await reconcileSdkHostFiles(claimedHosts);
+  try {
+    if (sdkDriverEnabled() || hostRows.size > 0) await reconcileSdkHostFiles(claimedHosts);
+  } finally {
+    releaseSdkBegins(); // the replays start now, every run registered
+  }
 
   // Deliberately NO straggler sweep here. Sessions live on the shared default
   // tmux socket, so enumerating + killing every un-reattached `agetor-*`
   // session would reap a sibling instance's (dev vs release DB) or a test
   // run's live sessions. We reattach what we can, orphan the rest in the DB,
   // and leave any unaccounted-for session alive.
-  if (reattachedTaskIds.size > 0) {
-    console.log(`[agetor] reattached to ${reattachedTaskIds.size} live tmux session(s)`);
+  const tmuxReattached = reattachedTaskIds.size - hostTaskIds.size;
+  if (tmuxReattached > 0) {
+    console.log(`[agetor] reattached to ${tmuxReattached} live tmux session(s)`);
+  }
+  if (hostTaskIds.size > 0) {
+    console.log(`[agetor] reconnected to the agent host of ${hostTaskIds.size} task(s)`);
   }
   if (orphaned.length > 0) {
     console.log(`[agetor] orphaned ${orphaned.length} run(s) with no recoverable session`);
@@ -6179,6 +6195,13 @@ async function handleHarnessLimitSettlement(args: {
 }): Promise<HarnessLimitSettlementOutcome> {
   const { task, runId, signal } = args;
   const taskId = task.id;
+  if (bootLimitHold.has(runId)) {
+    // A limit the boot replay of an agent host's log found (§3.3): the run settles with the limit recorded, and the
+    // account switch waits for `releaseBootLimitSettlements` (right after `markBootReady()`), so no route waits on it.
+    deferredLimitSettlements.set(taskId, { runId, signal });
+    await saveStatusLineQuietly(runId, taskId, `account limit reached (${limitReasonText(signal.reason)}) — switching once agetor is ready`);
+    return "handled";
+  }
   if (startingTaskIds.has(taskId)) {
     if (swapWindowTaskIds.has(taskId) || bootSwapClaims.has(taskId)) {
       // The claim is this task's own swap window or boot swap claim: a
@@ -16710,6 +16733,27 @@ async function dropSession(taskId: string, opts?: { skipIfAttached?: boolean }):
   return dropTmuxSession(taskId, opts);
 }
 
+/** Test seam: take the task's start claim (as a start in flight would); the returned function gives it back. */
+export function __holdStartClaimForTest(taskId: string): () => Promise<void> {
+  startingTaskIds.add(taskId);
+  return () => releaseStartingClaim(taskId);
+}
+
+/** Runs the boot replay of an agent host registered: a limit they find waits for `releaseBootLimitSettlements`. */
+const bootLimitHold = new Set<string>();
+
+/**
+ * Called right after `markBootReady()`: the account switches of limits found while the boot replayed the hosts' logs
+ * run now (the replayed runs themselves settled first, with the limit recorded). A run that found no limit is let go.
+ */
+export function releaseBootLimitSettlements(): void {
+  const held = new Set(bootLimitHold);
+  bootLimitHold.clear();
+  for (const [taskId, deferred] of [...deferredLimitSettlements]) {
+    if (held.has(deferred.runId)) runDeferredLimitSettlement(taskId);
+  }
+}
+
 /** Hooks a later task wires: the folder-trust card for a run whose host waits for the user's answer (§3.3 row 2). */
 export const sdkBootHooks: { onAwaitingTrust: (info: { taskId: string; runId: string; hostId: string }) => void } = {
   onAwaitingTrust: () => {},
@@ -16721,7 +16765,10 @@ setSdkDriverHooks({
     const task = await tasks.get(taskId);
     const message = await queuedInputs.get(messageId);
     if (!task || !message) return false;
-    return relaunchSdkRun(task, runId, message.id, message.expanded);
+    return relaunchSdkRun(task, runId, message.id, message.expanded, { claimed: false });
+  },
+  queueMayDrain: (taskId) => {
+    void pumpSdkQueue(taskId).catch((err: unknown) => console.warn(`[agetor] sending the messages that waited for task ${taskId} failed:`, err));
   },
 });
 
@@ -16755,7 +16802,23 @@ async function sdkStartRunForPrompt(
  * Start a run that already has its row (boot row 6, rule 7, a run whose host vanished) through a new host with the
  * same message id. The message's launch count is stored before the launch; a second failure is not retried.
  */
-async function relaunchSdkRun(task: Task, runId: string, messageId: string, text: string): Promise<boolean> {
+async function relaunchSdkRun(task: Task, runId: string, messageId: string, text: string, opts: { claimed: boolean } = { claimed: true }): Promise<boolean> {
+  const taskId = task.id;
+  if (!opts.claimed) {
+    // The start claim is the task's: wait (bounded) for a start that holds it, then take it for the launch.
+    const end = Date.now() + 5000;
+    while (startingTaskIds.has(taskId) && Date.now() < end) await new Promise((r) => setTimeout(r, 25));
+    if (startingTaskIds.has(taskId)) return false;
+    startingTaskIds.add(taskId);
+  }
+  try {
+    return await relaunchSdkRunInClaim(task, runId, messageId, text);
+  } finally {
+    if (!opts.claimed) await releaseStartingClaim(taskId);
+  }
+}
+
+async function relaunchSdkRunInClaim(task: Task, runId: string, messageId: string, text: string): Promise<boolean> {
   const taskId = task.id;
   const harness = await resolveHarness(task.agent);
   if (!harness) return false;
@@ -16788,10 +16851,23 @@ async function relaunchSdkRun(task: Task, runId: string, messageId: string, text
   return true;
 }
 
+/** A run that could not be started (the host did not take its message and a second start was not allowed): failed, the message in the tray. */
+async function failSdkRunStart(task: Task, runId: string, message: string): Promise<void> {
+  const wasCurrentRun = (await tasks.get(task.id))?.runId === runId;
+  await runs.update(runId, { status: "failed", endedAt: Date.now(), exitCode: -1 });
+  await saveStatusLineQuietly(runId, task.id, `failed to start agent: ${message}`);
+  await tasks.update(task.id, { column: "ready", runId: null });
+  await moveToTray(task.id, { hostMayRead: false }).catch(() => undefined);
+  active.delete(runId);
+  if (wasCurrentRun) await emitGlobal({ kind: "run-status", taskId: task.id, runId, status: "failed", ts: Date.now() });
+}
+
 /**
- * A follow-up on a task an agent host serves (§3.2, §3.4). The message is saved first. Working: it folds into the
- * run (the host passes it to Claude, which reads it at its next step). Idle with the host alive: a new run on the
- * same host. Host ended (idle, stopped): a new host resumes the conversation.
+ * A follow-up on a task an agent host serves (§3.2, §3.4, §7.4). The message is saved first, then the queue is sent in
+ * order: working, it folds into the run (the host passes it to Claude, which reads it at its next step); idle with the
+ * host alive, a new run on the same host; host ended (idle, stopped), a new host resumes the conversation. While the
+ * connection to the host is down, or a question, permission or plan card is open, the message stays in the queue (it
+ * is accepted: `pending`) and goes when the session can take it.
  */
 async function sendSdkTurn(
   taskId: string,
@@ -16807,34 +16883,87 @@ async function sendSdkTurn(
   const refusal = claudeSendRefusal(task, onlyIfIdle);
   if (refusal) return refusal;
   const workingRunId = openSdkRunOf(taskId);
-  if (onlyIfIdle && (workingRunId !== null || anyRunOfTaskLiveFrom(taskId, snap))) {
+  if (onlyIfIdle && (workingRunId !== null || sdkSendGate(taskId) !== "ok" || anyRunOfTaskLiveFrom(taskId, snap))) {
     return { runId: task.runId ?? "", delivered: false, busy: true };
   }
   const harness = await resolveHarness(task.agent);
   const row = await enqueueMessage({ taskId, harnessId: harness?.id ?? null, source: "turn", raw: rawLine ?? line, expanded: line });
   if (!row) return { runId: task.runId ?? "", delivered: false, withheld: false, reason: "the task no longer exists" };
+  return (await pumpSdkQueue(taskId, row.id)) ?? { runId: task.runId ?? "", delivered: true, pending: true };
+}
 
-  // Working: fold. The messages waiting go to the host in queue order, ours last.
+const sdkPumps = new Map<string, Promise<unknown>>();
+
+/** One pump per task at a time: the queue is sent in order. `ourId` is the message the caller is waiting on. */
+function pumpSdkQueue(taskId: string, ourId?: string): Promise<ClaudeTurnResult | null> {
+  const prev = sdkPumps.get(taskId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(() => pumpSdkQueueOnce(taskId, ourId));
+  const tail = next.catch(() => undefined);
+  sdkPumps.set(taskId, tail);
+  void tail.then(() => {
+    if (sdkPumps.get(taskId) === tail) sdkPumps.delete(taskId);
+  });
+  return next;
+}
+
+async function pumpSdkQueueOnce(taskId: string, ourId?: string): Promise<ClaudeTurnResult | null> {
+  let result: ClaudeTurnResult | null = null;
+  for (let turns = 0; turns < 50; turns += 1) {
+    if (deletingTaskIds.has(taskId)) break;
+    const task = await tasks.get(taskId);
+    if (!task || task.archivedAt != null) break;
+    const head = (await listForTask(taskId)).find((m) => m.state === "queued" && m.source === "turn");
+    if (!head) break;
+    // §7.4: the connection is down (can't tell from gone: the message stays) or a card is open (it waits for the answer).
+    if (sdkSendGate(taskId) !== "ok") break;
+    const outcome = await dispatchSdkHead(task, head);
+    if (outcome === "again") continue;
+    if (outcome === "held") break;
+    if (head.id === ourId) result = outcome;
+    if (!outcome.delivered) {
+      // Refused: our own message is taken back (a retry must not send it twice); someone else's waits.
+      if (head.id === ourId) await removeQueued(head.id).catch(() => undefined);
+      break;
+    }
+    if ("pending" in outcome && outcome.pending) break; // a new host is starting: the rest goes when it connects
+  }
+  if (ourId !== undefined && result === null) {
+    const now = await queuedInputs.get(ourId).catch(() => null);
+    const runId = (await tasks.get(taskId))?.runId ?? "";
+    if (!now) return { runId, delivered: false, withheld: false, reason: "the task no longer exists" };
+    return { runId, delivered: true, pending: true };
+  }
+  return result;
+}
+
+/** Send the message at the head of the queue (state `queued`). `held`: it stays; `again`: look at the queue again. */
+async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listForTask>>[number]): Promise<ClaudeTurnResult | "held" | "again"> {
+  const taskId = task.id;
+  const line = head.expanded;
+  // Working: fold. The messages waiting go to the host in queue order.
   const foldRunId = openSdkRunOf(taskId);
   if (foldRunId !== null) {
-    for (;;) {
-      const next = await claimForRun(taskId, foldRunId, { sources: ["turn"] });
-      if (!next) break;
-      try {
-        const folded = await foldIntoSdkRun(taskId, { msg: next.id, text: next.expanded });
-        if (!folded) throw new Error("the run ended");
-      } catch (err) {
-        await requeue(next.id, { front: true }).catch(() => undefined);
-        return { runId: foldRunId, delivered: false, withheld: false, reason: `the agent host did not take the message: ${err instanceof Error ? err.message : String(err)}` };
-      }
-      if (next.id === row.id) break;
+    const next = await claimForRun(taskId, foldRunId, { sources: ["turn"] });
+    if (!next) return "again";
+    let folded: { runId: string } | null = null;
+    try {
+      folded = await foldIntoSdkRun(taskId, { msg: next.id, text: next.expanded });
+    } catch (err) {
+      // The host did not answer in time: the message waits (it may have taken it: its id is the command id, so a
+      // second send is the same command).
+      console.warn(`[agetor] the agent host did not take message ${next.id}:`, err);
+      await requeue(next.id, { front: true }).catch(() => undefined);
+      return "held";
     }
-    await saveAndEmit({ runId: foldRunId, taskId, stream: "user", data: normalizeUserText(line) });
-    return { runId: foldRunId, delivered: true };
+    if (!folded) {
+      await requeue(next.id, { front: true }).catch(() => undefined); // the run ended meanwhile
+      return "again";
+    }
+    await saveAndEmit({ runId: folded.runId, taskId, stream: "user", data: normalizeUserText(next.expanded) });
+    return { runId: folded.runId, delivered: true };
   }
 
   if (startingTaskIds.has(taskId)) {
-    await requeue(row.id).catch(() => undefined);
     return { runId: task.runId ?? "", delivered: false, withheld: false, reason: "another message is already starting a new turn for this task — try again in a moment" };
   }
   startingTaskIds.add(taskId);
@@ -16842,60 +16971,77 @@ async function sendSdkTurn(
   // Idle, host alive: a new run on the same host.
   if (liveSdkSession(taskId)) {
     try {
-      const newRunId = randomUUID();
-      const now = Date.now();
-      const inherited = await lastSessionIdForTask(task, "claude_session_id");
-      const started = await startRunForMessage(row.id, {
-        taskId,
-        taskPatch: { column: "running", runId: newRunId },
-        run: {
-          id: newRunId,
-          taskId,
-          agent: task.agent,
-          status: "running",
-          startedAt: now,
-          endedAt: null,
-          exitCode: null,
-          tmuxSession: null,
-          claudeSessionId: inherited,
-          codexSessionId: null,
-          cursorSessionId: null,
-          geminiSessionId: null,
-          fxSessionId: null,
-          antigravitySessionId: null,
-        },
-      });
-      if (!started.started) return { runId: task.runId ?? "", delivered: false, withheld: false, reason: `the message could not start a run (${started.reason})` };
-      adoptPendingTaskCancel(taskId, newRunId);
-      if (task.column !== "running") {
-        await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: task.column, ts: now });
-      }
-      const kind: AgentKind = harness?.kind ?? "claude-code";
-      const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
-      onChunk("user", normalizeUserText(line));
-      const live = startRunOnLiveHost(taskId, { runId: newRunId, msg: row.id, text: line, onChunk });
-      if (!live) {
-        // The host went away in between: the same run starts through a new host.
-        await relaunchSdkRun(task, newRunId, row.id, line);
-        return { runId: newRunId, delivered: true };
-      }
-      await runs.setHostId(newRunId, live.hostId);
-      registerActiveRun(newRunId, taskId, task, live.agent);
-      attachDoneHandler(newRunId, taskId, live.agent);
-      try {
-        await live.deliver();
-      } catch (err) {
-        console.warn(`[agetor] the agent host did not take the message of run ${newRunId}:`, err);
-      }
-      return { runId: newRunId, delivered: true };
+      return await startRunOnLiveSdkHost(task, head);
     } finally {
       await releaseStartingClaim(taskId);
     }
   }
 
   // The host ended: a new host resumes the conversation. `spawnResumedSession` releases the claim.
-  const { runId, pending } = await spawnResumedSession(task, taskId, line, row.id);
+  const { runId, pending } = await spawnResumedSession(task, taskId, line, head.id);
   return { runId, delivered: true, ...(pending ? { pending: true as const } : {}) };
+}
+
+async function startRunOnLiveSdkHost(task: Task, row: { id: string; expanded: string }): Promise<ClaudeTurnResult> {
+  const taskId = task.id;
+  const line = row.expanded;
+  const harness = await resolveHarness(task.agent);
+  const newRunId = randomUUID();
+  const now = Date.now();
+  const inherited = await lastSessionIdForTask(task, "claude_session_id");
+  const started = await startRunForMessage(row.id, {
+    taskId,
+    taskPatch: { column: "running", runId: newRunId },
+    run: {
+      id: newRunId,
+      taskId,
+      agent: task.agent,
+      status: "running",
+      startedAt: now,
+      endedAt: null,
+      exitCode: null,
+      tmuxSession: null,
+      claudeSessionId: inherited,
+      codexSessionId: null,
+      cursorSessionId: null,
+      geminiSessionId: null,
+      fxSessionId: null,
+      antigravitySessionId: null,
+    },
+  });
+  if (!started.started) return { runId: task.runId ?? "", delivered: false, withheld: false, reason: `the message could not start a run (${started.reason})` };
+  adoptPendingTaskCancel(taskId, newRunId);
+  if (task.column !== "running") {
+    await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: task.column, ts: now });
+  }
+  const kind: AgentKind = harness?.kind ?? "claude-code";
+  const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
+  onChunk("user", normalizeUserText(line));
+  const live = startRunOnLiveHost(taskId, { runId: newRunId, msg: row.id, text: line, onChunk });
+  if (!live) {
+    // The host went away in between: the same run starts through a new host.
+    if (!(await relaunchSdkRun(task, newRunId, row.id, line, { claimed: true }))) {
+      await failSdkRunStart(task, newRunId, "the agent host went away before it took the message");
+      return { runId: newRunId, delivered: false, withheld: false, reason: "the agent host went away before it took the message" };
+    }
+    return { runId: newRunId, delivered: true };
+  }
+  await runs.setHostId(newRunId, live.hostId);
+  registerActiveRun(newRunId, taskId, task, live.agent);
+  attachDoneHandler(newRunId, taskId, live.agent);
+  try {
+    await live.deliver();
+  } catch (err) {
+    console.warn(`[agetor] the agent host did not take the message of run ${newRunId}:`, err);
+    // The host is not trusted with the conversation any more: it ends, and the same run starts again through a new
+    // host with the same message (once: the second failure is the message's, which goes to the tray).
+    await live.abandon();
+    if (await relaunchSdkRun(task, newRunId, row.id, line, { claimed: true })) return { runId: newRunId, delivered: true, pending: true };
+    const reason = `the agent host did not take the message: ${err instanceof Error ? err.message : String(err)}`;
+    await failSdkRunStart(task, newRunId, reason);
+    return { runId: newRunId, delivered: false, withheld: false, reason };
+  }
+  return { runId: newRunId, delivered: true };
 }
 
 /** §3.3 row 8: the host is dead and its log has no end for the run: orphaned, the card to Ready. */
@@ -16934,7 +17080,7 @@ async function bootSdkRun(
   const restart = async (): Promise<boolean> => {
     // Row 6: nothing logged for the message. Start the same run once with the same message.
     if (!first || first.attempts >= 2) return false;
-    return relaunchSdkRun(task, row.id, first.id, first.expanded);
+    return relaunchSdkRun(task, row.id, first.id, first.expanded, { claimed: false });
   };
   if (hostId === null) {
     // The core ended between the run's write and the host's id being recorded: a host this run started, if any, is
@@ -16971,6 +17117,7 @@ async function bootSdkRun(
   if (awaitingTrust) sdkBootHooks.onAwaitingTrust({ taskId: row.task_id, runId: row.id, hostId });
   // Registered in `active` BEFORE the replay starts (attachDoneHandler begins it), so a settle finds its run.
   registerActiveRun(row.id, row.task_id, task, attached.agent);
+  bootLimitHold.add(row.id);
   attachDoneHandler(row.id, row.task_id, attached.agent);
   onChunk("status", attached.liveness.kind === "dead" ? "reading what the agent host logged while agetor was away" : "reconnected to the agent host after agetor restart");
   return true;
@@ -16987,8 +17134,8 @@ async function reconcileSdkHostFiles(claimed: ReadonlySet<string>): Promise<void
     try {
       const st = readHostState(dataDir, h.id);
       if (st.kind !== "ok") {
-        // A log with no state file and no launch file, of a host that is dead: a stray (F25).
-        if (!h.hasState && !h.hasLaunch && h.hasLog && (await hostLiveness(dataDir, h.id)).kind === "dead") {
+        // A log or a launch file (it holds the agent's environment) with no state file, of a host that is dead: a stray (F25).
+        if (!h.hasState && (h.hasLog || h.hasLaunch) && (await hostLiveness(dataDir, h.id)).kind === "dead") {
           await cleanupHostFiles(dataDir, h.id, { allRunsSettled: true, withTask: true });
         }
         continue;

@@ -146,6 +146,20 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Cursor ask result broadcasts the persisted eve
   expectFrameEqualsRow(sent[0]!, matching[0]!);
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("a cancelled Cursor ask and the driver's late tool result for the same call are one row (S12)", async () => {
+  const { taskId, runId } = await settledRun();
+  const { recordCursorAskToolResult } = await import("./interactions.ts");
+  const { cursorToolLineUuid } = await import("./cursor-events.ts");
+  const toolCallId = `ask-${randomUUID()}`;
+  recordCursorAskToolResult({ taskId, runId, toolCallId, content: "cancelled" });
+  await new Promise((r) => setTimeout(r, 100));
+  // The driver's own row for the same call: its id is the cancel row's, so the second write is ignored.
+  const late = await (await import("./db-async.ts")).runs.appendEvent(runId, "tool_result", JSON.stringify({ toolUseId: toolCallId, content: "late", isError: false }), cursorToolLineUuid(runId, toolCallId, "completed"));
+  expect(late).toBeNull();
+  const lineUuids = dbmod.db.query<{ line_uuid: string }, [string, string]>(`SELECT line_uuid FROM run_events WHERE run_id = ? AND stream = 'tool_result' AND data LIKE ?`).all(runId, `%${toolCallId}%`);
+  expect(lineUuids.map((r) => r.line_uuid)).toEqual([`tool_call:${runId}:${toolCallId}:completed`]);
+});
+
 function expectFrameEqualsRow(frame: RunEvent, row: StoredRow): void {
   expect(frame.id).toBe(row.id);
   expect(frame.ts).toBe(row.ts);
