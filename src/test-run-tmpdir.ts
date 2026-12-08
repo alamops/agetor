@@ -23,7 +23,8 @@ import { describeLeaks, sweepHostsUnder, type SweepResult } from "./test-host-sw
  * signalled). A run that ends with one still running FAILS: the finished run
  * sets a non-zero exit code and prints what leaked. A killed run's leftovers
  * are ended by the next run's sweep, which says so on stderr; a host that
- * cannot be ended keeps its root in place and makes `createRunTmpdir` throw.
+ * cannot be ended keeps its root in place and is reported on stderr, and the
+ * new run starts anyway (it is never blocked by an old leak).
  *
  * Directory name: `<prefix><pid>-XXXXXX`, so the owner is readable from it.
  */
@@ -45,17 +46,6 @@ export function runTmpdirPid(name: string, prefix: string): number | null {
   if (!name.startsWith(prefix)) return null;
   const m = SUFFIX_RE.exec(name.slice(prefix.length));
   return m ? Number(m[1]) : null;
-}
-
-/** Thrown by `createRunTmpdir` when a dead run left an agent host that could not be ended. */
-export class LeakedHostsError extends Error {
-  constructor(
-    readonly root: string,
-    readonly result: SweepResult,
-  ) {
-    super(`a killed test run left agent hosts running under ${root} that could not be ended:\n${describeLeaks(root, result)}`);
-    this.name = "LeakedHostsError";
-  }
 }
 
 /** Removes every `<prefix><pid>-XXXXXX` directory under `base` whose pid is
@@ -102,21 +92,21 @@ export function sweepStaleRunTmpdirs(
 }
 
 /** Creates this process's run root under `base` (after sweeping dead runs'
- *  roots) and returns its path. Throws `LeakedHostsError` when a dead run's host
- *  could not be ended. `sweep` is a test seam. */
+ *  roots) and returns its path. A dead run's host that cannot be ended is
+ *  reported loudly on stderr (by the sweep) and its root is skipped: it is kept
+ *  for its owner to clean up, and it never stops this run from starting (the
+ *  run that leaked already failed with exit code 1). `sweep` is a test seam. */
 export function createRunTmpdir(base: string, prefix: string, sweep?: (dir: string) => SweepResult): string {
-  const stuck: Array<[string, SweepResult]> = [];
   sweepStaleRunTmpdirs(
     base,
     prefix,
     pidAlive,
     (dir, result) => {
-      console.error(`[test-run-tmpdir] ${describeLeaks(dir, result)}`);
-      if (result.stillAlive.length > 0) stuck.push([dir, result]);
+      const kept = result.stillAlive.length > 0 ? ` Its folder ${dir} is kept; end those processes by hand, then delete it.` : "";
+      console.error(`[test-run-tmpdir] ${describeLeaks(dir, result)}${kept}`);
     },
     sweep,
   );
-  if (stuck[0]) throw new LeakedHostsError(stuck[0][0], stuck[0][1]);
   return mkdtempSync(path.join(base, `${prefix}${process.pid}-`));
 }
 

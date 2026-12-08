@@ -124,7 +124,14 @@ export interface GeminiHostLaunch {
   argv: string[];
   /** The agent's whole environment. */
   env: Record<string, string>;
+  /** The API-key values: the host replaces them in every `out`/`err` record, so an agent that echoes its environment never puts a key in `hosts/<id>.log`. */
+  redact: string[];
 }
+
+/** The key variables whose values never reach a host log. */
+const KEY_ENV_NAMES = ["GEMINI_API_KEY", "GOOGLE_API_KEY"] as const;
+/** A shorter value is not a key, and replacing it would damage ordinary output. */
+const MIN_REDACT_LENGTH = 8;
 
 /**
  * The argv and environment of a Gemini turn on a host: what `spawnGeminiViaTmux` handed tmux (the argv inside
@@ -138,7 +145,8 @@ export function buildGeminiHostLaunch(
   if (opts.argv.length === 0) throw new Error("gemini argv is empty");
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(childEnv(opts.env, processEnv))) if (v !== undefined) env[k] = v;
-  return { argv: [...opts.argv], env };
+  const redact = KEY_ENV_NAMES.map((n) => env[n]).filter((v): v is string => v !== undefined && v.length >= MIN_REDACT_LENGTH);
+  return { argv: [...opts.argv], env, redact: [...new Set(redact)] };
 }
 
 /** Start one Gemini turn on a host and follow it; the `SpawnedAgent` `spawnGeminiViaTmux` returns, plus `hostId`, `stop` and `detach`. */
@@ -151,6 +159,7 @@ export async function spawnGeminiOnHost(opts: GeminiHostLaunchOptions): Promise<
     argv: launch.argv,
     cwd: opts.cwd,
     env: launch.env,
+    redact: launch.redact,
     // No `prompt`: gemini reads none from stdin, so the host closes stdin as soon as the agent starts.
     onChunk: opts.onChunk,
     onSessionId: opts.onSessionId,

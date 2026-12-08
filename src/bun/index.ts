@@ -11,6 +11,7 @@ import "./core-log-boot.ts";
 import { writeFileSync, existsSync } from "node:fs";
 import path, { isAbsolute } from "node:path";
 import Electrobun, { ApplicationMenu, BrowserWindow, Screen, Tray, Updater, Utils } from "electrobun/bun";
+import { reapLiveFxProcs } from "./fx-acp.ts";
 import { rehydratePath } from "./login-path.ts";
 import { IS_MAC, IS_WINDOWS } from "./platform.ts";
 import { startApiServer, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
@@ -883,11 +884,9 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
 });
 
 // Stop the fx auto-resume engine's in-memory timers on the way out (Phase 8
-// review #7) — mirrors fx-acp.ts's own `process.on("exit", reapLiveFxProcs)`
-// (see that file's doc for why `"exit"` is the right event here: it covers
-// both a normal process exit AND the `Utils.quit()` path this app's own
-// `before-quit` handler above ultimately allows through, unlike SIGINT/
-// SIGTERM which fx-acp's handlers already own separately). Unlike
+// review #7). `"exit"` is the right event here: it covers both a normal
+// process exit AND the `Utils.quit()` path this app's own `before-quit`
+// handler above ultimately allows through. Unlike
 // `headless.ts`'s `shutdown()`, this app has no single synchronous teardown
 // function to hook into — the confirm-on-quit flow above just flips
 // `event.response.allow` and lets Electrobun's own quit sequence run — so a
@@ -897,6 +896,8 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
 // about letting the process exit at all; it touches no persisted
 // `fxRecovery` row — `rearmFxAutoResumes()` re-arms from the DB on next boot.
 process.on("exit", stopFxAutoResumeTimers);
+// A direct `fx acp` child dies with the core (an fx on an agent host is not touched).
+process.on("exit", reapLiveFxProcs);
 process.on("exit", stopPostTurnHibernateTimers);
 // Same for the harness-stack all-exhausted retry timers: the persisted
 // schedules stay, and the next boot re-arms them.

@@ -9,8 +9,10 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
 // Pinned before anything else loads (CLAUDE.md): nothing here may touch the real home or data dir.
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 const ROOT = mkdtempSync(path.join(tmpdir(), "gxe-"));
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
@@ -27,7 +29,6 @@ const { makeDataDir, pidAlive, readState, waitUntil } = await import("./host/hos
 const { coreSpawn } = await import("./core-spawn.ts");
 const { SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
 const { GEMINI_PROMPT_ARGV_MAX_BYTES } = await import("../shared/prompt-limits.ts");
-const { rmTestDataDir } = await import("./test-data-dir.ts");
 // The data dir the driver modules resolved when first imported: under `bun test` every file shares one process, so
 // the first file to load wins and process.env.AGETOR_DATA_DIR may by now name another file's.
 const { dataDir: DRIVER_DATA_DIR } = await import("./db-path.ts");
@@ -39,8 +40,8 @@ const cleanups: Array<() => void> = [];
 afterAll(() => {
   for (const c of cleanups) c();
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
-  rmTestDataDir(path.join(ROOT, "data"));
-  rmSync(ROOT, { recursive: true, force: true });
+  restoreEnv();
+  rmTestRoot(ROOT, path.join(ROOT, "data"));
 });
 
 let counter = 0;
@@ -208,6 +209,14 @@ describe.skipIf(WINDOWS)("the launch is the one gemini-tmux.ts makes", () => {
     expect(buildGeminiHostLaunch({ argv: ["gemini"], env: {} }, withToken).env).toEqual({ PATH: "/usr/bin", HOME: "/h" });
     expect(buildGeminiHostLaunch({ argv: ["gemini"], env: { HOME: "/other" } }, withToken).env.HOME).toBe("/other");
     expect(() => buildGeminiHostLaunch({ argv: [], env: {} })).toThrow(/empty/);
+  });
+
+  test("the API keys the agent gets are handed to the host to remove from its log; short values and other variables are not", () => {
+    const processEnv = { PATH: "/usr/bin", GEMINI_API_KEY: "AIza-secret-value-1", GOOGLE_API_KEY: "short", HOME: "/h" };
+    const launch = buildGeminiHostLaunch({ argv: ["gemini"], env: { GOOGLE_API_KEY: "AIza-other-value-2" } }, processEnv);
+    expect(launch.redact.sort()).toEqual(["AIza-other-value-2", "AIza-secret-value-1"]);
+    expect(launch.argv.join(" ")).not.toContain("secret");
+    expect(buildGeminiHostLaunch({ argv: ["gemini"], env: {} }, { PATH: "/usr/bin", HOME: "/h" }).redact).toEqual([]);
   });
 });
 

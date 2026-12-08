@@ -12,7 +12,11 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./bun/test-data-dir.ts";
 
+// The pins below are put back in afterAll: `bun test` shares one process, and a leaked HOME or CLAUDE_CONFIG_DIR
+// would make the next file's claude login probe read this file's empty home.
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 const ROOT = mkdtempSync(path.join(tmpdir(), "ths-"));
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
@@ -20,7 +24,7 @@ process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 
 const { assertNoLeakedHosts, describeLeaks, parsePs, sweepHostsUnder } = await import("./test-host-sweep.ts");
-const { createRunTmpdir, LeakedHostsError, removeRunTmpdir, sweepStaleRunTmpdirs } = await import("./test-run-tmpdir.ts");
+const { createRunTmpdir, removeRunTmpdir, sweepStaleRunTmpdirs } = await import("./test-run-tmpdir.ts");
 const { hostPaths } = await import("./bun/host/paths.ts");
 const { fakeAgentArgv, makeLaunch, newId, pidAlive, readState, startHostProcess, waitUntil, writeLaunchFile } = await import("./bun/host/host-test-util.ts");
 type ProcRow = import("./test-host-sweep.ts").ProcRow;
@@ -35,7 +39,8 @@ afterAll(() => {
       /* gone */
     }
   }
-  rmSync(ROOT, { recursive: true, force: true });
+  rmTestRoot(ROOT, path.join(ROOT, "data"));
+  restoreEnv();
 });
 
 const T0 = "2026-01-01T00:00:00Z";
@@ -73,6 +78,28 @@ describe("parsePs", () => {
       { pid: 101, ppid: 1, start: "2026-12-08T09:28:16Z", cmd: "/bin/sh -c echo a" },
       { pid: 102, ppid: 101, start: "2026-12-08T09:28:17Z", cmd: "bun x.ts --data-dir /tmp/d\nsecond line of 102" },
     ]);
+  });
+});
+
+describe("a platform with no process table", () => {
+  // These run on every platform: the platform is a seam, so the Windows rule is proved on POSIX too.
+  test("win32 has nothing to check: no failed lookup, no leak, nothing signalled, and assertNoLeakedHosts passes", () => {
+    const r = sweepHostsUnder(path.join(ROOT, "no-such-root"), { platform: "win32" });
+    expect(r).toEqual({ leaked: [], stillAlive: [], lookupFailed: false });
+    expect(() => assertNoLeakedHosts(path.join(ROOT, "no-such-root"), { platform: "win32" })).not.toThrow();
+  });
+
+  test("on a POSIX platform an unreadable process table is still a failed lookup, never a silent pass", () => {
+    const r = sweepHostsUnder(ROOT, { platform: "linux", table: () => null });
+    expect(r.lookupFailed).toBe(true);
+    expect(() => assertNoLeakedHosts(ROOT, { platform: "linux", table: () => null })).toThrow("could not read the process table");
+  });
+
+  test("a table that is handed in is used even when the platform says win32", () => {
+    const hostCmd = `bun /x/host/main.ts --data-dir ${ROOT}/wdata --id 0123456789ab`;
+    const sys = fakeSystem([row(500, 1, hostCmd)]);
+    const r = sweepHostsUnder(ROOT, { ...sweepFast, platform: "win32", table: sys.table, signal: sys.signal });
+    expect(r.leaked.map((l) => l.pid)).toEqual([500]);
   });
 });
 
@@ -241,26 +268,34 @@ describe.skipIf(WINDOWS_SKIP)("a real leaked host fails the check and is cleaned
     await waitUntil(() => !pidAlive(h.hostPid) && !pidAlive(h.agentPid), 10_000, "the dead run's host to be ended");
   }, 60_000);
 
-  test("a dead run's host that cannot be ended keeps its root, and createRunTmpdir fails loudly", () => {
+  test("a dead run's host that cannot be ended keeps its root, and createRunTmpdir warns loudly and still starts", () => {
     const base = mkdtempSync(path.join(ROOT, "base-"));
     const deadRoot = path.join(base, "agt-run-999998-bbbbbb");
     mkdirSync(deadRoot);
     const stuck = { pid: 9, role: "host" as const, hostId: "0123456789ab", cmd: "bun x --data-dir y --id 0123456789ab" };
     const stuckSweep = () => ({ leaked: [stuck], stillAlive: [stuck], lookupFailed: false });
     const realError = console.error;
-    console.error = () => undefined;
+    const printed: string[] = [];
+    console.error = (...args: unknown[]) => void printed.push(args.join(" "));
+    const exitBefore = process.exitCode;
+    let root = "";
     try {
       expect(sweepStaleRunTmpdirs(base, "agt-run-", undefined, () => undefined, stuckSweep)).toEqual([]); // not removed
       expect(existsSync(deadRoot)).toBe(true); // its files stay: they are what ends the host
-      expect(() => createRunTmpdir(base, "agt-run-", stuckSweep)).toThrow(LeakedHostsError);
-      expect(() => createRunTmpdir(base, "agt-run-", stuckSweep)).toThrow("STILL RUNNING");
+      root = createRunTmpdir(base, "agt-run-", stuckSweep); // does not throw: setup is not bricked by an old leak
     } finally {
       console.error = realError;
     }
-    // once the host is gone the next run clears the root and starts
-    const root = createRunTmpdir(base, "agt-run-", () => ({ leaked: [], stillAlive: [], lookupFailed: false }));
-    expect(existsSync(deadRoot)).toBe(false);
+    expect(printed.join("\n")).toContain("STILL RUNNING");
+    expect(printed.join("\n")).toContain(`Its folder ${deadRoot} is kept`);
+    expect(process.exitCode).toBe(exitBefore); // the run that leaked failed; this one is not marked
+    expect(existsSync(root)).toBe(true);
+    expect(existsSync(deadRoot)).toBe(true); // skipped, not deleted
     removeRunTmpdir(root);
+    // once the host is gone the next run clears the stale root
+    const next = createRunTmpdir(base, "agt-run-", () => ({ leaked: [], stillAlive: [], lookupFailed: false }));
+    expect(existsSync(deadRoot)).toBe(false);
+    removeRunTmpdir(next);
   });
 
   test("removeRunTmpdir ends a host left under the root and marks the run as failed", async () => {

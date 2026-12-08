@@ -10,8 +10,10 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
 
 // Pinned before anything else loads (CLAUDE.md): nothing here may touch the real home or data dir.
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"]);
 const ROOT = mkdtempSync(path.join(tmpdir(), "cpe-"));
 process.env.HOME = path.join(ROOT, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
@@ -28,7 +30,6 @@ const { makeDataDir, pidAlive, readState, waitUntil } = await import("./host/hos
 const { coreSpawn } = await import("./core-spawn.ts");
 const { FX_USAGE_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
 const { COPILOT_LOGIN_STATUS_TEXT, COPILOT_PLAN_TOOL_NAME } = await import("./copilot-tmux.ts");
-const { rmTestDataDir } = await import("./test-data-dir.ts");
 type HostRecord = import("./host/protocol.ts").HostRecord;
 type RunEventStream = import("../shared/types.ts").RunEventStream;
 type CopilotSubagentSink = import("./copilot-tmux.ts").CopilotSubagentSink;
@@ -38,8 +39,8 @@ const cleanups: Array<() => void> = [];
 afterAll(() => {
   for (const c of cleanups) c();
   for (const d of dirs) rmSync(d, { recursive: true, force: true });
-  rmTestDataDir(path.join(ROOT, "data"));
-  rmSync(ROOT, { recursive: true, force: true });
+  restoreEnv();
+  rmTestRoot(ROOT, path.join(ROOT, "data"));
 });
 
 let counter = 0;

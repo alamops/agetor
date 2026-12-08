@@ -7,6 +7,8 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -464,6 +466,29 @@ async function formatLogTails(logFile: string, daemonLogFile: string): Promise<s
  * a short folder of their own (a unix socket path is at most ~100 bytes and the data dir is long); the caller
  * removes it at teardown.
  */
+/** `/tmp/ahe-<worker pid>-XXXXXX`, the short folder of the sockets. A killed run's folders (their worker is dead) are
+ *  removed first, so none survives for long. It cannot live in the run root: a macOS `TMPDIR` is already ~75 bytes. */
+function makeSocketBase(): string {
+  try {
+    for (const name of readdirSync("/tmp")) {
+      const m = /^ahe-(\d+)-/.exec(name);
+      if (!m) continue;
+      const pid = Number(m[1]);
+      if (pid === process.pid) continue;
+      try {
+        process.kill(pid, 0);
+        continue; // another worker of a run in progress
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "EPERM") continue;
+      }
+      rmSync(path.join("/tmp", name), { recursive: true, force: true });
+    }
+  } catch {
+    /* best effort: a leftover folder holds only sockets */
+  }
+  return mkdtempSync(path.join("/tmp", `ahe-${process.pid}-`));
+}
+
 function writeAgentHostEnv(dataDir: string): { env: Record<string, string>; socketBase: string } {
   const home = path.join(dataDir, "home");
   const claudeConfig = path.join(dataDir, "claude-config");
@@ -473,7 +498,7 @@ function writeAgentHostEnv(dataDir: string): { env: Record<string, string>; sock
   writeFileSync(path.join(claudeConfig, ".claude.json"), "{}");
   const stub = path.join(REPO_ROOT, "src", "bun", "fixtures", "claude", "claude-stub.ts");
   chmodSync(stub, 0o755);
-  const socketBase = mkdtempSync(path.join("/tmp", "ahe-"));
+  const socketBase = makeSocketBase();
   return {
     socketBase,
     env: {
@@ -792,12 +817,10 @@ async function provisionBackend(
     // shells out to `gh auth token` on the dev machine (which could hang,
     // fail, or leak a real token into a test run).
     GITHUB_TOKEN: "e2e-github-token",
-    // Spec-supplied overrides/additions (see `extraEnv`'s doc above) —
-    // spread last so they can override any of the defaults above too.
-    ...extraEnv,
+    // The host-mode environment (empty unless `AGETOR_E2E_AGENT_HOST=1`), then the spec-supplied
+    // overrides/additions (see `extraEnv`'s doc above), spread last so they can override any of the
+    // defaults above and the host-mode ones too.
     ...hostModeEnv,
-    // Spec-supplied overrides/additions (see `extraEnv`'s doc above) — spread last so they can override any of
-    // the defaults above too.
     ...extraEnv,
   };
 
@@ -899,6 +922,7 @@ async function provisionBackend(
     sweepHostsUnder(dataDir, { graceMs: 0 });
     logStream.end();
     await rm(dataDir, { recursive: true, force: true }).catch(() => {});
+    if (socketBase) await rm(socketBase, { recursive: true, force: true }).catch(() => {});
     throw new Error(`${(err as Error).message}\n${tails}`);
   }
 

@@ -48,6 +48,8 @@ export interface SweepOptions {
   killWaitMs?: number;
   /** Test seam: the process table. */
   table?: () => ProcRow[] | null;
+  /** Test seam: the platform (default: this one). */
+  platform?: NodeJS.Platform;
   /** Test seam: the signal sender. */
   signal?: (pid: number, signal: "SIGTERM" | "SIGKILL") => void;
 }
@@ -94,8 +96,8 @@ export function parsePs(text: string): ProcRow[] {
   return out;
 }
 
-function systemTable(): ProcRow[] | null {
-  if (process.platform === "win32") return null;
+function systemTable(platform: NodeJS.Platform): ProcRow[] | null {
+  if (platform === "win32") return null;
   try {
     const text = execFileSync("/bin/ps", ["-axww", "-o", "pid=,ppid=,lstart=,command="], {
       env: { LC_ALL: "C", LANG: "C", TZ: "UTC" }, // an absolute `ps` needs no PATH; a scrubbed environment cannot leak a token
@@ -283,7 +285,7 @@ function findLeaks(rows: readonly ProcRow[], root: string): Array<LeakedProcess 
   }
   for (const { hostId, agent } of recordedAgents(root)) {
     const row = rows.find((r) => r.pid === agent.pid);
-    if (!row || row.start !== agent.start || row.cmd !== agent.cmd) continue; // gone, or the pid is someone else's now // gone, or the pid is someone else's now
+    if (!row || row.start !== agent.start || row.cmd !== agent.cmd) continue; // gone, or the pid is someone else's now
     for (const r of [row, ...descendantsOf(row.pid, rows)]) {
       if (!out.has(r.pid)) out.set(r.pid, { pid: r.pid, role: "agent", hostId, cmd: r.cmd, row: r });
     }
@@ -298,7 +300,8 @@ function findLeaks(rows: readonly ProcRow[], root: string): Array<LeakedProcess 
  * agent on it), `termWaitMs` later SIGKILL. Returns what was still there after the grace period. Never throws.
  */
 export function sweepHostsUnder(root: string, opts: SweepOptions = {}): SweepResult {
-  const table = opts.table ?? systemTable;
+  const platform = opts.platform ?? process.platform;
+  const table = opts.table ?? (() => systemTable(platform));
   const signal =
     opts.signal ??
     ((pid: number, sig: "SIGTERM" | "SIGKILL"): void => {
@@ -313,6 +316,11 @@ export function sweepHostsUnder(root: string, opts: SweepOptions = {}): SweepRes
   const termWaitMs = opts.termWaitMs ?? DEFAULT_TERM_WAIT_MS;
   const killWaitMs = opts.killWaitMs ?? DEFAULT_KILL_WAIT_MS;
 
+  // Windows has no process table to read (no host tests run there, T86 owns them): there is nothing to check, which
+  // is not a failed lookup. A caller-supplied table is always used.
+  if (opts.table === undefined && platform === "win32") {
+    return { leaked: [], stillAlive: [], lookupFailed: false };
+  }
   let rows = table();
   if (rows === null) return { leaked: [], stillAlive: [], lookupFailed: true };
   let found = findLeaks(rows, absRoot);
