@@ -199,6 +199,8 @@ async function main() {
     "install.sh",
     "agetor-windows-x64.exe",
     "agetor-windows-x64.exe.sha256",
+    "core-worker.js",
+    "core-worker.js.sha256",
     "install.ps1",
   ].filter((n) => files.includes(n));
   if (!cliAssets.length) {

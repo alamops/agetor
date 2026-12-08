@@ -24,6 +24,18 @@ try {
     throw "SHA-256 mismatch: expected $expected, got $actual"
   }
 
+  # The standalone binary launches its SQLite worker from a real file next to
+  # itself. Verify and install it too.
+  Write-Host "Downloading core-worker.js ..."
+  Invoke-WebRequest -UseBasicParsing -Uri "$repo/core-worker.js" -OutFile (Join-Path $tmp "core-worker.js")
+  Invoke-WebRequest -UseBasicParsing -Uri "$repo/core-worker.js.sha256" -OutFile (Join-Path $tmp "core-worker.js.sha256")
+  $workerExpected = ((Get-Content (Join-Path $tmp "core-worker.js.sha256") -Raw).Trim() -split "\s+")[0]
+  $workerActual = (Get-FileHash (Join-Path $tmp "core-worker.js") -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($workerExpected.ToLowerInvariant() -ne $workerActual) {
+    throw "core-worker.js SHA-256 mismatch: expected $workerExpected, got $workerActual"
+  }
+  Move-Item -Force (Join-Path $tmp "core-worker.js") (Join-Path $installDir "core-worker.js")
+
   $target = Join-Path $installDir "agetor.exe"
   Move-Item -Force (Join-Path $tmp $asset) $target
   Write-Host "Installed $target"

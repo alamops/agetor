@@ -14,8 +14,10 @@ so a Windows and a macOS build of one checkout never overwrite each other.
   loudly if the updater tarball is missing, because Windows auto-update would
   otherwise 404.
 - `bun run build:cli` cross-compiles the standalone
-  `artifacts-win/agetor-windows-x64.exe`, its `.sha256` sidecar and
-  `install.ps1`.
+  `artifacts-win/agetor-windows-x64.exe`, its `.sha256` sidecar, the
+  `core-worker.js` SQLite worker plus its checksum (a compiled Bun `Worker`
+  needs a real file beside the exe), and `install.ps1`. The installer verifies
+  both hashes before putting them in `%LOCALAPPDATA%\Agetor\bin`.
 - `bun scripts/upload-release.ts` publishes the assets to the release for
   `package.json`'s version. It replaces only the asset names present in this
   build, so adding the Windows assets to a release that already carries the

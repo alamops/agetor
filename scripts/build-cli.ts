@@ -37,6 +37,10 @@ const ASSET_NAME = TARGET === "bun-windows-x64" ? `${ASSET_STEM}.exe` : ASSET_ST
 const OUT = `${ARTIFACTS_DIR}/${ASSET_NAME}`;
 const IS_DARWIN = TARGET.startsWith("bun-darwin");
 const IS_WINDOWS = TARGET.startsWith("bun-windows");
+// A shipped CLI is a release artifact: compile out the test seams (and the
+// Companion rollout) exactly like the app build does. A caller can still set 0
+// explicitly for a debug build.
+process.env.AGETOR_RELEASE_BUILD ??= "1";
 
 async function run(cmd: string[], opts: { allowFail?: boolean } = {}): Promise<number> {
   console.log(`$ ${cmd.join(" ")}`);
@@ -103,6 +107,20 @@ async function notarize(): Promise<void> {
 }
 
 mkdirSync(ARTIFACTS_DIR, { recursive: true });
+
+// The standalone binary can't embed the Worker file (Bun's `new Worker` needs a
+// real path). Refresh the daemon bundle first so its BUILD_ID matches this
+// compile, then ship `core-worker.js` beside the exe and checksum it.
+if (IS_WINDOWS) {
+  console.log("[build:cli] refreshing the daemon bundle…");
+  await run(["bun", "scripts/build-daemon-bundle.ts"]);
+  console.log("[build:cli] staging core-worker.js…");
+  const workerBytes = await Bun.file("vendor/daemon/core-worker.js").arrayBuffer();
+  await Bun.write(`${ARTIFACTS_DIR}/core-worker.js`, workerBytes);
+  const workerHasher = new Bun.CryptoHasher("sha256");
+  workerHasher.update(workerBytes);
+  await Bun.write(`${ARTIFACTS_DIR}/core-worker.js.sha256`, `${workerHasher.digest("hex")}  core-worker.js\n`);
+}
 
 console.log(`[build:cli] compiling standalone binary (${TARGET})…`);
 await run([
