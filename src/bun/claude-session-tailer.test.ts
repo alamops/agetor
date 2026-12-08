@@ -13,7 +13,7 @@
  * ────────────────────────────────────────────────────────────────────────── */
 
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -34,8 +34,17 @@ const tailer = await import("./claude-session-tailer.ts");
 const { rmTestDataDir } = await import("./test-data-dir.ts");
 
 afterAll(() => {
-  rmTestDataDir(process.env.AGETOR_DATA_DIR!);
-  rmSync(root, { recursive: true, force: true });
+  // `bun test` runs every file in one process on one db.ts singleton, opened in
+  // whichever file imported it first: when this file's data dir holds the live
+  // sqlite, `rmTestDataDir` keeps it, and so must the rest of the cleanup, or
+  // the files after this one lose their database (SQLITE_IOERR_VNODE).
+  const dataDir = process.env.AGETOR_DATA_DIR!;
+  const removed = rmTestDataDir(dataDir);
+  for (const entry of readdirSync(root)) {
+    if (!removed && path.join(root, entry) === dataDir) continue;
+    rmSync(path.join(root, entry), { recursive: true, force: true });
+  }
+  if (removed) rmSync(root, { recursive: true, force: true });
 });
 
 type Chunk = { stream: string; data: string; uuid?: string };

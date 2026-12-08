@@ -12,7 +12,7 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
  * ────────────────────────────────────────────────────────────────────────── */
 
 import { test, expect, afterAll } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -32,8 +32,17 @@ const { DETACHED_BACKEND } = await import("./claude-session-tailer.ts");
 const { rmTestDataDir } = await import("./test-data-dir.ts");
 
 afterAll(() => {
-  rmTestDataDir(process.env.AGETOR_DATA_DIR!);
-  rmSync(root, { recursive: true, force: true });
+  // `bun test` runs every file in one process on one db.ts singleton, opened in
+  // whichever file imported it first: when this file's data dir holds the live
+  // sqlite, `rmTestDataDir` keeps it, and so must the rest of the cleanup, or
+  // the files after this one lose their database (SQLITE_IOERR_VNODE).
+  const dataDir = process.env.AGETOR_DATA_DIR!;
+  const removed = rmTestDataDir(dataDir);
+  for (const entry of readdirSync(root)) {
+    if (!removed && path.join(root, entry) === dataDir) continue;
+    rmSync(path.join(root, entry), { recursive: true, force: true });
+  }
+  if (removed) rmSync(root, { recursive: true, force: true });
 });
 
 /** A `tmux` that appends its argv to a log and answers per sub-command from
