@@ -25,7 +25,15 @@ so a Windows and a macOS build of one checkout never overwrite each other.
   macOS DMG/tarball leaves those in place.
 - `.github/workflows/release-windows.yml` runs that pipeline on
   `windows-latest` with the workflow's `GITHUB_TOKEN`. The build is unsigned
-  (SmartScreen prompts once on first install).
+  (SmartScreen prompts once on first install). It runs from
+  `workflow_dispatch` or from a throwaway `windows-build-*` tag push (for
+  environments that have git push access but no API token); it always
+  publishes to `v<package.json version>`.
+- **Published:** `v1.2.4` now carries `stable-win-x64-Agetor-Setup.zip`,
+  `Agetor-win-x64.zip`, `stable-win-x64-Agetor.tar.zst`,
+  `stable-win-x64-update.json`, `agetor-windows-x64.exe` (+ SHA-256),
+  `core-worker.js` (+ SHA-256) and `install.ps1`, alongside the existing
+  macOS DMG/updater assets.
 
 ### Building from macOS
 
