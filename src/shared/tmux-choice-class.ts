@@ -68,9 +68,23 @@ export function claudeTrustPromptText(paths: readonly string[]): string {
   return `${CLAUDE_TRUST_CARD_TITLE}\n${paths.map((p) => `  ${p}`).join("\n")}`;
 }
 
-/** True when the prompt text is the Claude folder-trust card: it starts with the card's own title line. */
+/** An absolute path as the card prints one: POSIX, a drive letter, or a UNC share. */
+const CARD_PATH_RE = /^(?:\/|[A-Za-z]:[\\/]|\\\\)\S/;
+
+/**
+ * True when the prompt text is EXACTLY a Claude folder-trust card: the title
+ * line, then one or more lines of two spaces and an absolute path, and nothing
+ * else (what `claudeTrustPromptText` writes). A card that merely starts with
+ * the title, or carries other text, is not the trust card, so a form or plan
+ * written by an agent cannot borrow the phone's "Trust" row by echoing the
+ * title. The text is the only thing the phone's class rule sees; the server
+ * side adds no stronger binding without a field on the card descriptor, which
+ * the router's lookup does not carry.
+ */
 export function isClaudeTrustCard(promptText: string): boolean {
-  return promptText.startsWith(`${CLAUDE_TRUST_CARD_TITLE}\n`);
+  const lines = promptText.split("\n");
+  if (lines.length < 2 || lines[0] !== CLAUDE_TRUST_CARD_TITLE) return false;
+  return lines.slice(1).every((l) => l.startsWith("  ") && CARD_PATH_RE.test(l.slice(2)));
 }
 
 /** True when the prompt text is the ExitPlanMode approval modal: its first two rows are both on screen. */

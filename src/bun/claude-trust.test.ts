@@ -88,20 +88,26 @@ describe("decideTrust: the table of section 7.3", () => {
   });
 });
 
-describe("parseMainWorktree", () => {
-  test("the first block's path, for a checkout, a linked worktree listing, a detached head and a bare repository", () => {
-    expect(ct.parseMainWorktree("worktree /r/main\nHEAD 0123abc\nbranch refs/heads/main\n\nworktree /r/wt\nHEAD 0123abc\ndetached\n")).toBe("/r/main");
-    expect(ct.parseMainWorktree("worktree /r/bare.git\nbare\n")).toBe("/r/bare.git");
-    expect(ct.parseMainWorktree("worktree /r/main\nHEAD abc\ndetached\nlocked reason\nprunable gitdir file points to non-existent location\n")).toBe("/r/main");
+describe("parseMainWorktree (git worktree list --porcelain -z)", () => {
+  const z = (...fields: string[]) => fields.join("\0") + "\0";
+  test("the first block's path, for a checkout, a detached head and a bare repository", () => {
+    expect(ct.parseMainWorktree(z("worktree /r/main", "HEAD 0123abc", "branch refs/heads/main", "", "worktree /r/wt", "HEAD 0123abc", "detached", ""))).toBe("/r/main");
+    expect(ct.parseMainWorktree(z("worktree /r/bare.git", "bare", ""))).toBe("/r/bare.git");
+    expect(ct.parseMainWorktree(z("worktree /r/main", "HEAD abc", "detached", "locked reason", "prunable gitdir file points to non-existent location", ""))).toBe("/r/main");
   });
 
-  test("anything that is not that shape is no answer: a path with a newline cannot be cut short into another folder", () => {
+  test("a path with a newline in it stays one field: it cannot be cut short or inject a line", () => {
+    expect(ct.parseMainWorktree(z("worktree /d/x\nHEAD abc", "HEAD 0123abc", "branch refs/heads/main", ""))).toBe("/d/x\nHEAD abc");
+    expect(ct.parseMainWorktree(z("worktree /trusted/repo\n/inside", "HEAD abc", ""))).toBe("/trusted/repo\n/inside");
+  });
+
+  test("anything that is not that shape is no answer", () => {
     expect(ct.parseMainWorktree("")).toBeNull();
     expect(ct.parseMainWorktree("fatal: not a git repository")).toBeNull();
-    expect(ct.parseMainWorktree("worktree relative/path\nHEAD abc\n")).toBeNull();
-    expect(ct.parseMainWorktree("worktree /trusted/repo\n/inside\nHEAD abc\n")).toBeNull();
-    expect(ct.parseMainWorktree("HEAD abc\nworktree /r/a\n")).toBeNull();
-    expect(ct.parseMainWorktree("worktree \nHEAD abc\n")).toBeNull();
+    expect(ct.parseMainWorktree(z("worktree relative/path", "HEAD abc"))).toBeNull();
+    expect(ct.parseMainWorktree(z("HEAD abc", "worktree /r/a"))).toBeNull();
+    expect(ct.parseMainWorktree(z("worktree ", "HEAD abc"))).toBeNull();
+    expect(ct.parseMainWorktree(z("worktree /r/a", "something else"))).toBeNull();
   });
 });
 

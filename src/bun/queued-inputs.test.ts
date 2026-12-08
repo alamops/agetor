@@ -189,7 +189,11 @@ describe("a Claude message is never uncertain (P10)", () => {
     await qm.claimForRun(taskId, "r1");
     await qm.claimForRun(taskId, "r2");
     await expect(qm.markUncertain(claude.id, qm.CLAUDE_AGENT_KIND)).rejects.toThrow(/P10/);
+    // A kind that can't be told may be Claude's: refused too.
+    await expect(qm.markUncertain(claude.id, null)).rejects.toThrow(/unknown/);
+    await expect(qm.markUncertain(codex.id, "")).rejects.toThrow(/unknown/);
     expect((await dbm.queuedInputs.get(claude.id))!.state).toBe("sending");
+    expect((await dbm.queuedInputs.get(codex.id))!.state).toBe("sending");
     expect((await qm.markUncertain(codex.id, "codex"))!.state).toBe("uncertain");
     expect(await qm.markUncertain("no-such-id", "codex")).toBeNull();
   });
@@ -197,13 +201,16 @@ describe("a Claude message is never uncertain (P10)", () => {
 
 describe("decideBootSweep (the rule)", () => {
   const { decideBootSweep } = qm;
-  test("uncertain only for a known non-Claude agent whose run is not started again and no host serves", () => {
+  test("uncertain only for a known non-Claude agent whose run is not started again and no host serves; an unknown kind is orphaned", () => {
     expect(decideBootSweep({ agentKind: "codex", startsAgain: false, hostServes: false })).toBe("uncertain");
     expect(decideBootSweep({ agentKind: "codex", startsAgain: true, hostServes: false })).toBe("keep");
     expect(decideBootSweep({ agentKind: "codex", startsAgain: false, hostServes: true })).toBe("keep");
     expect(decideBootSweep({ agentKind: "claude-code", startsAgain: false, hostServes: false })).toBe("keep");
     expect(decideBootSweep({ agentKind: "claude-code", startsAgain: true, hostServes: true })).toBe("keep");
-    expect(decideBootSweep({ agentKind: null, startsAgain: false, hostServes: false })).toBe("keep");
+    // The kind can't be told and nothing serves it: nothing may guess, so the tray gets it.
+    expect(decideBootSweep({ agentKind: null, startsAgain: false, hostServes: false })).toBe("orphan");
+    expect(decideBootSweep({ agentKind: null, startsAgain: true, hostServes: false })).toBe("keep");
+    expect(decideBootSweep({ agentKind: null, startsAgain: false, hostServes: true })).toBe("keep");
   });
 });
 
@@ -218,6 +225,7 @@ async function sweepOnly(
   });
   return {
     uncertain: result.uncertain.filter((id) => mine.has(id)),
+    orphaned: result.orphaned.filter((id) => mine.has(id)),
     kept: result.kept.filter((id) => mine.has(id)),
     failed: result.failed.filter((f) => mine.has(f.id)),
   };
@@ -248,13 +256,16 @@ describe("bootSweep", () => {
     }));
 
     expect(result.uncertain).toEqual([lost.id]);
-    expect(result.kept.sort()).toEqual([claude.id, restarted.id, served.id, unknownKind.id].sort());
+    expect(result.orphaned).toEqual([unknownKind.id]);
+    expect(result.kept.sort()).toEqual([claude.id, restarted.id, served.id].sort());
     const state = async (id: string) => (await dbm.queuedInputs.get(id))!.state;
     expect(await state(claude.id)).toBe("sending");
     expect(await state(restarted.id)).toBe("sending");
     expect(await state(served.id)).toBe("sending");
     expect(await state(lost.id)).toBe("uncertain");
-    expect(await state(unknownKind.id)).toBe("sending");
+    // The one whose kind can't be told is in the tray, not left sending forever.
+    expect(await dbm.queuedInputs.get(unknownKind.id)).toBeNull();
+    expect(tasks.get(taskId)!.backlog.map((b) => b.text)).toEqual(["harness gone"]);
     expect(await state(waiting.id)).toBe("queued");
   });
 
@@ -284,6 +295,70 @@ describe("bootSweep", () => {
     });
     expect(result.uncertain).toEqual([]);
     expect((await dbm.queuedInputs.get(m.id))!.state).toBe("delivered");
+  });
+});
+
+describe("bootSweep, a message that moved on while its facts were read", () => {
+  test("one that became delivered meanwhile is neither moved to the tray nor reported kept", async () => {
+    const task = mkTask();
+    const m = await put(task.id, "settled meanwhile", { harnessId: "h-gone" });
+    await qm.claimForRun(task.id, "r1");
+    const result = await sweepOnly([m.id], async (row) => {
+      await dbm.queuedInputs.markDelivered(row.id, "r1");
+      return { agentKind: null, startsAgain: false, hostServes: false };
+    });
+    expect(result).toEqual({ uncertain: [], orphaned: [], kept: [], failed: [] });
+    expect((await dbm.queuedInputs.get(m.id))!.state).toBe("delivered");
+    expect(tasks.get(task.id)!.backlog).toEqual([]);
+  });
+
+  test("one that went back to the queue meanwhile stays in it, and is not sent to the tray", async () => {
+    const task = mkTask();
+    const m = await put(task.id, "requeued meanwhile", { harnessId: "h-gone" });
+    await qm.claimForRun(task.id, "r1");
+    const result = await sweepOnly([m.id], async (row) => {
+      await dbm.queuedInputs.requeue(row.id);
+      return { agentKind: null, startsAgain: false, hostServes: false };
+    });
+    expect(result.orphaned).toEqual([]);
+    expect((await dbm.queuedInputs.get(m.id))!.state).toBe("queued");
+    expect(tasks.get(task.id)!.backlog).toEqual([]);
+  });
+});
+
+describe("bootSweep and the lock", () => {
+  test("the task's lock is free while the facts are being read: another owner can change the queue meanwhile", async () => {
+    const taskId = mkTask().id;
+    const m = await put(taskId, "x");
+    await qm.claimForRun(taskId, "r1");
+    let ownerRan = false;
+    const result = await sweepOnly([m.id], async () => {
+      // Would wait forever if boot held the lock here.
+      await qm.enqueueMessage({ taskId, harnessId: "h", source: "turn", raw: "typed during boot" });
+      ownerRan = true;
+      return { agentKind: "codex", startsAgain: false, hostServes: false };
+    });
+    expect(ownerRan).toBe(true);
+    expect(result.uncertain).toEqual([m.id]);
+    expect(await texts(taskId)).toContain("typed during boot");
+  });
+});
+
+describe("a re-entrant use of the lock", () => {
+  test("a call for the same task from inside the lock throws instead of waiting for itself; another task is fine", async () => {
+    const a = mkTask().id;
+    const b = mkTask().id;
+    await expect(
+      qm.withTaskQueue(a, async () => {
+        await qm.listForTask(a);
+      }),
+    ).rejects.toThrow(/re-entrant/);
+    // Through an await chain too.
+    await expect(qm.withTaskQueue(a, async () => { await Promise.resolve(); await qm.enqueueMessage({ taskId: a, harnessId: null, source: "turn", raw: "x" }); })).rejects.toThrow(/re-entrant/);
+    // The lock is released afterwards.
+    expect(await qm.listForTask(a)).toEqual([]);
+    // Another task's queue inside the lock is allowed (it is another lock).
+    expect(await qm.withTaskQueue(a, async () => (await qm.listForTask(b)).length)).toBe(0);
   });
 });
 

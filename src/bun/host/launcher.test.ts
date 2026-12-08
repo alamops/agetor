@@ -21,7 +21,7 @@ const { openHostLog } = await import("./log.ts");
 const { hostPaths } = await import("./paths.ts");
 const { systemProcessTable } = await import("./process-tree.ts");
 const { hostLiveness } = await import("./registry.ts");
-const { fakeAgentArgv, makeDataDir, newId, pidAlive, readState, waitUntil } = await import("./host-test-util.ts");
+const { fakeAgentArgv, makeDataDir, newId, pidAlive, readRecords, readState, waitUntil } = await import("./host-test-util.ts");
 type HostRecord = import("./protocol.ts").HostRecord;
 type HostLaunch = import("./protocol.ts").HostLaunch;
 type LaunchHostOptions = import("./launcher.ts").LaunchHostOptions;
@@ -445,6 +445,9 @@ describe("one agent per conversation (§7.1)", () => {
     const state = readState(dd, first.id);
     expect(state.host.pid).toBe(first.pid!);
     expect(pidAlive(first.agent.pid)).toBe(true);
+    // wait until the agent has printed its first line: killed while it is still starting, its first write
+    // meets a closed pipe and it dies with the host, which is not the situation under test
+    await waitUntil(() => readRecords(dd, first.id).some((r) => r.k === "out" && /ready/.test(String((r as { line?: string }).line))), 10_000, "the agent's first line");
     process.kill(first.pid!, "SIGKILL"); // the host crashes (our own child, by its pid)
     await waitUntil(() => !pidAlive(first.pid!), 10_000, "the host to die");
     expect(pidAlive(first.agent.pid)).toBe(true); // the agent was left behind

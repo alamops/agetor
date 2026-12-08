@@ -44,8 +44,22 @@
 //   swapFollowUps (typed while a start or a swap        swap-hold       Held, then handed to the successor in
 //   holds the task's claim)                                             the order typed. The hidden clean-retry
 //                                                                       remainder goes first: `at: "front"`.
-//   heldAfterQueueTaskIds (held during a turn-end       behind-queue    Newer than everything the turn had
-//   account move)                                                       queued: always `at: "end"`.
+//   heldAfterQueueTaskIds (held during a turn-end       swap-hold       The messages are held (and saved) as
+//   account move)                                                       `swap-hold`: whether they must wait behind
+//                                                                       the turn's own queue is decided later, by
+//                                                                       `finishSwitchNow(behindQueue)`, and no op
+//                                                                       changes `source` afterwards. So T61 does
+//                                                                       not write `behind-queue` for them: at the
+//                                                                       turn end it first drains the turn's queue
+//                                                                       (`claimForRun(..., {sources: ["turn",
+//                                                                       "steer"]})`), then the held ones
+//                                                                       (`{sources: ["swap-hold"]}`). They are
+//                                                                       saved after everything the turn had
+//                                                                       queued (no message of the task is
+//                                                                       queued during the hold), so position order
+//                                                                       alone also keeps them last. `behind-queue`
+//                                                                       stays in the column's value set for a
+//                                                                       caller that knows at save time.
 //   the first prompt of a run (spawnAgent's `prompt`)   launch          Saved before the launch (P20);
 //                                                                       `startRunForMessage` inserts the run and
 //                                                                       moves it to `sending` in one op.
@@ -62,6 +76,7 @@
 // host serves, and that is not Claude's (P10: for Claude the transcript decides,
 // and the same id is safe to send again).
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { queuedInputs } from "./db-async.ts";
 import type {
   EnqueueInput,
@@ -83,15 +98,25 @@ export const CLAUDE_AGENT_KIND = "claude-code";
 
 const locks = new Map<string, Promise<void>>();
 
+/** The task ids whose lock the running code holds (per async call chain), to refuse a re-entrant call instead of deadlocking. */
+const held = new AsyncLocalStorage<ReadonlySet<string>>();
+
 /**
  * Run `fn` when no other holder of `taskId`'s queue lock is running. The lock
  * is not re-entrant: inside `fn`, use the `QueueOps` it is given, never the
- * top-level functions of this module (they would wait for the lock `fn`
- * holds). A failure of `fn` releases the lock and reaches the caller.
+ * top-level functions of this module. A call for the same task from inside
+ * `fn` (or anything it awaits) THROWS, because waiting for the lock `fn`
+ * holds would never end. A failure of `fn` releases the lock and reaches the
+ * caller.
  */
 export function withTaskQueue<T>(taskId: string, fn: (ops: QueueOps) => Promise<T>): Promise<T> {
+  const already = held.getStore();
+  if (already?.has(taskId)) {
+    return Promise.reject(new Error(`queuedInputs: re-entrant use of task ${taskId}'s queue lock; use the ops the lock holder was given`));
+  }
+  const mine: ReadonlySet<string> = new Set([...(already ?? []), taskId]);
   const prev = locks.get(taskId) ?? Promise.resolve();
-  const result = prev.then(() => fn(queueOps(taskId)));
+  const result = prev.then(() => held.run(mine, () => fn(queueOps(taskId))));
   const tail = result.then(
     () => undefined,
     () => undefined,
@@ -135,7 +160,7 @@ export interface QueueOps {
   startRunForMessage(messageId: string, write: RunStartWrite): Promise<StartWithMessageResult>;
   /** sending or uncertain to `delivered`. Null when the message is not this task's or the move is not allowed. */
   markDelivered(id: string, runId?: string | null): Promise<QueuedInput | null>;
-  /** sending to `uncertain`. Throws for a Claude message (P10): its `agentKind` is required for that check. */
+  /** sending to `uncertain`. Throws unless `agentKind` is a KNOWN agent kind other than Claude (P10): a Claude message, or one whose kind can't be told, is never marked. */
   markUncertain(id: string, agentKind: string | null): Promise<QueuedInput | null>;
   /** sending or uncertain back to `queued`, keeping its place (or ahead of every waiting message with `front`). */
   requeue(id: string, opts?: { front?: boolean }): Promise<QueuedInput | null>;
@@ -191,6 +216,7 @@ function queueOps(taskId: string): QueueOps {
 
     async markUncertain(id, agentKind) {
       // P10: for Claude the transcript decides, and the same id is safe to send again.
+      if (agentKind === null || agentKind === "") throw new Error("a message whose agent kind is unknown is never marked uncertain (P10)");
       if (agentKind === CLAUDE_AGENT_KIND) throw new Error("a Claude message is never marked uncertain (P10)");
       if (!(await ownRow(taskId, id))) return null;
       return queuedInputs.markUncertain(id);
@@ -271,7 +297,7 @@ export function markDelivered(id: string, runId?: string | null): Promise<Queued
   return byMessage<QueuedInput | null>(id, null, (q) => q.markDelivered(id, runId));
 }
 
-/** The agent may or may not have the message. Throws for a Claude one (P10). */
+/** The agent may or may not have the message. Throws for a Claude one and for an unknown kind (P10). */
 export function markUncertain(id: string, agentKind: string | null): Promise<QueuedInput | null> {
   return byMessage<QueuedInput | null>(id, null, (q) => q.markUncertain(id, agentKind));
 }
@@ -336,20 +362,25 @@ export interface BootSweepPolicy {
 }
 
 /**
- * The rule, pure: `uncertain` only where the message may have been lost and
- * nothing will settle it. Never for Claude (P10), never while a live or unknown
- * host serves the run, never where row 6 starts the run again, and never when
- * the kind can't be told (a Claude message must not be guessed at).
+ * The rule, pure, for a message found `sending` after a crash:
+ *  - `keep`: Claude's (P10: the transcript decides, the same id is safe to send
+ *    again), one a live or unknown host still serves, one §3.3 row 6 starts again.
+ *  - `orphan`: the kind can't be told (its harness row is gone), so nothing can
+ *    settle it and nothing may guess: it goes to the tray, where the user sees it.
+ *  - `uncertain`: a known non-Claude agent, nothing serving it, not started again.
  */
-export function decideBootSweep(facts: BootSweepFacts): "keep" | "uncertain" {
-  if (facts.agentKind === null || facts.agentKind === CLAUDE_AGENT_KIND) return "keep";
+export function decideBootSweep(facts: BootSweepFacts): "keep" | "uncertain" | "orphan" {
+  if (facts.agentKind === CLAUDE_AGENT_KIND) return "keep";
   if (facts.hostServes || facts.startsAgain) return "keep";
+  if (facts.agentKind === null) return "orphan";
   return "uncertain";
 }
 
 export interface BootSweepResult {
   /** Messages that became `uncertain`. */
   uncertain: string[];
+  /** Messages of an unknown kind, moved to the tray. */
+  orphaned: string[];
   /** `sending` messages left as they were. */
   kept: string[];
   /** Messages whose facts could not be read; left `sending`. */
@@ -357,35 +388,42 @@ export interface BootSweepResult {
 }
 
 /**
- * After a crash: every `sending` message becomes `uncertain` or stays, by
- * `decideBootSweep` over the facts `policy` gives. Runs through each task's
- * lock, so a message a launch is moving at the same moment is not overwritten
- * (the op is a compare-and-set on `sending` as well).
+ * After a crash: every `sending` message becomes `uncertain`, goes to the tray
+ * or stays, by `decideBootSweep` over the facts `policy` gives. The facts are
+ * read first, with no lock held (a host lookup can be slow); then each task's
+ * changes are applied under its lock, and only to a message that is still
+ * `sending` there, so one a launch moved in between is not overwritten.
  */
 export async function bootSweep(policy: BootSweepPolicy): Promise<BootSweepResult> {
-  const result: BootSweepResult = { uncertain: [], kept: [], failed: [] };
-  const sending = await queuedInputs.listByState(["sending"]);
-  const byTask = new Map<string, QueuedInput[]>();
-  for (const row of sending) {
-    const list = byTask.get(row.taskId) ?? [];
-    list.push(row);
-    byTask.set(row.taskId, list);
+  const result: BootSweepResult = { uncertain: [], orphaned: [], kept: [], failed: [] };
+  const verdicts = new Map<string, { row: QueuedInput; verdict: "keep" | "uncertain" | "orphan" }>();
+  for (const row of await queuedInputs.listByState(["sending"])) {
+    try {
+      verdicts.set(row.id, { row, verdict: decideBootSweep(await policy.facts(row)) });
+    } catch (err) {
+      result.failed.push({ id: row.id, error: err instanceof Error ? err.message : String(err) });
+    }
   }
-  for (const [taskId, rows] of byTask) {
+  const byTask = new Map<string, Array<{ row: QueuedInput; verdict: "keep" | "uncertain" | "orphan" }>>();
+  for (const v of verdicts.values()) {
+    const list = byTask.get(v.row.taskId) ?? [];
+    list.push(v);
+    byTask.set(v.row.taskId, list);
+  }
+  for (const [taskId, entries] of byTask) {
     await withTaskQueue(taskId, async () => {
-      const mark: string[] = [];
-      for (const row of rows) {
-        try {
-          const verdict = decideBootSweep(await policy.facts(row));
-          if (verdict === "uncertain") mark.push(row.id);
-          else result.kept.push(row.id);
-        } catch (err) {
-          result.failed.push({ id: row.id, error: err instanceof Error ? err.message : String(err) });
-        }
+      const uncertain: string[] = [];
+      const orphan: string[] = [];
+      for (const { row, verdict } of entries) {
+        // Still `sending` now? Anything else moved it while the facts were read.
+        if ((await queuedInputs.get(row.id))?.state !== "sending") continue;
+        if (verdict === "uncertain") uncertain.push(row.id);
+        else if (verdict === "orphan") orphan.push(row.id);
+        else result.kept.push(row.id);
       }
-      if (mark.length === 0) return;
-      const swept = await queuedInputs.sweepAfterCrash({ markUncertain: mark });
-      for (const id of mark) (swept.uncertain.includes(id) ? result.uncertain : result.kept).push(id);
+      if (uncertain.length > 0) result.uncertain.push(...(await queuedInputs.sweepAfterCrash({ markUncertain: uncertain })).uncertain);
+      // Explicit ids: nothing can deliver these (their harness is gone).
+      if (orphan.length > 0) result.orphaned.push(...(await queuedInputs.moveToBacklog(taskId, orphan)).moved);
     });
   }
   return result;

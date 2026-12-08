@@ -160,6 +160,12 @@ describe("the Claude folder-trust card (7.3: the phone answers it with a signed 
       "",
       `Something before ${CLAUDE_TRUST_CARD_TITLE}\n  /a`,
       CLAUDE_TRUST_CARD_TITLE, // the title alone, with no line after it, is not the card
+      // A card that only starts with the title (a form or a plan an agent wrote) is not the trust card either.
+      `${CLAUDE_TRUST_CARD_TITLE}\nApprove this MCP request`,
+      `${CLAUDE_TRUST_CARD_TITLE}\n  /a\nand then some words`,
+      `${CLAUDE_TRUST_CARD_TITLE}\n  not/absolute`,
+      `${CLAUDE_TRUST_CARD_TITLE}\n/a`,
+      `${CLAUDE_TRUST_CARD_TITLE}\n  /a\n`,
     ];
     for (const prompt of others) {
       expect(isClaudeTrustCard(prompt)).toBe(false);

@@ -22,6 +22,7 @@ process.env.GIT_CONFIG_NOSYSTEM = "1";
 
 const dbm = await import("./db.ts");
 const asyncDb = await import("./db-async.ts");
+const { getDbRpc } = await import("./db-rpc.ts");
 const ct = await import("./claude-trust.ts");
 const { tasks, runs, trust } = dbm;
 
@@ -72,6 +73,17 @@ function mkRun(overrides: Parameters<typeof makeTask>[0] = {}) {
   return { taskId: task.id, runId: run.id };
 }
 
+/** Make `runs.setAwaitingTrust` fail for the runs `failFor` accepts, until the returned function restores it. */
+function breakSetAwaitingTrust(failFor: (runId: string) => boolean, message: string): () => void {
+  const rpc = getDbRpc() as { call: (m: string, method: string, args: readonly unknown[]) => Promise<unknown> };
+  const original = rpc.call;
+  rpc.call = (m, method, args) =>
+    m === "runs" && method === "setAwaitingTrust" && failFor(String(args[0])) ? Promise.reject(new Error(message)) : original.call(rpc, m, method, args);
+  return () => {
+    rpc.call = original;
+  };
+}
+
 const awaiting = (runId: string) => (runs.get(runId) as { awaitingTrust?: boolean } | null)!.awaitingTrust === true;
 const tick = () => new Promise<void>((r) => setTimeout(r, 25));
 
@@ -117,6 +129,39 @@ describe("the key of a folder is the real path of its main checkout (a git child
     symlinkSync(dir, link);
     expect(await ct.resolveTrustKey(dir)).toBe(real(dir));
     expect(await ct.resolveTrustKey(link)).toBe(real(dir));
+  });
+
+  test("a repository whose folder name has a newline in it resolves to itself, not to a shorter path", async () => {
+    const parent = tmp("nl");
+    const dir = path.join(parent, "repo\nHEAD abc");
+    mkdirSync(dir);
+    git(["init"], dir);
+    git(["commit", "--allow-empty", "-m", "init"], dir);
+    const wt = path.join(tmp("wt"), "w");
+    git(["worktree", "add", "-b", "nl-wt", wt], dir);
+    expect(await ct.resolveTrustKey(wt)).toBe(real(dir));
+  });
+
+  test("GIT_DIR, GIT_WORK_TREE and the like in the core's own environment do not decide the lookup: two repositories give two keys", async () => {
+    const a = makeRepo();
+    const b = makeRepo();
+    const saved: Record<string, string | undefined> = {};
+    const vars = { GIT_DIR: path.join(a.dir, ".git"), GIT_WORK_TREE: a.dir, GIT_COMMON_DIR: path.join(a.dir, ".git"), GIT_CEILING_DIRECTORIES: tmpdir(), GIT_INDEX_FILE: path.join(a.dir, ".git", "index") };
+    for (const [k, v] of Object.entries(vars)) {
+      saved[k] = process.env[k];
+      process.env[k] = v;
+    }
+    try {
+      expect(await ct.resolveTrustKey(a.dir)).toBe(a.key);
+      expect(await ct.resolveTrustKey(b.dir)).toBe(b.key);
+      const plain = tmp("plain");
+      expect(await ct.resolveTrustKey(plain)).toBe(real(plain));
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   test("a folder that is not there has no key", async () => {
@@ -493,6 +538,50 @@ describe("the waiting state", () => {
     expect(trust.has(repo.key)).toBe(false);
     expect((await ct.answerClaudeTrust(h.runId, "trust")).kind).toBe("answered");
     expect((await card.wait).kind).toBe("granted");
+  });
+
+  test("a database error after the answer was stored leaves the card open: a retry finds it waiting and finishes", async () => {
+    const repo = makeRepo();
+    const h = mkRun();
+    const card = await needCard(h, [repo.dir]);
+    const restore = breakSetAwaitingTrust(() => true, "worker restarting");
+    try {
+      await expect(ct.answerClaudeTrust(h.runId, "trust")).rejects.toThrow("worker restarting");
+    } finally {
+      restore();
+    }
+    // The trust itself was stored, the run still waits, and the card is still answerable.
+    expect(trust.has(repo.key)).toBe(true);
+    expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).toEqual([h.runId]);
+    expect(await Promise.race([card.wait.then(() => "resolved"), tick().then(() => "pending")])).toBe("pending");
+    expect(await ct.answerClaudeTrust(h.runId, "trust")).toEqual({ kind: "answered", outcome: "trusted", released: [h.runId] });
+    expect((await card.wait).kind).toBe("granted");
+  });
+
+  test("a database error while releasing another waiter leaves that waiter waiting too, and Don't trust failing leaves its card open", async () => {
+    const repo = makeRepo();
+    const a = mkRun();
+    const b = mkRun();
+    const cardA = await needCard(a, [repo.dir]);
+    const cardB = await needCard(b, [repo.dir]);
+    let restore = breakSetAwaitingTrust((id) => id === b.runId, "busy");
+    try {
+      await expect(ct.answerClaudeTrust(a.runId, "trust")).rejects.toThrow("busy");
+    } finally {
+      restore();
+    }
+    // A was released before the error; B was not stranded in a half-released state.
+    expect((await cardA.wait).kind).toBe("granted");
+    expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).toEqual([b.runId]);
+    restore = breakSetAwaitingTrust(() => true, "busy again");
+    try {
+      await expect(ct.answerClaudeTrust(b.runId, "dont-trust")).rejects.toThrow("busy again");
+    } finally {
+      restore();
+    }
+    expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).toEqual([b.runId]);
+    expect((await ct.answerClaudeTrust(b.runId, "trust")).kind).toBe("answered");
+    expect((await cardB.wait).kind).toBe("granted");
   });
 
   test("no folder at all is a caller bug, not a trusted run", async () => {

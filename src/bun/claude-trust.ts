@@ -139,13 +139,26 @@ export function decideTrust(input: {
 const LOOKUP_TIMEOUT_MS = 10_000;
 const LOOKUP_STDOUT_CAP = 64 * 1024;
 
+/**
+ * Every `GIT_*` variable of the core, set to undefined for `childEnv`. A core
+ * started from a hook or a shell that exports `GIT_DIR`, `GIT_WORK_TREE`,
+ * `GIT_COMMON_DIR`, `GIT_CEILING_DIRECTORIES`, `GIT_INDEX_FILE` and the like
+ * would otherwise make every folder resolve to the same repository, and one
+ * "Trust" would cover them all. The lookup finds the repository from the folder alone.
+ */
+function stripGitEnv(): Record<string, undefined> {
+  const out: Record<string, undefined> = {};
+  for (const key of Object.keys(process.env)) if (key.toUpperCase().startsWith("GIT_")) out[key] = undefined;
+  return out;
+}
+
 /** Run `argv` in `cwd` through `coreSpawn`; its stdout, or null when it could not run, timed out or exited non-zero. Never throws. */
 async function lookupChild(argv: string[], cwd: string): Promise<string | null> {
   let proc: ReturnType<typeof coreSpawn>;
   try {
     proc = coreSpawn(argv, {
       cwd,
-      env: childEnv({ GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" }),
+      env: childEnv({ ...stripGitEnv(), GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" }),
       stdin: "ignore",
       stdout: "pipe",
       stderr: "ignore",
@@ -190,23 +203,24 @@ async function lookupChild(argv: string[], cwd: string): Promise<string | null> 
   }
 }
 
-const WORKTREE_BLOCK_LINE = /^(?:HEAD [0-9a-f]+|branch .+|detached|bare|locked.*|prunable.*)$/;
+const WORKTREE_BLOCK_FIELD = /^(?:HEAD [0-9a-f]+|branch .+|detached|bare|locked.*|prunable.*)$/;
 
 /**
- * The main worktree out of `git worktree list --porcelain`: the `worktree`
- * line of the first block. Null for anything that is not that exact shape (a
- * path with a newline in it breaks the shape, so it fails instead of being
- * cut short into another folder).
+ * The main worktree out of `git worktree list --porcelain -z`: fields are
+ * NUL-separated and a block ends at an empty field, so a path with a newline in
+ * it (or any other byte but NUL) stays inside its own field and cannot inject
+ * one. The first block's `worktree` field is the answer. Null for anything that
+ * is not exactly that shape.
  */
 export function parseMainWorktree(output: string): string | null {
   const block: string[] = [];
-  for (const line of output.split("\n")) {
-    if (line === "") break;
-    block.push(line);
+  for (const field of output.split("\0")) {
+    if (field === "") break;
+    block.push(field);
   }
   const first = block[0];
   if (!first?.startsWith("worktree ")) return null;
-  if (!block.slice(1).every((l) => WORKTREE_BLOCK_LINE.test(l))) return null;
+  if (!block.slice(1).every((f) => WORKTREE_BLOCK_FIELD.test(f))) return null;
   const p = first.slice("worktree ".length);
   return p && path.isAbsolute(p) ? path.resolve(p) : null;
 }
@@ -235,7 +249,7 @@ async function folderRealPath(dir: string): Promise<string | null> {
  */
 export async function resolveTrustKey(dir: string): Promise<string | null> {
   const given = path.resolve(dir);
-  const listed = await lookupChild(["git", "worktree", "list", "--porcelain"], given);
+  const listed = await lookupChild(["git", "worktree", "list", "--porcelain", "-z"], given);
   if (listed !== null) {
     const main = parseMainWorktree(listed);
     if (main) return main;
@@ -473,43 +487,48 @@ export async function answerClaudeTrust(runId: string, answer: "trust" | "dont-t
   const w = waiters.get(runId);
   if (!w || w.state !== "waiting") return { kind: "not-waiting" };
 
-  if (answer === "dont-trust") {
-    w.state = "done";
-    await clearAwaiting(runId);
-    finish(w, { kind: "denied" });
-    return { kind: "answered", outcome: "denied", released: [] };
-  }
-
+  // Every waiter this call moves out of "waiting" goes back to it if the call fails, so a database error
+  // never strands a card (a retry finds it waiting). One that finished stays finished.
+  const touched: Waiter[] = [w];
   w.state = "answering";
   try {
-    await trust.add(w.paths, TRUST_SOURCE_CARD);
-  } catch (err) {
-    // Nothing was remembered: the card stays open.
-    if (w.state === "answering") w.state = "waiting";
-    throw err;
-  }
-  const released: string[] = [];
-  // This run first, then the others, in the order they started waiting.
-  const candidates = [w, ...[...waiters.values()].filter((o) => o !== w)];
-  for (const c of candidates) {
-    if (c.state !== "waiting" && c.state !== "answering") continue;
-    if (c !== w && (await trust.missing(c.paths)).length > 0) continue;
-    // Still waiting? The row says so, not this process's memory alone.
-    const row = await readRun(c.runId);
-    if (c.state !== "waiting" && c.state !== "answering") continue;
-    if (!row || row.status !== "running" || !row.awaitingTrust) {
-      c.state = "done";
-      finish(c, { kind: "withdrawn" });
-      continue;
+    if (answer === "dont-trust") {
+      await clearAwaiting(runId);
+      if (w.state !== "answering") return { kind: "not-waiting" }; // withdrawn meanwhile
+      w.state = "done";
+      finish(w, { kind: "denied" });
+      return { kind: "answered", outcome: "denied", released: [] };
     }
-    c.state = "releasing";
-    await clearAwaiting(c.runId);
-    if (c.state !== "releasing") continue; // withdrawn while the flag was written
-    c.state = "done";
-    finish(c, { kind: "granted", grant: mintGrant(c.taskId, c.runId, c.allPaths) });
-    released.push(c.runId);
+
+    await trust.add(w.paths, TRUST_SOURCE_CARD);
+    const released: string[] = [];
+    // This run first, then the others, in the order they started waiting.
+    const candidates = [w, ...[...waiters.values()].filter((o) => o !== w)];
+    for (const c of candidates) {
+      if (c !== w && c.state !== "waiting") continue;
+      if (c === w && c.state !== "answering") continue;
+      if (c !== w && (await trust.missing(c.paths)).length > 0) continue;
+      // Still waiting? The row says so, not this process's memory alone.
+      const row = await readRun(c.runId);
+      if (c !== w && c.state !== "waiting") continue;
+      if (c === w && c.state !== "answering") continue;
+      if (!row || row.status !== "running" || !row.awaitingTrust) {
+        c.state = "done";
+        finish(c, { kind: "withdrawn" });
+        continue;
+      }
+      if (c !== w) touched.push(c);
+      c.state = "releasing";
+      await clearAwaiting(c.runId);
+      if (c.state !== "releasing") continue; // withdrawn while the flag was written
+      c.state = "done";
+      finish(c, { kind: "granted", grant: mintGrant(c.taskId, c.runId, c.allPaths) });
+      released.push(c.runId);
+    }
+    return { kind: "answered", outcome: "trusted", released };
+  } finally {
+    for (const t of touched) if (t.state === "answering" || t.state === "releasing") t.state = "waiting";
   }
-  return { kind: "answered", outcome: "trusted", released };
 }
 
 /**
