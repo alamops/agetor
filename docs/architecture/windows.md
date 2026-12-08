@@ -105,6 +105,8 @@ with a real tmux on PATH can still run the POSIX flow.
   macOS-only Secure Enclave key helper is not a dependency of the Windows
   release. A future Windows Companion build needs a DPAPI/CNG-backed key
   helper; the phone protocol, router and terminal code are platform-neutral.
+  Owner decision 2026-12-08: keep the Companion dark in the Windows release;
+  a lit Windows Companion is a separate, security-reviewed project.
 - **Harness stacks.** Login evidence falls back to credential files instead of
   the macOS Keychain; the config mirror, backup and swap paths are
   cross-platform.
