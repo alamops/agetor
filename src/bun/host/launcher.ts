@@ -299,12 +299,20 @@ export async function launchHost(opts: LaunchHostOptions): Promise<LaunchHostRes
 
 /** §3.2 and §3.5 under the lock: refuse when a host of the task is alive or unverified; end the leftovers of its dead ones. */
 async function refuseOrEndLeftovers(opts: LaunchHostOptions, taskId: string): Promise<void> {
+  const hosts = await findHostsOfTask(opts.dataDir, taskId);
   const dead: string[] = [];
-  for (const hostId of await findHostsOfTask(opts.dataDir, taskId)) {
+  for (const hostId of hosts.owned) {
     const live = await hostLiveness(opts.dataDir, hostId, { table: opts.table });
     if (live.kind === "alive") throw new HostLaunchRefusedError("host-alive", hostId);
     if (live.kind === "unknown") throw new HostLaunchRefusedError("host-unverified", hostId);
     dead.push(hostId);
+  }
+  // A host whose task can't be told (its state is unreadable, or it is between deleting `.launch` and writing
+  // `.json`) might be this task's: refuse while any process still holds its id. The process list is decisive
+  // here, so the 30 s "starting" wait of §3.2 is not applied.
+  for (const hostId of hosts.ambiguous) {
+    const live = await hostLiveness(opts.dataDir, hostId, { table: opts.table, startingGraceMs: 0 });
+    if (live.kind !== "dead") throw new HostLaunchRefusedError("host-unverified", hostId);
   }
   for (const hostId of dead) await endHostLeftovers(opts.dataDir, hostId, { table: opts.table });
 }

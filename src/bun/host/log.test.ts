@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { forEachHostRecord, openHostLog, readHostLog, seqOfLine } from "./log.ts";
+import { forEachHostRecord, forEachHostRecordAsync, openHostLog, readHostLog, seqOfLine } from "./log.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "alog-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -194,5 +194,103 @@ describe("host log reader (the core's side)", () => {
     const r = readHostLog(p);
     expect(r.records).toHaveLength(2);
     expect((r.records[0] as { line: string }).line.length).toBe(32 * 1024 * 1024);
+  });
+});
+
+describe("reading the tail of a big log (core side, 20 ms slices)", () => {
+  /** A log of `n` records; line 3 is cut short after its seq so it can't be parsed, and the last line is torn. */
+  function bigLog(n: number): string {
+    const p = file();
+    const lines: string[] = [];
+    for (let i = 1; i <= n; i += 1) lines.push(i === 3 ? '{"seq":3,"at":3,"k":"out","line":' : JSON.stringify({ seq: i, at: i, k: "out", line: `line ${i}` }));
+    writeFileSync(p, `${lines.join("\n")}\n{"seq":${n + 1},"at":1,"k":"ou`, { mode: 0o600 });
+    return p;
+  }
+
+  test("records at or below afterSeq are skipped without being parsed (a broken line there is not even counted)", () => {
+    const p = bigLog(10);
+    const r = forEachHostRecord(p, () => {}, { afterSeq: 5 });
+    expect(r.corrupt).toBe(0); // line 3 is below the start: never parsed
+    expect(r.torn).toBe(true);
+    expect(r.lastSeq).toBe(10);
+    expect(readHostLog(p, { afterSeq: 5 }).records.map((x) => x.seq)).toEqual([6, 7, 8, 9, 10]);
+    expect(forEachHostRecord(p, () => {}, { afterSeq: 0 }).corrupt).toBe(1); // from the start it is parsed, and found broken
+  });
+
+  test("the async reader gives the same records, order, torn and corrupt counts as the sync one", async () => {
+    const p = bigLog(300);
+    for (const afterSeq of [0, 2, 150, 300]) {
+      const sync: number[] = [];
+      const a = forEachHostRecord(p, (r) => sync.push(r.seq), { afterSeq });
+      const async: number[] = [];
+      const b = await forEachHostRecordAsync(p, (r) => async.push(r.seq), { afterSeq });
+      expect(async).toEqual(sync);
+      expect(b).toEqual(a);
+    }
+  });
+
+  test("it yields to the event loop about every slice, even when the listener is slow; a sync read never does", async () => {
+    const p = file();
+    const log = openHostLog(p);
+    for (let i = 0; i < 400; i += 1) log.append({ k: "out", line: `line ${i}` });
+    log.close();
+    const busy = (ms: number): void => {
+      const end = performance.now() + ms;
+      while (performance.now() < end) {
+        /* a listener that takes its time */
+      }
+    };
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+    }, 1);
+    let longest = 0;
+    let last = performance.now();
+    let got = 0;
+    try {
+      await forEachHostRecordAsync(
+        p,
+        () => {
+          busy(1); // 400 records: 400 ms of listener work
+          got += 1;
+          const now = performance.now();
+          // a slice is never much longer than 20 ms: the time since the previous record includes any yield
+          longest = Math.max(longest, now - last);
+          last = now;
+        },
+        { sliceMs: 20 },
+      );
+    } finally {
+      clearInterval(timer);
+    }
+    expect(got).toBe(400);
+    expect(ticks).toBeGreaterThanOrEqual(5); // the loop ran while the log was read
+    let syncTicks = 0;
+    const timer2 = setInterval(() => {
+      syncTicks += 1;
+    }, 1);
+    forEachHostRecord(p, () => busy(1));
+    clearInterval(timer2);
+    expect(syncTicks).toBe(0); // positive control: the sync reader holds the loop for the whole 400 ms
+    expect(longest).toBeLessThan(200);
+  });
+
+  test("cancelled() stops the read between lines", async () => {
+    const p = bigLog(50);
+    const seen: number[] = [];
+    await forEachHostRecordAsync(p, (r) => seen.push(r.seq), { cancelled: () => seen.length >= 4 });
+    expect(seen).toHaveLength(4);
+  });
+
+  test("the async reader refuses a link and a file others can read, like the sync one", async () => {
+    const real = file();
+    writeFileSync(real, '{"seq":1,"at":1,"k":"starting"}\n', { mode: 0o600 });
+    const link = file();
+    symlinkSync(real, link);
+    await expect(forEachHostRecordAsync(link, () => {})).rejects.toThrow(/ELOOP|symbolic|Too many/i);
+    if (process.platform !== "win32") {
+      chmodSync(real, 0o644);
+      await expect(forEachHostRecordAsync(real, () => {})).rejects.toThrow(/mode 644/);
+    }
   });
 });

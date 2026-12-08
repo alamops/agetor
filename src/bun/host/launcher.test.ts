@@ -21,7 +21,7 @@ const { openHostLog } = await import("./log.ts");
 const { hostPaths } = await import("./paths.ts");
 const { systemProcessTable } = await import("./process-tree.ts");
 const { hostLiveness } = await import("./registry.ts");
-const { fakeAgentArgv, makeDataDir, pidAlive, readState, waitUntil } = await import("./host-test-util.ts");
+const { fakeAgentArgv, makeDataDir, newId, pidAlive, readState, waitUntil } = await import("./host-test-util.ts");
 type HostRecord = import("./protocol.ts").HostRecord;
 type HostLaunch = import("./protocol.ts").HostLaunch;
 type LaunchHostOptions = import("./launcher.ts").LaunchHostOptions;
@@ -405,6 +405,35 @@ describe("one agent per conversation (§7.1)", () => {
     // the lock was released by the refusal: the same refusal comes again, not "in progress"
     await expect(launchHost(baseOptions(dd, { taskId: "live-task" }))).rejects.toMatchObject({ reason: "host-alive" });
   }, 60_000);
+
+  for (const [what, make] of [
+    ["a fresh log with no .json and no .launch", (dd: string, id: string) => writeFileSync(hostPaths(dd, id).log, "", { mode: 0o600 })],
+    ["a state file that can't be read", (dd: string, id: string) => writeFileSync(hostPaths(dd, id).state, "{}", { mode: 0o644 })],
+  ] as const) {
+    test.skipIf(unixOnly)(`a host whose task can't be told blocks the launch while a process holds its id: ${what}`, async () => {
+      const dd = makeDataDir("lamb-");
+      dirs.push(dd);
+      const s = spy(dd, (c) => writeRecords(dd, c.id, [{ k: "launched", agent: agentId }]));
+      const id = newId();
+      make(dd, id);
+      // a process with the host's id in its command line: the host itself, as the process list sees it
+      const holder = coreSpawn([process.execPath, "-e", "setInterval(() => {}, 1000)", "--id", id], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv() });
+      pids.push(holder.pid);
+      const sawIt = async (): Promise<boolean> => {
+        const list = await systemProcessTable().list();
+        return list !== "lookup-failed" && list.some((p) => p.pid === holder.pid && p.cmd.includes(id));
+      };
+      const deadline = Date.now() + 5000;
+      while (!(await sawIt()) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+      expect(await sawIt()).toBe(true);
+      await expect(launchHost(baseOptions(dd, { spawn: s.fn, taskId: "amb-task" }))).rejects.toMatchObject({ name: "HostLaunchRefusedError", reason: "host-unverified", hostId: id });
+      expect(s.calls).toHaveLength(0);
+      // positive control: with that process gone, nothing holds the id and the launch goes ahead
+      process.kill(holder.pid, "SIGKILL");
+      await holder.exited;
+      expect((await launchHost(baseOptions(dd, { spawn: s.fn, taskId: "amb-task" }))).outcome).toBe("launched");
+    });
+  }
 
   test.skipIf(unixOnly)("a dead host's agent is ended (§3.5) before the new host is spawned, and the lock is held until then", async () => {
     const dd = makeDataDir("lleft-");

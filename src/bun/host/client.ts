@@ -20,6 +20,7 @@
 //
 // The key comes from the host's `.json` on every attempt and is never logged or put in an error.
 
+import { statSync } from "node:fs";
 import { hostPaths } from "./paths.ts";
 import {
   dialEndpoint,
@@ -30,7 +31,7 @@ import {
   type HostLivenessReason,
   type LocalHostLink,
 } from "./registry.ts";
-import { forEachHostRecord, readHostLog, type ReadHostLogResult, type StreamHostLogResult } from "./log.ts";
+import { forEachHostRecord, forEachHostRecordAsync, readHostLog, type ReadHostLogResult, type StreamHostLogResult } from "./log.ts";
 import {
   HOST_PROTOCOL,
   MAX_FRAME_BYTES,
@@ -297,13 +298,19 @@ export class HostClient {
     });
   }
 
-  /** The host is dead: hand over whatever its log holds that was not delivered, then say so. */
+  /** The host is dead: hand over whatever its log holds that was not delivered, then say so. The log is read
+   *  in slices of about 20 ms with the event loop running in between, so a log of hundreds of megabytes
+   *  does not freeze the core; the records keep their order, and `gone` comes after the last of them. */
   private async finishGone(reason: HostLivenessReason): Promise<void> {
     try {
-      forEachHostRecord(hostPaths(this.dataDir, this.id).log, (rec) => this.deliver(rec), { afterSeq: this.delivered });
+      await forEachHostRecordAsync(hostPaths(this.dataDir, this.id).log, (rec) => this.deliver(rec), {
+        afterSeq: this.delivered,
+        cancelled: () => this.closedFlag,
+      });
     } catch {
       /* no log, or one we may not read: nothing more to hand over */
     }
+    if (this.closedFlag) return;
     this.goneReason = reason;
     this.failPending(new HostGoneError(reason));
     if (!this.firstDone) {
@@ -498,14 +505,58 @@ export class HostClient {
 
 // -- replay with no socket -------------------------------------------------------------------------------------
 
-/** The records of a host's log after `afterSeq`, read from the file: for a host that is dead, or to look
- *  without connecting. The file is opened without following a link and must be ours and 0600 (not on
- *  Windows). A torn last line is dropped. Reads the whole file in one go: use `forEachLogFrom` for a big log. */
-export function readLogFrom(dataDir: string, id: string, afterSeq = 0): ReadHostLogResult {
-  return readHostLog(hostPaths(dataDir, id).log, { afterSeq });
+/** The most the synchronous readers below take: a bigger log is read with `forEachLogFromAsync`. */
+export const READ_LOG_MAX_BYTES = 16 * 1024 * 1024;
+
+/** A log is too large for a synchronous read; use `forEachLogFromAsync`. */
+export class HostLogTooLargeError extends Error {
+  readonly bytes: number;
+  readonly limit: number;
+  constructor(bytes: number, limit: number) {
+    super(`the host log is ${bytes} bytes, over the ${limit} byte limit of a synchronous read; read it with forEachLogFromAsync`);
+    this.name = "HostLogTooLargeError";
+    this.bytes = bytes;
+    this.limit = limit;
+  }
 }
 
-/** `readLogFrom`, one record at a time, without holding the log in memory. */
-export function forEachLogFrom(dataDir: string, id: string, afterSeq: number, onRecord: (rec: HostRecord) => void): StreamHostLogResult {
-  return forEachHostRecord(hostPaths(dataDir, id).log, onRecord, { afterSeq });
+function refuseLarge(logPath: string, maxBytes: number): void {
+  const size = statSync(logPath).size;
+  if (size > maxBytes) throw new HostLogTooLargeError(size, maxBytes);
+}
+
+/** The records of a host's log after `afterSeq`, read from the file: for a host that is dead, or to look
+ *  without connecting. The file is opened without following a link and must be ours and 0600 (not on
+ *  Windows). A torn last line is dropped. Records at or below `afterSeq` are not parsed. Reads in one go,
+ *  so it refuses a log over `maxBytes` (default `READ_LOG_MAX_BYTES`) with `HostLogTooLargeError`: use
+ *  `forEachLogFromAsync` for a log of any size. */
+export function readLogFrom(dataDir: string, id: string, afterSeq = 0, maxBytes = READ_LOG_MAX_BYTES): ReadHostLogResult {
+  const file = hostPaths(dataDir, id).log;
+  refuseLarge(file, maxBytes);
+  return readHostLog(file, { afterSeq });
+}
+
+/** `readLogFrom`, one record at a time, without holding the records in memory (same size limit: the read is still one go). */
+export function forEachLogFrom(
+  dataDir: string,
+  id: string,
+  afterSeq: number,
+  onRecord: (rec: HostRecord) => void,
+  maxBytes = READ_LOG_MAX_BYTES,
+): StreamHostLogResult {
+  const file = hostPaths(dataDir, id).log;
+  refuseLarge(file, maxBytes);
+  return forEachHostRecord(file, onRecord, { afterSeq });
+}
+
+/** `forEachLogFrom` for a log of any size: reads in slices of about 20 ms and lets the event loop run in
+ *  between (`onRecord`'s own time counts). The replay path of the core. */
+export function forEachLogFromAsync(
+  dataDir: string,
+  id: string,
+  afterSeq: number,
+  onRecord: (rec: HostRecord) => void,
+  opts: { sliceMs?: number; cancelled?: () => boolean } = {},
+): Promise<StreamHostLogResult> {
+  return forEachHostRecordAsync(hostPaths(dataDir, id).log, onRecord, { afterSeq, ...opts });
 }

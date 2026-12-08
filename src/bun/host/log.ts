@@ -325,17 +325,8 @@ function parseRecord(line: Buffer): HostRecord | null {
   return v as HostRecord;
 }
 
-/**
- * Call `onRecord` for each record of a host log, in order, without holding the file in memory.
- * The file is opened with `openReadNoFollow` (a planted link is refused) and must belong to the
- * user and, except on Windows (F24), be readable by the user alone. An unfinished last line is
- * dropped.
- */
-export function forEachHostRecord(
-  logPath: string,
-  onRecord: (rec: HostRecord) => void,
-  opts: ReadHostLogOptions = {},
-): StreamHostLogResult {
+/** Open a log for reading: no-follow, and (unless skipped) ours and readable by us alone (not checked on Windows, F24). */
+function openLogForRead(logPath: string, opts: ReadHostLogOptions): number {
   const fd = openReadNoFollow(logPath);
   try {
     if (!opts.skipOwnerCheck) {
@@ -348,28 +339,131 @@ export function forEachHostRecord(
         }
       }
     }
-    const after = opts.afterSeq ?? 0;
-    let corrupt = 0;
-    let torn = false;
-    let lastSeq = 0;
-    walkLines(
-      fd,
-      0,
-      (line) => {
-        if (line.length === 0) return;
-        const rec = parseRecord(line);
-        if (!rec) {
-          corrupt += 1;
-          return;
+  } catch (e) {
+    closeSync(fd);
+    throw e;
+  }
+  return fd;
+}
+
+interface ReadState {
+  corrupt: number;
+  torn: boolean;
+  lastSeq: number;
+}
+
+/** The per-line step of both readers. A line whose `seq` (read from its first bytes) is at or below
+ *  `after` is not parsed at all: a reopened core asks for the tail of a log of hundreds of megabytes. */
+function recordStep(after: number, onRecord: (rec: HostRecord) => void, st: ReadState): (line: Buffer) => void {
+  return (line) => {
+    if (line.length === 0) return;
+    const seq = seqOfLine(line);
+    if (seq >= 0 && seq <= after) {
+      st.lastSeq = seq;
+      return;
+    }
+    const rec = parseRecord(line);
+    if (!rec) {
+      st.corrupt += 1;
+      return;
+    }
+    st.lastSeq = rec.seq;
+    if (rec.seq > after) onRecord(rec);
+  };
+}
+
+/**
+ * Call `onRecord` for each record of a host log, in order, without holding the file in memory.
+ * The file is opened with `openReadNoFollow` (a planted link is refused) and must belong to the
+ * user and, except on Windows (F24), be readable by the user alone. An unfinished last line is
+ * dropped. Records at or below `afterSeq` are skipped without being parsed.
+ *
+ * This runs in one go on the calling thread: use it for tests and small logs. The core's replay of a
+ * host's log uses `forEachHostRecordAsync`.
+ */
+export function forEachHostRecord(
+  logPath: string,
+  onRecord: (rec: HostRecord) => void,
+  opts: ReadHostLogOptions = {},
+): StreamHostLogResult {
+  const fd = openLogForRead(logPath, opts);
+  try {
+    const st: ReadState = { corrupt: 0, torn: false, lastSeq: 0 };
+    walkLines(fd, 0, recordStep(opts.afterSeq ?? 0, onRecord, st), () => {
+      st.torn = true;
+    });
+    return { torn: st.torn, corrupt: st.corrupt, lastSeq: st.lastSeq };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** How long the async reader works before it lets the event loop run (CLAUDE.md: ~20 ms slices). */
+export const READ_SLICE_MS = 20;
+
+export interface ReadHostLogAsyncOptions extends ReadHostLogOptions {
+  /** Work this long between yields; default `READ_SLICE_MS`. */
+  sliceMs?: number;
+  /** How to yield; default `setImmediate`. */
+  yieldNow?: () => Promise<void>;
+  /** Checked between lines: true stops the read (the result so far is returned). */
+  cancelled?: () => boolean;
+}
+
+const defaultYield = (): Promise<void> => new Promise((r) => setImmediate(r));
+
+/**
+ * `forEachHostRecord` that never holds the thread for long: it reads in chunks and, whenever a slice
+ * of `sliceMs` has passed (reading, skipping and the time `onRecord` itself takes all count), yields to
+ * the event loop. Same order, same checks, same result; records at or below `afterSeq` are skipped
+ * without being parsed.
+ */
+export async function forEachHostRecordAsync(
+  logPath: string,
+  onRecord: (rec: HostRecord) => void,
+  opts: ReadHostLogAsyncOptions = {},
+): Promise<StreamHostLogResult> {
+  const fd = openLogForRead(logPath, opts);
+  try {
+    const sliceMs = opts.sliceMs ?? READ_SLICE_MS;
+    const yieldNow = opts.yieldNow ?? defaultYield;
+    const st: ReadState = { corrupt: 0, torn: false, lastSeq: 0 };
+    const step = recordStep(opts.afterSeq ?? 0, onRecord, st);
+    let sliceStart = performance.now();
+    const maybeYield = async (): Promise<void> => {
+      if (performance.now() - sliceStart < sliceMs) return;
+      await yieldNow();
+      sliceStart = performance.now();
+    };
+    const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+    let pos = 0;
+    let parts: Buffer[] = [];
+    let partsLen = 0;
+    outer: for (;;) {
+      const n = readSync(fd, chunk, 0, chunk.length, pos);
+      if (n === 0) break;
+      let i = 0;
+      while (i < n) {
+        if (opts.cancelled?.()) break outer;
+        const nl = chunk.indexOf(NEWLINE, i);
+        if (nl < 0 || nl >= n) {
+          parts.push(Buffer.from(chunk.subarray(i, n)));
+          partsLen += n - i;
+          break;
         }
-        lastSeq = rec.seq;
-        if (rec.seq > after) onRecord(rec);
-      },
-      () => {
-        torn = true;
-      },
-    );
-    return { torn, corrupt, lastSeq };
+        const piece = chunk.subarray(i, nl);
+        const line = parts.length > 0 ? Buffer.concat([...parts, piece], partsLen + piece.length) : piece;
+        step(line);
+        parts = [];
+        partsLen = 0;
+        i = nl + 1;
+        await maybeYield();
+      }
+      pos += n;
+      await maybeYield();
+    }
+    if (partsLen > 0 && !opts.cancelled?.()) st.torn = true;
+    return { torn: st.torn, corrupt: st.corrupt, lastSeq: st.lastSeq };
   } finally {
     closeSync(fd);
   }

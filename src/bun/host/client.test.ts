@@ -22,7 +22,9 @@ const {
   HostCommandError,
   HostGoneError,
   backoffDelay,
+  HostLogTooLargeError,
   forEachLogFrom,
+  forEachLogFromAsync,
   readLogFrom,
 } = await import("./client.ts");
 const { hostPaths } = await import("./paths.ts");
@@ -394,6 +396,46 @@ describe("a lost connection", () => {
     client.close();
   });
 
+  test("a dead host with a big log is replayed in slices: the event loop keeps running, the order holds, and `gone` is the last event", async () => {
+    const dd = makeDataDir("cbig-");
+    dirs.push(dd);
+    const id = newId();
+    writeState(dd, id, `unix:${path.join(dd, "hosts", `${id}.sock`)}`);
+    const total = 600;
+    const lines: string[] = [];
+    for (let i = 1; i <= total; i += 1) lines.push(JSON.stringify(rec(i)));
+    writeFileSync(hostPaths(dd, id).log, `${lines.join("\n")}\n`, { mode: 0o600 });
+    const table = fakeTable([]);
+    const client = new HostClient({ dataDir: dd, id, liveness: (o) => hostLiveness(dd, id, { table, ...o }) });
+    const order: number[] = [];
+    let ticks = 0;
+    const timer = setInterval(() => {
+      ticks += 1;
+    }, 1);
+    let gone = false;
+    client.on("record", (r) => {
+      expect(gone).toBe(false); // no record after `gone`
+      order.push(r.seq);
+      const end = performance.now() + 0.5; // a listener with real work to do
+      while (performance.now() < end) {
+        /* busy */
+      }
+    });
+    client.on("gone", () => {
+      gone = true;
+    });
+    try {
+      const failed = await client.connect(100).catch((e: unknown) => e);
+      expect(failed).toBeInstanceOf(HostGoneError);
+      expect(order).toEqual(Array.from({ length: total - 100 }, (_, i) => i + 101)); // from afterSeq, in order, once
+      expect(gone).toBe(true);
+      expect(ticks).toBeGreaterThanOrEqual(3); // 250 ms of listener work did not hold the loop
+    } finally {
+      clearInterval(timer);
+      client.close();
+    }
+  });
+
   test("close() ends the loop and rejects what is pending; connect() after close rejects", async () => {
     const dd = makeDataDir("cc-");
     dirs.push(dd);
@@ -491,4 +533,23 @@ describe("with a real host", () => {
     },
     60_000,
   );
+});
+
+describe("replay with no socket, and the size limit of the synchronous readers", () => {
+  test("a log over the limit is refused by readLogFrom and forEachLogFrom (typed), and read in full by the async reader", async () => {
+    const dd = makeDataDir("crl-");
+    dirs.push(dd);
+    const id = newId();
+    const lines: string[] = [];
+    for (let i = 1; i <= 200; i += 1) lines.push(JSON.stringify(rec(i)));
+    writeFileSync(hostPaths(dd, id).log, `${lines.join("\n")}\n`, { mode: 0o600 });
+    const size = readFileSync(hostPaths(dd, id).log).length;
+    expect(readLogFrom(dd, id, 0, size).records).toHaveLength(200); // exactly at the limit: allowed
+    expect(() => readLogFrom(dd, id, 0, size - 1)).toThrow(HostLogTooLargeError);
+    expect(() => forEachLogFrom(dd, id, 0, () => {}, size - 1)).toThrow(/forEachLogFromAsync/);
+    const seen: number[] = [];
+    const r = await forEachLogFromAsync(dd, id, 150, (x) => seen.push(x.seq));
+    expect(seen).toEqual(Array.from({ length: 50 }, (_, i) => i + 151));
+    expect(r.lastSeq).toBe(200);
+  });
 });

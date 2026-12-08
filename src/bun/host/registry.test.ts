@@ -20,6 +20,7 @@ const { parseEndpoint } = await import("./protocol.ts");
 const {
   cleanupHostFiles,
   endLeftovers,
+  findHostsOfTask,
   hostLiveness,
   listHosts,
   probeHost,
@@ -556,5 +557,24 @@ describe("cleanupHostFiles (P18)", () => {
     const r = await cleanupHostFiles(dd, id, { allRunsSettled: false, withTask: true, table: fakeTable([]) });
     expect(r.kind).toBe("deleted");
     expect(existsSync(hostPaths(dd, id).log)).toBe(false);
+  });
+});
+
+describe("findHostsOfTask: hosts whose task can't be told", () => {
+  test.skipIf(unixOnly)("owned by state or launch; unreadable state, an unreadable launch and a fresh log with neither are ambiguous; an old log is nobody's", async () => {
+    const dd = makeDataDir("rf-");
+    dirs.push(dd);
+    const [owned, byLaunch, other, badState, badLaunch, freshLog, oldLog] = [newId(), newId(), newId(), newId(), newId(), newId(), newId()];
+    writeState(dd, owned, { taskId: "t" });
+    writeState(dd, other, { taskId: "someone-else" });
+    writeFileSync(hostPaths(dd, byLaunch).launch, JSON.stringify({ taskId: "t" }), { mode: 0o600 });
+    writeState(dd, badState, {}, 0o644); // not ours to trust
+    writeFileSync(hostPaths(dd, badLaunch).launch, "not json", { mode: 0o600 });
+    writeFileSync(hostPaths(dd, freshLog).log, "", { mode: 0o600 }); // the host has deleted .launch and not yet written .json
+    writeFileSync(hostPaths(dd, oldLog).log, "", { mode: 0o600 });
+    ageFile(hostPaths(dd, oldLog).log, 120);
+    const r = await findHostsOfTask(dd, "t");
+    expect(r.owned.sort()).toEqual([owned, byLaunch].sort());
+    expect(r.ambiguous.sort()).toEqual([badState, badLaunch, freshLog].sort());
   });
 });

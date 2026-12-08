@@ -222,15 +222,39 @@ export async function listHosts(dataDir: string): Promise<HostListing[]> {
   return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
 
-/** The ids of every listed host that belongs to `taskId`: from its `.json`, or from its `.launch` while it has no `.json`. */
-export async function findHostsOfTask(dataDir: string, taskId: string): Promise<string[]> {
-  const out: string[] = [];
+export interface HostsOfTask {
+  /** Hosts whose `.json` (or, while they have none, `.launch`) names the task. */
+  owned: string[];
+  /** Hosts whose task can't be told: a state or launch file that can't be read (a Windows rename caught
+   *  half-way, a planted or broken file), or a fresh log with neither `.json` nor `.launch` (the host has
+   *  deleted its launch file and not yet written its state, about half a second). A launch for any task
+   *  treats these as unverified until the process list says no process holds their id. */
+  ambiguous: string[];
+}
+
+/** Sort the listed hosts into those that belong to `taskId` and those that might (see `HostsOfTask`). */
+export async function findHostsOfTask(dataDir: string, taskId: string, opts: { now?: () => number; freshMs?: number } = {}): Promise<HostsOfTask> {
+  const now = opts.now ?? Date.now;
+  const freshMs = opts.freshMs ?? STARTING_GRACE_MS;
+  const owned: string[] = [];
+  const ambiguous: string[] = [];
   for (const h of await listHosts(dataDir)) {
-    const st = readHostState(dataDir, h.id);
-    const owner = st.kind === "ok" ? st.state.taskId : h.hasLaunch ? readLaunchTaskId(dataDir, h.id) : null;
-    if (owner === taskId) out.push(h.id);
+    let owner: string | null | undefined; // undefined: can't tell
+    if (h.hasState) {
+      const st = readHostState(dataDir, h.id);
+      owner = st.kind === "ok" ? st.state.taskId : undefined;
+    } else if (h.hasLaunch) {
+      owner = readLaunchTaskId(dataDir, h.id) ?? undefined;
+    } else if (h.hasLog) {
+      const t = await youngestFileMs(dataDir, h.id);
+      owner = t !== null && now() - t < freshMs ? undefined : null; // a log that is not fresh belongs to a host that has ended
+    } else {
+      owner = null;
+    }
+    if (owner === taskId) owned.push(h.id);
+    else if (owner === undefined) ambiguous.push(h.id);
   }
-  return out;
+  return { owned, ambiguous };
 }
 
 // -- the sockets -------------------------------------------------------------------------------------------
