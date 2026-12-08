@@ -62,8 +62,10 @@ export function AccountUsageRow(p: AccountUsageRowProps) {
       setRefreshing(false);
     }
   };
-  const q = p.quota;
-  const canRefresh = q !== null || p.usageSupported;
+  // A kind with no usage source (Cursor's meter was removed, as were gemini's, fx's and the rest) shows no meter and
+  // no Refresh, even if a snapshot of it is still around: there is nothing for a Refresh to read.
+  const q = p.usageSupported ? p.quota : null;
+  const canRefresh = p.usageSupported;
   return (
     <div data-testid={`harnesses-panel-account-${p.harnessId}`} className="px-3 py-2.5 text-xs">
       <div className="flex min-w-0 items-center gap-2">

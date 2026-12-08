@@ -6281,8 +6281,8 @@ export function startApiServer(
       "/harnesses/:id/usage/refresh": {
         POST: authed(async (req) => {
           const force = new URL(req.url).searchParams.get("force");
-          // Forced is the stronger call (it skips the floor and consents to
-          // the Cursor IDE read), so an unknown value never falls into it.
+          // Forced is the stronger call (it skips the freshness floor), so an
+          // unknown value never falls into it.
           if (force !== null && force !== "0" && force !== "1") {
             return json({ error: "force must be 0 or 1" }, { status: 400, headers: corsHeaders(req) });
           }

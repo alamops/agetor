@@ -1,11 +1,12 @@
+import { HARNESS_QUOTA_STALE_MS } from "../../shared/harness-limits.ts";
 import type { AgentKind, Harness, HarnessQuota } from "../../shared/types.ts";
 import { USAGE_MIN_REFRESH_MS, USAGE_ON_DEMAND_KINDS, USAGE_SUPPORTED_KINDS } from "../../shared/types.ts";
 import { harnessUsage, harnesses } from "../db-async.ts";
 import { broadcastAppEvent } from "../quit-guard.ts";
 import { fetchAntigravityQuota } from "./antigravity-usage.ts";
+import { usageFromRateLimitEvent } from "./claude-meters.ts";
 import { fetchClaudeQuota } from "./claude-usage.ts";
 import { fetchCodexQuota } from "./codex-usage.ts";
-import { fetchCursorQuota } from "./cursor-usage.ts";
 
 /**
  * Per-harness usage poller (docs/plans/harness-usage-tracker.md, §3 "Refresh:
@@ -21,15 +22,6 @@ import { fetchCursorQuota } from "./cursor-usage.ts";
  */
 
 /**
- * A provider's optional second argument. `allowIdeRead` is Cursor-specific
- * today (gates the cross-app read of the Cursor IDE's `state.vscdb` — see
- * `cursor-usage.ts` and `refreshOne` below) but lives on the shared type
- * since every provider has the same `(h, opts?)` shape; providers that don't
- * care simply ignore it.
- */
-export type UsageProviderOpts = { allowIdeRead?: boolean };
-
-/**
  * Registry mapping `AgentKind` → provider fetcher. Deliberately a `Partial`
  * — gemini and grok have no usage provider yet (plan §1 "Non-goals": no
  * live gemini/grok data), so harnesses of those kinds are skipped by both
@@ -41,18 +33,17 @@ export type UsageProviderOpts = { allowIdeRead?: boolean };
  * also in `USAGE_ON_DEMAND_KINDS` is read by `refreshOne` only, never by the
  * background sweep.
  */
-export type UsageProvider = (h: Harness, opts?: UsageProviderOpts) => Promise<HarnessQuota>;
+export type UsageProvider = (h: Harness) => Promise<HarnessQuota>;
 
 export const USAGE_PROVIDERS: Partial<Record<AgentKind, UsageProvider>> &
   Record<(typeof USAGE_SUPPORTED_KINDS)[number], UsageProvider> = {
   "claude-code": fetchClaudeQuota,
   codex: fetchCodexQuota,
-  cursor: fetchCursorQuota,
   antigravity: fetchAntigravityQuota,
 };
 
 // ── Test seam ────────────────────────────────────────────────────────────
-// Real providers hit the network/keychain, so tests can't exercise this
+// Real providers start the agent's own CLI, so tests can't exercise this
 // module's orchestration (freshness floor, force bypass, in-flight guard,
 // upsert, broadcast) against them hermetically. `resolveProvider` is the
 // single choke point `refreshOne`/`pollAllUsage` use to look up a kind's
@@ -73,15 +64,6 @@ export function __setUsageProviderForTest(
 ): void {
   if (fn) providerOverrides.set(kind, fn);
   else providerOverrides.delete(kind);
-}
-
-// Harness ids whose usage the user force-refreshed in this process (see the
-// cross-app-read gate in `refreshOne`). Never persisted: see D26(i).
-const ideReadConsent = new Set<string>();
-
-/** Test-only: forget every in-memory IDE-read consent. Never use in production. */
-export function __resetIdeReadConsentForTest(): void {
-  ideReadConsent.clear();
 }
 
 /**
@@ -120,23 +102,9 @@ export async function refreshOne(
     }
   }
 
-  // Cross-app-read gate (currently Cursor-only — see cursor-usage.ts): the
-  // read is allowed only on an explicit user refresh (`force`, which only
-  // the desktop-only `POST /harnesses/:id/usage/refresh` passes — the master
-  // token, i.e. the app's own webview) or once such a refresh happened for
-  // this harness in THIS process. The consent is kept in memory on purpose:
-  // the SQLite file is writable by any agent, so a stored `ok`/`error`
-  // `harness_usage` row is not proof the user ever asked — an agent could
-  // insert one, enable the harness, and get Agetor to open Cursor's database
-  // (a cross-app read under Agetor's TCC identity) on the next sweep
-  // (D26(i)). The cost: after a relaunch, the background sweep skips the
-  // Cursor IDE read until the user refreshes that harness's usage again.
-  const allowIdeRead = Boolean(opts?.force) || ideReadConsent.has(harness.id);
-  if (opts?.force) ideReadConsent.add(harness.id);
-
   let quota: HarnessQuota;
   try {
-    quota = await provider(harness, { allowIdeRead });
+    quota = await provider(harness);
   } catch (err) {
     // Belt-and-braces: providers are documented to always resolve, never
     // throw. If one regresses, synthesize a snapshot rather than letting
@@ -147,8 +115,8 @@ export async function refreshOne(
       harnessId: harness.id,
       kind: harness.kind,
       planType: null,
-      status: allowIdeRead ? "error" : "unavailable",
-      source: "api",
+      status: "error",
+      source: "cache",
       fetchedAtMs: Date.now(),
       meters: [],
       reason: err instanceof Error ? err.message : String(err),
@@ -157,6 +125,37 @@ export async function refreshOne(
 
   await harnessUsage.upsert(quota);
   broadcastAppEvent({ type: "harness_usage", quota, ts: Date.now() });
+  return quota;
+}
+
+/**
+ * Fold a Claude `rate_limit_event` (seen during a turn) into the harness's snapshot, so the meters move while a
+ * task runs and no extra read is needed. `usageFromRateLimitEvent` gives the one window the event is about; it
+ * replaces that window in a snapshot that is still fresh, and otherwise starts a snapshot of its own (the older
+ * windows are not vouched for by a newer timestamp). Saves and broadcasts like `refreshOne`. Resolves `null`
+ * for an unknown or non-Claude harness, a message that is no rate-limit event, or an event with no number.
+ * Called by the SDK driver (T42); never throws into it.
+ */
+export async function noteRateLimitEvent(harnessId: string, ev: unknown, now: number = Date.now()): Promise<HarnessQuota | null> {
+  const update = usageFromRateLimitEvent(ev);
+  if (!update) return null;
+  const harness = await harnesses.getByIdOrKind(harnessId);
+  if (!harness || harness.kind !== "claude-code") return null;
+  const prior = await harnessUsage.get(harness.id);
+  const fresh = prior !== null && prior.status === "ok" && now - prior.fetchedAtMs < HARNESS_QUOTA_STALE_MS;
+  const kept = fresh ? prior.meters.filter((m) => m.id !== update.meter.id) : [];
+  const quota: HarnessQuota = {
+    harnessId: harness.id,
+    kind: harness.kind,
+    planType: fresh ? prior.planType : null,
+    status: "ok",
+    source: "sdk",
+    fetchedAtMs: now,
+    meters: [...kept, update.meter],
+    reason: null,
+  };
+  await harnessUsage.upsert(quota);
+  broadcastAppEvent({ type: "harness_usage", quota, ts: now });
   return quota;
 }
 

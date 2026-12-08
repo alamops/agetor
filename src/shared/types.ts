@@ -1576,15 +1576,21 @@ export interface HarnessStatus {
 }
 
 /**
- * Where a `HarnessQuota` snapshot's data came from:
- *  - "api"    — fetched live from the provider's (undocumented) usage endpoint.
- *  - "cache"  — read from an on-disk file the CLI itself maintains (e.g.
- *               `.claude.json`'s `cachedUsageUtilization`, a codex sessions
- *               JSONL's `rate_limits`), used when the live fetch is unavailable.
- *  - "scrape" — reconstructed from a browser/IDE session (e.g. Cursor's web
- *               cookie), the most fragile source.
+ * Where a `HarnessQuota` snapshot's data came from. Every source is the agent's
+ * own CLI or SDK, or a file that agent wrote itself; Agetor reads no login token
+ * and no browser or IDE cookie (`src/bun/usage-sources.test.ts`):
+ *  - "sdk"          — Claude Code's usage call, run by `agent-host usage` on the
+ *                     user's installed `claude`; or a `rate_limit_event` from a turn.
+ *  - "app-server"   — Codex's `account/rateLimits/read` on `codex app-server`.
+ *  - "api"          — the agent's own CLI answered on demand (Antigravity's
+ *                     `agy usage --json`).
+ *  - "cache"        — the usage cache Claude Code keeps in its own `.claude.json`
+ *                     (`cachedUsageUtilization`), with the time it wrote it.
+ *  - "session-file" — the last rate limits Codex saved in its own session files,
+ *                     with the event's own timestamp (`fetchedAtMs`), so an old
+ *                     one reads stale.
  */
-export type QuotaSource = "api" | "cache" | "scrape";
+export type QuotaSource = "sdk" | "app-server" | "api" | "cache" | "session-file";
 
 /**
  * Outcome of the most recent attempt to fetch a harness's quota:
@@ -1624,7 +1630,7 @@ export interface QuotaMeter {
  *
  * `meters` is intentionally dynamic: each provider returns a different set
  * (Claude may report session/weekly/Opus/Sonnet/routines/extra-credit;
- * Codex session/weekly/credits; Cursor plan/on-demand) and the UI renders
+ * Codex session/weekly/credits) and the UI renders
  * whatever's present rather than assuming a fixed list.
  */
 export interface HarnessQuota {
@@ -2804,12 +2810,14 @@ export const USAGE_CRIT_PERCENT = 90;
  *  `USAGE_PROVIDERS` registry in `src/bun/usage/poller.ts` is typed against
  *  this list, so the two can't drift). The webview uses it to decide whether
  *  a chip without a snapshot should say "enable the harness / refresh" vs
- *  "usage tracking isn't supported for this kind yet" (gemini/grok).
+ *  "usage tracking isn't supported for this kind yet" (cursor, gemini, fx,
+ *  opencode, copilot: Cursor's meter was removed because it read a browser
+ *  cookie, and its tasks are unaffected).
  *  Antigravity's provider reads only through the `agy` binary
  *  (`agy usage --json`), never a Google endpoint
  *  (`docs/architecture/harness-antigravity.md`, pinned by
  *  `antigravity-no-usage-checks.test.ts`). */
-export const USAGE_SUPPORTED_KINDS = ["claude-code", "codex", "cursor", "antigravity"] as const satisfies readonly AgentKind[];
+export const USAGE_SUPPORTED_KINDS = ["claude-code", "codex", "antigravity"] as const satisfies readonly AgentKind[];
 
 /** Usage-supported kinds the background sweep (`pollAllUsage`) skips: their
  *  usage is read only on demand (a Refresh, the Harnesses panel opening, a
