@@ -9,6 +9,11 @@
  *
  * The labels come from rows seen in src/bun/claude-tmux-scraper.test.ts, claude-prompt-screens.ts and
  * claude-tmux-card-drive.test.ts. Extend the tables here (and add a fixture) when a new exact shape needs a phone answer.
+ *
+ * The one card Agetor writes itself is the Claude folder-trust card (docs/plans/agent-host-claude-sdk.md, 7.3, row "Phone":
+ * a signed answer, like a permission card). Its two labels, "Trust" and "Don't trust", are accepted ONLY when the prompt text
+ * is that card's (`isClaudeTrustCard`): on any other card they stay `unknown`. On the trust card nothing else is accepted,
+ * not even "Yes": the card offers exactly two rows.
  * Pure: no imports from either process.
  */
 
@@ -36,6 +41,12 @@ const REJECT_LABELS: ReadonlySet<string> = new Set([
 /** Any "Yes" row that widens the grant beyond this one action. Checked before the exact tables. */
 const ALWAYS_RE = /\b(?:don'?t ask again|do not ask again|allow all|always|for the rest of|during this session|for this session|every time|from now on|remember)\b/i;
 
+/** The first line of the Claude folder-trust card's text: what makes a card the trust card (class `claude-trust`). */
+export const CLAUDE_TRUST_CARD_TITLE = "Trust these folders for Claude Code?";
+/** The trust card's two rows, exactly as the card (and the phone) shows them. */
+export const CLAUDE_TRUST_LABEL_TRUST = "Trust";
+export const CLAUDE_TRUST_LABEL_DONT_TRUST = "Don't trust";
+
 const PLAN_AUTO = "Yes, and use auto mode";
 const PLAN_MANUAL = "Yes, manually approve edits";
 const PLAN_REVISE = "Tell Claude what to change";
@@ -52,6 +63,16 @@ export function normalizeChoiceLabel(label: string): string {
   return s.trim();
 }
 
+/** The text of the trust card for `paths` (the repositories Claude has not worked in yet), one per line under the title. */
+export function claudeTrustPromptText(paths: readonly string[]): string {
+  return `${CLAUDE_TRUST_CARD_TITLE}\n${paths.map((p) => `  ${p}`).join("\n")}`;
+}
+
+/** True when the prompt text is the Claude folder-trust card: it starts with the card's own title line. */
+export function isClaudeTrustCard(promptText: string): boolean {
+  return promptText.startsWith(`${CLAUDE_TRUST_CARD_TITLE}\n`);
+}
+
 /** True when the prompt text is the ExitPlanMode approval modal: its first two rows are both on screen. */
 export function isClaudePlanModal(promptText: string): boolean {
   return promptText.includes(PLAN_AUTO) && promptText.includes(PLAN_MANUAL);
@@ -60,6 +81,13 @@ export function isClaudePlanModal(promptText: string): boolean {
 export function classifyTmuxChoice(promptText: string, choice: { key?: string; label: string }): TmuxChoiceClass {
   const label = normalizeChoiceLabel(choice.label);
   if (label.length === 0 || label.length > 200) return "unknown";
+
+  // The trust card first: its text is Agetor's own, and a path in it must never make it look like the plan modal.
+  if (isClaudeTrustCard(promptText)) {
+    if (label === CLAUDE_TRUST_LABEL_TRUST) return "once";
+    if (label === CLAUDE_TRUST_LABEL_DONT_TRUST) return "reject";
+    return "unknown";
+  }
 
   if (isClaudePlanModal(promptText)) {
     if (label === PLAN_AUTO) return "plan-auto";

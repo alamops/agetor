@@ -1,0 +1,502 @@
+/**
+ * Folder trust for Claude launches, every row of docs/plans/agent-host-claude-sdk.md
+ * section 7.3, over the real database ops and real temporary git repositories
+ * with linked worktrees (the lookup is a `git` child through coreSpawn).
+ */
+import { afterAll, afterEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { classifyTmuxChoice } from "../shared/tmux-choice-class.ts";
+import { makeRun, makeTask } from "./db-rpc-test-util.ts";
+import { rmTestDataDir } from "./test-data-dir.ts";
+
+// Top level, before any import that opens the database.
+const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-claude-trust-it-"));
+process.env.AGETOR_DATA_DIR = DATA_DIR;
+process.env.CLAUDE_CONFIG_DIR = path.join(DATA_DIR, "claude");
+process.env.CODEX_HOME = path.join(DATA_DIR, "codex");
+process.env.HOME = DATA_DIR;
+process.env.GIT_CONFIG_GLOBAL = path.join(DATA_DIR, "gitconfig-none");
+process.env.GIT_CONFIG_NOSYSTEM = "1";
+
+const dbm = await import("./db.ts");
+const asyncDb = await import("./db-async.ts");
+const ct = await import("./claude-trust.ts");
+const { tasks, runs, trust } = dbm;
+
+afterAll(() => {
+  rmTestDataDir(DATA_DIR);
+});
+afterEach(() => {
+  ct.__testing.resetWaiters();
+});
+
+// --- fixtures ---------------------------------------------------------------
+
+function git(args: string[], cwd: string): string {
+  const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", ...args], {
+    cwd,
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  });
+  if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")} failed: ${r.stderr.toString()}`);
+  return r.stdout.toString().trim();
+}
+
+const real = (p: string) => realpathSync.native(p);
+const tmp = (prefix: string) => mkdtempSync(path.join(tmpdir(), `agetor-trust-${prefix}-`));
+
+/** A repository with one commit. `real` is the key a lookup must give. */
+function makeRepo(): { dir: string; key: string } {
+  const dir = tmp("repo");
+  git(["init"], dir);
+  git(["commit", "--allow-empty", "-m", "init"], dir);
+  return { dir, key: real(dir) };
+}
+
+/** A linked worktree of `repo`, in another folder, as Agetor makes them. */
+function addWorktree(repo: string, name: string): string {
+  const dir = path.join(tmp("wt"), name);
+  git(["worktree", "add", "-b", `b-${name}`, dir], repo);
+  return dir;
+}
+
+/** A task with a running Claude run. */
+function mkRun(overrides: Parameters<typeof makeTask>[0] = {}) {
+  const task = makeTask({ workdir: "/tmp", ...overrides });
+  tasks.insert(task);
+  const run = makeRun(task.id, { status: "running" });
+  runs.insert(run);
+  return { taskId: task.id, runId: run.id };
+}
+
+const awaiting = (runId: string) => (runs.get(runId) as { awaitingTrust?: boolean } | null)!.awaitingTrust === true;
+const tick = () => new Promise<void>((r) => setTimeout(r, 25));
+
+/** A single-folder task (`repositories` empty, the folder is the workdir) or, with several folders, a multi-repository one. */
+async function ensure(h: { taskId: string; runId: string }, folders: string[]) {
+  return ct.ensureClaudeTrust({ taskId: h.taskId, runId: h.runId, repositories: folders.length > 1 ? folders : [], workdir: folders[0]! });
+}
+
+async function needCard(h: { taskId: string; runId: string }, folders: string[]) {
+  const r = await ct.ensureClaudeTrust({ taskId: h.taskId, runId: h.runId, repositories: folders.length > 1 ? folders : [], workdir: folders[0]! });
+  if (r.kind !== "needs-card") throw new Error(`expected a card, got ${r.kind}`);
+  return r;
+}
+
+// --- the lookup --------------------------------------------------------------
+
+describe("the key of a folder is the real path of its main checkout (a git child, never read in-process)", () => {
+  test("a repository, a subfolder of it and a linked worktree of it all resolve to the main checkout", async () => {
+    const repo = makeRepo();
+    mkdirSync(path.join(repo.dir, "sub", "deep"), { recursive: true });
+    const wt = addWorktree(repo.dir, "one");
+    expect(await ct.resolveTrustKey(repo.dir)).toBe(repo.key);
+    expect(await ct.resolveTrustKey(path.join(repo.dir, "sub", "deep"))).toBe(repo.key);
+    expect(await ct.resolveTrustKey(wt)).toBe(repo.key);
+  });
+
+  test("a symlink to a repository resolves to the repository's real path", async () => {
+    const repo = makeRepo();
+    const link = path.join(tmp("link"), "alias");
+    symlinkSync(repo.dir, link);
+    expect(await ct.resolveTrustKey(link)).toBe(repo.key);
+  });
+
+  test("a bare repository is its own key", async () => {
+    const dir = tmp("bare");
+    git(["init", "--bare"], dir);
+    expect(await ct.resolveTrustKey(dir)).toBe(real(dir));
+  });
+
+  test("a folder outside git is the folder's real path, through a symlink too", async () => {
+    const dir = tmp("plain");
+    const link = path.join(tmp("link"), "alias");
+    symlinkSync(dir, link);
+    expect(await ct.resolveTrustKey(dir)).toBe(real(dir));
+    expect(await ct.resolveTrustKey(link)).toBe(real(dir));
+  });
+
+  test("a folder that is not there has no key", async () => {
+    expect(await ct.resolveTrustKey(path.join(tmp("gone"), "missing"))).toBeNull();
+  });
+});
+
+// --- the table ----------------------------------------------------------------
+
+describe("section 7.3, row by row", () => {
+  test("row 1: Claude already ran an Agetor task there (migration 102): no card, and the real path is added", async () => {
+    const repo = makeRepo();
+    const link = path.join(tmp("link"), "alias");
+    symlinkSync(repo.dir, link);
+    // The migration stores the path as the task held it: here a symlink, not the real path.
+    trust.add([link], "migration");
+    expect(trust.has(repo.key)).toBe(false);
+    const h = mkRun({ workdir: link });
+    const r = await ct.ensureClaudeTrust({ taskId: h.taskId, runId: h.runId, repositories: [], workdir: link });
+    expect(r.kind).toBe("granted");
+    expect(trust.has(repo.key)).toBe(true);
+    expect(awaiting(h.runId)).toBe(false);
+    // And a worktree of that repository is covered by the same row.
+    const wt = addWorktree(repo.dir, "ran");
+    const h2 = mkRun();
+    expect((await ct.ensureClaudeTrust({ taskId: h2.taskId, runId: h2.runId, repositories: [], workdir: wt })).kind).toBe("granted");
+  });
+
+  test("row 1 with the real path stored: no card, nothing to add", async () => {
+    const repo = makeRepo();
+    trust.add([repo.key], "migration");
+    const h = mkRun();
+    const r = await ensure(h, [repo.dir]);
+    expect(r.kind).toBe("granted");
+    expect(trust.list().filter((t) => t.path === repo.key)).toHaveLength(1);
+  });
+
+  test("row 2: a new repository gets a card before Claude starts, and the run waits (awaiting_trust)", async () => {
+    const repo = makeRepo();
+    const h = mkRun();
+    const r = await needCard(h, [repo.dir]);
+    expect(r.paths).toEqual([repo.key]);
+    expect(awaiting(h.runId)).toBe(true);
+    expect(trust.has(repo.key)).toBe(false);
+    expect(ct.listWaitingClaudeTrust()).toEqual([{ taskId: h.taskId, runId: h.runId, paths: [repo.key] }]);
+    // The wait has not resolved.
+    expect(await Promise.race([r.wait.then(() => "resolved"), tick().then(() => "pending")])).toBe("pending");
+  });
+
+  test("row 2 for a folder outside git: asked about the folder itself", async () => {
+    const dir = tmp("plain");
+    const h = mkRun();
+    const r = await needCard(h, [dir]);
+    expect(r.paths).toEqual([real(dir)]);
+  });
+
+  test("row 3: Trust is remembered, the run continues with a grant for this task and run only", async () => {
+    const repo = makeRepo();
+    const h = mkRun();
+    const card = await needCard(h, [repo.dir]);
+    const answered = await ct.answerClaudeTrust(h.runId, "trust");
+    expect(answered).toEqual({ kind: "answered", outcome: "trusted", released: [h.runId] });
+    const result = await card.wait;
+    expect(result.kind).toBe("granted");
+    if (result.kind !== "granted") return;
+    expect(trust.has(repo.key)).toBe(true);
+    expect(trust.list().find((t) => t.path === repo.key)!.source).toBe("card");
+    expect(awaiting(h.runId)).toBe(false);
+    expect(() => ct.assertClaudeTrustGrant(result.grant, { taskId: h.taskId, runId: h.runId })).not.toThrow();
+    expect(() => ct.assertClaudeTrustGrant(result.grant, { taskId: h.taskId, runId: "another-run" })).toThrow();
+    expect(() => ct.assertClaudeTrustGrant(result.grant, { taskId: "another-task", runId: h.runId })).toThrow();
+    // The next run there, from a worktree of it, is not asked.
+    const wt = addWorktree(repo.dir, "after-trust");
+    const h2 = mkRun();
+    expect((await ensure(h2, [wt])).kind).toBe("granted");
+  });
+
+  test("row 4: Don't trust stops this run (its wait is denied, the flag is off), stores nothing, and the next run asks again", async () => {
+    const repo = makeRepo();
+    const h = mkRun();
+    const card = await needCard(h, [repo.dir]);
+    expect(await ct.answerClaudeTrust(h.runId, "dont-trust")).toEqual({ kind: "answered", outcome: "denied", released: [] });
+    expect((await card.wait).kind).toBe("denied");
+    expect(awaiting(h.runId)).toBe(false);
+    expect(trust.has(repo.key)).toBe(false);
+    const next = mkRun();
+    const again = await needCard(next, [repo.dir]);
+    expect(again.paths).toEqual([repo.key]);
+    expect(awaiting(next.runId)).toBe(true);
+  });
+
+  test("row 5: several repositories, some new: ONE card listing the new ones; Trust remembers them and the grant covers all", async () => {
+    const old = makeRepo();
+    const new1 = makeRepo();
+    const new2 = makeRepo();
+    trust.add([old.key], "migration");
+    const h = mkRun();
+    const card = await ct.ensureClaudeTrust({ taskId: h.taskId, runId: h.runId, repositories: [old.dir, new1.dir, addWorktree(new1.dir, "dup"), new2.dir], workdir: "/tmp" });
+    expect(card.kind).toBe("needs-card");
+    if (card.kind !== "needs-card") return;
+    expect(card.paths).toEqual([new1.key, new2.key]);
+    expect(ct.listWaitingClaudeTrust()).toHaveLength(1);
+    await ct.answerClaudeTrust(h.runId, "trust");
+    const result = await card.wait;
+    expect(result.kind).toBe("granted");
+    if (result.kind === "granted") expect([...result.grant.paths].sort()).toEqual([old.key, new1.key, new2.key].sort());
+    expect(trust.has(new1.key) && trust.has(new2.key)).toBe(true);
+  });
+
+  test("row 6: a repository added to the task later is asked at the next launch", async () => {
+    const a = makeRepo();
+    const b = makeRepo();
+    trust.add([a.key], "card");
+    const h1 = mkRun();
+    expect((await ct.ensureClaudeTrust({ taskId: h1.taskId, runId: h1.runId, repositories: [a.dir], workdir: "/tmp" })).kind).toBe("granted");
+    const h2 = mkRun();
+    const r = await ct.ensureClaudeTrust({ taskId: h2.taskId, runId: h2.runId, repositories: [a.dir, b.dir], workdir: "/tmp" });
+    expect(r.kind).toBe("needs-card");
+    if (r.kind === "needs-card") expect(r.paths).toEqual([b.key]);
+  });
+
+  test("row 7: the core restarts while the card is open: the same run comes back with the same card, and the answer then continues it", async () => {
+    const repo = makeRepo();
+    const h = mkRun();
+    const before = await needCard(h, [repo.dir]);
+    // A restart: the process memory is gone, the run row keeps awaiting_trust.
+    ct.__testing.resetWaiters();
+    expect((await before.wait).kind).toBe("withdrawn");
+    expect(awaiting(h.runId)).toBe(true);
+    expect(await ct.answerClaudeTrust(h.runId, "trust")).toEqual({ kind: "not-waiting" });
+    // Boot (3.3 row 2) asks again for the same run.
+    const after = await needCard(h, [repo.dir]);
+    expect(after.runId).toBe(h.runId);
+    expect(after.paths).toEqual(before.paths);
+    expect(awaiting(h.runId)).toBe(true);
+    // Asking twice gives the same wait: one card per run.
+    const twice = await needCard(h, [repo.dir]);
+    expect(twice.wait).toBe(after.wait);
+    await ct.answerClaudeTrust(h.runId, "trust");
+    expect((await after.wait).kind).toBe("granted");
+    expect(awaiting(h.runId)).toBe(false);
+  });
+
+  test("row 7: after a restart, a repository trusted meanwhile needs no card and the stale flag is cleared", async () => {
+    const repo = makeRepo();
+    const h = mkRun();
+    await needCard(h, [repo.dir]);
+    ct.__testing.resetWaiters();
+    trust.add([repo.key], "card");
+    const r = await ensure(h, [repo.dir]);
+    expect(r.kind).toBe("granted");
+    expect(awaiting(h.runId)).toBe(false);
+  });
+
+  test("row 8: two tasks wait for the same repository: one Trust releases both, after checking each run still waits", async () => {
+    const repo = makeRepo();
+    const a = mkRun();
+    const b = mkRun();
+    const cardA = await needCard(a, [repo.dir]);
+    const cardB = await needCard(b, [repo.dir]);
+    const answered = await ct.answerClaudeTrust(a.runId, "trust");
+    expect(answered.kind === "answered" && [...answered.released].sort()).toEqual([a.runId, b.runId].sort());
+    expect((await cardA.wait).kind).toBe("granted");
+    expect((await cardB.wait).kind).toBe("granted");
+    expect(awaiting(a.runId) || awaiting(b.runId)).toBe(false);
+    expect(ct.listWaitingClaudeTrust()).toEqual([]);
+  });
+
+  test("row 8: a run that is no longer waiting (its row stopped, or its flag was cleared) is not released by the other's Trust", async () => {
+    const repo = makeRepo();
+    const a = mkRun();
+    const stopped = mkRun();
+    const flagOff = mkRun();
+    await needCard(a, [repo.dir]);
+    const cardStopped = await needCard(stopped, [repo.dir]);
+    const cardFlagOff = await needCard(flagOff, [repo.dir]);
+    runs.update(stopped.runId, { status: "cancelled" });
+    runs.setAwaitingTrust(flagOff.runId, false);
+    const answered = await ct.answerClaudeTrust(a.runId, "trust");
+    expect(answered).toEqual({ kind: "answered", outcome: "trusted", released: [a.runId] });
+    expect((await cardStopped.wait).kind).toBe("withdrawn");
+    expect((await cardFlagOff.wait).kind).toBe("withdrawn");
+  });
+
+  test("row 8: Don't trust stops only its own run; the other keeps waiting and can still be trusted", async () => {
+    const repo = makeRepo();
+    const a = mkRun();
+    const b = mkRun();
+    const cardA = await needCard(a, [repo.dir]);
+    const cardB = await needCard(b, [repo.dir]);
+    await ct.answerClaudeTrust(a.runId, "dont-trust");
+    expect((await cardA.wait).kind).toBe("denied");
+    expect(awaiting(b.runId)).toBe(true);
+    expect(await Promise.race([cardB.wait.then(() => "resolved"), tick().then(() => "pending")])).toBe("pending");
+    expect(trust.has(repo.key)).toBe(false);
+    await ct.answerClaudeTrust(b.runId, "trust");
+    expect((await cardB.wait).kind).toBe("granted");
+  });
+
+  test("row 8: a run whose card lists more folders than the other's is not released by the other's Trust", async () => {
+    const shared = makeRepo();
+    const extra = makeRepo();
+    const a = mkRun();
+    const b = mkRun();
+    await needCard(a, [shared.dir]);
+    const cardB = await ct.ensureClaudeTrust({ taskId: b.taskId, runId: b.runId, repositories: [shared.dir, extra.dir], workdir: "/tmp" });
+    expect(cardB.kind).toBe("needs-card");
+    if (cardB.kind !== "needs-card") return;
+    const answered = await ct.answerClaudeTrust(a.runId, "trust");
+    expect(answered.kind === "answered" && answered.released).toEqual([a.runId]);
+    expect(awaiting(b.runId)).toBe(true);
+    expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).toEqual([b.runId]);
+  });
+
+  test("row 9: Stop, delete, archive or a harness switch while the card is open clears the flag and withdraws the card; a later Trust elsewhere does not start that run", async () => {
+    const repo = makeRepo();
+    const stopped = mkRun();
+    const other = mkRun();
+    const cardStopped = await needCard(stopped, [repo.dir]);
+    const cardOther = await needCard(other, [repo.dir]);
+    expect(await ct.withdrawClaudeTrust(stopped.runId)).toBe(true);
+    expect((await cardStopped.wait).kind).toBe("withdrawn");
+    expect(awaiting(stopped.runId)).toBe(false);
+    // The other task's Trust releases only the run that still waits.
+    const answered = await ct.answerClaudeTrust(other.runId, "trust");
+    expect(answered).toEqual({ kind: "answered", outcome: "trusted", released: [other.runId] });
+    expect((await cardOther.wait).kind).toBe("granted");
+    expect((await cardStopped.wait).kind).toBe("withdrawn");
+    expect(awaiting(stopped.runId)).toBe(false);
+    // Nor does an answer addressed to the withdrawn run: it stores nothing either.
+    const repo2 = makeRepo();
+    const gone = mkRun();
+    await needCard(gone, [repo2.dir]);
+    await ct.withdrawClaudeTrust(gone.runId);
+    expect(await ct.answerClaudeTrust(gone.runId, "trust")).toEqual({ kind: "not-waiting" });
+    expect(trust.has(repo2.key)).toBe(false);
+  });
+
+  test("row 9: a withdrawal for a task covers every run of it, and one with nothing waiting still clears a stored flag", async () => {
+    const repo = makeRepo();
+    const h = mkRun();
+    const card = await needCard(h, [repo.dir]);
+    expect(await ct.withdrawClaudeTrustForTask(h.taskId)).toEqual([h.runId]);
+    expect((await card.wait).kind).toBe("withdrawn");
+    expect(await ct.withdrawClaudeTrustForTask("no-such-task")).toEqual([]);
+    // After a restart there is no waiter, but the row still says it waits: Stop must clear it.
+    runs.setAwaitingTrust(h.runId, true);
+    expect(await ct.withdrawClaudeTrust(h.runId)).toBe(false);
+    expect(awaiting(h.runId)).toBe(false);
+  });
+
+  test("row 9: a withdrawal that lands while the flag is being written leaves no flag and no card", async () => {
+    const repo = makeRepo();
+    const h = mkRun();
+    const pending = ct.ensureClaudeTrust({ taskId: h.taskId, runId: h.runId, repositories: [], workdir: repo.dir });
+    // Withdraw as soon as the waiter exists, which is before ensure has returned.
+    let withdrawn = false;
+    for (let i = 0; i < 200 && !withdrawn; i++) {
+      if (ct.listWaitingClaudeTrust().length > 0) withdrawn = await ct.withdrawClaudeTrust(h.runId);
+      else await new Promise<void>((r) => setTimeout(r, 1));
+    }
+    expect(withdrawn).toBe(true);
+    const r = await pending;
+    if (r.kind === "needs-card") expect((await r.wait).kind).toBe("withdrawn");
+    expect(awaiting(h.runId)).toBe(false);
+    expect(ct.listWaitingClaudeTrust()).toEqual([]);
+  });
+
+  test("row 10: a pipeline step's card waits with no timer, and its answer continues the step", async () => {
+    const repo = makeRepo();
+    const parent = makeTask({ workdir: repo.dir });
+    tasks.insert(parent);
+    const step = makeTask({ workdir: repo.dir, pipelineParentId: parent.id, pipelineStepId: "step-1" } as never);
+    tasks.insert(step);
+    const run = makeRun(step.id, { status: "running" });
+    runs.insert(run);
+    const card = await needCard({ taskId: step.id, runId: run.id }, [repo.dir]);
+    expect(awaiting(run.id)).toBe(true);
+    await tick();
+    await tick();
+    expect(await Promise.race([card.wait.then(() => "resolved"), tick().then(() => "pending")])).toBe("pending");
+    await ct.answerClaudeTrust(run.id, "trust");
+    expect((await card.wait).kind).toBe("granted");
+  });
+
+  test("row 11: a lookup that fails asks, about the path as given, even when that very string is stored as trusted", async () => {
+    const missing = path.join(tmp("gone"), "not-here");
+    trust.add([missing], "migration");
+    const h = mkRun();
+    const r = await ct.ensureClaudeTrust({ taskId: h.taskId, runId: h.runId, repositories: [], workdir: missing });
+    expect(r.kind).toBe("needs-card");
+    if (r.kind === "needs-card") expect(r.paths).toEqual([missing]);
+  });
+
+  test("row 11: a trusted-list read that fails asks too, never trusts", async () => {
+    const repo = makeRepo();
+    trust.add([repo.key], "card");
+    const original = asyncDb.trust.missing;
+    const warn = console.warn;
+    console.warn = () => {};
+    asyncDb.trust.missing = () => Promise.reject(new Error("database busy"));
+    try {
+      const h = mkRun();
+      const r = await ensure(h, [repo.dir]);
+      expect(r.kind).toBe("needs-card");
+    } finally {
+      asyncDb.trust.missing = original;
+      console.warn = warn;
+    }
+  });
+
+  test("row 12: other agents are never asked (the decision), and only the Claude launch asks", async () => {
+    for (const kind of ["codex", "cursor", "gemini", "fx", "antigravity", "copilot", "opencode"]) {
+      expect(ct.decideTrust({ agentKind: kind, targets: [{ given: "/x", real: "/x" }], isTrusted: () => false })).toEqual({ kind: "not-needed" });
+    }
+  });
+
+  test("row 13: the phone's signed answer is accepted for the card's two rows and for no other card", () => {
+    const text = ct.claudeTrustPromptText(["/r/a"]);
+    expect(classifyTmuxChoice(text, { label: "Trust" })).toBe("once");
+    expect(classifyTmuxChoice(text, { label: "Don't trust" })).toBe("reject");
+    expect(classifyTmuxChoice("Do you want to proceed?", { label: "Trust" })).toBe("unknown");
+  });
+
+  test("note 8: a session imported from outside Agetor asks once, then never again for that repository", async () => {
+    const repo = makeRepo();
+    const imported = mkRun({ workdir: repo.dir, importedClaude: true, importedClaudeSessionId: "5a0f1c2e-0000-4000-8000-000000000000" } as never);
+    const card = await needCard(imported, [repo.dir]);
+    await ct.answerClaudeTrust(imported.runId, "trust");
+    expect((await card.wait).kind).toBe("granted");
+    const second = mkRun({ workdir: repo.dir });
+    expect((await ensure(second, [repo.dir])).kind).toBe("granted");
+  });
+});
+
+// --- states the table leaves implicit -----------------------------------------
+
+describe("the waiting state", () => {
+  test("a run that is not there, or no longer running, is not asked about: no card, no flag", async () => {
+    const repo = makeRepo();
+    const task = makeTask();
+    tasks.insert(task);
+    const noRow = await ct.ensureClaudeTrust({ taskId: task.id, runId: "no-such-run", repositories: [], workdir: repo.dir });
+    expect(noRow.kind).toBe("no-run");
+    const ended = makeRun(task.id, { status: "failed" });
+    runs.insert(ended);
+    expect((await ct.ensureClaudeTrust({ taskId: task.id, runId: ended.id, repositories: [], workdir: repo.dir })).kind).toBe("no-run");
+    expect(awaiting(ended.id)).toBe(false);
+    expect(ct.listWaitingClaudeTrust()).toEqual([]);
+  });
+
+  test("answering twice: the second finds nothing waiting and changes nothing", async () => {
+    const repo = makeRepo();
+    const h = mkRun();
+    await needCard(h, [repo.dir]);
+    const [first, second] = await Promise.all([ct.answerClaudeTrust(h.runId, "trust"), ct.answerClaudeTrust(h.runId, "dont-trust")]);
+    expect(first.kind).toBe("answered");
+    expect(second).toEqual({ kind: "not-waiting" });
+    expect(trust.has(repo.key)).toBe(true);
+  });
+
+  test("an answer that cannot be stored leaves the card open for another try", async () => {
+    const repo = makeRepo();
+    const h = mkRun();
+    const card = await needCard(h, [repo.dir]);
+    const original = asyncDb.trust.add;
+    asyncDb.trust.add = () => Promise.reject(new Error("disk full"));
+    try {
+      await expect(ct.answerClaudeTrust(h.runId, "trust")).rejects.toThrow("disk full");
+    } finally {
+      asyncDb.trust.add = original;
+    }
+    expect(awaiting(h.runId)).toBe(true);
+    expect(trust.has(repo.key)).toBe(false);
+    expect((await ct.answerClaudeTrust(h.runId, "trust")).kind).toBe("answered");
+    expect((await card.wait).kind).toBe("granted");
+  });
+
+  test("no folder at all is a caller bug, not a trusted run", async () => {
+    const h = mkRun();
+    await expect(ct.ensureClaudeTrust({ taskId: h.taskId, runId: h.runId, repositories: [], workdir: "" })).rejects.toThrow(/no folder/);
+  });
+});

@@ -1,0 +1,400 @@
+/**
+ * The core's queue module (queued-inputs.ts, docs/plans/agent-host-claude-sdk.md
+ * 3.3 row 6, 7.1, P10, P19, P20, and notes 4 and 8 of section 8) over the real
+ * in-process database: order, one owner per task, the boot sweep's policy, the
+ * tray moves, and the "May not have been delivered" state machine.
+ */
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { makeRun, makeTask } from "./db-rpc-test-util.ts";
+import { rmTestDataDir } from "./test-data-dir.ts";
+
+// Top level, before any import that opens the database.
+const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-queue-module-"));
+process.env.AGETOR_DATA_DIR = DATA_DIR;
+process.env.CLAUDE_CONFIG_DIR = path.join(DATA_DIR, "claude");
+process.env.CODEX_HOME = path.join(DATA_DIR, "codex");
+process.env.HOME = DATA_DIR;
+
+const dbm = await import("./db.ts");
+const qm = await import("./queued-inputs.ts");
+const { tasks, runs } = dbm;
+
+afterAll(() => {
+  rmTestDataDir(DATA_DIR);
+});
+
+function mkTask(overrides: Parameters<typeof makeTask>[0] = {}) {
+  const task = makeTask(overrides);
+  tasks.insert(task);
+  return task;
+}
+
+async function put(taskId: string, raw: string, extra: Partial<Parameters<typeof qm.enqueueMessage>[0]> = {}) {
+  const row = await qm.enqueueMessage({ taskId, harnessId: "h-codex", source: "turn", raw, ...extra });
+  if (!row) throw new Error("enqueue returned null");
+  return row;
+}
+
+const texts = async (taskId: string) => (await qm.listForTask(taskId)).map((r) => r.raw);
+
+describe("order", () => {
+  test("messages come back in the order they were saved, and each claim takes the next one", async () => {
+    const { id: taskId } = mkTask();
+    await put(taskId, "one");
+    await put(taskId, "two");
+    await put(taskId, "three");
+    expect(await texts(taskId)).toEqual(["one", "two", "three"]);
+    expect((await qm.claimForRun(taskId, "run-1"))!.raw).toBe("one");
+    expect((await qm.claimForRun(taskId, "run-2"))!.raw).toBe("two");
+    expect((await qm.claimForRun(taskId, "run-3"))!.raw).toBe("three");
+    expect(await qm.claimForRun(taskId, "run-4")).toBeNull();
+  });
+
+  test("a swap hold may go to the front (the hidden remainder); a turn, a steer, a launch or a behind-queue message may not", async () => {
+    const { id: taskId } = mkTask();
+    await put(taskId, "typed", { source: "swap-hold" });
+    await put(taskId, "remainder", { source: "swap-hold", at: "front", hidden: true });
+    expect(await texts(taskId)).toEqual(["remainder", "typed"]);
+    for (const source of ["turn", "steer", "launch", "behind-queue"] as const) {
+      await expect(put(taskId, "x", { source, at: "front" })).rejects.toThrow(/swap hold/);
+    }
+    expect(await texts(taskId)).toEqual(["remainder", "typed"]);
+  });
+
+  test("a behind-queue message goes after every message the turn had queued, even one saved later", async () => {
+    const { id: taskId } = mkTask();
+    await put(taskId, "held during the move", { source: "behind-queue" });
+    await put(taskId, "queued after", { source: "turn" });
+    // Order is the order saved: the module has no second ordering that could reorder them.
+    expect(await texts(taskId)).toEqual(["held during the move", "queued after"]);
+    // A drain that wants only the turn's own queue skips the hold, then takes it.
+    expect((await qm.claimForRun(taskId, "r", { sources: ["turn"] }))!.raw).toBe("queued after");
+    expect(await qm.claimForRun(taskId, "r2", { sources: ["turn"] })).toBeNull();
+    expect((await qm.claimForRun(taskId, "r3", { sources: ["behind-queue"] }))!.raw).toBe("held during the move");
+  });
+
+  test("a steer the agent did not take goes back where it was sent, ahead of messages queued after it", async () => {
+    const { id: taskId } = mkTask();
+    const steer = await put(taskId, "steer", { source: "steer" });
+    await qm.claimForRun(taskId, "run-A"); // the steer joined run-A
+    await put(taskId, "queued after the steer", { source: "turn" });
+    expect((await qm.requeue(steer.id))!.state).toBe("queued");
+    expect(await texts(taskId)).toEqual(["steer", "queued after the steer"]);
+    expect((await qm.claimForRun(taskId, "run-B"))!.raw).toBe("steer");
+  });
+
+  test("requeue with front puts a message handed back ahead of every waiting one", async () => {
+    const { id: taskId } = mkTask();
+    const a = await put(taskId, "a");
+    await put(taskId, "b");
+    await qm.claimForRun(taskId, "r"); // a is sending
+    await put(taskId, "c");
+    expect((await qm.requeue(a.id, { front: true }))!.state).toBe("queued");
+    expect(await texts(taskId)).toEqual(["a", "b", "c"]);
+  });
+
+  test("reorder moves waiting messages only", async () => {
+    const { id: taskId } = mkTask();
+    const a = await put(taskId, "a");
+    const b = await put(taskId, "b");
+    const c = await put(taskId, "c");
+    expect((await qm.reorderQueue(taskId, [c.id, a.id, b.id])).map((r) => r.raw)).toEqual(["c", "a", "b"]);
+  });
+});
+
+describe("one owner per state change", () => {
+  test("two claims at once never take the same message", async () => {
+    const { id: taskId } = mkTask();
+    await put(taskId, "only");
+    const [x, y] = await Promise.all([qm.claimForRun(taskId, "run-x"), qm.claimForRun(taskId, "run-y")]);
+    expect([x, y].filter((r) => r !== null)).toHaveLength(1);
+    expect((x ?? y)!.attempts).toBe(1);
+  });
+
+  test("holders of one task's lock run one at a time, in the order they asked; another task is not held up", async () => {
+    const a = mkTask().id;
+    const b = mkTask().id;
+    const log: string[] = [];
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const first = qm.withTaskQueue(a, async () => {
+      log.push("first:start");
+      await gate;
+      log.push("first:end");
+    });
+    const second = qm.withTaskQueue(a, async () => {
+      log.push("second:start");
+    });
+    await qm.withTaskQueue(b, async () => {
+      log.push("other task");
+    });
+    expect(log).toEqual(["first:start", "other task"]);
+    release();
+    await Promise.all([first, second]);
+    expect(log).toEqual(["first:start", "other task", "first:end", "second:start"]);
+  });
+
+  test("a holder that throws releases the lock for the next one", async () => {
+    const taskId = mkTask().id;
+    await expect(qm.withTaskQueue(taskId, async () => { throw new Error("boom"); })).rejects.toThrow("boom");
+    expect(await qm.withTaskQueue(taskId, async (q) => (await q.list()).length)).toBe(0);
+  });
+
+  test("a message id of another task changes nothing through this task's queue", async () => {
+    const t1 = mkTask().id;
+    const t2 = mkTask().id;
+    const row = await put(t1, "mine");
+    const claimed = (await qm.claimForRun(t1, "r"))!;
+    expect(claimed.id).toBe(row.id);
+    expect(await qm.withTaskQueue(t2, (q) => q.markDelivered(row.id, "r"))).toBeNull();
+    expect(await qm.withTaskQueue(t2, (q) => q.requeue(row.id))).toBeNull();
+    expect(await qm.withTaskQueue(t2, (q) => q.markUncertain(row.id, "codex"))).toBeNull();
+    expect((await dbm.queuedInputs.get(row.id))!.state).toBe("sending");
+    await expect(qm.withTaskQueue(t2, (q) => q.enqueue({ taskId: t1, harnessId: null, source: "turn", raw: "x" }))).rejects.toThrow(/another task/);
+  });
+
+  test("startRunForMessage writes the run and moves the message to sending together, and refuses a message of another task", async () => {
+    const t1 = mkTask();
+    const t2 = mkTask();
+    const msg = await put(t1.id, "first prompt", { source: "launch" });
+    const run = makeRun(t1.id);
+    const started = await qm.startRunForMessage(msg.id, { taskId: t1.id, taskPatch: { column: "running" }, run });
+    expect(started).toMatchObject({ started: true, attempts: 1 });
+    expect(runs.get(run.id)).not.toBeNull();
+    expect(await dbm.queuedInputs.get(msg.id)).toMatchObject({ state: "sending", echoedRunId: run.id });
+    const other = await put(t1.id, "second");
+    const wrong = await qm.startRunForMessage(other.id, { taskId: t2.id, taskPatch: { column: "running" }, run: makeRun(t2.id) });
+    expect(wrong).toEqual({ started: false, reason: "wrong-task" });
+    expect((await dbm.queuedInputs.get(other.id))!.state).toBe("queued");
+  });
+
+  test("markDelivered records the run that confirmed it, and a second call changes nothing", async () => {
+    const taskId = mkTask().id;
+    const m = await put(taskId, "x");
+    await qm.claimForRun(taskId, "run-1");
+    expect(await qm.markDelivered(m.id, "run-1")).toMatchObject({ state: "delivered", deliveredRunId: "run-1" });
+    expect(await qm.markDelivered(m.id, "run-2")).toMatchObject({ state: "delivered", deliveredRunId: "run-1" });
+    expect(await qm.markDelivered("no-such-id")).toBeNull();
+  });
+});
+
+describe("a Claude message is never uncertain (P10)", () => {
+  test("markUncertain throws for Claude and leaves the message sending; it works for another agent", async () => {
+    const taskId = mkTask().id;
+    const claude = await put(taskId, "claude", { harnessId: "h-claude" });
+    const codex = await put(taskId, "codex");
+    await qm.claimForRun(taskId, "r1");
+    await qm.claimForRun(taskId, "r2");
+    await expect(qm.markUncertain(claude.id, qm.CLAUDE_AGENT_KIND)).rejects.toThrow(/P10/);
+    expect((await dbm.queuedInputs.get(claude.id))!.state).toBe("sending");
+    expect((await qm.markUncertain(codex.id, "codex"))!.state).toBe("uncertain");
+    expect(await qm.markUncertain("no-such-id", "codex")).toBeNull();
+  });
+});
+
+describe("decideBootSweep (the rule)", () => {
+  const { decideBootSweep } = qm;
+  test("uncertain only for a known non-Claude agent whose run is not started again and no host serves", () => {
+    expect(decideBootSweep({ agentKind: "codex", startsAgain: false, hostServes: false })).toBe("uncertain");
+    expect(decideBootSweep({ agentKind: "codex", startsAgain: true, hostServes: false })).toBe("keep");
+    expect(decideBootSweep({ agentKind: "codex", startsAgain: false, hostServes: true })).toBe("keep");
+    expect(decideBootSweep({ agentKind: "claude-code", startsAgain: false, hostServes: false })).toBe("keep");
+    expect(decideBootSweep({ agentKind: "claude-code", startsAgain: true, hostServes: true })).toBe("keep");
+    expect(decideBootSweep({ agentKind: null, startsAgain: false, hostServes: false })).toBe("keep");
+  });
+});
+
+/** Boot sweeps every task of the shared test database, so each test names the messages it owns; every other `sending` row reads as Claude's and is left alone. */
+async function sweepOnly(
+  ids: readonly string[],
+  facts: (row: import("./queued-inputs.ts").QueuedInput) => import("./queued-inputs.ts").BootSweepFacts | Promise<import("./queued-inputs.ts").BootSweepFacts>,
+) {
+  const mine = new Set(ids);
+  const result = await qm.bootSweep({
+    facts: (row) => (mine.has(row.id) ? facts(row) : { agentKind: "claude-code", startsAgain: false, hostServes: false }),
+  });
+  return {
+    uncertain: result.uncertain.filter((id) => mine.has(id)),
+    kept: result.kept.filter((id) => mine.has(id)),
+    failed: result.failed.filter((f) => mine.has(f.id)),
+  };
+}
+
+describe("bootSweep", () => {
+  test("after a crash a sending message becomes uncertain only where the run is not started again, and never for Claude", async () => {
+    const taskId = mkTask().id;
+    const claude = await put(taskId, "claude message", { harnessId: "h-claude" });
+    const restarted = await put(taskId, "row 6 starts it again", { harnessId: "h-codex" });
+    const served = await put(taskId, "a live host has it", { harnessId: "h-fx" });
+    const lost = await put(taskId, "nothing will settle it", { harnessId: "h-cursor" });
+    const unknownKind = await put(taskId, "harness gone", { harnessId: "h-gone" });
+    const waiting = await put(taskId, "still queued", { harnessId: "h-codex" });
+    for (let i = 0; i < 5; i++) await qm.claimForRun(taskId, `run-${i}`);
+
+    const kindOf: Record<string, string | null> = {
+      [claude.id]: "claude-code",
+      [restarted.id]: "codex",
+      [served.id]: "fx",
+      [lost.id]: "cursor",
+      [unknownKind.id]: null,
+    };
+    const result = await sweepOnly([claude.id, restarted.id, served.id, lost.id, unknownKind.id], (row) => ({
+      agentKind: kindOf[row.id] ?? null,
+      startsAgain: row.id === restarted.id,
+      hostServes: row.id === served.id,
+    }));
+
+    expect(result.uncertain).toEqual([lost.id]);
+    expect(result.kept.sort()).toEqual([claude.id, restarted.id, served.id, unknownKind.id].sort());
+    const state = async (id: string) => (await dbm.queuedInputs.get(id))!.state;
+    expect(await state(claude.id)).toBe("sending");
+    expect(await state(restarted.id)).toBe("sending");
+    expect(await state(served.id)).toBe("sending");
+    expect(await state(lost.id)).toBe("uncertain");
+    expect(await state(unknownKind.id)).toBe("sending");
+    expect(await state(waiting.id)).toBe("queued");
+  });
+
+  test("a message whose facts cannot be read stays sending and is reported; the others are still swept", async () => {
+    const taskId = mkTask().id;
+    const bad = await put(taskId, "bad");
+    const good = await put(taskId, "good");
+    await qm.claimForRun(taskId, "r1");
+    await qm.claimForRun(taskId, "r2");
+    const result = await sweepOnly([bad.id, good.id], (row) => {
+      if (row.id === bad.id) throw new Error("host lookup failed");
+      return { agentKind: "codex", startsAgain: false, hostServes: false };
+    });
+    expect(result.failed).toEqual([{ id: bad.id, error: "host lookup failed" }]);
+    expect(result.uncertain).toEqual([good.id]);
+    expect((await dbm.queuedInputs.get(bad.id))!.state).toBe("sending");
+  });
+
+  test("a message that left sending between the read and the sweep is not touched", async () => {
+    const taskId = mkTask().id;
+    const m = await put(taskId, "moved on");
+    await qm.claimForRun(taskId, "r1");
+    const result = await sweepOnly([m.id], async (row) => {
+      // Something else settles it while boot is looking at the host.
+      await dbm.queuedInputs.markDelivered(row.id, "r1");
+      return { agentKind: "codex", startsAgain: false, hostServes: false };
+    });
+    expect(result.uncertain).toEqual([]);
+    expect((await dbm.queuedInputs.get(m.id))!.state).toBe("delivered");
+  });
+});
+
+describe("May not have been delivered: send again and dismiss", () => {
+  async function uncertainMessage(taskId: string, raw: string) {
+    const m = await put(taskId, raw);
+    await qm.claimForRun(taskId, "r");
+    return (await qm.markUncertain(m.id, "codex"))!;
+  }
+
+  test("send again returns an uncertain message to the queue in its place; dismiss removes it; neither touches another state", async () => {
+    const taskId = mkTask().id;
+    const u1 = await uncertainMessage(taskId, "u1");
+    const u2 = await uncertainMessage(taskId, "u2");
+    const waiting = await put(taskId, "waiting");
+
+    expect((await qm.sendAgain(u1.id))!.state).toBe("queued");
+    expect(await texts(taskId)).toEqual(["u1", "u2", "waiting"]);
+    expect(await qm.dismiss(u2.id)).toBe(true);
+    expect(await texts(taskId)).toEqual(["u1", "waiting"]);
+
+    // Only an uncertain message can be sent again or dismissed.
+    expect(await qm.sendAgain(waiting.id)).toBeNull();
+    expect(await qm.dismiss(waiting.id)).toBe(false);
+    expect(await qm.dismiss(u1.id)).toBe(false);
+    expect(await qm.sendAgain("no-such-id")).toBeNull();
+    expect(await qm.dismiss("no-such-id")).toBe(false);
+  });
+
+  test("a message in flight (sending) can be neither sent again nor dismissed", async () => {
+    const taskId = mkTask().id;
+    const m = await put(taskId, "in flight");
+    await qm.claimForRun(taskId, "r-x");
+    expect(await qm.dismiss(m.id)).toBe(false);
+    expect(await qm.sendAgain(m.id)).toBeNull();
+    expect((await dbm.queuedInputs.get(m.id))!.state).toBe("sending");
+  });
+
+  test("after send again the message is claimed like any other and keeps its launch count", async () => {
+    const taskId = mkTask().id;
+    const u = await uncertainMessage(taskId, "again");
+    expect(u.attempts).toBe(1);
+    await qm.sendAgain(u.id);
+    const claimed = (await qm.claimForRun(taskId, "run-2"))!;
+    expect(claimed).toMatchObject({ id: u.id, state: "sending", attempts: 2, echoedRunId: "run-2" });
+  });
+
+  test("removeQueued removes only a waiting message", async () => {
+    const taskId = mkTask().id;
+    const w = await put(taskId, "w");
+    const s = await put(taskId, "s");
+    await qm.claimForRun(taskId, "r"); // takes w
+    expect(await qm.removeQueued(w.id)).toBe(false);
+    expect(await qm.removeQueued(s.id)).toBe(true);
+    expect(await texts(taskId)).toEqual(["w"]);
+  });
+});
+
+describe("the tray (Stop, archive, a failed start)", () => {
+  const tray = (taskId: string) => tasks.get(taskId)!.backlog.map((b) => b.text);
+
+  test("while a host may read, waiting and uncertain messages move and a sending one stays; afterwards the rest follow", async () => {
+    const task = mkTask();
+    const inFlight = await put(task.id, "in flight");
+    await qm.claimForRun(task.id, "r1");
+    const unsure = await put(task.id, "unsure");
+    await qm.claimForRun(task.id, "r2");
+    await qm.markUncertain(unsure.id, "codex");
+    await put(task.id, "waiting one");
+    await put(task.id, "waiting two");
+
+    const first = await qm.moveToTray(task.id, { hostMayRead: true });
+    expect(first).toHaveLength(3);
+    expect(first).not.toContain(inFlight.id);
+    expect(tray(task.id)).toEqual(["unsure", "waiting one", "waiting two"]);
+    expect(await texts(task.id)).toEqual(["in flight"]);
+    expect((await dbm.queuedInputs.get(inFlight.id))!.state).toBe("sending");
+
+    // The host is stopped now: the message it never read follows.
+    expect(await qm.moveToTray(task.id, { hostMayRead: false })).toEqual([inFlight.id]);
+    expect(tray(task.id)).toEqual(["in flight", "unsure", "waiting one", "waiting two"]);
+    expect(await texts(task.id)).toEqual([]);
+  });
+
+  test("a text the tray already holds is not added twice, and its row still leaves the queue", async () => {
+    const task = mkTask();
+    await put(task.id, "same words");
+    await put(task.id, "other words");
+    dbm.backlog.add(task.id, { text: "same words" });
+    await qm.moveToTray(task.id, { hostMayRead: true });
+    expect(tray(task.id).sort()).toEqual(["other words", "same words"]);
+    expect(await texts(task.id)).toEqual([]);
+  });
+
+  test("an empty queue moves nothing, and delivered messages stay as history", async () => {
+    const task = mkTask();
+    expect(await qm.moveToTray(task.id, { hostMayRead: true })).toEqual([]);
+    expect(await qm.moveToTray(task.id, { hostMayRead: false })).toEqual([]);
+    const d = await put(task.id, "done");
+    await qm.claimForRun(task.id, "r");
+    await qm.markDelivered(d.id, "r");
+    expect(await qm.moveToTray(task.id, { hostMayRead: false })).toEqual([]);
+    expect(tray(task.id)).toEqual([]);
+  });
+
+  test("clearQueue (a delete) removes the rows without a tray entry", async () => {
+    const task = mkTask();
+    await put(task.id, "a");
+    await put(task.id, "b");
+    expect(await qm.clearQueue(task.id)).toBe(2);
+    expect(await texts(task.id)).toEqual([]);
+    expect(tray(task.id)).toEqual([]);
+  });
+});

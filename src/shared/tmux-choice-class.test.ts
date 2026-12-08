@@ -1,5 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { classifyTmuxChoice, isClaudePlanModal, normalizeChoiceLabel, type TmuxChoiceClass } from "./tmux-choice-class.ts";
+import {
+  CLAUDE_TRUST_CARD_TITLE,
+  CLAUDE_TRUST_LABEL_DONT_TRUST,
+  CLAUDE_TRUST_LABEL_TRUST,
+  claudeTrustPromptText,
+  classifyTmuxChoice,
+  isClaudePlanModal,
+  isClaudeTrustCard,
+  normalizeChoiceLabel,
+  type TmuxChoiceClass,
+} from "./tmux-choice-class.ts";
 
 // Every row below was seen in src/bun/claude-tmux-scraper.test.ts, claude-prompt-screens.ts or
 // claude-tmux-card-drive.test.ts; project names and paths are synthetic.
@@ -113,5 +123,60 @@ describe("the ExitPlanMode modal", () => {
     expect(classifyTmuxChoice(modal, { label: "Yes, clear context and auto-accept edits" })).toBe("unknown");
     expect(classifyTmuxChoice(modal, { label: "Yes, and don't ask again for plans" })).toBe("always");
     expect(classifyTmuxChoice(modal, { label: "Yes" })).toBe("unknown");
+  });
+});
+
+describe("the Claude folder-trust card (7.3: the phone answers it with a signed decision)", () => {
+  const card = claudeTrustPromptText(["/Users/me/projects/api", "/Users/me/projects/web"]);
+
+  test("its text is recognised, one folder or several", () => {
+    expect(card.startsWith(CLAUDE_TRUST_CARD_TITLE)).toBe(true);
+    expect(isClaudeTrustCard(card)).toBe(true);
+    expect(isClaudeTrustCard(claudeTrustPromptText(["/a"]))).toBe(true);
+    expect(card).toContain("/Users/me/projects/web");
+  });
+
+  test("Trust is once and Don't trust is reject, with the number prefix a card shows", () => {
+    expect(classifyTmuxChoice(card, { key: "1", label: CLAUDE_TRUST_LABEL_TRUST })).toBe("once");
+    expect(classifyTmuxChoice(card, { key: "2", label: CLAUDE_TRUST_LABEL_DONT_TRUST })).toBe("reject");
+    expect(classifyTmuxChoice(card, { label: "1. Trust" })).toBe("once");
+    expect(classifyTmuxChoice(card, { label: "2. Don't trust" })).toBe("reject");
+  });
+
+  test("nothing else is accepted on the trust card: a wider or different row is unknown, even Yes", () => {
+    for (const label of ["Yes", "Trust all", "Trust, always", "trust", "Trust this folder", "Don't trust, exit", "Don’t trust", "No"]) {
+      expect(classifyTmuxChoice(card, { label })).toBe("unknown");
+    }
+    // An always-style row is still refused as unknown here, never `once`.
+    expect(classifyTmuxChoice(card, { label: "Yes, and don't ask again" })).not.toBe("once");
+  });
+
+  test("the new labels are accepted ONLY on the trust card: every other prompt keeps them unknown", () => {
+    const others = [
+      "Do you want to proceed?",
+      "Do you trust the files in this folder?",
+      "Switch model?",
+      "Ready to code?\n1. Yes, and use auto mode\n2. Yes, manually approve edits\n3. Tell Claude what to change",
+      "",
+      `Something before ${CLAUDE_TRUST_CARD_TITLE}\n  /a`,
+      CLAUDE_TRUST_CARD_TITLE, // the title alone, with no line after it, is not the card
+    ];
+    for (const prompt of others) {
+      expect(isClaudeTrustCard(prompt)).toBe(false);
+      expect(classifyTmuxChoice(prompt, { label: CLAUDE_TRUST_LABEL_TRUST })).toBe("unknown");
+      expect(classifyTmuxChoice(prompt, { label: CLAUDE_TRUST_LABEL_DONT_TRUST })).toBe("unknown");
+    }
+  });
+
+  test("a folder named like a plan row cannot turn the trust card into the plan modal", () => {
+    const tricky = claudeTrustPromptText(["/x/Yes, and use auto mode", "/x/Yes, manually approve edits"]);
+    expect(isClaudePlanModal(tricky)).toBe(true);
+    expect(classifyTmuxChoice(tricky, { label: "Yes, and use auto mode" })).toBe("unknown");
+    expect(classifyTmuxChoice(tricky, { label: CLAUDE_TRUST_LABEL_TRUST })).toBe("once");
+  });
+
+  test("the existing labels keep their classes outside the trust card (no change to the table)", () => {
+    expect(classifyTmuxChoice("Do you want to proceed?", { label: "Yes" })).toBe("once");
+    expect(classifyTmuxChoice("Do you want to proceed?", { label: "No" })).toBe("reject");
   });
 });
