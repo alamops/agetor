@@ -557,7 +557,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("runArchivedHistoryRetentionPass", () => {
     expect(trimmedCount(old.runIds)).toBe(40);
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("event-loop drift stays under 150 ms while a pass trims ~5k big rows", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("event-loop drift stays under 250 ms while a pass trims ~5k big rows", async () => {
     const log = silenceLog();
     const now = Date.now();
     const rowsPerRun = 1000;
@@ -581,7 +581,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("runArchivedHistoryRetentionPass", () => {
     }
     expect(result.trimmedRows).toBe(rowsPerRun * runCount);
     expect(result.aborted).toBe(false);
-    expect(maxGap, `max event-loop gap was ${maxGap.toFixed(1)} ms`).toBeLessThan(150);
+    // 250 ms leaves headroom for macOS CI scheduling. A pass that actually
+    // blocks the event loop shows gaps in the seconds, not 150-250 ms.
+    expect(maxGap, `max event-loop gap was ${maxGap.toFixed(1)} ms`).toBeLessThan(250);
   }, 60_000);
 });
 

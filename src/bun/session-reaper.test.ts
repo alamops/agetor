@@ -663,14 +663,21 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("post-turn auto-hibernate drops idle Claude ses
     await installIdleSession(taskId, 200);
     expect(claudeTmux.hasSessionState(taskId)).toBe(true);
 
-    // Schedule post-turn hibernate and wait past the 30ms test grace window.
+    // Schedule post-turn hibernate and wait for it to land. A fixed 120 ms
+    // sleep was flaky on loaded macOS runners: the hibernate timer can fire
+    // well after the test grace window, so poll for both effects instead.
     __testing.schedulePostTurnHibernateForTest(taskId);
-    await new Promise((r) => setTimeout(r, 120));
+    let hibernated: { stream: string; data: string } | undefined;
+    const hibernateDeadline = Date.now() + 5000;
+    while (Date.now() < hibernateDeadline) {
+      hibernated = runs.eventsForTask(taskId).find(
+        (e) => e.stream === "status" && e.data === "session hibernated after turn — next message will resume it",
+      );
+      if (hibernated && !claudeTmux.hasSessionState(taskId)) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
 
     expect(claudeTmux.hasSessionState(taskId)).toBe(false);
-    const hibernated = runs.eventsForTask(taskId).find(
-      (e) => e.stream === "status" && e.data === "session hibernated after turn — next message will resume it",
-    );
     expect(hibernated).toBeDefined();
 
     // Sending a follow-up transparently resumes via `claude --resume <savedId>`.
