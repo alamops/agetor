@@ -32,6 +32,7 @@ import { cmdCompact } from "./commands/compact.ts";
 import { cmdShell } from "./commands/shell.ts";
 import { cmdCommands } from "./commands/discovery.ts";
 import { helpFor } from "./usage.ts";
+import { AGENT_HOST_SUBCOMMAND } from "../bun/host/entry.ts";
 
 const HELP = `agetor — drive Agetor from the terminal
 
@@ -131,6 +132,16 @@ async function main(): Promise<void> {
     const { runDaemon } = await import("../bun/headless.ts");
     await runDaemon();
     return;
+  }
+
+  // Hidden internal subcommand: this binary serves as an agent host (a small detached process per
+  // agent, docs/plans/agent-host-claude-sdk.md). The compiled `agetor` re-runs itself with this
+  // argument, `--data-dir <dir> --id <host id>`, so a machine with no app has a host to start.
+  // It parses its own arguments (parseArgs below would take `--data-dir` as the CLI's), is not in
+  // the help text, and imports the host's files only here so every other command stays free of them.
+  if (argv[0] === AGENT_HOST_SUBCOMMAND) {
+    const { hostMain } = await import("../bun/host/main.ts");
+    process.exit(await hostMain(argv.slice(1)));
   }
 
   const { flags, cmd, args, help, version } = parseArgs(argv);

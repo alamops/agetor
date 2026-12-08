@@ -19,6 +19,18 @@
 //                                   a copy at Resources/app/bun/ (see
 //                                   electrobun.config.ts), and src/bun/
 //                                   worker-entry.ts resolves it.
+//   vendor/daemon/agent-host.js     entry src/bun/host/main.ts — the agent host
+//                                   (docs/plans/agent-host-claude-sdk.md T13):
+//                                   one self-contained file, run by the bundle's
+//                                   own bun from any folder, with no
+//                                   node_modules beside it. It holds no database
+//                                   or API module and loads nothing after start
+//                                   (an update can delete the app bundle under a
+//                                   running host, F26). It carries SDK
+//                                   JavaScript only, never a claude binary
+//                                   (package.json overrides keep those out).
+//                                   Built by its own Bun.build call because its
+//                                   file name is not its entry's.
 //
 // WHY BUNDLES. The packaged .app has no src/ tree: Electrobun compiles only
 // src/bun/index.ts into Contents/Resources/app/bun/index.js. A launchd job
@@ -71,6 +83,12 @@ const ENTRIES = [
   // Built on every platform so the bundle set stays identical to ship.
   path.join(REPO_ROOT, "src", "bun", "run-capture.ts"),
 ];
+
+/** The agent host's entry and the one file it is built into (src/bun/host/entry.ts looks for this name). */
+const HOST_ENTRY = path.join(REPO_ROOT, "src", "bun", "host", "main.ts");
+const HOST_BUNDLE = "agent-host.js";
+/** Text a host bundle must never hold: it reaches neither Agetor's database nor its API (plan §3.1 rule 8). */
+const HOST_FORBIDDEN = ["bun:sqlite", "agetor.sqlite", "ROUTE_POLICY", "route-policy"] as const;
 
 const BUILD_ID_DIR = path.join(REPO_ROOT, "vendor", "build-id");
 
@@ -137,8 +155,24 @@ async function main() {
     fail("Bun.build failed");
   }
 
-  for (const entry of ENTRIES) {
-    const name = `${path.basename(entry, ".ts")}.js`;
+  // The agent host: one more file, built from src/bun/host/main.ts, under its own name.
+  const hostResult = await Bun.build({
+    entrypoints: [HOST_ENTRY],
+    outdir: OUT_DIR,
+    target: "bun",
+    naming: HOST_BUNDLE,
+    define: buildFlagDefines(process.env),
+  });
+  if (!hostResult.success) {
+    for (const log of hostResult.logs) console.error(String(log));
+    fail(`Bun.build of ${HOST_BUNDLE} failed`);
+  }
+  const hostText = await Bun.file(path.join(OUT_DIR, HOST_BUNDLE)).text();
+  const leaked = HOST_FORBIDDEN.filter((needle) => hostText.includes(needle));
+  if (leaked.length) fail(`${HOST_BUNDLE} reaches Agetor's database or API (it contains ${leaked.join(", ")})`);
+
+  const names = [...ENTRIES.map((entry) => `${path.basename(entry, ".ts")}.js`), HOST_BUNDLE];
+  for (const name of names) {
     const out = Bun.file(path.join(OUT_DIR, name));
     if (!(await out.exists())) fail(`expected ${name} in ${OUT_DIR} but it is missing`);
     console.log(`[build-daemon] ${path.relative(REPO_ROOT, out.name!)} (${(out.size / 1024).toFixed(0)} KB)`);

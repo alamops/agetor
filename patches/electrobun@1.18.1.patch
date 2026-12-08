@@ -1,0 +1,36 @@
+diff --git a/dist/api/bun/core/Updater.ts b/dist/api/bun/core/Updater.ts
+index 39daf6d341780af8e30c2c50327162863f5977ec..0499e9a2ae16e7f806179ab9d13647c6fb38ddda 100644
+--- a/dist/api/bun/core/Updater.ts
++++ b/dist/api/bun/core/Updater.ts
+@@ -973,16 +973,24 @@ const Updater = {
+ 						const updateScript = `@echo off
+ setlocal
+ 
+-:: Wait for the app and any CEF helper processes to fully exit.
+-:: launcher.exe spawns bun.exe which spawns "bun Helper*.exe" processes that
+-:: keep libcef.dll locked; if we proceed too early, rmdir partially fails.
++:: agetor-update-wait-by-app-folder
++:: Wait for every program that runs from THIS app's folder to exit (launcher.exe,
++:: bun.exe, "bun Helper*.exe", an agent host started from here). Programs
++:: elsewhere never block the update: a developer's own bun.exe, the background
++:: supervisor's copy, an agent host running from the data folder. Stock Electrobun
++:: waits for any bun.exe on the machine, with no limit. The script checks the
++:: executable path of every process (PowerShell ships with Windows). If the check
++:: itself cannot run, it does not wait; the removal below retries and then says why
++:: it failed. After 180 checks (about 3 minutes) it stops waiting and tries anyway.
++set "agetorAppDir=${runningAppWin}\\"
++set waitCount=0
+ :waitloop
+-tasklist /FI "IMAGENAME eq launcher.exe" 2>NUL | find /I /N "launcher.exe">NUL && goto waitsleep
+-tasklist /FI "IMAGENAME eq bun.exe" 2>NUL | find /I /N "bun.exe">NUL && goto waitsleep
+-tasklist /FI "IMAGENAME eq bun Helper.exe" 2>NUL | find /I /N "bun Helper.exe">NUL && goto waitsleep
+-tasklist 2>NUL | find /I "bun Helper">NUL && goto waitsleep
++powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$d=$env:agetorAppDir; if (@(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($d, [System.StringComparison]::OrdinalIgnoreCase) }).Count -gt 0) { exit 3 } else { exit 0 }" >nul 2>&1
++if %errorlevel% EQU 3 goto waitsleep
+ goto waitdone
+ :waitsleep
++set /a waitCount=waitCount+1
++if %waitCount% GEQ 180 goto waitdone
+ timeout /t 1 /nobreak >nul
+ goto waitloop
+ :waitdone

@@ -13,12 +13,28 @@
 // on a hand-assembled bundle:
 //
 //   bun scripts/verify-release.ts --layout path/to/Some.app
+//
+// The agent host's packaging (docs/plans/agent-host-claude-sdk.md T13) is checked too: the daemon
+// folder holds agent-host.js, the main bundle carries the patched Electrobun update script
+// (patches/electrobun@*.patch, P24: the Windows update waits only for programs running from the
+// app's own folder), the update address is the stable one on a stable build, and a Windows app folder
+// bundles the expected Bun (`--windows-layout`, run by the Windows release job):
+//
+//   bun scripts/verify-release.ts --windows-layout path/to/build-win/stable-win-x64/Agetor [--channel stable]
 
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import {
+  DEFAULT_UPDATE_BASE_URL,
+  MIN_WINDOWS_BUN_VERSION,
+  STOCK_BUN_WAIT_LINE,
+  UPDATE_SCRIPT_MARKER,
+  WINDOWS_BUN_VERSION,
+  compareVersions,
+} from "./build-channel.ts";
 import { verifyVendorSigning } from "./verify-vendor-signing.ts";
 
 const APP_NAME = "Agetor";
@@ -57,7 +73,7 @@ const HELPER_REL = "Contents/MacOS/agetor-login-item";
  * nothing from src/).
  */
 const PLIST_LABELS = ["sh.alamops.agetor.daemon", "sh.alamops.agetor.canary.daemon"];
-const DAEMON_JS = ["login-daemon.js", "headless.js"];
+const DAEMON_JS = ["login-daemon.js", "headless.js", "agent-host.js"];
 
 export interface LayoutCheck {
   name: string;
@@ -280,6 +296,74 @@ export async function verifyReleaseBundles(app: string, opts: { companion?: bool
   return checks;
 }
 
+// --- the agent host's packaging, the patched update script, the Windows Bun -----------------------------------------------
+
+/**
+ * The patched Electrobun update script is in this bundled main bundle (`bun/index.js`): it carries the marker the patch adds and not
+ * the stock line that waits for any `bun.exe` on the machine (P24). Electrobun's updater is compiled into the main bundle on every
+ * platform, so a macOS build proves the patch applied too. A missing bundle fails.
+ */
+export async function verifyUpdateScriptPatch(mainBundle: string): Promise<LayoutCheck[]> {
+  if (!existsSync(mainBundle)) return [{ name: "main bundle exists", ok: false, detail: `${mainBundle} is missing` }];
+  const text = await Bun.file(mainBundle).text();
+  const patched = text.includes(UPDATE_SCRIPT_MARKER);
+  const stock = text.includes(STOCK_BUN_WAIT_LINE);
+  return [
+    { name: "update script is patched", ok: patched, detail: patched ? `carries ${UPDATE_SCRIPT_MARKER}` : `${UPDATE_SCRIPT_MARKER} is missing: patches/electrobun@*.patch was not applied` },
+    { name: "update script no longer waits for any bun.exe", ok: !stock, detail: stock ? `still contains "${STOCK_BUN_WAIT_LINE}"` : "clean" },
+  ];
+}
+
+/**
+ * Where the built app looks for updates (Resources/version.json `baseUrl`). A stable build must hold the GitHub address: the canary-only
+ * override (P24) must never reach a release. Any other channel only has to be an https (or localhost) address.
+ */
+export async function verifyUpdateAddress(versionJson: string, channel: string): Promise<LayoutCheck[]> {
+  if (!existsSync(versionJson)) return [{ name: "version.json exists", ok: false, detail: `${versionJson} is missing` }];
+  let baseUrl: unknown;
+  try {
+    baseUrl = (JSON.parse(await Bun.file(versionJson).text()) as { baseUrl?: unknown }).baseUrl;
+  } catch {
+    return [{ name: "version.json parses", ok: false, detail: "not valid JSON" }];
+  }
+  if (channel === "stable") {
+    return [{ name: "update address is the release address", ok: baseUrl === DEFAULT_UPDATE_BASE_URL, detail: `baseUrl is ${JSON.stringify(baseUrl)}, a stable build must have ${DEFAULT_UPDATE_BASE_URL}` }];
+  }
+  const ok = typeof baseUrl === "string" && /^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1)(:|\/|$))/.test(baseUrl);
+  return [{ name: "update address is usable", ok, detail: `baseUrl is ${JSON.stringify(baseUrl)}` }];
+}
+
+/**
+ * A built Windows app folder (the one holding bin/ and Resources/): it bundles the Bun the Windows build pins (1.4.5, never older than
+ * 1.3.14: P23), carries the patched update script, ships daemon/agent-host.js and holds the right update address. Never throws: every
+ * problem is a failed check.
+ */
+export async function verifyWindowsApp(app: string, opts: { channel?: string } = {}): Promise<LayoutCheck[]> {
+  const checks: LayoutCheck[] = [];
+  const add = (name: string, ok: boolean, detail?: string) => checks.push({ name, ok, detail });
+  const resources = join(app, "Resources");
+
+  const buildJson = join(resources, "build.json");
+  let bunVersion: string | null = null;
+  if (existsSync(buildJson)) {
+    try {
+      const v = (JSON.parse(await Bun.file(buildJson).text()) as { bunVersion?: unknown }).bunVersion;
+      bunVersion = typeof v === "string" ? v : null;
+    } catch {
+      bunVersion = null;
+    }
+  }
+  add("bundled Bun version", bunVersion === WINDOWS_BUN_VERSION, `build.json bunVersion is ${JSON.stringify(bunVersion)}, expected ${WINDOWS_BUN_VERSION}`);
+  add("bundled Bun is not older than the minimum", bunVersion !== null && compareVersions(bunVersion, MIN_WINDOWS_BUN_VERSION) >= 0, `minimum ${MIN_WINDOWS_BUN_VERSION}`);
+  add("bundled bun.exe exists", existsSync(join(app, "bin", "bun.exe")), "bin/bun.exe");
+
+  checks.push(...(await verifyUpdateScriptPatch(join(resources, "app", "bun", "index.js"))));
+  const host = join(resources, "app", "daemon", "agent-host.js");
+  add("daemon agent-host.js", existsSync(host), existsSync(host) ? "Resources/app/daemon/agent-host.js" : "Resources/app/daemon/agent-host.js is missing");
+  checks.push(...(await verifyUpdateAddress(join(resources, "version.json"), opts.channel ?? "stable")));
+  return checks;
+}
+
 function printChecks(checks: LayoutCheck[], indent: string): boolean {
   let allOk = true;
   for (const c of checks) {
@@ -399,6 +483,24 @@ async function verifyArtifacts() {
       await rm(inner2.root, { recursive: true, force: true });
     }
 
+    // The agent host's packaging and the update script / address (T13): same inner bundle.
+    const inner3 = await extractInnerApp(app);
+    try {
+      console.log("    agent host and update (inner bundle):");
+      const channel = buildSubdir.replace(/-macos-.*$/, "");
+      const resourcesDir = join(inner3.app, "Contents/Resources");
+      const hostChecks = [
+        ...(await verifyUpdateScriptPatch(join(resourcesDir, "app/bun/index.js"))),
+        ...(await verifyUpdateAddress(join(resourcesDir, "version.json"), channel)),
+      ];
+      if (!printChecks(hostChecks, "      ")) {
+        const bad = hostChecks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail ?? ""}`);
+        fail(`the update packaging is wrong:\n   • ${bad.join("\n   • ")}`);
+      }
+    } finally {
+      await rm(inner3.root, { recursive: true, force: true });
+    }
+
     const spctl = await run(["spctl", "--assess", "--type", "execute", "-vv", app]);
     if (!spctl.includes("accepted") || !spctl.includes("Notarized Developer ID")) {
       fail(`Gatekeeper did not accept the app:\n${spctl}`);
@@ -433,6 +535,14 @@ if (import.meta.main) {
     if (!target || !existsSync(target)) fail("usage: bun scripts/verify-release.ts --layout <path to .app>");
     console.log(`background host layout of ${target}:`);
     process.exit(printChecks(await verifyBackgroundLayout(target), "  ") ? 0 : 1);
+  }
+  const winIdx = process.argv.indexOf("--windows-layout");
+  if (winIdx !== -1) {
+    const target = process.argv[winIdx + 1];
+    if (!target || !existsSync(target)) fail("usage: bun scripts/verify-release.ts --windows-layout <path to the app folder> [--channel stable|canary]");
+    const channelIdx = process.argv.indexOf("--channel");
+    console.log(`Windows app layout of ${target}:`);
+    process.exit(printChecks(await verifyWindowsApp(target, { channel: channelIdx !== -1 ? process.argv[channelIdx + 1] : "stable" }), "  ") ? 0 : 1);
   }
   await verifyArtifacts();
 }
