@@ -46,7 +46,7 @@ const {
   jsonlPathFor,
 } = await import("./claude-tmux.ts");
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   // Leave the module-level seam at its default for any other test file that
   // shares this `bun test` process — mirrors setContinuationWatchdogMs's
   // save/restore contract (see claude-tmux.ts's doc on `setSlowLaunchWarnMs`).

@@ -37,7 +37,7 @@ delete process.env.AGETOR_SKIP_CLI_VERSION_FLOOR;
 
 const scratch = mkdtempSync(path.join(tmpdir(), "agetor-send-budget-scratch-"));
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(process.env.AGETOR_DATA_DIR!);
   rmSync(scratch, { recursive: true, force: true });
 });

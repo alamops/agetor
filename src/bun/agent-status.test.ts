@@ -28,7 +28,7 @@ const checkAgent = (kind: AgentKind) => checkHarness(builtin(kind));
 const ORIGINAL_PATH = process.env.PATH;
 let sandbox: string | null = null;
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   delete process.env.AGETOR_CODEX_BIN;
   delete process.env.AGETOR_CLAUDE_BIN;
   delete process.env.AGETOR_GEMINI_BIN;
@@ -41,7 +41,7 @@ beforeEach(() => {
   __testing.clearStatusCache();
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   process.env.PATH = ORIGINAL_PATH;
   if (sandbox) rmSync(sandbox, { recursive: true, force: true });
 });
@@ -505,7 +505,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fx status --json realistic 0.0.8 payload (AI_G
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("fx upgrade notice (fx < 0.0.15)", () => {
-  test.each([
+  if (!AGETOR_WINDOWS_SKIP) test.each([
     ["0.0.14", true],
     ["0.0.8", true],
     ["0.0.15", false],
@@ -858,59 +858,59 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("checkHarness({ freshAuth: true }) bypasses the
 // /usr/local on the machine running the tests).
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("upgradeHintFor", () => {
-  test("codex under /opt/homebrew -> brew upgrade codex", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("codex under /opt/homebrew -> brew upgrade codex", () => {
     expect(upgradeHintFor("codex", "/opt/homebrew/bin/codex-x")).toBe("brew upgrade codex");
   });
 
-  test("codex under a Cellar path -> brew upgrade codex", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("codex under a Cellar path -> brew upgrade codex", () => {
     expect(upgradeHintFor("codex", "/usr/local/Cellar/codex/1/bin/codex-x")).toBe("brew upgrade codex");
   });
 
-  test("codex under /usr/local/bin (not Homebrew-managed) -> npm install hint", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("codex under /usr/local/bin (not Homebrew-managed) -> npm install hint", () => {
     expect(upgradeHintFor("codex", "/usr/local/bin/codex-x")).toBe("npm i -g @openai/codex");
   });
 
-  test("codex with a null path -> npm install hint", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("codex with a null path -> npm install hint", () => {
     expect(upgradeHintFor("codex", null)).toBe("npm i -g @openai/codex");
   });
 
-  test("claude-code under a brew path -> brew upgrade claude-code", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("claude-code under a brew path -> brew upgrade claude-code", () => {
     expect(upgradeHintFor("claude-code", "/opt/homebrew/bin/claude-x")).toBe("brew upgrade claude-code");
   });
 
-  test("claude-code under a non-brew path -> claude update (self-updater)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("claude-code under a non-brew path -> claude update (self-updater)", () => {
     expect(upgradeHintFor("claude-code", "/usr/local/bin/claude-x")).toBe("claude update");
   });
 
-  test("claude-code with a null path -> claude update (self-updater)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("claude-code with a null path -> claude update (self-updater)", () => {
     expect(upgradeHintFor("claude-code", null)).toBe("claude update");
   });
 
-  test("gemini under a brew path -> brew upgrade gemini-cli", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("gemini under a brew path -> brew upgrade gemini-cli", () => {
     expect(upgradeHintFor("gemini", "/opt/homebrew/bin/gemini-x")).toBe("brew upgrade gemini-cli");
   });
 
-  test("gemini under a non-brew path -> npm install hint (gemini isn't in BREW_PACKAGES' claude/cursor-style fallback)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("gemini under a non-brew path -> npm install hint (gemini isn't in BREW_PACKAGES' claude/cursor-style fallback)", () => {
     expect(upgradeHintFor("gemini", "/usr/local/bin/gemini-x")).toBe(INSTALL_HINTS.gemini);
   });
 
-  test("cursor under a brew-looking path still -> cursor-agent update (cursor isn't Homebrew-distributed)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cursor under a brew-looking path still -> cursor-agent update (cursor isn't Homebrew-distributed)", () => {
     expect(upgradeHintFor("cursor", "/opt/homebrew/bin/cursor-agent-x")).toBe("cursor-agent update");
   });
 
-  test("cursor with a null path -> cursor-agent update", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cursor with a null path -> cursor-agent update", () => {
     expect(upgradeHintFor("cursor", null)).toBe("cursor-agent update");
   });
 
-  test("fx under any path -> fx's own `fx upgrade`", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fx under any path -> fx's own `fx upgrade`", () => {
     expect(upgradeHintFor("fx", "/opt/homebrew/bin/fx-x")).toBe("fx upgrade");
   });
 
-  test("fx with a null path -> fx upgrade", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fx with a null path -> fx upgrade", () => {
     expect(upgradeHintFor("fx", null)).toBe("fx upgrade");
   });
 
-  test("INSTALL_HINTS.codex is the npm install command (the fallback upgradeHintFor uses for a non-brew codex)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("INSTALL_HINTS.codex is the npm install command (the fallback upgradeHintFor uses for a non-brew codex)", () => {
     expect(INSTALL_HINTS.codex).toBe("npm i -g @openai/codex");
   });
 });
@@ -948,26 +948,26 @@ const OPENCODE_FIXTURES = path.join(import.meta.dir, "fixtures", "opencode");
 const fixture = (name: string) => readFileSync(path.join(OPENCODE_FIXTURES, name), "utf8");
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("opencode install / upgrade hints", () => {
-  test("install hint is the Homebrew formula", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("install hint is the Homebrew formula", () => {
     expect(INSTALL_HINTS.opencode).toBe("brew install opencode");
   });
-  test("a Homebrew install upgrades through brew", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Homebrew install upgrades through brew", () => {
     expect(upgradeHintFor("opencode", "/opt/homebrew/bin/opencode-x")).toBe("brew upgrade opencode");
   });
-  test("any other install (or an unknown path) uses opencode's own updater", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("any other install (or an unknown path) uses opencode's own updater", () => {
     expect(upgradeHintFor("opencode", "/usr/local/bin/opencode-x")).toBe("opencode upgrade");
     expect(upgradeHintFor("opencode", null)).toBe("opencode upgrade");
   });
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("parseOpencodeAuthList", () => {
-  test("v2 JSON: [] is empty, a connection list is not, garbage is unknown", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("v2 JSON: [] is empty, a connection list is not, garbage is unknown", () => {
     expect(parseOpencodeAuthList(fixture("v2-auth-list-empty.json"), 2)).toBe(true);
     expect(parseOpencodeAuthList(fixture("v2-auth-list-env.json"), 2)).toBe(false);
     expect(parseOpencodeAuthList("No authenticated integrations", 2)).toBeNull();
     expect(parseOpencodeAuthList('{"a":1}', 2)).toBeNull();
   });
-  test("v1 text (ANSI): 0 credentials and no env line is empty; an env variable is not", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("v1 text (ANSI): 0 credentials and no env line is empty; an env variable is not", () => {
     expect(parseOpencodeAuthList(fixture("v1-auth-list-empty.txt"), 1)).toBe(true);
     expect(parseOpencodeAuthList(fixture("v1-auth-list-env.txt"), 1)).toBe(false);
     expect(parseOpencodeAuthList("\u001b[0m└  2 credentials", 1)).toBe(false);
@@ -1027,7 +1027,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencode status notices", () => {
   });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  test("v2 with no credentials: neutral login hint, loggedIn stays null, no upgrade note", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("v2 with no credentials: neutral login hint, loggedIn stays null, no upgrade note", async () => {
     const bin = plantFakeOpencode(dir, { version: "opencode v2.1.3", authV2: fixture("v2-auth-list-empty.json") });
     const status = await checkHarness(opencodeHarness(bin));
     expect(status.available).toBe(true);
@@ -1039,7 +1039,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencode status notices", () => {
     expect(callLines(dir)).not.toContain("auth list");
   });
 
-  test("v2 auth probe losing the cold-home db race is retried once (live W4 smoke)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("v2 auth probe losing the cold-home db race is retried once (live W4 smoke)", async () => {
     const bin = plantFakeOpencode(dir, { version: "opencode v2.1.3", authV2: fixture("v2-auth-list-empty.json") });
     // First standalone call fails the way a real v2 does when a concurrent
     // `--standalone` probe is still creating a fresh home's opencode.db.
@@ -1055,14 +1055,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencode status notices", () => {
     expect(callLines(dir)).not.toContain("auth list");
   });
 
-  test("v2 with a credential: no notices at all", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("v2 with a credential: no notices at all", async () => {
     const bin = plantFakeOpencode(dir, { version: "opencode v2.1.3", authV2: fixture("v2-auth-list-env.json") });
     const status = await checkHarness(opencodeHarness(bin));
     expect(status.notices).toBeUndefined();
     expect(status.loggedIn).toBeNull();
   });
 
-  test("v1 with 0 credentials: falls back to the text form, adds the login hint and the OpenCode 2 note", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("v1 with 0 credentials: falls back to the text form, adds the login hint and the OpenCode 2 note", async () => {
     const bin = plantFakeOpencode(dir, { version: "1.19.4", authV1: fixture("v1-auth-list-empty.txt") });
     const status = await checkHarness(opencodeHarness(bin));
     expect(status.version).toBe("1.19.4");
@@ -1073,7 +1073,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencode status notices", () => {
     expect(callLines(dir)).toContain("auth list");
   });
 
-  test("v1 sharing a home with OpenCode 2's opencode.db: the shared-data-dir notice replaces the credentials one (live W4 smoke)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("v1 sharing a home with OpenCode 2's opencode.db: the shared-data-dir notice replaces the credentials one (live W4 smoke)", async () => {
     // ANSI-wrapped, on stderr, exit 1 — the way v1 reports it.
     const bin = plantFakeOpencode(dir, { version: "1.19.4" });
     const conflicting = path.join(dir, "opencode-conflict");
@@ -1091,13 +1091,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencode status notices", () => {
     ]);
   });
 
-  test("v1 with an environment key: only the upgrade note", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("v1 with an environment key: only the upgrade note", async () => {
     const bin = plantFakeOpencode(dir, { version: "1.19.4", authV1: fixture("v1-auth-list-env.txt") });
     const status = await checkHarness(opencodeHarness(bin));
     expect(status.notices).toEqual(["OpenCode 2 is available: `opencode upgrade --major`"]);
   });
 
-  test("a failing auth probe gives no credential notice and never blocks (v2 and v1)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failing auth probe gives no credential notice and never blocks (v2 and v1)", async () => {
     const v2 = plantFakeOpencode(dir, { version: "opencode v2.1.3" });
     const s2 = await checkHarness(opencodeHarness(v2, "oc-v2"));
     expect(s2.available).toBe(true);
@@ -1110,7 +1110,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencode status notices", () => {
     expect(s1.notices).toEqual(["OpenCode 2 is available: `opencode upgrade --major`"]);
   });
 
-  test("the auth probe is cached for 60s per harness+path, then re-run", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the auth probe is cached for 60s per harness+path, then re-run", async () => {
     const bin = plantFakeOpencode(dir, { version: "opencode v2.1.3", authV2: "[]" });
     const harness = opencodeHarness(bin);
     const authCalls = () => callLines(dir).filter((l) => l.startsWith("auth")).length;
@@ -1128,7 +1128,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencode status notices", () => {
     }
   });
 
-  test("a harness whose home changed re-probes credentials instead of reusing the cached answer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a harness whose home changed re-probes credentials instead of reusing the cached answer", async () => {
     const bin = plantFakeOpencode(dir, { version: "opencode v2.1.3", authV2: "[]" });
     const authCalls = () => callLines(dir).filter((l) => l.startsWith("auth")).length;
     await checkHarness(opencodeHarness(bin));
@@ -1140,7 +1140,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencode status notices", () => {
     expect(authCalls()).toBe(2);
   });
 
-  test("non-opencode kinds never get notices", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("non-opencode kinds never get notices", async () => {
     process.env.AGETOR_GEMINI_BIN = "/bin/echo";
     expect((await checkAgent("gemini")).notices).toBeUndefined();
   });
@@ -1154,7 +1154,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cachedCliVersion", () => {
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
   const versionCalls = () => callLines(dir).filter((l) => l === "--version").length;
 
-  test("memoizes the version for 60s, then re-probes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("memoizes the version for 60s, then re-probes", async () => {
     const harness = opencodeHarness(plantFakeOpencode(dir, { version: "opencode v2.1.3" }));
     expect(await cachedCliVersion(harness)).toBe("opencode v2.1.3");
     expect(await cachedCliVersion(harness)).toBe("opencode v2.1.3");
@@ -1169,7 +1169,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cachedCliVersion", () => {
     }
   });
 
-  test("checkHarness primes it: no extra --version spawn afterwards", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("checkHarness primes it: no extra --version spawn afterwards", async () => {
     const harness = opencodeHarness(plantFakeOpencode(dir, { version: "1.19.4", authV1: fixture("v1-auth-list-empty.txt") }));
     await checkHarness(harness);
     expect(versionCalls()).toBe(1);
@@ -1177,7 +1177,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cachedCliVersion", () => {
     expect(versionCalls()).toBe(1);
   });
 
-  test("the probe deadline bounds the stdout read: a grandchild holding the pipe open can't stall it or later callers", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the probe deadline bounds the stdout read: a grandchild holding the pipe open can't stall it or later callers", async () => {
     // The CLI exits at once, but its background child keeps stdout open, so a
     // read bounded only by the child's exit would wait the full 20 s.
     const bin = path.join(dir, "held-pipe");
@@ -1193,7 +1193,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cachedCliVersion", () => {
     expect(Date.now() - again).toBeLessThan(5_000);
   }, 15_000);
 
-  test("a missing binary or a failed probe is null and not cached", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing binary or a failed probe is null and not cached", async () => {
     expect(await cachedCliVersion(opencodeHarness("definitely-not-a-real-binary-xyz123"))).toBeNull();
     const bin = path.join(dir, "flaky");
     writeFileSync(bin, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
@@ -1203,7 +1203,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cachedCliVersion", () => {
     expect(await cachedCliVersion(harness)).toBe("1.2.3");
   });
 
-  test("a failed re-probe returns the last version the binary reported, not null (null would read as v2)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed re-probe returns the last version the binary reported, not null (null would read as v2)", async () => {
     const bin = path.join(dir, "flaky-later");
     writeFileSync(bin, "#!/bin/sh\necho 1.19.4\n", { mode: 0o755 });
     const harness = opencodeHarness(bin, "flaky-later");
@@ -1221,7 +1221,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cachedCliVersion", () => {
     }
   });
 
-  test("probes OpenCode with OPENCODE_DISABLE_AUTOUPDATE=1 unless the harness env sets it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("probes OpenCode with OPENCODE_DISABLE_AUTOUPDATE=1 unless the harness env sets it", async () => {
     const bin = path.join(dir, "env-echo");
     writeFileSync(bin, `#!/bin/sh\necho "v-$OPENCODE_DISABLE_AUTOUPDATE"\n`, { mode: 0o755 });
     expect(await cachedCliVersion(opencodeHarness(bin, "env-a"))).toBe("v-1");
@@ -1232,7 +1232,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cachedCliVersion", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("claude account fields read where the spawn reads (CR1)", () => {
-  test("an env-map HOME account's identity comes from <HOME>/.claude.json, not the user's real one", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an env-map HOME account's identity comes from <HOME>/.claude.json, not the user's real one", async () => {
     // Pinning nothing for such an account is deliberate (review R-M1): claude
     // keeps `<HOME>/.claude` for sessions and `<HOME>/.claude.json` for the
     // account blob. The status must read exactly there.
@@ -1301,7 +1301,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
 
   beforeEach(() => { process.env.AGETOR_TMUX_BIN = "/bin/echo"; });
 
-  test("logged-out JSON on exit 1 -> loggedIn:false with the login hint", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("logged-out JSON on exit 1 -> loggedIn:false with the login hint", async () => {
     const c = plantClaude(`echo '{"loggedIn": false, "authMethod": "none"}'; exit 1`);
     withClaudeJson(c.account);
     process.env.AGETOR_CLAUDE_BIN = c.bin;
@@ -1312,7 +1312,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     expect(status.authHelp).toContain("Settings → Harnesses");
   });
 
-  test("logged-in JSON on exit 0 -> loggedIn:true", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("logged-in JSON on exit 0 -> loggedIn:true", async () => {
     const c = plantClaude(`echo '{"loggedIn": true, "authMethod": "claude.ai"}'; exit 0`);
     withClaudeJson(c.account);
     process.env.AGETOR_CLAUDE_BIN = c.bin;
@@ -1321,7 +1321,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     expect(status.authHelp).toBeNull();
   });
 
-  test.each([
+  if (!AGETOR_WINDOWS_SKIP) test.each([
     ["non-JSON", `echo 'Not logged in.'; exit 1`],
     ["empty output", `exit 0`],
     ["a JSON array", `echo '[]'; exit 0`],
@@ -1337,7 +1337,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     expect(status.available).toBe(true);
   });
 
-  test("a hung probe is cut off and fails open", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a hung probe is cut off and fails open", async () => {
     const c = plantClaude(`sleep 30`);
     withClaudeJson(c.account);
     process.env.AGETOR_CLAUDE_BIN = c.bin;
@@ -1347,7 +1347,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     expect(Date.now() - t0).toBeLessThan(9_000);
   }, 15_000);
 
-  test("no .claude.json in the account -> the child is never spawned", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no .claude.json in the account -> the child is never spawned", async () => {
     const c = plantClaude(`echo '{"loggedIn": true}'; exit 0`);
     process.env.AGETOR_CLAUDE_BIN = c.bin;
     // An API key in the account env is login evidence (true), which is not "logged out".
@@ -1357,7 +1357,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     expect(status.loggedIn).toBeNull();
   });
 
-  test("no .claude.json but loginEvidence says logged out -> loggedIn:false, still no spawn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no .claude.json but loginEvidence says logged out -> loggedIn:false, still no spawn", async () => {
     const c = plantClaude(`echo '{"loggedIn": true}'; exit 0`);
     process.env.AGETOR_CLAUDE_BIN = c.bin;
     // An account with a pinned config dir, no credentials, no settings: the
@@ -1370,7 +1370,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     expect(status.loggedIn).toBe(evidence === false ? false : null);
   });
 
-  test("the child's output (an email) never reaches the status", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the child's output (an email) never reaches the status", async () => {
     const c = plantClaude(`echo '{"loggedIn": false, "email": "someone@example.test", "orgName": "Acme Org"}'; exit 1`);
     withClaudeJson(c.account);
     process.env.AGETOR_CLAUDE_BIN = c.bin;
@@ -1380,7 +1380,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     expect(dump).not.toContain("Acme Org");
   });
 
-  test("memoized for the TTL, and freshAuth bypasses the cache", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("memoized for the TTL, and freshAuth bypasses the cache", async () => {
     const c = plantClaude(`echo '{"loggedIn": true}'; exit 0`);
     withClaudeJson(c.account);
     process.env.AGETOR_CLAUDE_BIN = c.bin;
@@ -1394,7 +1394,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     expect(c.calls()).toBe(2); // the fresh result was written back
   });
 
-  test("a changed key or token in the account env re-probes; an unrelated env change keeps the cached answer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a changed key or token in the account env re-probes; an unrelated env change keeps the cached answer", async () => {
     const { peekClaudeLoggedIn } = await import("./agent-status.ts");
     const c = plantClaude(`echo '{"loggedIn": false}'; exit 1`);
     withClaudeJson(c.account);
@@ -1414,7 +1414,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     expect(c.calls()).toBe(3);
   });
 
-  test("peekClaudeLoggedIn reads the cache and never probes; refreshClaudeAuth warms it in parallel", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("peekClaudeLoggedIn reads the cache and never probes; refreshClaudeAuth warms it in parallel", async () => {
     const { peekClaudeLoggedIn, refreshClaudeAuth } = await import("./agent-status.ts");
     const c = plantClaude(`echo '{"loggedIn": false}'; exit 1`);
     withClaudeJson(c.account);
@@ -1428,7 +1428,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     expect(peekClaudeLoggedIn(builtin("codex"))).toBeNull();
   });
 
-  test("refreshClaudeAuth returns within its budget even when the probe hangs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("refreshClaudeAuth returns within its budget even when the probe hangs", async () => {
     const { refreshClaudeAuth } = await import("./agent-status.ts");
     const c = plantClaude(`sleep 30`);
     withClaudeJson(c.account);
@@ -1438,13 +1438,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
     expect(Date.now() - t0).toBeLessThan(2_000);
   });
 
-  test("a non-claude kind never gets a claude probe", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a non-claude kind never gets a claude probe", async () => {
     process.env.AGETOR_CODEX_BIN = "/bin/echo";
     const status = await checkHarness(builtin("codex"));
     expect(status.loggedIn).toBeNull();
   });
 
-  test("a /bin/echo claude stand-in stays unknown (echo's output is not JSON)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a /bin/echo claude stand-in stays unknown (echo's output is not JSON)", async () => {
     process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
     const status = await checkAgent("claude-code");
     expect(status.available).toBe(true);
@@ -1457,7 +1457,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("Antigravity sign-in hint", () => {
     id: "agy-hint", kind: "antigravity", label: "agy", isBuiltin: false, home: null, bin: "/bin/echo", env: {}, enabled: true, ...extra,
   });
 
-  test("a Google-account harness gets the sign-in hint; an API-key or Enterprise one does not", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Google-account harness gets the sign-in hint; an API-key or Enterprise one does not", async () => {
     const google = await checkHarness(agy({}));
     expect(google.available).toBe(true);
     expect(google.authHelp).toContain("agy acp --login");
@@ -1470,7 +1470,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("Antigravity sign-in hint", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("checkHarness version and help probe caching", () => {
-  test("memoizes --version and fx --help within TTL and invalidates immediately when the binary changes on disk", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("memoizes --version and fx --help within TTL and invalidates immediately when the binary changes on disk", async () => {
     sandbox = mkdtempSync(path.join(tmpdir(), "agetor-agent-status-cache-"));
     const log = path.join(sandbox, "calls.log");
     const bin = path.join(sandbox, "fx");
@@ -1504,7 +1504,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("checkHarness version and help probe cachin
     expect(callsAfterUpgrade.filter((l) => l === "--help")).toHaveLength(2);
   });
 
-  test("disabled harnesses keep cached --version for 5 minutes instead of 60s", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("disabled harnesses keep cached --version for 5 minutes instead of 60s", async () => {
     sandbox = mkdtempSync(path.join(tmpdir(), "agetor-agent-status-disabled-"));
     const log = path.join(sandbox, "calls.log");
     const bin = path.join(sandbox, "codex");

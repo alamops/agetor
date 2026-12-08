@@ -10,7 +10,7 @@ import path from "node:path";
 import { coreOnDeviceMailbox, coreOnRelay, connectDevice, startCore, until, type CoreHandle } from "./harness.ts";
 
 const cores: CoreHandle[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const c of cores.splice(0)) {
     for (const d of c.devices) d.phone.close();
     await c.stop();
@@ -29,7 +29,7 @@ interface DevicesResult {
 const devices = async (c: CoreHandle) => ((await (await c.api("GET", "/remote-access/devices")).json()) as DevicesResult).devices;
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("removal is immediate (invariant 9)", () => {
-  test("inv9: revoke mid-session closes within 1 s, and the other device keeps its session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv9: revoke mid-session closes within 1 s, and the other device keeps its session", async () => {
     const core = await boot({ devices: [{ name: "Ana", level: "respond" }, { name: "Ben", level: "respond" }] });
     await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");
     await connectDevice(core, 0);
@@ -46,7 +46,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("removal is immediate (invariant 9)", () =>
     expect((await core.devices[1]!.phone.request("GET", "/tasks")).status).toBe(200);
   }, 90_000);
 
-  test("inv9: Revoke all closes every session, the core key changes, and nobody can reconnect", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv9: Revoke all closes every session, the core key changes, and nobody can reconnect", async () => {
     const core = await boot({ devices: [{ name: "Ana", level: "respond" }, { name: "Ben", level: "respond" }] });
     await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");
     await connectDevice(core, 0);
@@ -57,7 +57,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("removal is immediate (invariant 9)", () =>
     await expect(connectDevice(core, 0)).rejects.toThrow();
   }, 90_000);
 
-  test("inv9: a revoke is never rate-limited: sixty of them in a burst all answer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv9: a revoke is never rate-limited: sixty of them in a burst all answer", async () => {
     const core = await boot({ devices: [{ name: "Ana", level: "respond" }] });
     await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");
     const statuses: number[] = [];
@@ -74,7 +74,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("trust comes from the signature and the hel
     return d;
   };
 
-  test("inv3: a row written into SQLite is ignored (unsigned or badly signed)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv3: a row written into SQLite is ignored (unsigned or badly signed)", async () => {
     const core = await boot({ devices: [{ name: "Ana", level: "respond" }] });
     await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");
     const forged = "ee".repeat(16);
@@ -93,7 +93,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("trust comes from the signature and the hel
     expect(s.devices.trusted).toBe(1);
   }, 90_000);
 
-  test("inv3: a replayed revoked row is ignored: putting 'active' back in SQLite does not restore a revoked device", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv3: a replayed revoked row is ignored: putting 'active' back in SQLite does not restore a revoked device", async () => {
     const core = await boot({ devices: [{ name: "Ana", level: "respond" }, { name: "Ben", level: "respond" }] });
     await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");
     const ana = core.devices[0]!.id;
@@ -106,7 +106,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("trust comes from the signature and the hel
     await expect(connectDevice(core, 0)).rejects.toThrow();
   }, 90_000);
 
-  test("inv3: a trusted row whose LEVEL was raised in SQLite fails its signature (the level is covered by it)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv3: a trusted row whose LEVEL was raised in SQLite fails its signature (the level is covered by it)", async () => {
     const core = await boot({ devices: [{ name: "Ana", level: "observe" }] });
     await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");
     const db = sqlite(core);

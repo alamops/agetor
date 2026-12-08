@@ -35,7 +35,7 @@ let savedEnv: Record<string, string | undefined> = {};
 let createdDirs: string[] = [];
 let fetchMock: FetchMock | null = null;
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   dataDir = mkdtempSync(path.join(tmpdir(), "agetor-git-host-tokens-"));
   process.env.AGETOR_DATA_DIR = dataDir;
   savedEnv = {};
@@ -47,7 +47,7 @@ beforeEach(() => {
   process.env.GITLAB_TOKEN = "glab-test-token";
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   fetchMock?.restore();
   fetchMock = null;
   rmTestDataDir(dataDir);
@@ -59,7 +59,7 @@ afterEach(() => {
   createdDirs = [];
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (ORIGINAL_DATA_DIR === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = ORIGINAL_DATA_DIR;
 });

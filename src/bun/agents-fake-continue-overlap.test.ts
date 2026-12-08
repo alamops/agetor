@@ -19,13 +19,13 @@ process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
 process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // Importing the orchestrator installs the continuation-run factory the
   // fake driver's `openContinuationRun` relies on.
   await import("./orchestrator.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { tasks } = await import("./db.ts");
   const { deleteTask } = await import("./orchestrator.ts");
   for (const t of tasks.list()) await deleteTask(t.id).catch(() => {});

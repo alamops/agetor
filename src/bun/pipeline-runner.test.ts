@@ -25,7 +25,7 @@ process.env.AGETOR_TMUX_BIN = "/bin/echo"; // tmux -V probe in agent-status pass
 // real app `index.ts`/`headless.ts` call this at boot; tests must call it
 // themselves exactly once before the first `startTask` on a pipeline task,
 // or every run silently wedges in `running` forever (nothing is listening).
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const { initPipelineRunner } = await import("./pipeline-runner.ts");
   initPipelineRunner();
 });
@@ -70,7 +70,7 @@ async function waitUntilIdle(parentId: string, timeoutMs = 5000): Promise<void> 
 // (including a fake driver's pending timers) synchronously as part of its
 // own cascade, so it doubles as a forceful "make sure nothing is still
 // ticking" — safe to call on a task that's already idle or already deleted.
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const ids = liveParentIds;
   liveParentIds = [];
   const { tasks } = await import("./db.ts");
@@ -87,7 +87,7 @@ afterEach(async () => {
 // still-in-flight fake-driver timer/continuation one more beat to drain
 // before attempting to remove the data dir (a no-op when `agetor.sqlite` is
 // still open under another file's AGETOR_DATA_DIR — see `rmTestDataDir`).
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { tasks, pipelines, agentProfiles } = await import("./db.ts");
   const { deleteTask } = await import("./orchestrator.ts");
   for (const t of tasks.list()) {

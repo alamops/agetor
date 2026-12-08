@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 /**
  * Archived-history retention pass (docs/plans/non-blocking-session-restore.md,
  * TT3): what it trims, what it must never touch, idempotency, abort, the
@@ -33,7 +38,7 @@ let dbm: DbModule;
 let ret: RetentionModule;
 let ARCHIVED_HISTORY_RETENTION_PREF: string;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   dbm = await import("./db.ts");
   ret = await import("./retention.ts");
   ({ ARCHIVED_HISTORY_RETENTION_PREF } = await import("../shared/types.ts"));
@@ -46,7 +51,7 @@ const MARKER = '{"retention":';
 const seededTaskIds: string[] = [];
 const seededRunIds: string[] = [];
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   ret.stopRetentionTimers();
   const { db } = dbm;
   for (const runId of seededRunIds.splice(0)) {
@@ -60,7 +65,7 @@ afterEach(() => {
   delete process.env.AGETOR_ARCHIVED_HISTORY_RETENTION;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const [name, value] of [
     ["AGETOR_RETENTION_DEBOUNCE_MS", savedEnv.debounce],
     ["AGETOR_ARCHIVED_HISTORY_RETENTION", savedEnv.kill],
@@ -240,7 +245,7 @@ function silenceLog() {
 // The pass
 // ---------------------------------------------------------------------------
 
-describe("runArchivedHistoryRetentionPass", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("runArchivedHistoryRetentionPass", () => {
   const spec: SeedSpec = {
     runs: 2,
     bigMain: 4,
@@ -252,7 +257,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     bigGarbage: 1,
   };
 
-  test("trims only the archived-old big tool_result rows, keeps identity columns, accounts bytes exactly", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("trims only the archived-old big tool_result rows, keeps identity columns, accounts bytes exactly", async () => {
     const log = silenceLog();
     const now = Date.now();
     const old = seedTask(now - 40 * DAY, spec);
@@ -305,7 +310,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(sample.retention.trimmedAt).toBe(now);
   });
 
-  test("a second pass trims nothing — the marker prefilter alone excludes trimmed rows", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a second pass trims nothing — the marker prefilter alone excludes trimmed rows", async () => {
     const log = silenceLog();
     const now = Date.now();
     const old = seedTask(now - 40 * DAY, { ...spec });
@@ -329,7 +334,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(afterFirst.get(old.ids.bigMain[0]!)!.bytes).toBeGreaterThan(4096);
   });
 
-  test("a completed sweep is recorded: an unchanged task (even one holding untrimmable big rows) is skipped next time", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a completed sweep is recorded: an unchanged task (even one holding untrimmable big rows) is skipped next time", async () => {
     const log = silenceLog();
     const now = Date.now();
     const old = seedTask(now - 40 * DAY, { bigMain: 2, bigGarbage: 2 });
@@ -352,7 +357,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(second.trimmedRows).toBe(0);
   });
 
-  test("a swept task is swept again when it gains events, is re-archived, or the threshold changes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a swept task is swept again when it gains events, is re-archived, or the threshold changes", async () => {
     const log = silenceLog();
     const now = Date.now();
     const old = seedTask(now - 40 * DAY, { bigMain: 1 });
@@ -380,7 +385,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(dbm.retentionSweeps.all().has(old.taskId)).toBe(false);
   });
 
-  test("a deleted task's sweep record goes with it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a deleted task's sweep record goes with it", async () => {
     const log = silenceLog();
     const now = Date.now();
     const old = seedTask(now - 40 * DAY, { bigMain: 1 });
@@ -398,7 +403,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(dbm.retentionSweeps.all().has(old.taskId)).toBe(false);
   });
 
-  test("a steady-state pass that skips every already-swept task still yields between tasks", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a steady-state pass that skips every already-swept task still yields between tasks", async () => {
     const log = silenceLog();
     const now = Date.now();
     const count = 25;
@@ -427,7 +432,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(ticksWhileRunning).toBeGreaterThanOrEqual(count - 1);
   });
 
-  test("days: null is a no-op that writes no bookkeeping", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("days: null is a no-op that writes no bookkeeping", async () => {
     const log = silenceLog();
     const now = Date.now();
     const old = seedTask(now - 400 * DAY, spec);
@@ -439,7 +444,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(dbm.preferences.get("retention:lastRunAt")).toBeNull();
   });
 
-  test("a completed pass writes the three retention:* preferences; values mirror the result", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a completed pass writes the three retention:* preferences; values mirror the result", async () => {
     const log = silenceLog();
     const now = Date.now();
     seedTask(now - 40 * DAY, spec);
@@ -452,7 +457,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(result.trimmedRows).toBeGreaterThan(0);
   });
 
-  test("the cutoff is inclusive: archived exactly N days ago is trimmed, one ms newer is not", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the cutoff is inclusive: archived exactly N days ago is trimmed, one ms newer is not", async () => {
     const log = silenceLog();
     const now = Date.now();
     const exact = seedTask(now - 30 * DAY, { bigMain: 1 });
@@ -464,7 +469,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(isTrimmed(snapshot(justInside.all).get(justInside.ids.bigMain[0]!)!)).toBe(false);
   });
 
-  test("maxBytes raises the candidate threshold", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("maxBytes raises the candidate threshold", async () => {
     const log = silenceLog();
     const now = Date.now();
     const old = seedTask(now - 40 * DAY, { bigMain: 3 });
@@ -474,7 +479,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(trimmedCount(old.runIds)).toBe(0);
   });
 
-  test("stopRetentionTimers() mid-pass aborts at a chunk boundary: aborted true, no bookkeeping, rest resumable", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("stopRetentionTimers() mid-pass aborts at a chunk boundary: aborted true, no bookkeeping, rest resumable", async () => {
     const log = silenceLog();
     const now = Date.now();
     const total = 300;
@@ -505,7 +510,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(trimmedCount(old.runIds)).toBe(total);
   });
 
-  test("unarchiving a task between chunks stops trimming it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unarchiving a task between chunks stops trimming it", async () => {
     const log = silenceLog();
     const now = Date.now();
     const total = 300;
@@ -537,7 +542,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(result.trimmedRows).toBe(atFlip + 5);
   });
 
-  test("a second concurrent pass is a no-op returning a zero result", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a second concurrent pass is a no-op returning a zero result", async () => {
     const log = silenceLog();
     const now = Date.now();
     const old = seedTask(now - 40 * DAY, { heavy: 40 });
@@ -552,7 +557,7 @@ describe("runArchivedHistoryRetentionPass", () => {
     expect(trimmedCount(old.runIds)).toBe(40);
   });
 
-  test("event-loop drift stays under 150 ms while a pass trims ~5k big rows", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("event-loop drift stays under 150 ms while a pass trims ~5k big rows", async () => {
     const log = silenceLog();
     const now = Date.now();
     const rowsPerRun = 1000;
@@ -584,8 +589,8 @@ describe("runArchivedHistoryRetentionPass", () => {
 // The swept-task record vs. writes that race a pass
 // ---------------------------------------------------------------------------
 
-describe("retention_swept_tasks record under concurrent task changes", () => {
-  test("runs.maxEventIdForRun is 0 for a run with no events and the newest id otherwise", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("retention_swept_tasks record under concurrent task changes", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("runs.maxEventIdForRun is 0 for a run with no events and the newest id otherwise", () => {
     const empty = seedTask(null, {});
     expect(dbm.runs.maxEventIdForRun(empty.runIds[0]!)).toBe(0);
     expect(dbm.runs.maxEventIdForRun(`missing-${randomUUID()}`)).toBe(0);
@@ -599,7 +604,7 @@ describe("retention_swept_tasks record under concurrent task changes", () => {
     }
   });
 
-  test("a task unarchived mid-sweep is not recorded (other tasks are); re-archived, it is swept to completion", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task unarchived mid-sweep is not recorded (other tasks are); re-archived, it is swept to completion", async () => {
     const log = silenceLog();
     const now = Date.now();
     const total = 300;
@@ -630,7 +635,7 @@ describe("retention_swept_tasks record under concurrent task changes", () => {
     expect(dbm.retentionSweeps.all().has(old.taskId)).toBe(true);
   });
 
-  test("a task deleted mid-sweep ends its sweep quietly: no error, no record, the pass carries on", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task deleted mid-sweep ends its sweep quietly: no error, no record, the pass carries on", async () => {
     const log = silenceLog();
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     const now = Date.now();
@@ -664,7 +669,7 @@ describe("retention_swept_tasks record under concurrent task changes", () => {
     expect(trimmedCount(later.runIds)).toBe(4);
   });
 
-  test("rows appended to an already-scanned run during a sweep are picked up by the next pass", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rows appended to an already-scanned run during a sweep are picked up by the next pass", async () => {
     const log = silenceLog();
     const now = Date.now();
     // Two runs, rows round-robin: run 0 (started first) is fully scanned
@@ -689,7 +694,7 @@ describe("retention_swept_tasks record under concurrent task changes", () => {
     expect(isTrimmed(snapshot([late!]).get(late!)!)).toBe(true);
   });
 
-  test("a task that falls out of the age window (retention days raised) loses its record", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task that falls out of the age window (retention days raised) loses its record", async () => {
     const log = silenceLog();
     const now = Date.now();
     const old = seedTask(now - 40 * DAY, { bigMain: 1 });
@@ -706,7 +711,7 @@ describe("retention_swept_tasks record under concurrent task changes", () => {
     expect(sweeps.has(older.taskId)).toBe(true);
   });
 
-  test("a failed record write only warns: the pass completes and the task is swept again next time", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed record write only warns: the pass completes and the task is swept again next time", async () => {
     const log = silenceLog();
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     const set = spyOn(dbm.retentionSweeps, "set").mockImplementation(() => {
@@ -741,8 +746,8 @@ describe("retention_swept_tasks record under concurrent task changes", () => {
 // Scheduling
 // ---------------------------------------------------------------------------
 
-describe("requestRetentionPass / configuredRetentionDays", () => {
-  test("configuredRetentionDays follows the preference and the env kill switch", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("requestRetentionPass / configuredRetentionDays", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("configuredRetentionDays follows the preference and the env kill switch", async () => {
     expect(await ret.configuredRetentionDays()).toBe(30); // absent → default
     dbm.preferences.set(ARCHIVED_HISTORY_RETENTION_PREF, "off");
     expect(await ret.configuredRetentionDays()).toBeNull();
@@ -761,7 +766,7 @@ describe("requestRetentionPass / configuredRetentionDays", () => {
     expect(await ret.configuredRetentionDays()).toBe(45);
   });
 
-  test("a request while a pass is running queues exactly one re-run", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a request while a pass is running queues exactly one re-run", async () => {
     const log = silenceLog();
     const passLines = () =>
       log.mock.calls.filter((c) => typeof c[0] === "string" && (c[0] as string).startsWith("[agetor] retention: trimmed")).map((c) => c[0] as string);
@@ -794,7 +799,7 @@ describe("requestRetentionPass / configuredRetentionDays", () => {
     expect(trimmedCount(old.runIds)).toBe(heavyRows);
   }, 60_000);
 
-  test("a request with retention off starts nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a request with retention off starts nothing", async () => {
     const log = silenceLog();
     dbm.preferences.set(ARCHIVED_HISTORY_RETENTION_PREF, "off");
     const old = seedTask(Date.now() - 400 * DAY, { bigMain: 2 });
@@ -810,8 +815,8 @@ describe("requestRetentionPass / configuredRetentionDays", () => {
 // Stats + compact
 // ---------------------------------------------------------------------------
 
-describe("dbStats / compactDatabase", () => {
-  test("dbStats reports a consistent snapshot", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("dbStats / compactDatabase", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("dbStats reports a consistent snapshot", async () => {
     const log = silenceLog();
     const now = Date.now();
     seedTask(now - 40 * DAY, { bigMain: 4 });
@@ -840,7 +845,7 @@ describe("dbStats / compactDatabase", () => {
     expect((await ret.dbStats(0)).retention.days).toBeNull();
   });
 
-  test("dbStats reports running while a pass is in flight", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("dbStats reports running while a pass is in flight", async () => {
     const log = silenceLog();
     const now = Date.now();
     seedTask(now - 40 * DAY, { heavy: 20 });
@@ -851,7 +856,7 @@ describe("dbStats / compactDatabase", () => {
     expect((await ret.dbStats(0)).retention.running).toBe(false);
   });
 
-  test("compactDatabase refuses while a pass is running", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("compactDatabase refuses while a pass is running", async () => {
     const log = silenceLog();
     const now = Date.now();
     seedTask(now - 40 * DAY, { heavy: 20 });
@@ -861,7 +866,7 @@ describe("dbStats / compactDatabase", () => {
     log.mockRestore();
   });
 
-  test("compactDatabase shrinks the files after a pass and the db keeps answering", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("compactDatabase shrinks the files after a pass and the db keeps answering", async () => {
     const log = silenceLog();
     const now = Date.now();
     const old = seedTask(now - 40 * DAY, { bigMain: 60, bigSub: 20, small: 5 });
@@ -890,7 +895,7 @@ describe("dbStats / compactDatabase", () => {
     expect(dbm.tasks.get(old.taskId)?.id).toBe(old.taskId);
   });
 
-  test("an archived-old task's copied harness session is removed with its history", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an archived-old task's copied harness session is removed with its history", async () => {
     const log = silenceLog();
     const home = mkdtempSync(path.join(tmpdir(), "agetor-retention-harness-"));
     const harnessId = `ret-harness-${randomUUID()}`;

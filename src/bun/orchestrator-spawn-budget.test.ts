@@ -28,7 +28,7 @@ process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_TMUX_BIN = "/bin/echo"; // has-session / send-keys / kill-session probes all exit 0
 process.env.AGETOR_CLAUDE_ARGS = "";
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(process.env.AGETOR_DATA_DIR!);
 });
 

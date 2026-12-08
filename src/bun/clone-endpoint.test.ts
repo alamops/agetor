@@ -56,7 +56,7 @@ writeFileSync(
 let clearApiHostCacheForTest: () => void;
 let savedSshBin: string | undefined;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ tasks, agentProfiles, harnesses } = await import("./db.ts"));
   const { startApiServer, API_TOKEN } = await import("./server.ts");
   server = startApiServer() as unknown as { stop: () => void };
@@ -103,7 +103,7 @@ beforeAll(async () => {
   clearApiHostCacheForTest();
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   delete process.env.AGETOR_CLONE_SOURCE_OVERRIDE;
   if (savedClaudeDriver === undefined) delete process.env.AGETOR_CLAUDE_DRIVER;
   else process.env.AGETOR_CLAUDE_DRIVER = savedClaudeDriver;
@@ -280,7 +280,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("manual harness/model/effort/mode selection lan
 
 // Speed alias (D13): `speed` lands on the explainer task as-is, and the
 // legacy boolean `fast` maps onto it (`true` → "fast").
-test.each([
+if (!AGETOR_WINDOWS_SKIP) test.each([
   ["speed", { speed: "ultrafast" }, "ultrafast"],
   ["fast alias", { fast: true }, "fast"],
 ] as const)("launch %s lands on the task as speed", async (label, launch, expected) => {

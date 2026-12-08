@@ -19,14 +19,14 @@ let server: { stop: () => void } | null = null;
 let token: string;
 const url = (p: string) => `http://127.0.0.1:4411${p}`;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
   const { startApiServer, API_TOKEN } = await import("./server.ts");
   server = startApiServer() as unknown as { stop: () => void };
   token = API_TOKEN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
 });
 

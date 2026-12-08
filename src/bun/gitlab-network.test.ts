@@ -70,13 +70,13 @@ const REPO = sampleRepo();
 // same cross-file reason.
 const ORIGINAL_SSH_BIN = process.env.AGETOR_SSH_BIN;
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   __gitlabInternals.resetGitLabPullBlobCaches();
   __clearApiHostCacheForTest();
   process.env.AGETOR_SSH_BIN = writeSshStub('#!/bin/sh\necho "hostname $3"\n');
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   __clearApiHostCacheForTest();
   cleanupSshStubs();
   if (ORIGINAL_SSH_BIN === undefined) delete process.env.AGETOR_SSH_BIN;
@@ -92,13 +92,13 @@ const ORIGINAL_DATA_DIR = process.env.AGETOR_DATA_DIR;
 const ORIGINAL_GITLAB_TOKEN = process.env.GITLAB_TOKEN;
 let dataDir: string;
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   dataDir = mkdtempSync(path.join(tmpdir(), "agetor-gitlab-net-"));
   process.env.AGETOR_DATA_DIR = dataDir;
   process.env.GITLAB_TOKEN = "test-token";
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(dataDir);
   if (ORIGINAL_DATA_DIR === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = ORIGINAL_DATA_DIR;

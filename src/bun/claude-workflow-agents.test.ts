@@ -45,7 +45,7 @@ let originalEmitter: ((e: RunEvent) => void) | null = null;
 let originalSettleHook: ((taskId: string) => void) | null = null;
 let originalParkedDiscovery: ((taskId: string) => void) | null = null;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
   const { setSubagentEmitter, setSubagentSettleHook, setParkedDiscoveryHandler } = await import(
     "./claude-subagents.ts"
@@ -67,7 +67,7 @@ beforeAll(async () => {
 // process's SQLite db (e.g. reconcile.test.ts).
 const createdTaskIds: string[] = [];
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const {
     detachWatcherFor,
     setSubagentEmitter,
@@ -238,7 +238,7 @@ function wfAgentMeta(): string {
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("workflow container discovery (launch line)", () => {
-  test("registers a running container row, fires parked-discovery once, and holds the task", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("registers a running container row, fires parked-discovery once, and holds the task", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setParkedDiscoveryHandler } = await import("./claude-subagents.ts");
     const { taskId, jsonlPath, subagentsDir } = await seed();
@@ -279,7 +279,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("workflow container discovery (launch line)
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("workflow agent discovery (agent-*.jsonl + meta.json inside the wf dir)", () => {
-  test("discovers a workflow_agent row, tags tailed events with the agent id, and falls back the description to the workflow's name", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("discovers a workflow_agent row, tags tailed events with the agent id, and falls back the description to the workflow's name", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
     const { taskId, jsonlPath, subagentsDir } = await seed();
@@ -327,7 +327,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("workflow agent discovery (agent-*.jsonl + 
     w.detach();
   });
 
-  test("with no container ever registered, description falls back to the wf dir name", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with no container ever registered, description falls back to the wf dir name", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
     const { taskId, jsonlPath, subagentsDir } = await seed();
@@ -363,7 +363,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("workflow agent discovery (agent-*.jsonl + 
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("journal.jsonl receipts settle an agent row without a terminal end_turn", () => {
-  test("a journal 'result' line settles the agent even though its own jsonl never got an end_turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a journal 'result' line settles the agent even though its own jsonl never got an end_turn", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
     const { taskId, jsonlPath, subagentsDir } = await seed();
@@ -401,7 +401,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("journal.jsonl receipts settle an agent row
     w.detach();
   });
 
-  test("a 'started' journal line alone does not settle the agent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a 'started' journal line alone does not settle the agent", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
     const { taskId, jsonlPath, subagentsDir } = await seed();
@@ -437,7 +437,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("journal.jsonl receipts settle an agent row
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("tailPastSettle: an agent settled early by its journal keeps tailing while the container runs", () => {
-  test("lines appended after the journal settle still produce events", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("lines appended after the journal settle still produce events", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
     const { taskId, jsonlPath, subagentsDir } = await seed();
@@ -499,7 +499,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("tailPastSettle: an agent settled early by 
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("workflow completion notification (queue-operation enqueue)", () => {
-  test("settles the container, cascade-settles a still-running agent row, and fires the settle hook exactly once", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("settles the container, cascade-settles a still-running agent row, and fires the settle hook exactly once", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter, setSubagentSettleHook } = await import(
       "./claude-subagents.ts"
@@ -541,7 +541,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("workflow completion notification (queue-op
     w.detach();
   });
 
-  test("a failed/killed/stopped status still settles the container (the hold releases either way)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed/killed/stopped status still settles the container (the hold releases either way)", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
     const { taskId, jsonlPath, subagentsDir } = await seed();
@@ -573,7 +573,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("workflow completion notification (queue-op
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("notification anchoring: a bare <task-id> mention is not a settle signal", () => {
-  test("a line quoting <task-id> WITHOUT the enclosing <task-notification> tag leaves the container running", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a line quoting <task-id> WITHOUT the enclosing <task-notification> tag leaves the container running", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
     const { taskId, jsonlPath, subagentsDir } = await seed();
@@ -606,7 +606,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("notification anchoring: a bare <task-id> m
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("replay idempotency across reattach", () => {
-  test("a settled container is not resurrected, no duplicate parked-discovery, no re-emitted 'started' lifecycle", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a settled container is not resurrected, no duplicate parked-discovery, no re-emitted 'started' lifecycle", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter, setParkedDiscoveryHandler } = await import(
       "./claude-subagents.ts"
@@ -662,7 +662,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("replay idempotency across reattach", () =>
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("pumpWatcherForHoldCheck", () => {
-  test("registers a just-written launch line synchronously", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("registers a just-written launch line synchronously", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, pumpWatcherForHoldCheck } = await import("./claude-subagents.ts");
     const { taskId, jsonlPath, subagentsDir } = await seed();
@@ -688,7 +688,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pumpWatcherForHoldCheck", () => {
     w.detach();
   });
 
-  test("no-ops on an unknown taskId", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no-ops on an unknown taskId", async () => {
     const { pumpWatcherForHoldCheck } = await import("./claude-subagents.ts");
     await expect(pumpWatcherForHoldCheck(`no-such-task-${randomUUID()}`)).resolves.toBeUndefined();
   });
@@ -699,7 +699,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pumpWatcherForHoldCheck", () => {
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("AGETOR_TRACK_WORKFLOWS=0 kill switch", () => {
-  test("no container or agent rows are created when the workflow flag is off", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no container or agent rows are created when the workflow flag is off", async () => {
     const prev = process.env.AGETOR_TRACK_WORKFLOWS;
     process.env.AGETOR_TRACK_WORKFLOWS = "0";
     // Re-import fresh so the module-level WORKFLOWS_ENABLED flag re-reads the
@@ -739,7 +739,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("AGETOR_TRACK_WORKFLOWS=0 kill switch", () 
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("REPLAY_WINDOW_BYTES clamp on attach", () => {
-  test("a fresh watcher's first scan is clamped to the last ~4MB: an old launch line outside the window is never registered, one inside it is", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a fresh watcher's first scan is clamped to the last ~4MB: an old launch line outside the window is never registered, one inside it is", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter, setParkedDiscoveryHandler } = await import(
       "./claude-subagents.ts"
@@ -786,7 +786,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("REPLAY_WINDOW_BYTES clamp on attach", () =
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("W6: journal cursor rewind on late agent discovery", () => {
-  test("a result receipt consumed before its agent's file existed still settles it once the file appears", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a result receipt consumed before its agent's file existed still settles it once the file appears", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter, setParkedDiscoveryHandler } = await import(
       "./claude-subagents.ts"
@@ -843,7 +843,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("W6: journal cursor rewind on late agent di
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("W7: settle-on-discovery under an already-settled container", () => {
-  test("a workflow agent discovered after its container already settled is inserted completed, never running — no parked-discovery, hasRunning stays false", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a workflow agent discovered after its container already settled is inserted completed, never running — no parked-discovery, hasRunning stays false", async () => {
     const { subagents } = await import("./db.ts");
     const { attachSubagentWatcher, setSubagentEmitter, setParkedDiscoveryHandler } = await import(
       "./claude-subagents.ts"

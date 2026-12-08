@@ -62,7 +62,7 @@ const stray = new Set<number>();
 const strayProcs = new Set<Proc>();
 const dirs: string[] = [];
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const pid of stray) {
     try {
       process.kill(pid, "SIGKILL");

@@ -56,7 +56,7 @@ const { dataDir } = await import("./db-path.ts");
 const restoreHarnesses = snapshotHarnessState();
 const mcpFile = (name: string) => path.join(dataDir, `pipeline-mcp.${name}`);
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   Object.assign(process.env, ENV);
   for (const id of ["claude-code", "codex", "gemini"]) harnesses.setEnabled(id, true);
   server = Bun.serve({
@@ -71,7 +71,7 @@ beforeAll(() => {
   process.env.AGETOR_API_PORT = String(server.port);
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   await server.stop(true);
   restoreHarnesses();
   for (const [key, value] of Object.entries(previousEnv)) {
@@ -194,7 +194,7 @@ const filesFor = (taskId: string) =>
   [`${taskId}.claude.json`, `${taskId}.codex.env`].filter((f) => existsSync(mcpFile(f)));
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
-  test("only the kinds that delegate over MCP are registered, the same split the step prompt reads", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only the kinds that delegate over MCP are registered, the same split the step prompt reads", async () => {
     const step = makeStep(makeParent());
     const kinds: AgentKind[] = ["claude-code", "codex", "cursor", "gemini", "fx", "antigravity", "copilot", "opencode"];
     const registered: AgentKind[] = [];
@@ -218,7 +218,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
     await releasePipelineMcp(step.id);
   });
 
-  test("a claude step with personas is given the server on the core's port, with its step token in a 0600 file", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a claude step with personas is given the server on the core's port, with its step token in a 0600 file", async () => {
     const step = makeStep(makeParent());
     const { status, text } = await runToEnd(step.id);
     expect(status).toBe("succeeded");
@@ -229,7 +229,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
     expect(text).not.toContain(stepTokenFor(step.id));
   }, 20_000);
 
-  test("a follow-up that spawns the step again rewrites the token file", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up that spawns the step again rewrites the token file", async () => {
     const step = makeStep(makeParent());
     await runToEnd(step.id);
     const config = mcpFile(`${step.id}.claude.json`);
@@ -245,7 +245,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
     while (runs.listForTask(step.id).some((r) => r.status === "running") && Date.now() < deadline) await Bun.sleep(20);
   }, 20_000);
 
-  test("a codex step gets the server and its env file; a gemini step, which delegates with a block, gets neither", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a codex step gets the server and its env file; a gemini step, which delegates with a block, gets neither", async () => {
     const parent = makeParent();
     const codex = makeStep(parent, { agent: "codex" });
     await runToEnd(codex.id);
@@ -260,7 +260,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
     expect(filesFor(gemini.id)).toEqual([]);
   }, 20_000);
 
-  test("no server for a step without personas, a helper, or a task outside a pipeline", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no server for a step without personas, a helper, or a task outside a pipeline", async () => {
     const parent = makeParent();
     const step = makeStep(parent);
     const noPersonas = makeStep(parent, { pipelineStepId: "without" });
@@ -276,7 +276,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
     }
   }, 30_000);
 
-  test("a codex step whose project config already has a `pipeline` server is not registered, and says why", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a codex step whose project config already has a `pipeline` server is not registered, and says why", async () => {
     const project = mkdtempSync(path.join(tmpdir(), "agetor-orch-pipeline-mcp-clash-"));
     try {
       mkdirSync(path.join(project, ".codex"));
@@ -295,7 +295,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
 
   // A dotfiles setup: the account's config.toml is a symlink. With the disclaim
   // switch on the core may not follow it itself, and must still see the clash.
-  test("a symlinked account config with a `pipeline` server is seen with the disclaim switch on", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked account config with a `pipeline` server is seen with the disclaim switch on", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-orch-pipeline-mcp-link-"));
     const stub = path.join(dir, "disclaim-stub.sh");
     writeFileSync(stub, '#!/bin/sh\nexec "$@"\n');
@@ -325,7 +325,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
     }
   }, 20_000);
 
-  test("a CLI older than the registration floor is not registered, and says which version it needs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a CLI older than the registration floor is not registered, and says which version it needs", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-orch-pipeline-mcp-old-"));
     const bin = path.join(dir, "claude");
     writeFileSync(bin, '#!/bin/sh\necho "1.0.100 (Claude Code)"\n');
@@ -344,7 +344,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
     }
   }, 20_000);
 
-  test("a registration that fails still launches, and the transcript says the tool isn't there", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a registration that fails still launches, and the transcript says the tool isn't there", async () => {
     const step = makeStep(makeParent());
     // A directory where the config file goes: the rename into place fails.
     const blocked = mcpFile(`${step.id}.claude.json`);
@@ -399,7 +399,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("which CLIs, configs and kinds a launch reg
     return { registered: mcp !== undefined, status };
   }
 
-  test("the CLI floors are inclusive: claude 2.0.0 and codex 0.166.0 register, the patch below doesn't, and an unknown version does", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI floors are inclusive: claude 2.0.0 and codex 0.166.0 register, the patch below doesn't, and an unknown version does", async () => {
     const needs = (floor: string) => [
       `the pipeline tool needs version ${floor} or later of this agent's CLI; delegate with a block instead`,
     ];
@@ -423,7 +423,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("which CLIs, configs and kinds a launch reg
 
   // The project's config is covered by a run above; this is the account's own
   // `config.toml` as a plain file, read in-process with the disclaim switch off.
-  test("a codex account config naming a server `pipeline` blocks the launch and says why; another name doesn't", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a codex account config naming a server `pipeline` blocks the launch and says why; another name doesn't", async () => {
     const write = (harness: Harness, server: string) => {
       mkdirSync(path.join(harness.home!, ".codex"), { recursive: true });
       writeFileSync(path.join(harness.home!, ".codex", "config.toml"), `[mcp_servers.${server}]\ncommand = "their-server"\n`);
@@ -446,7 +446,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("which CLIs, configs and kinds a launch reg
   // Every kind, not a list: a kind added later is checked too. The prompt and
   // the launch must agree, or a step is told about a tool it doesn't have (or
   // never told about one it does).
-  test("every agent kind: the step prompt describes the tool exactly when the launch registers it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every agent kind: the step prompt describes the tool exactly when the launch registers it", async () => {
     const kinds = Object.keys(AGENT_OPTIONS) as AgentKind[];
     const TOOL = "call the `delegate` tool of the MCP server named `pipeline`";
     const BLOCK = "end your message with exactly one block";
@@ -486,7 +486,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("which CLIs, configs and kinds a launch reg
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot", () => {
   // A core that died between a launch and its settle left these behind.
-  test("reconcile sweeps the launch files of steps with no live run, and keeps a live step's own", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reconcile sweeps the launch files of steps with no live run, and keeps a live step's own", async () => {
     const { reconcilePipelineRuns } = await import("./pipeline-runner.ts");
     const parent = makeParent();
     const live = makeStep(parent);
@@ -513,7 +513,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot", () => {
 describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown", () => {
   const configOf = (taskId: string) => mcpFile(`${taskId}.claude.json`);
 
-  test("deleting a step task removes its token files", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("deleting a step task removes its token files", async () => {
     const step = makeStep(makeParent());
     await runToEnd(step.id);
     expect(existsSync(configOf(step.id))).toBe(true);
@@ -521,7 +521,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown", () => {
     expect(existsSync(configOf(step.id))).toBe(false);
   }, 20_000);
 
-  test("archiving a step task removes its token files", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("archiving a step task removes its token files", async () => {
     const step = makeStep(makeParent());
     await runToEnd(step.id);
     tasks.update(step.id, { column: "done" });
@@ -536,7 +536,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline helpers", () => {
-  test("a helper's effective profile is its persona from the parent's snapshot", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a helper's effective profile is its persona from the parent's snapshot", async () => {
     const parent = makeParent();
     const helper = makeTask({ pipelineParentId: parent.id, helperOfTaskId: "step", helperRound: 1, helperProfileId: "p1" });
     expect(await effectiveAgentProfile(tasks.get(helper.id)!)).toMatchObject({
@@ -547,7 +547,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline helpers", () => {
     expect(await effectiveAgentProfile(tasks.get(stranger.id)!)).toBeNull();
   });
 
-  test("a helper's prompt is not expanded for @ references, unlike any other task's", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a helper's prompt is not expanded for @ references, unlike any other task's", async () => {
     const parent = makeParent();
     const prompt = "read @no-such-file.md please";
     const plain = await startTask(makeTask({ prompt }).id);

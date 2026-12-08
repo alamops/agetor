@@ -33,14 +33,14 @@ const { FakeKeyHelper } = await import("./key-helper-fake.ts");
 const { setKeyHelperForTests } = await import("./key-helper-api.ts");
 const { registryEntryJson } = await import("./registry.ts");
 const { rmTestDataDir } = await import("../test-data-dir.ts");
-afterAll(() => rmTestDataDir(process.env.AGETOR_DATA_DIR!));
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => rmTestDataDir(process.env.AGETOR_DATA_DIR!));
 
 let relay: TestRelay | null = null;
 let helper: FakeKeyHelperType | null = null;
 let gateways: RemoteGateway[] = [];
 const phones: TestPhone[] = [];
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const p of phones.splice(0)) p.close();
   for (const g of gateways.splice(0)) await g.stop();
   setKeyHelperForTests(null);
@@ -175,7 +175,7 @@ async function rig(): Promise<Rig> {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the release flag", () => {
-  test("with the Companion compiled out it is a no-op that logs once and never touches the helper", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with the Companion compiled out it is a no-op that logs once and never touches the helper", async () => {
     const r = await rig();
     let touched = 0;
     setKeyHelperForTests(new Proxy({ close: () => undefined }, { get: (t, k) => (k in t ? (t as Record<string | symbol, unknown>)[k] : (touched++, () => undefined)) }) as never);
@@ -192,7 +192,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the release flag", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the devices", () => {
-  test("switch off: no relay connection at all, even with a trusted device", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("switch off: no relay connection at all, even with a trusted device", async () => {
     const r = await rig();
     await r.enroll();
     const g = await r.start();
@@ -201,7 +201,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
     expect(g.status().relay.state).toBe("off");
   });
 
-  test("switch on with a trusted device: the link comes up, a phone connects, and a request goes through the router to the served handler", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("switch on with a trusted device: the link comes up, a phone connects, and a request goes through the router to the served handler", async () => {
     const r = await rig();
     const dev = await r.enroll();
     const g = await r.start();
@@ -219,7 +219,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
     expect(refused.json<{ code: string }>().code).toBe("not-remote");
   });
 
-  test("switch off ends every session and drops the link within a second", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("switch off ends every session and drops the link within a second", async () => {
     const r = await rig();
     const dev = await r.enroll();
     const g = await r.start();
@@ -232,7 +232,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
     expect(Date.now() - t0).toBeLessThan(1000);
   });
 
-  test("the last device revoked: the session ends and the link goes down", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the last device revoked: the session ends and the link goes down", async () => {
     const r = await rig();
     const dev = await r.enroll();
     const g = await r.start();
@@ -246,7 +246,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
     await expect(r.connect(dev)).rejects.toThrow();
   });
 
-  test("with two devices, revoking one leaves the other's session and the link", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with two devices, revoking one leaves the other's session and the link", async () => {
     const r = await rig();
     const a = await r.enroll();
     const b = await r.enroll();
@@ -261,7 +261,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
     expect((await b.phone.request("GET", "/tasks")).status).toBe(200);
   });
 
-  test("S7: a device made untrusted behind the gateway's back loses its session and its mailbox at the next refresh; the other stays", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S7: a device made untrusted behind the gateway's back loses its session and its mailbox at the next refresh; the other stays", async () => {
     const r = await rig();
     const a = await r.enroll();
     const b = await r.enroll();
@@ -277,7 +277,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
     await expect(r.connect(a)).rejects.toThrow();
   });
 
-  test("R5-S1: an older pass over the trusted set that resolves late never closes the mailbox of a phone a newer pass just opened", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("R5-S1: an older pass over the trusted set that resolves late never closes the mailbox of a phone a newer pass just opened", async () => {
     const r = await rig();
     const a = await r.enroll();
     // Every read of the rows made while `holding` is parked with the rows as they were then (the stale set), until released.
@@ -333,7 +333,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
     expect(g.status().activeSessions).toBe(2);
   });
 
-  test("Revoke all: every session closes, the helper's core key changes and the link drops", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Revoke all: every session closes, the helper's core key changes and the link drops", async () => {
     const r = await rig();
     const dev = await r.enroll();
     const g = await r.start();
@@ -346,7 +346,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
     expect(toHex(await r.corePub())).not.toBe(before);
   });
 
-  test("a handoff: stop, then start on a 'new core' with the same stores: the phone reconnects", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a handoff: stop, then start on a 'new core' with the same stores: the phone reconnects", async () => {
     const r = await rig();
     const dev = await r.enroll();
     const first = await r.start("app");
@@ -364,7 +364,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the device
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("pairing entry", () => {
-  test("only the app's gateway can start pairing, and only with the switch on", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only the app's gateway can start pairing, and only with the switch on", async () => {
     const r = await rig();
     const app = await r.start("app");
     await expect(app.startPairing!()).rejects.toThrow("remote access is off");
@@ -379,14 +379,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pairing entry", () => {
     expect(app.status().pairing.open).toBe(false);
   });
 
-  test("a background or headless core has no startPairing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a background or headless core has no startPairing", async () => {
     const r = await rig();
     expect((await r.start("headless")).startPairing).toBeUndefined();
   });
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("session ops through the gateway", () => {
-  test("unlock, push registration and revoke-self", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unlock, push registration and revoke-self", async () => {
     const r = await rig();
     const dev = await r.enroll("respond");
     const g = await r.start();
@@ -402,7 +402,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("session ops through the gateway", () => {
     await until(() => g.status().activeSessions === 0);
   });
 
-  test("an observe device may not ask for a challenge or unlock", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an observe device may not ask for a challenge or unlock", async () => {
     const r = await rig();
     const dev = await r.enroll("observe");
     await r.start();
@@ -413,7 +413,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("session ops through the gateway", () => {
     await expect(dev.phone.unlock(60_000)).rejects.toThrow();
   });
 
-  test("a subscription is accepted and survives a snapshot request; unsubscribing releases it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a subscription is accepted and survives a snapshot request; unsubscribing releases it", async () => {
     const r = await rig();
     const dev = await r.enroll("observe");
     await r.start();
@@ -427,7 +427,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("session ops through the gateway", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the bind warning (D11)", () => {
-  test("a wildcard bind is logged and reported; loopback is silent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a wildcard bind is logged and reported; loopback is silent", async () => {
     const r = await rig();
     const prev = process.env.AGETOR_API_HOST;
     try {
@@ -447,7 +447,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the bind warning (D11)", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("no relay configured (this release)", () => {
-  test("the link stays down and says why; nothing throws", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the link stays down and says why; nothing throws", async () => {
     const r = await rig();
     await r.enroll();
     const g = await r.start("app", { relayUrl: () => null });

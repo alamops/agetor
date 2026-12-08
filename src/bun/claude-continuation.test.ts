@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 // (an empty `.catch(() => {})` would hide it).
 const backgroundErrors: unknown[] = [];
 const noteBackgroundError = (e: unknown): void => { backgroundErrors.push(e); };
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   expect(backgroundErrors.splice(0)).toEqual([]);
 });
 
@@ -43,7 +43,7 @@ import type { ContinuationTrigger } from "../shared/types.ts";
 // block `bun test`'s process exit rather than just failing an assertion.
 // Restored in `afterAll` so it can't leak into a sibling test file.
 const prevWatchdogMs = setContinuationWatchdogMs(50);
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   setContinuationWatchdogMs(prevWatchdogMs);
 });
 

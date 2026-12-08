@@ -26,13 +26,13 @@ process.env.AGETOR_CLAUDE_ARGS = "";
 
 let restoreHarnesses: (() => void) | null = null;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
   const { snapshotHarnessState } = await import("./test-harness-state.ts");
   restoreHarnesses = snapshotHarnessState();
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   restoreHarnesses?.();
   rmTestDataDir(DATA_DIR);
 });

@@ -61,7 +61,7 @@ function seedClaudeScratch(workspace: string): void {
   writeFileSync(path.join(workspace, ".claude", "settings.local.json"), "{}");
 }
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(DATA_DIR);
 });
 

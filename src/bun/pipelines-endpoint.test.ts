@@ -42,7 +42,7 @@ let server: { stop: () => void };
 let token: string;
 let db: typeof import("./db.ts").db;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ db } = await import("./db.ts"));
   const { startApiServer, API_TOKEN } = await import("./server.ts");
   // The runner only reacts to step-task settle/column events once this is
@@ -56,12 +56,12 @@ beforeAll(async () => {
   token = API_TOKEN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
   rmTestDataDir(DATA_DIR);
 });
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   // Tasks first — no reliance on FK cascade ordering between the two.
   db.run(`DELETE FROM tasks`);
   db.run(`DELETE FROM pipelines`);
@@ -274,7 +274,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines defaults description to '' and
 // POST /pipelines — 400 matrix
 // ---------------------------------------------------------------------------
 
-test.each([
+if (!AGETOR_WINDOWS_SKIP) test.each([
   ["null", "null"],
   ["array", "[]"],
   ["string", '"x"'],
@@ -340,7 +340,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines with a graph containing duplic
   expect((await res.json()).error).toContain("duplicate step name");
 });
 
-test.each([
+if (!AGETOR_WINDOWS_SKIP) test.each([
   ["zero", 0],
   ["negative", -1],
   ["non-integer", 1.5],

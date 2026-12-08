@@ -26,7 +26,7 @@ process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 // Without the runner subscribed, step settles never propagate and every run
 // hangs in `running` (docs/architecture/pipelines.md).
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const { initPipelineRunner } = await import("./pipeline-runner.ts");
   initPipelineRunner();
 });
@@ -56,7 +56,7 @@ async function waitUntilIdle(parentId: string, timeoutMs = 5000): Promise<void> 
   }, timeoutMs);
 }
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const ids = liveParentIds;
   liveParentIds = [];
   const { tasks } = await import("./db.ts");
@@ -67,7 +67,7 @@ afterEach(async () => {
   }
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { tasks, pipelines, agentProfiles } = await import("./db.ts");
   const { deleteTask } = await import("./orchestrator.ts");
   for (const t of tasks.list()) {

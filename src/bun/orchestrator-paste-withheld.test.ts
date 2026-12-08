@@ -184,7 +184,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("withheld fold with the default PASTE_MODAL
     return { taskId, runId: res.runId };
   }
 
-  test("unbounded sendInput (internal callers) reports withheld:true, not a pending delivered:true", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unbounded sendInput (internal callers) reports withheld:true, not a pending delivered:true", async () => {
     const { sendInput } = await import("./orchestrator.ts");
     const { db, tasks } = await import("./db.ts");
     const claudeTmux = await import("./claude-tmux.ts");
@@ -212,7 +212,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("withheld fold with the default PASTE_MODAL
     }
   }, 10_000);
 
-  test("bounded sendInput (HTTP route) answers pending, then one send-failed with savedToBacklog and no duplicate stash", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("bounded sendInput (HTTP route) answers pending, then one send-failed with savedToBacklog and no duplicate stash", async () => {
     const { sendInput, subscribeGlobal } = await import("./orchestrator.ts");
     const { db, tasks } = await import("./db.ts");
     const claudeTmux = await import("./claude-tmux.ts");
@@ -567,7 +567,7 @@ function readTmuxLog(logPath: string): Array<{ ms: number; argv: string[]; stdin
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("nav end-to-end via POST /tmux-prompts/:id/answer", () => {
-  test("nav:'horizontal' choices send Right,Right,Enter", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("nav:'horizontal' choices send Right,Right,Enter", async () => {
     // The real slider pane: the drive re-reads it, so the card must be the one
     // the matcher produces for it (cursor on `xhigh`, two stops left of `ultracode`).
     const SLIDER = [
@@ -625,7 +625,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("nav end-to-end via POST /tmux-prompts/:id/
     }, SLIDER);
   }, 10_000);
 
-  test("no nav (vertical default) sends Down,Down,Enter", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no nav (vertical default) sends Down,Down,Enter", async () => {
     const NUMBERED = "Choose an option:\n❯ 1. choice 1\n  2. choice 2\n  3. choice 3\n  4. choice 4";
     await withRecordingTmuxBin(async (logPath) => {
       const { startApiServer, API_TOKEN } = await import("./server.ts");

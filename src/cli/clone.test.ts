@@ -106,7 +106,7 @@ void mock.module("./sse.ts", () => ({
   },
 }));
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   void mock.module("./context.ts", () => realContextSnapshot);
   void mock.module("./output.ts", () => realOutputSnapshot);
   void mock.module("./sse.ts", () => realSseSnapshot);
@@ -711,13 +711,13 @@ const ALL_PHASES: CloneProgressPhase[] = [
   "cancelled",
 ];
 
-test.each(ALL_PHASES)("formatCloneProgressLine: %s with a percent renders '<label> NN%%'", (phase) => {
+if (!AGETOR_WINDOWS_SKIP) test.each(ALL_PHASES)("formatCloneProgressLine: %s with a percent renders '<label> NN%%'", (phase) => {
   const line = formatCloneProgressLine({ phase, percent: 42, line: "" });
   expect(line.endsWith(" 42%")).toBe(true);
   expect(line).not.toContain("—");
 });
 
-test.each(ALL_PHASES)(
+if (!AGETOR_WINDOWS_SKIP) test.each(ALL_PHASES)(
   "formatCloneProgressLine: %s with percent null and no line renders the bare label",
   (phase) => {
     const line = formatCloneProgressLine({ phase, percent: null, line: "" });
@@ -726,7 +726,7 @@ test.each(ALL_PHASES)(
   },
 );
 
-test.each(ALL_PHASES)(
+if (!AGETOR_WINDOWS_SKIP) test.each(ALL_PHASES)(
   "formatCloneProgressLine: %s with percent null and a detail line renders '<label> — <line>'",
   (phase) => {
     const line = formatCloneProgressLine({ phase, percent: null, line: "some detail" });

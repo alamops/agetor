@@ -44,7 +44,7 @@ Object.assign(process.env, ENV);
 
 let restoreHarnesses: () => void = () => {};
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   syncDb = await import("./db.ts");
   const { harnesses } = syncDb;
   const { snapshotHarnessState } = await import("./test-harness-state.ts");
@@ -57,7 +57,7 @@ beforeAll(async () => {
 
 let liveParentIds: string[] = [];
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   __forTest.setListenerEnabled(true);
   __forTest.setResultsSend(null);
@@ -72,7 +72,7 @@ afterEach(async () => {
   }
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { pipelines, agentProfiles } = await import("./db.ts");
   for (const p of pipelines.list()) pipelines.delete(p.id);
   for (const p of agentProfiles.list()) agentProfiles.delete(p.id);
@@ -500,7 +500,7 @@ async function endStepRun(s: { stepTaskId: string }, status: "succeeded" | "fail
 }
 
 for (const [name, end] of RELEASE_CASES) {
-  test(`the step's token file is removed by ${name}`, async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`the step's token file is removed by ${name}`, async () => {
     const s = await startWaitingStep();
     const file = await tokenFile(s.stepTaskId);
     expect(existsSync(file)).toBe(true);
@@ -1015,7 +1015,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the helper cap still counts after a Stop and a
 }, 60_000);
 
 for (const status of ["cancelled", "failed"] as const) {
-  test(`boot reconcile sends no results on top of a step run that ${status} before the runner recorded it`, async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`boot reconcile sends no results on top of a step run that ${status} before the runner recorded it`, async () => {
     const { tasks, db } = await import("./db.ts");
     const { cancelRun } = await import("./orchestrator.ts");
     const { __forTest, reconcilePipelineRuns } = await import("./pipeline-runner.ts");
@@ -1280,7 +1280,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a helper with an armed account retry a
 // A Stop while the retry itself is firing is consumed by the retry, which drops
 // the countdown without ever minting a run to settle `cancelled`.
 for (const phase of ["retry-after-warm", "retry-before-commit"] as const) {
-  test(`Stop on a helper whose account retry is firing (${phase}) records it cancelled`, async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`Stop on a helper whose account retry is firing (${phase}) records it cancelled`, async () => {
     const { cancelRun, __setHarnessSwapSettleHookForTest } = await import("./orchestrator.ts");
     const { db, runs, tasks, harnesses } = await import("./db.ts");
     const stacks = await import("./harness-stacks.ts");

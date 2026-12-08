@@ -9,7 +9,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { connectDevice, coreOnRelay, startCore, until, type CoreHandle } from "./harness.ts";
 
 const cores: CoreHandle[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const c of cores.splice(0)) {
     for (const d of c.devices) d.phone.close();
     await c.stop();
@@ -23,7 +23,7 @@ const replays = async (c: CoreHandle) => ((await (await c.api("GET", "/remote-ac
 const IDEM = "5a".repeat(16);
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("idempotency", () => {
-  test("a repeat with the same key answers the stored result; the same key with another body is a 409; a write without a key is refused", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a repeat with the same key answers the stored result; the same key with another body is a 409; a write without a key is refused", async () => {
     const core = await startCore({ devices: [{ name: "Ana", level: "respond" }] });
     cores.push(core);
     await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");
@@ -42,7 +42,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("idempotency", () => {
     expect(none.json<{ code: string }>().code).toBe("idem-required");
   }, 90_000);
 
-  test("a repeat after a core restart (kill -9) answers the stored result instead of running again", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a repeat after a core restart (kill -9) answers the stored result instead of running again", async () => {
     const a = await startCore({ devices: [{ name: "Ana", level: "respond" }] });
     cores.push(a);
     await until(() => coreOnRelay(a.relay), 15_000, "core A on the relay");

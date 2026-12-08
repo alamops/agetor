@@ -87,7 +87,7 @@ let prevClaudeBinEnv: string | undefined;
 let unsubscribe: (() => void) | null = null;
 const events: AppEvent[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ harnesses } = await import("./db.ts"));
   const { subscribeAppEvents } = await import("./quit-guard.ts");
   scheduler = await import("./model-discovery.ts");
@@ -122,7 +122,7 @@ beforeAll(async () => {
   unsubscribe = subscribeAppEvents((e) => events.push(e));
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   unsubscribe?.();
   // `bun test` shares one process: leave no catalog or settle hook behind.
   scheduler?.__testing.resetForTests();

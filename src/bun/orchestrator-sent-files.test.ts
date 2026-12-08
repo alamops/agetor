@@ -33,14 +33,14 @@ let tasks: typeof import("./db.ts").tasks;
 let db: typeof import("./db.ts").db;
 let runs: typeof import("./db.ts").runs;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ createTask, startTask, __dispatchChunkForTest, subscribeGlobal } = await import("./orchestrator.ts"));
   ({ tasks, db, runs } = await import("./db.ts"));
   const { startApiServer } = await import("./server.ts");
   server = startApiServer() as unknown as { stop: () => void };
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
   rmTestDataDir(DATA_DIR);
 });

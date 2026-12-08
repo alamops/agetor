@@ -15,18 +15,18 @@ import {
 } from "./daemon-mode.ts";
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("launchedBy", () => {
-  test("login-item only for the exact marker value", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("login-item only for the exact marker value", () => {
     expect(launchedBy({ AGETOR_LAUNCHED_BY: "login-item" })).toBe("login-item");
   });
 
-  test("unset and unknown values are the CLI path", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unset and unknown values are the CLI path", () => {
     expect(launchedBy({})).toBe("cli");
     expect(launchedBy({ AGETOR_LAUNCHED_BY: "" })).toBe("cli");
     expect(launchedBy({ AGETOR_LAUNCHED_BY: "Login-Item" })).toBe("cli");
     expect(launchedBy({ AGETOR_LAUNCHED_BY: "launchd" })).toBe("cli");
   });
 
-  test("defaults to process.env", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("defaults to process.env", () => {
     const prev = process.env.AGETOR_LAUNCHED_BY;
     try {
       process.env.AGETOR_LAUNCHED_BY = "login-item";
@@ -41,28 +41,28 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("launchedBy", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveIdleTimeoutMs", () => {
-  test("unset on the CLI path keeps the 5-minute default", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unset on the CLI path keeps the 5-minute default", () => {
     expect(resolveIdleTimeoutMs({})).toBe(300_000);
     expect(resolveIdleTimeoutMs({ AGETOR_LAUNCHED_BY: "cli" })).toBe(300_000);
   });
 
-  test("a login-item core never idles out", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a login-item core never idles out", () => {
     expect(resolveIdleTimeoutMs({ AGETOR_LAUNCHED_BY: "login-item" })).toBe(0);
   });
 
-  test("an explicit value wins over the CLI default", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an explicit value wins over the CLI default", () => {
     expect(resolveIdleTimeoutMs({ AGETOR_DAEMON_IDLE_MS: "1500" })).toBe(1500);
     // ...including 0 (a CLI daemon that must not exit).
     expect(resolveIdleTimeoutMs({ AGETOR_DAEMON_IDLE_MS: "0" })).toBe(0);
   });
 
-  test("an explicit value wins over the login-item default", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an explicit value wins over the login-item default", () => {
     expect(
       resolveIdleTimeoutMs({ AGETOR_LAUNCHED_BY: "login-item", AGETOR_DAEMON_IDLE_MS: "2500" }),
     ).toBe(2500);
   });
 
-  test("a value that is not a finite positive number reads as 0 (disabled), not as the default", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a value that is not a finite positive number reads as 0 (disabled), not as the default", () => {
     for (const bad of ["abc", "NaN", "-5", "-1", "Infinity", "", "  "]) {
       expect(resolveIdleTimeoutMs({ AGETOR_DAEMON_IDLE_MS: bad })).toBe(0);
       expect(
@@ -71,7 +71,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveIdleTimeoutMs", () => {
     }
   });
 
-  test("defaults to process.env", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("defaults to process.env", () => {
     const keys = ["AGETOR_DAEMON_IDLE_MS", "AGETOR_LAUNCHED_BY"] as const;
     const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
     try {
@@ -90,13 +90,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveIdleTimeoutMs", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("constants the supervisor and core agree on", () => {
-  test("exit codes are distinct and non-zero", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("exit codes are distinct and non-zero", () => {
     expect(CORE_EXIT_PARK).toBe(76);
     expect(SUPERVISOR_EXIT_BUNDLE_CHANGED).toBe(75);
     expect(CORE_EXIT_PARK).not.toBe(SUPERVISOR_EXIT_BUNDLE_CHANGED);
   });
 
-  test("channel labels differ so a canary build never collides with the stable job", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("channel labels differ so a canary build never collides with the stable job", () => {
     expect(LOGIN_ITEM_LABELS.stable).not.toBe(LOGIN_ITEM_LABELS.canary);
   });
 });
@@ -152,7 +152,7 @@ const BUN_DIR = import.meta.dir;
 const isDb = (f: string) => path.basename(f) === "db.ts";
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("import graph", () => {
-  test("the scanner finds a transitive path to a forbidden file (positive control)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the scanner finds a transitive path to a forbidden file (positive control)", () => {
     const files: Record<string, string> = {
       "/x/a.ts": `import { b } from "./b.ts";\nimport fs from "node:fs";`,
       "/x/b.ts": `export * from "./c.ts";`,
@@ -166,7 +166,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("import graph", () => {
     expect(chain2?.map((f) => path.basename(f))).toEqual(["a.ts", "db.ts"]);
   });
 
-  test("the scanner reaches db.ts from a real module that imports it (background.ts)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the scanner reaches db.ts from a real module that imports it (background.ts)", () => {
     const chain = findImportChain(path.join(BUN_DIR, "background.ts"), isDb);
     expect(chain).not.toBeNull();
     expect(path.basename(chain![chain!.length - 1]!)).toBe("db.ts");
@@ -180,7 +180,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("import graph", () => {
     "login-daemon-machine.ts",
     "background-derive.ts",
   ]) {
-    test(`${entry} never reaches db.ts`, () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`${entry} never reaches db.ts`, () => {
       const chain = findImportChain(path.join(BUN_DIR, entry), isDb);
       expect(chain ? chain.map((f) => path.relative(BUN_DIR, f)).join(" -> ") : null).toBeNull();
     });

@@ -21,7 +21,7 @@ process.env.AGETOR_GEMINI_DRIVER = "fake";
 // gemini bin at /bin/echo so `--version` succeeds on CI hosts without gemini.
 process.env.AGETOR_GEMINI_BIN = "/bin/echo";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
 });
 

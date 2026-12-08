@@ -34,14 +34,14 @@ const scripted = makeScriptedClaudeTmux();
 const savedTmuxBin = process.env.AGETOR_TMUX_BIN;
 process.env.AGETOR_TMUX_BIN = scripted.bin;
 const cleanups: Array<() => void> = [];
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server.stop();
   if (savedTmuxBin === undefined) delete process.env.AGETOR_TMUX_BIN;
   else process.env.AGETOR_TMUX_BIN = savedTmuxBin;
   scripted.cleanup();
   rmTestDataDir(testDataDir);
 });
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   for (const c of cleanups.splice(0)) c();
 });
 
@@ -81,7 +81,7 @@ function card(cfg: ScriptedConfig, over: { withSession?: boolean } = {}) {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("body validation: a closed allow-list", () => {
-  test("an empty body, or more than one member, is a 400", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an empty body, or more than one member, is a 400", async () => {
     const c = card({ dialogs: [{ kind: "enter-only" }] });
     for (const body of [{}, "not json", { key: "1", enter: true }, { enter: true, code: "abc" }, { reject: true, key: "1" }]) {
       const res = await post(c.req.id, body);
@@ -92,7 +92,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("body validation: a closed allow-list", () 
     expect(findTmuxPromptById(c.req.id)).not.toBeNull();
   });
 
-  test("enter is only for an enter card; code only for a code card; a key only for a choice card", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("enter is only for an enter card; code only for a code card; a key only for a choice card", async () => {
     const choice = card({ dialogs: [REPO_E] });
     expect((await post(choice.req.id, { enter: true })).status).toBe(400);
     expect((await post(choice.req.id, { code: "abc" })).status).toBe(400);
@@ -106,14 +106,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("body validation: a closed allow-list", () 
     for (const c of [choice, enter, code]) expect(c.session.keys()).toEqual([]);
   });
 
-  test("an unknown key is refused (no keystroke injection)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown key is refused (no keystroke injection)", async () => {
     const c = card({ dialogs: [REPO_E] });
     const res = await post(c.req.id, { key: "9" });
     expect(res.status).toBe(400);
     expect(c.session.keys()).toEqual([]);
   });
 
-  test("a code that fails validation gets a fixed sentence and the value is never echoed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a code that fails validation gets a fixed sentence and the value is never echoed", async () => {
     const c = card({ dialogs: [{ kind: "paste-code" }] });
     const secret = "super-secret-value";
     const cases: Array<[unknown, string]> = [
@@ -135,7 +135,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("body validation: a closed allow-list", () 
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("drive results and tokens", () => {
-  test("an Enter-only card: the master token types one Enter and the card resolves with the __enter__ sentinel", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an Enter-only card: the master token types one Enter and the card resolves with the __enter__ sentinel", async () => {
     const c = card({ dialogs: [{ kind: "enter-only" }] });
     const res = await post(c.req.id, { enter: true });
     expect(res.status).toBe(200);
@@ -145,7 +145,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("drive results and tokens", () => {
     expect(findTmuxPromptById(c.req.id)).toBeNull();
   });
 
-  test("the CLI token is accepted for every shape", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token is accepted for every shape", async () => {
     const enter = card({ dialogs: [{ kind: "enter-only" }] });
     expect((await post(enter.req.id, { enter: true }, CLI_TOKEN)).status).toBe(200);
     const choice = card({ dialogs: [REPO_E] });
@@ -154,7 +154,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("drive results and tokens", () => {
     expect((await post(code.req.id, { code: "cli-typed-code" }, CLI_TOKEN)).status).toBe(200);
   });
 
-  test("the OAuth code: typed with send-keys -l then Enter, the promise carries only __code__, and no response or card holds it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the OAuth code: typed with send-keys -l then Enter, the promise carries only __code__, and no response or card holds it", async () => {
     const c = card({ dialogs: [{ kind: "paste-code" }], echoTyped: true });
     const code = "test-code-123";
     const res = await post(c.req.id, { code });
@@ -173,7 +173,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("drive results and tokens", () => {
     expect(JSON.stringify(c.req)).not.toContain(code);
   });
 
-  test("the prompt changed on screen → 409, nothing typed, the card stays", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the prompt changed on screen → 409, nothing typed, the card stays", async () => {
     const c = card({ dialogs: [{ kind: "enter-only" }, REPO_E] });
     c.session.patch({ i: 1 });
     const res = await post(c.req.id, { enter: true });
@@ -183,20 +183,20 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("drive results and tokens", () => {
     expect(findTmuxPromptById(c.req.id)).not.toBeNull();
   });
 
-  test("a session that is gone → 410 with the existing text", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a session that is gone → 410 with the existing text", async () => {
     const c = card({ dialogs: [] }, { withSession: false });
     const res = await post(c.req.id, { enter: true });
     expect(res.status).toBe(410);
     expect((await res.json()).error).toBe("tmux session is gone — cancel the run and start a new one");
   });
 
-  test("an unknown or already-resolved card answers { ok: false } (200), as before", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown or already-resolved card answers { ok: false } (200), as before", async () => {
     const res = await post("no-such-card", { key: "1" });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: false });
   });
 
-  test("a card swept while the add-dir drive verifies the dialog left still answers ok (the keys were delivered)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a card swept while the add-dir drive verifies the dialog left still answers ok (the keys were delivered)", async () => {
     const { answerTmuxPrompt } = await import("./interactions.ts");
     const c = card({ dialogs: [REPO_E] });
     // The boot poller / scraper settles a card whose dialog is gone: land that
@@ -209,7 +209,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("drive results and tokens", () => {
     expect(c.session.keys().map((k) => k.k)).toEqual(["Down", "Enter"]);
   }, 20_000);
 
-  test("two repositories, auto-trust off: answering the first card leaves the second to be carded, and each answer is ok", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("two repositories, auto-trust off: answering the first card leaves the second to be carded, and each answer is ok", async () => {
     const REPO_F = { kind: "add-dir" as const, repo: "repo-f", path: "/Users/me/.agetor/worktrees/4c34cf8f/repo-f" };
     const c = card({ dialogs: [REPO_E, REPO_F] });
     const first = await post(c.req.id, { key: "2" });
@@ -232,7 +232,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("drive results and tokens", () => {
 
   // The production drive's two non-add-dir branches (the registered-cursor
   // `dismissTmuxPrompt` seam no longer covers what the route really runs).
-  test("a y/N prompt: the literal key, then Enter, and nothing else", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a y/N prompt: the literal key, then Enter, and nothing else", async () => {
     const c = card({ dialogs: [{ kind: "raw", text: " Overwrite the existing file? (y/N)\n" }] });
     expect(c.req.choices.map((x) => x.key)).toEqual(["y", "n"]);
     const res = await post(c.req.id, { key: "n" });
@@ -242,7 +242,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("drive results and tokens", () => {
     expect(findTmuxPromptById(c.req.id)).toBeNull();
   });
 
-  test("the bare /model picker: arrows from the LIVE cursor, then `s` (session only) in place of Enter", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the bare /model picker: arrows from the LIVE cursor, then `s` (session only) in place of Enter", async () => {
     const picker = [
       "   Select model",
       "   Switch between Claude models. Your pick becomes the default for new sessions.",
@@ -267,7 +267,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("drive results and tokens", () => {
     expect(c.session.keys().map((k) => k.k)).toEqual(["Up", "Up", "s"]);
   });
 
-  test("a refused confirm re-cards: the response is ok + held, and a held card replaces the old one", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a refused confirm re-cards: the response is ok + held, and a held card replaces the old one", async () => {
     const c = card({ dialogs: [REPO_E], refuseEnters: 1 });
     const res = await post(c.req.id, { key: "2" });
     expect(res.status).toBe(200);
@@ -281,7 +281,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("drive results and tokens", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("reject, and one answer at a time", () => {
-  test("{reject:true} sends one Escape and resolves the card, on a choice card and on an Enter-only card", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("{reject:true} sends one Escape and resolves the card, on a choice card and on an Enter-only card", async () => {
     for (const cfg of [{ dialogs: [REPO_E] }, { dialogs: [{ kind: "enter-only" as const }] }]) {
       const c = card(cfg);
       const res = await post(c.req.id, { reject: true });
@@ -292,7 +292,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("reject, and one answer at a time", () => {
     }
   });
 
-  test("reject must be exactly true: anything else is a 400 and nothing is typed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reject must be exactly true: anything else is a 400 and nothing is typed", async () => {
     const c = card({ dialogs: [REPO_E] });
     for (const reject of [false, "x", 1]) {
       const res = await post(c.req.id, { reject });
@@ -302,7 +302,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("reject, and one answer at a time", () => {
     expect(findTmuxPromptById(c.req.id)).not.toBeNull();
   });
 
-  test("{reject:true} on a pane that moved on → 409, no Escape (it would interrupt claude's turn), the card stays", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("{reject:true} on a pane that moved on → 409, no Escape (it would interrupt claude's turn), the card stays", async () => {
     const c = card({ dialogs: [{ kind: "enter-only" }, REPO_E] });
     c.session.patch({ i: 1, cursor: 0 });
     const res = await post(c.req.id, { reject: true });
@@ -311,7 +311,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("reject, and one answer at a time", () => {
     expect(findTmuxPromptById(c.req.id)).not.toBeNull();
   });
 
-  test("a code into a field that already has text → 409 with a fixed sentence, nothing typed, the card stays", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a code into a field that already has text → 409 with a fixed sentence, nothing typed, the card stays", async () => {
     const c = card({ dialogs: [{ kind: "paste-code" }], echoTyped: true });
     c.session.patch({ typed: "already-there" });
     const res = await post(c.req.id, { code: "abc" });
@@ -323,14 +323,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("reject, and one answer at a time", () => {
     expect(findTmuxPromptById(c.req.id)).not.toBeNull();
   });
 
-  test("{reject:true} with the session gone → 410 and the card stays", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("{reject:true} with the session gone → 410 and the card stays", async () => {
     const c = card({ dialogs: [{ kind: "enter-only" }] }, { withSession: false });
     const res = await post(c.req.id, { reject: true });
     expect(res.status).toBe(410);
     expect(findTmuxPromptById(c.req.id)).not.toBeNull();
   });
 
-  test("a second answer to the same card while the first is in flight is refused (409) and types nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a second answer to the same card while the first is in flight is refused (409) and types nothing", async () => {
     const c = card({ dialogs: [{ kind: "enter-only" }] });
     const [a, b] = await Promise.all([post(c.req.id, { enter: true }), post(c.req.id, { enter: true })]);
     const statuses = [a.status, b.status].sort();

@@ -17,7 +17,7 @@ let usage: typeof import("./antigravity-usage.ts");
 let dataDir: string;
 let prevApiToken: string | undefined;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   usage = await import("./antigravity-usage.ts");
   ({ dataDir } = await import("../db-path.ts"));
   // So the "never reaches a child" assertion below has something to leak.
@@ -25,9 +25,9 @@ beforeAll(async () => {
   process.env.AGETOR_API_TOKEN = "synthetic-master-token";
 });
 
-afterEach(() => usage.__testing.reset());
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => usage.__testing.reset());
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (prevApiToken === undefined) delete process.env.AGETOR_API_TOKEN;
   else process.env.AGETOR_API_TOKEN = prevApiToken;
 });

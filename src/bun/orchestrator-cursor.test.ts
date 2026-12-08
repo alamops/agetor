@@ -19,7 +19,7 @@ process.env.AGETOR_CURSOR_DRIVER = "fake";
 // cursor bin at /bin/echo so `--version` succeeds on CI hosts without cursor.
 process.env.AGETOR_CURSOR_BIN = "/bin/echo";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
 });
 

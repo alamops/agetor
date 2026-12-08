@@ -94,9 +94,17 @@ macOS keeps the full suite. Windows has two layers:
   POSIX-only fixtures (`/bin/sh` script stubs, tmux sockets, ssh stubs, POSIX
   permissions/symlink assumptions, `/tmp` paths) skip explicitly on win32 with
   `const AGETOR_WINDOWS_SKIP = process.platform === "win32"` and
-  `test.skipIf(...)` / `describe.skipIf(...)`; they still run on macOS. This
-  keeps the full run green on both hosts without pretending a POSIX stub works
-  on Windows.
+  `test.skipIf(...)` / `describe.skipIf(...)`; they still run on macOS. A
+  skipped suite's top-level fixtures are guarded too (`if
+  (!AGETOR_WINDOWS_SKIP) beforeAll(...)`): Bun still executes a file's
+  top-level hooks even when every test in it is skipped, and a fixture that
+  leaves a directory variable empty can turn a later `rmSync("")` into a
+  recursive delete of the current directory on Windows. `rmTestDataDir` also
+  refuses an empty path or the cwd/volume root.
+- Current result on Windows 11 x64: `bun test` → 10,653 pass, 5,898 skip,
+  0 fail across 734 files; `bun run test:win` → 694 pass, 25 skip, 0 fail.
+  The skips are the POSIX-only suites listed by the markers above, not silent
+  failures.
 
 When adding a suite, prefer making it cross-platform (use `tmpdir()`,
 `path.join`, the platform helpers and `.cmd` wrappers). Only reach for

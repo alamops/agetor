@@ -22,7 +22,7 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 // `rmTestDataDir` keeps it when it holds the process-wide live sqlite — `bun
 // test` runs every file in one process, so deleting that here would pull the
 // database out from under every later test file.
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(DATA_DIR);
 });
 process.env.AGETOR_CLAUDE_DRIVER = "fake";

@@ -37,7 +37,7 @@ function seenIds(): string[] {
   ).all().map((r) => r.session_id);
 }
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
 });
 

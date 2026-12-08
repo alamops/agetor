@@ -37,7 +37,7 @@ const ENV_OVERRIDES: Record<string, string> = {
 const savedEnv: Record<string, string | undefined> = {};
 let restoreHarnesses: (() => void) | null = null;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const [k, v] of Object.entries(ENV_OVERRIDES)) {
     savedEnv[k] = process.env[k];
     process.env[k] = v;
@@ -47,7 +47,7 @@ beforeAll(async () => {
   restoreHarnesses = snapshotHarnessState();
 });
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { __resetLaunchFreezeForTest } = await import("./orchestrator.ts");
   __resetLaunchFreezeForTest();
   const { consumeForceQuit, consumeQuitCompletely } = await import("./quit-guard.ts");
@@ -55,7 +55,7 @@ afterEach(async () => {
   consumeQuitCompletely();
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { deleteTask, __resetLaunchFreezeForTest } = await import("./orchestrator.ts");
   __resetLaunchFreezeForTest();
   for (const id of taskIds) await deleteTask(id).catch(() => {});

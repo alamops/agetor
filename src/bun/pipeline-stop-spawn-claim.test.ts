@@ -49,7 +49,7 @@ function setSlowProbe(on: boolean): void {
   else rmSync(SLOW_FLAG, { force: true });
 }
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const { harnesses } = await import("./db.ts");
   // codex ships disabled by default (migration 016).
   harnesses.setEnabled("codex", true);
@@ -61,13 +61,13 @@ beforeAll(async () => {
   initPipelineRunner();
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   setSlowProbe(false);
   writeFileSync(VERSION_FILE, PASSING_VERSION);
   delete process.env.AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS;
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { MODEL_MIN_CLI_VERSION } = await import("../shared/types.ts");
   const codexFloors = MODEL_MIN_CLI_VERSION.codex as Record<string, string>;
   if (previousFloor === undefined) delete codexFloors[MODEL];

@@ -65,7 +65,7 @@ let ocsMod: typeof import("./orchestrator-opencode-server.ts");
 let fakeMarkers: typeof import("./fixtures/opencode/fake-serve.ts").FAKE_OC_MARKERS;
 let restoreHarnesses: (() => void) | undefined;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // Other files in this process leave their own values behind (the fake driver, a fake tmux, a stub bin).
   setEnv("AGETOR_OPENCODE_DRIVER", undefined);
   setEnv("AGETOR_OPENCODE_TRANSPORT", undefined);
@@ -99,7 +99,7 @@ beforeAll(async () => {
   orch.startOpencodeServerDriver();
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   orch.stopOpencodeServerDriver();
   hubMod.closeOpencodeHub();
   hubMod.__forTest.resetBackoff();

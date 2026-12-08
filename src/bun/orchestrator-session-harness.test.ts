@@ -47,13 +47,13 @@ let db: typeof import("./db.ts");
 let restoreHarnesses: (() => void) | undefined;
 let orch: typeof import("./orchestrator.ts");
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
   orch = await import("./orchestrator.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   restoreHarnesses?.();
   if (prevFxBin === undefined) delete process.env.AGETOR_FX_BIN;
   else process.env.AGETOR_FX_BIN = prevFxBin;
@@ -181,7 +181,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("findLastSessionIdForHarness picks the newest i
 });
 
 for (const c of KINDS) {
-  test(`${c.kind}: a same-kind harness switch starts fresh; switching back resumes the original session`, async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`${c.kind}: a same-kind harness switch starts fresh; switching back resumes the original session`, async () => {
     const altId = `${c.kind}-switch-alt`;
     db.harnesses.insert({ id: altId, kind: c.kind, label: `${c.kind} (alt)` });
     const taskId = randomUUID();

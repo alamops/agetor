@@ -14,7 +14,7 @@ import { connectDevice, coreOnRelay, startCore, until, type CoreHandle } from ".
 
 const cores: CoreHandle[] = [];
 const scratch: string[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const c of cores.splice(0)) {
     for (const d of c.devices) d.phone.close();
     await c.stop();
@@ -45,7 +45,7 @@ async function world() {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("D15: where a preview may read", () => {
-  test("inside the task's folders: observe is enough", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inside the task's folders: observe is enough", async () => {
     const w = await world();
     const res = await w.preview(0, w.inside);
     expect(res.status).toBe(200);
@@ -53,7 +53,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("D15: where a preview may read", () => {
     expect(Buffer.from(res.bytes()).subarray(8).toString()).toBe("inside");
   }, 120_000);
 
-  test("outside the task's folders: observe and respond are refused at the level, operate is served", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("outside the task's folders: observe and respond are refused at the level, operate is served", async () => {
     const w = await world();
     for (const i of [0, 1]) {
       const res = await w.preview(i, w.outsideFile);
@@ -65,14 +65,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("D15: where a preview may read", () => {
     expect(Buffer.from(ok.bytes()).subarray(8).toString()).toBe("outside");
   }, 120_000);
 
-  test("a symlink is never followed, even from inside the task's own folder (the planted link points at a file outside it)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlink is never followed, even from inside the task's own folder (the planted link points at a file outside it)", async () => {
     const w = await world();
     const res = await w.preview(2, path.join(w.work, "shots", "link.png"));
     expect([403, 404]).toContain(res.status);
     expect(Buffer.from(res.bytes()).toString()).not.toContain("outside");
   }, 120_000);
 
-  test("a path that is not an image, a relative path and an unknown task are refused", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a path that is not an image, a relative path and an unknown task are refused", async () => {
     const w = await world();
     writeFileSync(path.join(w.work, "notes.txt"), "hello");
     // A heavy read: two a second per device, so the calls are spaced.
@@ -86,7 +86,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("D15: where a preview may read", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("a big preview", () => {
-  test("arrives whole, in chunks, inside the relay's own counters: no frame dropped for rate, no second over 50 frames, never over 2 MB in ten seconds", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("arrives whole, in chunks, inside the relay's own counters: no frame dropped for rate, no second over 50 frames, never over 2 MB in ten seconds", async () => {
     const w = await world();
     const big = path.join(w.work, "shots", "big.png");
     const bytes = Buffer.concat([PNG_MAGIC, Buffer.alloc(1_100_000, 0x61)]);

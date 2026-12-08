@@ -42,7 +42,7 @@ process.env.AGETOR_CLAUDE_ARGS = "";
 
 const createdTaskIds: string[] = [];
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { db } = await import("./db.ts");
   const { cancelPendingForTask } = await import("./interactions.ts");
   for (const id of createdTaskIds.splice(0)) {

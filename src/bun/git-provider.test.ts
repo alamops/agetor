@@ -38,7 +38,7 @@ let dataDir: string;
 let savedEnv: Record<string, string | undefined> = {};
 let createdDirs: string[] = [];
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   dataDir = mkdtempSync(path.join(tmpdir(), "agetor-git-provider-tokens-"));
   process.env.AGETOR_DATA_DIR = dataDir;
   savedEnv = {};
@@ -58,7 +58,7 @@ beforeEach(() => {
   __clearApiHostCacheForTest();
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   rmTestDataDir(dataDir);
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
@@ -68,7 +68,7 @@ afterEach(() => {
   createdDirs = [];
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (ORIGINAL_DATA_DIR === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = ORIGINAL_DATA_DIR;
 });

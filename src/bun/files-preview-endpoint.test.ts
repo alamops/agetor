@@ -30,7 +30,7 @@ writeFileSync(UPPER_PNG_FILE, PNG_MAGIC);
 let server: { stop: () => void };
 let token: string;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
   const { startApiServer } = await import("./server.ts");
   const { API_TOKEN } = await import("./api-config.ts");
@@ -38,7 +38,7 @@ beforeAll(async () => {
   token = API_TOKEN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
 });
 
@@ -223,7 +223,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview answers the same in both di
       setDisclaimSwitch(on);
     };
 
-    test(`${mode}: an unreadable image is 403 with no image body`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`${mode}: an unreadable image is 403 with no image body`, async () => {
       if (process.getuid?.() === 0) return; // root reads mode-000 files
       await enter();
       const res = await previewWithHeader(LOCKED_PNG);
@@ -232,7 +232,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview answers the same in both di
       expect(((await res.json()) as { error: string }).error).toContain("not readable");
     });
 
-    test(`${mode}: a FIFO named like an image is 404 at once`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`${mode}: a FIFO named like an image is 404 at once`, async () => {
       await enter();
       const started = Date.now();
       const res = await previewWithHeader(FIFO_PNG);
@@ -240,7 +240,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview answers the same in both di
       expect(Date.now() - started).toBeLessThan(5_000);
     });
 
-    test(`${mode}: a symlinked image is followed (markdown refs may go through links)`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`${mode}: a symlinked image is followed (markdown refs may go through links)`, async () => {
       await enter();
       const res = await previewWithHeader(LINK_PNG);
       expect(res.status).toBe(200);
@@ -253,7 +253,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview answers the same in both di
   // response — not just inside the core: either no 200 at all, or a 200 whose
   // body fails. (Bun ends a chunked response cleanly when its stream errors,
   // and ignores an explicit content-length on a stream body.)
-  test("disclaimed: a body that ends before its size never reaches the client as a whole 200", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("disclaimed: a body that ends before its size never reaches the client as a whole 200", async () => {
     const { chmodSync } = await import("node:fs");
     const short = path.join(SCRATCH, "short-stub.sh");
     writeFileSync(short, "#!/bin/sh\nprintf 'O 100 1\\n0123456789'\nexit 0\n", { mode: 0o755 });
@@ -275,7 +275,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview answers the same in both di
     expect(outcome).toMatch(/^(refused|failed)$/);
   });
 
-  test("disclaimed: an image over the preview cap is 413 before any byte is read", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("disclaimed: an image over the preview cap is 413 before any byte is read", async () => {
     const { chmodSync } = await import("node:fs");
     const { MAX_FILE_PREVIEW_BYTES } = await import("../shared/attachments.ts");
     const big = path.join(SCRATCH, "big-stub.sh");

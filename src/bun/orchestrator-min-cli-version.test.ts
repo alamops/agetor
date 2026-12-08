@@ -38,7 +38,7 @@ writeFileSync(
 );
 process.env.AGETOR_CODEX_BIN = fakeCodexBin;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
 });
 

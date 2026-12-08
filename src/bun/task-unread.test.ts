@@ -37,7 +37,7 @@ let startTask: typeof import("./orchestrator.ts").startTask;
 let server: { stop: () => void };
 let token: string;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ db, tasks, runs } = await import("./db.ts"));
   ({ createTask, startTask } = await import("./orchestrator.ts"));
   const { startApiServer, API_TOKEN } = await import("./server.ts");
@@ -45,7 +45,7 @@ beforeAll(async () => {
   token = API_TOKEN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
 });
 

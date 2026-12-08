@@ -24,16 +24,16 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 const ORIGINAL_DATA_DIR = process.env.AGETOR_DATA_DIR;
 let dataDir: string;
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   dataDir = mkdtempSync(path.join(tmpdir(), "agetor-gh-tokens-"));
   process.env.AGETOR_DATA_DIR = dataDir;
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   rmTestDataDir(dataDir);
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (ORIGINAL_DATA_DIR === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = ORIGINAL_DATA_DIR;
 });

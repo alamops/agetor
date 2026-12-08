@@ -20,7 +20,7 @@ process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_TMUX_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { __testing } = await import("./interactions.ts");
   __testing.reset();
   for (const k of ENV_KEYS) {

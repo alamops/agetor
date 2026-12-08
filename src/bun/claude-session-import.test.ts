@@ -28,7 +28,7 @@ const { db, projects, runs, subagents, tasks, IMPORTED_CLAUDE_HELD_ELSEWHERE } =
 const { subscribe, teardownBranchesForTask } = await import("./orchestrator.ts");
 
 const scratch: string[] = [];
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
 });
 

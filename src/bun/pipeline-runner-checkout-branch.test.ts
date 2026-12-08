@@ -23,12 +23,12 @@ process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 const parents: string[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const { initPipelineRunner } = await import("./pipeline-runner.ts");
   initPipelineRunner();
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { deleteTask } = await import("./orchestrator.ts");
   for (const id of parents) await deleteTask(id).catch(() => {});
   await new Promise((r) => setTimeout(r, 150));

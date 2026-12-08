@@ -26,7 +26,7 @@ const {
 
 const homes: string[] = [];
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   for (const home of homes.splice(0)) {
     rmSync(home, { recursive: true, force: true });
   }

@@ -19,14 +19,14 @@ const PORT = 4467;
 let server: { stop: () => void };
 let token: string;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
   const { startApiServer, API_TOKEN } = await import("./server.ts");
   server = startApiServer() as unknown as { stop: () => void }; // headless: no native
   token = API_TOKEN;
 });
 
-afterAll(() => server?.stop?.());
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => server?.stop?.());
 
 const auth = () => ({
   authorization: `Bearer ${token}`,

@@ -144,7 +144,7 @@ function scan(): { hits: Hit[]; disclaimArgvCalls: string[]; tmuxClientEnv: stri
 describe.skipIf(AGETOR_WINDOWS_SKIP)("core spawn allowlist", () => {
   const { hits, disclaimArgvCalls, tmuxClientEnv } = scan();
 
-  test("the scan sees the wrapper and the source tree (guards against a vacuous pass)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the scan sees the wrapper and the source tree (guards against a vacuous pass)", () => {
     const files = SCAN_DIRS.flatMap(listSources);
     expect(files).toContain(WRAPPER);
     expect(files.length).toBeGreaterThan(50);
@@ -154,7 +154,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("core spawn allowlist", () => {
     expect(SPAWN_PATTERNS.some((re) => re.test(wrapperCode))).toBe(true);
   });
 
-  test("every spawn primitive outside core-spawn.ts carries a valid spawn-exempt marker", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every spawn primitive outside core-spawn.ts carries a valid spawn-exempt marker", () => {
     const bad = hits.filter(
       (h) => !h.category || !h.reasonOk || !(CATEGORIES as readonly string[]).includes(h.category),
     );
@@ -168,18 +168,18 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("core spawn allowlist", () => {
     ).toEqual([]);
   });
 
-  test("the exemption list is exactly the pinned (file, category) set", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the exemption list is exactly the pinned (file, category) set", () => {
     const actual = hits.map((h) => `${h.file}:${h.category}`).sort();
     expect(actual).toEqual([...EXPECTED_EXEMPTIONS].sort());
   });
 
-  test("disclaimArgv is only called from core-spawn.ts", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("disclaimArgv is only called from core-spawn.ts", () => {
     // Call sites must not wrap themselves, or the helper would be exec'd twice
     // (tmux server start, fx). disclaim.ts only DEFINES it.
     expect(disclaimArgvCalls).toEqual([]);
   });
 
-  test("tmuxClientEnv is gone (replaced by childEnv)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("tmuxClientEnv is gone (replaced by childEnv)", () => {
     expect(tmuxClientEnv).toEqual([]);
   });
 });

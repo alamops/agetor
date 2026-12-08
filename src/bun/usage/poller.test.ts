@@ -46,7 +46,7 @@ function trackSubscribe(fn: (e: AppEvent) => void): () => void {
   return unsub;
 }
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   // Baseline: only claude-code enabled, so `pollAllUsage` never has a
   // reason to touch a REAL provider for codex (enabled by default) —
   // per-test fake providers only ever cover claude-code/gemini here.
@@ -61,7 +61,7 @@ beforeEach(() => {
   __setUsageProviderForTest("claude-code", async () => fakeQuota());
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   __setUsageProviderForTest("claude-code", null);
   __setUsageProviderForTest("codex", null);
   __setUsageProviderForTest("cursor", null);
@@ -72,7 +72,7 @@ afterEach(() => {
   activeUnsubs = [];
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   // Belt-and-braces: restore the default-enabled baseline in case a later
   // file in the same `bun test` process reads this module's db instance
   // (shouldn't happen given the mkdtemp isolation, but costs nothing).

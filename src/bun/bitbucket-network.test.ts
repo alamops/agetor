@@ -45,7 +45,7 @@ const ORIGINAL_TOKEN = process.env.BITBUCKET_TOKEN;
 const ORIGINAL_EMAIL = process.env.BITBUCKET_EMAIL;
 let dataDir: string;
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   // Hermetic AGETOR_DATA_DIR so `bitbucketCreds`'s stored-token lookup
   // (`tokenForHost` → `~/.agetor/github-tokens.json`) never touches a real
   // store — mirrors github-tokens.test.ts's mkdtemp convention.
@@ -58,7 +58,7 @@ beforeAll(() => {
   delete process.env.BITBUCKET_EMAIL;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(dataDir);
   if (ORIGINAL_DATA_DIR === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = ORIGINAL_DATA_DIR;
@@ -77,7 +77,7 @@ const REPO = makeBitbucketRepo("acme", "app");
 // this file so no test here can observe a stale entry left by another file,
 // regardless of run order. The tests below also use PR numbers (41+) distinct
 // from git-host.test.ts's #1 as defense in depth.
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   __bitbucketInternals.resetBitbucketPullBlobCaches();
 });
 
@@ -91,7 +91,7 @@ beforeEach(() => {
 const ORIGINAL_SSH_BIN = process.env.AGETOR_SSH_BIN;
 let sshStubDirs: string[] = [];
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   __clearApiHostCacheForTest();
   if (ORIGINAL_SSH_BIN === undefined) delete process.env.AGETOR_SSH_BIN;
   else process.env.AGETOR_SSH_BIN = ORIGINAL_SSH_BIN;

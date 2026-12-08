@@ -48,7 +48,7 @@ function makeTemp(prefix: string): string {
   return dir;
 }
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
   privateSocket = `agetor-test-spawnenv-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   process.env.AGETOR_TMUX_SOCKET = privateSocket;
@@ -71,7 +71,7 @@ function destroyPrivateSocket(realBin: string | null) {
   if (privateSocket) rmSync(socketFile(privateSocket), { force: true });
 }
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   destroyPrivateSocket(realTmux);
   for (const k of ENV_KEYS) {
     if (saved[k] === undefined) delete process.env[k];
@@ -81,7 +81,7 @@ afterEach(() => {
   tempDirs = [];
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (savedDataDir === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = savedDataDir;
   // Removes the dir unless the live sqlite is in it (see testDataDir above).
@@ -140,7 +140,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("claude-tmux runner: a post-startup PATH mutati
   for (const p of seen) expect(p.split(":")).toContain(marker);
 });
 
-test.skipIf(!realTmux)(
+test.skipIf(AGETOR_WINDOWS_SKIP || !realTmux)(
   "real tmux: a `#!/usr/bin/env node` CLI resolves node that exists only in the runtime-mutated PATH",
   async () => {
     const work = makeTemp("agetor-shebang-");

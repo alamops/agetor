@@ -64,7 +64,7 @@ const hB = harnesses.insert({
   env: { OC_VERSION: "1.19.4", OC_FIX: fix, OC_TAG: "b" },
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   // A later file in the same process must not list these.
   harnesses.setEnabled(hA.id, false);
   harnesses.setEnabled(hB.id, false);
@@ -73,7 +73,7 @@ afterAll(() => {
   rmTestDataDir(dataDir);
 });
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   clearOpencodeSessionScanCache();
   for (const tag of ["a", "b"]) rmSync(path.join(fix, `calls-${tag}.log`), { force: true });
 });

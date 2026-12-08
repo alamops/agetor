@@ -79,12 +79,12 @@ const priorDataDirTop = process.env.AGETOR_DATA_DIR;
 let stubDir = "";
 let isolatedDataDir = "";
 
-beforeAll(async () => {
-  stubDir = mkdtempSync(path.join("/tmp", "agetor-gh-stub-"));
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
+  stubDir = mkdtempSync(path.join(tmpdir(), "agetor-gh-stub-"));
   const ghStub = path.join(stubDir, "gh");
   writeFileSync(ghStub, "#!/bin/sh\nexit 1\n");
   chmodSync(ghStub, 0o755);
-  process.env.PATH = `${stubDir}:${priorPath ?? ""}`;
+  process.env.PATH = `${stubDir}${path.delimiter}${priorPath ?? ""}`;
   isolatedDataDir = mkdtempSync(path.join(tmpdir(), "agetor-gh-net-data-"));
   process.env.AGETOR_DATA_DIR = isolatedDataDir;
   // Force a deterministic token so githubToken() doesn't shell out to `gh`.
@@ -92,12 +92,12 @@ beforeAll(async () => {
   REPO_DIR = await makeGitHubRepo("acme", "widgets");
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (priorPath !== undefined) process.env.PATH = priorPath;
   if (priorDataDirTop !== undefined) process.env.AGETOR_DATA_DIR = priorDataDirTop;
   else delete process.env.AGETOR_DATA_DIR;
-  rmSync(stubDir, { recursive: true, force: true });
-  rmSync(isolatedDataDir, { recursive: true, force: true });
+  if (stubDir) rmSync(stubDir, { recursive: true, force: true });
+  if (isolatedDataDir) rmSync(isolatedDataDir, { recursive: true, force: true });
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("getGitHubViewer hits /user with the bearer token and returns the login", async () => {

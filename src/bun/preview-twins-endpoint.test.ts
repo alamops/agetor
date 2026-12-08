@@ -53,7 +53,7 @@ let writePreviewTwin: (dataDir: string, p: string) => Promise<unknown>;
 let setDragReader: (fn: (() => string[]) | null) => void;
 let sweepIdle: (() => Promise<void>) | undefined;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ dataDir } = await import("./db.ts"));
   const { startApiServer, API_TOKEN } = await import("./server.ts");
   const { CLI_TOKEN } = await import("./api-config.ts");
@@ -68,14 +68,14 @@ beforeAll(async () => {
   cliToken = CLI_TOKEN;
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   server?.stop?.();
   await sweepIdle?.();
   rmSync(SCRATCH, { recursive: true, force: true });
   rmTestDataDir(DATA_DIR);
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   setDragReader(null);
   answer = [];
 });
@@ -98,7 +98,7 @@ const hasTwin = (p: string) => {
 };
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/pick writes a twin of each picked image", () => {
-  test("native panel: an image gets a twin; a .txt does not", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("native panel: an image gets a twin; a .txt does not", async () => {
     const png = file("pick.png");
     const txt = file("pick.txt", "hi");
     answer = [png, txt];
@@ -110,7 +110,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/pick writes a twin of each picked im
     expect(twinPath(txt)).toBeNull();
   });
 
-  test("native panel, folder mode: no twins", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("native panel, folder mode: no twins", async () => {
     const dir = path.join(SCRATCH, `folder-${++n}`);
     mkdirSync(dir);
     const inside = path.join(dir, "inside.png");
@@ -121,7 +121,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/pick writes a twin of each picked im
     expect(hasTwin(inside)).toBe(false);
   });
 
-  test("native panel, folder mode: even a file the panel hands back is not twinned", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("native panel, folder mode: even a file the panel hands back is not twinned", async () => {
     // Only a files-mode pick twins (the guard in the native branch); a folder
     // pick never reads file bytes, whatever the panel answers.
     const png = file("folder-mode-file.png");
@@ -132,7 +132,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/pick writes a twin of each picked im
     expect(hasTwin(png)).toBe(false);
   });
 
-  test("native panel: every image of a multi-file pick gets its own twin", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("native panel: every image of a multi-file pick gets its own twin", async () => {
     const a = file("multi-a.png", PNG_A);
     const b = file("multi-b.webp", PNG_B);
     const c = file("multi-c.heic", PNG_A);
@@ -144,14 +144,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/pick writes a twin of each picked im
     expect(readFileSync(twinPath(c)!).equals(PNG_A)).toBe(true);
   });
 
-  test("native panel cancelled: an empty answer, no error", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("native panel cancelled: an empty answer, no error", async () => {
     answer = [];
     const res = await post("/refs/pick", { mode: "files" });
     expect(res.status).toBe(200);
     expect(((await res.json()) as { refs: unknown[] }).refs).toEqual([]);
   });
 
-  test("the CLI token cannot pick (desktop-only), so it never writes a twin", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token cannot pick (desktop-only), so it never writes a twin", async () => {
     const png = file("pick-cli.png");
     answer = [png];
     const res = await post("/refs/pick", { mode: "files" }, cliToken);
@@ -160,7 +160,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/pick writes a twin of each picked im
     expect(hasTwin(png)).toBe(false);
   });
 
-  test.skipIf(isRoot)("a picked image is served from its twin once the original becomes unreadable (pick → block → preview)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)("a picked image is served from its twin once the original becomes unreadable (pick → block → preview)", async () => {
     const png = file("assembled.png", PNG_B);
     answer = [png];
     expect((await post("/refs/pick", { mode: "files" })).status).toBe(200);
@@ -174,7 +174,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/pick writes a twin of each picked im
     }
   });
 
-  test("native panel: a symlinked png gets no twin", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("native panel: a symlinked png gets no twin", async () => {
     const real = file("real-target.png");
     const link = path.join(SCRATCH, `${++n}-link.png`);
     symlinkSync(real, link);
@@ -184,7 +184,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/pick writes a twin of each picked im
     expect(hasTwin(link)).toBe(false);
   });
 
-  test("fake-dir seam branch writes twins too", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fake-dir seam branch writes twins too", async () => {
     const fakeDir = path.join(SCRATCH, `fake-${++n}`);
     mkdirSync(fakeDir);
     const png = path.join(fakeDir, "seam.png");
@@ -204,7 +204,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/pick writes a twin of each picked im
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/drag twins only non-uploadable images the drop vouches for", () => {
-  test("a named .heic gets a twin; an unnamed one does not; a .png never does", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a named .heic gets a twin; an unnamed one does not; a .png never does", async () => {
     const named = file("drag-named.heic");
     const unnamed = file("drag-unnamed.heic");
     const png = file("drag-upload.png");
@@ -217,7 +217,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/drag twins only non-uploadable image
     expect(hasTwin(png)).toBe(false);
   });
 
-  test("a body without names (an older webview) twins nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a body without names (an older webview) twins nothing", async () => {
     const heic = file("drag-nonames.heic");
     setDragReader(() => [heic]);
     const res = await post("/refs/drag", {});
@@ -225,7 +225,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/drag twins only non-uploadable image
     expect(hasTwin(heic)).toBe(false);
   });
 
-  test("a request with no body at all (the pre-twin webview) still answers the refs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a request with no body at all (the pre-twin webview) still answers the refs", async () => {
     const heic = file("drag-nobody.heic");
     setDragReader(() => [heic]);
     const res = await fetch(`http://127.0.0.1:${PORT}/refs/drag`, {
@@ -237,7 +237,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/drag twins only non-uploadable image
     expect(hasTwin(heic)).toBe(false);
   });
 
-  test("every non-uploadable image type is twinned when named; every uploadable one never is", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every non-uploadable image type is twinned when named; every uploadable one never is", async () => {
     const twinned = ["heic", "svg", "bmp", "ico", "avif", "HEIC"].map((ext) => file(`drag-kind.${ext}`));
     const uploaded = ["png", "jpg", "jpeg", "gif", "webp", "PNG"].map((ext) => file(`drag-kind.${ext}`));
     const all = [...twinned, ...uploaded];
@@ -248,7 +248,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/drag twins only non-uploadable image
     for (const p of uploaded) expect({ p, twin: hasTwin(p) }).toEqual({ p, twin: false });
   });
 
-  test("a directory or a symlink on the pasteboard is never twinned, even when named", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a directory or a symlink on the pasteboard is never twinned, even when named", async () => {
     const dir = path.join(SCRATCH, `${++n}-drag-dir.heic`);
     mkdirSync(dir);
     const target = file("drag-link-target.heic");
@@ -261,7 +261,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/drag twins only non-uploadable image
     expect(hasTwin(link)).toBe(false);
   });
 
-  test("at most 256 names are honored: a name past the cap vouches for nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("at most 256 names are honored: a name past the cap vouches for nothing", async () => {
     const within = file("drag-cap-within.heic");
     const beyond = file("drag-cap-beyond.heic");
     const fillers = Array.from({ length: 255 }, (_, i) => `filler-${i}.txt`);
@@ -272,7 +272,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/drag twins only non-uploadable image
     expect(hasTwin(beyond)).toBe(false);
   });
 
-  test("non-string names are ignored, not coerced", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("non-string names are ignored, not coerced", async () => {
     const heic = file("drag-nested.heic");
     setDragReader(() => [heic]);
     // `String(["x.heic"])` is "x.heic": a coercing reader would let a nested
@@ -281,7 +281,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/drag twins only non-uploadable image
     expect(hasTwin(heic)).toBe(false);
   });
 
-  test("the CLI token cannot drag (desktop-only), so it never writes a twin", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token cannot drag (desktop-only), so it never writes a twin", async () => {
     const heic = file("drag-cli.heic");
     setDragReader(() => [heic]);
     const res = await post("/refs/drag", { names: [path.basename(heic)] }, cliToken);
@@ -291,21 +291,21 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/drag twins only non-uploadable image
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/resolve twins only for the app caller that asks for it", () => {
-  test("the app token without the flag: no twin (SentFilesCard / handoff / @-scope callers)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the app token without the flag: no twin (SentFilesCard / handoff / @-scope callers)", async () => {
     const png = file("resolve-noflag.png");
     const res = await post("/refs/resolve", { paths: [png] });
     expect(((await res.json()) as { refs: unknown[] }).refs).toHaveLength(1);
     expect(hasTwin(png)).toBe(false);
   });
 
-  test("the app token with previewTwins: true: a twin", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the app token with previewTwins: true: a twin", async () => {
     const png = file("resolve-flag.png");
     const res = await post("/refs/resolve", { paths: [png], names: [path.basename(png)], previewTwins: true });
     expect(((await res.json()) as { refs: unknown[] }).refs).toHaveLength(1);
     expect(hasTwin(png)).toBe(true);
   });
 
-  test("previewTwins without a vouching name: the stat answers, no twin (text drop of a file:// line)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("previewTwins without a vouching name: the stat answers, no twin (text drop of a file:// line)", async () => {
     const png = file("resolve-noname.png");
     const other = file("resolve-othername.png");
     for (const names of [undefined, [], ["unrelated.png"], [42, null], path.basename(png)]) {
@@ -316,7 +316,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/resolve twins only for the app calle
     expect(hasTwin(other)).toBe(false);
   });
 
-  test("only the path a name vouches for is twinned", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only the path a name vouches for is twinned", async () => {
     const vouched = file("resolve-vouched.png");
     const stranger = file("resolve-stranger.png");
     await post("/refs/resolve", { paths: [vouched, stranger], names: [path.basename(vouched)], previewTwins: true });
@@ -324,14 +324,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/resolve twins only for the app calle
     expect(hasTwin(stranger)).toBe(false);
   });
 
-  test("only a literal true counts", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only a literal true counts", async () => {
     const png = file("resolve-truthy.png");
     await post("/refs/resolve", { paths: [png], names: [path.basename(png)], previewTwins: "true" });
     await post("/refs/resolve", { paths: [png], names: [path.basename(png)], previewTwins: 1 });
     expect(hasTwin(png)).toBe(false);
   });
 
-  test("a missing file and a directory resolve as before and get no twin", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing file and a directory resolve as before and get no twin", async () => {
     const gone = path.join(SCRATCH, `${++n}-resolve-gone.png`);
     const dir = path.join(SCRATCH, `${++n}-resolve-dir.png`);
     mkdirSync(dir);
@@ -346,7 +346,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/resolve twins only for the app calle
     expect(hasTwin(dir)).toBe(false);
   });
 
-  test("the response shape is unchanged by the flag (same refs with and without it)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the response shape is unchanged by the flag (same refs with and without it)", async () => {
     const png = file("resolve-shape.png");
     const txt = file("resolve-shape.txt", "x");
     const plain = await (await post("/refs/resolve", { paths: [png, txt] })).json();
@@ -357,7 +357,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/resolve twins only for the app calle
     expect(hasTwin(png)).toBe(true);
   });
 
-  test("the CLI token with the flag still gets no twin (D17)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token with the flag still gets no twin (D17)", async () => {
     const png = file("resolve-cli.png");
     const res = await post("/refs/resolve", { paths: [png], names: [path.basename(png)], previewTwins: true }, cliToken);
     expect(res.status).toBe(200);
@@ -416,7 +416,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview falls back to the twin only
       setDisclaimSwitch(on);
     };
 
-    test(`${mode}: a readable original wins over a different twin`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`${mode}: a readable original wins over a different twin`, async () => {
       await enter();
       const orig = file("wins.png", PNG_A);
       const twin = twinPath(orig)!;
@@ -427,7 +427,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview falls back to the twin only
       expect(Buffer.from(await res.arrayBuffer()).equals(PNG_A)).toBe(true);
     });
 
-    test.skipIf(isRoot)(`${mode}: a denied original with a twin answers 200 with the twin's bytes`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)(`${mode}: a denied original with a twin answers 200 with the twin's bytes`, async () => {
       await enter();
       const orig = file("denied-twin.png", PNG_A);
       await writePreviewTwin(dataDir, orig); // the pick-time copy
@@ -440,14 +440,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview falls back to the twin only
       expect(Buffer.from(await res.arrayBuffer()).equals(PNG_A)).toBe(true);
     });
 
-    test.skipIf(isRoot)(`${mode}: a denied original without a twin is still 403`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)(`${mode}: a denied original without a twin is still 403`, async () => {
       await enter();
       const res = await preview(lockedImage("denied-notwin.png"));
       expect(res.status).toBe(403);
       expect(((await res.json()) as { error: string }).error).toContain("not readable");
     });
 
-    test(`${mode}: a missing original with a twin is 404 (no fallback)`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`${mode}: a missing original with a twin is 404 (no fallback)`, async () => {
       await enter();
       const orig = file("gone-twin.png");
       await writePreviewTwin(dataDir, orig);
@@ -455,7 +455,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview falls back to the twin only
       expect((await preview(orig)).status).toBe(404);
     });
 
-    test.skipIf(isRoot)(`${mode}: a twin that is a symlink is not followed (403)`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)(`${mode}: a twin that is a symlink is not followed (403)`, async () => {
       await enter();
       const readable = file("symlink-target.png", PNG_B);
       const orig = lockedImage("denied-linktwin.png", PNG_A);
@@ -470,7 +470,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview falls back to the twin only
     // missing, not a regular file or too large keeps the ORIGINAL's 403: the
     // chip must not turn amber (404) or claim the file is too big (413)
     // because of the cache.
-    test.skipIf(isRoot)(`${mode}: a twin that is a directory keeps the 403 (not a 404)`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)(`${mode}: a twin that is a directory keeps the 403 (not a 404)`, async () => {
       await enter();
       const orig = lockedImage("denied-dirtwin.png");
       mkdirSync(twinPath(orig)!, { recursive: true });
@@ -481,7 +481,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview falls back to the twin only
       }
     });
 
-    test.skipIf(isRoot)(`${mode}: a twin over the preview cap keeps the 403 (not a 413)`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)(`${mode}: a twin over the preview cap keeps the 403 (not a 413)`, async () => {
       await enter();
       const orig = lockedImage("denied-bigtwin.png");
       const twin = twinPath(orig)!;
@@ -495,7 +495,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview falls back to the twin only
       }
     });
 
-    test.skipIf(isRoot)(`${mode}: the twin is keyed by the exact path (a U+202F/space twin is not used)`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)(`${mode}: the twin is keyed by the exact path (a U+202F/space twin is not used)`, async () => {
       await enter();
       // The denied original has a narrow no-break space; the only twin on disk
       // belongs to the same name with a plain space.
@@ -510,7 +510,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview falls back to the twin only
       expect((await preview(narrow)).status).toBe(403);
     });
 
-    test.skipIf(isRoot)(`${mode}: the twin is served with the requested path's content type, not one sniffed from its bytes`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)(`${mode}: the twin is served with the requested path's content type, not one sniffed from its bytes`, async () => {
       await enter();
       // PNG bytes under an uppercase `.WEBP` name: the type comes from the
       // path the chip asked for, as it does for a readable original.
@@ -523,7 +523,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview falls back to the twin only
       expect(res.headers.get("content-type")).toBe("image/webp");
     });
 
-    test.skipIf(isRoot)(`${mode}: If-None-Match with the twin's ETag is 304`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)(`${mode}: If-None-Match with the twin's ETag is 304`, async () => {
       await enter();
       const orig = file("etag-twin.png", PNG_A);
       await writePreviewTwin(dataDir, orig);

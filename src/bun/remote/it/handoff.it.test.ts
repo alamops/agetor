@@ -11,7 +11,7 @@ import path from "node:path";
 import { connectDevice, coreOnRelay, startCore, until, type CoreHandle } from "./harness.ts";
 
 const cores: CoreHandle[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const c of cores.splice(0)) {
     for (const d of c.devices) d.phone.close();
     await c.stop();
@@ -36,7 +36,7 @@ function addEvents(core: CoreHandle, taskId: string, runId: string, from: number
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("handoff", () => {
-  test("kill -9 core A mid-session, start core B on the same data dir: the phone re-handshakes and resumes from its cursor with no duplicates", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("kill -9 core A mid-session, start core B on the same data dir: the phone re-handshakes and resumes from its cursor with no duplicates", async () => {
     const a = await startCore({ devices: [{ name: "Ana", level: "observe" }] });
     cores.push(a);
     const taskId = await makeTask(a);
@@ -71,7 +71,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("handoff", () => {
     expect(new Set(all).size).toBe(all.length);
   }, 120_000);
 
-  test("a phone that connects to the new core with a cursor from the old one gets a snapshot request, not garbage, when the cursor is ahead of the log", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a phone that connects to the new core with a cursor from the old one gets a snapshot request, not garbage, when the cursor is ahead of the log", async () => {
     const core = await startCore({ devices: [{ name: "Ana", level: "observe" }] });
     cores.push(core);
     const taskId = await makeTask(core);

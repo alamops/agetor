@@ -80,7 +80,7 @@ let restoreHarnesses: (() => void) | undefined;
 let unsubscribe: (() => void) | null = null;
 const appEvents: AppEvent[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const k of ENV_KEYS) savedEnv.set(k, process.env[k]);
   process.env.AGETOR_OPENCODE_BIN = opencodeBin;
   process.env.AGETOR_CODEX_BIN = codexBin;
@@ -102,7 +102,7 @@ beforeAll(async () => {
   unsubscribe = subscribeAppEvents((e) => appEvents.push(e));
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   restoreHarnesses?.();
   unsubscribe?.();
   stop?.();
@@ -148,14 +148,14 @@ async function createProfile(extra: Record<string, unknown> = {}): Promise<Respo
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /harnesses", () => {
-  test("accepts kind opencode", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("accepts kind opencode", async () => {
     const res = await call("POST", "/harnesses", { id: "opencode-2", kind: "opencode", label: "OpenCode (work)" });
     expect(res.status).toBeLessThan(300);
     expect(db.harnesses.get("opencode-2")?.kind).toBe("opencode");
     db.harnesses.delete("opencode-2");
   });
 
-  test("an unknown kind names opencode in the error", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown kind names opencode in the error", async () => {
     const res = await call("POST", "/harnesses", { id: "nope", kind: "nope", label: "Nope" });
     expect(res.status).toBe(400);
     expect(((await res.json()) as { error: string }).error).toContain("'opencode'");
@@ -163,7 +163,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /harnesses", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("opencodeServer validation", () => {
-  test("POST /tasks: junk is a 400, a valid value is stored, omitted is shared", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks: junk is a 400, a valid value is stored, omitted is shared", async () => {
     for (const junk of ["bogus", 1, null, true]) {
       const res = await createTask({ opencodeServer: junk });
       expect(res.status).toBe(400);
@@ -175,7 +175,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencodeServer validation", () => {
     expect(omitted.opencodeServer).toBe("shared");
   });
 
-  test("PATCH /tasks/:id: junk is a 400 and leaves the row alone; a valid value applies", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id: junk is a 400 and leaves the row alone; a valid value applies", async () => {
     const task = (await (await createTask()).json()) as Task;
     const bad = await call("PATCH", `/tasks/${task.id}`, { opencodeServer: "remote" });
     expect(bad.status).toBe(400);
@@ -186,7 +186,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencodeServer validation", () => {
     expect(((await ok.json()) as Task).opencodeServer).toBe("standalone");
   });
 
-  test("POST and PATCH /agent-profiles", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST and PATCH /agent-profiles", async () => {
     const bad = await createProfile({ opencodeServer: "both" });
     expect(bad.status).toBe(400);
     expect(((await bad.json()) as { error: string }).error).toBe(OPENCODE_SERVER_INPUT_ERROR);
@@ -207,7 +207,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencodeServer validation", () => {
     expect(((await renamed.json()) as AgentProfile).opencodeServer).toBe("standalone");
   });
 
-  test("POST /agent-profiles/:id/duplicate copies it unless the body overrides it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /agent-profiles/:id/duplicate copies it unless the body overrides it", async () => {
     const source = (await (await createProfile({ opencodeServer: "standalone" })).json()) as AgentProfile;
     const bad = await call("POST", `/agent-profiles/${source.id}/duplicate`, { opencodeServer: "nope" });
     expect(bad.status).toBe(400);
@@ -221,7 +221,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencodeServer validation", () => {
     expect(((await overridden.json()) as { profile: AgentProfile }).profile.opencodeServer).toBe("shared");
   });
 
-  test("POST /projects/clone refuses a bad launch value before cloning anything", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /projects/clone refuses a bad launch value before cloning anything", async () => {
     const dest = path.join(scratch, "clone-dest");
     const res = await call("POST", "/projects/clone", { url: "owner/repo", dest, opencodeServer: "everywhere" });
     expect(res.status).toBe(400);
@@ -231,7 +231,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("opencodeServer validation", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("bound-profile lock", () => {
-  test("a profile's value overrides the body; the retired field is no longer locked (plan D2)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a profile's value overrides the body; the retired field is no longer locked (plan D2)", async () => {
     const profile = (await (await createProfile({ harness: "claude-code", model: "claude-opus-5-5" })).json()) as AgentProfile;
     expect(profile.opencodeServer).toBe("shared");
     const created = await createTask({ agentProfileId: profile.id, opencodeServer: "standalone" });
@@ -257,7 +257,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /harnesses auto-enable (D-14)", () => 
     db.harnesses.setEnabled("opencode", false);
   }
 
-  test("off under bun test without the seam: nothing flips, nothing is recorded", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("off under bun test without the seam: nothing flips, nothing is recorded", async () => {
     setDisabled();
     const res = await call("GET", "/harnesses");
     expect(res.status).toBe(200);
@@ -270,7 +270,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /harnesses auto-enable (D-14)", () => 
     expect(db.harnessAutoEnabled.has("codex")).toBe(false);
   });
 
-  test("with the seam on: the response already shows the flipped rows and a live notice goes out", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with the seam on: the response already shows the flipped rows and a live notice goes out", async () => {
     setDisabled();
     process.env.AGETOR_HARNESS_AUTO_ENABLE = "1";
     try {
@@ -305,7 +305,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/opencode-sessions", () => {
     db.projects.upsert(projectDir, "project");
   });
 
-  test("GET lists the stubbed CLI's sessions with their refusal reason", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("GET lists the stubbed CLI's sessions with their refusal reason", async () => {
     const res = await call("GET", "/opencode-sessions");
     expect(res.status).toBe(200);
     const { sessions } = (await res.json()) as { sessions: { sessionId: string; harnessId: string; importable: boolean; blockedReason: string | null; title: string | null }[] };
@@ -315,21 +315,21 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/opencode-sessions", () => {
     expect(gone).toMatchObject({ importable: false, blockedReason: "missing-folder", title: null });
   });
 
-  test("POST /recheck answers the same shape", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /recheck answers the same shape", async () => {
     const res = await call("POST", "/opencode-sessions/recheck");
     expect(res.status).toBe(200);
     const { sessions } = (await res.json()) as { sessions: { sessionId: string }[] };
     expect(sessions.map((s) => s.sessionId)).toEqual(expect.arrayContaining([SESSION_OK, SESSION_GONE]));
   });
 
-  test("POST /import refuses a bad body", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /import refuses a bad body", async () => {
     for (const body of [null, {}, { ids: "ses_x" }, { ids: [1] }, { ids: [SESSION_OK], harnessId: 3 }, { ids: [SESSION_OK], harnessId: "" }]) {
       const res = await call("POST", "/opencode-sessions/import", body);
       expect(res.status).toBe(400);
     }
   });
 
-  test("POST /import reports a per-id refusal for a missing folder and an unknown harness", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /import reports a per-id refusal for a missing folder and an unknown harness", async () => {
     const gone = await call("POST", "/opencode-sessions/import", { ids: [SESSION_GONE] });
     expect(gone.status).toBe(200);
     const goneBody = (await gone.json()) as { results: { id: string; taskId?: string; error?: string }[] };
@@ -341,7 +341,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/opencode-sessions", () => {
     expect(wrongBody.results[0]?.error).toContain("unknown OpenCode harness");
   });
 
-  test("POST /import imports, then the retry route refuses a ready import and a plain task", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /import imports, then the retry route refuses a ready import and a plain task", async () => {
     const res = await call("POST", "/opencode-sessions/import", { ids: [SESSION_OK] });
     expect(res.status).toBe(200);
     const { results } = (await res.json()) as { results: { id: string; taskId?: string; error?: string }[] };
@@ -376,7 +376,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("/opencode-sessions", () => {
     expect(missing.status).toBe(404);
   });
 
-  test("POST retry re-runs a failed import", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST retry re-runs a failed import", async () => {
     // Fail a fresh import by flipping its provenance, then retry it through
     // the route: the stub still exports the session, so it comes back ready.
     const imported = db.tasks.list().find((t) => t.importedOpencode?.sessionId === SESSION_OK)!;

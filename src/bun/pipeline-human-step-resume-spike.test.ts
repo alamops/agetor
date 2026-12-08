@@ -32,14 +32,14 @@ process.env.AGETOR_CODEX_DRIVER = "fake";
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
 process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const { harnesses } = await import("./db.ts");
   harnesses.setEnabled("codex", true);
   const { initPipelineRunner } = await import("./pipeline-runner.ts");
   initPipelineRunner();
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { tasks, pipelines, agentProfiles } = await import("./db.ts");
   const { deleteTask } = await import("./orchestrator.ts");
   for (const t of tasks.list()) {

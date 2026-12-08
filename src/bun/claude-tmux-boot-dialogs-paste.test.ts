@@ -21,7 +21,7 @@ const {
 } = await setupBootDialogsHarness();
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("deferred prompt paste (defect 3)", () => {
-  test("never pastes, and never says 'delivering prompt anyway', while a startup dialog is on the pane", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("never pastes, and never says 'delivering prompt anyway', while a startup dialog is on the pane", async () => {
     setDeferredPromptTimeoutMs(700);
     const b = await boot({ dialogs: [REPO_E] }, { autoTrustDirectories: [], deferredPrompt: "a very large prompt", withRun: true });
     try {
@@ -38,7 +38,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("deferred prompt paste (defect 3)", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("deferred prompt paste during an auto-confirm (no card ever exists)", () => {
-  test("the paste waits while the dialog is on the pane being auto-confirmed, then lands exactly once after it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the paste waits while the dialog is on the pane being auto-confirmed, then lands exactly once after it", async () => {
     // Short readiness windows, and a dialog that refuses two confirms: the
     // tracker retries for several seconds with NO card registered, so only the
     // "a dialog is on the pane" guard keeps the paste out of it.
@@ -63,7 +63,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("deferred prompt paste during an auto-confi
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("deferred prompt paste lands once the startup card is answered (defect 3)", () => {
-  test("the prompt waits behind the card through several readiness windows, then is pasted exactly once after the user answers it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the prompt waits behind the card through several readiness windows, then is pasted exactly once after the user answers it", async () => {
     setDeferredPromptTimeoutMs(700);
     const b = await boot({ dialogs: [REPO_E] }, { autoTrustDirectories: [], deferredPrompt: "a very large prompt", withRun: true });
     const pastes = () => b.tmux.calls().filter((c) => c.argv[0] === "paste-buffer");
@@ -100,7 +100,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("deferred prompt paste lands once the start
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — a card whose dialog went away with nothing in its place", () => {
-  test("is settled once the pane has shown no modal on two polls; a card whose dialog is still there stays", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is settled once the pane has shown no modal on two polls; a card whose dialog is still there stays", async () => {
     setBootTimeoutMs(15_000);
     const b = await boot({ dialogs: [{ kind: "enter-only" }] }, { autoTrustDirectories: [], withRun: true });
     try {
@@ -119,7 +119,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — a card whose dialog went a
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("deferred prompt paste — a blocking dialog nothing carded or sighted", () => {
-  test("the paste keeps waiting while the live pane shows it, then lands once it is gone", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the paste keeps waiting while the live pane shows it, then lands once it is gone", async () => {
     // A resumed boot: its consent window ignores a non-consent dialog, and with
     // no run the scraper cards nothing, so only the live guard sees it.
     setDeferredPromptTimeoutMs(300);

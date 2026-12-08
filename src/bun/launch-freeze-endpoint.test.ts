@@ -39,18 +39,18 @@ const workdirs: string[] = [];
 let server: { stop: () => void } | null = null;
 let token = "";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const { startApiServer, API_TOKEN } = await import("./server.ts");
   server = startApiServer() as unknown as { stop: () => void };
   token = API_TOKEN;
 });
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { __resetLaunchFreezeForTest } = await import("./orchestrator.ts");
   __resetLaunchFreezeForTest();
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { __resetLaunchFreezeForTest, deleteTask } = await import("./orchestrator.ts");
   __resetLaunchFreezeForTest();
   server?.stop();

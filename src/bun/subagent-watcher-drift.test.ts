@@ -234,7 +234,7 @@ async function eventCount(taskId: string, subagentOnly: boolean): Promise<number
   ).get(taskId)!.c;
 }
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const k of ["AGETOR_TMUX_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_ARGS"]) {
     saved[k] = process.env[k];
   }
@@ -246,7 +246,7 @@ beforeAll(async () => {
   await import("./db.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { detachWatcherFor } = await import("./claude-subagents.ts");
   const { db } = await import("./db.ts");
   for (const id of createdTaskIds) {

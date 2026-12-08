@@ -30,14 +30,14 @@ function restoreEnv(key: string) {
   else process.env[key] = saved[key];
 }
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const k of ["AGETOR_TMUX_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN"]) {
     saved[k] = process.env[k];
   }
   await import("./db.ts");
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   restoreEnv("AGETOR_TMUX_BIN");
   restoreEnv("AGETOR_CLAUDE_DRIVER");
   restoreEnv("AGETOR_CLAUDE_BIN");

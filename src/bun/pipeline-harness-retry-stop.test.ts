@@ -30,7 +30,7 @@ let failover: typeof import("./harness-failover.ts");
 let runner: typeof import("./pipeline-runner.ts");
 let restore: () => void;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   stacks = await import("./harness-stacks.ts");
   failover = await import("./harness-failover.ts");
@@ -38,7 +38,7 @@ beforeAll(async () => {
   restore = (await import("./test-harness-state.ts")).snapshotHarnessState();
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   failover.stopAllAutoRetryTimers();
   restore();
   for (const key of ENV_KEYS) {
@@ -88,7 +88,7 @@ function account(label: string): string {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline Stop and a pending harness-stack retry", () => {
-  test("cancels the armed retry instead of 409ing, and the run reads cancelled", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cancels the armed retry instead of 409ing, and the run reads cancelled", async () => {
     const a = account("a");
     const b = account("b");
     const stack = await stacks.harnessStacks.create({ label: "pipeline-retry", kind: "claude-code", members: [a, b] });
@@ -178,7 +178,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline Stop and a pending harness-stack 
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a harness-swap successor's running event does not resume a stopped step", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a harness-swap successor's running event does not resume a stopped step", async () => {
     const a = account("swap-a");
     const b = account("swap-b");
     const stack = await stacks.harnessStacks.create({ label: "pipeline-stop-swap", kind: "claude-code", members: [a, b] });
@@ -273,7 +273,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline Stop and a pending harness-stack 
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a Stop on a step's own panel during the swap window settles the step cancelled (Q5)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop on a step's own panel during the swap window settles the step cancelled (Q5)", async () => {
     const FAKE_CLAUDE_LIMIT_PROMPT_MARKER = "__agetor_fake_claude_limit__";
     const orch = await import("./orchestrator.ts");
     const a = account("q5-a");

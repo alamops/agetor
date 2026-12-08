@@ -39,7 +39,7 @@ process.env.AGETOR_FX_BIN = fxBin;
 
 const TURN_MS = 1500;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const { harnesses } = await import("./db.ts");
   // codex ships disabled by default (migration 016).
   harnesses.setEnabled("codex", true);
@@ -48,7 +48,7 @@ beforeAll(async () => {
   initPipelineRunner();
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { tasks, pipelines, agentProfiles } = await import("./db.ts");
   const { deleteTask } = await import("./orchestrator.ts");
   for (const t of tasks.list()) {

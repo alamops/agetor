@@ -70,12 +70,12 @@ const V1_SET = [
 ].sort();
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the pinned v1 remote set", () => {
-  test("the routes a phone may call, and at which level, are exactly the plan's table", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the routes a phone may call, and at which level, are exactly the plan's table", () => {
     const got = allRemoteRoutes().map((r) => `${r.method} ${r.route} → ${r.policy.level}/${r.policy.stepUp}/${r.policy.rate}`).sort();
     expect(got).toEqual(V1_SET);
   });
 
-  test("every remote policy is at protocol version 1 on an app+cli route; everything else is none", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every remote policy is at protocol version 1 on an app+cli route; everything else is none", () => {
     let remoteCount = 0;
     for (const [key, entry] of Object.entries(ROUTE_POLICY)) {
       const each = "callers" in entry ? [entry as RoutePolicy] : Object.values(entry).filter((x): x is RoutePolicy => !!x);
@@ -90,13 +90,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the pinned v1 remote set", () => {
     expect(remoteCount).toBe(V1_SET.length);
   });
 
-  test("no route that adds a device, turns remote access on or changes a level is remote (D19)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no route that adds a device, turns remote access on or changes a level is remote (D19)", () => {
     for (const r of allRemoteRoutes()) {
       expect(r.route).not.toMatch(/remote-access|pair|devices|presence/);
     }
   });
 
-  test("remoteRoutesFor(level) returns the routes at or below the level, in a stable order", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("remoteRoutesFor(level) returns the routes at or below the level, in a stable order", () => {
     const counts = REMOTE_LEVELS.map((l) => remoteRoutesFor(l).length);
     expect(counts[0]).toBeLessThan(counts[1]!);
     expect(counts[1]).toBeLessThan(counts[2]!);
@@ -111,7 +111,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the pinned v1 remote set", () => {
     }));
   });
 
-  test("remotePolicyFor answers by route and method, and none for the rest", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("remotePolicyFor answers by route and method, and none for the rest", () => {
     expect(remotePolicyFor("GET", "/tasks")).toMatchObject({ level: "observe" });
     expect(remotePolicyFor("POST", "/tasks")).toBe("none");
     expect(remotePolicyFor("DELETE", "/tasks/:id/switch-account")).toBe("none");
@@ -131,13 +131,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("startup checks", () => {
   });
   const routes = { "/x": () => new Response("x") };
 
-  test("a remote policy on an app or public route stops the server from starting", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a remote policy on an app or public route stops the server from starting", () => {
     expect(() => applyRoutePolicy(routes, opts({ "/x": { callers: "app", remote: ok } }))).toThrow("not an app+cli route");
     expect(() => applyRoutePolicy(routes, opts({ "/x": { callers: "public", remote: ok } }))).toThrow("not an app+cli route");
     expect(() => applyRoutePolicy(routes, opts({ "/x": { callers: "app+cli", remote: ok } }))).not.toThrow();
   });
 
-  test("a remote policy missing its level, step-up, rate or since is refused", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a remote policy missing its level, step-up, rate or since is refused", () => {
     for (const bad of [
       { stepUp: "none", rate: "normal", since: 1 },
       { level: "respond", rate: "normal", since: 1 },
@@ -152,7 +152,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("startup checks", () => {
     }
   });
 
-  test("the per-method form is checked method by method", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the per-method form is checked method by method", () => {
     const perMethod = { "/x": { GET: () => new Response("x"), POST: () => new Response("x") } };
     expect(() =>
       applyRoutePolicy(perMethod, opts({ "/x": { GET: { callers: "app+cli", remote: ok }, POST: { callers: "app", remote: ok } } })),
@@ -197,7 +197,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the device branch of the walker (synthetic
     return wrapped[route]!(req);
   };
 
-  test("(a) an app route is not remote, and neither is a public one", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(a) an app route is not remote, and neither is a public one", async () => {
     for (const route of ["/app", "/public"]) {
       const res = await call(route, "configure");
       expect(res.status).toBe(403);
@@ -205,18 +205,18 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the device branch of the walker (synthetic
     }
   });
 
-  test("(b) a route with remote none is refused at every level", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(b) a route with remote none is refused at every level", async () => {
     for (const level of REMOTE_LEVELS) expect((await call("/none", level)).status).toBe(403);
   });
 
-  test("(c) a device below the route's level is refused with 403 level; at or above it runs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(c) a device below the route's level is refused with 403 level; at or above it runs", async () => {
     const low = await call("/respond", "observe");
     expect(low.status).toBe(403);
     expect(await low.json()).toMatchObject({ code: "level", required: "respond", level: "observe" });
     for (const level of ["respond", "operate", "configure"] as const) expect((await call("/respond", level)).status).toBe(200);
   });
 
-  test("(d) a pathParams route runs the path gate with the device caller, and a refusal stops the handler", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(d) a pathParams route runs the path gate with the device caller, and a refusal stops the handler", async () => {
     const before = seen.length;
     gated.length = 0;
     expect((await call("/paths", "observe", "http://127.0.0.1/paths?path=/Users/me/project")).status).toBe(200);
@@ -227,14 +227,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the device branch of the walker (synthetic
     expect(seen.length).toBe(before + 1);
   });
 
-  test("(e) an allowed route runs the handler, and callerOf is device", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(e) an allowed route runs the handler, and callerOf is device", async () => {
     seen.length = 0;
     gated.length = 0;
     expect((await call("/respond", "respond")).status).toBe(200);
     expect(seen).toEqual([{ caller: "device", gated: [] }]);
   });
 
-  test("an unmarked request with a device-looking header never becomes a device", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unmarked request with a device-looking header never becomes a device", async () => {
     seen.length = 0;
     const res = await wrapped["/respond"]!(new Request("http://127.0.0.1/respond", { headers: { "x-agetor-device": "1", authorization: "Device abc" } }));
     expect(res.status).toBe(401);
@@ -245,7 +245,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the device branch of the walker (synthetic
 describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 7: a device caller exists only from the private mark", () => {
   const policy: RoutePolicy = { callers: "app+cli", remote: "none", legacyQueryToken: true };
 
-  test("no header name or value, query token or bearer produces device (fuzz)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no header name or value, query token or bearer produces device (fuzz)", () => {
     const names = ["authorization", "x-agetor-device", "x-device", "x-remote", "x-forwarded-for", "cookie", "x-agetor-caller", "x-caller", "proxy-authorization"];
     const values = ["device", "Device", "Bearer device", "Bearer ", "Bearer", `Bearer ${API_TOKEN}x`, `Bearer x${CLI_TOKEN}`, "1", "true", "a".repeat(5000), "Bearer " + "9".repeat(64)];
     for (let i = 0; i < 2000; i++) {
@@ -258,7 +258,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 7: a device caller exists only f
     }
   });
 
-  test("the mark does not survive a clone or a copy", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the mark does not survive a clone or a copy", () => {
     const req = new Request("http://127.0.0.1/x");
     markDeviceRequest(req, principal("respond"));
     expect(deviceOf(req)?.deviceId).toBe("ab".repeat(16));
@@ -267,7 +267,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 7: a device caller exists only f
     expect(deviceOf(new Request("http://127.0.0.1/x"))).toBeNull();
   });
 
-  test("only remote/router.ts (and this test) imports markDeviceRequest", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only remote/router.ts (and this test) imports markDeviceRequest", () => {
     const root = path.resolve(import.meta.dir, "..");
     const files: string[] = [];
     const walk = (dir: string) => {
@@ -311,7 +311,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the device branch against the real wrapped
     return fn(req);
   };
 
-  test("an app route and a remote-none route are refused with not-remote, whatever the level", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an app route and a remote-none route are refused with not-remote, whatever the level", async () => {
     for (const [method, route] of [["POST", "/background"], ["GET", "/files/preview"], ["POST", "/open-path"], ["GET", "/projects"], ["POST", "/tasks"], ["PUT", "/preferences/:key"]] as const) {
       const res = await call(method, route, "configure");
       expect(res.status, `${method} ${route}`).toBe(403);
@@ -319,7 +319,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the device branch against the real wrapped
     }
   });
 
-  test("a respond route is refused for an observe device and not for a respond device", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a respond route is refused for an observe device and not for a respond device", async () => {
     const low = await call("POST", "/runs/:id/cancel", "observe", { id: "nope" });
     expect(low.status).toBe(403);
     expect(((await low.json()) as { code: string }).code).toBe("level");
@@ -327,12 +327,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the device branch against the real wrapped
     expect(ok.status).not.toBe(403);
   });
 
-  test("an observe route answers an observe device", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an observe route answers an observe device", async () => {
     const res = await call("GET", "/tasks", "observe", {}, "http://127.0.0.1/tasks?delta=1");
     expect(res.status).toBe(200);
   });
 
-  test("the CLI token's desktop-only 403 is not what a device sees", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token's desktop-only 403 is not what a device sees", async () => {
     const res = await call("POST", "/background", "configure");
     expect(((await res.json()) as { code: string }).code).toBe("not-remote");
   });

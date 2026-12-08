@@ -71,7 +71,7 @@ let harnesses: typeof import("./db.ts").harnesses;
 let FAKE_FX_RECOVERY_PROMPT_MARKER: string;
 let FX_AUTO_RESUME_PREF: string;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ createTask, startTask } = await import("./orchestrator.ts"));
   ({ runs, tasks, preferences, harnesses } = await import("./db.ts"));
   ({ FAKE_FX_RECOVERY_PROMPT_MARKER } = await import("./agents.ts"));
@@ -82,7 +82,7 @@ beforeAll(async () => {
   token = API_TOKEN;
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   server?.stop?.();
   const { stopFxAutoResumeTimers } = await import("./orchestrator.ts");
   stopFxAutoResumeTimers();
@@ -91,7 +91,7 @@ afterAll(async () => {
 // Belt-and-braces per-test cleanup — see orchestrator-fx.test.ts's identical
 // afterEach comment for the full rationale. Never touches a persisted DB
 // row; tests that need a clean row do that themselves.
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { stopFxAutoResumeTimers } = await import("./orchestrator.ts");
   stopFxAutoResumeTimers();
 });

@@ -47,13 +47,13 @@ process.env.COPILOT_HOME = copilotHomeDir;
 const STREAM = "__agetor_fake_copilot_stream__";
 const PLAN = "__agetor_fake_copilot_plan__";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
   const { harnesses } = await import("./db.ts");
   harnesses.setEnabled("copilot", true);
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(dataDirForCleanup);
 });
 

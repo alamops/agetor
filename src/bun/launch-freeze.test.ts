@@ -56,7 +56,7 @@ const liveParentIds: string[] = [];
 const liveTaskIds: string[] = [];
 let restoreHarnesses: (() => void) | null = null;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const { harnesses } = await import("./db.ts");
   const { snapshotHarnessState } = await import("./test-harness-state.ts");
   restoreHarnesses = snapshotHarnessState();
@@ -67,7 +67,7 @@ beforeAll(async () => {
   initPipelineRunner();
 });
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { __resetLaunchFreezeForTest, deleteTask } = await import("./orchestrator.ts");
   __resetLaunchFreezeForTest();
   delete process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS;
@@ -77,7 +77,7 @@ afterEach(async () => {
   for (const id of liveTaskIds.splice(0)) if (tasks.get(id)) await deleteTask(id).catch(() => {});
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { __resetLaunchFreezeForTest } = await import("./orchestrator.ts");
   __resetLaunchFreezeForTest();
   const { pipelines, agentProfiles } = await import("./db.ts");

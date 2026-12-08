@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -11,10 +16,10 @@ const old = JSON.parse(readFileSync(new URL("claude-init-old.json", FIXTURES), "
 const dir = path.join("/tmp", `agetor-claude-probe-${process.pid}-${Date.now()}`);
 const cwd = path.join(dir, "cwd");
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   mkdirSync(cwd, { recursive: true });
 });
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -26,8 +31,8 @@ function writeStub(name: string, body: string): string {
   return file;
 }
 
-describe("parseClaudeInitModels", () => {
-  test("current CLI: 13 rows by rule, default row dropped and marks cliDefault", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeInitModels", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("current CLI: 13 rows by rule, default row dropped and marks cliDefault", () => {
     const rows = parseClaudeInitModels(current);
     expect(rows).toHaveLength(13);
     expect(rows[0]).toMatchObject({ id: "opus-5.5", alias: "opus", cliId: "claude-opus-5-5", cliDefault: true, label: "Opus 5.5" });
@@ -40,20 +45,20 @@ describe("parseClaudeInitModels", () => {
     expect(rows.find((r) => r.id === "haiku-4.5")).toMatchObject({ cliId: "claude-haiku-4-5-20251001", label: "Haiku 4.5" });
   });
 
-  test("efforts keep CLI order and exist only when the model supports them", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("efforts keep CLI order and exist only when the model supports them", () => {
     const rows = parseClaudeInitModels(current);
     expect(rows.find((r) => r.id === "opus-4.6")?.efforts).toEqual(["low", "medium", "high", "max"]);
     expect(rows.find((r) => r.id === "opus-5.5")?.efforts).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(rows.find((r) => r.id === "haiku-4.5")?.efforts).toBeUndefined();
   });
 
-  test("fast only when supportsFastMode is true; never attached as false", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fast only when supportsFastMode is true; never attached as false", () => {
     const rows = parseClaudeInitModels(current);
     expect(rows.find((r) => r.id === "opus-5.5")?.fast).toBe(true);
     expect(rows.find((r) => r.id === "sonnet-5.5")).not.toHaveProperty("fast");
   });
 
-  test("pre-2.1.49 shape: aliases without a resolvedModel are skipped, full ids keep a label and no efforts", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("pre-2.1.49 shape: aliases without a resolvedModel are skipped, full ids keep a label and no efforts", () => {
     const rows = parseClaudeInitModels(old);
     expect(rows.length).toBeGreaterThan(0);
     for (const r of rows) {
@@ -63,27 +68,27 @@ describe("parseClaudeInitModels", () => {
     }
   });
 
-  test("a model the CLI invents derives its id and keeps an unknown effort", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a model the CLI invents derives its id and keeps an unknown effort", () => {
     const rows = parseClaudeInitModels({
       models: [{ value: "claude-opus-6", resolvedModel: "claude-opus-6", displayName: "Opus 6", supportsEffort: true, supportedEffortLevels: ["low", "turbo", "max"] }],
     });
     expect(rows).toEqual([{ id: "opus-6", cliId: "claude-opus-6", label: "Opus 6", efforts: ["low", "turbo", "max"] }]);
   });
 
-  test("labels are sanitized", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("labels are sanitized", () => {
     const rows = parseClaudeInitModels({ models: [{ value: "claude-opus-6", resolvedModel: "claude-opus-6", displayName: "Opus​ 6\u0007" }] });
     expect(rows[0]?.label).toBe("Opus 6");
   });
 
-  test("malformed input yields []", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("malformed input yields []", () => {
     for (const bad of [null, undefined, 5, "x", {}, { models: "no" }, { models: [null, 3, {}] }]) {
       expect(parseClaudeInitModels(bad)).toEqual([]);
     }
   });
 });
 
-describe("claudeProbeArgv", () => {
-  test("carries the isolation flags and never AGETOR_CLAUDE_ARGS", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeProbeArgv", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("carries the isolation flags and never AGETOR_CLAUDE_ARGS", () => {
     process.env.AGETOR_CLAUDE_ARGS = "--dangerously-skip-permissions";
     try {
       const argv = claudeProbeArgv("/x/claude");
@@ -98,8 +103,8 @@ describe("claudeProbeArgv", () => {
   });
 });
 
-describe("probeClaudeModels", () => {
-  test("a stub answers the initialize request: models parsed, argv recorded, account never surfaces", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("probeClaudeModels", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stub answers the initialize request: models parsed, argv recorded, account never surfaces", async () => {
     const argvLog = path.join(dir, "argv.log");
     const response = path.join(dir, "init.json");
     writeFileSync(response, JSON.stringify({ models: current.models, account: { email: "leak@example.com", organization: "Leaky Org" } }));
@@ -121,7 +126,7 @@ describe("probeClaudeModels", () => {
     expect(argv).toContain('{"disableAllHooks":true}');
   });
 
-  test("a stub that never answers is killed at the budget and yields []", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stub that never answers is killed at the budget and yields []", async () => {
     const pidFile = path.join(dir, "silent.pid");
     const bin = writeStub("claude-silent", `echo $$ > "${pidFile}"\nsleep 30`);
     const started = Date.now();
@@ -134,7 +139,7 @@ describe("probeClaudeModels", () => {
     expect(alive).toBe(false);
   });
 
-  test("garbage, an error reply, a missing binary and a non-zero exit all yield []", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("garbage, an error reply, a missing binary and a non-zero exit all yield []", async () => {
     const garbage = writeStub("claude-garbage", "read line\necho 'not json'\necho '{\"type\":\"other\"}'");
     expect(await probeClaudeModels({ bin: garbage, cwd, timeoutMs: 2000 })).toEqual([]);
     const err = writeStub("claude-err", `read line\nprintf '{"type":"control_response","response":{"subtype":"error","request_id":"init-1","error":"nope"}}\\n'`);

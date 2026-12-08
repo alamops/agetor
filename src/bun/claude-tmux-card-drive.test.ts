@@ -33,7 +33,7 @@ const scripted = makeScriptedClaudeTmux();
 const savedTmuxBin = process.env.AGETOR_TMUX_BIN;
 process.env.AGETOR_TMUX_BIN = scripted.bin;
 const cleanups: Array<() => void> = [];
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (savedTmuxBin === undefined) delete process.env.AGETOR_TMUX_BIN;
   else process.env.AGETOR_TMUX_BIN = savedTmuxBin;
   scripted.cleanup();
@@ -41,7 +41,7 @@ afterAll(() => {
   if (savedDataDir === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = savedDataDir;
 });
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   for (const c of cleanups.splice(0)) c();
 });
 
@@ -96,7 +96,7 @@ function cardFor(d: Drive, extra: { runId?: string } = {}) {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", () => {
-  test("the cursor moved since registration: it is read live, so no Down is sent (Enter only)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the cursor moved since registration: it is read live, so no Down is sent (Enter only)", async () => {
     const d = drive({ dialogs: [REPO_E] });
     const card = cardFor(d); // registered with the cursor on "No, exit"
     expect(card.cursorIndex).toBe(0);
@@ -109,7 +109,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", 
     expect(d.session.state().exited).toBeUndefined();
   });
 
-  test("a click on Yes from the registered cursor: Down, then Enter ≥150 ms later, and the dialog is accepted", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a click on Yes from the registered cursor: Down, then Enter ≥150 ms later, and the dialog is accepted", async () => {
     const d = drive({ dialogs: [REPO_E] });
     const card = cardFor(d);
     const r = await answerTmuxPromptInPane(card, { kind: "choice", key: "2" });
@@ -120,7 +120,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", 
     expect(d.session.state().done).toBe(true);
   });
 
-  test("the dialog changed since registration: nothing is sent and the result says so", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the dialog changed since registration: nothing is sent and the result says so", async () => {
     const d = drive({ dialogs: [REPO_E, { kind: "add-dir", repo: "repo-f", path: "/Users/me/.agetor/worktrees/4c34cf8f/repo-f" }] });
     const card = cardFor(d);
     d.session.patch({ i: 1, cursor: 0, mountedAt: Date.now() - 5_000 }); // the next repository's dialog
@@ -129,7 +129,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", 
     expect(d.session.keys()).toEqual([]);
   });
 
-  test("the dialog is gone (an idle composer): nothing is sent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the dialog is gone (an idle composer): nothing is sent", async () => {
     const d = drive({ dialogs: [REPO_E] });
     const card = cardFor(d);
     d.session.patch({ i: 1, done: true }); // every dialog accepted: the composer
@@ -138,7 +138,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", 
     expect(d.session.keys()).toEqual([]);
   });
 
-  test("an unreadable cursor never sends a Down", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unreadable cursor never sends a Down", async () => {
     const d = drive({ dialogs: [REPO_E] });
     const card = cardFor(d);
     // The same dialog, but claude is mid-repaint: no ❯ row on the pane.
@@ -149,7 +149,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", 
     expect(d.session.keys()).toEqual([]);
   });
 
-  test("claude refuses the confirm: the old card is settled and a held card replaces it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("claude refuses the confirm: the old card is settled and a held card replaces it", async () => {
     const d = drive({ dialogs: [REPO_E], refuseEnters: 1 });
     const card = cardFor(d, { runId: "run-held" });
     const r = await answerTmuxPromptInPane(card, { kind: "choice", key: "2" });
@@ -169,7 +169,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", 
     expect(d.session.state().exited).toBeUndefined();
   }, 20_000);
 
-  test("a held card plans from a fresh read after the arm wait: a cursor moved in the terminal meanwhile is respected", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a held card plans from a fresh read after the arm wait: a cursor moved in the terminal meanwhile is respected", async () => {
     const d = drive({ dialogs: [REPO_E], refuseEnters: 1 });
     const card = cardFor(d, { runId: "run-held-moved" });
     expect(await answerTmuxPromptInPane(card, { kind: "choice", key: "2" })).toEqual({ ok: true, recarded: true });
@@ -193,7 +193,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", 
     expect(d.session.state().exited).toBeUndefined();
   }, 20_000);
 
-  test("a pick that is not one of the card's choices sends nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pick that is not one of the card's choices sends nothing", async () => {
     const d = drive({ dialogs: [REPO_E] });
     const card = cardFor(d);
     const r = await answerTmuxPromptInPane(card, { kind: "choice", key: "9" });
@@ -201,7 +201,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", 
     expect(d.session.keys()).toEqual([]);
   });
 
-  test("a wrong action kind for the card is refused", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a wrong action kind for the card is refused", async () => {
     const d = drive({ dialogs: [REPO_E] });
     const card = cardFor(d);
     expect(await answerTmuxPromptInPane(card, { kind: "enter" })).toEqual({ ok: false, reason: "wrong-kind" });
@@ -209,7 +209,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", 
     expect(d.session.keys()).toEqual([]);
   });
 
-  test("no session for the task", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no session for the task", async () => {
     const d = drive({ dialogs: [REPO_E] });
     const card = cardFor(d);
     __forTest.uninstallSession(d.taskId);
@@ -218,7 +218,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", 
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — Enter-only cards", () => {
-  test("exactly one Enter, only when the live pane is the same screen", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("exactly one Enter, only when the live pane is the same screen", async () => {
     const d = drive({ dialogs: [{ kind: "enter-only" }] });
     const card = cardFor(d);
     expect(card.answerKind).toBe("enter");
@@ -227,14 +227,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — Enter-only card
     expect(d.session.keys().map((k) => k.k)).toEqual(["Enter"]);
   });
 
-  test("a delivered answer is stamped as just-answered on the session that received the keys", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a delivered answer is stamped as just-answered on the session that received the keys", async () => {
     const d = drive({ dialogs: [{ kind: "enter-only" }] });
     const card = cardFor(d);
     expect(await answerTmuxPromptInPane(card, { kind: "enter" })).toEqual({ ok: true });
     expect(d.state.recentlyAnsweredFingerprints.has(card.fingerprint)).toBe(true);
   });
 
-  test("the screen moved on: no Enter is sent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the screen moved on: no Enter is sent", async () => {
     const d = drive({ dialogs: [{ kind: "enter-only" }, REPO_E] });
     const card = cardFor(d);
     d.session.patch({ i: 1, cursor: 0 }); // now a different dialog is on screen
@@ -245,7 +245,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — Enter-only card
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — OAuth code cards", () => {
-  test("types the code with send-keys -l -- then Enter, escapes a trailing semicolon, and leaks the code nowhere", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("types the code with send-keys -l -- then Enter, escapes a trailing semicolon, and leaks the code nowhere", async () => {
     const d = drive({ dialogs: [{ kind: "paste-code" }], echoTyped: false });
     const card = cardFor(d);
     expect(card.answerKind).toBe("code");
@@ -279,7 +279,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — OAuth code card
     expect(JSON.stringify(d.chunks)).not.toContain("test-code-123");
   });
 
-  test("the prompt is gone: nothing is typed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the prompt is gone: nothing is typed", async () => {
     const d = drive({ dialogs: [{ kind: "paste-code" }, REPO_E] });
     const card = cardFor(d);
     d.session.patch({ i: 1 });
@@ -290,7 +290,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — OAuth code card
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — a field that already has text, and a prompt that moves on mid-code", () => {
-  test("a code is never appended to text already in the field (typed in the terminal, or a failed earlier Enter)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a code is never appended to text already in the field (typed in the terminal, or a failed earlier Enter)", async () => {
     const d = drive({ dialogs: [{ kind: "paste-code" }], echoTyped: true });
     const card = cardFor(d);
     d.session.patch({ typed: "half-typed" });
@@ -299,7 +299,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — a field that al
     expect(d.session.keys()).toEqual([]);
   });
 
-  test("the pane moves on while the code goes in: the code was typed, but no Enter follows", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the pane moves on while the code goes in: the code was typed, but no Enter follows", async () => {
     const savedDriver = process.env.AGETOR_CLAUDE_DRIVER;
     process.env.AGETOR_CLAUDE_DRIVER = "fake";
     try {
@@ -327,7 +327,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — a field that al
     }
   });
 
-  test("a held add-dir card whose footer turns 'make the window taller' during the arm wait sends nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a held add-dir card whose footer turns 'make the window taller' during the arm wait sends nothing", async () => {
     const savedDriver = process.env.AGETOR_CLAUDE_DRIVER;
     process.env.AGETOR_CLAUDE_DRIVER = "fake";
     try {
@@ -367,7 +367,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — a field that al
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — reject", () => {
-  test("one Escape while the live pane still shows the card, on a choice, an Enter-only and a code card", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("one Escape while the live pane still shows the card, on a choice, an Enter-only and a code card", async () => {
     for (const cfg of [{ dialogs: [REPO_E] }, { dialogs: [{ kind: "enter-only" as const }] }, { dialogs: [{ kind: "paste-code" as const }] }]) {
       const d = drive(cfg);
       const card = cardFor(d);
@@ -376,7 +376,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — reject", () => 
     }
   });
 
-  test("the pane moved on: no Escape (it would interrupt claude's turn)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the pane moved on: no Escape (it would interrupt claude's turn)", async () => {
     const d = drive({ dialogs: [{ kind: "enter-only" }, REPO_E] });
     const card = cardFor(d);
     d.session.patch({ i: 1, cursor: 0 });
@@ -386,7 +386,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — reject", () => 
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the add-dir 'wrap hazard'", () => {
-  test("cursor on Yes and target Yes sends no arrow (a Down would wrap onto 'No, exit')", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cursor on Yes and target Yes sends no arrow (a Down would wrap onto 'No, exit')", async () => {
     const d = drive({ dialogs: [REPO_E] }, { cursor: 1, lastKey: "down-counted" });
     const card = cardFor(d);
     expect(card.cursorIndex).toBe(1);

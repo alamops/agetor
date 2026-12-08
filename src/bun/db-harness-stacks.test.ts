@@ -21,13 +21,13 @@ let restore: () => void;
 const taskIds: string[] = [];
 const runIds: string[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   dbm = await import("./db.ts");
   const { snapshotHarnessState } = await import("./test-harness-state.ts");
   restore = snapshotHarnessState();
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const id of runIds) dbm.db.run("DELETE FROM runs WHERE id = ?", [id]);
   for (const id of taskIds) dbm.db.run("DELETE FROM tasks WHERE id = ?", [id]);
   restore();
@@ -91,7 +91,7 @@ function seedRun(taskId: string, patch: Partial<import("../shared/types.ts").Run
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () => {
-  test("the tables and column exist", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the tables and column exist", () => {
     for (const table of ["harness_stacks", "harness_stack_members", "harness_limit_state", "harness_session_handoffs"]) {
       expect(dbm.db.query(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(table), table).toBeTruthy();
     }
@@ -99,7 +99,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () =>
     expect(columns).toContain("harness_state");
   });
 
-  test("setHarnessState is patch-proof and never bumps updated_at", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("setHarnessState is patch-proof and never bumps updated_at", () => {
     // updatedAt 1 (not "now"): a write that bumped it to Date.now() would be
     // indistinguishable from the seed if both landed in the same millisecond.
     const taskId = seedTask({ updatedAt: 1 });
@@ -132,13 +132,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () =>
     expect(dbm.tasks.get(taskId)?.harnessState).toBeNull();
   });
 
-  test("a malformed harness_state parses as null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a malformed harness_state parses as null", () => {
     const taskId = seedTask();
     dbm.db.run("UPDATE tasks SET harness_state = ? WHERE id = ?", ["{not json", taskId]);
     expect(dbm.tasks.get(taskId)?.harnessState).toBeNull();
   });
 
-  test("handoffs upsert, list, delete-one and cascade with the task", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("handoffs upsert, list, delete-one and cascade with the task", () => {
     const taskId = seedTask();
     dbm.harnessSessionHandoffs.upsert({
       taskId,
@@ -211,7 +211,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () =>
     expect(dbm.harnessSessionHandoffs.listForTask(taskId)).toEqual([]);
   });
 
-  test("harnesses.delete drops the handoff rows that name it as destination", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("harnesses.delete drops the handoff rows that name it as destination", () => {
     const taskId = seedTask();
     const harnessId = `del-handoff-${randomUUID().slice(0, 8)}`;
     dbm.harnesses.insert({
@@ -234,7 +234,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () =>
     expect(dbm.harnessSessionHandoffs.listForHarness(harnessId)).toEqual([]);
   });
 
-  test("harnesses.delete removes the account's stack membership explicitly and renumbers the survivors (no FK cascade since 085)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("harnesses.delete removes the account's stack membership explicitly and renumbers the survivors (no FK cascade since 085)", () => {
     const fks = dbm.db.query<{ table: string }, []>(`PRAGMA foreign_key_list(harness_stack_members)`).all();
     expect(fks.map((f) => f.table)).toEqual(["harness_stacks"]);
     const tag = randomUUID().slice(0, 8);
@@ -274,7 +274,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () =>
     for (const id of [ids[0]!, ids[2]!]) dbm.harnesses.delete(id);
   });
 
-  test("mainUserRows/hasToolUse read the main run stream", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("mainUserRows/hasToolUse read the main run stream", () => {
     const taskId = seedTask();
     const runId = seedRun(taskId);
     expect(dbm.runs.mainUserRows(runId).map((r) => r.data)).toEqual([]);
@@ -291,7 +291,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () =>
     expect(dbm.runs.hasToolUse(runId)).toBe(true);
   });
 
-  test("mainUserRows marks twin exactly on rows that carry a line_uuid", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("mainUserRows marks twin exactly on rows that carry a line_uuid", () => {
     const taskId = seedTask();
     const runId = seedRun(taskId);
     dbm.runs.appendEvent(runId, "user", "typed, no twin");
@@ -305,7 +305,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () =>
     ]);
   });
 
-  test("087: swap history survives a task delete and an account delete; limit and provenance rows go with the account", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("087: swap history survives a task delete and an account delete; limit and provenance rows go with the account", () => {
     const tag = randomUUID().slice(0, 8);
     const accountId = `hist-acct-${tag}`;
     dbm.harnesses.insert({
@@ -339,7 +339,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () =>
     expect(events()).toEqual([]);
   });
 
-  test("lastUserEventId skips a hidden harness-stack continuation (live echo and pasted_content twin) but not prose mentioning the tag", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("lastUserEventId skips a hidden harness-stack continuation (live echo and pasted_content twin) but not prose mentioning the tag", () => {
     const taskId = seedTask();
     const runId = seedRun(taskId);
     const wrapped = "<harness-stack-continuation>\nContinue the task.\n</harness-stack-continuation>";
@@ -361,7 +361,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () =>
     expect(dbm.runs.lastUserEventId(taskId, real)).toBeNull();
   });
 
-  test("newestSessionForHarness and hasRunning", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("newestSessionForHarness and hasRunning", () => {
     const taskId = seedTask();
     const older = seedRun(taskId, { startedAt: 100, status: "succeeded", claudeSessionId: "old" });
     const newer = seedRun(taskId, { startedAt: 200, status: "succeeded", claudeSessionId: "new" });
@@ -379,7 +379,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () =>
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot normalization re-reads the row (088 review N1)", () => {
-  test("a row re-keyed after the pass listed it is never overwritten from the stale snapshot", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a row re-keyed after the pass listed it is never overwritten from the stale snapshot", () => {
     const taskId = seedTask();
     const s1 = "aaaaaaaa-0000-4000-8000-000000000001";
     const s2 = "aaaaaaaa-0000-4000-8000-000000000002";
@@ -410,7 +410,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot normalization re-reads the row (088 r
     dbm.harnessOrphanedCopies.deleteForHarness("claude-n1");
   });
 
-  test("a row stamped 0 is left alone; a completed one is split atomically", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a row stamped 0 is left alone; a completed one is split atomically", () => {
     const taskId = seedTask();
     const s1 = "bbbbbbbb-0000-4000-8000-000000000001";
     const s2 = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -431,7 +431,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot normalization re-reads the row (088 r
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("snapshotHarnessState covers the 088/089 tables (review N8)", () => {
-  test("orphaned copies and mirror sources a test adds are removed, and the snapshot's rows come back whole", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("orphaned copies and mirror sources a test adds are removed, and the snapshot's rows come back whole", async () => {
     const { snapshotHarnessState } = await import("./test-harness-state.ts");
     const sid = "cccccccc-0000-4000-8000-000000000001";
     const sources = () =>
@@ -500,7 +500,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harnessOrphanedCopies stamps and planted r
     ["an integer at 2^53", "9007199254740993", "n3-freeze-int"],
     ["a huge REAL", "1e300", "n3-freeze-real"],
   ] as const) {
-    test(`a planted created_at (${label}) does not freeze later stamps`, () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`a planted created_at (${label}) does not freeze later stamps`, () => {
       withPlanted(h, sql, () => {
         dbm.harnessOrphanedCopies.add(h, "claude_session_id", sid, [`/a/${sid}.jsonl`]);
         dbm.harnessOrphanedCopies.add(h, "claude_session_id", sid, [`/b/${sid}.jsonl`]);
@@ -517,7 +517,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harnessOrphanedCopies stamps and planted r
     });
   }
 
-  test("a seed far ahead of the clock is clamped to a day past it", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a seed far ahead of the clock is clamped to a day past it", () => {
     const h = "n3-clamp";
     const ahead = Date.now() + 10 * 24 * 60 * 60 * 1000;
     withPlanted(h, String(ahead), () => {
@@ -532,7 +532,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harnessOrphanedCopies stamps and planted r
     });
   });
 
-  test("forget without a mark removes a record whatever its planted stamp (past 2^53, REAL, TEXT)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("forget without a mark removes a record whatever its planted stamp (past 2^53, REAL, TEXT)", () => {
     const h = "n3-forget";
     plant(h, "claude_session_id", `/i/${sid}.jsonl`, "9007199254740993");
     plant(h, "claude_session_id", `/r/${sid}.jsonl`, "1e300");
@@ -546,7 +546,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harnessOrphanedCopies stamps and planted r
     }
   });
 
-  test("a row under a column no handoff writes is never listed; forgetForeignColumns drops only those", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a row under a column no handoff writes is never listed; forgetForeignColumns drops only those", () => {
     const h = "s4-foreign";
     plant(h, "cursor_session_id", `/x/${sid}.jsonl`, "1");
     plant(h, "not_a_column", `/y/${sid}.jsonl`, "1");

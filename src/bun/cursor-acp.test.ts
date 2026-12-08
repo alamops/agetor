@@ -376,14 +376,14 @@ let insertCursorAsk: typeof import("./db.ts").insertCursorAsk;
 let listOpenCursorAsks: typeof import("./db.ts").listOpenCursorAsks;
 let FX_USAGE_STATUS_PREFIX: string;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ spawnCursorViaAcp, spawnFakeCursorAsk, rebuildOpenCursorAsks, cursorAskResultWriteCount, FAKE_CURSOR_ASK_PROMPT_MARKER } = await import("./cursor-acp.ts"));
   ({ answerCursorAsk, listPendingForTask, __testing } = await import("./interactions.ts"));
   ({ insertCursorAsk, listOpenCursorAsks } = await import("./db.ts"));
   ({ FX_USAGE_STATUS_PREFIX } = await import("../shared/types.ts"));
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
   // Never a raw rmSync of the data dir: bun test shares one db.ts singleton, and
   // when this file opened it the sqlite lives here (CLAUDE.md test rules).

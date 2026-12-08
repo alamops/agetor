@@ -35,7 +35,7 @@ let rpcm: RpcModule;
 let rpc: ReturnType<RpcModule["createDbRpc"]>;
 const tmpDir = mkdtempSync(path.join(tmpdir(), "agetor-orch-ops-worker-"));
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   rpcm = await import("./db-rpc.ts");
   rpc = rpcm.createDbRpc({
     mode: "worker",
@@ -45,7 +45,7 @@ beforeAll(async () => {
   await rpc.dbReady();
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   await rpc.closeDb({ timeoutMs: 1000 }).catch(() => {});
   rmSync(tmpDir, { recursive: true, force: true });
   for (const [k, v] of Object.entries(savedEnv)) {
@@ -68,13 +68,13 @@ const getTask = async (id: string) => (await rpc.call("tasks", "get", [id])) as 
 const getRun = async (id: string) => (await rpc.call("runs", "get", [id])) as Run | null;
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator.setColumn", () => {
-  test("returns the column it replaced, read in the same transaction", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns the column it replaced, read in the same transaction", async () => {
     const task = await insertTask({ column: "review" });
     expect(await rpc.op("orchestrator.setColumn", [task.id, "done", null])).toEqual({ prev: "review", applied: true });
     expect((await getTask(task.id))?.column).toBe("done");
   });
 
-  test("a guard that no longer holds leaves the row alone", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a guard that no longer holds leaves the row alone", async () => {
     const task = await insertTask({ column: "running" });
     const old = await insertRun(task.id, { status: "succeeded" });
     const next = await insertRun(task.id, { status: "running" });
@@ -85,7 +85,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator.setColumn", () => {
     expect((await getTask(task.id))?.column).toBe("running");
   });
 
-  test("the hold guard checks the current run's status and the running subagents", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the hold guard checks the current run's status and the running subagents", async () => {
     const task = await insertTask({ column: "running" });
     const run = await insertRun(task.id, { status: "succeeded" });
     await rpc.call("tasks", "update", [task.id, { runId: run.id }]);
@@ -100,13 +100,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator.setColumn", () => {
     expect((await getTask(task.id))?.column).toBe("review");
   });
 
-  test("an unknown task reports prev null and writes nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown task reports prev null and writes nothing", async () => {
     expect(await rpc.op("orchestrator.setColumn", [randomUUID(), "done", null])).toEqual({ prev: null, applied: false });
   });
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("run writes", () => {
-  test("persistRunStart points the task at the new run and inserts it, all or nothing, and returns the prior column", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("persistRunStart points the task at the new run and inserts it, all or nothing, and returns the prior column", async () => {
     const task = await insertTask({ column: "review" });
     const run = makeRun(task.id);
     const prev = await rpc.op("orchestrator.persistRunStart", [{
@@ -131,7 +131,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("run writes", () => {
     expect((await getTask(other.id))?.column).toBe("ready");
   });
 
-  test("insertRunAndPoint inserts the successor and points the task at it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("insertRunAndPoint inserts the successor and points the task at it", async () => {
     const task = await insertTask({ column: "blocked" });
     const run = makeRun(task.id, { origin: "continuation" });
     expect(await rpc.op("orchestrator.insertRunAndPoint", [run])).toBe("blocked");
@@ -139,7 +139,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("run writes", () => {
     expect((await getTask(task.id))?.column).toBe("running");
   });
 
-  test("orphanRuns orphans each run with its line and sends only a still-running card to ready", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("orphanRuns orphans each run with its line and sends only a still-running card to ready", async () => {
     const running = await insertTask({ column: "running" });
     const moved = await insertTask({ column: "review" });
     const a = await insertRun(running.id);
@@ -160,7 +160,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("run writes", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("snapshot and stamp reads", () => {
-  test("taskSnapshot reads the task, its harness and its hold in one hop", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("taskSnapshot reads the task, its harness and its hold in one hop", async () => {
     const task = await insertTask({ column: "running" });
     const run = await insertRun(task.id, { status: "succeeded" });
     await rpc.call("tasks", "update", [task.id, { runId: run.id }]);
@@ -178,7 +178,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("snapshot and stamp reads", () => {
     expect(await rpc.op("orchestrator.taskSnapshot", [randomUUID()])).toEqual({ task: null, harness: null, held: false, runningSubagents: false });
   });
 
-  test("pipelineStamp names a step's parent and its title, and nothing for an ordinary task", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("pipelineStamp names a step's parent and its title, and nothing for an ordinary task", async () => {
     const parent = await insertTask({ title: "the pipeline", pipelineId: "pl" });
     const step = await insertTask({ title: "a step", pipelineParentId: parent.id, pipelineStepId: "s1" });
     expect(await rpc.op("orchestrator.pipelineStamp", [step.id, null])).toEqual({ parentId: parent.id, parentTitle: "the pipeline" });
@@ -187,7 +187,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("snapshot and stamp reads", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("read-modify-writes in one transaction", () => {
-  test("stashBatch skips a text the tray held before, keeps both copies inside one batch, and keeps nothing for an archived task", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("stashBatch skips a text the tray held before, keeps both copies inside one batch, and keeps nothing for an archived task", async () => {
     const task = await insertTask({ backlog: [{ id: "b1", text: "held before", references: [], createdAt: 1 }] });
     expect(await rpc.op("orchestrator.stashBatch", [task.id, ["held before", "new", "new"]])).toBe(2);
     expect((await getTask(task.id))?.backlog.map((b) => b.text)).toEqual(["new", "new", "held before"]);
@@ -195,7 +195,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("read-modify-writes in one transaction", ()
     expect(await rpc.op("orchestrator.stashBatch", [archived.id, ["x"]])).toBe(0);
   });
 
-  test("restashText adds once, and skips a gone task", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("restashText adds once, and skips a gone task", async () => {
     const task = await insertTask();
     expect(await rpc.op("orchestrator.restashText", [task.id, "again"])).toBe("saved");
     expect(await rpc.op("orchestrator.restashText", [task.id, "again"])).toBe("saved");
@@ -203,7 +203,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("read-modify-writes in one transaction", ()
     expect(await rpc.op("orchestrator.restashText", [randomUUID(), "x"])).toBe("skipped");
   });
 
-  test("applyPlanChange records an ExitPlanMode plan and resolves it on the same row", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("applyPlanChange records an ExitPlanMode plan and resolves it on the same row", async () => {
     const task = await insertTask();
     const run = await insertRun(task.id);
     expect(await rpc.op("orchestrator.applyPlanChange", [task.id, { kind: "exit-plan-mode", toolCallId: "tc-1", runId: run.id, content: "the plan", now: 1 }])).toBe(true);
@@ -218,14 +218,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("read-modify-writes in one transaction", ()
     expect(await rpc.op("orchestrator.applyPlanChange", [task.id, { kind: "detected", toolCallId: "tc-2", runId: run.id, name: null, content: "p2", now: 3 }])).toBe(false);
   });
 
-  test("setTodoProgress writes only a changed summary", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("setTodoProgress writes only a changed summary", async () => {
     const task = await insertTask();
     expect(await rpc.op("orchestrator.setTodoProgress", [task.id, { completed: 1, total: 3 }])).toBe(true);
     expect(await rpc.op("orchestrator.setTodoProgress", [task.id, { completed: 1, total: 3 }])).toBe(false);
     expect(await rpc.op("orchestrator.setTodoProgress", [task.id, null])).toBe(true);
   });
 
-  test("fxRecoveryCas writes only while the stored state is the one decided from", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fxRecoveryCas writes only while the stored state is the one decided from", async () => {
     const task = await insertTask();
     const paused = { state: "paused", runId: "r1", pausedAt: 1, autoResume: { at: 5, attempt: 1, max: 3, delaySec: 30 }, autoResumeCount: 0 } as unknown as Task["fxRecovery"];
     expect(await rpc.op("orchestrator.fxRecoveryCas", [task.id, "null", paused])).toBe(true);
@@ -241,7 +241,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("read-modify-writes in one transaction", ()
     expect((await getTask(task.id))?.fxRecovery?.autoResumeStopped).toBeUndefined();
   });
 
-  test("removeRepository drops the entry from the task and from every step that has it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("removeRepository drops the entry from the task and from every step that has it", async () => {
     const repos = [
       { name: "api", path: "/r/api", branch: "agetor/a", baseRef: null, worktreePath: null },
       { name: "web", path: "/r/web", branch: "agetor/w", baseRef: null, worktreePath: null },

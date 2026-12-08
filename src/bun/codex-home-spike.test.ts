@@ -45,12 +45,12 @@ function run(args: string[], env: Record<string, string>): { code: number; out: 
   };
 }
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("codex HOME/CODEX_HOME isolation (opt-in real binary)", () => {
-  test.skipIf(!ENABLED)(
+  test.skipIf(AGETOR_WINDOWS_SKIP || !ENABLED)(
     "CODEX_HOME alone isolates login, MCP config and writes (set AGETOR_REAL_CODEX=1 to run)",
     () => {
       const home = tempDir("home");

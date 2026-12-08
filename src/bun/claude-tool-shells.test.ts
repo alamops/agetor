@@ -59,7 +59,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("hasLiveToolShells is false for an unreadable p
 
 // The real `ps` + `lsof` against a live process tree shaped like claude's:
 // a parent whose child holds `tasks/<id>.output` open as its stdout.
-test.skipIf(!existsSync("/usr/sbin/lsof") || !existsSync("/bin/ps"))(
+test.skipIf(AGETOR_WINDOWS_SKIP || !existsSync("/usr/sbin/lsof") || !existsSync("/bin/ps"))(
   "probeToolShellsOfPid sees a child that holds a task output file open, and stops seeing it once it exits",
   async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-tool-shells-"));

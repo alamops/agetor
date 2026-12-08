@@ -62,7 +62,7 @@ const pipelineIds: string[] = [];
 const profileIds: string[] = [];
 const children: Array<{ kill: (signal?: NodeJS.Signals) => void }> = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const fakeSeams = Object.keys(process.env).filter((k) => k.startsWith("AGETOR_FAKE_"));
   for (const key of [...Object.keys(ENV), ...fakeSeams]) {
     savedEnv[key] = process.env[key];
@@ -82,7 +82,7 @@ beforeAll(async () => {
   client = new AgetorClient({ port: PORT, token: cliToken });
 }, 60_000);
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   for (const child of children) child.kill("SIGKILL");
   const { deleteTask } = await import("./orchestrator.ts");
   for (const id of parentIds) if (db.tasks.get(id)) await deleteTask(id).catch(() => {});
@@ -253,7 +253,7 @@ async function expectDeliveredRound(
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("a round over the MCP channel", () => {
-  test("the step's own token reaches the real route, the helper settles and the results resume the step", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the step's own token reaches the real route, the helper settles and the results resume the step", async () => {
     const s = await createRun({
       lead: "claude-code",
       personaHarness: "codex",
@@ -310,7 +310,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a round over the MCP channel", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("a round over the block channel", () => {
-  test("a step whose harness takes no MCP server delegates with a block and is resumed with the results", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a step whose harness takes no MCP server delegates with a block and is resumed with the results", async () => {
     const s = await createRun({
       lead: "cursor",
       personaHarness: "codex",
@@ -402,7 +402,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a core killed while a round is running", (
     { title: "the settle is missed: reconcilePipelineRuns fails the round entry as interrupted", heard: false },
   ];
   for (const { title, heard } of cases) {
-    test(title, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(title, async () => {
       const s = await createRun({
         lead: "claude-code",
         personaHarness: "cursor",
@@ -466,7 +466,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a core killed while a round is running", (
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("while a step's helper results are on their way", () => {
-  test("Advance and Retry over HTTP answer 409 and change nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Advance and Retry over HTTP answer 409 and change nothing", async () => {
     const s = await createRun({
       lead: "claude-code",
       personaHarness: "codex",

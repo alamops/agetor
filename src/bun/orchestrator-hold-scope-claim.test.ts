@@ -50,7 +50,7 @@ let restoreHarnesses: () => void;
 // worktrees of) every other file's leftovers and can outlast the hook timeout.
 const createdTaskIds: string[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
   orch = await import("./orchestrator.ts");
@@ -62,7 +62,7 @@ beforeAll(async () => {
   codexFloors[MODEL] = FLOOR;
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { MODEL_MIN_CLI_VERSION } = await import("../shared/types.ts");
   const codexFloors = MODEL_MIN_CLI_VERSION.codex as Record<string, string>;
   if (previousFloor === undefined) delete codexFloors[MODEL];

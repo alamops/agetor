@@ -80,7 +80,7 @@ const hB = harnesses.insert({
   env: { OC_VERSION: "opencode v2.1.3", OC_FIX: fix, OC_TAG: "b" },
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   harnesses.setEnabled(hA.id, false);
   harnesses.setEnabled(hB.id, false);
   rmSync(scratch, { recursive: true, force: true });
@@ -88,7 +88,7 @@ afterAll(() => {
   rmTestDataDir(dataDir);
 });
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   clearOpencodeSessionScanCache();
 });
 

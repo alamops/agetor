@@ -74,7 +74,7 @@ const { killSessionByName, sessionExists } = await import("./claude-tmux.ts");
 // resolves cleanly to `void`.
 const { dropCodexSession } = await import("./codex-tmux.ts");
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(testDataDir);
   rmSync(tmuxStubDir, { recursive: true, force: true });
 });

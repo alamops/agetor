@@ -22,12 +22,12 @@ process.env.AGETOR_TMUX_BIN = "/bin/echo";
 let orch: typeof import("./orchestrator.ts");
 let db: typeof import("./db.ts");
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   orch = await import("./orchestrator.ts");
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(DATA_DIR);
 });
 

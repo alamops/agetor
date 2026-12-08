@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,14 +75,14 @@ function startStub() {
   );
 }
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), "agetor-sse-"));
   seen = [];
   body = [];
   bodies = null;
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   handle?.close();
   handle = null;
   void server?.stop(true);
@@ -105,7 +110,7 @@ function collect<T>(n: number, pathname: string, extra: Partial<SseOptions> = {}
   });
 }
 
-test("sends the token in an Authorization header, never in the URL", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sends the token in an Authorization header, never in the URL", async () => {
   body = ['data: {"n":1}\n\n'];
   startStub();
   await collect<{ n: number }>(1, "/app/events");
@@ -117,7 +122,7 @@ test("sends the token in an Authorization header, never in the URL", async () =>
   expect(req.url).not.toContain(TOKEN);
 });
 
-test("keeps an existing query string untouched and adds no token", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("keeps an existing query string untouched and adds no token", async () => {
   body = ['data: {"n":1}\n\n'];
   startStub();
   await collect(1, "/tasks/abc/events?anchor=0");
@@ -126,7 +131,7 @@ test("keeps an existing query string untouched and adds no token", async () => {
   expect(url.search).toBe("?anchor=0");
 });
 
-test("drops pings, comments and named events; delivers message frames", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("drops pings, comments and named events; delivers message frames", async () => {
   body = [
     ": keepalive\n\n",
     'data: {"type":"ping"}\n\n',
@@ -141,21 +146,21 @@ test("drops pings, comments and named events; delivers message frames", async ()
   expect(got).toEqual([{ n: 1 }, { n: 2 }]);
 });
 
-test("reassembles frames and CRLF endings split across chunks", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reassembles frames and CRLF endings split across chunks", async () => {
   body = ['da', 'ta: {"n"', ':1}\r', '\n\r', '\ndata: {"n":2}\r\n\r\n'];
   startStub();
   const got = await collect<{ n: number }>(2, "/events");
   expect(got).toEqual([{ n: 1 }, { n: 2 }]);
 });
 
-test("joins multi-line data before decoding JSON", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("joins multi-line data before decoding JSON", async () => {
   body = ['data: {"a":\ndata: 1}\n\n'];
   startStub();
   const got = await collect<{ a: number }>(1, "/events");
   expect(got).toEqual([{ a: 1 }]);
 });
 
-test("a reconnect carries the last event id; the first connect sends none", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a reconnect carries the last event id; the first connect sends none", async () => {
   bodies = [['id: 5\ndata: {"n":1}\n\n'], ['id: 6\ndata: {"n":2}\n\n']];
   startStub();
   const got = await collect<{ n: number }>(2, "/tasks/abc/events");
@@ -164,7 +169,7 @@ test("a reconnect carries the last event id; the first connect sends none", asyn
   expect(seen[1]!.lastEventId).toBe("5");
 });
 
-test("an empty id: resets the remembered id; a control frame's id counts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an empty id: resets the remembered id; a control frame's id counts", async () => {
   bodies = [
     ['id: 5\ndata: {"n":1}\n\n', 'id:\ndata: {"n":2}\n\n'],
     ['id: 9\n\n', 'data: {"n":3}\n\n'],
@@ -176,7 +181,7 @@ test("an empty id: resets the remembered id; a control frame's id counts", async
   expect(seen[2]!.lastEventId).toBe("9"); // id carried by a data-less frame
 });
 
-test("onNamedEvent receives named frames (replay_meta) and not control frames", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("onNamedEvent receives named frames (replay_meta) and not control frames", async () => {
   body = [
     'event: replay_meta\ndata: {"earliestId":1,"hasMore":false}\n\n',
     "retry: 100\n\n",
@@ -191,7 +196,7 @@ test("onNamedEvent receives named frames (replay_meta) and not control frames", 
   expect(named).toEqual([["replay_meta", '{"earliestId":1,"hasMore":false}']]);
 });
 
-test("streams without ids (/events style) never send last-event-id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("streams without ids (/events style) never send last-event-id", async () => {
   body = ['data: {"n":1}\n\n'];
   startStub();
   await collect(2, "/events"); // two connections: the stub closes after each body

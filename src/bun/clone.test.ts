@@ -55,7 +55,7 @@ const ENV_KEYS = [
 let dataDir: string;
 let savedEnv: Record<string, string | undefined> = {};
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   dataDir = mkdtempSync(path.join(tmpdir(), "agetor-clone-tokens-"));
   process.env.AGETOR_DATA_DIR = dataDir;
   savedEnv = {};
@@ -69,7 +69,7 @@ beforeEach(() => {
   __clearApiHostCacheForTest();
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   rmTestDataDir(dataDir);
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
@@ -77,7 +77,7 @@ afterEach(() => {
   }
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (ORIGINAL_DATA_DIR === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = ORIGINAL_DATA_DIR;
 });
@@ -126,8 +126,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
     process.env.AGETOR_SSH_BIN = writeAliasSshStub();
   });
 
-  describe("shorthand", () => {
-    test("defaults to github when no shorthandProvider is given", async () => {
+  describe.skipIf(AGETOR_WINDOWS_SKIP)("shorthand", () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("defaults to github when no shorthandProvider is given", async () => {
       const result = await resolveCloneRepo("foo/bar");
       expect(result).toEqual({
         ok: true,
@@ -143,7 +143,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       });
     });
 
-    test("resolves against the picker's selected provider — github/gitlab/bitbucket", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("resolves against the picker's selected provider — github/gitlab/bitbucket", async () => {
       for (const [provider, cloudHost] of [
         ["github", "github.com"],
         ["gitlab", "gitlab.com"],
@@ -165,7 +165,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       }
     });
 
-    test("gitlab shorthand keeps nested groups, repo/fullPath reflect the full nested path", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("gitlab shorthand keeps nested groups, repo/fullPath reflect the full nested path", async () => {
       const result = await resolveCloneRepo("group/sub/project", "gitlab");
       expect(result.ok).toBe(true);
       if (!result.ok) return;
@@ -175,8 +175,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
     });
   });
 
-  describe("ssh/scp — preserved verbatim, authOrigin null", () => {
-    test("github scp form with user preserved exactly", async () => {
+  describe.skipIf(AGETOR_WINDOWS_SKIP)("ssh/scp — preserved verbatim, authOrigin null", () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("github scp form with user preserved exactly", async () => {
       const result = await resolveCloneRepo("git@github-work:foo/bar.git");
       expect(result).toEqual({
         ok: true,
@@ -192,7 +192,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       });
     });
 
-    test("gitlab ssh:// form with user/port preserved exactly, no resolution attempted", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("gitlab ssh:// form with user/port preserved exactly, no resolution attempted", async () => {
       const result = await resolveCloneRepo("ssh://myuser@gitlab-work:2222/group/proj.git");
       expect(result).toEqual({
         ok: true,
@@ -208,7 +208,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       });
     });
 
-    test("bitbucket scp form over a dotless alias is accepted, host preserved as pasted", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucket scp form over a dotless alias is accepted, host preserved as pasted", async () => {
       const result = await resolveCloneRepo("git@bitbucket-work:acme/app.git");
       expect(result).toEqual({
         ok: true,
@@ -224,7 +224,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       });
     });
 
-    test("bitbucket scp form over a genuine Server/DC-shaped dotted host is rejected", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucket scp form over a genuine Server/DC-shaped dotted host is rejected", async () => {
       const result = await resolveCloneRepo("git@bitbucket.mycompany.com:proj/repo.git");
       expect(result.ok).toBe(false);
       if (result.ok) return;
@@ -232,8 +232,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
     });
   });
 
-  describe("github https", () => {
-    test("github.com clones as-is", async () => {
+  describe.skipIf(AGETOR_WINDOWS_SKIP)("github https", () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("github.com clones as-is", async () => {
       const result = await resolveCloneRepo("https://github.com/foo/bar");
       expect(result).toEqual({
         ok: true,
@@ -249,7 +249,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       });
     });
 
-    test("www. and http:// are both normalized to the same canonical https url", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("www. and http:// are both normalized to the same canonical https url", async () => {
       for (const input of ["https://www.github.com/foo/bar", "http://github.com/foo/bar"]) {
         const result = await resolveCloneRepo(input);
         expect(result.ok).toBe(true);
@@ -259,7 +259,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       }
     });
 
-    test("an alias resolving to github.com is rewritten to github.com, rawHost stays the alias", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("an alias resolving to github.com is rewritten to github.com, rawHost stays the alias", async () => {
       const result = await resolveCloneRepo("https://github-work/foo/bar");
       expect(result.ok).toBe(true);
       if (!result.ok) return;
@@ -268,7 +268,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       expect(result.repo.authOrigin).toBe("https://github.com/");
     });
 
-    test("a dotted GHES host is rejected with the GHES message", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a dotted GHES host is rejected with the GHES message", async () => {
       const result = await resolveCloneRepo("https://github.mycompany.com/foo/bar");
       expect(result.ok).toBe(false);
       if (result.ok) return;
@@ -276,7 +276,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       expect(result.error).toContain("github.mycompany.com");
     });
 
-    test("a dotless unresolved alias gets the SSH-alias hint, not the GHES message", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a dotless unresolved alias gets the SSH-alias hint, not the GHES message", async () => {
       const result = await resolveCloneRepo("https://github-personal/foo/bar");
       expect(result.ok).toBe(false);
       if (result.ok) return;
@@ -284,7 +284,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       expect(result.error).toContain("git@github-personal:foo/bar.git");
     });
 
-    test("cloud port :443 is dropped, any other port is rejected", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("cloud port :443 is dropped, any other port is rejected", async () => {
       const ok = await resolveCloneRepo("https://github.com:443/foo/bar");
       expect(ok.ok).toBe(true);
       if (ok.ok) expect(ok.repo.cloneUrl).toBe("https://github.com/foo/bar.git");
@@ -295,8 +295,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
     });
   });
 
-  describe("gitlab https", () => {
-    test("gitlab.com clones as-is", async () => {
+  describe.skipIf(AGETOR_WINDOWS_SKIP)("gitlab https", () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("gitlab.com clones as-is", async () => {
       const result = await resolveCloneRepo("https://gitlab.com/foo/bar");
       expect(result).toEqual({
         ok: true,
@@ -312,7 +312,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       });
     });
 
-    test("nested groups are kept end to end (repo/fullPath/cloneUrl)", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("nested groups are kept end to end (repo/fullPath/cloneUrl)", async () => {
       const result = await resolveCloneRepo("https://gitlab.com/group/sub/project");
       expect(result.ok).toBe(true);
       if (!result.ok) return;
@@ -321,7 +321,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       expect(result.repo.cloneUrl).toBe("https://gitlab.com/group/sub/project.git");
     });
 
-    test("an alias resolving to gitlab.com behaves exactly like pasting gitlab.com", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("an alias resolving to gitlab.com behaves exactly like pasting gitlab.com", async () => {
       const result = await resolveCloneRepo("https://gitlab-cloud-alias/foo/bar");
       expect(result.ok).toBe(true);
       if (!result.ok) return;
@@ -330,7 +330,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       expect(result.repo.authOrigin).toBe("https://gitlab.com/");
     });
 
-    test("self-hosted https with a port keeps scheme/port, authOrigin scoped to host:port", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("self-hosted https with a port keeps scheme/port, authOrigin scoped to host:port", async () => {
       const result = await resolveCloneRepo("https://gitlab.internal.example.com:8443/group/proj");
       expect(result).toEqual({
         ok: true,
@@ -346,7 +346,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       });
     });
 
-    test("self-hosted plain http:// keeps http, authOrigin is null (never send a token over cleartext)", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("self-hosted plain http:// keeps http, authOrigin is null (never send a token over cleartext)", async () => {
       const result = await resolveCloneRepo("http://gitlab.internal.example.com/group/proj");
       expect(result.ok).toBe(true);
       if (!result.ok) return;
@@ -354,7 +354,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       expect(result.repo.authOrigin).toBeNull();
     });
 
-    test("an alias to a self-hosted instance: cloneUrl AND authOrigin use the resolved host, rawHost stays the alias", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("an alias to a self-hosted instance: cloneUrl AND authOrigin use the resolved host, rawHost stays the alias", async () => {
       const result = await resolveCloneRepo("https://gitlab-work/group/proj");
       expect(result.ok).toBe(true);
       if (!result.ok) return;
@@ -365,7 +365,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
 
     // Review finding #3: `ssh -G`'s resolved host used to be spliced into
     // `cloneUrl`/`authOrigin` with no validation at all.
-    test("a resolution that is itself malformed as a host (embeds a path/query) is rejected, never turned into a URL", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a resolution that is itself malformed as a host (embeds a path/query) is rejected, never turned into a URL", async () => {
       const result = await resolveCloneRepo("https://gitlab-evil/group/proj");
       expect(result.ok).toBe(false);
       if (result.ok) return;
@@ -375,7 +375,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       expect(result.error).not.toContain("://evil.example.com/x?tok=1");
     });
 
-    test("a gitlab-named alias resolving to github.com is rejected — never clones github.com under a GitLab credential origin", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a gitlab-named alias resolving to github.com is rejected — never clones github.com under a GitLab credential origin", async () => {
       const result = await resolveCloneRepo("https://gitlab-confused/group/proj");
       expect(result.ok).toBe(false);
       if (result.ok) return;
@@ -384,8 +384,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
     });
   });
 
-  describe("bitbucket https", () => {
-    test("bitbucket.org clones as-is", async () => {
+  describe.skipIf(AGETOR_WINDOWS_SKIP)("bitbucket https", () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucket.org clones as-is", async () => {
       const result = await resolveCloneRepo("https://bitbucket.org/foo/bar");
       expect(result).toEqual({
         ok: true,
@@ -401,21 +401,21 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
       });
     });
 
-    test("a Bitbucket Server /scm/ URL is rejected with the Server message", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a Bitbucket Server /scm/ URL is rejected with the Server message", async () => {
       const result = await resolveCloneRepo("https://bitbucket.mycompany.com/scm/proj/repo");
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toContain("Bitbucket Server / Data Center is not supported");
     });
 
-    test("a dotless alias over https gets the SSH-alias hint, not the Server message", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a dotless alias over https gets the SSH-alias hint, not the Server message", async () => {
       const result = await resolveCloneRepo("https://bitbucket-personal/foo/bar");
       expect(result.ok).toBe(false);
       if (result.ok) return;
       expect(result.error).toContain("looks like an SSH alias");
     });
 
-    test("cloud port :443 is dropped, any other port is rejected", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("cloud port :443 is dropped, any other port is rejected", async () => {
       const ok = await resolveCloneRepo("https://bitbucket.org:443/foo/bar");
       expect(ok.ok).toBe(true);
 
@@ -425,7 +425,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
     });
   });
 
-  test("an unsupported host is rejected with the supported-hosts hint", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unsupported host is rejected with the supported-hosts hint", async () => {
     const result = await resolveCloneRepo("https://git.example.com/foo/bar");
     expect(result.ok).toBe(false);
     if (result.ok) return;
@@ -441,7 +441,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
 describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthEnv", () => {
   const auth = { origin: "https://github.com/", header: "Authorization: Basic abc123" };
 
-  test("fresh env (no GIT_CONFIG_COUNT) appends at indices 0/1", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fresh env (no GIT_CONFIG_COUNT) appends at indices 0/1", async () => {
     const result = cloneAuthEnv({}, auth);
     expect(result).toEqual({
       GIT_CONFIG_COUNT: "2",
@@ -452,7 +452,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthEnv", () => {
     });
   });
 
-  test("a pre-existing GIT_CONFIG_COUNT=1 composes by appending at indices 1/2, COUNT becomes 3", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pre-existing GIT_CONFIG_COUNT=1 composes by appending at indices 1/2, COUNT becomes 3", async () => {
     const result = cloneAuthEnv({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "foo", GIT_CONFIG_VALUE_0: "bar" }, auth);
     expect(result).toEqual({
       GIT_CONFIG_COUNT: "3",
@@ -466,7 +466,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthEnv", () => {
     expect(result.GIT_CONFIG_KEY_0).toBeUndefined();
   });
 
-  test("a garbage or negative GIT_CONFIG_COUNT is treated as 0", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a garbage or negative GIT_CONFIG_COUNT is treated as 0", async () => {
     for (const bad of ["garbage", "-5", "", undefined]) {
       const result = cloneAuthEnv({ GIT_CONFIG_COUNT: bad }, auth);
       expect(result.GIT_CONFIG_COUNT).toBe("2");
@@ -474,7 +474,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthEnv", () => {
     }
   });
 
-  test("returns ONLY the five new keys — nothing from baseEnv leaks through", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns ONLY the five new keys — nothing from baseEnv leaks through", async () => {
     const result = cloneAuthEnv({ GIT_CONFIG_COUNT: "0", PATH: "/usr/bin", HOME: "/home/x" }, auth);
     expect(Object.keys(result).sort()).toEqual(
       ["GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_VALUE_1"].sort(),
@@ -500,7 +500,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("isAuthShapedCloneFailure", () => {
   ];
 
   for (const line of authShaped) {
-    test(`recognizes: ${line}`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`recognizes: ${line}`, async () => {
       expect(isAuthShapedCloneFailure(line)).toBe(true);
     });
   }
@@ -514,7 +514,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("isAuthShapedCloneFailure", () => {
   ];
 
   for (const line of notAuthShaped) {
-    test(`does not recognize: ${line}`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`does not recognize: ${line}`, async () => {
       expect(isAuthShapedCloneFailure(line)).toBe(false);
     });
   }
@@ -527,7 +527,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("isAuthShapedCloneFailure", () => {
 describe.skipIf(AGETOR_WINDOWS_SKIP)("explainCloneFailure", () => {
   const originalLine = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
 
-  test("auth-shaped + https + no token used yet: 'add a token' hint, original line kept first", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("auth-shaped + https + no token used yet: 'add a token' hint, original line kept first", async () => {
     const result = explainCloneFailure(originalLine, originalLine, {
       transport: "https",
       host: "github.com",
@@ -538,7 +538,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("explainCloneFailure", () => {
     expect(result).toContain("paste the SSH URL");
   });
 
-  test("auth-shaped + https + a token WAS tried: 'rejected or doesn't grant access' hint", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("auth-shaped + https + a token WAS tried: 'rejected or doesn't grant access' hint", async () => {
     const result = explainCloneFailure(originalLine, originalLine, {
       transport: "https",
       host: "github.com",
@@ -549,7 +549,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("explainCloneFailure", () => {
     expect(result).toContain("Settings → Git host tokens");
   });
 
-  test("auth-shaped + ssh: SSH-key hint regardless of usedToken (ssh never has a stored-token retry)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("auth-shaped + ssh: SSH-key hint regardless of usedToken (ssh never has a stored-token retry)", async () => {
     for (const usedToken of [true, false]) {
       const result = explainCloneFailure(originalLine, originalLine, {
         transport: "ssh",
@@ -562,41 +562,41 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("explainCloneFailure", () => {
     }
   });
 
-  test("a moved (301/302/307/308) response after a token attempt: 'repository has moved' hint", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a moved (301/302/307/308) response after a token attempt: 'repository has moved' hint", async () => {
     const line = "fatal: unable to access 'https://x/': The requested URL returned error: 301";
     const result = explainCloneFailure(line, line, { transport: "https", host: "x", usedToken: true });
     expect(result.startsWith(line)).toBe(true);
     expect(result).toContain("repository has moved");
   });
 
-  test("a moved response with NO token attempt is returned unchanged (nothing useful to add)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a moved response with NO token attempt is returned unchanged (nothing useful to add)", async () => {
     const line = "fatal: unable to access 'https://x/': The requested URL returned error: 301";
     const result = explainCloneFailure(line, line, { transport: "https", host: "x", usedToken: false });
     expect(result).toBe(line);
   });
 
-  test("host key verification failed: trust hint naming the host", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("host key verification failed: trust hint naming the host", async () => {
     const line = "Host key verification failed.";
     const result = explainCloneFailure(line, line, { transport: "ssh", host: "gitlab.com", usedToken: false });
     expect(result.startsWith(line)).toBe(true);
     expect(result).toContain('ssh -T git@gitlab.com');
   });
 
-  test("permission denied (publickey): key/agent hint", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("permission denied (publickey): key/agent hint", async () => {
     const line = "git@github.com: Permission denied (publickey).";
     const result = explainCloneFailure(line, line, { transport: "ssh", host: "github.com", usedToken: false });
     expect(result.startsWith(line)).toBe(true);
     expect(result).toContain("No SSH key was accepted");
   });
 
-  test("could not resolve host — ssh phrasing points at ~/.ssh/config", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("could not resolve host — ssh phrasing points at ~/.ssh/config", async () => {
     const line = "ssh: Could not resolve hostname gitlab-alias: nodename nor servname provided, or not known";
     const result = explainCloneFailure(line, line, { transport: "ssh", host: "gitlab-alias", usedToken: false });
     expect(result).toContain("didn't resolve");
     expect(result).toContain("~/.ssh/config");
   });
 
-  test("could not resolve host — https phrasing differs for a dotless (alias-shaped) host vs a dotted one", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("could not resolve host — https phrasing differs for a dotless (alias-shaped) host vs a dotted one", async () => {
     const dotlessLine = "fatal: unable to access 'https://x/': Could not resolve host: gitlab-alias";
     const dotless = explainCloneFailure(dotlessLine, dotlessLine, {
       transport: "https",
@@ -615,13 +615,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("explainCloneFailure", () => {
     expect(dotted).toContain("didn't resolve");
   });
 
-  test("an unrecognized line is returned completely unchanged", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unrecognized line is returned completely unchanged", async () => {
     const line = "fatal: some completely novel git error nobody mapped";
     expect(explainCloneFailure(line, line, { transport: "https", host: "x", usedToken: true })).toBe(line);
     expect(explainCloneFailure(line, line, { transport: "https", host: "x", usedToken: false })).toBe(line);
   });
 
-  test("never receives (and so can never leak) a token — the function signature carries no token field", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("never receives (and so can never leak) a token — the function signature carries no token field", async () => {
     // ctx is `{ transport; host; usedToken }` — usedToken is a boolean, not a
     // credential. Constructing every ctx shape above with a suspicious-looking
     // fake secret as `host` proves it only ever echoes host names, never a
@@ -635,7 +635,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("explainCloneFailure", () => {
     expect(result).not.toContain("glpat-");
   });
 
-  test("displayLine (not the full stderrText) leads the returned message", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("displayLine (not the full stderrText) leads the returned message", async () => {
     // stderrText carries the matching signal (auth-shaped), displayLine is a
     // DIFFERENT, shorter string that must be what actually leads the output —
     // proving the two params are genuinely independent, not just aliases of
@@ -712,31 +712,31 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pickCloneDisplayLine — real git-over-ssh
     "Please make sure you have the correct access rights\n" +
     "and the repository exists.";
 
-  test("connection refused: picks the ssh: line, not 'and the repository exists.'", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("connection refused: picks the ssh: line, not 'and the repository exists.'", async () => {
     const sanitized = sanitizeCloneStderr(CONNECTION_REFUSED_EPILOGUE);
     expect(pickCloneDisplayLine(sanitized)).toBe("ssh: connect to host 127.0.0.1 port 2: Connection refused");
   });
 
-  test("could not resolve hostname: picks the ssh: line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("could not resolve hostname: picks the ssh: line", async () => {
     const sanitized = sanitizeCloneStderr(COULD_NOT_RESOLVE_EPILOGUE);
     expect(pickCloneDisplayLine(sanitized)).toBe(
       "ssh: Could not resolve hostname nope-invalid-agetor-test.example: nodename nor servname provided, or not known",
     );
   });
 
-  test("host key verification failed: picks that line, not the generic fatal closer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("host key verification failed: picks that line, not the generic fatal closer", async () => {
     expect(pickCloneDisplayLine(HOST_KEY_EPILOGUE)).toBe("Host key verification failed.");
   });
 
-  test("permission denied (publickey): picks that line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("permission denied (publickey): picks that line", async () => {
     expect(pickCloneDisplayLine(PERMISSION_DENIED_EPILOGUE)).toBe("git@github.com: Permission denied (publickey).");
   });
 
-  test("GitHub 'ERROR: Repository not found.' over ssh: picks that line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("GitHub 'ERROR: Repository not found.' over ssh: picks that line", async () => {
     expect(pickCloneDisplayLine(GITHUB_REPO_NOT_FOUND_EPILOGUE)).toBe("ERROR: Repository not found.");
   });
 
-  test("the generic fatal line survives when nothing more specific is underneath it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the generic fatal line survives when nothing more specific is underneath it", async () => {
     const onlyGeneric =
       "Cloning into 'exist'...\n" +
       "fatal: Could not read from remote repository.\n" +
@@ -746,7 +746,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pickCloneDisplayLine — real git-over-ssh
     expect(pickCloneDisplayLine(onlyGeneric)).toBe("fatal: Could not read from remote repository.");
   });
 
-  test("end-to-end via explainCloneFailure: the ssh-key hint fires for the real host-key/publickey fixtures (dead-code fix)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("end-to-end via explainCloneFailure: the ssh-key hint fires for the real host-key/publickey fixtures (dead-code fix)", async () => {
     const hostKeyDisplay = pickCloneDisplayLine(HOST_KEY_EPILOGUE);
     const hostKeyResult = explainCloneFailure(HOST_KEY_EPILOGUE, hostKeyDisplay, {
       transport: "ssh",
@@ -766,7 +766,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pickCloneDisplayLine — real git-over-ssh
     expect(pkResult).not.toContain("and the repository exists");
   });
 
-  test("end-to-end: the connection-refused fixture is NOT auth-shaped and explainCloneFailure returns the display line unchanged", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("end-to-end: the connection-refused fixture is NOT auth-shaped and explainCloneFailure returns the display line unchanged", async () => {
     const sanitized = sanitizeCloneStderr(CONNECTION_REFUSED_EPILOGUE);
     const displayLine = pickCloneDisplayLine(sanitized);
     expect(isAuthShapedCloneFailure(sanitized)).toBe(false);
@@ -780,7 +780,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pickCloneDisplayLine — real git-over-ssh
 // ---------------------------------------------------------------------------
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("sanitizeCloneStderr", () => {
-  test("strips C0/C1 control characters (including a literal \\r a real ssh emits) and neutralizes ANSI escapes, keeps \\n/\\t", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("strips C0/C1 control characters (including a literal \\r a real ssh emits) and neutralizes ANSI escapes, keeps \\n/\\t", async () => {
     const withControlChars =
       "fatal: \x1b[31mAuthentication failed\x1b[0m for 'https://x/'\r\n\x07bell\x1b]0;evil-title\x07done\tindented";
     const sanitized = sanitizeCloneStderr(withControlChars);
@@ -790,12 +790,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sanitizeCloneStderr", () => {
     expect(sanitized).toContain("\t");
   });
 
-  test("caps an oversized single line to CLONE_STDERR_MAX_LINE_CHARS", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("caps an oversized single line to CLONE_STDERR_MAX_LINE_CHARS", async () => {
     const hugeLine = "x".repeat(5_000);
     expect(sanitizeCloneStderr(hugeLine).length).toBeLessThanOrEqual(500);
   });
 
-  test("caps the number of lines, keeping the TAIL", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("caps the number of lines, keeping the TAIL", async () => {
     const manyLines = Array.from({ length: 200 }, (_, i) => `line ${i}`).join("\n");
     const lines = sanitizeCloneStderr(manyLines).split("\n");
     expect(lines.length).toBe(50);
@@ -805,7 +805,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sanitizeCloneStderr", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("ReDoS linearity (review finding #2b)", () => {
-  test("isAuthShapedCloneFailure and explainCloneFailure stay well under 200ms on a 200KB adversarial single line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("isAuthShapedCloneFailure and explainCloneFailure stay well under 200ms on a 200KB adversarial single line", async () => {
     // Many repeated "repository " occurrences with NO "not found" anywhere —
     // the exact shape that made the old unbounded `/repository.*not
     // found/i` pattern quadratic: each occurrence's failed `.*` scan used to
@@ -877,7 +877,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCloneProgress", () => {
   ];
 
   for (const [record, expected] of cases) {
-    test(`recognizes: ${JSON.stringify(record)}`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`recognizes: ${JSON.stringify(record)}`, async () => {
       const result = parseCloneProgress(record);
       expect(result).not.toBeNull();
       expect(result!.phase).toBe(expected.phase as CloneProgress["phase"]);
@@ -889,7 +889,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCloneProgress", () => {
     });
   }
 
-  test("remote: Total … (git's one-off transfer summary) is NOT a progress record", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("remote: Total … (git's one-off transfer summary) is NOT a progress record", async () => {
     // Real capture: interleaved mid-stream between two `Receiving objects`
     // records on the SAME line in git's raw output (no `\r`/`\n` of its
     // own separating it from the previous record) — but by the time this
@@ -900,24 +900,24 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCloneProgress", () => {
     ).toBeNull();
   });
 
-  test("junk / unrecognized text is null", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("junk / unrecognized text is null", async () => {
     expect(parseCloneProgress("fatal: Authentication failed for 'https://x/'")).toBeNull();
     expect(parseCloneProgress("")).toBeNull();
     expect(parseCloneProgress("   ")).toBeNull();
     expect(parseCloneProgress("warning: redirecting to https://x/")).toBeNull();
   });
 
-  test("ANSI escape sequences are neutralized (control chars stripped) and the result still doesn't match — junk, not a crash", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("ANSI escape sequences are neutralized (control chars stripped) and the result still doesn't match — junk, not a crash", async () => {
     const withAnsi = "\x1b[31msome random colored text\x1b[0m";
     expect(parseCloneProgress(withAnsi)).toBeNull();
   });
 
-  test("an overlong JUNK line (no recognized prefix) is null, regardless of length", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an overlong JUNK line (no recognized prefix) is null, regardless of length", async () => {
     const overlong = "x".repeat(10_000);
     expect(parseCloneProgress(overlong)).toBeNull();
   });
 
-  test("an overlong but WELL-FORMED progress line (huge object counts, still anchored end-to-end) is recognized and its `line` is capped at 200 chars", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an overlong but WELL-FORMED progress line (huge object counts, still anchored end-to-end) is recognized and its `line` is capped at 200 chars", async () => {
     // Real git output is unbounded in the (a/b) object counts, not just the
     // percent digits — a huge repo can legitimately produce a long line
     // that still matches the anchored shape exactly (fix 6 below is about
@@ -940,7 +940,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCloneProgress", () => {
   // real suffix shapes (an optional `(a/b)` count, `Receiving objects`'s
   // throughput suffix, an optional `, done.`) makes the WHOLE record fall
   // through as non-progress instead.
-  test("fix 6: a percent-shaped line followed by trailing prose is NOT recognized as progress — it's junk to this function, so the caller can preserve it as error text", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fix 6: a percent-shaped line followed by trailing prose is NOT recognized as progress — it's junk to this function, so the caller can preserve it as error text", async () => {
     expect(parseCloneProgress("remote: Counting objects:  50% (1/2) error: repository is archived")).toBeNull();
     expect(parseCloneProgress("Receiving objects: 100% (2/2) fatal: unexpected disconnect")).toBeNull();
     expect(parseCloneProgress("remote: Enumerating objects: 5, done. error: repository is archived")).toBeNull();
@@ -953,7 +953,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCloneProgress", () => {
   // plus the anchoring together, not a from-scratch ReDoS probe the way
   // `isAuthShapedCloneFailure`'s own linearity test (over the FULL,
   // uncapped stderr text) has to be.
-  test("fix 6: a long adversarial tail after a valid percent/count prefix is rejected fast (capped before matching, then falls through as junk)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fix 6: a long adversarial tail after a valid percent/count prefix is rejected fast (capped before matching, then falls through as junk)", async () => {
     const adversarial = "Receiving objects:  50% (1/2)" + " error: repository is archived".repeat(10_000);
     expect(adversarial.length).toBeGreaterThan(200_000);
     const start = performance.now();
@@ -963,7 +963,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCloneProgress", () => {
     expect(elapsed).toBeLessThan(50);
   });
 
-  test("a malformed 4-digit percent capture clamps to 100 rather than overflowing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a malformed 4-digit percent capture clamps to 100 rather than overflowing", async () => {
     // `\d{1,3}` never captures more than 3 digits by construction, but a
     // pathological 3-digit value above 100 (git itself never emits one) must
     // still clamp rather than propagate a nonsensical percent.
@@ -998,7 +998,7 @@ function streamOfChunks(chunks: string[], delayMs = 0): ReadableStream<Uint8Arra
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
-  test("splits on both \\r and \\n, excludes progress records from the returned text, keeps non-progress lines", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("splits on both \\r and \\n, excludes progress records from the returned text, keeps non-progress lines", async () => {
     const text =
       "Cloning into 'x'...\r" +
       "remote: Counting objects:  50% (1/2)        \r" +
@@ -1014,7 +1014,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
     });
   });
 
-  test("a trailing record with no terminating \\r/\\n is still flushed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a trailing record with no terminating \\r/\\n is still flushed", async () => {
     const events: CloneProgress[] = [];
     const stderr = await readCloneStderrStream(
       streamOfChunks(["Receiving objects:  50% (1/2)"]),
@@ -1025,7 +1025,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
     expect(stderr).toBe("");
   });
 
-  test("a single record split across two chunks (no separator in between) is reassembled correctly", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a single record split across two chunks (no separator in between) is reassembled correctly", async () => {
     const events: CloneProgress[] = [];
     const stderr = await readCloneStderrStream(
       streamOfChunks(["Receiving objects:  5", "0% (1/2)\r"]),
@@ -1036,7 +1036,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
     expect(stderr).toBe("");
   });
 
-  test("a multi-byte UTF-8 character split across two chunks decodes correctly instead of producing replacement characters", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a multi-byte UTF-8 character split across two chunks decodes correctly instead of producing replacement characters", async () => {
     // "café" — the "é" is a 2-byte UTF-8 sequence; split the encoded bytes
     // so the second chunk starts mid-character.
     const encoded = new TextEncoder().encode("fatal: café is not a repository\n");
@@ -1058,7 +1058,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
     expect(stderr).toBe("fatal: café is not a repository");
   });
 
-  test("rate limiting: 1000 same-phase records fed in one synchronous chunk yield a bounded event count — the first (phase change) and the one 100% record always forward, everything else in between is dropped", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rate limiting: 1000 same-phase records fed in one synchronous chunk yield a bounded event count — the first (phase change) and the one 100% record always forward, everything else in between is dropped", async () => {
     // Deliberately fed as ONE chunk so the whole feed loop runs
     // synchronously with no `await` in between records — real elapsed time
     // across the loop is far under the 100ms window, so this is a
@@ -1084,7 +1084,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
     expect(events.some((e) => e.percent === 100)).toBe(true);
   });
 
-  test("rate limiting: a second same-phase record sent after the 100ms window elapses IS forwarded", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rate limiting: a second same-phase record sent after the 100ms window elapses IS forwarded", async () => {
     const events: CloneProgress[] = [];
     await readCloneStderrStream(
       streamOfChunks(["Receiving objects:  10% (1/10)\r", "Receiving objects:  20% (2/10)\r"], 150),
@@ -1095,7 +1095,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
     expect(events.map((e) => e.percent)).toEqual([10, 20]);
   });
 
-  test("the byte-read cap still applies: an oversized stream is drained without unbounded memory growth, and progress recorded before the cap still forwards", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the byte-read cap still applies: an oversized stream is drained without unbounded memory growth, and progress recorded before the cap still forwards", async () => {
     const events: CloneProgress[] = [];
     const chunkSize = 200_000;
     const chunks = [
@@ -1124,7 +1124,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
   // exact-repeat dedup close both bypass shapes.
   // ---------------------------------------------------------------------------
 
-  test("fix 1: a remote parked on ONE phase at 100% forever forwards it exactly once, not once per record (the exact-repeat dedup)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fix 1: a remote parked on ONE phase at 100% forever forwards it exactly once, not once per record (the exact-repeat dedup)", async () => {
     const events: CloneProgress[] = [];
     const flood = Array.from({ length: 5_000 }, () => "remote: Counting objects: 100% (2/2), done.").join("\r") + "\r";
     await readCloneStderrStream(streamOfChunks([flood]), (p) => events.push(p));
@@ -1132,7 +1132,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
     expect(events[0]).toEqual({ phase: "counting", percent: 100, line: "remote: Counting objects: 100% (2/2), done." });
   });
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "fix 1: a remote alternating between two DIFFERENT phases every record — each a phase change, each exempt from the time-based rate limit — is still bounded by CLONE_PROGRESS_MAX_EVENTS, and a trailing fatal line after the flood survives",
     async () => {
       const events: CloneProgress[] = [];
@@ -1160,7 +1160,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
     20_000,
   );
 
-  test("fix 1: a genuinely DIFFERENT percent on the same phase is never treated as a repeat (dedup is exact-match only, not phase-only)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fix 1: a genuinely DIFFERENT percent on the same phase is never treated as a repeat (dedup is exact-match only, not phase-only)", async () => {
     const events: CloneProgress[] = [];
     await readCloneStderrStream(
       streamOfChunks(
@@ -1185,7 +1185,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
   // just `parseCloneProgress` directly): a percent-shaped prefix followed by
   // real error prose must fall through to the returned error text instead
   // of being silently classified (and dropped) as progress.
-  test("fix 6: a percent-shaped record with trailing error prose is preserved in the returned error text, not swallowed as progress", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fix 6: a percent-shaped record with trailing error prose is preserved in the returned error text, not swallowed as progress", async () => {
     const events: CloneProgress[] = [];
     const stderr = await readCloneStderrStream(
       streamOfChunks(["remote: Counting objects: 50% (1/2) error: repository is archived\n"]),
@@ -1197,7 +1197,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
 
   // Review finding #7: `onProgress` is caller-supplied and must never be
   // able to abort stderr reading (or, transitively, the clone itself).
-  test("fix 7: a throwing onProgress callback never escapes readCloneStderrStream — reading completes and the rest of the text is still returned", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fix 7: a throwing onProgress callback never escapes readCloneStderrStream — reading completes and the rest of the text is still returned", async () => {
     const text = "Receiving objects:  50% (1/2)\r" + "fatal: boom\n";
     const stderr = await readCloneStderrStream(streamOfChunks([text]), () => {
       throw new Error("boom from a broken onProgress callback");
@@ -1216,7 +1216,7 @@ function decodeBasic(header: string): string {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthHeader", () => {
-  test("github: stored token becomes x-access-token:<tok>", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("github: stored token becomes x-access-token:<tok>", async () => {
     setGitHubToken("github.com", "gh-tok-1");
     const header = await cloneAuthHeader("github", "github.com");
     expect(header).not.toBeNull();
@@ -1224,7 +1224,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthHeader", () => {
     expect(decodeBasic(header!)).toBe("x-access-token:gh-tok-1");
   });
 
-  test("gitlab: stored token becomes oauth2:<tok>", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("gitlab: stored token becomes oauth2:<tok>", async () => {
     // gitlab.com is a CLOUD_HOSTS short-circuit in resolveForgeApiHost, so no
     // AGETOR_SSH_BIN stub is needed for this case.
     setGitHubToken("gitlab.com", "gl-tok-1");
@@ -1233,26 +1233,26 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthHeader", () => {
     expect(decodeBasic(header!)).toBe("oauth2:gl-tok-1");
   });
 
-  test("bitbucket: stored 'email:apitoken' becomes x-bitbucket-api-token-auth:<apitoken> (email never sent to git)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucket: stored 'email:apitoken' becomes x-bitbucket-api-token-auth:<apitoken> (email never sent to git)", async () => {
     setGitHubToken("bitbucket.org", "user@example.com:apitok123");
     const header = await cloneAuthHeader("bitbucket", "bitbucket.org");
     expect(header).not.toBeNull();
     expect(decodeBasic(header!)).toBe("x-bitbucket-api-token-auth:apitok123");
   });
 
-  test("bitbucket: a stored bare token (no colon) becomes x-token-auth:<tok>", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucket: a stored bare token (no colon) becomes x-token-auth:<tok>", async () => {
     setGitHubToken("bitbucket.org", "bare-access-tok");
     const header = await cloneAuthHeader("bitbucket", "bitbucket.org");
     expect(header).not.toBeNull();
     expect(decodeBasic(header!)).toBe("x-token-auth:bare-access-tok");
   });
 
-  test("bitbucket: null when nothing resolves (no store, no env — hermetic, no CLI tier to shadow)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucket: null when nothing resolves (no store, no env — hermetic, no CLI tier to shadow)", async () => {
     const header = await cloneAuthHeader("bitbucket", "bitbucket.org");
     expect(header).toBeNull();
   });
 
-  test("github: null when the store/env are empty and `gh` (last tier) is shadowed to fail", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("github: null when the store/env are empty and `gh` (last tier) is shadowed to fail", async () => {
     const shadowDir = mkdtempSync(path.join(tmpdir(), "agetor-clone-ghstub-"));
     writeFileSync(path.join(shadowDir, "gh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const originalPath = process.env.PATH;
@@ -1265,7 +1265,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthHeader", () => {
     }
   });
 
-  test("gitlab: null when the store/env are empty and `glab` (last tier) is shadowed to fail", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("gitlab: null when the store/env are empty and `glab` (last tier) is shadowed to fail", async () => {
     const shadowDir = mkdtempSync(path.join(tmpdir(), "agetor-clone-glabstub-"));
     writeFileSync(path.join(shadowDir, "glab"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     const originalPath = process.env.PATH;
@@ -1280,7 +1280,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthHeader", () => {
     }
   });
 
-  test("self-hosted GitLab host: only its OWN exact-host store entry is used — a gitlab.com entry + GITLAB_TOKEN env must not leak to it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("self-hosted GitLab host: only its OWN exact-host store entry is used — a gitlab.com entry + GITLAB_TOKEN env must not leak to it", async () => {
     process.env.AGETOR_SSH_BIN = writeAliasSshStub(); // identity fallback for an unmapped dotted host
     setGitHubToken("gitlab.com", "cloud-tok");
     process.env.GITLAB_TOKEN = "env-tok";
@@ -1308,7 +1308,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthHeader", () => {
 // ---------------------------------------------------------------------------
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("defaultCloneDest", () => {
-  test("lands directly under $HOME", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("lands directly under $HOME", async () => {
     expect(defaultCloneDest("bar")).toBe(path.join(homedir(), "bar"));
   });
 });
@@ -1344,7 +1344,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("clones into a fresh destination", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("clones into a fresh destination", async () => {
     const dest = path.join(dir, "fresh");
     const result = await cloneRepo(sourceRepo, dest);
     expect(result.ok).toBe(true);
@@ -1352,14 +1352,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     expect(existsSync(path.join(dest, ".git"))).toBe(true);
   });
 
-  test("creates missing parent directories", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("creates missing parent directories", async () => {
     const dest = path.join(dir, "deep", "nested", "clone");
     const result = await cloneRepo(sourceRepo, dest);
     expect(result.ok).toBe(true);
     expect(existsSync(path.join(dest, "README.md"))).toBe(true);
   });
 
-  test("refuses an existing non-empty destination", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("refuses an existing non-empty destination", async () => {
     const dest = path.join(dir, "occupied");
     mkdirSync(dest);
     writeFileSync(path.join(dest, "keep.txt"), "x");
@@ -1370,7 +1370,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     expect(existsSync(path.join(dest, "keep.txt"))).toBe(true);
   });
 
-  test("an existing but empty destination is fine", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an existing but empty destination is fine", async () => {
     const dest = path.join(dir, "empty-ok");
     mkdirSync(dest);
     const result = await cloneRepo(sourceRepo, dest);
@@ -1378,7 +1378,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     expect(existsSync(path.join(dest, "README.md"))).toBe(true);
   });
 
-  test("surfaces git's error on a bad source", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("surfaces git's error on a bad source", async () => {
     const dest = path.join(dir, "never-created");
     const result = await cloneRepo(path.join(dir, "no-such-repo"), dest);
     expect(result.ok).toBe(false);
@@ -1390,7 +1390,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
   // (docs/plans/clone-repository-all-providers.md §3 D4, §2 spike).
   // -------------------------------------------------------------------------
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "auth-retry integration: anonymous attempt fails, resolver called exactly once, retry succeeds, credential never persisted",
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "agetor-clone-cgi-ok-"));
@@ -1434,7 +1434,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     30_000,
   );
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "an anonymous SUCCESS (server not requiring auth) never calls the resolver",
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "agetor-clone-cgi-anon-"));
@@ -1458,7 +1458,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     30_000,
   );
 
-  test("a non-auth failure (bad local path) never calls the resolver and makes exactly one attempt", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a non-auth failure (bad local path) never calls the resolver and makes exactly one attempt", async () => {
     let authCalls = 0;
     const dest = path.join(dir, "bad-source-no-retry");
     const result = await cloneRepo(path.join(dir, "no-such-repo-at-all"), dest, {
@@ -1471,7 +1471,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     expect(authCalls).toBe(0);
   });
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "a wrong stored credential surfaces the rejected/doesn't-grant-access hint and never leaks either token",
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "agetor-clone-cgi-wrong-"));
@@ -1497,7 +1497,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     30_000,
   );
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "a resolver returning null surfaces attempt 1's failure with an add-a-token hint",
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "agetor-clone-cgi-nullres-"));
@@ -1520,7 +1520,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     30_000,
   );
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "a resolver that THROWS degrades to 'no credential available' the same way a null resolution does",
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "agetor-clone-cgi-throwres-"));
@@ -1545,7 +1545,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     30_000,
   );
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "redirect non-leak: a token attempt against a redirecting origin fails (followRedirects=false) and the target sees nothing",
     async () => {
       const targetRoot = mkdtempSync(path.join(tmpdir(), "agetor-clone-cgi-target-"));
@@ -1583,7 +1583,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
   // Timeout reporting (review finding #4).
   // -------------------------------------------------------------------------
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "sub-minute timeout budget: attempt 1 itself times out, message is formatted in seconds (not '0 minutes')",
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "agetor-clone-timeout-fmt-"));
@@ -1606,7 +1606,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     30_000,
   );
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "attempt 1 fails auth-shaped but too little of the shared budget remains for a retry: attempt 1's own error is reported, NOT a fabricated timeout",
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "agetor-clone-noretry-budget-"));
@@ -1681,7 +1681,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
   // assertion of, the injected value.
   // -------------------------------------------------------------------------
 
-  test("an already-configured GIT_SSH_COMMAND is preserved verbatim, never overridden with BatchMode", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an already-configured GIT_SSH_COMMAND is preserved verbatim, never overridden with BatchMode", async () => {
     const stubDir = mkdtempSync(path.join(tmpdir(), "agetor-clone-sshcmd-"));
     const marker = path.join(stubDir, "invoked");
     const stubScript = path.join(stubDir, "fake-ssh.sh");
@@ -1705,7 +1705,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     }
   }, 15_000);
 
-  test("a configured GIT_ASKPASS helper is never invoked — an empty GIT_ASKPASS disables the askpass lookup on every attempt", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a configured GIT_ASKPASS helper is never invoked — an empty GIT_ASKPASS disables the askpass lookup on every attempt", async () => {
     // `GIT_TERMINAL_PROMPT=0` alone only silences the tty prompt: git consults
     // `GIT_ASKPASS` / `core.askPass` / `SSH_ASKPASS` BEFORE the terminal, so an
     // inherited helper could pop a GUI dialog or block the daemon on the
@@ -1739,7 +1739,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
   // docs/plans/clone-repository-all-providers.md).
   // -------------------------------------------------------------------------
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "progress: a real file:// clone yields progress events in phase order (starting first, done last), never rate-limited into silence",
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "agetor-clone-progress-"));
@@ -1784,7 +1784,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     30_000,
   );
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "progress: a failing clone still gets a terminal `failed` event carrying the same error text as the returned result",
     async () => {
       const dest = path.join(dir, "progress-failed-clone");
@@ -1801,7 +1801,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     },
   );
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "cancel: killing the in-flight anonymous attempt returns { ok:false, cancelled:true }, cleans up a freshly-created destination, never calls the auth resolver, empties the registry, and a second cancel or an unknown id is a no-op",
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "agetor-clone-cancel-"));
@@ -1851,7 +1851,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     30_000,
   );
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "cancel: a pre-existing empty destination is kept (never removed), but its partial contents are cleaned back to empty",
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "agetor-clone-cancel-preexist-"));
@@ -1884,11 +1884,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     30_000,
   );
 
-  test("cancel: an unknown cloneId is always a no-op", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cancel: an unknown cloneId is always a no-op", async () => {
     expect(cancelClone("never-registered-anywhere")).toBe(false);
   });
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "cancel: calling cancelClone after a clone has already settled successfully is a no-op (the post-settle race)",
     async () => {
       const dest = path.join(dir, "cancel-after-settle");
@@ -1912,7 +1912,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
   // tests below exercise exactly those gaps, not just the "git child is
   // already running" case the earlier tests above already covered.
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "cancel (fix 2): calling cancelClone synchronously right after cloneRepo starts — before it has yielded even once — is still honored; the clone is announced before any process exists",
     async () => {
       // Force the GIT_SSH_COMMAND config-lookup probe in `runGitClone` to
@@ -1941,7 +1941,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     },
   );
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "cancel (fix 2): a cancellation that arrives while a slow opts.auth() is still resolving is honored — the token retry never spawns",
     async () => {
       const root = mkdtempSync(path.join(tmpdir(), "agetor-clone-cancel-during-auth-"));
@@ -1989,7 +1989,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     30_000,
   );
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "cancel (fix 2): cancelClone is true for an id cloneRepo has announced but not yet spawned a process for, false for an unknown id, and false once the clone has settled",
     async () => {
       expect(cancelClone("cancel-tri-state-unknown-id")).toBe(false);
@@ -2035,7 +2035,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
   // in-flight state at all — cancelling before attempt 1 ever spawns is the
   // only way to test "an old file survives" without also fighting git's own
   // up-front emptiness check.
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "cancel (fix 3, TOCTOU): a file dropped into a pre-existing dest right as `startedAt` is about to be captured survives cleanup",
     async () => {
       const cloneId = "cancel-toctou-id";
@@ -2073,7 +2073,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
     },
   );
 
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "cancel (fix 3): a dest this call created is left alone — never recursed into — if something replaces it with a symlink before cleanup runs",
     async () => {
       const cloneId = "cancel-symlink-guard-id";
@@ -2113,7 +2113,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
   // detached background process keeps this process's stderr pipe open a
   // little longer, widening the (normally sub-millisecond) real race into a
   // reliably hittable window.
-  test(
+  test.skipIf(AGETOR_WINDOWS_SKIP)(
     "cancel (fix 5): a cancelClone call that races in after git has already exited 0 never reports { ok:true, cancelled:true } together",
     async () => {
       const realGit = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();

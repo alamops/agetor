@@ -58,17 +58,17 @@ const sessions: string[] = [];
 const SECOND_CLAUDE = "claude-it-second";
 let restoreHarnesses: () => void = () => undefined;
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   server = startApiServer() as unknown as { stop: () => void };
   restoreHarnesses = snapshotHarnessState();
   harnesses.insert({ id: SECOND_CLAUDE, kind: "claude-code", label: "Claude (second account)" });
 });
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server.stop();
   restoreHarnesses();
   rmTestDataDir(DATA);
 });
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const p of phones.splice(0)) p.close();
   await gateway?.stop();
   gateway = null;
@@ -111,8 +111,8 @@ async function setup(level: RemoteLevel) {
 const alive = (name: string) => tmux("has-session", "-t", "=" + name).exitCode === 0;
 const seen = (phone: TestPhone, taskId: string) => phone.terminal.output(taskId);
 
-describe.skipIf(!TMUX && process.env.CI !== "true")("the phone terminal", () => {
-  test("a configure device with a signed attach reaches the session; the session is the same one the Mac has", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP || !TMUX && process.env.CI !== "true")("the phone terminal", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a configure device with a signed attach reaches the session; the session is the same one the Mac has", async () => {
     if (!TMUX) throw new Error("tmux is required in CI");
     const t = await setup("configure");
     await t.phone.terminal.attach(t.taskId, t.name);
@@ -125,14 +125,14 @@ describe.skipIf(!TMUX && process.env.CI !== "true")("the phone terminal", () => 
     expect(pane()).toContain("from-the-phone");
   }, 60_000);
 
-  test("an operate device is refused at the level, and nothing attaches", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an operate device is refused at the level, and nothing attaches", async () => {
     if (!TMUX) throw new Error("tmux is required in CI");
     const t = await setup("operate");
     await expect(t.phone.terminal.attach(t.taskId, t.name)).rejects.toThrow(/level/);
     expect((await (await fetch(`${BASE}/remote-access`, { headers: { authorization: `Bearer ${API_TOKEN}` } })).json() as { attachedTerminals: unknown[] }).attachedTerminals).toEqual([]);
   }, 60_000);
 
-  test("an attach signed by another key is refused", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an attach signed by another key is refused", async () => {
     if (!TMUX) throw new Error("tmux is required in CI");
     const t = await setup("configure");
     const { p256 } = await import("@noble/curves/nist.js");
@@ -142,7 +142,7 @@ describe.skipIf(!TMUX && process.env.CI !== "true")("the phone terminal", () => 
     expect(alive(t.name)).toBe(true);
   }, 60_000);
 
-  test("the Mac's Detach over HTTP ends the phone's terminal and the session survives", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the Mac's Detach over HTTP ends the phone's terminal and the session survives", async () => {
     if (!TMUX) throw new Error("tmux is required in CI");
     const t = await setup("configure");
     await t.phone.terminal.attach(t.taskId, t.name);
@@ -156,7 +156,7 @@ describe.skipIf(!TMUX && process.env.CI !== "true")("the phone terminal", () => 
     expect(alive(t.name)).toBe(true);
   }, 60_000);
 
-  test("revoking the device detaches its terminal, and the session survives", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("revoking the device detaches its terminal, and the session survives", async () => {
     if (!TMUX) throw new Error("tmux is required in CI");
     const t = await setup("configure");
     await t.phone.terminal.attach(t.taskId, t.name);
@@ -167,7 +167,7 @@ describe.skipIf(!TMUX && process.env.CI !== "true")("the phone terminal", () => 
     expect(alive(t.name)).toBe(true);
   }, 60_000);
 
-  test("S5: archiving the task detaches the phone's terminal first, with the reason task-archived", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S5: archiving the task detaches the phone's terminal first, with the reason task-archived", async () => {
     if (!TMUX) throw new Error("tmux is required in CI");
     const t = await setup("configure");
     await t.phone.terminal.attach(t.taskId, t.name);
@@ -185,7 +185,7 @@ describe.skipIf(!TMUX && process.env.CI !== "true")("the phone terminal", () => 
     expect(detach?.resultCode).toBe("task-archived");
   }, 60_000);
 
-  test("S5: deleting the task detaches the phone's terminal first, with the reason task-deleted", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S5: deleting the task detaches the phone's terminal first, with the reason task-deleted", async () => {
     if (!TMUX) throw new Error("tmux is required in CI");
     const t = await setup("configure");
     await t.phone.terminal.attach(t.taskId, t.name);
@@ -196,7 +196,7 @@ describe.skipIf(!TMUX && process.env.CI !== "true")("the phone terminal", () => 
     expect(gateway!.terminals?.attachedTerminals()).toEqual([]);
   }, 60_000);
 
-  test("S4: a task on a second account of a tmux kind offers its terminal like the built-in one: the challenge and the attach both pass", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S4: a task on a second account of a tmux kind offers its terminal like the built-in one: the challenge and the attach both pass", async () => {
     if (!TMUX) throw new Error("tmux is required in CI");
     const t = await setup("configure");
     tasks.update(t.taskId, { agent: SECOND_CLAUDE });
@@ -208,7 +208,7 @@ describe.skipIf(!TMUX && process.env.CI !== "true")("the phone terminal", () => 
     expect(gateway!.terminals?.attachedTerminals().map((a) => a.taskId)).toEqual([t.taskId]);
   }, 60_000);
 
-  test("a task with no tmux session (or a harness that has none) answers no-terminal", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task with no tmux session (or a harness that has none) answers no-terminal", async () => {
     if (!TMUX) throw new Error("tmux is required in CI");
     const t = await setup("configure");
     tmux("kill-session", "-t", "=" + t.name);
@@ -219,7 +219,7 @@ describe.skipIf(!TMUX && process.env.CI !== "true")("the phone terminal", () => 
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("tmux availability", () => {
-  test("tmux is present, or this suite said so loudly (and fails under CI=true)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("tmux is present, or this suite said so loudly (and fails under CI=true)", () => {
     if (!TMUX) {
       if (process.env.CI === "true") throw new Error("tmux is required in CI (brew install tmux, or bun run vendor:tmux)");
       console.warn("SKIPPED LOUDLY: tmux not found, the phone terminal integration tests did not run");

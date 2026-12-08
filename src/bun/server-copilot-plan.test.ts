@@ -47,7 +47,7 @@ let harnesses: typeof import("./db.ts").harnesses;
 let upsertDetectedPlan: typeof import("./task-plans.ts").upsertDetectedPlan;
 const scratchDirs: string[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ createTask, startTask } = await import("./orchestrator.ts"));
   ({ tasks, runs, db, harnesses } = await import("./db.ts"));
   ({ upsertDetectedPlan } = await import("./task-plans.ts"));
@@ -57,7 +57,7 @@ beforeAll(async () => {
   token = API_TOKEN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
   rmTestDataDir(DATA_DIR);
   rmTestDataDir(STUB_DIR);

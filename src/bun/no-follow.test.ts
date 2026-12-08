@@ -19,7 +19,7 @@ import {
 import { withDisclaimOn } from "./test-disclaim-on.ts";
 
 const dir = mkdtempSync(path.join(tmpdir(), "agetor-no-follow-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a regular file reads normally; a symlink at the final component is refused with ELOOP", () => {
   const real = path.join(dir, "real.txt");
@@ -48,7 +48,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a missing file throws ENOENT like readFileSync
   expect(() => readTextNoFollow(path.join(dir, "missing"))).toThrow(expect.objectContaining({ code: "ENOENT" }));
 });
 
-test.skipIf(process.platform === "win32")("a named pipe is refused at once instead of blocking the thread", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP || process.platform === "win32")("a named pipe is refused at once instead of blocking the thread", () => {
   const fifo = path.join(dir, "fifo.jsonl");
   expect(spawnSync("/usr/bin/mkfifo", [fifo]).status).toBe(0);
   const started = Date.now();
@@ -69,7 +69,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a file over maxBytes is refused with EFBIG; wi
 // the hang matters there (Agetor's identity isn't at stake), so a symlink is
 // followed, but a FIFO or a directory is refused at once.
 describe.skipIf(AGETOR_WINDOWS_SKIP)("readTextNonBlocking", () => {
-  test("reads a regular file, and follows a symlink at the final component", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reads a regular file, and follows a symlink at the final component", () => {
     const real = path.join(dir, "nb-real.txt");
     writeFileSync(real, "héllo\n");
     const link = path.join(dir, "nb-link.txt");
@@ -78,7 +78,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readTextNonBlocking", () => {
     expect(readTextNonBlocking(link)).toBe("héllo\n");
   });
 
-  test.skipIf(process.platform === "win32")("a named pipe, or a symlink to one, is refused at once", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP || process.platform === "win32")("a named pipe, or a symlink to one, is refused at once", () => {
     const fifo = path.join(dir, "nb-fifo.json");
     expect(spawnSync("/usr/bin/mkfifo", [fifo]).status).toBe(0);
     const link = path.join(dir, "nb-fifo-link.json");
@@ -90,7 +90,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readTextNonBlocking", () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
-  test("a directory is refused with EINVAL; a missing file throws ENOENT", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a directory is refused with EINVAL; a missing file throws ENOENT", () => {
     const sub = path.join(dir, "nb-dir");
     mkdirSync(sub);
     expect(() => readTextNonBlocking(sub)).toThrow(expect.objectContaining({ code: "EINVAL" }));
@@ -99,7 +99,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readTextNonBlocking", () => {
     );
   });
 
-  test("maxBytes: at the limit reads, one byte over is EFBIG", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("maxBytes: at the limit reads, one byte over is EFBIG", () => {
     const f = path.join(dir, "nb-sized.txt");
     writeFileSync(f, "y".repeat(64));
     expect(readTextNonBlocking(f, { maxBytes: 64 })).toHaveLength(64);
@@ -138,13 +138,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readAccountFileText", () => {
   const link = path.join(acct, "link.json");
   symlinkSync(real, link);
 
-  test("with the switch off a user's own symlinked dotfile still reads", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with the switch off a user's own symlinked dotfile still reads", () => {
     expect(disclaimEnabled()).toBe(false);
     expect(readAccountFileText(real, 1024)).toBe('{"a":1}');
     expect(readAccountFileText(link, 1024)).toBe('{"a":1}');
   });
 
-  test.skipIf(process.platform !== "darwin")("while disclaiming a symlinked file is refused with ELOOP", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP || process.platform !== "darwin")("while disclaiming a symlinked file is refused with ELOOP", async () => {
     await withDisclaimOn(() => {
       expect(disclaimEnabled()).toBe(true);
       expect(readAccountFileText(real, 1024)).toBe('{"a":1}');
@@ -152,7 +152,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readAccountFileText", () => {
     });
   });
 
-  test("a named pipe is refused at once in both modes; a file over maxBytes is refused", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a named pipe is refused at once in both modes; a file over maxBytes is refused", async () => {
     const fifo = path.join(acct, "fifo.json");
     expect(spawnSync("/usr/bin/mkfifo", [fifo]).status).toBe(0);
     const started = Date.now();

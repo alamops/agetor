@@ -25,7 +25,7 @@ let manager: SessionManager | null = null;
 const phones: TestPhone[] = [];
 const unregister: Array<() => void> = [];
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   for (const u of unregister.splice(0)) u();
   for (const p of phones.splice(0)) p.close();
   manager?.stop();
@@ -119,7 +119,7 @@ async function rig(opts: { level?: RemoteLevel; deps?: Partial<SessionManagerDep
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("a session opens", () => {
-  test("handshake, binding, then a hello with the device's level, the routes it may call, the audit head, the clock and the Mac's name", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("handshake, binding, then a hello with the device's level, the routes it may call, the audit head, the clock and the Mac's name", async () => {
     const r = await rig({ level: "operate" });
     const t0 = Date.now();
     const hello = await r.connect();
@@ -131,13 +131,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a session opens", () => {
     expect(helper!.dhCalls).toBe(1);
   });
 
-  test("an observe device is told only the routes it can call", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an observe device is told only the routes it can call", async () => {
     const r = await rig({ level: "observe" });
     const hello = await r.connect();
     expect((hello.routes as Array<{ route: string }>).map((x) => x.route)).toEqual(["/tasks"]);
   });
 
-  test("a device that is not trusted gets no answer at all (and no Diffie-Hellman is spent)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a device that is not trusted gets no answer at all (and no Diffie-Hellman is spent)", async () => {
     const r = await rig();
     r.setTrusted(false);
     await expect(r.phone.connect({ corePub: r.corePub, deviceId: r.deviceId, linkSecret: r.linkSecret })).rejects.toThrow();
@@ -146,7 +146,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a session opens", () => {
     expect(r.manager.activeSessions()).toEqual([]);
   });
 
-  test("a binding signed by another key ends the session and is audited; no hello", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a binding signed by another key ends the session and is audited; no hello", async () => {
     const r = await rig();
     await expect(r.connect({ bindingSecret: new TestPhone({ relayUrl: relay!.url }).sessionSecret })).rejects.toThrow();
     expect(r.manager.activeSessions()).toEqual([]);
@@ -154,7 +154,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a session opens", () => {
     expect(r.audit.some((a) => a.action === "session-open")).toBe(false);
   });
 
-  test("a binding that arrives after the deadline finds the session gone (the deadline is 10 s; scaled to 1 ms here)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a binding that arrives after the deadline finds the session gone (the deadline is 10 s; scaled to 1 ms here)", async () => {
     const r = await rig({ deps: { limits: { bindingMs: 1 } } });
     await expect(r.connect()).rejects.toThrow();
     expect(r.manager.activeSessions()).toEqual([]);
@@ -163,7 +163,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a session opens", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("a session that ends while its binding is still being recorded", () => {
-  test("no hello, no intervals, no touch and no open callback: nothing is armed on a dead session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no hello, no intervals, no touch and no open callback: nothing is armed on a dead session", async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((res) => void (release = res));
     let eventStarted = false;
@@ -201,7 +201,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a session that ends while its binding is s
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the transport fails closed (invariants 13 and 14)", () => {
   for (const [what, tamper] of [["a flipped bit", { flipBit: true }], ["a replayed frame", { replay: true }], ["reordered frames", { reorder: true }]] as const) {
-    test(`${what} ends the session`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`${what} ends the session`, async () => {
       const r = await rig();
       await r.connect();
       await r.phone.sendMessage("unsubscribe", { sub: "a" });
@@ -214,7 +214,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the transport fails closed (invariants 13 
     });
   }
 
-  test("a frame over 64 KB ends the session before it is decrypted", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a frame over 64 KB ends the session before it is decrypted", async () => {
     const r = await rig();
     await r.connect();
     const d = { mailbox: new Uint8Array(16), tag: new Uint8Array(8), payload: new Uint8Array(70_000), seq: 1n };
@@ -224,7 +224,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the transport fails closed (invariants 13 
     expect(r.audit.some((a) => a.action === "session-close" && a.fields.resultCode === "oversize-frame")).toBe(true);
   });
 
-  test("a frame of an ended session is dropped without being decrypted", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a frame of an ended session is dropped without being decrypted", async () => {
     const r = await rig();
     await r.connect();
     const tag = r.phone["tag" as keyof TestPhone] as unknown as Uint8Array;
@@ -233,7 +233,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the transport fails closed (invariants 13 
     expect(r.manager.isStaleTag(r.deviceId, new Uint8Array(8))).toBe(false);
   });
 
-  test("a new handshake from the same device replaces its session, and the old one is closed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a new handshake from the same device replaces its session, and the old one is closed", async () => {
     const r = await rig();
     await r.connect();
     const first = r.manager.channelFor(r.deviceId)!;
@@ -246,7 +246,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the transport fails closed (invariants 13 
     expect(r.ended.length).toBeGreaterThanOrEqual(1);
   });
 
-  test("handshakes pass the six-a-minute bucket: the seventh is refused", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("handshakes pass the six-a-minute bucket: the seventh is refused", async () => {
     const r = await rig();
     for (let i = 0; i < 6; i++) await r.phone.connect({ corePub: r.corePub, deviceId: r.deviceId, linkSecret: r.linkSecret });
     await expect(r.phone.connect({ corePub: r.corePub, deviceId: r.deviceId, linkSecret: r.linkSecret })).rejects.toThrow();
@@ -255,7 +255,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the transport fails closed (invariants 13 
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("dispatch", () => {
-  test("a registered op receives the strictly parsed body and the channel", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a registered op receives the strictly parsed body and the channel", async () => {
     const r = await rig();
     const seen: Array<{ ch: PhoneChannel; body: unknown }> = [];
     unregister.push(registerSessionOp("subscribe-global", async (ch, body) => void seen.push({ ch, body })));
@@ -266,7 +266,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("dispatch", () => {
     expect(seen[0]!.ch.principal).toMatchObject({ deviceId: r.deviceId, level: "respond", deviceName: "Ana's iPhone" });
   });
 
-  test("an op nobody registered is answered with an error, and the session lives on", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an op nobody registered is answered with an error, and the session lives on", async () => {
     const r = await rig();
     await r.connect();
     await r.phone.subscribeGlobal("g1");
@@ -275,7 +275,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("dispatch", () => {
     expect(r.manager.activeSessions()).toHaveLength(1);
   });
 
-  test("a message that fails its schema is refused with an error and never reaches a handler", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a message that fails its schema is refused with an error and never reaches a handler", async () => {
     const r = await rig();
     let called = 0;
     unregister.push(registerSessionOp("subscribe-global", async () => void called++));
@@ -287,7 +287,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("dispatch", () => {
     expect(r.manager.activeSessions()).toHaveLength(1);
   });
 
-  test("a phone sending a core-to-phone message, or `binding` twice, gets unknown-op", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a phone sending a core-to-phone message, or `binding` twice, gets unknown-op", async () => {
     const r = await rig();
     await r.connect();
     await r.phone.sendRaw("hello", {});
@@ -296,7 +296,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("dispatch", () => {
     expect((await r.phone.next<{ code: string }>("error")).code).toBe("unknown-op");
   });
 
-  test("a handler that throws is an internal error to the phone, not a crash", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a handler that throws is an internal error to the phone, not a crash", async () => {
     const r = await rig();
     unregister.push(registerSessionOp("subscribe-global", async () => { throw new Error("secret detail"); }));
     await r.connect();
@@ -308,7 +308,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("dispatch", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("S1/S2: a slow op does not hold the frames behind it, and a redelivered frame is not a replay", () => {
-  test("S1: an op that has not finished does not delay the next frame of the same session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S1: an op that has not finished does not delay the next frame of the same session", async () => {
     const r = await rig();
     let release: () => void = () => undefined;
     const gate = new Promise<void>((res) => void (release = res));
@@ -327,7 +327,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("S1/S2: a slow op does not hold the frames 
     release();
   });
 
-  test("S2: the same relay frame delivered twice is dropped, and the session lives on", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S2: the same relay frame delivered twice is dropped, and the session lives on", async () => {
     const r = await rig();
     const seen: string[] = [];
     unregister.push(registerSessionOp("subscribe-global", async (_ch, body) => void seen.push((body as { sub: string }).sub)));
@@ -348,7 +348,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("S1/S2: a slow op does not hold the frames 
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the in-flight cap", () => {
-  test("an op past MAX_INFLIGHT_OPS is refused as busy and audited, never run; once the held ops finish the session takes ops again", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an op past MAX_INFLIGHT_OPS is refused as busy and audited, never run; once the held ops finish the session takes ops again", async () => {
     const r = await rig();
     let release: () => void = () => undefined;
     const gate = new Promise<void>((res) => void (release = res));
@@ -381,7 +381,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the in-flight cap", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("R5-S2: removals past the in-flight cap", () => {
-  test("with the cap full, a removal (an unsubscribe here) still runs; a non-removal is still refused busy", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with the cap full, a removal (an unsubscribe here) still runs; a non-removal is still refused busy", async () => {
     const r = await rig({ deps: { isRemoval: (type) => type === "unsubscribe" } });
     expect(REMOVAL_HEADROOM_OPS).toBeGreaterThan(0);
     let release: () => void = () => undefined;
@@ -413,7 +413,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("R5-S2: removals past the in-flight cap", (
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("R5-S3: an op already dispatched when its session ends", () => {
-  test("an ordered op waiting behind a slow one never runs once the session has ended", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an ordered op waiting behind a slow one never runs once the session has ended", async () => {
     const r = await rig();
     let release: () => void = () => undefined;
     const gate = new Promise<void>((res) => void (release = res));
@@ -444,7 +444,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("R5-S3: an op already dispatched when its s
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("R2: a redelivered handshake frame, and ordered terminal ops", () => {
-  test("R2-S1: the handshake frame delivered again after the session opened is dropped, and the session lives on", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("R2-S1: the handshake frame delivered again after the session opened is dropped, and the session lives on", async () => {
     const r = await rig();
     const seen: string[] = [];
     unregister.push(registerSessionOp("subscribe-global", async (_ch, body) => void seen.push((body as { sub: string }).sub)));
@@ -463,7 +463,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("R2: a redelivered handshake frame, and ord
     expect(r.manager.activeSessions()).toHaveLength(1);
   });
 
-  test("R2-S2: terminal ops of one session run one at a time, in arrival order, while other ops stay concurrent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("R2-S2: terminal ops of one session run one at a time, in arrival order, while other ops stay concurrent", async () => {
     const r = await rig();
     let release: () => void = () => undefined;
     const gate = new Promise<void>((res) => void (release = res));
@@ -490,7 +490,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("R2: a redelivered handshake frame, and ord
     expect(order).toEqual(["resize-100-start", "sub-x", "resize-100-end", "detach"]);
   });
 
-  test("R2-S2: a listener added to a session that already ended is told at once, so what it set up is torn down", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("R2-S2: a listener added to a session that already ended is told at once, so what it set up is torn down", async () => {
     const r = await rig();
     await r.connect();
     const ch = r.manager.channelFor(r.deviceId)!;
@@ -502,7 +502,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("R2: a redelivered handshake frame, and ord
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("sending", () => {
-  test("a channel sends chunked, padded messages the phone reassembles (a 300 KB response)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a channel sends chunked, padded messages the phone reassembles (a 300 KB response)", async () => {
     const r = await rig();
     await r.connect();
     const ch = r.manager.channelFor(r.deviceId)!;
@@ -511,7 +511,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sending", () => {
     expect(res.body.length).toBe(300_000);
   });
 
-  test("messages keep their order", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("messages keep their order", async () => {
     const r = await rig();
     await r.connect();
     const ch = r.manager.channelFor(r.deviceId)!;
@@ -521,7 +521,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sending", () => {
     expect(ids).toEqual(Array.from({ length: 20 }, (_, i) => `m${i}`));
   });
 
-  test("a short control message queued behind a bulk one never overtakes it (the ciphertexts are one ordered stream)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a short control message queued behind a bulk one never overtakes it (the ciphertexts are one ordered stream)", async () => {
     const r = await rig();
     await r.connect();
     const ch = r.manager.channelFor(r.deviceId)!;
@@ -534,14 +534,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sending", () => {
     expect(r.phone.ended).toBe(false);
   });
 
-  test("a message the core's own schema refuses throws (a bug, never sent)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a message the core's own schema refuses throws (a bug, never sent)", async () => {
     const r = await rig();
     await r.connect();
     const ch = r.manager.channelFor(r.deviceId)!;
     expect(() => ch.send("response", { nope: true })).toThrow();
   });
 
-  test("queuedBytes reflects what is waiting, and drops to zero once sent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("queuedBytes reflects what is waiting, and drops to zero once sent", async () => {
     const r = await rig();
     await r.connect();
     const ch = r.manager.channelFor(r.deviceId)!;
@@ -553,7 +553,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sending", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("rekey", () => {
-  test("after the message budget both directions keep working (core → phone and phone → core)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("after the message budget both directions keep working (core → phone and phone → core)", async () => {
     const r = await rig({ deps: { limits: { rekeyMessages: 4 } } });
     const got: string[] = [];
     unregister.push(registerSessionOp("unsubscribe", async (_ch, body) => void got.push((body as { sub: string }).sub)));
@@ -568,7 +568,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("rekey", () => {
     expect(r.manager.activeSessions()).toHaveLength(1);
   });
 
-  test("on the time interval too", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("on the time interval too", async () => {
     const r = await rig({ deps: { limits: { rekeyMs: 60 } } });
     await r.connect();
     const ch = r.manager.channelFor(r.deviceId)!;
@@ -581,7 +581,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("rekey", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("lifetimes and the kill switches", () => {
-  test("15 idle minutes (scaled down) end it; activity keeps it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("15 idle minutes (scaled down) end it; activity keeps it", async () => {
     // The session's clock is the test's: wall-clock gaps under load can neither end it early nor keep it alive.
     let t = Date.now();
     let ticks = 0;
@@ -606,14 +606,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("lifetimes and the kill switches", () => {
     expect(r.audit.some((a) => a.action === "session-close" && a.fields.resultCode === "idle")).toBe(true);
   });
 
-  test("12 hours (scaled down) is the ceiling", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("12 hours (scaled down) is the ceiling", async () => {
     const r = await rig({ deps: { limits: { maxMs: 300, idleMs: 60_000 } } });
     await r.connect();
     await until(() => r.manager.activeSessions().length === 0, 3000);
     expect(r.audit.some((a) => a.fields.resultCode === "max-lifetime")).toBe(true);
   });
 
-  test("endDeviceSessions closes within a second and audits session-close; the phone sees the session end", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("endDeviceSessions closes within a second and audits session-close; the phone sees the session end", async () => {
     const r = await rig();
     await r.connect();
     const t0 = Date.now();
@@ -624,14 +624,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("lifetimes and the kill switches", () => {
     expect(r.ended).toHaveLength(1);
   });
 
-  test("endAllSessions ends every device's session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("endAllSessions ends every device's session", async () => {
     const r = await rig();
     await r.connect();
     r.manager.endAllSessions("remote-off");
     expect(r.manager.activeSessions()).toEqual([]);
   });
 
-  test("closing listeners run once, with the reason, and a throwing one does not stop the others", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("closing listeners run once, with the reason, and a throwing one does not stop the others", async () => {
     const r = await rig();
     await r.connect();
     const ch = r.manager.channelFor(r.deviceId)!;
@@ -643,7 +643,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("lifetimes and the kill switches", () => {
     expect(reasons).toEqual(["why"]);
   });
 
-  test("peer presence is reported to the channel", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("peer presence is reported to the channel", async () => {
     const r = await rig();
     await r.connect();
     const ch = r.manager.channelFor(r.deviceId)!;

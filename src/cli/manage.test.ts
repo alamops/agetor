@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { mkdtempSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,7 +31,7 @@ async function withClient(
   }
 }
 
-test("projects add/list/remove round-trip + listBranches returns BranchInfo[]", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("projects add/list/remove round-trip + listBranches returns BranchInfo[]", async () => {
   await withClient(4496, async (client) => {
     const repo = mkdtempSync(path.join(tmpdir(), "agetor-repo-"));
     Bun.spawnSync(["git", "init", "-q", repo]);
@@ -54,7 +59,7 @@ test("projects add/list/remove round-trip + listBranches returns BranchInfo[]", 
   });
 }, 30_000);
 
-test("harness create/patch/enable/disable/delete + guard paths + {harnesses,statuses} shape", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("harness create/patch/enable/disable/delete + guard paths + {harnesses,statuses} shape", async () => {
   await withClient(4497, async (client) => {
     const listed = await client.listHarnesses();
     expect(Array.isArray(listed.harnesses)).toBe(true);
@@ -95,7 +100,7 @@ test("harness create/patch/enable/disable/delete + guard paths + {harnesses,stat
   });
 }, 30_000);
 
-test("preferences round-trip (get / set) via the client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("preferences round-trip (get / set) via the client", async () => {
   await withClient(4500, async (client) => {
     expect(await client.getPreferences()).toEqual({});
     await client.setPreference("defaultHarness", "claude-code");
@@ -106,14 +111,14 @@ test("preferences round-trip (get / set) via the client", async () => {
   });
 }, 30_000);
 
-test("cmdConfig sets a preference via the command (set path)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdConfig sets a preference via the command (set path)", async () => {
   await withClient(4532, async (client, dir) => {
     await cmdConfig(["mykey", "my value"], { json: true, plain: true, noDaemon: false, dataDir: dir });
     expect((await client.getPreferences()).mykey).toBe("my value");
   });
 }, 30_000);
 
-test("cmdConfig on archivedHistoryRetentionDays: an off-word is stored as off, garbage fails with the core's message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdConfig on archivedHistoryRetentionDays: an off-word is stored as off, garbage fails with the core's message", async () => {
   await withClient(4539, async (client, dir) => {
     const flags = { json: true, plain: true, noDaemon: false, dataDir: dir };
     await cmdConfig(["archivedHistoryRetentionDays", "0"], flags);
@@ -126,7 +131,7 @@ test("cmdConfig on archivedHistoryRetentionDays: an off-word is stored as off, g
   });
 }, 30_000);
 
-test("agentDiscovery returns { commands, extensions } arrays", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("agentDiscovery returns { commands, extensions } arrays", async () => {
   await withClient(4533, async (client) => {
     const repo = mkdtempSync(path.join(tmpdir(), "agetor-disc-"));
     const res = await client.agentDiscovery("claude-code", repo, null);
@@ -136,7 +141,7 @@ test("agentDiscovery returns { commands, extensions } arrays", async () => {
   });
 }, 30_000);
 
-test("agentModels returns discovered model ids per kind", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("agentModels returns discovered model ids per kind", async () => {
   await withClient(4535, async (client) => {
     const models = await client.agentModels();
     expect(Array.isArray(models["claude-code"])).toBe(true);
@@ -151,7 +156,7 @@ test("agentModels returns discovered model ids per kind", async () => {
   });
 }, 30_000);
 
-test("harnessModels returns { ready, byHarness } keyed by enabled harness id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("harnessModels returns { ready, byHarness } keyed by enabled harness id", async () => {
   await withClient(4536, async (client) => {
     const res = await client.harnessModels();
     expect(typeof res.ready).toBe("boolean");
@@ -165,7 +170,7 @@ test("harnessModels returns { ready, byHarness } keyed by enabled harness id", a
   });
 }, 30_000);
 
-test("rebuildEvents 404s for an unknown run id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("rebuildEvents 404s for an unknown run id", async () => {
   await withClient(4534, async (client) => {
     let err: unknown;
     try {
@@ -178,7 +183,7 @@ test("rebuildEvents 404s for an unknown run id", async () => {
   });
 }, 30_000);
 
-test("harness shell-env resolves the harness env (CLAUDE_CONFIG_DIR + custom env)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("harness shell-env resolves the harness env (CLAUDE_CONFIG_DIR + custom env)", async () => {
   await withClient(4499, async (client) => {
     const home = mkdtempSync(path.join(tmpdir(), "agetor-hcfg-"));
     await client.createHarness({ id: "envalias", kind: "claude-code", label: "Env", home, env: { FOO: "bar" } });
@@ -192,7 +197,7 @@ test("harness shell-env resolves the harness env (CLAUDE_CONFIG_DIR + custom env
   });
 }, 30_000);
 
-test("getGitStatus reports uncommitted changes via { hasChanges }", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitStatus reports uncommitted changes via { hasChanges }", async () => {
   await withClient(4498, async (client) => {
     const repo = mkdtempSync(path.join(tmpdir(), "agetor-gs-"));
     Bun.spawnSync(["git", "init", "-q", repo]);
@@ -230,7 +235,7 @@ test("getGitStatus reports uncommitted changes via { hasChanges }", async () => 
   });
 }, 30_000);
 
-test("getGitStatus: ignored short-circuit for a non-git workdir", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitStatus: ignored short-circuit for a non-git workdir", async () => {
   await withClient(4536, async (client) => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-gs-nogit-"));
 
@@ -247,7 +252,7 @@ test("getGitStatus: ignored short-circuit for a non-git workdir", async () => {
   });
 }, 30_000);
 
-test("getGitStatus: ahead reflects commits made after a pinned baseRef", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitStatus: ahead reflects commits made after a pinned baseRef", async () => {
   await withClient(4537, async (client) => {
     const repo = mkdtempSync(path.join(tmpdir(), "agetor-gs-ahead-"));
     Bun.spawnSync(["git", "init", "-q", repo]);
@@ -285,7 +290,7 @@ test("getGitStatus: ahead reflects commits made after a pinned baseRef", async (
   });
 }, 30_000);
 
-test("cmdEdit: the server's 'bound to agent' 409 is reworded to 'profile' at the CLI boundary", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdEdit: the server's 'bound to agent' 409 is reworded to 'profile' at the CLI boundary", async () => {
   await withClient(4538, async (client, dir) => {
     const workdir = mkdtempSync(path.join(tmpdir(), "agetor-mg-profile-"));
 
@@ -340,7 +345,7 @@ test("cmdEdit: the server's 'bound to agent' 409 is reworded to 'profile' at the
 // docs/plans/fx-0.0.14-and-cursor-updates.md §3.1 "CLI alias": `--speed`
 // and its `--fast`/`--no-fast` aliases, the later flag winning.
 
-test("cmdEdit: an invalid --speed is a usage error before any client is created", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdEdit: an invalid --speed is a usage error before any client is created", async () => {
   // A throwaway dataDir, an unused port and --no-daemon: reaching getClient
   // could only fail with "no core", never touch a real one — so a rejection
   // naming the tiers proves the parse failed first.
@@ -356,7 +361,7 @@ test("cmdEdit: an invalid --speed is a usage error before any client is created"
   }
 });
 
-test("cmdEdit: --speed / --fast / --no-fast patch the task's speed, the later flag winning", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdEdit: --speed / --fast / --no-fast patch the task's speed, the later flag winning", async () => {
   await withClient(4541, async (client, dir) => {
     const workdir = mkdtempSync(path.join(tmpdir(), "agetor-mg-speed-"));
     const t = await client.createTask({ title: "Speedy", prompt: "p", isolation: "none", workdir, agent: "fx" });
@@ -406,7 +411,7 @@ async function captureStderr<T>(fn: () => Promise<T>): Promise<{ result: T; stde
 
 const OPENCODE_SERVER_NOTICE = "--opencode-server is no longer used: OpenCode 2 tasks run on an agetor-managed server";
 
-test("cmdEdit: an invalid --opencode-server is a usage error before any client is created", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdEdit: an invalid --opencode-server is a usage error before any client is created", async () => {
   // Same no-core setup as the --speed case above.
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-mg-ocserver-bad-"));
   const f = { dataDir: dir, port: 4544, json: false, plain: true, noDaemon: true };
@@ -423,7 +428,7 @@ test("cmdEdit: an invalid --opencode-server is a usage error before any client i
   }
 });
 
-test("cmdEdit: --opencode-server alone resolves the ref, then succeeds with the notice and changes nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdEdit: --opencode-server alone resolves the ref, then succeeds with the notice and changes nothing", async () => {
   await withClient(4508, async (client, dir) => {
     const workdir = mkdtempSync(path.join(tmpdir(), "agetor-mg-ocserver-only-"));
     const t = await client.createTask({ title: "OpenCode", prompt: "p", isolation: "none", workdir, agent: "opencode" });
@@ -438,7 +443,7 @@ test("cmdEdit: --opencode-server alone resolves the ref, then succeeds with the 
   });
 }, 30_000);
 
-test("cmdEdit: --opencode-server alone with a typo'd ref is still an error and prints no notice", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdEdit: --opencode-server alone with a typo'd ref is still an error and prints no notice", async () => {
   await withClient(4509, async (_client, dir) => {
     const f = { dataDir: dir, json: false, plain: true, noDaemon: false };
     let thrown: unknown = null;
@@ -454,7 +459,7 @@ test("cmdEdit: --opencode-server alone with a typo'd ref is still an error and p
   });
 }, 30_000);
 
-test("cmdEdit: --opencode-server next to another flag warns and patches only the other flag", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cmdEdit: --opencode-server next to another flag warns and patches only the other flag", async () => {
   await withClient(4543, async (client, dir) => {
     const workdir = mkdtempSync(path.join(tmpdir(), "agetor-mg-ocserver-"));
     const t = await client.createTask({ title: "OpenCode", prompt: "p", isolation: "none", workdir, agent: "opencode" });

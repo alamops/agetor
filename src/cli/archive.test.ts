@@ -57,7 +57,7 @@ void mock.module("./output.ts", () => ({
   },
 }));
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   void mock.module("./context.ts", () => realContextSnapshot);
   void mock.module("./output.ts", () => realOutputSnapshot);
 });
@@ -81,7 +81,7 @@ function dirtyClient(repositories: string[], calls: unknown[]): AgetorClient {
   } as unknown as AgetorClient;
 }
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   outputs.length = 0;
   errors.length = 0;
 });

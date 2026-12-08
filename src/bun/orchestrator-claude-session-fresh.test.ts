@@ -38,7 +38,7 @@ process.env.AGETOR_TMUX_BIN = scripted.bin;
 const savedDriver = process.env.AGETOR_CLAUDE_DRIVER;
 delete process.env.AGETOR_CLAUDE_DRIVER;
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   restoreHarnesses();
   if (savedTmux === undefined) delete process.env.AGETOR_TMUX_BIN;
   else process.env.AGETOR_TMUX_BIN = savedTmux;
@@ -50,7 +50,7 @@ afterAll(() => {
   if (savedDataDir === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = savedDataDir;
 });
-afterEach(() => setBootTimeoutMs(null));
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => setBootTimeoutMs(null));
 
 const HARNESS = { id: "claude-code", kind: "claude-code", label: "Claude Code", isBuiltin: true, home: null, bin: null, env: {}, enabled: true } as never;
 
@@ -145,19 +145,19 @@ function flag(argv: string[], name: string): string | null {
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveClaudeResume (pure)", () => {
   const newId = () => "new-id";
-  test("no prior id: a fresh session under a new id", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no prior id: a fresh session under a new id", () => {
     expect(resolveClaudeResume({ resumeSessionId: null, jsonlExists: () => true, newId })).toEqual({ sessionId: "new-id", resume: false, status: null });
   });
-  test("a prior id whose file exists: resume it", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a prior id whose file exists: resume it", () => {
     expect(resolveClaudeResume({ resumeSessionId: "abc12345-x", jsonlExists: () => true, newId })).toEqual({ sessionId: "abc12345-x", resume: true, status: null });
   });
-  test("a prior id whose file is missing: fresh under the SAME id, and say so", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a prior id whose file is missing: fresh under the SAME id, and say so", () => {
     const r = resolveClaudeResume({ resumeSessionId: "abc12345-x", jsonlExists: () => false, newId });
     expect(r.sessionId).toBe("abc12345-x");
     expect(r.resume).toBe(false);
     expect(r.status).toBe("no saved claude conversation abc12345… — starting fresh under the same id");
   });
-  test("the file check only runs when there is an id to resume", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the file check only runs when there is an id to resume", () => {
     let calls = 0;
     resolveClaudeResume({ resumeSessionId: null, jsonlExists: () => { calls++; return true; }, newId });
     expect(calls).toBe(0);
@@ -165,7 +165,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveClaudeResume (pure)", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent claude branch — session id timing and the resume check", () => {
-  test("a boot that never writes the session file records NO id, and the next turn starts fresh", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a boot that never writes the session file records NO id, and the next turn starts fresh", async () => {
     setBootTimeoutMs(1_200);
     // A screen that never lets claude start (an Enter-only screen nobody presses).
     const l = await launch({ dialogs: [{ kind: "enter-only" }] });
@@ -193,7 +193,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent claude branch — session id ti
     }
   }, 30_000);
 
-  test("a boot that does write the file records the id exactly once, only after the file exists", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a boot that does write the file records the id exactly once, only after the file exists", async () => {
     const l = await launch({ dialogs: [] });
     try {
       const sessionId = flag(l.argv, "--session-id")!;
@@ -209,7 +209,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent claude branch — session id ti
     }
   }, 30_000);
 
-  test("resume of an id whose file exists → --resume <id>, stamped at once", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resume of an id whose file exists → --resume <id>, stamped at once", async () => {
     const id = randomUUID();
     const l = await launch({ dialogs: [], resumeSessionId: id, writeJsonlFor: id });
     try {
@@ -224,7 +224,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent claude branch — session id ti
     }
   }, 30_000);
 
-  test("resume of an id whose file is MISSING (a row an older build stamped) → fresh under the same id, with the status line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resume of an id whose file is MISSING (a row an older build stamped) → fresh under the same id, with the status line", async () => {
     const id = randomUUID();
     const l = await launch({ dialogs: [], resumeSessionId: id });
     try {
@@ -236,7 +236,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent claude branch — session id ti
     }
   }, 30_000);
 
-  test("a boot still on its first screen (no file yet) records no session id, so a swap then has none to transfer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a boot still on its first screen (no file yet) records no session id, so a swap then has none to transfer", async () => {
     setBootTimeoutMs(1_500);
     const l = await launch({ dialogs: [{ kind: "enter-only" }] });
     try {
@@ -251,7 +251,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent claude branch — session id ti
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent forwards the auto-trust list to the driver and changes no argv byte", () => {
-  test("the claude argv is identical with and without autoTrustDirectories", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the claude argv is identical with and without autoTrustDirectories", async () => {
     const id = randomUUID();
     const dirs = [{ name: "repo-e", paths: ["/Users/me/.agetor/worktrees/x/repo-e"] }];
     const plain = await launch({ dialogs: [], resumeSessionId: id, writeJsonlFor: id });
@@ -264,7 +264,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent forwards the auto-trust list to
     }
   }, 30_000);
 
-  test("the list reaches the boot poller: spawnAgent's add-dir dialog for a passed directory is auto-confirmed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the list reaches the boot poller: spawnAgent's add-dir dialog for a passed directory is auto-confirmed", async () => {
     const dir = "/Users/me/.agetor/worktrees/x/repo-e";
     setBootTimeoutMs(6_000);
     const l = await launch({

@@ -35,7 +35,7 @@ const {
 const exportMod = await import("./opencode-export.ts");
 const { rmTestDataDir } = await import("./test-data-dir.ts");
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(DATA_DIR);
 });
 
@@ -78,7 +78,7 @@ function usages(chunks: Chunk[]) {
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v2 fixtures", () => {
-  test("basic run: session id, reasoning → thinking, text → assistant, read tool pair, cumulative usage", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("basic run: session id, reasoning → thinking, text → assistant, read tool pair, cumulative usage", () => {
     const { chunks, sessionIds, proc } = runFixture("v2-run-basic.jsonl", 2);
     expect(sessionIds).toEqual(["ses_e82633d29ffe0DoEvC6EOxs6O7"]);
     const thinking = chunks.filter((c) => c.stream === "thinking");
@@ -120,7 +120,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v2 fixtures", () => {
     expect(proc.stats()).toMatchObject({ stepStarts: 2, stepFinishes: 2 });
   });
 
-  test("todowrite → a TodoWrite tool_use that deriveTodoProgress counts; shell exit 1 still completed", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("todowrite → a TodoWrite tool_use that deriveTodoProgress counts; shell exit 1 still completed", () => {
     const { chunks, proc } = runFixture("v2-run-tools-todowrite.jsonl", 2);
     const uses = toolUses(chunks);
     expect(uses.map((u) => u.name)).toEqual(["shell", "shell", "TodoWrite"]);
@@ -133,7 +133,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v2 fixtures", () => {
     expect(proc.stats()).toMatchObject({ stepStarts: 3, stepFinishes: 2 });
   });
 
-  test("foreground subagent: child id from metadata.metadata.sessionID; read error is isError with the message", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("foreground subagent: child id from metadata.metadata.sessionID; read error is isError with the message", () => {
     const { chunks, subagents } = runFixture("v2-run-subagent.jsonl", 2);
     expect(subagents).toEqual([{
       childSessionId: "ses_e82612922ffe6VVY5SiPNRsanX",
@@ -146,7 +146,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v2 fixtures", () => {
     expect(err).toMatchObject({ toolUseId: "1de40417-3388-46a1-9960-9d3a91f9b7d2", content: "File not found: ./missing-file.txt" });
   });
 
-  test("background subagent is flagged background", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("background subagent is flagged background", () => {
     const { subagents } = runFixture("v2-run-subagent-background.jsonl", 2);
     expect(subagents).toEqual([expect.objectContaining({
       childSessionId: "ses_e8250f036ffepNNRrhaD7yBOwE",
@@ -156,7 +156,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v2 fixtures", () => {
     })]);
   });
 
-  test("error rows: in-session free-limit (with retry hint), pre-session (no session id), bad model, unknown variant", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("error rows: in-session free-limit (with retry hint), pre-session (no session id), bad model, unknown variant", () => {
     const inSession = runFixture("v2-run-error-in-session.jsonl", 2);
     const st = inSession.chunks.filter((c) => c.stream === "status");
     expect(st).toHaveLength(1);
@@ -173,7 +173,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v2 fixtures", () => {
       .toBe("Variant unavailable for opencode/deepseek-v4.1-flash-free: bogus");
   });
 
-  test("provider.quota 402 (empty Zen balance): the status line carries the Zen-vs-Go hint, lastError stays raw", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("provider.quota 402 (empty Zen balance): the status line carries the Zen-vs-Go hint, lastError stays raw", () => {
     const { chunks, proc } = runFixture("v2-run-error-insufficient-funds.jsonl", 2, "opencode/deepseek-v4.1-flash");
     const st = chunks.filter((c) => c.stream === "status");
     expect(st).toHaveLength(1);
@@ -186,7 +186,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v2 fixtures", () => {
     expect(free[0]!.data).not.toContain("opencode-go/");
   });
 
-  test("402 on a Go model, a BYOK model or an unknown model: the status line has no Zen/Go hint", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("402 on a Go model, a BYOK model or an unknown model: the status line has no Zen/Go hint", () => {
     for (const model of ["opencode-go/deepseek-v4.1-flash", "anthropic/claude-sonnet-5", null, undefined]) {
       const st = runFixture("v2-run-error-insufficient-funds.jsonl", 2, model).chunks.filter((c) => c.stream === "status");
       expect(st).toHaveLength(1);
@@ -194,7 +194,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v2 fixtures", () => {
     }
   });
 
-  test("interrupted Shared run: only step_start, no error", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("interrupted Shared run: only step_start, no error", () => {
     const { chunks, proc } = runFixture("v2-run-interrupted-shared.jsonl", 2);
     expect(chunks).toEqual([]);
     expect(proc.result().failed).toBe(false);
@@ -202,7 +202,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v2 fixtures", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v1 fixtures", () => {
-  test("todowrite: v1 part.id is the line uuid, callID the toolUseId; priority dropped; every step closed", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("todowrite: v1 part.id is the line uuid, callID the toolUseId; priority dropped; every step closed", () => {
     const { chunks, proc } = runFixture("v1-run-tools-todowrite.jsonl", 1);
     const uses = toolUses(chunks);
     expect(uses.map((u) => u.name)).toEqual(["bash", "bash", "TodoWrite"]);
@@ -214,7 +214,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v1 fixtures", () => {
     expect(usages(chunks).at(-1)!.turn.inputTokens).toBe(8335);
   });
 
-  test("task subagent: child id from metadata.sessionId; string state.error", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("task subagent: child id from metadata.sessionId; string state.error", () => {
     const { chunks, subagents } = runFixture("v1-run-subagent.jsonl", 1);
     expect(subagents).toEqual([{
       childSessionId: "ses_e825eafb7ffeOjjZhBrQwKVqet",
@@ -226,12 +226,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v1 fixtures", () => {
     expect(toolResults(chunks).find((r) => r.isError)?.content).toBe("File not found: /Users/test/project/missing-file.txt");
   });
 
-  test("v1 error shape {name, data.message}", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("v1 error shape {name, data.message}", () => {
     const { proc } = runFixture("v1-run-error-bad-model.jsonl", 1);
     expect(proc.result()).toMatchObject({ failed: true, lastError: "Unexpected server error. Check server logs for details." });
   });
 
-  test("non-JSON: plain chatter skipped; ANSI Error: line becomes the turn error; resume-not-found only without a session id", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("non-JSON: plain chatter skipped; ANSI Error: line becomes the turn error; resume-not-found only without a session id", () => {
     const ctx = createOpencodeMapCtx(1);
     expect(mapOpencodeEvent("some yargs help text", ctx, 0).chunks).toEqual([]);
     const pre = readFileSync(path.join(FIXTURES, "v1-run-error-pre-session.txt"), "utf8");
@@ -250,7 +250,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v1 fixtures", () => {
     expect(mapOpencodeEvent(notFound, ctx3, 0).resumeNotFound).toBeUndefined();
   });
 
-  test("v1 `Error: Unexpected error` takes its cause from the next non-blank line (live W4 smoke)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("v1 `Error: Unexpected error` takes its cause from the next non-blank line (live W4 smoke)", () => {
     // Captured from v1.19.4 run in a HOME whose opencode.db v2 had created.
     const log = "\x1b[91m\x1b[1mError: \x1b[0mUnexpected error\n\nDatabase is not empty and has no session table\n";
     const { chunks, proc } = (() => {
@@ -280,7 +280,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v1 fixtures", () => {
     expect(ctx2.lastError).toBe("File not found: /x");
   });
 
-  test("unknown types skipped; the attempt marker resets the failure state", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unknown types skipped; the attempt marker resets the failure state", () => {
     const ctx = createOpencodeMapCtx(2);
     expect(mapOpencodeEvent(JSON.stringify({ type: "something_new", sessionID: "ses_x" }), ctx, 0).chunks).toEqual([]);
     expect(ctx.sessionId).toBe("ses_x");

@@ -32,7 +32,7 @@ let tasks: typeof import("./db.ts").tasks;
 let db: typeof import("./db.ts").db;
 let runs: typeof import("./db.ts").runs;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ createTask, startTask, __dispatchChunkForTest } = await import("./orchestrator.ts"));
   ({ tasks, db, runs } = await import("./db.ts"));
   const { startApiServer, API_TOKEN } = await import("./server.ts");
@@ -40,7 +40,7 @@ beforeAll(async () => {
   token = API_TOKEN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
 });
 

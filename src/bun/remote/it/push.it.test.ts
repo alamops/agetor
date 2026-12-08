@@ -32,7 +32,7 @@ let respondWith = 200;
 const pushSecret = x25519.utils.randomSecretKey();
 let helper: InstanceType<typeof FakeKeyHelper>;
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   gateway = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -45,12 +45,12 @@ beforeAll(() => {
   helper = new FakeKeyHelper();
   setKeyHelperForTests(helper);
 });
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   await gateway.stop(true);
   setKeyHelperForTests(null);
   rmTestDataDir(DATA);
 });
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   received = [];
   respondWith = 200;
   db.run(`DELETE FROM remote_devices`);
@@ -97,7 +97,7 @@ function rig() {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("pushes", () => {
-  test("a needs-you event is pushed to a device with a push address, sealed; a quiet one (a success) is not", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a needs-you event is pushed to a device with a push address, sealed; a quiet one (a success) is not", async () => {
     const id = await addDevice("Ana");
     await addDevice("No push address", false);
     const r = rig();
@@ -119,7 +119,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pushes", () => {
     expect(openPush(fromBase64(received[0]!.body.sealed), pushSecret).kind).toBe("failed");
   }, 30_000);
 
-  test("nothing readable leaves the Mac: the request holds no title, no task id and no kind in the clear, and every sealed body is the same size", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("nothing readable leaves the Mac: the request holds no title, no task id and no kind in the clear, and every sealed body is the same size", async () => {
     await addDevice("Ana");
     const r = rig();
     await r.policy.handleEvent(r.interaction("t1", "i1"));
@@ -133,7 +133,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pushes", () => {
     }
   }, 30_000);
 
-  test("nothing is pushed while someone is at the Mac (the window has focus, or had it within two minutes)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("nothing is pushed while someone is at the Mac (the window has focus, or had it within two minutes)", async () => {
     await addDevice("Ana");
     const r = rig();
     presence.setNativeWindowFocus(true);
@@ -150,7 +150,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pushes", () => {
     expect(received).toHaveLength(1);
   }, 30_000);
 
-  test("the collapse id is stable for a task and different for another, and never contains the task id", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the collapse id is stable for a task and different for another, and never contains the task id", async () => {
     await addDevice("Ana");
     const r = rig();
     presence.setAppAttached(false);
@@ -165,7 +165,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pushes", () => {
     expect(c.some((x) => x.includes("t1"))).toBe(false);
   }, 30_000);
 
-  test("a 410 from the gateway marks the device's push dead, and it is skipped afterwards", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a 410 from the gateway marks the device's push dead, and it is skipped afterwards", async () => {
     const id = await addDevice("Ana");
     const r = rig();
     respondWith = 410;
@@ -179,7 +179,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pushes", () => {
     expect(received).toHaveLength(1);
   }, 30_000);
 
-  test("a revoked device gets nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a revoked device gets nothing", async () => {
     const id = await addDevice("Ana");
     const registry = createRegistry({ helper: () => helper });
     await registry.revoke(id, "test");

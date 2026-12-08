@@ -66,7 +66,7 @@ type Mods = {
 };
 let mods: Mods;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const k of ENV_KEYS) SAVED_ENV[k] = process.env[k];
   // The conditional /test/block-event-loop and /test/drop-task-streams routes
   // must be registered to be classified; a deterministic shell for the terminal tests; a throwaway
@@ -131,7 +131,7 @@ beforeAll(async () => {
   });
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { killTerminalsForTask } = await import("./terminals.ts");
   await killTerminalsForTask(taskId);
   headless?.stop?.();
@@ -548,7 +548,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("claude auto-trust: the CLI token may set the p
 
 const asRoot = typeof process.getuid === "function" && process.getuid() === 0;
 
-test.skipIf(asRoot)("path gate: an unreadable directory is 403 path-not-accessible for the CLI token on POST /projects and GET /files/index; the master is not refused", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP || asRoot)("path gate: an unreadable directory is 403 path-not-accessible for the CLI token on POST /projects and GET /files/index; the master is not refused", async () => {
   const locked = path.join(SCRATCH, "locked");
   mkdirSync(locked);
   chmodSync(locked, 0o000);
@@ -626,7 +626,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("path gate: a readable directory is registered 
 // otherwise `" /…/locked"` reads as a missing relative path to the probe while
 // the handler acts on the absolute one. Driven from the table so a new gated
 // route is covered automatically.
-test.skipIf(asRoot)("path gate: a whitespace-padded spelling of an unreadable path is refused on every route that declares pathParams", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP || asRoot)("path gate: a whitespace-padded spelling of an unreadable path is refused on every route that declares pathParams", async () => {
   const locked = path.join(SCRATCH, "locked-padded");
   mkdirSync(locked);
   chmodSync(locked, 0o000);
@@ -685,7 +685,7 @@ test.skipIf(asRoot)("path gate: a whitespace-padded spelling of an unreadable pa
 // which the gate still refuses. This body is the real `POST /tasks` shape,
 // written out by hand: `repositories` is an array of `{ path }` objects, and
 // the locked path is the second entry, so every entry must be probed.
-test.skipIf(asRoot)("path gate: POST /tasks refuses a locked repositories[].path for the CLI token", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP || asRoot)("path gate: POST /tasks refuses a locked repositories[].path for the CLI token", async () => {
   const locked = path.join(SCRATCH, "locked-repository");
   mkdirSync(locked);
   chmodSync(locked, 0o000);
@@ -807,7 +807,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fix-round routes: ?token= (either token) is 40
   }
 });
 
-test.skipIf(asRoot)("security M1: mirror-preview is path-gated before validation in app and headless mode; the master is not gated", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP || asRoot)("security M1: mirror-preview is path-gated before validation in app and headless mode; the master is not gated", async () => {
   const home = path.join(SCRATCH, "m1-home");
   const parent = path.join(SCRATCH, "m1-locked");
   mkdirSync(parent);

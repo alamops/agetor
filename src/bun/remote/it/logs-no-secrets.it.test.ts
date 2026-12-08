@@ -12,7 +12,7 @@ import { toHex } from "@agetor/remote-protocol/bytes";
 import { connectDevice, coreOnRelay, startCore, until, type CoreHandle } from "./harness.ts";
 
 const cores: CoreHandle[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const c of cores.splice(0)) {
     for (const d of c.devices) d.phone.close();
     await c.stop();
@@ -37,7 +37,7 @@ async function exercise(core: CoreHandle): Promise<void> {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("secrets", () => {
-  test("inv10: no private key in SQLite or in any file under the data dir", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv10: no private key in SQLite or in any file under the data dir", async () => {
     const core = await startCore({ devices: [{ name: "Ana", level: "respond" }] });
     cores.push(core);
     await exercise(core);
@@ -53,7 +53,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("secrets", () => {
     expect(hits).toEqual([]);
   }, 90_000);
 
-  test("inv11: core.log and daemon.log hold no key, token, link secret, push key or plaintext", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv11: core.log and daemon.log hold no key, token, link secret, push key or plaintext", async () => {
     const core = await startCore({ devices: [{ name: "Ana", level: "respond" }] });
     cores.push(core);
     await exercise(core);
@@ -65,7 +65,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("secrets", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("no header makes a device (invariant 7)", () => {
-  test("inv7: forged device headers neither authenticate nor change what a token may do", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv7: forged device headers neither authenticate nor change what a token may do", async () => {
     const core = await startCore({ devices: [{ name: "Ana", level: "configure" }] });
     cores.push(core);
     const forged = { "x-agetor-device": core.devices[0]!.id, "x-agetor-level": "configure", "x-device-id": core.devices[0]!.id, authorization: "Device configure" };

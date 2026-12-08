@@ -36,7 +36,7 @@ import {
 import { rmTestDataDir } from "./test-data-dir.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "agetor-preview-twins-"));
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(ROOT);
 });
 
@@ -57,29 +57,29 @@ const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
 // Drain any fire-and-forget sweep an earlier write left running (this file and
 // the endpoint test share the module), so `reset` never orphans a live loop that
 // would then pick up this test's queued request and add a pass.
-beforeEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(async () => {
   await __forTest.idle();
   __forTest.reset();
 });
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   await __forTest.idle();
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("previewTwinPath", () => {
-  test("is deterministic and keeps the lowercased extension", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is deterministic and keeps the lowercased extension", () => {
     const a = previewTwinPath("/d", "/Users/me/Desktop/Shot.PNG");
     expect(a).toBe(previewTwinPath("/d", "/Users/me/Desktop/Shot.PNG"));
     expect(a).toMatch(/^\/d\/previews\/[0-9a-f]{64}\.png$/);
   });
 
-  test("U+202F and a plain space give different twins (nothing is normalized)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("U+202F and a plain space give different twins (nothing is normalized)", () => {
     const withNarrow = previewTwinPath("/d", "/x/Screenshot 2.40.41 PM.png");
     const withSpace = previewTwinPath("/d", "/x/Screenshot 2.40.41 PM.png");
     expect(withNarrow).not.toBeNull();
     expect(withNarrow).not.toBe(withSpace);
   });
 
-  test("is null for non-images, directories and extensionless paths", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is null for non-images, directories and extensionless paths", () => {
     expect(previewTwinPath("/d", "/x/note.txt")).toBeNull();
     expect(previewTwinPath("/d", "/x/folder.png/")).toBeNull();
     expect(previewTwinPath("/d", "/x/noext")).toBeNull();
@@ -87,7 +87,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("previewTwinPath", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
-  test("copies the bytes exactly with mode 0600 and leaves no temp file", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("copies the bytes exactly with mode 0600 and leaves no temp file", async () => {
     const { dataDir, src, previews } = fixture();
     const orig = path.join(src, "shot.png");
     writeFileSync(orig, PNG);
@@ -101,7 +101,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(readdirSync(previews).filter((f) => f.endsWith(".tmp"))).toEqual([]);
   });
 
-  test("a re-write refreshes the mtime", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a re-write refreshes the mtime", async () => {
     const { dataDir, src } = fixture();
     const orig = path.join(src, "shot.png");
     writeFileSync(orig, PNG);
@@ -113,7 +113,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(statSync(first.twinPath).mtimeMs).toBeGreaterThan(old.getTime() + 1000);
   });
 
-  test("a non-image is not-image and creates nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a non-image is not-image and creates nothing", async () => {
     const { dataDir, src, previews } = fixture();
     const orig = path.join(src, "note.txt");
     writeFileSync(orig, "hi");
@@ -121,12 +121,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(existsSync(previews)).toBe(false);
   });
 
-  test("a missing file is `missing`", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing file is `missing`", async () => {
     const { dataDir, src } = fixture();
     expect(await writePreviewTwin(dataDir, path.join(src, "gone.png"))).toEqual({ kind: "skipped", reason: "missing" });
   });
 
-  test("a file over the cap is `too-large` (sparse file)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a file over the cap is `too-large` (sparse file)", async () => {
     const { dataDir, src } = fixture();
     const orig = path.join(src, "big.png");
     writeFileSync(orig, "");
@@ -135,7 +135,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(existsSync(previewTwinPath(dataDir, orig)!)).toBe(false);
   });
 
-  test("a file of exactly the cap is still twinned (the cap is inclusive)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a file of exactly the cap is still twinned (the cap is inclusive)", async () => {
     const { dataDir, src } = fixture();
     const orig = path.join(src, "edge.png");
     writeFileSync(orig, "");
@@ -145,7 +145,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(statSync(previewTwinPath(dataDir, orig)!).size).toBe(PREVIEW_TWIN_MAX_BYTES);
   });
 
-  test("a path through a file (ENOTDIR) is `missing`", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a path through a file (ENOTDIR) is `missing`", async () => {
     const { dataDir, src } = fixture();
     const notADir = path.join(src, "plain.txt");
     writeFileSync(notADir, "x");
@@ -155,7 +155,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     });
   });
 
-  test("`previews` that is a regular file is `unsafe-dir`; the file is left as it was", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("`previews` that is a regular file is `unsafe-dir`; the file is left as it was", async () => {
     const { dataDir, src, previews } = fixture();
     writeFileSync(previews, "not a directory");
     const orig = path.join(src, "shot.png");
@@ -164,7 +164,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(readFileSync(previews, "utf8")).toBe("not a directory");
   });
 
-  test("the first write creates `previews` as a private directory", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the first write creates `previews` as a private directory", async () => {
     const { dataDir, src, previews } = fixture();
     const orig = path.join(src, "shot.png");
     writeFileSync(orig, PNG);
@@ -174,7 +174,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(st.mode & 0o077).toBe(0); // no group/other access to the cache
   });
 
-  test("a symlink at the final component is `symlink`; its target is untouched", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlink at the final component is `symlink`; its target is untouched", async () => {
     const { dataDir, src } = fixture();
     const target = path.join(src, "secret.png");
     writeFileSync(target, PNG);
@@ -185,7 +185,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(readFileSync(target).equals(PNG)).toBe(true);
   });
 
-  test("a FIFO is `not-regular` and does not hang", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a FIFO is `not-regular` and does not hang", async () => {
     const { dataDir, src } = fixture();
     const fifo = path.join(src, "pipe.png");
     expect(spawnSync("/usr/bin/mkfifo", [fifo]).status).toBe(0);
@@ -196,7 +196,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(r).toEqual({ kind: "skipped", reason: "not-regular" });
   });
 
-  test.skipIf(isRoot)("an unreadable file is `unreadable`", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)("an unreadable file is `unreadable`", async () => {
     const { dataDir, src } = fixture();
     const orig = path.join(src, "locked.png");
     writeFileSync(orig, PNG);
@@ -208,7 +208,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     }
   });
 
-  test("`previews` as a symlink to another directory is `unsafe-dir`; nothing is written there", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("`previews` as a symlink to another directory is `unsafe-dir`; nothing is written there", async () => {
     const { dataDir, src, previews } = fixture();
     const elsewhere = path.join(src, "elsewhere");
     mkdirSync(elsewhere);
@@ -219,7 +219,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(readdirSync(elsewhere)).toEqual([]);
   });
 
-  test("a symlink planted at the final twin path is replaced, and its target is unchanged", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlink planted at the final twin path is replaced, and its target is unchanged", async () => {
     const { dataDir, src, previews } = fixture();
     const orig = path.join(src, "shot.png");
     writeFileSync(orig, PNG);
@@ -234,7 +234,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(readFileSync(twin).equals(PNG)).toBe(true); // a regular file now
   });
 
-  test("writePreviewTwinsForRefs twins images only, skips directories and the accept filter", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwinsForRefs twins images only, skips directories and the accept filter", async () => {
     const { dataDir, src } = fixture();
     const a = path.join(src, "a.png");
     const b = path.join(src, "b.heic");
@@ -259,7 +259,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(existsSync(previewTwinPath(dataDir, dir)!)).toBe(false); // but a directory is never twinned
   });
 
-  test("writePreviewTwinsForRefs keeps going past a ref that can't be twinned, and never throws", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwinsForRefs keeps going past a ref that can't be twinned, and never throws", async () => {
     const { dataDir, src } = fixture();
     const gone = path.join(src, "gone.png");
     const link = path.join(src, "link.png");
@@ -276,7 +276,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
     expect(readFileSync(previewTwinPath(dataDir, good)!).equals(PNG)).toBe(true);
   });
 
-  test("warns once per skip reason (with the path), and never for a non-image", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("warns once per skip reason (with the path), and never for a non-image", async () => {
     const { dataDir, src } = fixture();
     const warnings: string[] = [];
     const realWarn = console.warn;
@@ -314,7 +314,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sweepPreviewTwins", () => {
     return file;
   }
 
-  test("evicts the oldest write first, down to at most the cap", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("evicts the oldest write first, down to at most the cap", async () => {
     const { dataDir, previews } = fixture();
     const oldest = seed(previews, `${"a".repeat(64)}.png`, 100, 3000);
     const middle = seed(previews, `${"b".repeat(64)}.png`, 100, 2000);
@@ -330,7 +330,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sweepPreviewTwins", () => {
     expect(existsSync(newest)).toBe(true);
   });
 
-  test("under the cap nothing is evicted", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("under the cap nothing is evicted", async () => {
     const { dataDir, previews } = fixture();
     seed(previews, `${"a".repeat(64)}.png`, 100, 1000);
     expect(await sweepPreviewTwins(dataDir, PREVIEW_TWIN_CACHE_MAX_BYTES)).toEqual({
@@ -340,7 +340,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sweepPreviewTwins", () => {
     });
   });
 
-  test("unlinks a planted symlink without touching its target", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unlinks a planted symlink without touching its target", async () => {
     const { dataDir, src, previews } = fixture();
     const target = path.join(src, "precious.png");
     writeFileSync(target, PNG);
@@ -353,7 +353,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sweepPreviewTwins", () => {
     expect(readFileSync(target).equals(PNG)).toBe(true);
   });
 
-  test("removes a stale .tmp file and keeps a fresh one", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("removes a stale .tmp file and keeps a fresh one", async () => {
     const { dataDir, previews } = fixture();
     const stale = seed(previews, `.${"e".repeat(64)}.1234abcd.tmp`, 10, 2 * 3600_000);
     const fresh = seed(previews, `.${"f".repeat(64)}.5678abcd.tmp`, 10, 1000);
@@ -363,7 +363,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sweepPreviewTwins", () => {
     expect(existsSync(fresh)).toBe(true); // an in-flight write is never swept
   });
 
-  test("unlinks a planted FIFO (a special file) and leaves a subdirectory alone", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unlinks a planted FIFO (a special file) and leaves a subdirectory alone", async () => {
     const { dataDir, previews } = fixture();
     mkdirSync(previews, { recursive: true });
     const fifo = path.join(previews, `${"9".repeat(64)}.png`);
@@ -380,7 +380,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sweepPreviewTwins", () => {
     expect(readdirSync(sub)).toHaveLength(1);
   });
 
-  test("a fresh .tmp file never counts against the cap or gets evicted as a twin", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a fresh .tmp file never counts against the cap or gets evicted as a twin", async () => {
     const { dataDir, previews } = fixture();
     const tmp = seed(previews, `.${"6".repeat(64)}.0000abcd.tmp`, 1000, 1000);
     const twin = seed(previews, `${"5".repeat(64)}.png`, 100, 500);
@@ -389,7 +389,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sweepPreviewTwins", () => {
     expect(existsSync(twin)).toBe(true);
   });
 
-  test("does nothing when `previews` is a symlink", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("does nothing when `previews` is a symlink", async () => {
     const { dataDir, src, previews } = fixture();
     const elsewhere = path.join(src, "elsewhere");
     mkdirSync(elsewhere);
@@ -400,14 +400,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sweepPreviewTwins", () => {
     expect(existsSync(bystander)).toBe(true);
   });
 
-  test("a missing `previews` directory is a no-op", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing `previews` directory is a no-op", async () => {
     const { dataDir } = fixture();
     expect(await sweepPreviewTwins(dataDir)).toEqual({ kept: 0, evicted: 0, removedOther: 0 });
   });
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("requestPreviewTwinSweep", () => {
-  test("five rapid requests run at most two passes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("five rapid requests run at most two passes", async () => {
     const { dataDir, previews } = fixture();
     mkdirSync(previews, { recursive: true });
     for (let i = 0; i < 5; i++) requestPreviewTwinSweep(dataDir);
@@ -416,7 +416,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("requestPreviewTwinSweep", () => {
     expect(__forTest.passes()).toBeLessThanOrEqual(2);
   });
 
-  test("requests that arrive mid-sweep collapse into exactly one follow-up pass (none is lost)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("requests that arrive mid-sweep collapse into exactly one follow-up pass (none is lost)", async () => {
     const { dataDir, previews } = fixture();
     mkdirSync(previews, { recursive: true });
     for (let i = 0; i < 5; i++) requestPreviewTwinSweep(dataDir);
@@ -424,7 +424,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("requestPreviewTwinSweep", () => {
     expect(__forTest.passes()).toBe(2);
   });
 
-  test("a request after the sweep went idle starts a new pass", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a request after the sweep went idle starts a new pass", async () => {
     const { dataDir, previews } = fixture();
     mkdirSync(previews, { recursive: true });
     requestPreviewTwinSweep(dataDir);
@@ -435,7 +435,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("requestPreviewTwinSweep", () => {
     expect(__forTest.passes()).toBe(2);
   });
 
-  test("the follow-up pass sweeps the data dir of the latest request", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the follow-up pass sweeps the data dir of the latest request", async () => {
     const first = fixture();
     const second = fixture();
     const victim = path.join(second.previews, `${"4".repeat(64)}.png`);
@@ -451,7 +451,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("requestPreviewTwinSweep", () => {
     expect(existsSync(victim) || readdirSync(second.previews).includes(path.basename(victim))).toBe(false);
   });
 
-  test("a write requests a sweep, so the cache stays under the cap over time", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a write requests a sweep, so the cache stays under the cap over time", async () => {
     const { dataDir, src } = fixture();
     const orig = path.join(src, "shot.png");
     writeFileSync(orig, PNG);

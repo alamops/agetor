@@ -55,7 +55,7 @@ let harnesses: typeof import("./db.ts").harnesses;
 let orchestrator: typeof import("./orchestrator.ts");
 let retention: typeof import("./retention.ts");
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ db, tasks, runs, preferences, harnesses } = await import("./db.ts"));
   orchestrator = await import("./orchestrator.ts");
   retention = await import("./retention.ts");
@@ -88,7 +88,7 @@ beforeAll(async () => {
   harnesses.setEnabled("codex", true);
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   retention?.stopRetentionTimers();
   for (const s of servers) s.stop();
   rmTestDataDir(DATA_DIR);
@@ -169,7 +169,7 @@ async function seedArchivedTask(rows: number, kb: number): Promise<{ taskId: str
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /db/stats", () => {
-  test("returns every DbStats field with the right types; activeRunCount mirrors the orchestrator", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns every DbStats field with the right types; activeRunCount mirrors the orchestrator", async () => {
     const res = await get("/db/stats");
     expect(res.status).toBe(200);
     const s = (await res.json()) as DbStats;
@@ -195,7 +195,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /db/stats", () => {
     expect(typeof s.retention.running).toBe("boolean");
   });
 
-  test("401 without the token (stats, compact, retention run)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("401 without the token (stats, compact, retention run)", async () => {
     expect((await get("/db/stats", PLAIN, false)).status).toBe(401);
     expect((await fetch(`${PLAIN}/db/compact`, { method: "POST" })).status).toBe(401);
     expect((await fetch(`${PLAIN}/db/retention/run`, { method: "POST" })).status).toBe(401);
@@ -203,7 +203,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /db/stats", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /db/compact", () => {
-  test("409 with the running-tasks message + activeRunCount while a run is active; 200 once idle", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("409 with the running-tasks message + activeRunCount while a run is active; 200 once idle", async () => {
     // Hold the fake codex turn in flight long enough to observe the gate.
     process.env.AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS = "1500";
     try {
@@ -263,7 +263,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /db/compact", () => {
     expect((await get("/db/stats")).status).toBe(200);
   });
 
-  test("409 while a retention pass is running", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("409 while a retention pass is running", async () => {
     await idleRetention();
     await seedArchivedTask(1500, 5);
     // sliceMs 0 → the pass yields to the event loop after every row, so it is
@@ -286,7 +286,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /db/compact", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /db/retention/run", () => {
-  test("400 when the preference is off", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("400 when the preference is off", async () => {
     await idleRetention();
     preferences.set(ARCHIVED_HISTORY_RETENTION_PREF, "off");
     const res = await post("/db/retention/run");
@@ -294,7 +294,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /db/retention/run", () => {
     expect(((await res.json()) as { error: string }).error).toBe("archived-history retention is off");
   });
 
-  test("200 with a RetentionPassResult that trimmed the seeded tool_result", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("200 with a RetentionPassResult that trimmed the seeded tool_result", async () => {
     await idleRetention();
     preferences.set(ARCHIVED_HISTORY_RETENTION_PREF, "30");
     const { runId } = await seedArchivedTask(3, 32);
@@ -320,7 +320,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /db/retention/run", () => {
     expect(stats.retention.lastTrimmedRows).toBe(r.trimmedRows);
   });
 
-  test("409 while a pass is running", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("409 while a pass is running", async () => {
     await idleRetention();
     preferences.set(ARCHIVED_HISTORY_RETENTION_PREF, "30");
     await seedArchivedTask(1500, 5);
@@ -334,7 +334,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /db/retention/run", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/archivedHistoryRetentionDays", () => {
-  test("a non-off value schedules a debounced pass", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a non-off value schedules a debounced pass", async () => {
     await idleRetention();
     clearRetentionBookkeeping();
     await seedArchivedTask(2, 16);
@@ -347,7 +347,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/archivedHistoryRetentionD
     await idleRetention();
   });
 
-  test("off does not schedule a pass", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("off does not schedule a pass", async () => {
     await idleRetention();
     clearRetentionBookkeeping();
     const res = await put(`/preferences/${ARCHIVED_HISTORY_RETENTION_PREF}`, "off");
@@ -358,7 +358,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/archivedHistoryRetentionD
     expect(preferences.get("retention:lastRunAt")).toBeNull();
   });
 
-  test("an off-word like \"0\" is stored as off and schedules nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an off-word like \"0\" is stored as off and schedules nothing", async () => {
     await idleRetention();
     clearRetentionBookkeeping();
     preferences.set(ARCHIVED_HISTORY_RETENTION_PREF, "30");
@@ -374,7 +374,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/archivedHistoryRetentionD
     expect(preferences.get("retention:lastRunAt")).toBeNull();
   });
 
-  test("a value that is neither off nor 1..3650 days is a 400 that stores and schedules nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a value that is neither off nor 1..3650 days is a 400 that stores and schedules nothing", async () => {
     await idleRetention();
     clearRetentionBookkeeping();
     preferences.set(ARCHIVED_HISTORY_RETENTION_PREF, "off");
@@ -391,7 +391,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/archivedHistoryRetentionD
     expect(preferences.get("retention:lastRunAt")).toBeNull();
   });
 
-  test("a padded day count is stored normalized", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a padded day count is stored normalized", async () => {
     await idleRetention();
     const res = await put(`/preferences/${ARCHIVED_HISTORY_RETENTION_PREF}`, " 090 ");
     expect(res.status).toBe(204);
@@ -400,7 +400,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/archivedHistoryRetentionD
     await idleRetention();
   });
 
-  test("an unrelated preference never schedules a pass", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unrelated preference never schedules a pass", async () => {
     await idleRetention();
     clearRetentionBookkeeping();
     preferences.set(ARCHIVED_HISTORY_RETENTION_PREF, "30");
@@ -411,7 +411,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/archivedHistoryRetentionD
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("native file dialogs carry a context-free lag label", () => {
-  test("every route that opens the Open panel brackets it with \"native file dialog\"", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every route that opens the Open panel brackets it with \"native file dialog\"", async () => {
     delete process.env.AGETOR_FAKE_PICK_REFS_DIR;
     dialogLabels.length = 0;
     const { currentLagLabel } = await import("./event-loop-lag.ts");
@@ -433,12 +433,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("native file dialogs carry a context-free l
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /test/block-event-loop", () => {
-  test("404 on a server started without AGETOR_TEST_BLOCK_ROUTE=1 (token or not)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("404 on a server started without AGETOR_TEST_BLOCK_ROUTE=1 (token or not)", async () => {
     expect((await post("/test/block-event-loop", { ms: 1 }, PLAIN)).status).toBe(404);
     expect((await fetch(`${PLAIN}/test/block-event-loop`, { method: "POST" })).status).toBe(404);
   });
 
-  test("enabled server: validates ms, requires the token", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("enabled server: validates ms, requires the token", async () => {
     expect((await fetch(`${BLOCKING}/test/block-event-loop`, { method: "POST" })).status).toBe(401);
     for (const ms of [0, -5, 20_001, 1.5, "100", null]) {
       expect((await post("/test/block-event-loop", { ms }, BLOCKING)).status).toBe(400);
@@ -449,7 +449,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /test/block-event-loop", () => {
     expect(await ok.json()).toEqual({ ok: true, ms: 5 });
   });
 
-  test("a 300 ms block holds the main thread: timers and a concurrent /health are delayed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a 300 ms block holds the main thread: timers and a concurrent /health are delayed", async () => {
     const t0 = performance.now();
     // A 20 ms timer scheduled before the block can only fire after it ends.
     const timerFiredAt = new Promise<number>((resolve) => setTimeout(() => resolve(performance.now() - t0), 20));

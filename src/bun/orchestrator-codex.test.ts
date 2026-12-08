@@ -19,7 +19,7 @@ process.env.AGETOR_CODEX_DRIVER = "fake";
 // bin at /bin/echo so `--version` succeeds on CI hosts without codex.
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // These tests rely on the fake's default ~20ms resolve window; another file
   // in the same `bun test` process may have set a longer one.
   delete process.env.AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS;

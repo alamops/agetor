@@ -21,7 +21,7 @@ const {
 } = await setupBootDialogsHarness();
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — resume consent window", () => {
-  test("a --resume launch (session file already there) still auto-confirms the re-asked add-dir dialogs, without carding them", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a --resume launch (session file already there) still auto-confirms the re-asked add-dir dialogs, without carding them", async () => {
     const b = await boot({ dialogs: [REPO_E, REPO_F] }, { autoTrustDirectories: DIRS, resume: true, withRun: true });
     try {
       await until(() => b.tmux.state().done === true, 30_000, "both dialogs accepted");
@@ -41,7 +41,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — resume consent window", ()
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — resume window waits behind a pending card", () => {
-  test("a card still awaiting the user past the boot timeout keeps the window open, so a later add-dir dialog is still auto-confirmed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a card still awaiting the user past the boot timeout keeps the window open, so a later add-dir dialog is still auto-confirmed", async () => {
     // After a harness-stack account swap claude re-asks workspace trust on
     // resume; that dialog is carded and the user may take longer than the boot
     // timeout. The add-dir dialogs queued behind it must still be handled.
@@ -70,7 +70,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — resume window waits behind
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — resume window never acts on a quoted dialog", () => {
-  test("a resumed pane whose transcript quotes the trust-folder and bypass dialogs above the idle composer gets no keys", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a resumed pane whose transcript quotes the trust-folder and bypass dialogs above the idle composer gets no keys", async () => {
     // The old transcript of a resumed session can contain a pasted/quoted
     // consent dialog. The bypass / trust-folder matchers are not bottom
     // anchored, so without `addDirOnly` the tracker would type Down/Enter into
@@ -104,7 +104,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — resume window never acts o
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — auto-confirm gives up and hands the dialog to a card", () => {
-  test("claude refusing every confirm: 4 attempts, one 'answer it in the terminal' line, then a card the user answers and the boot proceeds", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("claude refusing every confirm: 4 attempts, one 'answer it in the terminal' line, then a card the user answers and the boot proceeds", async () => {
     const b = await boot({ dialogs: [REPO_E], refuseEnters: 99 }, { autoTrustDirectories: DIRS, withRun: true });
     const enters = () => b.tmux.keys().filter((k) => k.k === "Enter").length;
     try {
@@ -142,7 +142,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — auto-confirm gives up and 
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot timeout while a respawn is between its pre-kill and taking the session over", () => {
-  test("the expired boot kills nothing by the shared tmux name and leaves the entry alone", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the expired boot kills nothing by the shared tmux name and leaves the entry alone", async () => {
     setBootTimeoutMs(800);
     const b = await boot({ dialogs: [{ kind: "raw", text: " Starting up…\n" }] });
     const release = __forTest.holdSpawnInFlight(b.taskId);

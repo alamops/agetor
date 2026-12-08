@@ -84,11 +84,11 @@ async function crash(w: CoreWorkerLike): Promise<void> {
   await Promise.race([closed, sleep(10_000).then(() => { throw new Error("timed out waiting for the worker to close"); })]);
 }
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   rpcm = await import("./db-rpc.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   for (const c of clients) await c.closeDb({ timeoutMs: 1000 }).catch(() => {});
   for (const d of tmpDirs) rmSync(d, { recursive: true, force: true });
   for (const [k, v] of Object.entries(savedEnv)) {
@@ -98,7 +98,7 @@ afterAll(async () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("worker lifecycle", () => {
-  test("opens, migrates (093 applied) and reports ready", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("opens, migrates (093 applied) and reports ready", async () => {
     const { rpc, dbPath } = newClient();
     await rpc.dbReady();
     const check = new Database(dbPath, { readonly: true });
@@ -111,7 +111,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("worker lifecycle", () => {
     }
   });
 
-  test("the connection carries the shared pragmas", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the connection carries the shared pragmas", async () => {
     const { rpc, dbPath } = newClient();
     await rpc.dbReady();
     // WAL is persistent in the file; the others are per-connection, so they are
@@ -132,7 +132,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("worker lifecycle", () => {
     }
   });
 
-  test("a call made before ready waits for the worker and resolves", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a call made before ready waits for the worker and resolves", async () => {
     const { rpc } = newClient();
     // No dbReady(): the first call starts the worker and queues behind it.
     const first = rpc.call("tasks", "list", []);
@@ -141,7 +141,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("worker lifecycle", () => {
     expect(await second).toBeNull();
   });
 
-  test("a worker that cannot open the database rejects the call and the next call retries", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a worker that cannot open the database rejects the call and the next call retries", async () => {
     // A directory is not a database file.
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-db-rpc-bad-"));
     tmpDirs.push(dir);
@@ -157,7 +157,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("worker lifecycle", () => {
     expect(workers.length).toBe(2);
   });
 
-  test("a slow migration is not cut off by the ready timeout, and the worker is neither terminated nor restarted", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a slow migration is not cut off by the ready timeout, and the worker is neither terminated nor restarted", async () => {
     let terminations = 0;
     const { rpc, workers } = newClient({
       readyTimeoutMs: 1000,
@@ -177,7 +177,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("worker lifecycle", () => {
     expect(workers.length).toBe(1);
   }, 30_000);
 
-  test("a worker that never reports ready is cut off by the ready timeout", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a worker that never reports ready is cut off by the ready timeout", async () => {
     const silent = (): CoreWorkerLike => ({
       postMessage() {},
       terminate() {},
@@ -189,7 +189,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("worker lifecycle", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("ordering and consistency", () => {
-  test("insert then get is consistent, and an error keeps its class", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("insert then get is consistent, and an error keeps its class", async () => {
     const { rpc } = newClient();
     const t = makeTask();
     await rpc.call("tasks", "insert", [t]);
@@ -204,12 +204,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ordering and consistency", () => {
     await expect(rpc.call("harnesses", "assertDeletable", [builtin.id])).rejects.toBeInstanceOf(HarnessBuiltinError);
   });
 
-  test("a Set result survives the thread hop", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Set result survives the thread hop", async () => {
     const { rpc } = newClient();
     expect(await rpc.call("hiddenSessionIds", "hiddenClaudeSessionIds", [])).toBeInstanceOf(Set);
   });
 
-  test("a tx op rolls back inside the worker", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a tx op rolls back inside the worker", async () => {
     const { rpc } = newClient();
     const k = `k-${randomUUID()}`;
     await expect(rpc.op("__test.setPreferences", [[[k, "a"], [`${k}2`, "b"]], 1])).rejects.toThrow("forced failure");
@@ -218,7 +218,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ordering and consistency", () => {
     expect(await rpc.call("preferences", "get", [k])).toBe("a");
   });
 
-  test("2,000 sequential appendEvent calls resolve in id order", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("2,000 sequential appendEvent calls resolve in id order", async () => {
     const { rpc } = newClient();
     const t = makeTask();
     await rpc.call("tasks", "insert", [t]);
@@ -240,7 +240,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ordering and consistency", () => {
     expect(events.map((e) => e.data)).toEqual(Array.from({ length: 2000 }, (_, i) => `line ${i}`));
   }, 60_000);
 
-  test("tasks.changedSince runs in the worker: snapshot, then a delta, a tombstone and a filtered removal", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("tasks.changedSince runs in the worker: snapshot, then a delta, a tombstone and a filtered removal", async () => {
     const { rpc } = newClient();
     const a = makeTask();
     const b = makeTask();
@@ -270,7 +270,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ordering and consistency", () => {
     expect(other.snapshot).toBe(true);
   });
 
-  test("onRevChanged fires on a worker write and not on a read", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("onRevChanged fires on a worker write and not on a read", async () => {
     const { rpc } = newClient();
     await rpc.call("tasks", "list", []);
     const seen: number[] = [];
@@ -284,7 +284,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("ordering and consistency", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("main thread stays responsive", () => {
-  test("a heavy read runs while a 5 ms timer keeps ticking (max gap <= max(100 ms, 3 x the idle baseline))", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a heavy read runs while a 5 ms timer keeps ticking (max gap <= max(100 ms, 3 x the idle baseline))", async () => {
     const { rpc } = newClient();
     const t = makeTask();
     await rpc.call("tasks", "insert", [t]);
@@ -333,7 +333,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("main thread stays responsive", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("crash and restart", () => {
-  test("a crash rejects in-flight calls with DbRestartingError and the next call succeeds", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a crash rejects in-flight calls with DbRestartingError and the next call succeeds", async () => {
     const { rpc, workers } = newClient();
     await rpc.dbReady();
     const t = makeTask();
@@ -348,7 +348,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("crash and restart", () => {
     expect(workers.length).toBe(2);
   });
 
-  test("calls queued during the restart run on the new worker", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("calls queued during the restart run on the new worker", async () => {
     const { rpc, workers } = newClient();
     await rpc.dbReady();
     await crash(workers[0]!); // the crash has landed; the restart is underway
@@ -357,7 +357,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("crash and restart", () => {
     expect(workers.length).toBe(2);
   });
 
-  test("restarts are capped per window, then calls reject until the window passes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("restarts are capped per window, then calls reject until the window passes", async () => {
     let clock = 1_000_000;
     const { rpc, workers } = newClient({ maxRestartsPerWindow: 2, restartWindowMs: 10_000, now: () => clock });
     await rpc.dbReady();
@@ -380,7 +380,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("crash and restart", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("worker console output", () => {
-  test("a worker's console.log reaches the main-thread console with the db-worker prefix", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a worker's console.log reaches the main-thread console with the db-worker prefix", async () => {
     const lines: string[] = [];
     const original = console.log;
     console.log = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
@@ -393,7 +393,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("worker console output", () => {
     }
   });
 
-  test("log messages use the matching console method, a malformed one is ignored, and none is a reply", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("log messages use the matching console method, a malformed one is ignored, and none is a reply", async () => {
     const warned: string[] = [];
     const originalWarn = console.warn;
     console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(" ")); };
@@ -424,7 +424,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("worker console output", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("close", () => {
-  test("closeDb asks the worker to close its connection before terminating it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("closeDb asks the worker to close its connection before terminating it", async () => {
     const events: string[] = [];
     const { rpc, dbPath } = newClient({
       workerFactory: (p) => {
@@ -450,7 +450,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("close", () => {
     expect(!existsSync(wal) || statSync(wal).size === 0).toBe(true);
   });
 
-  test("closeDb drains in-flight calls, then terminates the worker", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("closeDb drains in-flight calls, then terminates the worker", async () => {
     const { rpc, workers } = newClient();
     await rpc.dbReady();
     const pendingCalls = Array.from({ length: 200 }, (_, i) => rpc.call("preferences", "get", [`k${i}`]));
@@ -469,7 +469,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("close", () => {
     await expect(rpc.call("tasks", "list", [])).rejects.toBeInstanceOf(rpcm.DbUnavailableError);
   });
 
-  test("closeDb past its timeout rejects what is still waiting", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("closeDb past its timeout rejects what is still waiting", async () => {
     const silent = (): CoreWorkerLike => ({
       postMessage() {},
       terminate() {},

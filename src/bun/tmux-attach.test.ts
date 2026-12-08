@@ -20,12 +20,12 @@ process.env.AGETOR_DATA_DIR = testDataDir;
 let buildTmuxAttachCommand: typeof import("./tmux-attach.ts").buildTmuxAttachCommand;
 let toTerminalAppleScript: typeof import("./agents.ts").toTerminalAppleScript;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ buildTmuxAttachCommand } = await import("./tmux-attach.ts"));
   ({ toTerminalAppleScript } = await import("./agents.ts"));
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(testDataDir);
 });
 

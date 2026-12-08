@@ -11,7 +11,7 @@ import path from "node:path";
 import { connectDevice, coreOnRelay, startCore, until, type CoreHandle } from "./harness.ts";
 
 const cores: CoreHandle[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const c of cores.splice(0)) {
     for (const d of c.devices) d.phone.close();
     await c.stop();
@@ -46,7 +46,7 @@ function insertEvents(core: CoreHandle, taskId: string, runId: string, events: A
 const assistant = (text: string) => text;
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("a task's stream", () => {
-  test("the first load is bounded (256 KB), says there is more, and a later page fetches the rest", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the first load is bounded (256 KB), says there is more, and a later page fetches the rest", async () => {
     const core = await boot();
     const taskId = await makeTask(core);
     insertEvents(core, taskId, "run-big", Array.from({ length: 300 }, (_, i) => ({ stream: "assistant", data: assistant(`event ${i} ` + "x".repeat(2000)) })));
@@ -65,7 +65,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a task's stream", () => {
     expect(page.status).toBe(200);
   }, 90_000);
 
-  test("a 30 KB tool result arrives cut with the id to fetch it whole, and the whole one is what was stored", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a 30 KB tool result arrives cut with the id to fetch it whole, and the whole one is what was stored", async () => {
     const core = await boot();
     const taskId = await makeTask(core);
     const big = "r".repeat(30_000);
@@ -84,7 +84,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a task's stream", () => {
     expect(whole.text()).toContain(big);
   }, 90_000);
 
-  test("the projection gives the phone ready forms (not raw stream-json): a handoff block and the TODO tracker, with the raw row beside them", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the projection gives the phone ready forms (not raw stream-json): a handoff block and the TODO tracker, with the raw row beside them", async () => {
     const core = await boot();
     const taskId = await makeTask(core);
     insertEvents(core, taskId, "run-proj", [
@@ -105,7 +105,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a task's stream", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the board", () => {
-  test("the delta read returns what changed since a cursor, and creating a task is pushed on the global subscription", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the delta read returns what changed since a cursor, and creating a task is pushed on the global subscription", async () => {
     const core = await boot();
     const phone = core.devices[0]!.phone;
     const first = await phone.request("GET", "/tasks", null, { query: "delta=1" });
@@ -121,7 +121,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the board", () => {
     expect(rows.map((t) => t.title)).toContain("board push");
   }, 90_000);
 
-  test("the inbox is one request and, with nothing pending, answers an empty list", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the inbox is one request and, with nothing pending, answers an empty list", async () => {
     const core = await boot();
     const res = await core.devices[0]!.phone.request("GET", "/interactions/pending");
     expect(res.status).toBe(200);
@@ -130,7 +130,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the board", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("a large replay behind the relay's budget", () => {
-  test("arrives in order, once each, at the pace the relay's limits allow, and the session stays up (the 4 MB cap itself is pinned by subscriptions.test.ts and session.test.ts)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("arrives in order, once each, at the pace the relay's limits allow, and the session stays up (the 4 MB cap itself is pinned by subscriptions.test.ts and session.test.ts)", async () => {
     const core = await boot();
     const taskId = await makeTask(core);
     const ids = insertEvents(core, taskId, "run-bp", Array.from({ length: 30 }, (_, i) => ({ stream: "assistant", data: assistant(`bulk ${i} ` + "y".repeat(24_000)) })));

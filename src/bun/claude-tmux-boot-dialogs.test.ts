@@ -23,7 +23,7 @@ const {
 } = await setupBootDialogsHarness();
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — add-dir auto-confirm (preference on)", () => {
-  test("two untrusted repositories: Down+Enter each, ≥500 ms after mount, ≥150 ms apart, a status line per repo, then ready", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("two untrusted repositories: Down+Enter each, ≥500 ms after mount, ≥150 ms apart, a status line per repo, then ready", async () => {
     const b = await boot({ dialogs: [REPO_E, REPO_F] }, { autoTrustDirectories: DIRS });
     try {
       await until(() => b.statuses().some((s) => s.includes("ready (jsonl:")), 25_000, "ready status");
@@ -50,7 +50,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — add-dir auto-confirm (pref
     }
   }, 40_000);
 
-  test("claude ignoring the first Enter (held footer, cursor back on No): retried from the live cursor", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("claude ignoring the first Enter (held footer, cursor back on No): retried from the live cursor", async () => {
     const b = await boot({ dialogs: [REPO_E], refuseEnters: 1 }, { autoTrustDirectories: DIRS });
     try {
       await until(() => b.statuses().some((s) => s.includes("ready (jsonl:")), 30_000, "ready status");
@@ -67,7 +67,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — add-dir auto-confirm (pref
     }
   }, 45_000);
 
-  test("a repository not in the spawn's list is carded, never auto-confirmed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a repository not in the spawn's list is carded, never auto-confirmed", async () => {
     const b = await boot({ dialogs: [REPO_E] }, { autoTrustDirectories: [{ name: "other", paths: ["/Users/me/other"] }], withRun: true });
     try {
       await until(() => activeTmuxPromptsForTask(b.taskId).length === 1, 15_000, "a card");
@@ -79,7 +79,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — add-dir auto-confirm (pref
     }
   }, 30_000);
 
-  test("preference off (no directories): every dialog is a card, and the second one is NOT suppressed after the first is answered", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("preference off (no directories): every dialog is a card, and the second one is NOT suppressed after the first is answered", async () => {
     const b = await boot({ dialogs: [REPO_E, REPO_F] }, { withRun: true });
     try {
       await until(() => activeTmuxPromptsForTask(b.taskId).length === 1, 15_000, "first card");
@@ -99,7 +99,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — add-dir auto-confirm (pref
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — identical follow-up dialog (defect 2)", () => {
-  test("two identical (same-fingerprint) dialogs: the second is carded once the 3 s TTL passes, and the boot window stays open", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("two identical (same-fingerprint) dialogs: the second is carded once the 3 s TTL passes, and the boot window stays open", async () => {
     setBootTimeoutMs(3_000);
     const b = await boot({ dialogs: [{ kind: "chrome" }, { kind: "chrome" }] }, { withRun: true });
     try {
@@ -122,7 +122,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — identical follow-up dialog
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — Enter-only, code and theme screens", () => {
-  test("the theme picker of a logged-out boot is a card after two sightings", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the theme picker of a logged-out boot is a card after two sightings", async () => {
     const b = await boot({ dialogs: [{ kind: "theme" }] }, { withRun: true });
     try {
       await until(() => activeTmuxPromptsForTask(b.taskId).length === 1, 15_000, "theme card");
@@ -134,7 +134,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — Enter-only, code and theme
     }
   }, 30_000);
 
-  test("'Press Enter to continue' becomes an enter card only after three stable sightings, with no keys sent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("'Press Enter to continue' becomes an enter card only after three stable sightings, with no keys sent", async () => {
     const b = await boot({ dialogs: [{ kind: "enter-only" }] }, { withRun: true });
     try {
       await until(() => activeTmuxPromptsForTask(b.taskId).length === 1, 15_000, "enter card");
@@ -148,7 +148,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — Enter-only, code and theme
     }
   }, 30_000);
 
-  test("the OAuth code prompt becomes a code card", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the OAuth code prompt becomes a code card", async () => {
     const b = await boot({ dialogs: [{ kind: "paste-code" }] }, { withRun: true });
     try {
       await until(() => activeTmuxPromptsForTask(b.taskId).length === 1, 15_000, "code card");
@@ -162,7 +162,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — Enter-only, code and theme
     }
   }, 30_000);
 
-  test("a boot-timeout pane dump masks a code typed after the OAuth prompt", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a boot-timeout pane dump masks a code typed after the OAuth prompt", async () => {
     setBootTimeoutMs(1_200);
     // Not a shape the driver cards (a `❯` row is on screen), so the boot is not
     // held open by a question and times out with the pane in the error. The
@@ -187,7 +187,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — Enter-only, code and theme
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — session file readiness (defect 4)", () => {
-  test("onSessionFileReady fires once when the file appears, never on a boot timeout", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("onSessionFileReady fires once when the file appears, never on a boot timeout", async () => {
     setBootTimeoutMs(1_200);
     const never = await boot({ dialogs: [{ kind: "enter-only" }] });
     try {

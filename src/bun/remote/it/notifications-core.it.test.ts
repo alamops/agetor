@@ -11,7 +11,7 @@ import type { GlobalEvent, Task } from "../../../shared/types.ts";
 import { installNotificationPolicy, type NotificationDecision, type NotificationSink } from "../../notification-policy.ts";
 import * as presence from "../../presence.ts";
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   presence.setNativeWindowFocus(false);
   presence.setWebviewPresence({ focused: false, selectedTaskId: null, view: null });
   presence.setAppAttached(true);
@@ -32,7 +32,7 @@ function rig() {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the core decides once", () => {
-  test("an unfocused app with the task not open: the OS posts once and the phone is offered the same decision", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unfocused app with the task not open: the OS posts once and the phone is offered the same decision", async () => {
     const r = rig();
     await r.policy.handleEvent(r.waiting("i1"));
     expect(r.os).toHaveLength(1);
@@ -41,7 +41,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core decides once", () => {
     expect(r.phone[0]!.notification.taskId).toBe("t1");
   });
 
-  test("the webview's presence suppresses the OS post: the task is open in the window (the in-app toast covers it), and the phone still gets it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the webview's presence suppresses the OS post: the task is open in the window (the in-app toast covers it), and the phone still gets it", async () => {
     const r = rig();
     presence.setWebviewPresence({ focused: true, selectedTaskId: "t1", view: "run-panel" });
     presence.setNativeWindowFocus(true);
@@ -50,7 +50,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core decides once", () => {
     expect(r.phone).toHaveLength(1);
   });
 
-  test("a focused window with another task open clears the task's older OS entry instead of posting", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a focused window with another task open clears the task's older OS entry instead of posting", async () => {
     const r = rig();
     presence.setNativeWindowFocus(true);
     presence.setWebviewPresence({ focused: true, selectedTaskId: "other", view: "run-panel" });
@@ -59,14 +59,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the core decides once", () => {
     expect(r.osRemoved).toContain("t1");
   });
 
-  test("a sink that throws does not stop the other", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a sink that throws does not stop the other", async () => {
     const r = rig();
     r.policy.registerSink({ id: "phone", deliver: () => { throw new Error("push down"); } });
     await r.policy.handleEvent(r.waiting("i1"));
     expect(r.os).toHaveLength(1);
   });
 
-  test("a headless core has no window: presence says away, so every qualifying event posts", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a headless core has no window: presence says away, so every qualifying event posts", async () => {
     presence.setAppAttached(false);
     const r = rig();
     await r.policy.handleEvent(r.waiting("i1"));

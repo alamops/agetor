@@ -34,7 +34,7 @@ let fileTransfer: typeof import("./harness-file-transfer.ts");
 let configRoot: typeof import("./harness-config-root.ts");
 let restore: () => void;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   dbm = await import("./db.ts");
   transfer = await import("./harness-session-transfer.ts");
   claudeTmux = await import("./claude-tmux.ts");
@@ -54,9 +54,9 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-afterEach(() => transfer.resetOrphanSweepPauseForTests());
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => transfer.resetOrphanSweepPauseForTests());
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   await transfer.orphanSweepsSettled();
   restore();
   for (const home of homes) {
@@ -118,7 +118,7 @@ function write(p: string, text = "x"): void {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeSessionTransfer", () => {
-  test("copies the transcript + sidecars, records a handoff and cleans up", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("copies the transcript + sidecars, records a handoff and cleans up", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-task-cwd";
@@ -152,7 +152,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeSessionTransfer", () => {
     expect(dbm.harnessSessionHandoffs.get(taskId, to.id, "claude_session_id")).toBeNull();
   });
 
-  test("an env CLAUDE_CONFIG_DIR override is the transfer root, not the home field", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an env CLAUDE_CONFIG_DIR override is the transfer root, not the home field", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const fromRoot = tempDir("agetor-xfer-env-from-");
@@ -179,7 +179,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeSessionTransfer", () => {
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a symlinked projects parent is unsafe-source, never read through", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked projects parent is unsafe-source, never read through", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-linked-parent";
@@ -204,7 +204,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeSessionTransfer", () => {
     expect(existsSync(path.join(to.home, "projects", column, `${sessionId}.jsonl`))).toBe(false);
   });
 
-  test("maps a missing transcript to no-session and a symlink to unsafe-source", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("maps a missing transcript to no-session and a symlink to unsafe-source", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-missing";
@@ -238,7 +238,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeSessionTransfer", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("codexSessionTransfer", () => {
-  test("finds and copies a rollout by thread id and records the handoff", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("finds and copies a rollout by thread id and records the handoff", async () => {
     const from = alias("codex");
     const to = alias("codex");
     const thread = "22222222-2222-4222-8222-222222222222";
@@ -259,7 +259,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("codexSessionTransfer", () => {
     expect(existsSync(path.join(to.home, ".codex", rel))).toBe(false);
   });
 
-  test("an env CODEX_HOME override is the transfer root, not <home>/.codex", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an env CODEX_HOME override is the transfer root, not <home>/.codex", async () => {
     const from = alias("codex");
     const to = alias("codex");
     const fromRoot = tempDir("agetor-xfer-codex-env-from-");
@@ -283,7 +283,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("codexSessionTransfer", () => {
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a missing rollout is no-session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing rollout is no-session", async () => {
     const from = alias("codex");
     const to = alias("codex");
     const result = await transfer.codexSessionTransfer.transfer({
@@ -324,7 +324,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("codex rollout projection migration (T12)",
     );
   }
 
-  test("runs codex migrate-rollouts against the destination CODEX_HOME when a stale projection exists (Q2)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("runs codex migrate-rollouts against the destination CODEX_HOME when a stale projection exists (Q2)", async () => {
     const from = alias("codex");
     const toHome = tempDir("agetor-xfer-migrate-to-");
     const marker = path.join(toHome, "migration.log");
@@ -356,7 +356,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("codex rollout projection migration (T12)",
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a failing migration keeps the transfer and surfaces the exit code as a warning", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failing migration keeps the transfer and surfaces the exit code as a warning", async () => {
     const from = alias("codex");
     const toHome = tempDir("agetor-xfer-migrate-fail-");
     const bin = fakeCodex("exit 9");
@@ -383,7 +383,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("codex rollout projection migration (T12)",
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a migration that cannot spawn is a warning, not a lost conversation", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a migration that cannot spawn is a warning, not a lost conversation", async () => {
     const from = alias("codex");
     const toHome = tempDir("agetor-xfer-migrate-missing-");
     const missing = path.join(tempDir("agetor-missing-bin-"), "codex");
@@ -407,7 +407,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("codex rollout projection migration (T12)",
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("an account with only an env-map HOME migrates <HOME>/.codex, never the real ~/.codex (review R-S11)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an account with only an env-map HOME migrates <HOME>/.codex, never the real ~/.codex (review R-S11)", async () => {
     const from = alias("codex");
     const envHome = tempDir("agetor-xfer-migrate-envhome-");
     const codexHome = path.join(envHome, ".codex");
@@ -445,7 +445,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("codex rollout projection migration (T12)",
     }
   });
 
-  test("a destination without a projection database runs no migration process", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a destination without a projection database runs no migration process", async () => {
     const from = alias("codex");
     const toHome = tempDir("agetor-xfer-migrate-absent-");
     const marker = path.join(toHome, "should-not-exist.log");
@@ -492,7 +492,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("hasPriorSessionForHarness", () => {
     return id;
   }
 
-  test("only an earlier run on the same account counts (the settling run is excluded)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only an earlier run on the same account counts (the settling run is excluded)", async () => {
     const account = alias("claude-code");
     const taskId = seedTask(`task-prior-${seq}`);
     const current = seedRun(taskId, account.id, "sess-current");
@@ -502,7 +502,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("hasPriorSessionForHarness", () => {
     expect(await transfer.hasPriorSessionForHarness(taskId, "claude_session_id", account.id, current)).toBe(true);
   });
 
-  test("a different account's session does not count", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a different account's session does not count", async () => {
     const a = alias("claude-code");
     const b = alias("claude-code");
     const taskId = seedTask(`task-prior-other-${seq}`);
@@ -512,7 +512,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("hasPriorSessionForHarness", () => {
     expect(await transfer.hasPriorSessionForHarness(taskId, "claude_session_id", b.id, current)).toBe(true);
   });
 
-  test("a legacy bare-kind run resolves to the built-in account", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a legacy bare-kind run resolves to the built-in account", async () => {
     const taskId = seedTask(`task-prior-legacy-${seq}`);
     const current = seedRun(taskId, "claude-code", "sess-legacy", Date.now() - 1_000);
     const built = dbm.harnesses.getByIdOrKind("claude-code");
@@ -523,7 +523,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("hasPriorSessionForHarness", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("collectHarnessSessionCopies / removeHarnessSessionCopies (harness delete)", () => {
-  test("collect is read-only and remove runs only after a successful delete (R13-S2)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("collect is read-only and remove runs only after a successful delete (R13-S2)", async () => {
     const to = alias("claude-code");
     const taskId = seedTask(`task-collect-${seq}`);
     const inside = path.join(to.home, "projects", "p", "collect.jsonl");
@@ -554,7 +554,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("collectHarnessSessionCopies / removeHarnes
     dbm.harnessSessionHandoffs.deleteForHarness(to.id);
   });
 
-  test("deletes copied files for the destination account, inside its root and handoff shape only", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("deletes copied files for the destination account, inside its root and handoff shape only", async () => {
     const to = alias("claude-code");
     const codexTo = alias("codex");
     const taskId = seedTask(`task-harness-delete-${seq}`);
@@ -604,7 +604,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("collectHarnessSessionCopies / removeHarnes
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract C5)", () => {
-  test("an A→B→A wrap never records A's own original transcript for cleanup", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an A→B→A wrap never records A's own original transcript for cleanup", async () => {
     const a = alias("claude-code");
     const b = alias("claude-code");
     const cwd = "/tmp/agetor-wrap";
@@ -661,7 +661,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract 
     expect(existsSync(bTranscript)).toBe(false);
   });
 
-  test("Codex: a rollout the destination already had is not recorded", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Codex: a rollout the destination already had is not recorded", async () => {
     const from = alias("codex");
     const to = alias("codex");
     const thread = "cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd";
@@ -683,7 +683,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract 
     expect(readFileSync(path.join(to.home, ".codex", rel), "utf8")).toBe("from");
   });
 
-  test("roots that alias each other through a symlink are refused by both adapters", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("roots that alias each other through a symlink are refused by both adapters", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-alias";
@@ -724,7 +724,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract 
     expect(codex.message).toContain("share a CODEX_HOME");
   });
 
-  test("symlinks inside the session sidecars are never copied or followed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("symlinks inside the session sidecars are never copied or followed", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-sidecar-links";
@@ -767,7 +767,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract 
     expect(leaked).toEqual([]);
   });
 
-  test("a symlinked destination projects folder is never written through", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked destination projects folder is never written through", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-dest-projects-link";
@@ -793,7 +793,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract 
     expect(dbm.harnessSessionHandoffs.get(taskId, to.id, "claude_session_id")).toBeNull();
   });
 
-  test("a session id that is not a plain file name is refused", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a session id that is not a plain file name is refused", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const cwd = "/tmp/agetor-bad-id";
@@ -811,7 +811,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract 
     expect(result.reason).toBe("unsafe-source");
   });
 
-  test("a Codex rollout outside the sessions/YYYY/MM/DD layout is refused (it could never be cleaned up)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Codex rollout outside the sessions/YYYY/MM/DD layout is refused (it could never be cleaned up)", async () => {
     const from = alias("codex");
     const to = alias("codex");
     const thread = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
@@ -842,7 +842,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
       cwd: c,
     });
 
-  test("a transcript over the old 64 MB cap copies, with file-history and sidecar warnings", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a transcript over the old 64 MB cap copies, with file-history and sidecar warnings", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -862,7 +862,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
     expect(existsSync(path.join(to.home, "file-history"))).toBe(true);
   });
 
-  test("a transcript in a hashed (long-path) project dir is found by session id", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a transcript in a hashed (long-path) project dir is found by session id", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const hashed = `${"-x".repeat(100)}-epaaob`;
@@ -873,7 +873,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
     expect(readFileSync(path.join(to.home, "projects", hashed, `${sid}.jsonl`), "utf8")).toBe("long");
   });
 
-  test("a symlinked projects dir is refused before the leaf is stat'ed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked projects dir is refused before the leaf is stat'ed", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const outside = tempDir("agetor-t4-out-");
@@ -884,7 +884,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
     if (!result.ok) expect(result.reason).toBe("unsafe-source");
   });
 
-  test("the destination paths are recorded before the copy, so a re-run after a crash still cleans up", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the destination paths are recorded before the copy, so a re-run after a crash still cleans up", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -902,7 +902,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
     expect(existsSync(dest)).toBe(false);
   });
 
-  test("a changed account root keeps the row and warns; restoring the root cleans up", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a changed account root keeps the row and warns; restoring the root cleans up", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -922,7 +922,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
     expect(dbm.harnessSessionHandoffs.get(taskId, to.id, "claude_session_id")).toBeNull();
   });
 
-  test("a symlinked projects dir on the DESTINATION is refused and nothing lands in its target", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked projects dir on the DESTINATION is refused and nothing lands in its target", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -941,7 +941,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
     expect(await fileTransfer.planTreeDestinations(path.join(from.home, "file-history", sid), path.join(to.home, "file-history", sid), { root: to.home })).toEqual([]);
   });
 
-  test("a pre-recorded (createdAt 0) row is never resumed; a superseded session is cleaned only after the new copy", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pre-recorded (createdAt 0) row is never resumed; a superseded session is cleaned only after the new copy", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -967,7 +967,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix rou
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a planted row naming another session's transcript deletes nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a planted row naming another session's transcript deletes nothing", async () => {
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
     const victim = path.join(to.home, "projects", column, "99999999-9999-4999-8999-999999999999.jsonl");
@@ -993,7 +993,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
       cwd,
     });
 
-  test("the destination paths are recorded BEFORE any byte is copied (createdAt 0), then re-stamped after", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the destination paths are recorded BEFORE any byte is copied (createdAt 0), then re-stamped after", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1027,7 +1027,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a superseded session's copy survives a new transfer that fails at the copy step, and is removed once one succeeds", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a superseded session's copy survives a new transfer that fails at the copy step, and is removed once one succeeds", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1051,7 +1051,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a failed transcript copy rolls the pre-recorded row back, leaving nothing resumable", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed transcript copy rolls the pre-recorded row back, leaving nothing resumable", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1065,7 +1065,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
     expect(await transfer.findSessionIdForHarness(taskId, "claude_session_id", to.id)).toBeNull();
   });
 
-  test("a sidecar entry that cannot be copied becomes a warning; the transfer still succeeds", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a sidecar entry that cannot be copied becomes a warning; the transfer still succeeds", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1084,7 +1084,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a sidecar tree whose copy throws is a warning, not a lost conversation", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a sidecar tree whose copy throws is a warning, not a lost conversation", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1102,7 +1102,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a symlinked projects dir on the source is refused even when the transcript is reachable through it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked projects dir on the source is refused even when the transcript is reachable through it", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1117,7 +1117,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
     expect(dbm.harnessSessionHandoffs.get(taskId, to.id, "claude_session_id")).toBeNull();
   });
 
-  test("a symlinked project dir (not just projects/) on the source is refused too", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked project dir (not just projects/) on the source is refused too", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1132,7 +1132,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
     expect(existsSync(path.join(to.home, "projects"))).toBe(false);
   });
 
-  test("destination parents are walked per component: a symlinked <projects>/<project> is refused and nothing lands in its target", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("destination parents are walked per component: a symlinked <projects>/<project> is refused and nothing lands in its target", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1149,7 +1149,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
     expect(fileTransfer.destinationState(to.home, path.join(to.home, "projects", column, `${sid}.jsonl`))).toBe("unsafe");
   });
 
-  test("cleanup removes sidecar files tied to the recorded session and nothing tied to another", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cleanup removes sidecar files tied to the recorded session and nothing tied to another", async () => {
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
     const mine = path.join(to.home, "projects", column, sid, "subagents", "agent-1.jsonl");
@@ -1170,7 +1170,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () 
     expect(existsSync(theirsHistory)).toBe(true);
   });
 
-  test("a planted row naming a non-handoff shape (settings.json, a path outside the root) deletes nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a planted row naming a non-handoff shape (settings.json, a path outside the root) deletes nothing", async () => {
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
     const settings = path.join(to.home, "settings.json");
@@ -1197,7 +1197,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("roots redirected into a macOS-protected fo
     return { documents, lock: () => chmodSync(documents, 0o000), unlock: () => chmodSync(documents, 0o700) };
   }
 
-  test("Claude: a destination root swapped for a link into a protected folder is unsafe-source, nothing written", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Claude: a destination root swapped for a link into a protected folder is unsafe-source, nothing written", async () => {
     const { documents, lock, unlock } = protectedHome();
     try {
       const from = alias("claude-code");
@@ -1230,7 +1230,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("roots redirected into a macOS-protected fo
     }
   });
 
-  test("Codex: a source CODEX_HOME redirected into a protected folder is unsafe-source", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Codex: a source CODEX_HOME redirected into a protected folder is unsafe-source", async () => {
     const { documents, lock, unlock } = protectedHome();
     try {
       const from = alias("codex");
@@ -1278,7 +1278,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
   const orphansOf = (harnessId: string) =>
     dbm.harnessOrphanedCopies.list({ harnessId }).map((r) => ({ sessionId: r.sessionId, path: r.path }));
 
-  test("a re-key whose old copy cannot be unlinked keeps it on record under the old session, and a sweep removes it later", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a re-key whose old copy cannot be unlinked keeps it on record under the old session, and a sweep removes it later", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1323,7 +1323,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a deleted task's kept copies are orphaned instead of cascading away; restoring the account root sweeps them", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a deleted task's kept copies are orphaned instead of cascading away; restoring the account root sweeps them", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1346,7 +1346,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     expect(orphansOf(to.id)).toEqual([]);
   });
 
-  test("a crash after the copy but before the final row keeps the old session resumable; the boot sweep removes only the new copy", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a crash after the copy but before the final row keeps the old session resumable; the boot sweep removes only the new copy", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1390,7 +1390,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a failed copy onto an account holding another session leaves that row and its files alone", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed copy onto an account holding another session leaves that row and its files alone", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const column = claudeTmux.encodeProjectPath(cwd);
@@ -1413,7 +1413,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a sweep never touches a session while it is being transferred onto the account", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a sweep never touches a session while it is being transferred onto the account", async () => {
     const to = alias("claude-code");
     // A pending record of the session being copied, whose file the copy has
     // already created (no live row names it yet).
@@ -1433,7 +1433,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     expect(existsSync(copying)).toBe(false);
   });
 
-  test("a sweep never forgets the pending record of a transfer of the same session that started mid-sweep (review S5)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a sweep never forgets the pending record of a transfer of the same session that started mid-sweep (review S5)", async () => {
     const to = alias("claude-code");
     // An old pending record of the session, from a transfer that failed.
     const file = path.join(to.home, "projects", "enc", oldSid, "tool-results", "r.txt");
@@ -1461,7 +1461,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     expect(orphansOf(to.id)).toEqual([]);
   });
 
-  test("a failed transfer returns without waiting for its cleanup sweep to get a turn (review N4)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed transfer returns without waiting for its cleanup sweep to get a turn (review N4)", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const blocker = alias("claude-code");
@@ -1497,7 +1497,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     expect(orphansOf(blocker.id)).toEqual([]);
   });
 
-  test("a planted record naming a session another task still resumes on the account deletes nothing (review S18)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a planted record naming a session another task still resumes on the account deletes nothing (review S18)", async () => {
     const to = alias("claude-code");
     const taskId = seedTask(`orph-runs-${seq}`);
     // The account's own conversation: a run on it recorded the session, and no
@@ -1527,7 +1527,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     dbm.harnessSessionHandoffs.deleteOne(taskId, to.id, "claude_session_id");
   });
 
-  test("a session live on a handoff row of the same account is never swept", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a session live on a handoff row of the same account is never swept", async () => {
     const to = alias("claude-code");
     const taskId = seedTask(`orph-live-${seq}`);
     const file = path.join(to.home, "projects", "enc", oldSid, "subagents", "a.jsonl");
@@ -1547,7 +1547,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     expect(existsSync(file)).toBe(false);
   });
 
-  test("an orphan record naming another shape or another session deletes nothing; one outside the root is kept on record", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an orphan record naming another shape or another session deletes nothing; one outside the root is kept on record", async () => {
     const to = alias("claude-code");
     const settings = path.join(to.home, "settings.json");
     const otherTranscript = path.join(to.home, "projects", "enc", `${newSid}.jsonl`);
@@ -1565,7 +1565,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     dbm.harnessOrphanedCopies.deleteForHarness(to.id);
   });
 
-  test("boot normalization moves a pre-088 re-keyed row's old-session paths to the orphan store and sweeps them", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot normalization moves a pre-088 re-keyed row's old-session paths to the orphan store and sweeps them", async () => {
     const to = alias("claude-code");
     const taskId = seedTask(`orph-boot-${seq}`);
     const oldFile = path.join(to.home, "projects", "enc", `${oldSid}.jsonl`);
@@ -1588,7 +1588,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("Codex: a superseded rollout that cannot be unlinked is orphaned under the codex column and swept later", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Codex: a superseded rollout that cannot be unlinked is orphaned under the codex column and swept later", async () => {
     const from = alias("codex");
     const to = alias("codex");
     const taskId = seedTask(`orph-codex-${seq}`);
@@ -1625,7 +1625,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     expect(existsSync(newDest)).toBe(false);
   });
 
-  test("a successful re-key returns without waiting for the superseded session's sweep (review S6)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a successful re-key returns without waiting for the superseded session's sweep (review S6)", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
     const blocker = alias("claude-code");
@@ -1667,7 +1667,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     await transfer.cleanupHarnessSessionCopies(taskId);
   });
 
-  test("a sweep pause is keyed: a sweep of another account queued first never takes it (review N4)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a sweep pause is keyed: a sweep of another account queued first never takes it (review N4)", async () => {
     const a = alias("claude-code");
     const b = alias("claude-code");
     const fileA = path.join(a.home, "projects", "enc", oldSid, "tool-results", "a.txt");
@@ -1696,7 +1696,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", 
     }
   });
 
-  test("account delete collects its orphaned copies with its handoffs and drops their records", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("account delete collects its orphaned copies with its handoffs and drops their records", async () => {
     const to = alias("claude-code");
     const file = path.join(to.home, "projects", "enc", `${oldSid}.jsonl`);
     write(file, "x");
@@ -1748,7 +1748,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphan and handoff records whose column is
     return { ...acct, file };
   }
 
-  test("a sweep forgets a claude-column record on a Codex account and a codex-column record on a Claude account; the files survive", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a sweep forgets a claude-column record on a Codex account and a codex-column record on a Claude account; the files survive", async () => {
     const codexAcct = codexAccountWithClaudeFile();
     const claudeAcct = claudeAccountWithCodexFile();
     plant(codexAcct.id, "claude_session_id", codexAcct.file);
@@ -1763,7 +1763,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphan and handoff records whose column is
     expect(rawOrphans(claudeAcct.id)).toEqual([]);
   });
 
-  test("a record under an unknown column is never listed or acted on, and a sweep drops it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a record under an unknown column is never listed or acted on, and a sweep drops it", async () => {
     const acct = alias("claude-code");
     const file = path.join(acct.home, "projects", "enc", `${sid}.jsonl`);
     write(file, "live claude conversation");
@@ -1778,7 +1778,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphan and handoff records whose column is
     expect(rawOrphans(acct.id)).toEqual([]);
   });
 
-  test("account delete never collects a record whose column is not the account's kind", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("account delete never collects a record whose column is not the account's kind", async () => {
     const codexAcct = codexAccountWithClaudeFile();
     const taskId = seedTask(`s4-delete-${seq}`);
     plant(codexAcct.id, "claude_session_id", codexAcct.file);
@@ -1796,7 +1796,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orphan and handoff records whose column is
     expect(dbm.harnessSessionHandoffs.listForHarness(codexAcct.id)).toEqual([]);
   });
 
-  test("task cleanup drops a handoff row whose column is not the account's kind without touching its paths", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("task cleanup drops a handoff row whose column is not the account's kind without touching its paths", async () => {
     const claudeAcct = claudeAccountWithCodexFile();
     const taskId = seedTask(`s4-cleanup-${seq}`);
     dbm.harnessSessionHandoffs.upsert({
@@ -1818,7 +1818,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("session id rule helpers", () => {
     taskId: "t", harnessId: "h", columnName: "claude_session_id" as const, sessionId: "handoff-sid", copiedPaths: [], createdAt,
   });
 
-  test("handoffSessionWins: newer than the account's own run, none recorded, or an unfinished (stamp 0) intent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("handoffSessionWins: newer than the account's own run, none recorded, or an unfinished (stamp 0) intent", async () => {
     const transfer = await import("./harness-session-transfer.ts");
     expect(transfer.handoffSessionWins(null, null)).toBeNull();
     expect(transfer.handoffSessionWins(handoff(0), null)).toBeNull();
@@ -1827,7 +1827,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("session id rule helpers", () => {
     expect(transfer.handoffSessionWins(handoff(100), { startedAt: 101 })).toBeNull();
   });
 
-  test("sessionFromRuns: the first row whose agent resolves to the harness, through a map or a function", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("sessionFromRuns: the first row whose agent resolves to the harness, through a map or a function", async () => {
     const transfer = await import("./harness-session-transfer.ts");
     const rows = [
       { agent: "claude-code", sessionId: "legacy-newest" },

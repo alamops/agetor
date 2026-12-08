@@ -137,7 +137,7 @@ function freshDir(label: string): string {
   return mkdtempSync(path.join(DATA_DIR, `${label}-`));
 }
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // These tests drive the real ACP driver against the stub. `bun test` runs
   // every file in one process, and another file may leave the fake driver on.
   savedDriver = process.env.AGETOR_ANTIGRAVITY_DRIVER;
@@ -170,7 +170,7 @@ beforeAll(async () => {
   db.harnesses.setEnabled("agy-google-2", true);
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server.stop(true);
   restoreHarnesses();
   mods.db.db.run(`DELETE FROM harnesses WHERE id IN ('agy-key', 'agy-ent', 'agy-google-2')`);
@@ -183,7 +183,7 @@ afterAll(() => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Antigravity harness", () => {
-  test("POST /tasks by agent and by agent profile (padded ids included)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks by agent and by agent profile (padded ids included)", async () => {
     const base = { title: "t", prompt: "p", isolation: "none", workdir: tmpdir() };
     const byAgent = await call(cli, "POST", "/tasks", { ...base, agent: "antigravity" });
     expect(byAgent.status).toBe(200);
@@ -197,7 +197,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
     }
   });
 
-  test("create, start, answer a permission card and send a follow-up: each turn runs on the stub", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("create, start, answer a permission card and send a follow-up: each turn runs on the stub", async () => {
     const created = await call(cli, "POST", "/tasks", {
       title: "agy cli flow", prompt: "__stub_permission__ go", agent: "antigravity", isolation: "none", workdir: freshDir("flow"),
     });
@@ -225,7 +225,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
     await expectStubTurn(sent.json.runId);
   });
 
-  test("POST /tasks/:id/start on a never-run task bound to a profile that now sits on Google Antigravity runs there", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/start on a never-run task bound to a profile that now sits on Google Antigravity runs there", async () => {
     // The row still says `codex`; the live profile says Antigravity, and the
     // start copies that down before it spawns.
     const p = insertProfile("agy-moved-profile", "antigravity");
@@ -236,7 +236,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
     await expectStubTurn(started.json.runId);
   });
 
-  test("POST /ask-questions/:id/answer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /ask-questions/:id/answer", async () => {
     insertTask("agy-ask", "antigravity");
     mods.db.runs.insert({
       id: "agy-ask-run", taskId: "agy-ask", agent: "antigravity", status: "succeeded", startedAt: 1, endedAt: 2, exitCode: 0,
@@ -258,7 +258,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
     expect(late.json.ok).toBe(false);
   });
 
-  test("agent profiles: create, move onto it with PATCH, and duplicate", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("agent profiles: create, move onto it with PATCH, and duplicate", async () => {
     const created = await call(cli, "POST", "/agent-profiles", {
       name: "agy-cli-profile", harness: "antigravity", model: "gemini-4-neon", instructions: "",
     });
@@ -276,14 +276,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
     expect(copy.json.profile.harness).toBe("antigravity");
   });
 
-  test("PATCH /tasks/:id moves a task onto it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id moves a task onto it", async () => {
     insertTask("patch-target", "codex");
     const moved = await call(cli, "PATCH", "/tasks/patch-target", { agent: "antigravity" });
     expect(moved.status).toBe(200);
     expect(mods.db.tasks.get("patch-target")!.agent).toBe("antigravity");
   });
 
-  test("POST /bundle/import of a pipeline whose step runs on it, with no warning about the account", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/import of a pipeline whose step runs on it, with no warning about the account", async () => {
     const { newStep } = await import("../shared/pipeline.ts");
     const profile = insertProfile("bundle-agy-google", "antigravity");
     const step = newStep({ name: "A", agentProfileId: profile.id, instructions: "Do A." } as Parameters<typeof newStep>[0]);
@@ -313,7 +313,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
     expect(fallback.json.agents.map((a: { harness: string }) => a.harness)).toEqual(["antigravity"]);
   });
 
-  test("POST /projects/clone with the explainer on it creates and starts the explainer task", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /projects/clone with the explainer on it creates and starts the explainer task", async () => {
     const source = freshDir("clone-source");
     const git = (...args: string[]) => {
       const r = Bun.spawnSync(["git", ...args], { cwd: source });
@@ -344,7 +344,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
     }
   });
 
-  test("a pipeline whose step runs on it: start runs the step to done, and restart runs it again", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pipeline whose step runs on it: start runs the step to done, and restart runs it again", async () => {
     const { newStep } = await import("../shared/pipeline.ts");
     const profile = insertProfile("agy-pipeline-step", "antigravity");
     const step = newStep({
@@ -386,7 +386,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
 describe.skipIf(AGETOR_WINDOWS_SKIP)("every mode and model is accepted on every sign-in class", () => {
   const WRITES = [{ mode: "auto" }, { mode: "yolo" }, { model: "claude-opus-5-5" }] as const;
 
-  test("POST and PATCH /tasks", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST and PATCH /tasks", async () => {
     for (const agent of CLASSES) {
       for (const token of [cli, master]) {
         const base = { title: "t", prompt: "p", agent, isolation: "none", workdir: tmpdir() };
@@ -402,7 +402,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("every mode and model is accepted on every 
     }
   });
 
-  test("POST, PATCH and duplicate /agent-profiles", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST, PATCH and duplicate /agent-profiles", async () => {
     let n = 0;
     for (const harness of CLASSES) {
       for (const write of WRITES) {
@@ -421,7 +421,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("every mode and model is accepted on every 
     }
   });
 
-  test("a Google-account task on Auto with a non-Gemini model starts and runs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Google-account task on Auto with a non-Gemini model starts and runs", async () => {
     // The stub offers this non-Gemini id as is (effort is part of the id).
     insertTask("agy-auto-claude", "antigravity", {
       mode: "auto", model: "claude-opus-5-5-high", workdir: freshDir("auto-claude"),
@@ -485,7 +485,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a move between accounts never carries a de
     ["fx", "agy-key", "yolo", "yolo"],
   ];
 
-  test("PATCH /tasks/:id", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id", async () => {
     for (const [from, to, mode, expected] of CASES) {
       expect({ from, to, mode, got: await moveTask(from, mode, { agent: to }) }).toEqual({ from, to, mode, got: expected });
     }
@@ -497,7 +497,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a move between accounts never carries a de
   });
 
   // From another kind no pick carries over, and the reply already says so.
-  test("PATCH /tasks/:id from another agent kind writes the destination account's defaults, keeping what the body names", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id from another agent kind writes the destination account's defaults, keeping what the body names", async () => {
     expect(await moveTask("claude-code", null, { agent: "agy-key" })).toBe("yolo");
     expect(await moveTask("claude-code", "plan", { agent: "agy-ent" })).toBe("yolo");
     expect(await moveTask("fx", "yolo", { agent: "antigravity" })).toBe("auto");
@@ -511,7 +511,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a move between accounts never carries a de
     expect(mods.db.tasks.get("move-task-model")!.model).toBe("gemini-4-neon");
   });
 
-  test("PATCH /agent-profiles/:id", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /agent-profiles/:id", async () => {
     for (const [from, to, mode, expected] of [...CASES, ...PROFILE_CASES]) {
       const id = await profileOn(from, mode);
       const res = await call(cli, "PATCH", `/agent-profiles/${id}`, { harness: to });
@@ -524,7 +524,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a move between accounts never carries a de
     expect((await call(cli, "PATCH", `/agent-profiles/${renamed}`, { name: `move-renamed-${n}` })).json.mode).toBe("yolo");
   });
 
-  test("POST /agent-profiles/:id/duplicate", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /agent-profiles/:id/duplicate", async () => {
     const source = await profileOn("agy-key", "yolo");
     const copy = async (body: Record<string, unknown>): Promise<string | null> => {
       const res = await call(cli, "POST", `/agent-profiles/${source}/duplicate`, { name: `move-copy-${++n}`, ...body });
@@ -539,7 +539,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a move between accounts never carries a de
   });
 
   // The copy follows the PATCH rule on every row, and leaves its source alone.
-  test("POST /agent-profiles/:id/duplicate onto another account, row by row", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("POST /agent-profiles/:id/duplicate onto another account, row by row", async () => {
     for (const [from, to, mode, expected] of [...CASES, ...PROFILE_CASES]) {
       const source = await profileOn(from, mode);
       const res = await call(cli, "POST", `/agent-profiles/${source}/duplicate`, { name: `move-copy-${++n}`, harness: to });
@@ -551,7 +551,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a move between accounts never carries a de
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("what the CLI token still can't do: the secrets rules", () => {
-  test("GET /harnesses: the CLI sees every env value redacted with the keys kept; the app sees values; Antigravity rows carry the class", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("GET /harnesses: the CLI sees every env value redacted with the keys kept; the app sees values; Antigravity rows carry the class", async () => {
     const asCli = (await call(cli, "GET", "/harnesses")).json.harnesses as Array<any>;
     const asApp = (await call(master, "GET", "/harnesses")).json.harnesses as Array<any>;
     const cliKey = asCli.find((h) => h.id === "agy-key");
@@ -576,7 +576,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("what the CLI token still can't do: the sec
 
   // Every response that serializes a harness goes through harnessForCaller,
   // not only the reads: a CLI write must not hand the key back in its reply.
-  test("the CLI's own POST and PATCH /harnesses replies carry redacted env values (config edit and toggle alike); the app's carry values", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI's own POST and PATCH /harnesses replies carry redacted env values (config edit and toggle alike); the app's carry values", async () => {
     // A codex account (its model probe runs /usr/bin/true, never a real CLI).
     const added = await call(cli, "POST", "/harnesses", {
       id: "codex-cli-redact", kind: "codex", label: "c", bin: "/usr/bin/true", env: { FOO: "bar-secret-2" },
@@ -609,7 +609,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("what the CLI token still can't do: the sec
     expect((await call(master, "PATCH", "/harnesses/agy-key", { profileMcpServers: true })).json.env).toEqual({ GEMINI_API_KEY: secret });
   });
 
-  test("the CLI may add an Antigravity account that stays on a Google account (the refusal is about the class, not the kind)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI may add an Antigravity account that stays on a Google account (the refusal is about the class, not the kind)", async () => {
     const home = path.join(DATA_DIR, "cli-google-home");
     mkdirSync(home, { recursive: true });
     const added = await call(cli, "POST", "/harnesses", { id: "agy-cli-google", kind: "antigravity", label: "g", home, env: {} });
@@ -626,13 +626,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("what the CLI token still can't do: the sec
     }
   });
 
-  test("a PATCH whose env value is the redacted placeholder is a 400", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a PATCH whose env value is the redacted placeholder is a 400", async () => {
     const r = await call(master, "PATCH", "/harnesses/agy-key", { env: { GEMINI_API_KEY: "••••" } });
     expect(r.status).toBe(400);
     expect(r.json.code).toBe("redacted-env");
   });
 
-  test("the CLI token can't add or edit an Antigravity account into a key class (desktop-only)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token can't add or edit an Antigravity account into a key class (desktop-only)", async () => {
     const add = await call(cli, "POST", "/harnesses", {
       id: "agy-cli-added", kind: "antigravity", label: "x", home: path.join(DATA_DIR, "cli-home"), env: { GEMINI_API_KEY: "k" },
     });
@@ -648,7 +648,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("what the CLI token still can't do: the sec
     expect((await call(master, "GET", "/harnesses/agy-key")).json.home).toBe(KEY_HOME);
   });
 
-  test("the CLI token never writes a key on an Antigravity account, even where the class stays the same", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token never writes a key on an Antigravity account, even where the class stays the same", async () => {
     const refused = (r: { status: number; json: any }) => expect([r.status, r.json?.code]).toEqual([403, "desktop-only"]);
     const keyEnv = () => mods.db.harnesses.get("agy-key")!.env;
     const before = keyEnv();
@@ -680,7 +680,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("what the CLI token still can't do: the sec
     }
   });
 
-  test("the CLI token never sets an ADC variable on an Antigravity account that has no home of its own", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token never sets an ADC variable on an Antigravity account that has no home of its own", async () => {
     const refused = (r: { status: number; json: any }) => expect([r.status, r.json?.code]).toEqual([403, "desktop-only"]);
     // With no `home` the class stays `google-account`, yet `agy` gets the env.
     for (const env of [{ AGY_ADC_AUTH: "true" }, { GOOGLE_APPLICATION_CREDENTIALS: "/tmp/sa.json" }]) {
@@ -702,7 +702,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("what the CLI token still can't do: the sec
   });
 
   // Each of these picks which credential a turn spends without writing one.
-  test("the CLI token never points a credential-holding Antigravity account somewhere else", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token never points a credential-holding Antigravity account somewhere else", async () => {
     const home = path.join(DATA_DIR, "repoint-home");
     const other = path.join(DATA_DIR, "repoint-other");
     mkdirSync(home, { recursive: true });
@@ -735,7 +735,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("what the CLI token still can't do: the sec
   // The repoint rule is about an account that holds a credential: one that
   // holds none has nothing to point elsewhere, so its home and the location
   // variables stay the CLI's to edit.
-  test("the CLI token may repoint the home of an Antigravity account that holds no credential", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token may repoint the home of an Antigravity account that holds no credential", async () => {
     const home = path.join(DATA_DIR, "plain-home");
     const other = path.join(DATA_DIR, "plain-other");
     mkdirSync(home, { recursive: true });
@@ -758,7 +758,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("what the CLI token still can't do: the sec
     }
   });
 
-  test("GET /harnesses/:id/shell-env: CLI refused for an Antigravity harness holding a key; other harnesses unchanged", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("GET /harnesses/:id/shell-env: CLI refused for an Antigravity harness holding a key; other harnesses unchanged", async () => {
     const denied = await call(cli, "GET", "/harnesses/agy-key/shell-env");
     expect(denied.status).toBe(403);
     expect(denied.json.code).toBe("desktop-only");
@@ -770,7 +770,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("what the CLI token still can't do: the sec
   // `agetor harness shell` turns exactly this error (status 403, code
   // desktop-only) into its "open its terminal from Settings" message; the
   // command itself needs a TTY, so the call it makes is driven here.
-  test("agetor harness shell's client call on a key harness is a 403 desktop-only that carries no key", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("agetor harness shell's client call on a key harness is a 403 desktop-only that carries no key", async () => {
     const { AgetorClient, ApiError } = await import("../cli/api-client.ts");
     const client = new AgetorClient({ port: PORT, token: cli });
     const refused = await client.harnessShellEnv("agy-key").then(
@@ -794,7 +794,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("no caller-based Antigravity refusal exists
   // empty.
   const RETIRED = [["antigravityCli", "Refusal"], ["personOnly", "Refusal"], ["antigravity", "-person-only"]].map((p) => p.join(""));
 
-  test("no handler in server.ts, and no other source file, references the retired refusal", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no handler in server.ts, and no other source file, references the retired refusal", () => {
     const root = path.resolve(import.meta.dir, "..");
     const files = (readdirSync(root, { recursive: true }) as string[]).filter(
       (f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f),

@@ -385,7 +385,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (claude, withheld paste): re-stash k
 /** An `@path` that would expand: the repo holds README.md. */
 const VERBATIM_MESSAGE = "Helper results.\n\nsee @README.md and @src/app.ts\n@README.md";
 
-test.each(["claude-code", "codex", "gemini"] as const)(
+if (!AGETOR_WINDOWS_SKIP) test.each(["claude-code", "codex", "gemini"] as const)(
   "sendInput verbatim (%s) delivers the text byte for byte, with every @path unexpanded",
   async (agent) => {
     const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
@@ -444,7 +444,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput verbatim is idle-only: a live turn r
   }
 });
 
-test.each(["swap-window", "switch-now"] as const)(
+if (!AGETOR_WINDOWS_SKIP) test.each(["swap-window", "switch-now"] as const)(
   "sendInput verbatim is refused, not held, under the %s hold an ordinary send waits in",
   async (mark) => {
     const { createTask, startTask, sendInput, __testing } = await import("./orchestrator.ts");

@@ -23,7 +23,7 @@ import { randomUUID } from "node:crypto";
 // (an empty `.catch(() => {})` would hide it).
 const backgroundErrors: unknown[] = [];
 const noteBackgroundError = (e: unknown): void => { backgroundErrors.push(e); };
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   expect(backgroundErrors.splice(0)).toEqual([]);
 });
 

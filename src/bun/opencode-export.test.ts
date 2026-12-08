@@ -26,7 +26,7 @@ const {
 } = await import("./opencode-export.ts");
 const { rmTestDataDir } = await import("./test-data-dir.ts");
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(DATA_DIR);
 });
 
@@ -38,7 +38,7 @@ function load(name: string, major: 1 | 2) {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("v2 session export", () => {
-  test("events: user text, reasoning, text, tool pairs with opencode:<messageId>:<index> uuids", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("events: user text, reasoning, text, tool pairs with opencode:<messageId>:<index> uuids", () => {
     const events = exportToEvents(load("v2-session-export.json", 2));
     expect(events[0]).toMatchObject({ stream: "user", lineUuid: "opencode:msg_17d9ec75e001Uf4pGKwCsNMK0E:user" });
     expect(events[0]!.data).toStartWith("Do exactly these steps");
@@ -60,12 +60,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("v2 session export", () => {
     expect(exportToEvents(load("v2-session-export.json", 2)).map((e) => e.lineUuid)).toEqual(uuids);
   });
 
-  test("sinceMessageCount skips leading messages", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("sinceMessageCount skips leading messages", () => {
     const events = exportToEvents(load("v2-session-export.json", 2), { sinceMessageCount: 3 });
     expect(events.map((e) => e.stream)).toEqual(["thinking", "assistant"]);
   });
 
-  test("completeness and outcome: finished parent/child vs the dead background child", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("completeness and outcome: finished parent/child vs the dead background child", () => {
     expect(exportIsComplete(load("v2-session-export.json", 2))).toBe(true);
     expect(exportOutcome(load("v2-session-export-child.json", 2))).toBe("succeeded");
     const dead = load("v2-session-export-bg-child-dead.json", 2);
@@ -73,7 +73,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("v2 session export", () => {
     expect(exportOutcome(dead)).toBe("unfinished");
   });
 
-  test("summary: parent and child", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("summary: parent and child", () => {
     expect(exportSummary(load("v2-session-export.json", 2))).toEqual({
       sessionId: "ses_e8261398affehUf22D8iOXNtgS",
       title: null,
@@ -93,7 +93,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("v2 session export", () => {
     });
   });
 
-  test("turn usage sums the assistant messages after the last user message", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("turn usage sums the assistant messages after the last user message", () => {
     expect(exportTurnUsage(load("v2-session-export.json", 2))).toEqual({
       input: 5489 + 498 + 419,
       output: 13 + 57 + 2,
@@ -105,7 +105,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("v2 session export", () => {
     expect(exportTurnUsage(load("v2-session-export-bg-child-dead.json", 2))).toBeNull();
   });
 
-  test("todowrite in an export is surfaced as TodoWrite", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("todowrite in an export is surfaced as TodoWrite", () => {
     const exp = parseOpencodeExport(JSON.stringify({
       info: { id: "ses_t", outcome: "succeeded" },
       messages: [{
@@ -120,7 +120,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("v2 session export", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("v1 export", () => {
-  test("events reuse the run mapper's part uuids; user text parts become user events", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("events reuse the run mapper's part uuids; user text parts become user events", () => {
     const events = exportToEvents(load("v1-session-export.json", 1));
     expect(events[0]).toMatchObject({ stream: "user", lineUuid: "opencode:text:prt_17da13f19001vPP26aWmXtSUid" });
     expect(events.find((e) => e.lineUuid === "opencode:tool:prt_17da14900001XvwH5fyF5FUIZ8:result")).toBeDefined();
@@ -130,7 +130,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("v1 export", () => {
     expect(events.some((e) => e.data.includes("step-finish"))).toBe(false);
   });
 
-  test("completeness, summary and usage", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("completeness, summary and usage", () => {
     const exp = load("v1-session-export.json", 1);
     expect(exportIsComplete(exp)).toBe(true);
     expect(exportOutcome(exp)).toBe("succeeded");
@@ -149,7 +149,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("v1 export", () => {
     expect(exportToEvents(child).filter((e) => e.stream === "tool_use")).toHaveLength(1);
   });
 
-  test("an unfinished v1 export (last assistant without time.completed) is incomplete", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unfinished v1 export (last assistant without time.completed) is incomplete", () => {
     const raw = JSON.parse(readFileSync(path.join(FIXTURES, "v1-session-export-child.json"), "utf8"));
     delete raw.messages.at(-1).info.time.completed;
     const exp = parseOpencodeExport(JSON.stringify(raw), 1)!;

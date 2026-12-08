@@ -57,7 +57,7 @@ let restore: () => void;
 let seq = 0;
 const taskIds: string[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   restore = (await import("./test-harness-state.ts")).snapshotHarnessState();
   orch = await import("./orchestrator.ts");
@@ -66,12 +66,12 @@ beforeAll(async () => {
   status = await import("./agent-status.ts");
 });
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   // Each test scripts its accounts from scratch: no login answer carries over.
   status.__testing.clearStatusCache();
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   for (const id of taskIds) {
     const state = db.tasks.get(id)?.harnessState;
     if (state?.allExhausted || state?.pendingSwap) db.tasks.setHarnessState(id, { ...state, allExhausted: null, pendingSwap: null });
@@ -145,7 +145,7 @@ function statusLines(runId: string): string[] {
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("Start pre-flight: claude auth status", () => {
-  test("a logged-out account is refused with the login hint, nothing runs, and logging in makes the next Start go through", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a logged-out account is refused with the login hint, nothing runs, and logging in makes the next Start go through", async () => {
     const a = account("out");
     const task = makeTask(a.id);
     const refused = await orch.startTask(task.id);
@@ -166,7 +166,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("Start pre-flight: claude auth status", () 
     expect(db.runs.listForTask(task.id)).toHaveLength(1);
   }, 20_000);
 
-  test("an unknown login state (the probe printed no JSON) never blocks a Start: fail-open", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown login state (the probe printed no JSON) never blocks a Start: fail-open", async () => {
     const a = account("unknown");
     const task = makeTask(a.id);
     const started = await orch.startTask(task.id);
@@ -177,7 +177,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("Start pre-flight: claude auth status", () 
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("Start pre-flight on a harness stack", () => {
-  test("a current account that logged out since the stack's login cache was warmed moves to the backup, and the run says why, once", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a current account that logged out since the stack's login cache was warmed moves to the backup, and the run says why, once", async () => {
     const a = account("in");
     const b = account("in");
     const stack = await stacks.harnessStacks.create({ label: "login-move", kind: "claude-code", members: [a.id, b.id] });
@@ -210,7 +210,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("Start pre-flight on a harness stack", () =
     }
   }, 20_000);
 
-  test("every account in the stack logged out: the Start is refused with the login hint and nothing runs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every account in the stack logged out: the Start is refused with the login hint and nothing runs", async () => {
     const a = account("out");
     const b = account("out");
     const stack = await stacks.harnessStacks.create({ label: "login-none", kind: "claude-code", members: [a.id, b.id] });
@@ -229,7 +229,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("Start pre-flight on a harness stack", () =
     }
   }, 20_000);
 
-  test("a current account the cache still says is logged out, but that the user just logged in to, is not left", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a current account the cache still says is logged out, but that the user just logged in to, is not left", async () => {
     const a = account("out");
     const b = account("in");
     const stack = await stacks.harnessStacks.create({ label: "login-stale", kind: "claude-code", members: [a.id, b.id] });
@@ -250,7 +250,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("Start pre-flight on a harness stack", () =
     }
   }, 20_000);
 
-  test("after an all-logged-out refusal, logging in and pressing Start again at once goes through", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("after an all-logged-out refusal, logging in and pressing Start again at once goes through", async () => {
     const a = account("out");
     const b = account("out");
     const stack = await stacks.harnessStacks.create({ label: "login-retry", kind: "claude-code", members: [a.id, b.id] });

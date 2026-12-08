@@ -33,11 +33,11 @@ import { AGENT_OPTIONS } from "../shared/types.ts";
 // the opencode tests below plant their own stub and override this per test.
 const MISSING_OPENCODE_BIN = "/nonexistent/agetor-test-opencode";
 let prevOpencodeBin: string | undefined;
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   prevOpencodeBin = process.env.AGETOR_OPENCODE_BIN;
   process.env.AGETOR_OPENCODE_BIN = MISSING_OPENCODE_BIN;
 });
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (prevOpencodeBin === undefined) delete process.env.AGETOR_OPENCODE_BIN;
   else process.env.AGETOR_OPENCODE_BIN = prevOpencodeBin;
   // `bun test` shares one process: leave no discovered catalog behind for a

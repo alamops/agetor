@@ -27,7 +27,7 @@ import {
 import { parseAllSessionActivities } from "./claude-tmux.ts";
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("quoteTmuxArg & formatTmuxControlCommand", () => {
-  test("quotes tricky characters safely and rejects newlines / NUL", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("quotes tricky characters safely and rejects newlines / NUL", () => {
     expect(quoteTmuxArg("has-session")).toBe("has-session");
     expect(quoteTmuxArg("=agetor-1234")).toBe("=agetor-1234");
     expect(quoteTmuxArg("")).toBe('""');
@@ -43,7 +43,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("quoteTmuxArg & formatTmuxControlCommand", 
     expect(quoteTmuxArg("has\0nul")).toBeNull();
   });
 
-  test("rejects disallowed subcommands, command-chain separators, trailing escaped semicolons, and oversized lines", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rejects disallowed subcommands, command-chain separators, trailing escaped semicolons, and oversized lines", () => {
     expect(formatTmuxControlCommand([])).toBeNull();
     expect(formatTmuxControlCommand(["new-session", "-d", "-s", "x"])).toBeNull();
     expect(formatTmuxControlCommand(["load-buffer", "-b", "b1", "-"])).toBeNull();
@@ -61,7 +61,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("quoteTmuxArg & formatTmuxControlCommand", 
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("TmuxControlParser", () => {
-  test("parses chunked %begin/%end/%error, preserves flags, ignores fake %end inside body, and emits push events", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("parses chunked %begin/%end/%error, preserves flags, ignores fake %end inside body, and emits push events", () => {
     const events: TmuxControlEvent[] = [];
     const parser = new TmuxControlParser((ev) => events.push(ev));
 
@@ -127,7 +127,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("isControlModeEligible", () => {
     for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
   });
 
-  test("rejects fake shebang scripts and non-tmux binaries, and honors env override", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rejects fake shebang scripts and non-tmux binaries, and honors env override", () => {
     delete process.env.AGETOR_TMUX_CONTROL_MODE;
     expect(isControlModeEligible("/bin/echo")).toBe(false);
 
@@ -144,7 +144,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("isControlModeEligible", () => {
     process.env.AGETOR_TMUX_CONTROL_MODE = "0";
     expect(isControlModeEligible(fakeTmux)).toBe(false);
   });
-  test("records backoff on failed handshake even after teardown clears activeConn, and notifyTmuxServerLive does not reset backoff", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("records backoff on failed handshake even after teardown clears activeConn, and notifyTmuxServerLive does not reset backoff", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-tmux-backoff-"));
     tmpDirs.push(dir);
     const badTmux = path.join(dir, "tmux");
@@ -185,7 +185,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("isControlModeEligible", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("parseAllSessionActivities filters internal control session", () => {
-  test("excludes _agetor-ctl from activity map", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("excludes _agetor-ctl from activity map", () => {
     const out = `${CONTROL_SESSION_NAME}\t1:1700000100\nagetor-abc\t0:1700000200\n`;
     const map = parseAllSessionActivities(out);
     expect(map.has(CONTROL_SESSION_NAME)).toBe(false);
@@ -216,7 +216,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("real tmux -C integration", () => {
     else process.env.AGETOR_TMUX_CONTROL_MODE = prevFlag;
   });
 
-  test("executes commands over a single persistent -C pipe, tracks window_activity, pushes session-gone, and cleans up _agetor-ctl", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("executes commands over a single persistent -C pipe, tracks window_activity, pushes session-gone, and cleans up _agetor-ctl", async () => {
     if (!REAL_TMUX) return;
     // Verify we can actually connect to a tmux socket in this environment
     // (the macOS sandbox denies unix socket connect under /tmp/tmux-<uid>).

@@ -51,7 +51,7 @@ let restore: () => void;
 let seq = 0;
 const taskIds: string[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   restore = (await import("./test-harness-state.ts")).snapshotHarnessState();
   orch = await import("./orchestrator.ts");
@@ -60,7 +60,7 @@ beforeAll(async () => {
   history = await import("./harness-swap-history.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   for (const id of taskIds) {
     const state = db.tasks.get(id)?.harnessState;
     if (state) db.tasks.setHarnessState(id, { ...state, allExhausted: null, pendingSwap: null });
@@ -204,7 +204,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 1: a successor limit while a claim
     };
   }
 
-  test("during held follow-up delivery: moved to the next account, never left running", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("during held follow-up delivery: moved to the next account, never left running", async () => {
     const a = alias("f1-a");
     const b = alias("f1-b");
     const c = alias("f1-c");
@@ -267,7 +267,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 1: a successor limit while a claim
     await stacks.harnessStacks.delete(stack.id);
   }, 40_000);
 
-  test("during held follow-up delivery with nowhere to go: the card is blocked, not left running", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("during held follow-up delivery with nowhere to go: the card is blocked, not left running", async () => {
     const a = alias("f1blk-a");
     const b = alias("f1blk-b");
     const stack = await stacks.harnessStacks.create({ label: "f1blk", kind: "claude-code", members: [a, b] });
@@ -318,7 +318,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 1: a successor limit while a claim
     await stacks.harnessStacks.delete(stack.id);
   }, 40_000);
 
-  test("during the boot swap claim: settled on release, not left running", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("during the boot swap claim: settled on release, not left running", async () => {
     const a = alias("f1boot-a");
     const b = alias("f1boot-b");
     const c = alias("f1boot-c");
@@ -381,7 +381,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 1: a successor limit while a claim
     await stacks.harnessStacks.delete(stack.id);
   }, 40_000);
 
-  test("a foreign claim (an account switch that owns the next turn) passes through to the normal settle", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a foreign claim (an account switch that owns the next turn) passes through to the normal settle", async () => {
     const a = alias("f1foreign-a");
     const b = alias("f1foreign-b");
     const stack = await stacks.harnessStacks.create({ label: "f1foreign", kind: "claude-code", members: [a, b] });
@@ -428,7 +428,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 1: a successor limit while a claim
 // ---------------------------------------------------------------------------
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("S8: a live successor's deferred limit during the boot swap claim", () => {
-  test("is swapped once on release, never blocked by the boot reconcile first", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is swapped once on release, never blocked by the boot reconcile first", async () => {
     // The task the review is about: its successor (on B) is live after the
     // restart, and the persisted swap (A -> B) is still in its state.
     const a = alias("s8-a");
@@ -516,7 +516,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("S8: a live successor's deferred limit duri
 // ---------------------------------------------------------------------------
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 2: a crash mid-swap resumes instead of orphaning", () => {
-  test("old run still running: no orphaned event, no step settle, the swap resumes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("old run still running: no orphaned event, no step settle, the swap resumes", async () => {
     const a = alias("f2-a");
     const b = alias("f2-b");
     const stack = await stacks.harnessStacks.create({ label: "f2", kind: "claude-code", members: [a, b] });
@@ -558,7 +558,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 2: a crash mid-swap resumes instea
     await stacks.harnessStacks.delete(stack.id);
   }, 30_000);
 
-  test("a resume that throws blocks the task with harness-swap-failed and one blocked history row", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a resume that throws blocks the task with harness-swap-failed and one blocked history row", async () => {
     const a = alias("f2throw-a");
     const b = alias("f2throw-b");
     const stack = await stacks.harnessStacks.create({ label: "f2throw", kind: "claude-code", members: [a, b] });
@@ -612,7 +612,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 3: Codex queued follow-ups are sta
     return runId;
   }
 
-  test("all accounts exhausted: the queued message and the one held in the window are stashed, queued first", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("all accounts exhausted: the queued message and the one held in the window are stashed, queued first", async () => {
     const { a, b, stack, task } = await codexStack("f3blk");
     await stacks.harnessStacks.setLimitState(b, { reason: "quota", resetAtMs: Date.now() + 3_600_000, message: "x", source: "codex-turn-failed" } as never);
     const prev = orch.__setHarnessSwapSettleHookForTest(async (hooked, runId, phase) => {
@@ -638,7 +638,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 3: Codex queued follow-ups are sta
     await stacks.harnessStacks.delete(stack.id);
   }, 40_000);
 
-  test("a transfer that fails and blocks: the queued message is stashed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a transfer that fails and blocks: the queued message is stashed", async () => {
     const { a, b, stack, task } = await codexStack("f3xfer");
     // No rollout on A: the limited turn did work, so the move has nothing to copy and blocks.
     try {
@@ -655,7 +655,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 3: Codex queued follow-ups are sta
     await stacks.harnessStacks.delete(stack.id);
   }, 40_000);
 
-  test("a Stop in the settlement window: the queued message is stashed, not drained", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop in the settlement window: the queued message is stashed, not drained", async () => {
     const { a, b, stack, task } = await codexStack("f3stop");
     const prev = orch.__setHarnessSwapSettleHookForTest(async (hooked, runId, phase) => {
       if (hooked !== task.id || phase !== "settle") return;
@@ -677,7 +677,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 3: Codex queued follow-ups are sta
     await stacks.harnessStacks.delete(stack.id);
   }, 40_000);
 
-  test("a successor whose spawn fails: the queued message is stashed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a successor whose spawn fails: the queued message is stashed", async () => {
     const { a, b, stack, task } = await codexStack("f3spawn");
     plantRollout(codexRoot(a), `fake-codex-thread-${task.id}`);
     // The conversation moves fine, then the successor cannot start: an empty
@@ -701,7 +701,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 3: Codex queued follow-ups are sta
     await stacks.harnessStacks.delete(stack.id);
   }, 40_000);
 
-  test("a launch freeze in the window leaves the swap for the next owner: the queued message is stashed first", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a launch freeze in the window leaves the swap for the next owner: the queued message is stashed first", async () => {
     const { a, b, stack, task } = await codexStack("f3frz");
     plantRollout(codexRoot(a), `fake-codex-thread-${task.id}`);
     const prev = orch.__setHarnessSwapSettleHookForTest(async (hooked, _runId, phase) => {
@@ -756,7 +756,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 4: clean-retry follow-ups survive 
     return { a, b, stack, task, original };
   }
 
-  test("a manual message ends the retry and stashes the follow-ups once", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a manual message ends the retry and stashes the follow-ups once", async () => {
     const { a, b, stack, task, original } = await armedCleanRetry("f4manual");
     // The user takes the task back by typing: a manual prepare ends the armed retry.
     await stacks.harnessStacks.clearLimitState(a);
@@ -773,7 +773,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 4: clean-retry follow-ups survive 
     await stacks.harnessStacks.delete(stack.id);
   }, 30_000);
 
-  test("the retry attempt cap ends the retry and stashes the follow-ups", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the retry attempt cap ends the retry and stashes the follow-ups", async () => {
     const a = alias("f4cap-a");
     const b = alias("f4cap-b");
     const stack = await stacks.harnessStacks.create({ label: "f4cap", kind: "claude-code", members: [a, b] });
@@ -800,7 +800,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 4: clean-retry follow-ups survive 
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a second consecutive clean retry recovers the follow-ups from the original run", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a second consecutive clean retry recovers the follow-ups from the original run", async () => {
     const a = alias("f4chain-a");
     const b = alias("f4chain-b");
     const stack = await stacks.harnessStacks.create({ label: "f4chain", kind: "claude-code", members: [a, b] });
@@ -827,7 +827,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 4: clean-retry follow-ups survive 
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a first part that is not the task prompt is kept (S6) and the stash is a one-shot", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a first part that is not the task prompt is kept (S6) and the stash is a one-shot", async () => {
     const a = alias("f4s6-a");
     const b = alias("f4s6-b");
     const stack = await stacks.harnessStacks.create({ label: "f4s6", kind: "claude-code", members: [a, b] });
@@ -847,7 +847,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 4: clean-retry follow-ups survive 
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("two identical unread mid-turn sends are both kept in the tray", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("two identical unread mid-turn sends are both kept in the tray", async () => {
     const a = alias("f4twin-a");
     const b = alias("f4twin-b");
     const stack = await stacks.harnessStacks.create({ label: "f4twin", kind: "claude-code", members: [a, b] });
@@ -880,7 +880,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 4: clean-retry follow-ups survive 
 // ---------------------------------------------------------------------------
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 5: cooldown clears are conditional", () => {
-  test("a success that started before another task's limit leaves that cooldown alone", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a success that started before another task's limit leaves that cooldown alone", async () => {
     const a = alias("f5-a");
     const b = alias("f5-b");
     const stack = await stacks.harnessStacks.create({ label: "f5", kind: "claude-code", members: [a, b] });
@@ -906,7 +906,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 5: cooldown clears are conditional
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a success that started after the limit clears it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a success that started after the limit clears it", async () => {
     const a = alias("f5ok-a");
     const b = alias("f5ok-b");
     const stack = await stacks.harnessStacks.create({ label: "f5ok", kind: "claude-code", members: [a, b] });
@@ -919,7 +919,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 5: cooldown clears are conditional
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a recovered per-model Codex 429 self-clears its own model row; a newer overwrite of that row survives", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a recovered per-model Codex 429 self-clears its own model row; a newer overwrite of that row survives", async () => {
     const a = codexAlias("f5cm-a");
     const b = codexAlias("f5cm-b");
     const stack = await stacks.harnessStacks.create({ label: "f5cm", kind: "codex", members: [a, b] });
@@ -971,7 +971,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 5: cooldown clears are conditional
     await stacks.harnessStacks.delete(stack.id);
   }, 40_000);
 
-  test("a recovered Codex 429 self-clears exactly its own row; a newer overwrite survives", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a recovered Codex 429 self-clears exactly its own row; a newer overwrite survives", async () => {
     const a = codexAlias("f5cx-a");
     const b = codexAlias("f5cx-b");
     const stack = await stacks.harnessStacks.create({ label: "f5cx", kind: "codex", members: [a, b] });
@@ -1024,7 +1024,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 5: cooldown clears are conditional
 // ---------------------------------------------------------------------------
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("swap history: one row per move, per trigger", () => {
-  test("limit: one row with the limit's reason, source and both account ids", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("limit: one row with the limit's reason, source and both account ids", async () => {
     const a = alias("h-limit-a");
     const b = alias("h-limit-b");
     const stack = await stacks.harnessStacks.create({ label: "h-limit", kind: "claude-code", members: [a, b] });
@@ -1043,7 +1043,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("swap history: one row per move, per trigge
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("clean limit: the row says the request was restarted, not transferred", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("clean limit: the row says the request was restarted, not transferred", async () => {
     const a = alias("h-clean-a");
     const b = alias("h-clean-b");
     const stack = await stacks.harnessStacks.create({ label: "h-clean", kind: "claude-code", members: [a, b] });
@@ -1057,7 +1057,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("swap history: one row per move, per trigge
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("retry to another account and a same-account retry each write one `retry` row", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("retry to another account and a same-account retry each write one `retry` row", async () => {
     const a = alias("h-retry-a");
     const b = alias("h-retry-b");
     const stack = await stacks.harnessStacks.create({ label: "h-retry", kind: "claude-code", members: [a, b] });
@@ -1093,7 +1093,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("swap history: one row per move, per trigge
     await stacks.harnessStacks.delete(stack.id);
   }, 30_000);
 
-  test("manual move from the picker: one `manual` row", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("manual move from the picker: one `manual` row", async () => {
     const a = alias("h-manual-a");
     const b = alias("h-manual-b");
     const stack = await stacks.harnessStacks.create({ label: "h-manual", kind: "claude-code", members: [a, b] });
@@ -1107,7 +1107,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("swap history: one row per move, per trigge
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("unavailable at Run: a disabled account moves on start with one `unavailable` row", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unavailable at Run: a disabled account moves on start with one `unavailable` row", async () => {
     const a = alias("h-unavail-a");
     const b = alias("h-unavail-b");
     const stack = await stacks.harnessStacks.create({ label: "h-unavail", kind: "claude-code", members: [a, b] });
@@ -1126,7 +1126,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("swap history: one row per move, per trigge
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("blocked with the limit's reason: all accounts exhausted writes one `blocked` row, not two", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("blocked with the limit's reason: all accounts exhausted writes one `blocked` row, not two", async () => {
     const a = alias("h-blocked-a");
     const b = alias("h-blocked-b");
     const stack = await stacks.harnessStacks.create({ label: "h-blocked", kind: "claude-code", members: [a, b] });
@@ -1148,7 +1148,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("swap history: one row per move, per trigge
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a Stop during the settlement window writes no row at all", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop during the settlement window writes no row at all", async () => {
     const a = alias("h-stop-a");
     const b = alias("h-stop-b");
     const stack = await stacks.harnessStacks.create({ label: "h-stop", kind: "claude-code", members: [a, b] });
@@ -1175,7 +1175,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("swap history: one row per move, per trigge
 // ---------------------------------------------------------------------------
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("a 1-member stack is inert at Run (22a)", () => {
-  test("Run takes the normal pre-flight and clears a stale retry and its timer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Run takes the normal pre-flight and clears a stale retry and its timer", async () => {
     const a = alias("inert-a");
     const b = alias("inert-b");
     const stack = await stacks.harnessStacks.create({ label: "inert", kind: "claude-code", members: [a, b] });
@@ -1204,7 +1204,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a 1-member stack is inert at Run (22a)", (
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("rearmRetriesAfterCooldownClear: only limit-blocked, waiting tasks; no attempt spent (22b companion)", () => {
-  test("skips in-flight, no-usable-member, capped, archived and other-stack tasks; keeps the attempt count", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("skips in-flight, no-usable-member, capped, archived and other-stack tasks; keeps the attempt count", async () => {
     const a = alias("rearm2-a");
     const b = alias("rearm2-b");
     const other = alias("rearm2-o1");
@@ -1247,7 +1247,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("rearmRetriesAfterCooldownClear: only limit
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("cancelHarnessRetryForTask with a live in-flight retry (22b)", () => {
-  test("clears the loop marker only: no status line, no stash, the live successor keeps its follow-ups", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("clears the loop marker only: no status line, no stash, the live successor keeps its follow-ups", async () => {
     const a = alias("cancel-live-a");
     const b = alias("cancel-live-b");
     const stack = await stacks.harnessStacks.create({ label: "cancel-live", kind: "claude-code", members: [a, b] });
@@ -1274,7 +1274,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cancelHarnessRetryForTask with a live in-f
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("an armed (not running) retry does get the line, once", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an armed (not running) retry does get the line, once", async () => {
     const a = alias("cancel-armed-a");
     const b = alias("cancel-armed-b");
     const stack = await stacks.harnessStacks.create({ label: "cancel-armed", kind: "claude-code", members: [a, b] });
@@ -1293,7 +1293,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("cancelHarnessRetryForTask with a live in-f
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("boot sweeps orphaned handoff copies (migration 088)", () => {
-  test("reconcileOrphans removes an orphaned copy and its record", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans removes an orphaned copy and its record", async () => {
     const { existsSync, mkdirSync, writeFileSync } = await import("node:fs");
     const id = alias("boot-orphan");
     const root = db.harnesses.get(id)!.home!;

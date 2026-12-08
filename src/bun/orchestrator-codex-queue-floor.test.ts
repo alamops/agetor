@@ -21,7 +21,7 @@ const ENV_KEYS = [
   "FAKE_CODEX_VERSION",
 ] as const;
 const savedEnv = new Map<string, string | undefined>(ENV_KEYS.map((k) => [k, process.env[k]]));
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const [k, v] of savedEnv) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
@@ -54,7 +54,7 @@ writeFileSync(
 );
 process.env.AGETOR_CODEX_BIN = fakeCodexBin;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
 });
 

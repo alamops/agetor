@@ -39,7 +39,7 @@ process.env.AGETOR_CODEX_BIN = "/bin/echo";
 process.env.AGETOR_GEMINI_DRIVER = "fake";
 process.env.AGETOR_GEMINI_BIN = "/bin/echo";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
 });
 

@@ -17,7 +17,7 @@ const { RateLimiter } = await import("../rate-limit.ts");
 const asyncDb = await import("../../db-async.ts");
 const { db } = await import("../../db.ts");
 const { rmTestDataDir } = await import("../../test-data-dir.ts");
-afterAll(() => rmTestDataDir(DATA));
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => rmTestDataDir(DATA));
 /** Empties the log and restores the append-only triggers. Runs before AND after each test: another file in the same bun process
  * (the process shares one `db.ts` singleton) can leave rows behind, and the chain tests count rows and read the head's seq. */
 function resetAudit(): void {
@@ -29,11 +29,11 @@ function resetAudit(): void {
   db.run(`CREATE TRIGGER remote_audit_no_update BEFORE UPDATE ON remote_audit BEGIN SELECT RAISE(ABORT, 'remote_audit is append-only'); END`);
   db.run(`CREATE TRIGGER remote_audit_no_delete BEFORE DELETE ON remote_audit BEGIN SELECT RAISE(ABORT, 'remote_audit is append-only'); END`);
 }
-beforeEach(resetAudit);
-afterEach(resetAudit);
+if (!AGETOR_WINDOWS_SKIP) beforeEach(resetAudit);
+if (!AGETOR_WINDOWS_SKIP) afterEach(resetAudit);
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the chain", () => {
-  test("rows verify, the head is the last row, and every row names the one before it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rows verify, the head is the last row, and every row names the one before it", async () => {
     const audit = createAudit();
     for (let i = 0; i < 12; i++) await audit.event("session-open", { deviceId: "ab".repeat(16) });
     const page = await audit.page({ limit: 50 });
@@ -43,7 +43,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the chain", () => {
     expect(page.rows[0]!.prevHash).toBe(page.rows[1]!.hash);
   });
 
-  test("a forged row is detected: with the append-only triggers dropped (an attacker with the file), editing one row breaks the chain at that row", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a forged row is detected: with the append-only triggers dropped (an attacker with the file), editing one row breaks the chain at that row", async () => {
     const audit = createAudit();
     for (let i = 0; i < 6; i++) await audit.event("pair", { deviceId: "ab".repeat(16), target: { n: i } });
     db.run(`DROP TRIGGER remote_audit_no_update`);
@@ -53,13 +53,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the chain", () => {
     expect(page.chain.firstBadSeq).toBe(3);
   });
 
-  test("the triggers refuse an update or a delete by an ordinary statement", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the triggers refuse an update or a delete by an ordinary statement", () => {
     db.run(`INSERT INTO remote_audit (ts, kind, action, prev_hash, hash) VALUES (1, 'entry', 'pair', '', 'h1')`);
     expect(() => db.run(`UPDATE remote_audit SET action = 'x'`)).toThrow();
     expect(() => db.run(`DELETE FROM remote_audit`)).toThrow();
   });
 
-  test("a trim leaves an anchor row holding the hash of the last dropped entry, and the chain still verifies from it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a trim leaves an anchor row holding the hash of the last dropped entry, and the chain still verifies from it", async () => {
     const audit = createAudit();
     for (let i = 0; i < 20; i++) await audit.event("session-open", { deviceId: "ab".repeat(16) });
     const trimmed = await asyncDb.op("remote.auditTrim", [{ maxAgeMs: 365 * 86_400_000, maxRows: 5, now: Date.now() }]) as { dropped: number; anchorSeq: number | null };
@@ -87,7 +87,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 12: audited first", () => {
     return { router, audit };
   }
 
-  test("inv12: the attempt row is in the log BEFORE the handler runs, and the result row after; a handler that never answers leaves 'outcome unknown'", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv12: the attempt row is in the log BEFORE the handler runs, and the result row after; a handler that never answers leaves 'outcome unknown'", async () => {
     let atHandler: { rows: number } | null = null;
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
@@ -113,7 +113,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 12: audited first", () => {
     expect(done.rows[1]!.outcome).toBe("200");
   });
 
-  test("inv12: when the attempt row cannot be written the handler never runs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv12: when the attempt row cannot be written the handler never runs", async () => {
     let ran = 0;
     const { router } = rigWithHandler(async () => (ran++, Response.json({})));
     db.run(`DROP TRIGGER remote_audit_no_update`);

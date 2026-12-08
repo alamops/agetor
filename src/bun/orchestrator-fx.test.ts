@@ -94,7 +94,7 @@ process.env.AGETOR_TMUX_BIN = "/bin/echo";
 process.env.AGETOR_GEMINI_DRIVER = "fake";
 process.env.AGETOR_GEMINI_BIN = "/bin/echo";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
 });
 
@@ -109,12 +109,12 @@ beforeAll(async () => {
 // `stopFxAutoResumeTimers` only clears the in-memory Map; it never touches a
 // persisted `fx_recovery` DB row, so tests that need a clean DB row too
 // still resolve/cancel it themselves.
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { stopFxAutoResumeTimers } = await import("./orchestrator.ts");
   stopFxAutoResumeTimers();
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { stopFxAutoResumeTimers } = await import("./orchestrator.ts");
   stopFxAutoResumeTimers();
 });
@@ -2514,7 +2514,7 @@ async function pauseFxTask(title: string): Promise<{ taskId: string; runId: stri
 }
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("fx 0.0.15+: no Resume, no auto-resume", () => {
-  test("a manual Resume is refused with the upgrade text, mints no run, and drops the pause and its timer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a manual Resume is refused with the upgrade text, mints no run, and drops the pause and its timer", async () => {
     const { resumeFxRecovery, __testing } = await import("./orchestrator.ts");
     const { tasks, runs } = await import("./db.ts");
     const { FX_RESUME_UNSUPPORTED_TEXT } = await import("../shared/fx-recovery.ts");
@@ -2536,7 +2536,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fx 0.0.15+: no Resume, no auto-resume", ()
     expect(runs.countForTask(taskId)).toBe(1);
   }, 10_000);
 
-  test("the boot sweep clears a scheduled pause and says why on the paused run", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the boot sweep clears a scheduled pause and says why on the paused run", async () => {
     const { rearmFxAutoResumes, stopFxAutoResumeTimers } = await import("./orchestrator.ts");
     const { tasks, runs } = await import("./db.ts");
     const { FX_RESUME_UNSUPPORTED_TEXT } = await import("../shared/fx-recovery.ts");
@@ -2556,7 +2556,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fx 0.0.15+: no Resume, no auto-resume", ()
     expect(events.some((e) => e.stream === "status" && e.data === `auto-resume cancelled — ${FX_RESUME_UNSUPPORTED_TEXT}`)).toBe(true);
   }, 10_000);
 
-  test("a pause that settles on 0.0.15 records nothing and posts the upgrade text instead of a schedule", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pause that settles on 0.0.15 records nothing and posts the upgrade text instead of a schedule", async () => {
     const { __testing } = await import("./orchestrator.ts");
     const { tasks, runs } = await import("./db.ts");
     const { FX_RESUME_UNSUPPORTED_TEXT } = await import("../shared/fx-recovery.ts");

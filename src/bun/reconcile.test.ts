@@ -26,7 +26,7 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
  *  just `column = 'running'`), this hygiene now matters for ANY column a
  *  test below parks a task in, not only `running`. */
 let cleanupTaskIds: string[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   if (cleanupTaskIds.length === 0) return;
   const { db } = await import("./db.ts");
   for (const id of cleanupTaskIds) {
@@ -134,7 +134,7 @@ function subagentRow(id: string, taskId: string, runId: string | null, overrides
   };
 }
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
   // Importing orchestrator.ts runs its module top level, which registers the
   // real `maybeReleaseHeldTask` as the subagent settle hook. The held-task
@@ -144,7 +144,7 @@ beforeAll(async () => {
   await import("./orchestrator.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   // Hygiene: the real-tmux cancel test below spins up sessions on the
   // isolated test socket (NODE_ENV=test → "agetor-test"); kill that whole
   // test server so it doesn't linger after the suite. Best-effort — never

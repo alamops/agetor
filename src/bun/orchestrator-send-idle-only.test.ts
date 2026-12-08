@@ -66,7 +66,7 @@ const savedEnv: Record<string, string | undefined> = {};
 
 let realFactory: ((taskId: string, trigger?: ContinuationTrigger) => ContinuationHooks | null) | null = null;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const [k, v] of Object.entries(ENV_OVERRIDES)) {
     savedEnv[k] = process.env[k];
     process.env[k] = v;
@@ -78,7 +78,7 @@ beforeAll(async () => {
   if (!realFactory) throw new Error("orchestrator.ts did not register a continuation-run factory");
 });
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { stopFxAutoResumeTimers } = await import("./orchestrator.ts");
   stopFxAutoResumeTimers();
   const { db } = await import("./db.ts");
@@ -87,7 +87,7 @@ afterEach(async () => {
   }
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const k of Object.keys(ENV_OVERRIDES)) {
     const prev = savedEnv[k];
     if (prev === undefined) delete process.env[k];
@@ -314,7 +314,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle on an idle task with a live
 // `task.runId && active.has(task.runId)` case feeds, and it is exactly what a
 // busy one-shot task looks like to the idle-only gate.
 
-test.each(["codex", "cursor", "gemini", "antigravity"] as const)(
+if (!AGETOR_WINDOWS_SKIP) test.each(["codex", "cursor", "gemini", "antigravity"] as const)(
   "%s: onlyIfIdle on a live task is refused busy with no side effects (no run row, user event, queue entry or un-archive); once idle the same send delivers",
   async (kind) => {
     const taskId = await createTaskOf(kind as "codex", `idle-only-${kind}`);

@@ -23,13 +23,13 @@ const shared = await import("../shared/harness-config-root.ts");
 
 const KEYS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] as const;
 const saved = new Map<string, string | undefined>();
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   for (const key of KEYS) {
     saved.set(key, process.env[key]);
     delete process.env[key];
   }
 });
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   for (const [key, value] of saved) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("claude", () => {
-  test("precedence: env map CLAUDE_CONFIG_DIR, home, process, env-map HOME, real home", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("precedence: env map CLAUDE_CONFIG_DIR, home, process, env-map HOME, real home", () => {
     expect(root.claudeConfigDirFor({ home: "/h", env: { CLAUDE_CONFIG_DIR: "/pin", HOME: "/eh" } })).toBe("/pin");
     expect(root.claudeConfigDirFor({ home: "/h", env: { HOME: "/eh" } })).toBe("/h");
     expect(root.claudeConfigDirFor({ home: null, env: { HOME: "/eh" } })).toBe("/eh/.claude");
@@ -59,7 +59,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude", () => {
     expect(root.claudeConfigDirOverrideFor({ home: null, env: {} })).toBeNull();
   });
 
-  test("blank values are unset", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("blank values are unset", () => {
     expect(root.claudeConfigDirFor({ home: "/h", env: { CLAUDE_CONFIG_DIR: "" } })).toBe("/h");
     expect(root.claudeJsonDirFor({ home: "/h", env: { CLAUDE_CONFIG_DIR: " " } })).toBe("/h");
     expect(root.claudeConfigDirFor({ home: null, env: { HOME: "  " } })).toBe(path.join(homedir(), ".claude"));
@@ -68,7 +68,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude", () => {
     expect(root.claudeConfigDirEnvFor({ home: null })).toBeNull();
   });
 
-  test("the session scanner reads an env-map HOME account's root", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the session scanner reads an env-map HOME account's root", async () => {
     const fakeHome = mkdtempSync(path.join(tmpdir(), "agetor-scan-home-"));
     const envHome = mkdtempSync(path.join(tmpdir(), "agetor-scan-envhome-"));
     mkdirSync(path.join(envHome, ".claude"), { recursive: true });
@@ -82,7 +82,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("codex", () => {
-  test("precedence: env map CODEX_HOME, <home>/.codex, process, env-map HOME, real home", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("precedence: env map CODEX_HOME, <home>/.codex, process, env-map HOME, real home", () => {
     expect(root.codexHomeFor({ home: "/h", env: { CODEX_HOME: "/pin", HOME: "/eh" } })).toBe("/pin");
     expect(root.codexHomeFor({ home: "/h", env: { HOME: "/eh" } })).toBe("/h/.codex");
     expect(root.codexHomeFor({ home: null, env: { HOME: "/eh" } })).toBe("/eh/.codex");
@@ -92,7 +92,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("codex", () => {
     expect(root.codexHomeFor({ home: "/h" })).toBe("/h/.codex");
   });
 
-  test("the pin is what harnessEnv pins: env map, else <home>/.codex, never an env-map HOME", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the pin is what harnessEnv pins: env map, else <home>/.codex, never an env-map HOME", () => {
     expect(root.codexHomeOverrideFor({ home: null, env: { HOME: "/eh" } })).toBeNull();
     expect(root.codexHomeOverrideFor({ home: "/h", env: {} })).toBe("/h/.codex");
     expect(root.codexHomeOverrideFor({ home: "/h", env: { CODEX_HOME: "/pin" } })).toBe("/pin");
@@ -108,7 +108,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("codex", () => {
     }
   });
 
-  test("blank values are unset", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("blank values are unset", () => {
     expect(root.codexHomeFor({ home: "/h", env: { CODEX_HOME: "" } })).toBe("/h/.codex");
     process.env.CODEX_HOME = " ";
     expect(root.codexHomeFor({ home: null, env: { HOME: "/eh" } })).toBe("/eh/.codex");
@@ -142,7 +142,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude spawn ↔ reader parity", () => {
   ];
 
   for (const shape of shapes) {
-    test(shape.name, () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(shape.name, () => {
       if (shape.proc !== undefined) process.env.CLAUDE_CONFIG_DIR = shape.proc;
       const h = harness(shape);
       const built = buildCommand(h, "hello", { model: "sonnet", effort: "medium" });
@@ -161,7 +161,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude spawn ↔ reader parity", () => {
     });
   }
 
-  test("an env-map HOME account spawns exactly as before stacks: no CLAUDE_CONFIG_DIR (R-M1)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an env-map HOME account spawns exactly as before stacks: no CLAUDE_CONFIG_DIR (R-M1)", () => {
     const h = harness({ home: null, env: { HOME: "/eh" } });
     const built = buildCommand(h, "hello", { model: "sonnet", effort: "medium" });
     const launch = pinClaudeConfigDir(built.cmd, buildClaudeSessionEnv(built.env ?? {}), root.claudeConfigDirOverrideFor(h));
@@ -170,7 +170,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude spawn ↔ reader parity", () => {
     expect(launch.env.HOME).toBe("/eh");
   });
 
-  test("the fake driver writes its transcript where that spawn would, never into the built-in root", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the fake driver writes its transcript where that spawn would, never into the built-in root", () => {
     expect(fakeTranscriptDirFor({ home: null, env: { HOME: "/eh" } })).toBe("/eh/.claude");
     expect(fakeTranscriptDirFor({ home: "/h", env: {} })).toBe("/h");
     expect(fakeTranscriptDirFor({ home: null, env: {} })).toBeNull();
@@ -180,7 +180,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude spawn ↔ reader parity", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("shared precedence (CR6)", () => {
-  test("joinRootPath matches path.posix.join", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("joinRootPath matches path.posix.join", () => {
     const bases = ["/a", "/a/", "/a//b", "/a/./b", "/a/b/..", "a", "a/../..", "./x", "/", "//x", "/a/b/../../.."];
     const segments = [".claude", ".codex", "./x", "../y", "z/"];
     for (const base of bases) {
@@ -190,7 +190,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("shared precedence (CR6)", () => {
     }
   });
 
-  test("resolvers take the process values as parameters", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resolvers take the process values as parameters", () => {
     const proc = { homeDir: "/real", claudeConfigDir: null, codexHome: null };
     expect(shared.resolveClaudeRoot({ home: null, env: { HOME: "/eh" } }, proc)).toMatchObject({
       source: "env-home", pin: null, configDirEnv: null, configDir: "/eh/.claude", claudeJsonDir: "/eh",

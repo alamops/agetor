@@ -40,7 +40,7 @@ let terminalsMod: typeof import("./terminals.ts");
 
 const SAVED_SHELL = process.env.SHELL;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   process.env.SHELL = "/bin/sh";
   ({ db, tasks, runs } = await import("./db.ts"));
   ({ CHANGED_SINCE_SQL } = await import("./db-core/ops/delta-ops.ts"));
@@ -55,7 +55,7 @@ beforeAll(async () => {
   token = mod.API_TOKEN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
   if (SAVED_SHELL === undefined) delete process.env.SHELL;
   else process.env.SHELL = SAVED_SHELL;
@@ -63,7 +63,7 @@ afterAll(() => {
 });
 
 const createdTaskIds: string[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const id of createdTaskIds.splice(0)) {
     await terminalsMod.killTerminalsForTask(id);
     clearStalled(id);
@@ -138,7 +138,7 @@ const getDelta = async (qs: string, since?: string): Promise<TaskDelta> => {
 const idsOf = (d: TaskDelta) => d.tasks.map((t) => t.id);
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
-  test("no cursor: a full snapshot with a cursor, no removals", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no cursor: a full snapshot with a cursor, no removals", async () => {
     const a = makeTask();
     const b = makeTask();
     const d = await getDelta("");
@@ -149,7 +149,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
     expect(idsOf(d)).toEqual(expect.arrayContaining([a, b]));
   });
 
-  test("a delta after an update carries only the changed row", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a delta after an update carries only the changed row", async () => {
     const a = makeTask();
     const b = makeTask();
     const first = await getDelta("");
@@ -167,7 +167,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
     expect(again.cursor).toBe(d.cursor);
   });
 
-  test("archive: removedIds under archived=exclude, still returned when kept", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("archive: removedIds under archived=exclude, still returned when kept", async () => {
     const a = makeTask();
     const kept = makeTask();
     const first = await getDelta("archived=exclude");
@@ -192,7 +192,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
     expect(merged.map((t) => t.id)).not.toContain(a);
   });
 
-  test("delete: a tombstone in removedIds", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("delete: a tombstone in removedIds", async () => {
     const a = makeTask();
     const first = await getDelta("");
     await tasks.delete(a);
@@ -201,7 +201,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
     expect(idsOf(d)).not.toContain(a);
   });
 
-  test("a server-managed column write moves the cursor without touching updated_at", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a server-managed column write moves the cursor without touching updated_at", async () => {
     const a = makeTask();
     const before = db.query<{ updated_at: number }, [string]>(`SELECT updated_at FROM tasks WHERE id = ?`).get(a)!;
     const first = await getDelta("");
@@ -213,7 +213,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
     expect(d.tasks[0]!.updatedAt).toBe(before.updated_at);
   });
 
-  test("a run status change and a subagent status change each bump their task", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a run status change and a subagent status change each bump their task", async () => {
     const a = makeTask();
     const b = makeTask();
     const runId = addRun(a, "running");
@@ -237,7 +237,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
     expect(afterSub.tasks[0]!.runningSubagents).toBe(0);
   });
 
-  test("an epoch mismatch, a cursor from another boot, a malformed or a future cursor all snapshot", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an epoch mismatch, a cursor from another boot, a malformed or a future cursor all snapshot", async () => {
     const a = makeTask();
     const first = await getDelta("");
     const [head, rev, dec] = first.cursor.split(":") as [string, string, string];
@@ -259,7 +259,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
     }
   });
 
-  test("a write after the read lands in the next delta, never skipped", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a write after the read lands in the next delta, never skipped", async () => {
     const a = makeTask();
     const first = await getDelta("");
     const metaAtRead = db.query<{ rev: number }, []>(`SELECT rev FROM task_rev_meta WHERE id = 1`).get()!.rev;
@@ -276,7 +276,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
     expect(again.tasks).toEqual([]);
   });
 
-  test("the cursor range scan SEARCHes task_revs by rev", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the cursor range scan SEARCHes task_revs by rev", () => {
     const plan = db
       .query<{ detail: string }, [number, number]>(`EXPLAIN QUERY PLAN ${CHANGED_SINCE_SQL}`)
       .all(0, 10)
@@ -287,7 +287,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("legacy GET /tasks", () => {
-  test("is byte-identical to the pre-delta handler's output, and the delta snapshot agrees row for row", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is byte-identical to the pre-delta handler's output, and the delta snapshot agrees row for row", async () => {
     const live = makeTask();
     const archived = makeTask(Date.now());
     addRun(live, "succeeded");
@@ -314,7 +314,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("legacy GET /tasks", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("sparse decorations and push", () => {
-  test("a stall mark rides the next delta and fires a push trigger", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stall mark rides the next delta and fires a push trigger", async () => {
     const a = makeTask();
     const first = await getDelta("");
     const reasons: Array<string | undefined> = [];
@@ -337,7 +337,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sparse decorations and push", () => {
     expect(quiet.tasks).toEqual([]);
   });
 
-  test("an interaction card registers and resolves through the delta", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an interaction card registers and resolves through the delta", async () => {
     const a = makeTask();
     const first = await getDelta("");
     const req = interactions.registerScrapedAskQuestions({
@@ -355,7 +355,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sparse decorations and push", () => {
     expect(d2.decorations[a]?.pendingInteractions).toBe(0);
   });
 
-  test("a terminal open and close rides the delta", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a terminal open and close rides the delta", async () => {
     const a = makeTask();
     const first = await getDelta("");
     const tab = await terminalsMod.createTerminal(a);
@@ -367,7 +367,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sparse decorations and push", () => {
     expect(d2.decorations[a]?.openTerminals).toBe(0);
   });
 
-  test("a pipeline step's card also moves its parent's decoration", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pipeline step's card also moves its parent's decoration", async () => {
     const parent = makeTask();
     const step = makeTask(null, { pipelineParentId: parent });
     interactions.notePipelineParent(step, parent);
@@ -384,7 +384,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("sparse decorations and push", () => {
     interactions.forgetPipelineParent(step);
   });
 
-  test("decoration history older than the tracked window snapshots", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("decoration history older than the tracked window snapshots", async () => {
     const { MAX_TRACKED } = await import("./task-decoration-rev.ts");
     const a = makeTask();
     const first = await getDelta("");
@@ -430,7 +430,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("tasks-changed throttle", () => {
     return { published, advance, fire, stop, listening: () => listener !== null };
   }
 
-  test("leading edge at once, then at most one trailing event per window", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("leading edge at once, then at most one trailing event per window", async () => {
     const h = harness();
     await h.fire();
     expect(h.published).toHaveLength(1);
@@ -447,7 +447,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("tasks-changed throttle", () => {
     expect(h.listening()).toBe(false);
   });
 
-  test("a change after a quiet period leads again; a change after the trailing emit opens a new window", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a change after a quiet period leads again; a change after the trailing emit opens a new window", async () => {
     const h = harness();
     await h.fire();
     await h.advance(300);
@@ -463,7 +463,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("tasks-changed throttle", () => {
     h.stop();
   });
 
-  test("a failed cursor read drops that event and the next change emits again", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed cursor read drops that event and the next change emits again", async () => {
     let t = 0;
     let fail = true;
     const published: GlobalEvent[] = [];
@@ -490,7 +490,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("tasks-changed throttle", () => {
     expect(published).toHaveLength(1);
   });
 
-  test("production wiring: a stall mark reaches the global stream as one tasks-changed event with a cursor", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("production wiring: a stall mark reaches the global stream as one tasks-changed event with a cursor", async () => {
     const { startTasksChangedPush } = await import("./task-change-push.ts");
     const { subscribeGlobal } = await import("./orchestrator.ts");
     const events: GlobalEvent[] = [];

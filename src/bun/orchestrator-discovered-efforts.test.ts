@@ -62,7 +62,7 @@ let prevCodexBinEnv: string | undefined;
  *  needs rather than a full afterEach sweep. */
 const CODEX_2_HARNESS_ID = "codex-2";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ tasks, harnesses } = await import("./db.ts"));
   ({ createTask } = await import("./orchestrator.ts"));
   const discovery = await import("./agent-discovery.ts");
@@ -85,7 +85,7 @@ beforeAll(async () => {
   prevCodexBinEnv = process.env.AGETOR_CODEX_BIN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   discoveryTesting.resetForTests();
   try {
     harnesses.delete(CODEX_2_HARNESS_ID);

@@ -35,7 +35,7 @@ const createdTaskIds: string[] = [];
 const frames: RunEvent[] = [];
 let unsubscribe: (() => void) | null = null;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const [k, v] of Object.entries(ENV_OVERRIDES)) {
     savedEnv[k] = process.env[k];
     process.env[k] = v;
@@ -45,7 +45,7 @@ beforeAll(async () => {
   unsubscribe = orch.subscribe((e) => frames.push(e));
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   unsubscribe?.();
   for (const id of createdTaskIds) {
     try {

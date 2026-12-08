@@ -35,7 +35,7 @@ let runs: typeof import("./db.ts").runs;
 let db: typeof import("./db.ts").db;
 let harnesses: typeof import("./db.ts").harnesses;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ createTask, startTask, sendInput } = await import("./orchestrator.ts"));
   ({ tasks, runs, db, harnesses } = await import("./db.ts"));
   harnesses.setEnabled("cursor", true);
@@ -44,7 +44,7 @@ beforeAll(async () => {
   token = API_TOKEN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
 });
 

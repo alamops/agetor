@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // R2-S3: the router's `planApprovalFlipsToAuto` lookup runs against the real task store and shares its rule with the approve route, so a
 // Plan-to-Auto approval is classified (operate, signed, unlock window) by the very predicate the route acts on. Every other router test stubs
 // the lookup; this one does not.
@@ -15,7 +20,7 @@ process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_TMUX_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const k of ENV_KEYS) {
     if (savedEnv[k] === undefined) delete process.env[k];
     else process.env[k] = savedEnv[k];
@@ -29,7 +34,7 @@ async function newTask(title: string): Promise<string> {
   return created.task.id;
 }
 
-test("the live lookup agrees with the shared predicate for every kind of task, and fails closed on an unknown one", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the live lookup agrees with the shared predicate for every kind of task, and fails closed on an unknown one", async () => {
   const { tasks } = await import("../db.ts");
   const { createLiveLookups } = await import("./router.ts");
   const { planApprovalFlipsToAuto } = await import("../../shared/plan-approval.ts");

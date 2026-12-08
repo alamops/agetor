@@ -34,7 +34,7 @@ let prevOpencodeBin: string | undefined;
 // `claude` (the claude tests below plant their own stub per test).
 let prevClaudeBin: string | undefined;
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   // `bun test` shares one process: leave no discovered catalog (or settle
   // hook) behind for a later file's pre-flight.
   scheduler.__testing.resetForTests();
@@ -45,7 +45,7 @@ afterAll(() => {
   else process.env.AGETOR_CLAUDE_BIN = prevClaudeBin;
 });
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   prevOpencodeBin = process.env.AGETOR_OPENCODE_BIN;
   process.env.AGETOR_OPENCODE_BIN = "/nonexistent/agetor-test-opencode";
   prevClaudeBin = process.env.AGETOR_CLAUDE_BIN;
@@ -102,7 +102,7 @@ function insertCodexHarness(overrides: { id: string; home?: string | null; bin?:
   return created;
 }
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   for (const id of createdHarnessIds.splice(0)) {
     try {
       harnesses.delete(id);

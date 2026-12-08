@@ -61,7 +61,7 @@ const taskIds: string[] = [];
 const pipelineIds: string[] = [];
 const profileIds: string[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const fakeSeams = Object.keys(process.env).filter((k) => k.startsWith("AGETOR_FAKE_"));
   for (const key of [...Object.keys(ENV), ...fakeSeams]) {
     savedEnv[key] = process.env[key];
@@ -81,7 +81,7 @@ beforeAll(async () => {
   client = new AgetorClient({ port: PORT, token: CLI_TOKEN });
 }, 60_000);
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { deleteTask } = await import("./orchestrator.ts");
   for (const id of taskIds) if (db.tasks.get(id)) await deleteTask(id).catch(() => {});
   for (const id of pipelineIds) db.pipelines.delete(id);
@@ -143,7 +143,7 @@ async function settled(runId: string) {
 const runsOf = (taskId: string) => db.runs.listForTask(taskId).sort((a, b) => a.startedAt - b.startedAt);
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Antigravity task on the stub child", () => {
-  test("create, start, send, and answer the question card: both turns run on agy", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("create, start, send, and answer the question card: both turns run on agy", async () => {
     const harnessList = (await (await fetch(`http://127.0.0.1:${PORT}/harnesses`, {
       headers: { authorization: `Bearer ${(await import("./api-config.ts")).CLI_TOKEN}` },
     })).json()) as { harnesses: Array<{ id: string; antigravitySignIn?: string }> };
@@ -212,7 +212,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
     ]);
   }, 180_000);
 
-  test("the runner launches an Antigravity helper for a delegating step and delivers its handoff", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the runner launches an Antigravity helper for a delegating step and delivers its handoff", async () => {
     const insertProfile = (name: string, harness: string, model: string) => {
       const p = db.agentProfiles.insert({
         name: `${name}-${randomUUID().slice(0, 8)}`,

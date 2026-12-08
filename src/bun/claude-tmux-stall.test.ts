@@ -52,7 +52,7 @@ function seedTask(): string {
 const never = () => false;
 const always = () => true;
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   delete process.env.AGETOR_TURN_STALL_MS;
 });
 

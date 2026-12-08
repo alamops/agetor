@@ -38,7 +38,7 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   process.env.CLAUDE_CONFIG_DIR = CONFIG_DIR;
   const dir = tempDir("agetor-jsonl-wait-tmux-");
   const bin = path.join(dir, "tmux");
@@ -56,7 +56,7 @@ beforeAll(() => {
   process.env.AGETOR_TMUX_BIN = bin;
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { deleteTask } = await import("./orchestrator.ts");
   const { dropSession } = await import("./claude-tmux.ts");
   const { db } = await import("./db.ts");

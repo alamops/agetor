@@ -88,7 +88,7 @@ let db: typeof import("./db.ts");
 let restoreHarnesses: (() => void) | undefined;
 let orch: typeof import("./orchestrator.ts");
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
   orch = await import("./orchestrator.ts");
@@ -96,7 +96,7 @@ beforeAll(async () => {
   setTmux("absent");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   restoreHarnesses?.();
   const { rmTestDataDir } = await import("./test-data-dir.ts");
   rmTestDataDir(DATA_DIR);
