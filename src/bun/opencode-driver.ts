@@ -297,7 +297,7 @@ export interface OpencodeDriverDeps {
     error?: string;
   }): void;
   syncChild(a: { taskId: string; runId: string; client: OpencodeClient; childSessionId: string }): Promise<void>;
-  /** Child sessions of this task whose subagent row is `running`, or `orphaned` recently enough to re-check (`listOpenOpencodeChildSessions`). */
+  /** Child sessions of this task whose subagent row is `running`, or `orphaned` at any age (`listOpenOpencodeChildSessions`; no clock ends following a child, P21). */
   openChildSessions(taskId: string): string[] | Promise<string[]>;
   /** Child sessions of this task whose subagent row is settled, or orphaned past the re-check window: never followed again. */
   settledChildSessions(taskId: string): string[] | Promise<string[]>;

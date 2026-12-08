@@ -309,6 +309,8 @@ export async function spawnOpencodeOnHost(opts: OpencodeHostLaunchOptions): Prom
   const model = opts.model ?? opencodeModelFromArgv(opts.argv);
   let stopped = false;
   let detached = false;
+  /** How a Stop was asked for; applied to a second host that was still being launched when it was. */
+  const stopWith: { how: { kind: "kill" } | { kind: "stop"; timeoutMs: number | undefined } | null } = { how: null };
 
   /** One attempt: the host, its parser, and what it was launched with. */
   interface Attempt {
@@ -369,6 +371,11 @@ export async function spawnOpencodeOnHost(opts: OpencodeHostLaunchOptions): Prom
       const second = await relaunch(fresh);
       if (second) {
         current = second;
+        // A Stop or a detach that came in while the second host was being launched found only the first, finished
+        // host to act on: it is carried out on the second now (its launch cannot be called back).
+        if (detached) second.agent.detach();
+        else if (stopWith.how?.kind === "kill") second.agent.kill();
+        else if (stopWith.how?.kind === "stop") void second.agent.stop(stopWith.how.timeoutMs);
         code = await second.agent.done;
       } else {
         code = 1;
@@ -395,6 +402,7 @@ export async function spawnOpencodeOnHost(opts: OpencodeHostLaunchOptions): Prom
     },
     kill: () => {
       stopped = true;
+      stopWith.how ??= { kind: "kill" };
       current.agent.kill();
     },
     // `opencode run` takes no input mid-turn; follow-ups are fresh `-s` turns (new run rows) queued by the orchestrator.
@@ -402,6 +410,7 @@ export async function spawnOpencodeOnHost(opts: OpencodeHostLaunchOptions): Prom
     done,
     stop: (timeoutMs) => {
       stopped = true;
+      stopWith.how = { kind: "stop", timeoutMs };
       return current.agent.stop(timeoutMs);
     },
     detach: () => {
@@ -428,7 +437,7 @@ export interface OpencodeReattachOptions {
   client?: OneshotHostSeams["client"];
 }
 
-/** The time of the first record of a host's log: when the host started. Infinity when its log cannot be read. */
+/** The time of the first record of a host's log. Infinity when its log cannot be read. Only a tie-break (see {@link hostsOldestFirst}). */
 async function hostStartedAt(dataDir: string, hostId: string): Promise<number> {
   let at = Number.POSITIVE_INFINITY;
   let got = false;
@@ -444,10 +453,32 @@ async function hostStartedAt(dataDir: string, hostId: string): Promise<number> {
   return at;
 }
 
-/** The hosts of a run, oldest first: by when each one started (the order of the state files' times is not stable). */
-async function hostsOldestFirst(dataDir: string, ids: string[]): Promise<string[]> {
-  const stamped = await Promise.all(ids.map(async (id) => ({ id, at: await hostStartedAt(dataDir, id) })));
-  return stamped.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id)).map((h) => h.id);
+/** Whether a host's output ends in the "Session not found" resume failure: the host that was followed by the relaunch. */
+async function hostEndedWithResumeFailure(dataDir: string, hostId: string): Promise<boolean> {
+  const parser = createOpencodeRunParser({ major: 1, model: null, attempt: 1 });
+  try {
+    await forEachLogFromAsync(dataDir, hostId, 0, (rec) => {
+      if (rec.k === "out" || rec.k === "err") parser.line(rec.k, rec.line, () => {});
+    });
+  } catch {
+    return false;
+  }
+  return parser.result().resumeNotFound;
+}
+
+/**
+ * The hosts of a run in the order they were launched, without trusting a wall clock (a step of it between the two
+ * launches would swap them). The run's `host_id` (`newestHostId`) is the newest; what came before it, and the
+ * order of all of them when it is not known, is the host that ended with the resume failure first (the relaunch
+ * exists because of it), and only then, as a tie-break, the time of each host's first record.
+ */
+async function hostsOldestFirst(dataDir: string, ids: string[], newestHostId?: string): Promise<string[]> {
+  if (ids.length < 2) return ids;
+  const stamped = await Promise.all(
+    ids.map(async (id) => ({ id, failed: await hostEndedWithResumeFailure(dataDir, id), at: await hostStartedAt(dataDir, id) })),
+  );
+  const rank = (h: { id: string; failed: boolean }): number => (h.id === newestHostId ? 2 : h.failed ? 0 : 1);
+  return stamped.sort((a, b) => rank(a) - rank(b) || a.at - b.at || a.id.localeCompare(b.id)).map((h) => h.id);
 }
 
 /**
@@ -460,7 +491,7 @@ export async function reattachOpencodeOnHost(opts: OpencodeReattachOptions): Pro
   const found = await findHostsOfRun(opts.dataDir, opts.runId);
   const all = opts.hostId && !found.includes(opts.hostId) ? [...found, opts.hostId] : found;
   if (all.length === 0) return null;
-  const ids = await hostsOldestFirst(opts.dataDir, all);
+  const ids = await hostsOldestFirst(opts.dataDir, all, opts.hostId);
   let detached = false;
   /** A Stop asked for while an earlier host was still being replayed: it is applied to the newest host once it is attached. */
   let stopAsked = false;

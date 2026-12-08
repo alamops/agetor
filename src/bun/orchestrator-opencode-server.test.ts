@@ -811,7 +811,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Stop during a follow-up's pending spawn, with 
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("boot linger candidates: a recently orphaned child counts, one orphaned past the re-check window does not", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot linger candidates: an orphaned child counts at any age (no clock ends the following, P21)", async () => {
   const task = await newTask({ prompt: "quick" });
   const runId = await start(task);
   await settled(task.id);
@@ -819,13 +819,14 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot linger candidates: a recently orphaned ch
   const child = `ses_lingerchild${task.id.replace(/-/g, "").slice(0, 12)}`;
   await subagentsMod.registerOpencodeChildSession({ taskId: task.id, runId, parentSessionId: sid, childSessionId: child, depth: 1, background: true });
   const now = Date.now();
-  const mine = async () => (await orch.__opencodeServerForTest.lingerCandidates([], now)).filter((c) => c.taskId === task.id);
-  db.subagents.setStatus(subagentsMod.opencodeSubagentId(child), "orphaned", now - subagentsMod.ORPHAN_RECHECK_MAX_AGE_MS - 1000);
-  expect(await mine()).toEqual([]);
+  const mine = async () => (await orch.__opencodeServerForTest.lingerCandidates([])).filter((c) => c.taskId === task.id);
+  const expected = [{ taskId: task.id, runId, harnessId: "opencode", sessionId: sid }];
+  db.subagents.setStatus(subagentsMod.opencodeSubagentId(child), "orphaned", now - 7 * 24 * 60 * 60 * 1000);
+  expect(await mine()).toEqual(expected);
   db.subagents.setStatus(subagentsMod.opencodeSubagentId(child), "orphaned", now - 60_000);
-  expect(await mine()).toEqual([{ taskId: task.id, runId, harnessId: "opencode", sessionId: sid }]);
+  expect(await mine()).toEqual(expected);
   // A task with a run still running is reattached instead, never lingered.
-  expect((await orch.__opencodeServerForTest.lingerCandidates([task.id], now)).filter((c) => c.taskId === task.id)).toEqual([]);
+  expect((await orch.__opencodeServerForTest.lingerCandidates([task.id])).filter((c) => c.taskId === task.id)).toEqual([]);
   db.subagents.setStatus(subagentsMod.opencodeSubagentId(child), "failed", now);
 });
 

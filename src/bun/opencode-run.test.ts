@@ -7,7 +7,7 @@
 const WINDOWS = process.platform === "win32";
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
@@ -28,6 +28,7 @@ const { createOpencodeLineProcessor, spawnOpencodeViaTmux } = await import("./op
 const { OneshotHostLostError, createOneshotRun, findHostsOfRun } = await import("./oneshot-host.ts");
 const { oneshotStubArgv } = await import("./fixtures/oneshot/index.ts");
 const { readLogFrom } = await import("./host/client.ts");
+const { hostPaths } = await import("./host/paths.ts");
 const { makeDataDir, pidAlive, readState, waitUntil } = await import("./host/host-test-util.ts");
 const { coreSpawn } = await import("./core-spawn.ts");
 const { SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
@@ -81,7 +82,7 @@ interface Turn {
 
 async function startTurn(
   dd: string,
-  over: { argv?: string[]; freshArgv?: string[] | null; prompt?: string; env?: Record<string, string>; runId?: string; taskId?: string; messageId?: string; hostEnv?: Record<string, string>; major?: 1 | 2 } = {},
+  over: { argv?: string[]; freshArgv?: string[] | null; prompt?: string; env?: Record<string, string>; runId?: string; taskId?: string; messageId?: string; hostEnv?: Record<string, string>; major?: 1 | 2; spawn?: typeof coreSpawn } = {},
 ): Promise<Turn> {
   const c = collector();
   const turn: Turn = { dd, taskId: over.taskId ?? uid("task"), runId: over.runId ?? uid("run"), rows: c.rows, sessions: [], launched: 0, hostIds: [], agent: null as never };
@@ -100,7 +101,7 @@ async function startTurn(
     onSessionId: (id) => turn.sessions.push(id),
     onLaunched: () => (turn.launched += 1),
     onHostId: (id) => turn.hostIds.push(id),
-    host: { hostEnv: { ...FAST_HOST_ENV, AGETOR_HOST_TMP_BASE: dd, ...over.hostEnv }, launchWaitMs: 30_000 },
+    host: { hostEnv: { ...FAST_HOST_ENV, AGETOR_HOST_TMP_BASE: dd, ...over.hostEnv }, launchWaitMs: 30_000, spawn: over.spawn },
   });
   cleanups.push(() => turn.agent.detach());
   return turn;
@@ -542,6 +543,121 @@ describe.skipIf(WINDOWS)("a resume OpenCode does not know is relaunched once, on
     expect(await back!.done).toBe(0);
     expect(c.rows).toEqual(t.rows);
     expect(sessions.at(-1)).toBe(t.sessions.at(-1)!);
+  });
+
+  test("the reattach orders the hosts by the launches, not by the clock: a log whose times are a day ahead is still the first host", async () => {
+    const dd = dataDir();
+    const t = await startTurn(dd, { argv: stubArgv("-s", UNKNOWN), freshArgv: fresh(), prompt: "p" });
+    expect(await t.agent.done).toBe(0);
+    const [first, second] = t.hostIds as [string, string];
+    // A clock step between the two launches: the first host's records now read later than the second's.
+    const logFile = hostPaths(dd, first).log;
+    writeFileSync(logFile, readFileSync(logFile, "utf8").replace(/"at":(\d+)/g, (_m, n: string) => `"at":${Number(n) + 86_400_000}`));
+    expect(Math.min(...readLogFrom(dd, first).records.map((r) => r.at))).toBeGreaterThan(Math.max(...readLogFrom(dd, second).records.map((r) => r.at)));
+    for (const hostId of [undefined, second]) {
+      const c = collector();
+      const back = await reattachOpencodeOnHost({ dataDir: dd, runId: t.runId, major: 1, hostId, onChunk: c.onChunk });
+      expect(back!.hostId).toBe(second);
+      expect(await back!.done).toBe(0);
+      expect(c.rows).toEqual(t.rows);
+    }
+  });
+
+  /** A `spawn` that holds the host of the second launch back until `gate` exists: that launch is then in flight, for as long as a test wants. */
+  function gatedSecondLaunch(gate: string): { spawn: typeof coreSpawn; calls: () => number } {
+    let calls = 0;
+    const spawn = ((argv: string[], o: Parameters<typeof coreSpawn>[1]) => {
+      calls += 1;
+      if (calls !== 2) return coreSpawn(argv, o);
+      return coreSpawn(["/bin/sh", "-c", 'while [ ! -e "$0" ]; do sleep 0.02; done; exec "$@"', gate, ...argv], o);
+    }) as typeof coreSpawn;
+    return { spawn, calls: () => calls };
+  }
+
+  const within = <T>(p: Promise<T>, ms: number, what: string): Promise<T> =>
+    Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`timed out waiting for ${what}`)), ms))]);
+
+  function waitingAgent(dd: string): string {
+    const script = path.join(dd, "second-attempt.ts");
+    writeFileSync(
+      script,
+      [
+        'import { existsSync } from "node:fs";',
+        "const gate = process.argv[2]!;",
+        "for await (const _ of process.stdin) {}",
+        'await Bun.write(Bun.stdout, JSON.stringify({ type: "step_start", sessionID: "ses_second0123456789abcdefghi", part: { id: "prt_1", type: "step-start" } }) + "\\n");',
+        'await Bun.write(Bun.stdout, JSON.stringify({ type: "text", sessionID: "ses_second0123456789abcdefghi", part: { id: "prt_2", messageID: "msg_1", type: "text", text: "from the second host", time: { start: 1, end: 2 } } }) + "\\n");',
+        "while (!existsSync(gate)) await Bun.sleep(20);",
+        "",
+      ].join("\n"),
+    );
+    return script;
+  }
+
+  test("a Stop that comes in while the second host is being launched is carried out on it", async () => {
+    const dd = dataDir();
+    const launchGate = path.join(dd, "launch-gate");
+    const endGate = path.join(dd, "end-gate"); // never opened: only the Stop can end the second agent
+    const seam = gatedSecondLaunch(launchGate);
+    const t = await startTurn(dd, { argv: stubArgv("-s", UNKNOWN), freshArgv: scriptArgv(waitingAgent(dd), endGate), spawn: seam.spawn });
+    await waitUntil(() => seam.calls() === 2, 30_000, "the second host to be launching");
+    t.agent.kill(); // the first host is long finished: this reaches nothing, and the second does not exist yet
+    writeFileSync(launchGate, "");
+    await waitUntil(() => t.hostIds.length === 2, 30_000, "the second host to be launched");
+    const agentPid = agentOf(dd, t.hostIds[1]!);
+    cleanups.push(() => {
+      try {
+        process.kill(agentPid, "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    });
+    const code = await within(t.agent.done, 15_000, "the run to end after the Stop");
+    expect([1, 130]).toContain(code);
+    expect(cmdTypes(dd, t.hostIds[1]!)).toEqual(["prompt", "stop"]);
+    expect(pidAlive(agentPid)).toBe(false);
+  });
+
+  test("a stop(timeout) that comes in while the second host is being launched is carried out on it, too", async () => {
+    const dd = dataDir();
+    const launchGate = path.join(dd, "launch-gate");
+    const seam = gatedSecondLaunch(launchGate);
+    const t = await startTurn(dd, { argv: stubArgv("-s", UNKNOWN), freshArgv: scriptArgv(waitingAgent(dd), path.join(dd, "end-gate")), spawn: seam.spawn });
+    await waitUntil(() => seam.calls() === 2, 30_000, "the second host to be launching");
+    void t.agent.stop(5_000);
+    writeFileSync(launchGate, "");
+    await waitUntil(() => t.hostIds.length === 2, 30_000, "the second host to be launched");
+    cleanups.push(() => {
+      try {
+        process.kill(agentOf(dd, t.hostIds[1]!), "SIGKILL");
+      } catch {
+        /* gone */
+      }
+    });
+    expect([1, 130]).toContain(await within(t.agent.done, 15_000, "the run to end after the stop"));
+    expect(cmdTypes(dd, t.hostIds[1]!)).toEqual(["prompt", "stop"]);
+  });
+
+  test("a detach that comes in while the second host is being launched leaves it running and unfollowed: its rows reach no one until a reattach", async () => {
+    const dd = dataDir();
+    const launchGate = path.join(dd, "launch-gate");
+    const endGate = path.join(dd, "end-gate");
+    const seam = gatedSecondLaunch(launchGate);
+    const t = await startTurn(dd, { argv: stubArgv("-s", UNKNOWN), freshArgv: scriptArgv(waitingAgent(dd), endGate), spawn: seam.spawn });
+    await waitUntil(() => seam.calls() === 2, 30_000, "the second host to be launching");
+    const before = t.rows.length;
+    t.agent.detach();
+    writeFileSync(launchGate, "");
+    await waitUntil(() => t.hostIds.length === 2, 30_000, "the second host to be launched");
+    await waitUntil(() => readLogFrom(dd, t.hostIds[1]!).records.some((r) => r.k === "out" && r.line.includes("from the second host")), 15_000, "the second agent's output");
+    writeFileSync(endGate, "");
+    await waitUntil(() => readLogFrom(dd, t.hostIds[1]!).records.some((r) => r.k === "exit"), 15_000, "the second agent to end");
+    // A reattach reads the whole log; by the time it is done, a driver still attached would have had every row.
+    const c = collector();
+    const back = await reattachOpencodeOnHost({ dataDir: dd, runId: t.runId, major: 1, onChunk: c.onChunk });
+    expect(await back!.done).toBe(0);
+    expect(c.rows.some((r) => r.data === "from the second host")).toBe(true);
+    expect(t.rows.slice(before).filter((r) => r.id?.includes(":a2:"))).toEqual([]);
   });
 });
 

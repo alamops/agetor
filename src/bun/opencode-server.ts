@@ -1430,7 +1430,8 @@ export async function opencodeIdleSweep(now: number, isBusy: (harnessId: string)
 }
 
 /** A bounded synchronous `ps`; null when it failed or timed out. */
-function psSync(args: string[]): string | null {  const res = coreSpawnSync(psBin, args, { stdio: ["ignore", "pipe", "ignore"], env: childEnv(), timeout: syncPsTimeoutMs, encoding: "utf8" });
+function psSync(args: string[]): string | null {
+  const res = coreSpawnSync(psBin, args, { stdio: ["ignore", "pipe", "ignore"], env: childEnv(), timeout: syncPsTimeoutMs, encoding: "utf8" });
   if (res.error || typeof res.status !== "number") return null;
   return typeof res.stdout === "string" ? res.stdout : "";
 }

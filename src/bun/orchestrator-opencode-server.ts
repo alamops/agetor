@@ -50,7 +50,7 @@ import {
   opencodeTurnOfRun,
   opencodeTurnsOfRuns,
   orphanRunningOpencodeChildrenOfTask,
-  ORPHAN_RECHECK_MAX_AGE_MS,
+  ANY_ORPHAN_AGE_SINCE_MS,
   wasOpencodeChildStoppedByAgetor,
 } from "./opencode-subagents.ts";
 
@@ -671,24 +671,23 @@ export async function probeOpencodeSessionsAtBoot(
 /**
  * Tasks to listen for again at boot: on the agetor-owned server, last turn over
  * (no run of theirs is `running`), with OpenCode child sessions still worth
- * following (`listOpenOpencodeChildSessions`: rows `running`, or `orphaned`
- * within `ORPHAN_RECHECK_MAX_AGE_MS` — a restart or a hand-over left them). An
- * older orphan is never a reason to listen, or the linger would keep the
- * server alive on every boot.
+ * following (`listOpenOpencodeChildSessions`: rows `running`, or `orphaned`,
+ * whatever their age — a restart or a hand-over left them). No clock ends the
+ * following (P21, §7.8): an orphan stops being a reason to listen only when
+ * its export reports an outcome or the server no longer lists the child.
  */
 export async function opencodeLingerCandidates(
   runningTaskIds: string[],
-  now: number = Date.now(),
 ): Promise<{ taskId: string; runId: string; harnessId: string; sessionId: string }[]> {
   const ids = new Set<string>([
     ...(await subagents.taskIdsWithRunning()),
-    ...(await subagents.opencodeOrphanedTaskIdsSince(now - ORPHAN_RECHECK_MAX_AGE_MS)),
+    ...(await subagents.opencodeOrphanedTaskIdsSince(ANY_ORPHAN_AGE_SINCE_MS)),
   ]);
   const live = new Set(runningTaskIds);
   const out: { taskId: string; runId: string; harnessId: string; sessionId: string }[] = [];
   for (const taskId of ids) {
     if (live.has(taskId)) continue;
-    if ((await listOpenOpencodeChildSessions(taskId, now)).length === 0) continue;
+    if ((await listOpenOpencodeChildSessions(taskId)).length === 0) continue;
     const task = await tasks.get(taskId);
     const harness = task && task.archivedAt == null ? await deps.resolveHarness(task.agent) : null;
     if (!task || !harness || harness.kind !== "opencode") continue;
@@ -2020,8 +2019,8 @@ export const __opencodeServerForTest = {
     sessions.set(sessionId, taskId);
   },
   /** The tasks a boot would listen for again (background subagents still worth following). */
-  lingerCandidates(runningTaskIds: string[] = [], now?: number): Promise<{ taskId: string; runId: string; harnessId: string; sessionId: string }[]> {
-    return opencodeLingerCandidates(runningTaskIds, now);
+  lingerCandidates(runningTaskIds: string[] = []): Promise<{ taskId: string; runId: string; harnessId: string; sessionId: string }[]> {
+    return opencodeLingerCandidates(runningTaskIds);
   },
   /** Follow-ups queued for the task's next OpenCode turn. */
   queuedFollowUps(taskId: string): number {
