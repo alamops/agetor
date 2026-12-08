@@ -34,12 +34,13 @@ import {
 import { orphanRunningSubagents } from "../claude-subagents.ts";
 import { isToolShellCommand } from "../claude-tool-shells.ts";
 import { READ_NOFOLLOW } from "../no-follow.ts";
+import { LineSplitter } from "./lines.ts";
 import {
   ancestorsOf,
   endLegacyProcess,
   findClaudeSessions,
   findRunProcesses,
-  noteLeftAlone,
+  noteFollowerFailure,
   snapshotOf,
   stillThere,
   type AgentMatch,
@@ -98,11 +99,14 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 // -- the process as a session backend ------------------------------------------------------------------------------
 
 /** The tailer's view of the agent: the process table, with the identity of the process it matched. */
-function processBackend(getMatches: () => AgentMatch[], deps: ProcessDeps): SessionBackend {
+function processBackend(getMatches: () => AgentMatch[], lookupCertain: () => boolean, deps: ProcessDeps): SessionBackend {
   return {
     kind: "legacy-process",
     describe: () => "session started before the update",
     async liveness(): Promise<SessionLiveness> {
+      // Nothing matched because the process table could not be read is not "gone": a death watch counts only a
+      // definite "gone", and a transient `ps` failure must never read as a death.
+      if (getMatches().length === 0 && !lookupCertain()) return "unreachable";
       const alive = await stillThere(getMatches(), deps);
       return alive === "unknown" ? "unreachable" : alive ? "alive" : "gone";
     },
@@ -121,7 +125,7 @@ function processBackend(getMatches: () => AgentMatch[], deps: ProcessDeps): Sess
 /** Reads a transcript from where it left off and says whether an `AskUserQuestion` call is still unanswered. */
 export class QuestionScanner {
   private offset = 0;
-  private partial = "";
+  private readonly splitter = new LineSplitter();
   private readonly decoder = new StringDecoder("utf8");
   private readonly open = new Map<string, string>();
 
@@ -164,9 +168,7 @@ export class QuestionScanner {
         const { bytesRead } = await handle.read(buf, 0, buf.length, this.offset);
         if (bytesRead <= 0) break;
         this.offset += bytesRead;
-        const lines = (this.partial + this.decoder.write(buf.subarray(0, bytesRead))).split("\n");
-        this.partial = lines.pop() ?? "";
-        for (const line of lines) if (line.trim() !== "") this.take(line);
+        this.splitter.push(this.decoder.write(buf.subarray(0, bytesRead)), (line) => { if (line.trim() !== "") this.take(line); });
         if (Date.now() - sliceStart >= 20) {
           await new Promise<void>((r) => setImmediate(r));
           sliceStart = Date.now();
@@ -176,6 +178,55 @@ export class QuestionScanner {
       await handle.close();
     }
     return this.open.size > 0;
+  }
+}
+
+// -- is the transcript at rest ---------------------------------------------------------------------------------------------
+
+/** How much of the end of a transcript is looked at to find its last records. */
+const TAIL_BYTES = 512 * 1024;
+/** Record types that say nothing about whether a turn is running. */
+const NOT_A_TURN_RECORD = new Set(["system", "summary", "queue-operation", "last-prompt", "file-history-snapshot", "permission-mode"]);
+
+/**
+ * True only when the transcript PROVES the session is at rest: its last record that belongs to a conversation turn
+ * is an assistant message that ended its turn (`end_turn`, or the API-error message claude writes in its place).
+ * A later user line (a person typed, a tool answered) or an assistant line that stopped for a tool means a turn is
+ * running, and an unreadable, empty or missing file proves nothing. How recently the file was written never
+ * decides: a model can think for minutes between two writes.
+ */
+export async function transcriptIsAtRest(file: string): Promise<boolean> {
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(file, READ_NOFOLLOW);
+  } catch {
+    return false;
+  }
+  try {
+    const st = await handle.stat();
+    if (!st.isFile() || st.size === 0) return false;
+    const from = Math.max(0, st.size - TAIL_BYTES);
+    const buf = Buffer.alloc(st.size - from);
+    const { bytesRead } = await handle.read(buf, 0, buf.length, from);
+    const lines = buf.subarray(0, bytesRead).toString("utf8").split("\n");
+    if (from > 0) lines.shift(); // the first line of the tail may be cut
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i]!.trim();
+      if (line === "") continue;
+      let evt: { type?: string; isApiErrorMessage?: boolean; message?: { stop_reason?: string | null } };
+      try {
+        evt = JSON.parse(line) as typeof evt;
+      } catch {
+        continue; // a half-written last line: the record before it is what is known
+      }
+      if (typeof evt.type !== "string" || NOT_A_TURN_RECORD.has(evt.type)) continue;
+      return evt.type === "assistant" && (evt.message?.stop_reason === "end_turn" || evt.isApiErrorMessage === true);
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    await handle.close();
   }
 }
 
@@ -198,6 +249,7 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
   const jsonlPath = jsonlPathFor(opts.cwd, opts.sessionId, opts.configDir);
   const found = await findRunProcesses(deps, { sessionId: opts.sessionId, logPaths: [] });
   let matches = found.matches;
+  let lookupCertain = found.certain;
   const processGone = matches.length === 0 && found.certain;
 
   if (!existsSync(jsonlPath)) {
@@ -256,7 +308,7 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
   let resolveGone: () => void = () => undefined;
   const whenGone = new Promise<void>((r) => { resolveGone = r; });
 
-  const state = baseState(processBackend(() => matches, deps), () => settle(0));
+  const state = baseState(processBackend(() => matches, () => lookupCertain, deps), () => settle(0));
   const scanner = new QuestionScanner(jsonlPath);
   await attachTailer(state);
   // What the transcript holds now is loaded before this returns (attach starts that read, it does not wait for it).
@@ -294,43 +346,57 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
     },
   };
 
-  // The loop after the first read: a question left open, then (the turn being over) what is still running.
-  void (async () => {
-    try {
-      while (!ended) {
-        if (matches.length === 0) {
-          // The table could not say at the start (or the match was lost): look again before anything is decided.
-          const refound = await findRunProcesses(deps, { sessionId: opts.sessionId, logPaths: [] });
-          if (refound.matches.length > 0) matches = refound.matches;
-          else if (refound.certain) {
-            if (settled) { await endClaude(); return; } // claude went by itself and its turn was settled
-            // Gone mid-turn: the tailer's death watch settles the turn; keep looking until it has.
-          }
-        } else if (!settled) {
-          if (await scanner.scan()) {
-            // A question only a person could answer: the transcript holds it, so end claude. The next message
-            // resumes the conversation with the answer.
-            await drainTranscript(state).catch(() => undefined);
-            settle(0);
-            await endClaude();
-            return;
-          }
-        } else if (!turnInFlight(state)) {
-          const listed = await deps.table.list();
-          if (listed !== "lookup-failed") {
-            if ((await stillThere(matches, deps)) === false) { await endClaude(); return; } // claude went by itself
-            const shells = matches.flatMap((m) => toolShellsOf(m.proc.pid, listed));
-            if (shells.length === 0 && !(await opts.hasRunningSubagents(opts.taskId))) {
-              await endClaude();
-              return;
-            }
-          }
-        }
-        await sleep(pollMs);
+  // The loop after the first read: a question left open, then (the turn being over) what is still running. One
+  // failed pass (a read error, a database error) is tried again; a second in a row ends the follow the safe way:
+  // the run is settled as failed and claude is ended (verified), so nothing is left holding the task's queue.
+  const step = async (): Promise<"again" | "over"> => {
+    if (matches.length === 0) {
+      // The table could not say at the start (or the match was lost): look again before anything is decided.
+      const refound = await findRunProcesses(deps, { sessionId: opts.sessionId, logPaths: [] });
+      lookupCertain = refound.certain;
+      if (refound.matches.length > 0) matches = refound.matches;
+      else if (refound.certain) {
+        if (settled) { await endClaude(); return "over"; } // claude went by itself and its turn was settled
+        // Gone mid-turn: the tailer's death watch settles the turn; keep looking until it has.
       }
-    } catch (err) {
-      noteLeftAlone(0, `following a Claude session failed (${err instanceof Error ? err.name : "error"})`);
-      if (!settled) settle(1);
+    } else if (!settled) {
+      if (await scanner.scan()) {
+        // A question only a person could answer: the transcript holds it, so end claude. The next message
+        // resumes the conversation with the answer.
+        await drainTranscript(state).catch(() => undefined);
+        settle(0);
+        await endClaude();
+        return "over";
+      }
+    } else if (!turnInFlight(state)) {
+      const listed = await deps.table.list();
+      if (listed !== "lookup-failed") {
+        if ((await stillThere(matches, deps)) === false) { await endClaude(); return "over"; } // claude went by itself
+        const shells = matches.flatMap((m) => toolShellsOf(m.proc.pid, listed));
+        if (shells.length === 0 && !(await opts.hasRunningSubagents(opts.taskId))) {
+          await endClaude();
+          return "over";
+        }
+      }
+    }
+    return "again";
+  };
+  void (async () => {
+    let failures = 0;
+    while (!ended) {
+      try {
+        if ((await step()) === "over") return;
+        failures = 0;
+      } catch (err) {
+        failures += 1;
+        if (failures >= 2) {
+          noteFollowerFailure("following an old Claude session", err);
+          if (!settled) settle(1);
+          await endClaude().catch(() => undefined);
+          return;
+        }
+      }
+      await sleep(pollMs);
     }
   })();
 
@@ -368,6 +434,8 @@ export interface IdleSweepOptions {
   /** The tasks of this database that have a run with this session id (none: not ours). */
   taskIdsForSession: (sessionId: string) => Promise<string[]>;
   hasRunningSubagents: (taskId: string) => Promise<boolean>;
+  /** Where the session's transcript is, for each task that has it (none: nothing proves it is at rest). */
+  transcriptsOf: (sessionId: string, taskIds: string[]) => Promise<string[]>;
 }
 
 export interface IdleSweepResult {
@@ -378,24 +446,31 @@ export interface IdleSweepResult {
 
 /**
  * Claude sessions of an earlier Agetor that no run follows: each is ended when its session id is in this
- * database and it has no tool shell and no running subagent (nothing to lose). Any other is left alone.
+ * database, it has no tool shell and no running subagent, AND its transcript shows its last turn ended (a session
+ * a person is typing into, or that woke itself up, is working and is never ended). Any other is left alone.
  */
 export async function sweepIdleClaude(opts: IdleSweepOptions): Promise<IdleSweepResult> {
   const listed = await opts.deps.table.list();
   if (listed === "lookup-failed") return { ended: 0, kept: 0 };
   const snap = snapshotOf(listed);
+  const sessions = findClaudeSessions(listed, opts.deps.identity);
+  const claudePids = new Set(sessions.map((s) => s.proc.pid));
   let ended = 0;
   let kept = 0;
-  for (const found of findClaudeSessions(listed, opts.deps.identity, opts.deps.platform)) {
+  for (const found of sessions) {
     if (opts.followed.has(found.sessionId)) continue;
-    // The topmost claude of a chain: a claude started by another claude's tool is not this session's.
-    if (ancestorsOf(found.proc.pid, snap).some((a) => findClaudeSessions([a], opts.deps.identity, opts.deps.platform).length > 0)) continue;
+    // Only the topmost claude of a chain is a session of its own: ending it ends the claude below it.
+    if (ancestorsOf(found.proc.pid, snap).some((a) => claudePids.has(a.pid))) continue;
     const tasks = await opts.taskIdsForSession(found.sessionId);
     if (tasks.length === 0) { kept += 1; continue; }
     if (toolShellsOf(found.proc.pid, listed).length > 0) { kept += 1; continue; }
     let busy = false;
     for (const t of tasks) if (await opts.hasRunningSubagents(t)) busy = true;
     if (busy) { kept += 1; continue; }
+    const files = await opts.transcriptsOf(found.sessionId, tasks);
+    let atRest = files.length > 0;
+    for (const f of files) if (!(await transcriptIsAtRest(f))) atRest = false;
+    if (!atRest) { kept += 1; continue; }
     const outcome = await endLegacyProcess(found.proc, opts.deps);
     if (outcome === "left-alone") kept += 1;
     else ended += 1;

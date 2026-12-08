@@ -25,11 +25,12 @@ import {
 import { mapGeminiEvent } from "../gemini-tmux.ts";
 import { createOpencodeLineProcessor } from "../opencode-tmux.ts";
 import { READ_NOFOLLOW, readTextNoFollow } from "../no-follow.ts";
+import { LineSplitter } from "./lines.ts";
 import { HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } from "../../shared/types.ts";
 import {
   endLegacyProcess,
   findRunProcesses,
-  noteLeftAlone,
+  noteFollowerFailure,
   stillThere,
   type AgentMatch,
   type ProcessDeps,
@@ -92,7 +93,7 @@ const SLICE_MS = 20;
 /** Reads a log from the start, a complete line at a time, without ever following a link. */
 class LogReader {
   private offset = 0;
-  private partial = "";
+  private readonly splitter = new LineSplitter();
   private readonly decoder = new StringDecoder("utf8");
 
   constructor(private readonly file: string) {}
@@ -108,31 +109,33 @@ class LogReader {
     } catch {
       return false;
     }
+    let sliceStart = Date.now();
+    // A yield between rows keeps a long log from holding the core: a row is saved by the caller's handler.
+    const emitRow = async (line: string): Promise<void> => {
+      if (line.trim() !== "") onLine(line);
+      if (Date.now() - sliceStart >= SLICE_MS) {
+        await new Promise<void>((r) => setImmediate(r));
+        sliceStart = Date.now();
+      }
+    };
     try {
       if (!(await handle.stat()).isFile()) return false;
       const buf = Buffer.alloc(READ_STEP_BYTES);
-      let sliceStart = Date.now();
       for (;;) {
         const { bytesRead } = await handle.read(buf, 0, buf.length, this.offset);
         if (bytesRead <= 0) break;
         this.offset += bytesRead;
-        const lines = (this.partial + this.decoder.write(buf.subarray(0, bytesRead))).split("\n");
-        this.partial = lines.pop() ?? "";
-        for (const line of lines) {
-          if (line.trim() !== "") onLine(line);
-          if (Date.now() - sliceStart >= SLICE_MS) {
-            await new Promise<void>((r) => setImmediate(r));
-            sliceStart = Date.now();
-          }
-        }
+        const rows: string[] = [];
+        this.splitter.push(this.decoder.write(buf.subarray(0, bytesRead)), (l) => rows.push(l));
+        for (const row of rows) await emitRow(row);
       }
     } finally {
       await handle.close();
     }
-    if (final && this.partial.trim() !== "") {
-      const last = this.partial;
-      this.partial = "";
-      onLine(last);
+    if (final) {
+      const rows: string[] = [];
+      this.splitter.finish((l) => rows.push(l));
+      for (const row of rows) await emitRow(row);
     }
     return true;
   }
@@ -181,8 +184,9 @@ function createMapper(
   opencode: OpencodeFollowDeps | undefined,
   onSessionId: ((id: string) => void) | undefined,
 ): Mapper {
-  let lineNo = 0;
-  const strayLine = (line: string): void => emit("stderr", line.trim(), `legacy:line:${runId}:${lineNo}`);
+  // The old Codex and Gemini drivers saved a line that is not JSON with no id (a banner, a retry notice). So
+  // does this: an id of ours would never match a row saved before the update, and it would be saved twice.
+  const strayLine = (line: string): void => emit("stderr", line.trim(), undefined);
   switch (kind) {
     case "codex": {
       const seq: CodexMapSeq = { n: 0 };
@@ -190,7 +194,6 @@ function createMapper(
       let sessionSent = false;
       return {
         feed(line) {
-          lineNo += 1;
           let evt: unknown;
           try { evt = JSON.parse(line); } catch { strayLine(line); return; }
           if (!evt || typeof evt !== "object") return;
@@ -219,7 +222,6 @@ function createMapper(
       let code: number | null = null;
       return {
         feed(line) {
-          lineNo += 1;
           let evt: unknown;
           try { evt = JSON.parse(line); } catch { strayLine(line); return; }
           if (!evt || typeof evt !== "object") return;
@@ -402,7 +404,7 @@ export async function followOneShot(opts: OneShotFollowOptions): Promise<OneShot
   async function finish(code: number, left: AgentMatch[]): Promise<number> {
     for (const m of left) await endLegacyProcess(m.proc, opts.deps);
     try { await opts.afterSettle?.(); } catch (err) {
-      noteLeftAlone(0, `the tmux sweep after a run failed (${err instanceof Error ? err.name : "error"})`);
+      noteFollowerFailure("the tmux sweep after a run", err);
     }
     return code;
   }
@@ -421,6 +423,10 @@ export async function followOneShot(opts: OneShotFollowOptions): Promise<OneShot
       if (stopped) return;
       if (mapper.ended()) {
         // Copilot's `result` comes before its exit file: wait a short while for the file, as the old driver did.
+        // This is the only clock in this follower and it decides nothing about work: the turn already ended
+        // (its `result` event is in the log), so the wait only collects the exit code, and a missing file after
+        // it settles the run from the `result` alone. What is ended afterwards (`finish`) is a process whose
+        // turn has already settled.
         if (opts.kind === "copilot" && readExitFile(paths.exit) === null) {
           const until = Date.now() + exitWaitMs;
           while (readExitFile(paths.exit) === null && Date.now() < until && !stopped) await sleep(50);
@@ -457,7 +463,7 @@ export async function followOneShot(opts: OneShotFollowOptions): Promise<OneShot
   void run().catch((err: unknown) => {
     if (stopped) return;
     stopped = true;
-    noteLeftAlone(0, `following a run failed (${err instanceof Error ? err.name : "error"})`);
+    noteFollowerFailure("following an old run", err);
     resolveDone(1);
   });
 

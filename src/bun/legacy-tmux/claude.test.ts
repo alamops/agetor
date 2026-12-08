@@ -1,6 +1,6 @@
 // T54, plan §7.5 rows 4 to 9 (old Claude runs) over fake processes and a real transcript file.
 
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -14,7 +14,7 @@ process.env.CODEX_HOME = path.join(ROOT, "codex");
 const CONFIG = path.join(ROOT, "config");
 const CWD = path.join(ROOT, "work");
 
-const { followClaudeRun, sweepIdleClaude, QuestionScanner, toolShellsOf } = await import("./claude.ts");
+const { followClaudeRun, sweepIdleClaude, QuestionScanner, toolShellsOf, transcriptIsAtRest } = await import("./claude.ts");
 const { jsonlPathFor } = await import("../claude-session-path.ts");
 const { FakeProcs } = await import("./test-table.ts");
 const { rmTestRoot } = await import("../test-data-dir.ts");
@@ -344,6 +344,7 @@ describe("§7.5 Claude idle, no background work: end it, if its session id is in
     procs.add(600, 1, "tmux -L agetor new-session -d -s x sh");
     procs.add(601, 600, `claude --session-id ${SIDS.mine}`);
     procs.add(700, 1, `claude --session-id ${SIDS.mine}`);
+    writeTranscript([user("go"), end("done")]); // every session here is at rest
     const known = new Map<string, string[]>([
       [SIDS.mine, ["t-mine"]], [SIDS.shell, ["t-shell"]], [SIDS.sub, ["t-sub"]], [SIDS.followed, ["t-followed"]],
     ]);
@@ -352,6 +353,7 @@ describe("§7.5 Claude idle, no background work: end it, if its session id is in
       followed: new Set([SIDS.followed]),
       taskIdsForSession: async (sid) => known.get(sid) ?? [],
       hasRunningSubagents: async (t) => t === "t-sub",
+      transcriptsOf: async () => [file],
     });
     expect(result).toEqual({ ended: 1, kept: 3 });
     expect(procs.signals.map((s) => s.pid).sort()).toEqual([201]);
@@ -359,4 +361,144 @@ describe("§7.5 Claude idle, no background work: end it, if its session id is in
     expect(procs.signalled(700)).toBe(false);
     expect(procs.signalled(100)).toBe(false);
   });
+
+  async function sweepOne(lines: unknown[] | null, mtimeAgoMs = 0): Promise<{ ended: number; kept: number }> {
+    procs = new FakeProcs();
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    procs.add(201, 100, `claude --session-id ${SIDS.mine}`);
+    rmSync(file, { force: true });
+    if (lines) {
+      writeTranscript(lines);
+      const when = new Date(Date.now() - mtimeAgoMs);
+      utimesSync(file, when, when);
+    }
+    return sweepIdleClaude({
+      deps: procs.deps(),
+      followed: new Set(),
+      taskIdsForSession: async () => ["t-mine"],
+      hasRunningSubagents: async () => false,
+      transcriptsOf: async () => [file],
+    });
+  }
+
+  test("a session whose last turn is still running is kept, however quiet its transcript is (§7.8: no clock decides)", async () => {
+    const hourAgo = 3_600_000;
+    for (const lines of [
+      [user("go"), working("thinking")], // an assistant message that stopped for a tool
+      [user("go"), end("done"), user("and now this", "u2")], // a person typed after the last end of turn
+      [user("go"), toolUse("t1", "Bash", "a1"), toolResult("t1", "u2")], // a tool answered, the model has not replied
+    ]) {
+      expect(await sweepOne(lines, hourAgo)).toEqual({ ended: 0, kept: 1 });
+      expect(procs.signals).toEqual([]);
+    }
+  });
+
+  test("a session whose last turn ended is ended, even when its transcript was written a moment ago", async () => {
+    expect(await sweepOne([user("go"), end("done")], 0)).toEqual({ ended: 1, kept: 0 });
+    expect(procs.signalled(201)).toBe(true);
+  });
+
+  test("no transcript, or an empty one, proves nothing: kept", async () => {
+    expect(await sweepOne(null)).toEqual({ ended: 0, kept: 1 });
+    writeFileSync(file, "");
+    procs = new FakeProcs();
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    procs.add(201, 100, `claude --session-id ${SIDS.mine}`);
+    const out = await sweepIdleClaude({ deps: procs.deps(), followed: new Set(), taskIdsForSession: async () => ["t"], hasRunningSubagents: async () => false, transcriptsOf: async () => [file] });
+    expect(out).toEqual({ ended: 0, kept: 1 });
+    expect(procs.signals).toEqual([]);
+  });
+
+  test("a claude started by another claude's tool is not a session of its own: only the topmost is judged, and ended with what is below it", async () => {
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    procs.add(200, 100, `claude --session-id ${SIDS.mine}`);
+    procs.add(250, 200, `claude --session-id ${SIDS.notMine}`); // not in this database; below the first
+    writeTranscript([user("go"), end("done")]);
+    const out = await sweepIdleClaude({
+      deps: procs.deps(),
+      followed: new Set(),
+      taskIdsForSession: async (sid) => (sid === SIDS.mine ? ["t-mine"] : []),
+      hasRunningSubagents: async () => false,
+      transcriptsOf: async () => [file],
+    });
+    expect(out).toEqual({ ended: 1, kept: 0 }); // the nested one is not counted as a session left alone
+    expect(procs.signals.map((s) => s.pid)).toEqual([250, 200]);
+  });
+});
+
+describe("transcriptIsAtRest", () => {
+  test("looks at the last record of a turn: notes, summaries and a half-written last line do not count", async () => {
+    writeTranscript([user("go"), end("done"), { type: "system", subtype: "turn_duration" }, { type: "permission-mode", permissionMode: "auto" }]);
+    expect(await transcriptIsAtRest(file)).toBe(true);
+    appendFileSync(file, '{"type":"assistant","uuid":"half');
+    expect(await transcriptIsAtRest(file)).toBe(true); // a half-written last line is not a record yet
+    writeTranscript([user("go"), end("done"), user("again", "u3")]);
+    expect(await transcriptIsAtRest(file)).toBe(false);
+    writeTranscript([user("go"), { type: "assistant", uuid: "e", isApiErrorMessage: true, message: { id: "e", role: "assistant", stop_reason: "stop_sequence", content: [{ type: "text", text: "529" }] } }]);
+    expect(await transcriptIsAtRest(file)).toBe(true);
+  });
+
+  test("a file that is a link proves nothing (no-follow)", async () => {
+    const real = path.join(ROOT, "linked.jsonl");
+    writeFileSync(real, JSON.stringify(end("done")) + "\n");
+    rmSync(file, { force: true });
+    (await import("node:fs")).symlinkSync(real, file);
+    expect(await transcriptIsAtRest(file)).toBe(false);
+  });
+});
+
+describe("a follower that fails, a lookup that fails", () => {
+  test("a transcript read that fails twice in a row ends the follow: the run fails, claude is ended, the task's queue is released", async () => {
+    writeTranscript([user("go"), working("bg")]);
+    claudeUp();
+    const scan = spyOn(QuestionScanner.prototype, "scan").mockRejectedValue(Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" }));
+    try {
+      const out = must(await follow());
+      expect(await within(out.agent.done)).toBe(1);
+      await within(out.session.whenGone);
+      expect(out.session.alive()).toBe(false); // legacyBusy(taskId) is false from here on
+      expect(procs.signalled(200)).toBe(true);
+      expect(scan.mock.calls.length).toBe(2); // one retry, then over
+    } finally { scan.mockRestore(); }
+  });
+
+  test("a single failed read is tried again, and the follow carries on", async () => {
+    writeTranscript([user("go"), working("bg")]);
+    claudeUp();
+    const real = QuestionScanner.prototype.scan;
+    let calls = 0;
+    const scan = spyOn(QuestionScanner.prototype, "scan").mockImplementation(async function (this: InstanceType<typeof QuestionScanner>) {
+      calls += 1;
+      if (calls === 1) throw new Error("EIO blip");
+      return real.call(this);
+    });
+    try {
+      const out = must(await follow());
+      while (calls < 3) await Bun.sleep(10);
+      expect(out.session.alive()).toBe(true);
+      expect(procs.signals).toEqual([]);
+      append(end("done"));
+      expect(await within(out.agent.done)).toBe(0);
+    } finally { scan.mockRestore(); }
+  });
+
+  test("a process table that cannot be read is not a death: a live claude is not marked dead by it", async () => {
+    writeTranscript([user("go"), working("half way")]);
+    const past = new Date(Date.now() - 60_000);
+    utimesSync(file, past, past); // an old transcript vetoes nothing
+    claudeUp();
+    procs.listFails = true; // the first lookup fails: nothing matched, and that is not 'gone'
+    const out = must(await follow());
+    let done = false;
+    void out.agent.done.then(() => { done = true; }, () => { done = true; });
+    await Bun.sleep(3500); // the death watch needs four definite 'gone' answers, 400 ms apart
+    expect(done).toBe(false);
+    expect(chunks.some(([s, d]) => s === "status" && d.startsWith("session ended: "))).toBe(false);
+    expect(procs.signals).toEqual([]);
+    procs.listFails = false; // the table is readable again: the live claude is found again
+    await Bun.sleep(200);
+    out.agent.kill();
+    await expect(within(out.agent.done)).rejects.toThrow("cancelled");
+    expect(procs.signalled(200)).toBe(true);
+  }, 15_000);
 });

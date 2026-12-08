@@ -5,6 +5,9 @@
 // process table, the run's own log or transcript files and `endVerified` are all it uses. The module goes away
 // a few releases after the update, with the old drivers it reads (T70).
 //
+// Windows psmux: untested. The Windows paths (matching by `--session-id` or a `run-capture` command line, and
+// leaving the server alone) follow the plan and the fake process table, but no psmux was run for them.
+//
 // The orchestrator's part (T60), in `reconcileOrphans`, for a running row with `tmux_session` set and no `host_id`:
 //
 //   const out = await followLegacyRun({ runId: row.id, taskId: row.task_id, kind, harnessId: row.agent,
@@ -21,7 +24,9 @@
 import path from "node:path";
 import type { ChunkHandler, SpawnedAgent } from "../agent-types.ts";
 import { dataDir } from "../db-path.ts";
-import { runs, subagents } from "../db-async.ts";
+import { harnesses, runs, subagents, tasks } from "../db-async.ts";
+import { claudeConfigDirFor } from "../harness-config-root.ts";
+import { jsonlPathFor } from "../claude-session-path.ts";
 import type { AgentKind } from "../../shared/types.ts";
 import {
   LEGACY_STARTED_BEFORE_UPDATE_NOTE,
@@ -54,6 +59,8 @@ export interface LegacyDeps {
   dataDirPath: string;
   hasRunningSubagents(taskId: string): Promise<boolean>;
   taskIdsForSession(sessionId: string): Promise<string[]>;
+  /** Where a Claude session's transcript is, one per task that has it (the task's folder and harness decide). */
+  transcriptsOf(sessionId: string, taskIds: string[]): Promise<string[]>;
   /** Line ids saved for one run. */
   runLineUuids(runId: string): Promise<Set<string>>;
 }
@@ -65,6 +72,16 @@ export function defaultLegacyDeps(): LegacyDeps {
     hasRunningSubagents: (taskId) => subagents.hasRunning(taskId),
     taskIdsForSession: (sessionId) => runs.taskIdsWithSession("claude_session_id", sessionId),
     runLineUuids: (runId) => runs.seenLineUuidsForRun(runId),
+    transcriptsOf: async (sessionId, taskIds) => {
+      const files = new Set<string>();
+      for (const id of taskIds) {
+        const task = await tasks.get(id);
+        if (!task) continue;
+        const harness = await harnesses.getByIdOrKind(task.agent);
+        files.add(jsonlPathFor(task.worktreePath ?? task.workdir, sessionId, harness ? claudeConfigDirFor(harness) : null));
+      }
+      return [...files];
+    },
   };
 }
 
@@ -250,6 +267,7 @@ export async function sweepLegacyTmux(
     followed: followedSessions,
     taskIdsForSession: deps.taskIdsForSession,
     hasRunningSubagents: deps.hasRunningSubagents,
+    transcriptsOf: deps.transcriptsOf,
   });
   const servers = await endIdleLegacyServers(deps.process);
   return { claude, servers };

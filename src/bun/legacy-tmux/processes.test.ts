@@ -14,7 +14,9 @@ import {
   deriveLegacySocketName,
   endIdleLegacyServers,
   endLegacyProcess,
+  findClaudeSessions,
   findRunProcesses,
+  noteFollowerFailure,
   legacySocketIdentity,
   matchAgentProcesses,
   ownsSocket,
@@ -125,16 +127,38 @@ describe("matching the agent of a run (§7.5: below our server, plus a session i
     expect(matchAgentProcesses(f.procs, OUR_SOCKET, { logPaths: ["/d/codex-logs/r1.jsonl"], openers: new Set([900]) }, "darwin")).toEqual([]);
   });
 
-  test("Windows: the run-capture command line that names the log, or claude --session-id; no ancestry; no open-file match", () => {
+  test("Windows, no server above: only what the old build alone wrote (run-capture naming the log, claude --session-id); a --resume of the same id is a person's or the new host's, and is left alone", () => {
     const f = new FakeProcs();
     f.add(10, 1, "bun C:\\app\\run-capture.js --stdout C:\\d\\codex-logs\\r1.jsonl --exit-code C:\\d\\x -- codex exec -");
     f.add(11, 1, "tail C:\\d\\codex-logs\\r1.jsonl"); // names the log but is not the capture helper
     f.add(12, 1, `claude --session-id ${SID}`);
     f.add(13, 1, "codex exec -");
+    f.add(14, 1, `claude --resume ${SID}`); // the user's terminal, or the new SDK host's own claude
+    f.add(15, 1, `claude -r ${SID}`);
+    f.add(16, 1, `claude -s ${SID}`);
+    f.add(17, 1, `claude --session ${SID}`);
     const query = { sessionId: SID, logPaths: ["C:\\d\\codex-logs\\r1.jsonl"], openers: new Set([13]) };
     const m = matchAgentProcesses(f.procs, OUR_SOCKET, query, "win32");
     expect(m.map((x) => x.proc.pid).sort()).toEqual([10, 12]);
   });
+
+  test("Windows, a psmux server of ours above it: any session flag counts, as on POSIX", () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "C:\\psmux\\tmux.exe -L agetor-test new-session -d -s agetor-old1 claude");
+    f.add(14, 100, `claude --resume ${SID}`);
+    f.add(15, 1, `claude --resume ${SID}`); // not below it
+    expect(matchAgentProcesses(f.procs, OUR_SOCKET, { sessionId: SID, logPaths: [] }, "win32").map((x) => x.proc.pid)).toEqual([14]);
+  });
+
+  test("the idle sweep's list needs a server of ours above the claude on every platform (Windows too)", () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "C:\\psmux\\tmux.exe -L agetor-test new-session -d -s agetor-old1 claude");
+    f.add(14, 100, `claude --session-id ${SID}`);
+    f.add(15, 1, `claude --session-id 22222222-2222-4222-8222-222222222222`); // a person's terminal
+    f.add(16, 1, `claude --resume 33333333-3333-4333-8333-333333333333`);
+    expect(findClaudeSessions(f.procs, OUR_SOCKET).map((x) => x.proc.pid)).toEqual([14]);
+  });
+
 });
 
 describe("findRunProcesses", () => {
@@ -160,6 +184,17 @@ describe("findRunProcesses", () => {
     expect(out).toEqual({ matches: [], certain: false });
     f.listFails = true;
     expect((await findRunProcesses(f.deps(), { logPaths: [] })).certain).toBe(false);
+  });
+});
+
+describe("noteFollowerFailure", () => {
+  test("says what failed and the error's name, never a pid 0, a message or a command line", () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      noteFollowerFailure("following an old run", new TypeError("path /secret/token=hunter2 missing"));
+      const logged = warn.mock.calls.map((c: unknown[]) => c.join(" ")).join("\n");
+      expect(logged).toBe("[agetor] legacy tmux: following an old run failed (TypeError)");
+    } finally { warn.mockRestore(); }
   });
 });
 
@@ -252,6 +287,15 @@ describe("the tmux server (§7.5: ended only when it owns our socket and only _a
     f.add(100, 1, "tmux -L agetor-test new-session -d -s a sh");
     expect(await endIdleLegacyServers(f.deps())).toEqual({ ended: 1, kept: 0 });
     expect(f.signalled(501)).toBe(false);
+  });
+
+  test("Windows: servers are counted and left alone (no single snapshot to check and signal from)", async () => {
+    const f = new FakeProcs();
+    f.add(100, 1, "C:\\psmux\\tmux.exe -L agetor-test new-session -d -s a sh");
+    f.add(101, 100, "sleep 0.5");
+    expect(await endIdleLegacyServers(f.deps([], { platform: "win32" }))).toEqual({ ended: 0, kept: 1 });
+    expect(f.signals).toEqual([]);
+    expect(await endIdleLegacyServers(f.deps())).toEqual({ ended: 1, kept: 0 }); // the same table on POSIX
   });
 
   test("the default socket is never ended, even when the identity is the default", async () => {

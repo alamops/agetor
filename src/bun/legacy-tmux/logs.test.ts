@@ -138,6 +138,24 @@ describe("§7.5 one-shot run, process alive: follow its log; settle when it ends
     expect(chunks).toEqual([]);
   });
 
+  test("a line that is not JSON is emitted with no id, as the old Codex and Gemini drivers did, and a line with an id is deduped", async () => {
+    for (const kind of ["codex", "gemini"] as const) {
+      chunks = [];
+      seen.clear();
+      const id = newRun();
+      writeLog(kind, id, kind === "codex" ? ["Reading prompt from stdin...", HELLO, DONE] : ["YOLO mode is enabled.", { type: "message", role: "assistant", content: "hi", delta: true }, { type: "result", status: "success", stats: {} }]);
+      seen.add("item.completed:i1"); // the codex HELLO row, saved before the update
+      const out = await follow(kind, id, []);
+      if (out.kind !== "follow") throw new Error("expected follow");
+      await within(out.done);
+      const stray = chunks.filter(([s, d]) => s === "stderr" && /Reading prompt|YOLO/.test(d));
+      expect(stray).toHaveLength(1);
+      expect(stray[0]![2]).toBeUndefined(); // an id of ours would never match a row the old build saved
+      expect(chunks.some(([, , u]) => typeof u === "string" && u.startsWith("legacy:line:"))).toBe(false);
+      if (kind === "codex") expect(chunks.some(([, d]) => d.includes("hello"))).toBe(false);
+    }
+  });
+
   test("a codex the open-file lookup cannot place is followed, not orphaned (the lookup failing is not 'gone')", async () => {
     const id = newRun();
     writeLog("codex", id, [HELLO]);
@@ -352,5 +370,17 @@ describe("§7.5 one-shot run, process gone, no end: load the output, then orphan
     expect(await within(out.done, 20_000)).toBe(0);
     expect(got).toBe(4_000);
     expect(worst).toBeLessThan(200); // one 64 KB step is about 700 rows, 350 ms, if nothing yields in between
+  }, 30_000);
+
+  test("one huge line is dropped, not accumulated: the lines around it still arrive", async () => {
+    const id = newRun();
+    const log = writeLog("codex", id, [HELLO]);
+    appendFileSync(log, "z".repeat(9 * 1024 * 1024) + "\n");
+    appendFileSync(log, JSON.stringify(DONE) + "\n");
+    const out = await follow("codex", id, []);
+    if (out.kind !== "follow") throw new Error("expected follow");
+    expect(await within(out.done, 20_000)).toBe(0);
+    expect(chunks.some(([, d]) => d.includes("hello"))).toBe(true);
+    expect(chunks.some(([, d]) => d.startsWith("zzzz"))).toBe(false);
   }, 30_000);
 });

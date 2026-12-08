@@ -47,6 +47,7 @@ function deps(holders: number[] = [], known: Record<string, string[]> = {}): Dep
     hasRunningSubagents: async () => running,
     taskIdsForSession: async (sid) => known[sid] ?? [],
     runLineUuids: async () => new Set(),
+    transcriptsOf: async () => [jsonlPathFor(CWD, SID, CONFIG)],
   };
 }
 const onChunk = (stream: string, data: string): void => { chunks.push([stream, data]); };
@@ -186,10 +187,21 @@ describe("sweepLegacyTmux: the idle sessions, then the idle server", () => {
     procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
     procs.add(101, 100, "sleep 0.5");
     procs.add(200, 100, `claude --session-id ${SID}`);
+    transcript(user, { type: "assistant", uuid: "a9", timestamp: new Date().toISOString(), message: { id: "m9", role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "done" }] } });
     const out = await legacy.sweepLegacyTmux(deps([], { [SID]: ["t1"] }));
     expect(out.claude).toEqual({ ended: 1, kept: 0 });
     expect(out.servers).toEqual({ ended: 1, kept: 0 });
     expect(procs.signals.map((s) => s.pid)).toEqual([200, 101, 100]);
+  });
+
+  test("an idle-looking Claude whose transcript shows a turn running is left alone, and so is its server", async () => {
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    procs.add(200, 100, `claude --session-id ${SID}`);
+    transcript(user, working);
+    const out = await legacy.sweepLegacyTmux(deps([], { [SID]: ["t1"] }));
+    expect(out.claude).toEqual({ ended: 0, kept: 1 });
+    expect(out.servers).toEqual({ ended: 0, kept: 1 });
+    expect(procs.signals).toEqual([]);
   });
 
   test("a Claude this database does not know is left alone, and so is the server it lives under", async () => {

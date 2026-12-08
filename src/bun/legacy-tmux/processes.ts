@@ -201,21 +201,24 @@ export interface AgentQuery {
 export interface AgentMatch {
   proc: ProcInfo;
   how: MatchHow;
-  /** The tmux server above it (null on Windows, where ancestry is not used). */
+  /** The tmux or psmux server of ours above it; null only on Windows, for the evidence an earlier Agetor alone wrote. */
   server: ProcInfo | null;
 }
 
-const SESSION_FLAGS = new Set(["--session-id", "--resume", "-r", "-s", "--session"]);
+const SESSION_FLAGS: ReadonlySet<string> = new Set(["--session-id", "--resume", "-r", "-s", "--session"]);
+/** The one flag an earlier Agetor put the id on when it STARTED a session. `--resume <id>` is also what a person
+ *  types in a terminal and what the new SDK host's own claude runs, so on its own it proves nothing. */
+const START_FLAGS: ReadonlySet<string> = new Set(["--session-id"]);
 
-/** True when `cmd` carries `id` as the value of a session flag (`--session-id <id>` or `--session-id=<id>`). */
-export function cmdHasSessionId(cmd: string, id: string): boolean {
+/** True when `cmd` carries `id` as the value of one of `flags` (`--session-id <id>` or `--session-id=<id>`). */
+export function cmdHasSessionId(cmd: string, id: string, flags: ReadonlySet<string> = SESSION_FLAGS): boolean {
   if (id.length < 8) return false;
   const tokens = tokenizeCommand(cmd);
   for (let i = 0; i < tokens.length; i += 1) {
     const t = tokens[i]!;
-    if (SESSION_FLAGS.has(t) && tokens[i + 1] === id) return true;
+    if (flags.has(t) && tokens[i + 1] === id) return true;
     const eq = t.indexOf("=");
-    if (eq > 0 && SESSION_FLAGS.has(t.slice(0, eq)) && t.slice(eq + 1) === id) return true;
+    if (eq > 0 && flags.has(t.slice(0, eq)) && t.slice(eq + 1) === id) return true;
   }
   return false;
 }
@@ -239,9 +242,11 @@ const IS_RUN_CAPTURE = /run-capture(\.[jt]s)?(\s|"|'|$)/;
 
 /**
  * The agent processes of one run: the topmost matching process of each pane. A candidate must show evidence
- * (the session id as a flag value, a log path in its command line, or the open log file) AND, off Windows,
- * sit below a tmux server that owns our socket. On Windows the evidence has to be Claude's `--session-id`
- * or a `run-capture` command line that names the log, since ConPTY hides the ancestry.
+ * (the session id as a flag value, a log path in its command line, or the open log file) AND sit below a tmux or
+ * psmux server that owns our socket. Windows hides that ancestry often (ConPTY), so there a process with no such
+ * server above it counts only for evidence an earlier Agetor alone wrote: a `run-capture` command line that names
+ * the log, or Claude's `--session-id` (never `--resume`, `-r`, `-s`: those are what a person's own terminal and
+ * the new host's claude run). Anything else is left alone.
  */
 export function matchAgentProcesses(
   procs: readonly ProcInfo[],
@@ -253,34 +258,36 @@ export function matchAgentProcesses(
   const found = new Map<number, AgentMatch>();
   for (const p of procs) {
     if (parseTmuxCommand(p.cmd)) continue; // a tmux program is never an agent
+    const server = ourServerAbove(p.pid, snap, identity);
     let how: MatchHow | null = null;
     if (query.sessionId && cmdHasSessionId(p.cmd, query.sessionId)) how = "session-id";
     else if (query.logPaths.some((f) => cmdNamesPath(p.cmd, f))) how = "log-path";
     else if (query.openers?.has(p.pid)) how = "open-log";
     if (how === null) continue;
-    if (platform === "win32") {
-      // `how` is a session flag, a path in a `run-capture` command line, or (never on Windows) an open file.
-      if (how === "log-path" && !IS_RUN_CAPTURE.test(p.cmd)) continue;
-      if (how === "open-log") continue;
-      found.set(p.pid, { proc: p, how, server: ourServerAbove(p.pid, snap, identity) });
-      continue;
+    if (!server) {
+      if (platform !== "win32") continue;
+      // No server above it, on Windows: only evidence that no one but the old build writes.
+      const own = (how === "session-id" && !!query.sessionId && cmdHasSessionId(p.cmd, query.sessionId, START_FLAGS))
+        || (how === "log-path" && IS_RUN_CAPTURE.test(p.cmd));
+      if (!own) continue;
     }
-    const server = ourServerAbove(p.pid, snap, identity);
-    if (!server) continue;
     found.set(p.pid, { proc: p, how, server });
   }
   // Keep the topmost of each chain: ending it ends everything below it.
   return [...found.values()].filter((m) => !ancestorsOf(m.proc.pid, snap).some((a) => found.has(a.pid)));
 }
 
-/** Every Claude process of a session id below one of our tmux servers (a REPL of an earlier Agetor). */
+/**
+ * Every Claude process with a session id that sits below one of our tmux or psmux servers (a REPL of an earlier
+ * Agetor). It needs the server on every platform: this list feeds the idle sweep, and a claude with no server
+ * above it (a person's own terminal, the new host's claude) must never be ended by it.
+ */
 export function findClaudeSessions(
   procs: readonly ProcInfo[],
   identity: SocketIdentity,
-  platform: NodeJS.Platform = process.platform,
-): Array<{ proc: ProcInfo; sessionId: string; server: ProcInfo | null }> {
+): Array<{ proc: ProcInfo; sessionId: string; server: ProcInfo }> {
   const snap = snapshotOf(procs);
-  const out: Array<{ proc: ProcInfo; sessionId: string; server: ProcInfo | null }> = [];
+  const out: Array<{ proc: ProcInfo; sessionId: string; server: ProcInfo }> = [];
   for (const p of procs) {
     const tokens = tokenizeCommand(p.cmd, 40);
     const exe = baseName(tokens[0] ?? "").toLowerCase().replace(/\.(exe|cmd)$/, "");
@@ -294,7 +301,7 @@ export function findClaudeSessions(
     }
     if (!sessionId) continue;
     const server = ourServerAbove(p.pid, snap, identity);
-    if (!server && platform !== "win32") continue;
+    if (!server) continue;
     out.push({ proc: p, sessionId, server });
   }
   return out;
@@ -407,6 +414,12 @@ export function noteLeftAlone(pid: number, reason: string): void {
   console.warn(`[agetor] left an old tmux-era process alone (pid ${pid}): ${reason}`);
 }
 
+/** One line in core.log about a follower that failed: what it was doing and the error's name, never a command
+ *  line and never a message (a message can carry a path or an environment value). */
+export function noteFollowerFailure(what: string, err: unknown): void {
+  console.warn(`[agetor] legacy tmux: ${what} failed (${err instanceof Error ? err.name : "error"})`);
+}
+
 export type EndOutcome = "ended" | "gone" | "left-alone";
 
 /** End a verified process and its tree. A process whose checks fail or can't be read is left alone and noted. */
@@ -480,6 +493,10 @@ export async function endIdleLegacyServers(deps: ProcessDeps): Promise<EndServer
   });
   let ended = 0;
   let kept = 0;
+  // Windows: `endVerified` has no single-snapshot read there (`listSync`), so the check below and the signal would
+  // not see the same table, and the control pane's command line is a psmux one this module has never seen. A server
+  // there is left alone (it ends with the machine's session, or with the user's own Stop): fails safe.
+  if (deps.platform === "win32") return { ended: 0, kept: candidates.length };
   for (const server of candidates) {
     if (!serverHoldsOnlyControl(server, listed, deps.identity)) {
       kept += 1;
