@@ -95,6 +95,13 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/fixtures/opencode/fake-serve.test.ts": 5,
   "src/bun/remote/it/frames.it.test.ts": 5,
   "src/bun/retention.test.ts": 4,
+  "src/bun/host/host-process.test.ts": 44,
+  "src/bun/host/claude-sdk-mode.stub.test.ts": 20,
+  "src/bun/host/registry.test.ts": 13,
+  "src/bun/host/host.test.ts": 13,
+  "src/bun/host/launcher.test.ts": 11,
+  "src/bun/host/host-runtimes.test.ts": 8,
+  "src/bun/host/client.test.ts": 2,
 };
 
 /** Timing/event-loop-gap tests that should run with no sibling workers active
@@ -106,6 +113,17 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/subagent-watcher-drift.test.ts",
   "src/bun/retention.test.ts",
   "src/bun/event-loop-responsiveness.test.ts",
+  // Real agent hosts: each starts detached processes and signals them, and the
+  // memory test measures a host's RSS, so none may share the machine with workers.
+  "src/bun/host/host-process.test.ts",
+  "src/bun/host/claude-sdk-mode.stub.test.ts",
+  "src/bun/host/registry.test.ts",
+  "src/bun/host/launcher.test.ts",
+  "src/bun/host/client.test.ts",
+  "src/bun/host/host.test.ts",
+  "src/bun/host/host-runtimes.test.ts",
+  "src/bun/host/process-tree.test.ts",
+  "src/bun/host/acp-mode.test.ts",
 ]);
 
 export const DEFAULT_FILE_WEIGHT_S = 0.4;
