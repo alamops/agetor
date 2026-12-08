@@ -18,7 +18,7 @@ import { readCoreCreds, type CoreCreds } from "../../src/bun/core-creds.ts";
 import { claudeStubPath, readStubLog } from "../../src/bun/fixtures/claude/index.ts";
 import { oneshotStubPath } from "../../src/bun/fixtures/oneshot/index.ts";
 import {
-  CANARY_API_PORT, CANARY_DATA_DIR_NAME, countAgentLaunches, countMessageReceipts, countNotifierPosts, forceQuitTargets, formatScreenshotLine, sameProcessAlive,
+  CANARY_API_PORT, CANARY_DATA_DIR_NAME, countAgentLaunches, countMessageReceipts, countNotifierPosts, forceQuitTargets, formatScreenshotLine, mayEndRecorded, sameProcessAlive,
   powershellScreenshotScript, resolveUpdatePath, screenshotPlan, windowsCmdShim, type AppFacts, type Check, type ParsedArgs, type ProcRow,
   type TaskSnapshot, type UpdateFacts, type Verdict, findUpdateJson,
 } from "./packaged-host-lib.ts";
@@ -330,18 +330,31 @@ export async function processList(): Promise<Array<ProcRow & { start: string; cm
   return list === "lookup-failed" ? null : list;
 }
 
-/** SIGKILL a pid this run recorded, after checking it still has the recorded start time. Returns whether it was signalled. */
+/**
+ * SIGKILL a pid this run recorded, only when the process table shows that pid with the recorded start time right now. No recorded start
+ * time (a state file without one), no such process, a failed lookup or a reused pid: nothing is signalled. Returns whether it was signalled.
+ */
 export async function killRecorded(rec: { pid: number; start: string | null }): Promise<boolean> {
   const mod = await tree();
   const now = await mod.systemProcessTable().read(rec.pid);
-  if (now === null || now === "lookup-failed") return false;
-  if (rec.start !== null && !sameProcessAlive({ pid: rec.pid, start: rec.start }, { pid: rec.pid, start: now.start })) return false; // a reused pid: not ours
+  if (!mayEndRecorded(rec, now)) return false;
   try {
     process.kill(rec.pid, "SIGKILL");
     return true;
   } catch {
     return false;
   }
+}
+
+/** The start time of a process this run just spawned (a few tries: the table may not list it for a moment). Null when it could not be read. */
+export async function readStartOf(pid: number): Promise<string | null> {
+  const mod = await tree();
+  for (let i = 0; i < 10; i += 1) {
+    const row = await mod.systemProcessTable().read(pid);
+    if (row !== null && row !== "lookup-failed" && row.start !== "") return row.start;
+    await sleep(50);
+  }
+  return null;
 }
 
 export interface RecordedProc {
@@ -405,11 +418,18 @@ export abstract class Instance {
   protected launches = 0;
   /** The pid of the process this run last started (the app's launcher, or the headless core). */
   launcherPid: number | null = null;
+  /** The start time of that process, read right after it was spawned: with the pid it is its identity (a pid alone can be reused). */
+  launcherStart: string | null = null;
 
   protected constructor(protected readonly o: InstanceOptions, dataDir: string, port: number) {
     this.dataDir = dataDir;
     this.port = port;
     this.api = new Api(`http://127.0.0.1:${port}`, this.token);
+  }
+
+  /** A line in this case's step log. */
+  note(message: string): void {
+    this.o.ev.note(message);
   }
 
   abstract readonly kind: "source" | "packaged";
@@ -486,10 +506,11 @@ export abstract class Instance {
 
   /** End what this run started, whatever state a failed case left it in. Never signals a process this run did not start. */
   async dispose(): Promise<void> {
+    // The handle of a child this run spawned: Node signals nothing once the child has exited, so a reused pid is never hit.
     const c = this.child;
-    if (c && c.exitCode === null && c.signalCode === null && c.pid !== undefined) {
+    if (c && c.exitCode === null && c.signalCode === null) {
       try {
-        process.kill(c.pid, "SIGKILL");
+        c.kill("SIGKILL");
       } catch {
         /* gone */
       }
@@ -541,6 +562,7 @@ export class SourceInstance extends Instance {
     closeSync(fd);
     this.child = child;
     this.launcherPid = child.pid ?? null;
+    this.launcherStart = child.pid === undefined ? null : await readStartOf(child.pid);
     this.useMasterToken();
     this.o.ev.note(`started core #${this.launches} (pid ${child.pid}) on ${this.api.base}, data ${this.dataDir}`);
     await this.waitReady("the core", 90_000);
@@ -554,7 +576,7 @@ export class SourceInstance extends Instance {
 
   async forceQuit(): Promise<void> {
     const c = this.child;
-    if (c?.pid !== undefined) process.kill(c.pid, "SIGKILL");
+    if (c && c.exitCode === null && c.signalCode === null) c.kill("SIGKILL"); // the handle of our own child: nothing is signalled after it exited
     await this.waitGone(10_000, "the killed core");
     await this.portFree();
   }
@@ -615,6 +637,7 @@ export class AppInstance extends Instance {
     child.unref();
     this.child = child;
     this.launcherPid = child.pid ?? null;
+    this.launcherStart = child.pid === undefined ? null : await readStartOf(child.pid);
     this.useMasterToken();
     this.o.ev.note(`started the app #${this.launches} (launcher pid ${child.pid}) on ${this.api.base}`);
     await this.waitReady("the app", 240_000, takeFromCore);
@@ -646,14 +669,13 @@ export class AppInstance extends Instance {
       protectedPids.add(h.hostPid);
       if (h.agentPid !== null) protectedPids.add(h.agentPid);
     }
-    const targets = forceQuitTargets(pid, list, protectedPids);
-    this.o.ev.note(`Force Quit: SIGKILL ${targets.length} process(es) of launcher ${pid}'s tree (hosts and agents left alone)`);
-    for (const t of targets) {
-      try {
-        process.kill(t, "SIGKILL");
-      } catch {
-        /* gone */
-      }
+    const targets = forceQuitTargets({ pid, start: this.launcherStart }, list, protectedPids);
+    if (targets.length === 0) {
+      // The launcher is not there any more (or is not the process this run spawned): nothing is signalled.
+      this.o.ev.note(`Force Quit: launcher ${pid} (start ${this.launcherStart ?? "not recorded"}) is not in the process table with that identity; nothing to end`);
+    } else {
+      this.o.ev.note(`Force Quit: SIGKILL ${targets.length} process(es) of launcher ${pid}'s tree (hosts and agents left alone), each checked against its start time first`);
+      for (const t of targets) await killRecorded({ pid: t.pid, start: t.start });
     }
     await this.waitGone(15_000, "the force-quit app");
     await this.portFreeOrTakenByBackground();
@@ -708,11 +730,38 @@ export async function createStubTask(inst: Instance, ws: Workspace, o: { title: 
   return { id, token, kind: o.kind };
 }
 
-/** The task's host with its agent running, once both are on disk. */
+/**
+ * Claude on an agent host asks once per folder before it starts there (docs/plans/agent-host-claude-sdk.md 7.3): a pending card with a
+ * "Trust" row. The QA workspace is a folder this run made itself, so the card is answered "Trust" (the only row ever chosen; "Don't trust" is never sent).
+ * Returns the id of a card it answered, or null when none was waiting.
+ */
+export async function answerTrustCard(inst: Instance, taskId: string, answered: Set<string>): Promise<string | null> {
+  const r = await inst.api.req<Array<{ id?: unknown; choices?: unknown }>>("GET", `/tasks/${taskId}/interactions/pending`);
+  if (r.status !== 200 || !Array.isArray(r.json)) return null;
+  for (const card of r.json) {
+    if (typeof card.id !== "string" || answered.has(card.id) || !Array.isArray(card.choices)) continue;
+    const trust = (card.choices as Array<{ key?: unknown; label?: unknown }>).find((c) => c.label === "Trust" && typeof c.key === "string");
+    if (trust === undefined) continue;
+    const res = await inst.api.req("POST", `/tmux-prompts/${card.id}/answer`, { key: trust.key });
+    if (res.status === 200) {
+      answered.add(card.id);
+      return card.id;
+    }
+  }
+  return null;
+}
+
+/** The task's host with its agent running, once both are on disk. Answers the folder-trust card of the task's run if one comes up while waiting. */
 export async function untilHost(inst: Instance, task: TaskHandle, ms = 120_000): Promise<HostRec> {
-  return waitUntil(() => {
+  const answered = new Set<string>();
+  return waitUntil(async () => {
     const h = hostOfTask(inst.dataDir, task.id);
-    return h !== null && h.agentPid !== null ? h : null;
+    if (h !== null && h.agentPid !== null) return h;
+    if (task.kind === "claude-code") {
+      const card = await answerTrustCard(inst, task.id, answered);
+      if (card !== null) inst.note(`answered the folder-trust card ${card} of task ${task.id} with Trust`);
+    }
+    return null;
   }, ms, `the host of task ${task.id} with its agent`, 150);
 }
 

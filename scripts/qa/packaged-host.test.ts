@@ -19,7 +19,7 @@ const lib = await import("./packaged-host-lib.ts");
 const {
   EXIT, CASES, parseArgs, exitCodeFor, skipReasonFor, formatSkip, updateBaseUrlMatches, screenshotPlan, formatScreenshotLine, powershellScreenshotScript,
   timestampForPath, sanitizeSegment, artifactRunDir, artifactsBase, evaluateContinuity, evaluateNoLeftovers, evaluateCloseTime, evaluateUpdate, verdictOf,
-  formatResultLine, sleepMarker, countAgentLaunches, countMessageReceipts, countNotifierPosts, windowsCmdShim, descendants, forceQuitTargets, sameProcessAlive,
+  formatResultLine, sleepMarker, countAgentLaunches, countMessageReceipts, countNotifierPosts, windowsCmdShim, descendants, forceQuitTargets, sameProcessAlive, mayEndRecorded,
   resolveUpdatePath, findUpdateJson, terminalProbe, resizeProbe, terminalOutputHas, notarizeBlocksBuild, buildEnv, pickSigningIdentity, variantsFor, resolveTurnMs,
   LOGIN_ITEM_LABELS, CANARY_API_PORT,
 } = lib;
@@ -373,14 +373,15 @@ describe("the stub log", () => {
 
   test("notifier posts are counted per task id", () => {
     const text = [
-      JSON.stringify({ op: "post", id: "agetor.task.t1" }),
-      JSON.stringify({ op: "post", id: "agetor.task.t2" }),
+      JSON.stringify({ op: "post", id: "agetor.task.t1", kind: "waiting" }),
+      JSON.stringify({ op: "post", id: "agetor.task.t1", kind: "succeeded" }),
+      JSON.stringify({ op: "post", id: "agetor.task.t2", kind: "succeeded" }),
       JSON.stringify({ op: "remove", id: "agetor.task.t1" }),
       "{ torn",
       "",
-      JSON.stringify({ op: "post", id: "agetor.task.t1" }),
+      JSON.stringify({ op: "post", id: "agetor.task.t1", kind: "succeeded" }),
     ].join("\n");
-    expect(countNotifierPosts(text, "t1")).toBe(2);
+    expect(countNotifierPosts(text, "t1")).toBe(2); // the "waiting" post is not an end-of-turn notification
     expect(countNotifierPosts(text, "t2")).toBe(1);
     expect(countNotifierPosts(text, "t3")).toBe(0);
   });
@@ -397,10 +398,10 @@ describe("the stub log", () => {
 
 describe("what a Force Quit may touch", () => {
   // 1 launcher: 2 core (3 host (4 agent (5 tool)), 6 terminal shell), 7 webview. 50 is an unrelated process with child 51.
-  const table = [
-    { pid: 1, ppid: 999 }, { pid: 2, ppid: 1 }, { pid: 3, ppid: 2 }, { pid: 4, ppid: 3 }, { pid: 5, ppid: 4 }, { pid: 6, ppid: 2 }, { pid: 7, ppid: 1 },
-    { pid: 50, ppid: 1000 }, { pid: 51, ppid: 50 },
-  ];
+  const rows: Array<[number, number]> = [[1, 999], [2, 1], [3, 2], [4, 3], [5, 4], [6, 2], [7, 1], [50, 1000], [51, 50]];
+  const table = rows.map(([pid, ppid]) => ({ pid, ppid, start: `s${pid}` }));
+  const launcher = { pid: 1, start: "s1" };
+  const pidsOf = (t: Array<{ pid: number }>) => new Set(t.map((x) => x.pid));
 
   test("descendants walks the whole tree below a pid and not above it", () => {
     expect(new Set(descendants(1, table))).toEqual(new Set([2, 3, 4, 5, 6, 7]));
@@ -414,13 +415,34 @@ describe("what a Force Quit may touch", () => {
   });
 
   test("the launcher and its tree go; the host with its agent and tools stay", () => {
-    expect(new Set(forceQuitTargets(1, table, new Set([3])))).toEqual(new Set([1, 2, 6, 7]));
+    expect(pidsOf(forceQuitTargets(launcher, table, new Set([3])))).toEqual(new Set([1, 2, 6, 7]));
+  });
+
+  test("each target carries the start time the live table showed", () => {
+    const t = forceQuitTargets(launcher, table, new Set([3]));
+    expect(t.find((x) => x.pid === 6)).toEqual({ pid: 6, start: "s6" });
   });
 
   test("a process outside the launcher's tree is never a target", () => {
-    const t = forceQuitTargets(1, table, new Set([3]));
-    expect(t).not.toContain(50);
-    expect(t).not.toContain(51);
+    const t = pidsOf(forceQuitTargets(launcher, table, new Set([3])));
+    expect(t.has(50)).toBe(false);
+    expect(t.has(51)).toBe(false);
+  });
+
+  test("a launcher that is no longer in the live table yields no target at all", () => {
+    expect(forceQuitTargets(launcher, table.filter((r) => r.pid !== 1), new Set())).toEqual([]);
+  });
+
+  test("a launcher pid reused by another process (same pid, different start time) yields no target, nor the reuser's children", () => {
+    const reused = table.map((r) => (r.pid === 1 ? { ...r, start: "later" } : r));
+    expect(forceQuitTargets(launcher, reused, new Set())).toEqual([]);
+  });
+
+  test("a launcher whose start time was never recorded yields no target", () => {
+    expect(forceQuitTargets({ pid: 1, start: null }, table, new Set())).toEqual([]);
+    expect(forceQuitTargets({ pid: 1, start: "" }, table, new Set())).toEqual([]);
+    // even when the live table also shows no start time for that pid
+    expect(forceQuitTargets({ pid: 1, start: "" }, table.map((r) => (r.pid === 1 ? { ...r, start: "" } : r)), new Set())).toEqual([]);
   });
 
   test("a recorded process is the same only with the same pid and start time", () => {
@@ -428,6 +450,21 @@ describe("what a Force Quit may touch", () => {
     expect(sameProcessAlive({ pid: 5, start: "Mon 10:00" }, { pid: 5, start: "Mon 11:00" })).toBe(false);
     expect(sameProcessAlive({ pid: 5, start: "x" }, { pid: 6, start: "x" })).toBe(false);
     expect(sameProcessAlive({ pid: 5, start: "x" }, null)).toBe(false);
+  });
+
+  test("a recorded pid is signalled only when its identity was recorded and still matches the live table", () => {
+    const rec = { pid: 5, start: "Mon 10:00" };
+    expect(mayEndRecorded(rec, { pid: 5, start: "Mon 10:00" })).toBe(true);
+    // the pid was reused: same number, another start time
+    expect(mayEndRecorded(rec, { pid: 5, start: "Mon 11:00" })).toBe(false);
+    expect(mayEndRecorded(rec, { pid: 6, start: "Mon 10:00" })).toBe(false);
+    // no such process, or the table could not be read
+    expect(mayEndRecorded(rec, null)).toBe(false);
+    expect(mayEndRecorded(rec, "lookup-failed")).toBe(false);
+    // a state file without a start time: never on the pid alone, even when the live process also shows no start
+    expect(mayEndRecorded({ pid: 5, start: null }, { pid: 5, start: "Mon 10:00" })).toBe(false);
+    expect(mayEndRecorded({ pid: 5, start: "" }, { pid: 5, start: "" })).toBe(false);
+    expect(mayEndRecorded({ pid: 5, start: null }, null)).toBe(false);
   });
 });
 
@@ -548,6 +585,26 @@ describe("variantsFor", () => {
   test("the canary login item label is the canary's, not the stable one's", () => {
     expect(LOGIN_ITEM_LABELS.canary).toBe("sh.alamops.agetor.canary.daemon");
     expect(LOGIN_ITEM_LABELS.canary).not.toBe(LOGIN_ITEM_LABELS.stable);
+  });
+});
+
+describe("killRecorded on a real process this test started", () => {
+  test("it ends the process only with its recorded start time, and never on the pid alone", async () => {
+    const { killRecorded, readStartOf, pidAlive } = await import("./packaged-host-harness.ts");
+    const child = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], { stdio: ["ignore", "ignore", "ignore"] });
+    try {
+      const start = await readStartOf(child.pid);
+      expect(start).not.toBeNull();
+      expect(await killRecorded({ pid: child.pid, start: null })).toBe(false);
+      expect(await killRecorded({ pid: child.pid, start: "" })).toBe(false);
+      expect(await killRecorded({ pid: child.pid, start: `${start}-reused` })).toBe(false);
+      expect(pidAlive(child.pid)).toBe(true);
+      expect(await killRecorded({ pid: child.pid, start })).toBe(true);
+      await child.exited;
+      expect(pidAlive(child.pid)).toBe(false);
+    } finally {
+      child.kill("SIGKILL");
+    }
   });
 });
 

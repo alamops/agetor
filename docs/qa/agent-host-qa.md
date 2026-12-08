@@ -19,8 +19,13 @@ Hand-run checks of the login item itself stay in [`always-on-host-qa.md`](always
   `sh.alamops.agetor.canary.daemon`. A stable build, or a build whose `version.json` says anything
   but `canary`, is skipped. A port 4318 that already answers is skipped, never taken over.
 - A process is signalled only by a pid this run started, or a pid recorded from a host state file
-  of one of this run's own tasks and only while its start time still matches. Nothing is killed by
-  name or by pattern.
+  of one of this run's own tasks. A recorded pid needs a recorded, non-empty start time, and the
+  process table must show that same pid with that same start time immediately before the signal; a
+  state file without a start time, a vanished process, a failed lookup or a reused pid signals
+  nothing. Force Quit ends only processes that are in the live table, and only when the launcher
+  still has the start time read right after this run spawned it; a launcher that exited earlier
+  (its pid maybe reused by another program) yields no target. A process this run spawned itself and
+  still holds the handle of is ended through that handle. Nothing is killed by name or by pattern.
 - The source target uses a temp folder and a free port. Nothing in it reaches the real user data.
 
 ## Exit codes
@@ -80,6 +85,10 @@ The K list is short and some entries can be read two ways. The reading taken, an
   **"Force Quit"** is SIGKILL of the launcher and of the processes below it that are not a host or a
   host's agent (the host is detached on purpose, so it is the thing that must survive). The pids come
   from the process table of the launcher this run started.
+- **Folder trust.** Claude on an agent host asks once per folder before it starts there (a pending
+  card with a "Trust" row). The script's workspace folders are made by the run itself, so it answers
+  that card with "Trust" (never "Don't trust") and notes it in `steps.log`. The "Waiting on you"
+  notification that card raises is not counted as the end-of-turn notification.
 - **"Background mode on / off"** is `POST /background` and the login item's registration. On needs a
   signed canary build in `/Applications` or `~/Applications` (the only place `SMAppService` registers
   from); off is the default.

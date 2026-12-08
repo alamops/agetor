@@ -589,14 +589,17 @@ export function countMessageReceipts(log: readonly StubLogLine[], token: string)
   return n;
 }
 
-/** The count of `post` calls of the recording notifier stub (`e2e/notification-stub.ts`) for one task. */
+/**
+ * The count of `post` calls of the recording notifier stub (`e2e/notification-stub.ts`) that announce the END of one task's turn.
+ * A "waiting on you" post (the folder-trust card every new folder raises before Claude starts) is a different notification and is not counted.
+ */
 export function countNotifierPosts(logText: string, taskId: string): number {
   let n = 0;
   for (const l of logText.split("\n")) {
     if (l.trim() === "") continue;
     try {
-      const e = JSON.parse(l) as { op?: string; id?: string };
-      if (e.op === "post" && e.id === `agetor.task.${taskId}`) n += 1;
+      const e = JSON.parse(l) as { op?: string; id?: string; kind?: string };
+      if (e.op === "post" && e.id === `agetor.task.${taskId}` && e.kind !== "waiting") n += 1;
     } catch {
       /* a torn line */
     }
@@ -614,6 +617,11 @@ export function windowsCmdShim(bun: string, script: string): string {
 export interface ProcRow {
   pid: number;
   ppid: number;
+}
+
+/** A row of the live process table with the start time that, with the pid, is what identifies a process. */
+export interface ProcIdRow extends ProcRow {
+  start: string;
 }
 
 /** Every descendant of `root`, nearest first. */
@@ -645,16 +653,45 @@ export function descendants(root: number, table: readonly ProcRow[]): number[] {
 /**
  * Force Quit: the launcher and everything it started, except the hosts and their agents. A host is detached on purpose and must
  * survive the app (it is still a child of the core until the core dies), so it, its agent and everything below them are left alone.
- * Only processes of THIS launcher's tree are returned: a process outside it is never a target.
+ *
+ * Only processes that are in the live table are returned, each with the start time that table showed. The launcher is returned only when
+ * the live table still has its pid AND the start time recorded when this run spawned it: a launcher that exited earlier, its pid reused
+ * by something else, yields nothing (not that process, and not what runs below it). A launcher whose start time was never recorded
+ * yields nothing too. Whoever signals a target reads it again right before and compares the start time (`mayEndRecorded`).
  */
-export function forceQuitTargets(launcherPid: number, table: readonly ProcRow[], protectedPids: ReadonlySet<number>): number[] {
+export function forceQuitTargets(
+  launcher: { pid: number; start: string | null },
+  table: readonly ProcIdRow[],
+  protectedPids: ReadonlySet<number>,
+): Array<{ pid: number; start: string }> {
+  if (launcher.start === null || launcher.start === "") return [];
+  const row = table.find((r) => r.pid === launcher.pid);
+  if (row === undefined || row.start !== launcher.start) return [];
   const protectedTree = new Set<number>();
   for (const pid of protectedPids) {
     protectedTree.add(pid);
     for (const d of descendants(pid, table)) protectedTree.add(d);
   }
-  const tree = descendants(launcherPid, table);
-  return [launcherPid, ...tree].filter((pid) => !protectedTree.has(pid));
+  const byPid = new Map(table.map((r) => [r.pid, r] as const));
+  const pids = [launcher.pid, ...descendants(launcher.pid, table)].filter((pid) => !protectedTree.has(pid));
+  return pids.flatMap((pid) => {
+    const r = byPid.get(pid);
+    return r === undefined ? [] : [{ pid, start: r.start }];
+  });
+}
+
+/**
+ * May this recorded process be signalled? Only when its identity was recorded (a pid and a non-empty start time) and the process table
+ * shows that same pid with that same start time right now. A missing record, a missing process, a failed lookup and a reused pid all
+ * answer no: a pid read from a file is never signalled on its number alone.
+ */
+export function mayEndRecorded(
+  recorded: { pid: number; start: string | null },
+  now: { pid: number; start: string } | null | "lookup-failed",
+): boolean {
+  if (recorded.start === null || recorded.start === "") return false;
+  if (now === null || now === "lookup-failed") return false;
+  return sameProcessAlive({ pid: recorded.pid, start: recorded.start }, now);
 }
 
 /** Whether a recorded process is still the one that was recorded: the same pid started at the same time (a reused pid is a different process). */
