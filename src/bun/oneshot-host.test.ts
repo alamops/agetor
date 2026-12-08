@@ -14,7 +14,7 @@ process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 
-const { OneshotHostLostError, createOneshotRun, findHostsOfRun, oneshotChunkId } = await import("./oneshot-host.ts");
+const { OneshotHostLostError, createOneshotRun, findHostsOfRun, hostProcessGone, oneshotChunkId } = await import("./oneshot-host.ts");
 const { ensureHostsDir, hostPaths } = await import("./host/paths.ts");
 type OneshotAdapter = import("./oneshot-host.ts").OneshotAdapter;
 type OneshotParser = import("./oneshot-host.ts").OneshotParser;
@@ -73,14 +73,16 @@ function newRun(adapter = toyAdapter(), runId = "r1") {
   const rows: Row[] = [];
   const sessions: string[] = [];
   const launches: unknown[] = [];
+  const finishes: number[] = [];
   const run = createOneshotRun({
     adapter,
     runId,
     onChunk: (stream, data, id) => rows.push({ stream, data, id }),
     onSessionId: (id) => sessions.push(id),
     onLaunched: (a) => launches.push(a),
+    onFinished: (code) => finishes.push(code),
   });
-  return { run, rows, sessions, launches };
+  return { run, rows, sessions, launches, finishes };
 }
 
 describe("chunk ids", () => {
@@ -147,14 +149,38 @@ describe("the session id", () => {
 });
 
 describe("settling", () => {
-  test("`exit` settles with the adapter's verdict; the terminal event alone does not (the host is still going)", async () => {
-    const { run } = newRun();
+  test("the terminal event settles the run at once, the owner is told once, and the lines after it still become rows until `exit`", async () => {
+    const { run, rows, finishes } = newRun();
     run.feed(out("T:0"));
-    expect(run.settled).toBe(false);
-    run.feed(exit(5));
+    expect(run.settled).toBe(true); // not waiting for an agent that may linger
+    expect(finishes).toEqual([0]);
+    run.feed(err("late stderr"));
+    run.feed(out("T:3")); // a second terminal-looking line changes neither the code nor the notice
+    expect(finishes).toEqual([0]);
+    expect(rows.map((r) => r.data)).toEqual(["late stderr"]);
+    expect(run.hasEnd).toBe(false); // the exit record is still to come
+    run.feed(exit(null, "SIGINT"));
     expect(await run.done).toBe(0);
     expect(run.hasEnd).toBe(true);
     await run.ended;
+  });
+
+  test("a run with no terminal event is not settled by its lines, and its owner is not told", async () => {
+    const { run, finishes } = newRun();
+    run.feed(out("A:x"));
+    run.feed(err("noise"));
+    expect(run.settled).toBe(false);
+    expect(finishes).toEqual([]);
+    run.feed(exit(4));
+    expect(await run.done).toBe(4);
+    expect(finishes).toEqual([]);
+  });
+
+  test("a replayed log with the terminal event settles during the replay and reports the notice once", async () => {
+    const { run, finishes } = newRun();
+    for (const r of [out("S:thr"), out("A:hello"), out("T:0"), exit(0)]) run.feed(r);
+    expect(await run.done).toBe(0);
+    expect(finishes).toEqual([0]);
   });
 
   test("with no terminal event the exit code is the real one, with what the adapter adds", async () => {
@@ -277,5 +303,63 @@ describe("findHostsOfRun", () => {
     expect(await findHostsOfRun(dd, "run-x")).toEqual(["bbbbbbbbbbbb", "cccccccccccc", "aaaaaaaaaaaa"]);
     expect(await findHostsOfRun(dd, "run-y")).toEqual(["dddddddddddd"]);
     expect(await findHostsOfRun(dd, "nobody")).toEqual([]);
+  });
+});
+
+describe("hostProcessGone waits with a growing pause, not a fixed short one", () => {
+  const stateFor = (dd: string, id: string): void => {
+    ensureHostsDir(dd);
+    writeFileSync(
+      hostPaths(dd, id).state,
+      JSON.stringify({ v: 1, id, key: "k".repeat(32), mode: "oneshot", endpoint: `unix:/nowhere/${id}.sock`, taskId: "t", runId: "r", host: { pid: 2, start: "s", cmd: "c" }, agent: null, driver: { v: 1 } }),
+      { mode: 0o600 },
+    );
+  };
+  /** A clock that only the fake sleep moves. */
+  function fakeTime() {
+    let t = 0;
+    const pauses: number[] = [];
+    return { pauses, now: () => t, sleep: async (ms: number): Promise<void> => void ((t += ms), pauses.push(ms)) };
+  }
+
+  test("a host that stays is looked for a few times, pauses 40, 80, 160 and then 250 ms, and the wait ends at the limit", async () => {
+    const dd = mkdtempSync(path.join(ROOT, "hg-"));
+    stateFor(dd, "aaaaaaaaaaaa");
+    const time = fakeTime();
+    let lookups = 0;
+    await hostProcessGone(dd, "aaaaaaaaaaaa", 3000, {
+      readProc: async () => (lookups += 1, { pid: 2, start: "s", cmd: "c" }), // the same process: still there
+      sleep: time.sleep,
+      now: time.now,
+    });
+    expect(time.pauses.slice(0, 5)).toEqual([40, 80, 160, 250, 250]);
+    expect(time.pauses.reduce((a, b) => a + b, 0)).toBe(3000);
+    expect(lookups).toBeLessThan(20); // a fixed 40 ms pause would look 75 times
+  });
+
+  test("it returns at once when the host is gone, or its pid belongs to another process now, and when there is no state file", async () => {
+    const dd = mkdtempSync(path.join(ROOT, "hg-"));
+    stateFor(dd, "bbbbbbbbbbbb");
+    const time = fakeTime();
+    await hostProcessGone(dd, "bbbbbbbbbbbb", 3000, { readProc: async () => null, sleep: time.sleep, now: time.now });
+    await hostProcessGone(dd, "bbbbbbbbbbbb", 3000, { readProc: async () => ({ pid: 2, start: "other", cmd: "c" }), sleep: time.sleep, now: time.now });
+    let looked = false;
+    await hostProcessGone(dd, "cccccccccccc", 3000, { readProc: async () => ((looked = true), null), sleep: time.sleep, now: time.now });
+    expect(time.pauses).toEqual([]);
+    expect(looked).toBe(false);
+  });
+
+  test("a host that goes after a while is noticed at the next look", async () => {
+    const dd = mkdtempSync(path.join(ROOT, "hg-"));
+    stateFor(dd, "dddddddddddd");
+    const time = fakeTime();
+    let lookups = 0;
+    await hostProcessGone(dd, "dddddddddddd", 3000, {
+      readProc: async () => ((lookups += 1) < 4 ? { pid: 2, start: "s", cmd: "c" } : null),
+      sleep: time.sleep,
+      now: time.now,
+    });
+    expect(lookups).toBe(4);
+    expect(time.pauses).toEqual([40, 80, 160]);
   });
 });

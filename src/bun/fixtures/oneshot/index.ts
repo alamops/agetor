@@ -15,7 +15,7 @@
  * Scenario markers in the prompt text (the last marker wins; see stub-util.ts and each stub's
  * header for what each one does for that CLI):
  *   __stub_long__  __stub_permission__  __stub_error__  __stub_crash_<n>__  __stub_silent__
- *   __stub_hang__
+ *   __stub_hang__  __stub_linger__
  * Extras: gemini `__stub_untrusted__`, copilot `__stub_plan__`, opencode1 `__stub_presession_error__`.
  *
  * Environment: ONESHOT_STUB_LOG (one JSON line per invocation: kind, argv, cwd, stdin, env),
@@ -30,7 +30,7 @@ import path from "node:path";
 import type { OneshotKind } from "./stub-util.ts";
 
 export {
-  LONG_LINE_COUNT, parseScenario, STUB_MARKER_CRASH_PREFIX, STUB_MARKER_ERROR, STUB_MARKER_HANG, STUB_MARKER_LONG,
+  LONG_LINE_COUNT, parseScenario, STUB_MARKER_CRASH_PREFIX, STUB_MARKER_ERROR, STUB_MARKER_HANG, STUB_MARKER_LINGER, STUB_MARKER_LONG,
   STUB_MARKER_PERMISSION, STUB_MARKER_SILENT, type OneshotKind, type Scenario,
 } from "./stub-util.ts";
 

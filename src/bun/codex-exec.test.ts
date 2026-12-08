@@ -75,7 +75,7 @@ interface Turn {
   agent: Awaited<ReturnType<typeof spawnCodexOnHost>>;
 }
 
-async function startTurn(dd: string, over: { argv?: string[]; prompt?: string; env?: Record<string, string>; runId?: string; taskId?: string; envFile?: string; hostEnv?: Record<string, string> } = {}): Promise<Turn> {
+async function startTurn(dd: string, over: { argv?: string[]; prompt?: string; env?: Record<string, string>; runId?: string; taskId?: string; envFile?: string; hostEnv?: Record<string, string>; lingerGraceMs?: number } = {}): Promise<Turn> {
   const c = collector();
   const turn: Turn = { dd, taskId: over.taskId ?? uid("task"), runId: over.runId ?? uid("run"), rows: c.rows, sessions: [], launched: 0, hostIds: [], agent: null as never };
   turn.agent = await spawnCodexOnHost({
@@ -92,6 +92,7 @@ async function startTurn(dd: string, over: { argv?: string[]; prompt?: string; e
     onLaunched: () => (turn.launched += 1),
     onHostId: (id) => turn.hostIds.push(id),
     envFile: over.envFile,
+    lingerGraceMs: over.lingerGraceMs,
     host: { hostEnv: { ...FAST_HOST_ENV, AGETOR_HOST_TMP_BASE: dd, ...over.hostEnv }, launchWaitMs: 30_000 },
   });
   cleanups.push(() => turn.agent.detach());
@@ -627,6 +628,61 @@ describe.skipIf(WINDOWS)("a core that goes away and comes back", () => {
 // ---------------------------------------------------------------------------------------------------------
 // Stop
 // ---------------------------------------------------------------------------------------------------------
+
+describe.skipIf(WINDOWS)("the terminal event ends the run", () => {
+  const cmdTypes = (dd: string, hostId: string): string[] => readLogFrom(dd, hostId).records.filter((r) => r.k === "cmd").map((r) => (r as { type: string }).type);
+  const agentOf = (dd: string, hostId: string): number => (readLogFrom(dd, hostId).records.find((r) => r.k === "launched") as Extract<HostRecord, { k: "launched" }>).agent.pid;
+
+  test("codex prints turn.completed and lingers: the run settles with 0 and the agent and its host are ended by a stop", async () => {
+    const dd = dataDir();
+    const t = await startTurn(dd, { prompt: "say hi __stub_linger__", lingerGraceMs: 300 });
+    const agentPid = await waitUntil(() => {
+      const recs = readLogFrom(dd, t.agent.hostId).records;
+      return recs.some((r) => r.k === "out" && r.line.includes("turn.completed")) ? agentOf(dd, t.agent.hostId) : null;
+    }, 15_000, "the terminal event");
+    const code = await Promise.race([t.agent.done, new Promise<"hung">((r) => setTimeout(() => r("hung"), 20_000))]);
+    expect(code).toBe(0); // "hung" while nothing settles the run at the terminal event
+    expect(t.rows.some((r) => r.data.includes("Hello from the codex stub."))).toBe(true);
+    expect(t.rows.some((r) => r.data.startsWith(SESSION_DIED_STATUS_PREFIX))).toBe(false);
+    await waitUntil(() => readLogFrom(dd, t.agent.hostId).records.some((r) => r.k === "exit"), 15_000, "the exit record");
+    expect(cmdTypes(dd, t.agent.hostId)).toEqual(["prompt", "stop"]);
+    expect(readLogFrom(dd, t.agent.hostId).records.at(-1)).toMatchObject({ k: "exit", signal: "SIGINT" });
+    expect(pidAlive(agentPid)).toBe(false);
+    const hostGone = (): boolean => {
+      try {
+        return !pidAlive(readState(dd, t.agent.hostId).host.pid);
+      } catch {
+        return true; // the state file is removed as the host leaves
+      }
+    };
+    await waitUntil(hostGone, 15_000, "the host to leave");
+  });
+
+  test("a turn whose agent exits by itself is never stopped: its exit code is its own", async () => {
+    const dd = dataDir();
+    const t = await startTurn(dd, { prompt: "say hi" });
+    expect(await t.agent.done).toBe(0);
+    expect(cmdTypes(dd, t.agent.hostId)).toEqual(["prompt"]);
+    expect(readLogFrom(dd, t.agent.hostId).records.at(-1)).toMatchObject({ k: "exit", code: 0, signal: null });
+  });
+
+  test("a core that comes back to a lingering agent replays the turn, settles with 0 at once and stops the agent", async () => {
+    const dd = dataDir();
+    const t = await startTurn(dd, { prompt: "__stub_linger__", lingerGraceMs: 60_000 }); // this core would wait a minute
+    const agentPid = await waitUntil(() => {
+      const recs = readLogFrom(dd, t.agent.hostId).records;
+      return recs.some((r) => r.k === "out" && r.line.includes("turn.completed")) ? agentOf(dd, t.agent.hostId) : null;
+    }, 15_000, "the terminal event");
+    t.agent.detach();
+    expect(cmdTypes(dd, t.agent.hostId)).toEqual(["prompt"]);
+    const again = collector();
+    const back = await reattachCodexOnHost({ dataDir: dd, runId: t.runId, onChunk: again.onChunk, lingerGraceMs: 200 });
+    expect(back).not.toBeNull();
+    expect(await Promise.race([back!.done, new Promise<"hung">((r) => setTimeout(() => r("hung"), 20_000))])).toBe(0);
+    await waitUntil(() => !pidAlive(agentPid), 15_000, "the lingering agent to be ended");
+    expect(cmdTypes(dd, t.agent.hostId)).toEqual(["prompt", "stop"]);
+  });
+});
 
 describe.skipIf(WINDOWS)("Stop", () => {
   test("a hung agent is ended by kill(): the stop is logged, SIGINT ends the stub, the run settles with no sentinel, stop() sees the exit", async () => {

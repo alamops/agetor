@@ -16,6 +16,8 @@
  *                        terminal event
  *   __stub_silent__      exit 0 with no output at all
  *   __stub_hang__        print the start line, then run until a signal ends the process
+ *   __stub_linger__      a successful turn including its terminal event, then run until a signal
+ *                        ends the process (a CLI whose child process keeps its pipes open)
  *
  * Environment:
  *   ONESHOT_STUB_LOG          a file that gets one JSON line per invocation:
@@ -34,11 +36,12 @@ export const STUB_MARKER_PERMISSION = "__stub_permission__";
 export const STUB_MARKER_ERROR = "__stub_error__";
 export const STUB_MARKER_SILENT = "__stub_silent__";
 export const STUB_MARKER_HANG = "__stub_hang__";
+export const STUB_MARKER_LINGER = "__stub_linger__";
 /** `__stub_crash_<exit code>__`. */
 export const STUB_MARKER_CRASH_PREFIX = "__stub_crash_";
 
 export type Scenario =
-  | { kind: "success" | "long" | "permission" | "error" | "silent" | "hang" }
+  | { kind: "success" | "long" | "permission" | "error" | "silent" | "hang" | "linger" }
   | { kind: "crash"; code: number };
 
 const MARKERS: Array<{ re: RegExp; make: (m: RegExpExecArray) => Scenario }> = [
@@ -47,6 +50,7 @@ const MARKERS: Array<{ re: RegExp; make: (m: RegExpExecArray) => Scenario }> = [
   { re: /__stub_error__/g, make: () => ({ kind: "error" }) },
   { re: /__stub_silent__/g, make: () => ({ kind: "silent" }) },
   { re: /__stub_hang__/g, make: () => ({ kind: "hang" }) },
+  { re: /__stub_linger__/g, make: () => ({ kind: "linger" }) },
   { re: /__stub_crash_(\d{1,3})__/g, make: (m) => ({ kind: "crash", code: Number(m[1]) }) },
 ];
 

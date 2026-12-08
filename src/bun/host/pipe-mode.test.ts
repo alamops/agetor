@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MAX_RECORD_BYTES, RecordTooLargeError, openHostLog } from "./log.ts";
-import { MAX_RECORD_LINE_CHARS, appendOutput, escalateStop, makeRedactor, readLines, type StopSignal } from "./pipe-mode.ts";
+import { MAX_RECORD_LINE_CHARS, appendOutput, escalateStop, makeRedactor, ownGroupSteps, readLines, type GroupLeader, type StopSignal } from "./pipe-mode.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "apm-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -153,5 +153,63 @@ describe("escalateStop: SIGINT, SIGTERM after one wait, SIGKILL after another", 
     await escalateStop(s.steps, 60_000);
     expect(Date.now() - t0).toBeLessThan(1000);
     expect(s.events).toEqual(["SIGINT", "sweep"]);
+  });
+});
+
+describe("ownGroupSteps: a group that cannot be signalled must not hang the stop", () => {
+  /** A leader that ends when SIGKILL reaches it, by its group (when there is one) or through its own handle. */
+  function leaderOf(groupExists: boolean) {
+    const calls: string[] = [];
+    let exit!: () => void;
+    const exited = new Promise<void>((r) => (exit = r));
+    const state = { exitCode: null as number | null, signalCode: null as NodeJS.Signals | null };
+    const die = (): void => {
+      state.signalCode = "SIGKILL";
+      exit();
+    };
+    const leader: GroupLeader = {
+      pid: 4242,
+      get exitCode() {
+        return state.exitCode;
+      },
+      get signalCode() {
+        return state.signalCode;
+      },
+      exited,
+      kill: () => {},
+    };
+    const seams = {
+      signalGroup: (pid: number, signal: NodeJS.Signals): boolean => {
+        calls.push(`group ${pid} ${signal}`);
+        if (groupExists && signal === "SIGKILL") die();
+        return groupExists;
+      },
+      killLeader: (): void => {
+        calls.push("kill leader");
+        die();
+      },
+    };
+    return { leader, seams, calls, state, die };
+  }
+  const instant = async (): Promise<boolean> => false; // every wait runs out at once
+  const withLimit = <T,>(p: Promise<T>): Promise<T | "hung"> => Promise.race([p, new Promise<"hung">((r) => setTimeout(() => r("hung"), 1500))]);
+
+  test("the group does not exist while the leader lives: the leader is killed through its own handle and the stop ends", async () => {
+    const t = leaderOf(false);
+    expect(await withLimit(escalateStop(ownGroupSteps(t.leader, t.seams), 5000, instant))).toBeUndefined(); // "hung" without the fallback
+    expect(t.calls).toEqual(["group 4242 SIGINT", "group 4242 SIGTERM", "group 4242 SIGKILL", "kill leader", "group 4242 SIGKILL"]);
+  });
+
+  test("the group exists: the leader is never killed through its own handle", async () => {
+    const t = leaderOf(true);
+    expect(await withLimit(escalateStop(ownGroupSteps(t.leader, t.seams), 5000, instant))).toBeUndefined();
+    expect(t.calls).toEqual(["group 4242 SIGINT", "group 4242 SIGTERM", "group 4242 SIGKILL", "group 4242 SIGKILL"]);
+  });
+
+  test("a leader that has gone is not signalled by the steps", () => {
+    const t = leaderOf(false);
+    t.die();
+    ownGroupSteps(t.leader, t.seams).signalGroup("SIGINT");
+    expect(t.calls).toEqual([]);
   });
 });

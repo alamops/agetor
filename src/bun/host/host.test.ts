@@ -16,7 +16,9 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 
 const { HOST_MODES, installCrashHandlers, scrubHostEnv, startHost, stateFileGone } = await import("./main.ts");
 const { ensureHostsDir, hostPaths } = await import("./paths.ts");
-const { forEachHostRecord, readHostLog } = await import("./log.ts");
+const { forEachHostRecord, openHostLog, readHostLog } = await import("./log.ts");
+const { STRAGGLER_SWEEP_WINDOW_MS, startPipeAgent } = await import("./pipe-mode.ts");
+const { DEFAULT_HOST_CONFIG } = await import("./host-config.ts");
 const { FAKE_AGENT, TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readRecords, readState, waitUntil, writeLaunchFile } =
   await import("./host-test-util.ts");
 const { coreSpawn } = await import("../core-spawn.ts");
@@ -742,4 +744,59 @@ describe.skipIf(process.platform === "win32")("oneshot stop: the agent's process
     await host.requestStop();
     expect(readRecords(dd, id).filter((r) => r.k === "exit")).toHaveLength(1);
   });
+
+  /** A leader that starts a straggler in its group (it ignores SIGINT and SIGTERM, and ends by itself after 6 s), then leaves by itself. */
+  function writeLeavesByItself(dir: string): { leader: string; pidFile: string } {
+    const pidFile = path.join(dir, "late-straggler.pid");
+    const straggler = path.join(dir, "late-straggler.ts");
+    writeFileSync(
+      straggler,
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nprocess.on("SIGINT", () => {});\nprocess.on("SIGTERM", () => {});\nsetTimeout(() => process.exit(0), 6000);\n`,
+    );
+    const leader = path.join(dir, "leaves-by-itself.ts");
+    writeFileSync(
+      leader,
+      `Bun.spawn([process.execPath, ${JSON.stringify(straggler)}], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });\nconsole.log("ready");\nsetTimeout(() => process.exit(0), 700);\n`,
+    );
+    return { leader, pidFile };
+  }
+
+  test("an agent that left by itself and left a straggler behind: the stop that follows ends the straggler", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const { leader, pidFile } = writeLeavesByItself(dd);
+    writeLaunchFile(dd, makeLaunch(id, { argv: [process.execPath, leader] }));
+    const host = await startHost({ dataDir: dd, id, config: STOP_CONFIG });
+    await waitUntil(() => readRecords(dd, id).find((r) => r.k === "exit"), 10_000, "the agent's own exit");
+    const pid = Number(await waitUntil(() => (existsSync(pidFile) ? readFileSync(pidFile, "utf8") : null), 10_000, "straggler pid"));
+    expect(pidAlive(pid)).toBe(true); // the agent is gone and nothing has ended what it left
+    await host.requestStop();
+    await waitUntil(() => !pidAlive(pid), 4000, "the straggler to be gone"); // it would end by itself only after 6 s
+    await host.done;
+  });
+
+  test("a stop that comes long after the agent left signals nothing: its group id may be anyone's by then", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const { leader, pidFile } = writeLeavesByItself(dd);
+    let now = 1_000_000;
+    const log = openHostLog(path.join(dd, "direct.log"));
+    const ctx = {
+      launch: makeLaunch(id, { argv: [process.execPath, leader] }),
+      log,
+      config: { ...DEFAULT_HOST_CONFIG, ...STOP_CONFIG },
+      connected: () => false,
+      onConnectionChange: () => {},
+    };
+    const agent = await startPipeAgent(ctx, { stdin: "ignore", ownGroup: true, groupSeams: { now: () => now }, onOut: () => {}, onErr: () => {} });
+    expect(agent).not.toBeNull();
+    await agent!.exited;
+    const pid = Number(await waitUntil(() => (existsSync(pidFile) ? readFileSync(pidFile, "utf8") : null), 10_000, "straggler pid"));
+    now += STRAGGLER_SWEEP_WINDOW_MS + 1;
+    await agent!.stopGroup();
+    await new Promise((r) => setTimeout(r, 600)); // a killed straggler is reaped a moment later
+    expect(pidAlive(pid)).toBe(true); // not swept
+    await waitUntil(() => !pidAlive(pid), 10_000, "the straggler to end by itself");
+    log.close();
+  }, 25_000);
 });

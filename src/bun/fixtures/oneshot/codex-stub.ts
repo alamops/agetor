@@ -14,7 +14,7 @@
  * Resuming an id this stub never issued fails like codex: a line on stderr, exit 1, no JSON.
  *
  * Also: `--version` prints `codex-cli 0.166.0`.
- * Markers: see stub-util.ts (success, long, permission, error, crash, silent, hang).
+ * Markers: see stub-util.ts (success, long, permission, error, crash, silent, hang, linger).
  *   permission  a shell command the read-only sandbox blocks (command_execution, exit 1); with
  *               `--sandbox workspace-write` or `danger-full-access` the command succeeds
  *   error       `error` then `turn.failed`, exit 1
@@ -99,4 +99,5 @@ async function runTurn(threadId: string, prompt: string): Promise<void> {
       await message("Hello from the codex stub.");
   }
   await outLine(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 120, cached_input_tokens: 0, output_tokens: 40 } }));
+  if (scenario.kind === "linger") hangForever();
 }

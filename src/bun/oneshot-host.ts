@@ -13,8 +13,10 @@
 //            have one too.
 //   thread   the adapter reports a session or thread id whenever one appears in the stream, replay
 //            included, so a crash before the id was saved loses nothing: a reattach finds it again.
-//   settle   the adapter's terminal event settles the run at once (as the tmux drivers do); otherwise the
-//            `exit` record settles it with the real exit code, and `fail` fails it with the message.
+//   settle   the adapter's terminal event settles the run at once (as the tmux drivers do) and the driver then
+//            sends `stop` if the agent has not exited a moment later, so a CLI that prints its last event and lingers (a child holding its pipes, a hung
+//            shutdown) still ends and its host leaves; lines that arrive until the `exit` record still become
+//            rows. Otherwise the `exit` record settles it with the real exit code, and `fail` fails it with the message.
 //            Losing the connection never settles anything (§7.1); a host that is gone with no end record
 //            rejects `done` with `OneshotHostLostError` and the caller applies §3.3 rows 6 and 8.
 //   stop     `kill()` sends the `stop` command; the host signals the agent's process group (SIGINT, SIGTERM
@@ -34,7 +36,13 @@ import { listHosts, readHostState } from "./host/registry.ts";
  *  next turn of the task, started the moment `done` settles, never meets the old host (`launchHost` refuses a
  *  task whose host is alive). A host that has not gone by then is left to the registry (§3.2). */
 export const HOST_EXIT_WAIT_MS = 3_000;
-const HOST_EXIT_POLL_MS = 40;
+/** The wait for the host process to go starts with a short pause and doubles up to this one: a host that
+ *  leaves at once costs one lookup, one that takes seconds costs a few. */
+/** After the terminal event, how long the agent has to exit by itself before the driver sends `stop` (a clean
+ *  exit follows within moments, and a stop at that instant would turn its exit code into a signal). */
+export const LINGER_STOP_GRACE_MS = 1_000;
+const HOST_EXIT_POLL_MIN_MS = 40;
+const HOST_EXIT_POLL_MAX_MS = 250;
 
 // -- the adapter ------------------------------------------------------------------------------------------
 
@@ -91,6 +99,9 @@ export interface OneshotRunOptions {
   onSessionId?: (id: string) => void;
   /** The first `launched` record: the agent is running, so its prompt was delivered (§3.3). */
   onLaunched?: (agent: ProcId) => void;
+  /** The run settled at the adapter's terminal event, before the agent's `exit` record: the owner ends the
+   *  agent (it may linger) and the host. Called once, with the code the run settled with. */
+  onFinished?: (code: number) => void;
 }
 
 /** The host is gone and its log holds no end of the run. `sawStarting` and `sawLaunched` tell §3.3 row 6
@@ -173,11 +184,17 @@ export function createOneshotRun(opts: OneshotRunOptions): OneshotRun {
       emit("stderr", `could not read a line of ${adapter.kind} output: ${e instanceof Error ? e.message : String(e)}`);
       return;
     }
-    if (!result) return;
-    if (result.sessionId && result.sessionId !== lastSession) {
+    if (result?.sessionId && result.sessionId !== lastSession) {
       lastSession = result.sessionId;
       opts.onSessionId?.(result.sessionId);
     }
+    if (settled) return;
+    const finishedCode = parser.finished?.() ?? null;
+    if (finishedCode === null) return;
+    // The turn ended in the stream. Whatever the process does now is not part of the answer: settle, and let the
+    // owner end it. Later lines are still fed (they become rows) until the `exit` record.
+    settle(finishedCode);
+    opts.onFinished?.(finishedCode);
   };
 
   const onExit = (rec: HostRecord & { k: "exit" }): void => {
@@ -294,6 +311,8 @@ export interface OneshotAttachOptions {
   onSessionId?: (id: string) => void;
   onLaunched?: (agent: ProcId) => void;
   client?: Partial<HostClientOptions>;
+  /** How long the agent may linger after its terminal event before `stop` is sent. Default `LINGER_STOP_GRACE_MS`. */
+  lingerGraceMs?: number;
 }
 
 export interface OneshotStartOptions extends Omit<OneshotAttachOptions, "client"> {
@@ -311,19 +330,46 @@ export interface OneshotStartOptions extends Omit<OneshotAttachOptions, "client"
   host?: OneshotHostSeams;
 }
 
+export interface HostGoneSeams {
+  readProc?: typeof readProcId;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
 /** Resolve when the host process recorded in `<id>.json` is gone, or after `maxMs`. No state file: nothing to wait for. */
-async function hostProcessGone(dataDir: string, hostId: string, maxMs: number): Promise<void> {
+export async function hostProcessGone(dataDir: string, hostId: string, maxMs: number, seams: HostGoneSeams = {}): Promise<void> {
   const st = readHostState(dataDir, hostId);
   if (st.kind !== "ok") return;
-  const deadline = Date.now() + maxMs;
+  const readProc = seams.readProc ?? readProcId;
+  const sleep = seams.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const now = seams.now ?? Date.now;
+  const deadline = now() + maxMs;
+  let pause = HOST_EXIT_POLL_MIN_MS;
   for (;;) {
-    const verdict = classifyProcess(st.state.host, await readProcId(st.state.host.pid));
-    if (verdict === "gone" || verdict === "reused" || Date.now() >= deadline) return;
-    await new Promise((r) => setTimeout(r, HOST_EXIT_POLL_MS));
+    const verdict = classifyProcess(st.state.host, await readProc(st.state.host.pid));
+    const left = deadline - now();
+    if (verdict === "gone" || verdict === "reused" || left <= 0) return;
+    await sleep(Math.min(pause, left));
+    pause = Math.min(pause * 2, HOST_EXIT_POLL_MAX_MS);
   }
 }
 
-function wire(dataDir: string, hostId: string, client: HostClient | null, run: OneshotRun, stopId: string): OneshotHostAgent {
+/** Where a run's `onFinished` goes: the run is made before the client it must end exists, so `wire` fills this in. */
+interface FinishedHook {
+  fire: () => void;
+  readonly graceMs: number;
+}
+
+function wire(dataDir: string, hostId: string, client: HostClient | null, run: OneshotRun, stopId: string, finished: FinishedHook): OneshotHostAgent {
+  // The turn ended in the stream (the run settled). An agent that has not exited a moment later lingers: ask the
+  // host to end it and itself. A host that cannot be reached keeps the command queued for the reconnect.
+  finished.fire = () => {
+    const timer = setTimeout(() => {
+      if (!client || run.hasEnd) return;
+      client.send({ id: stopId, type: "stop" }).catch(() => {});
+    }, finished.graceMs);
+    timer.unref?.();
+  };
   if (client) {
     client.on("record", (rec) => {
       run.feed(rec);
@@ -396,9 +442,10 @@ export async function attachOneshotOnHost(
 ): Promise<OneshotHostAgent | null> {
   const hostId = opts.hostId ?? (await findHostsOfRun(opts.dataDir, opts.runId))[0];
   if (!hostId) return null;
-  const run = createOneshotRun({ adapter, runId: opts.runId, onChunk: opts.onChunk, onSessionId: opts.onSessionId, onLaunched: opts.onLaunched });
+  const finished: FinishedHook = { fire: () => {}, graceMs: opts.lingerGraceMs ?? LINGER_STOP_GRACE_MS };
+  const run = createOneshotRun({ adapter, runId: opts.runId, onChunk: opts.onChunk, onSessionId: opts.onSessionId, onLaunched: opts.onLaunched, onFinished: () => finished.fire() });
   const client = new HostClient({ dataDir: opts.dataDir, id: hostId, ...opts.client });
-  return wire(opts.dataDir, hostId, client, run, `stop-${opts.runId}`);
+  return wire(opts.dataDir, hostId, client, run, `stop-${opts.runId}`, finished);
 }
 
 /**
@@ -423,7 +470,8 @@ export async function startOneshotOnHost(adapter: OneshotAdapter, opts: OneshotS
     ...opts.host,
   });
   opts.onHostId?.(launched.id);
-  const run = createOneshotRun({ adapter, runId: opts.runId, onChunk: opts.onChunk, onSessionId: opts.onSessionId, onLaunched: opts.onLaunched });
+  const finished: FinishedHook = { fire: () => {}, graceMs: opts.lingerGraceMs ?? LINGER_STOP_GRACE_MS };
+  const run = createOneshotRun({ adapter, runId: opts.runId, onChunk: opts.onChunk, onSessionId: opts.onSessionId, onLaunched: opts.onLaunched, onFinished: () => finished.fire() });
   const stopId = `stop-${opts.runId}`;
   if (launched.outcome === "failed") {
     // No agent was started. What the host managed to write is replayed through the same path; a host that
@@ -434,7 +482,7 @@ export async function startOneshotOnHost(adapter: OneshotAdapter, opts: OneshotS
       /* no log */
     }
     if (!run.hasEnd) run.feed({ seq: 0, at: Date.now(), k: "fail", message: launched.message });
-    return wire(opts.dataDir, launched.id, null, run, stopId);
+    return wire(opts.dataDir, launched.id, null, run, stopId, finished);
   }
-  return wire(opts.dataDir, launched.id, new HostClient({ dataDir: opts.dataDir, id: launched.id, ...opts.host?.client }), run, stopId);
+  return wire(opts.dataDir, launched.id, new HostClient({ dataDir: opts.dataDir, id: launched.id, ...opts.host?.client }), run, stopId, finished);
 }

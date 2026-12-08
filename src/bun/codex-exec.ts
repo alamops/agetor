@@ -125,6 +125,8 @@ export interface CodexHostLaunchOptions {
   onHostId?: (hostId: string) => void;
   /** A 0600 file of `export NAME='value'` lines (the pipeline step token). Read and deleted here. */
   envFile?: string;
+  /** How long codex may linger after its terminal event before the host is told to stop it. Default `LINGER_STOP_GRACE_MS`. */
+  lingerGraceMs?: number;
   host?: OneshotHostSeams;
 }
 
@@ -203,6 +205,7 @@ export async function spawnCodexOnHost(opts: CodexHostLaunchOptions): Promise<On
     onSessionId: opts.onSessionId,
     onLaunched: opts.onLaunched,
     onHostId: opts.onHostId,
+    lingerGraceMs: opts.lingerGraceMs,
     host: opts.host,
   });
 }
@@ -215,6 +218,7 @@ export interface CodexReattachOptions {
   onChunk: ChunkHandler;
   onSessionId?: (id: string) => void;
   onLaunched?: (agent: ProcId) => void;
+  lingerGraceMs?: number;
   host?: Pick<OneshotHostSeams, "client">;
 }
 
@@ -231,6 +235,7 @@ export function reattachCodexOnHost(opts: CodexReattachOptions): Promise<Oneshot
     onChunk: opts.onChunk,
     onSessionId: opts.onSessionId,
     onLaunched: opts.onLaunched,
+    lingerGraceMs: opts.lingerGraceMs,
     client: opts.host?.client,
   });
 }
