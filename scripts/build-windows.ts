@@ -5,7 +5,13 @@
  * Same pipeline as the macOS `build:steps`, with the platform-neutral vendor
  * steps (fetch-tmux downloads psmux; the Swift helpers no-op off macOS) followed
  * by Vite + Electrobun. Electrobun emits a self-extracting `Agetor-Setup.exe`
- * wrapped in `Agetor-Setup.zip` under `artifacts/`.
+ * wrapped in `Agetor-Setup.zip` under `artifacts-win/`.
+ *
+ * MUST RUN ON WINDOWS. Electrobun's build targets its host (`currentTarget =
+ * { os: OS, arch: ARCH }`); on macOS this command would produce a macOS app,
+ * not a Windows one. Use a Windows machine/VM or the `Release Windows` GitHub
+ * Actions workflow. Only the standalone CLI can be cross-built:
+ * `bun run build:cli:win` from macOS.
  *
  * `--canary` builds the canary channel.
  */
@@ -13,6 +19,15 @@
 import { existsSync } from "node:fs";
 import * as nodePath from "node:path";
 import { ARTIFACTS_DIR } from "./artifacts-dir.ts";
+
+if (process.platform !== "win32") {
+  console.error(
+    "[build:win] the desktop installer must be built on Windows: Electrobun targets its host OS.\n" +
+      "  Use a Windows machine/VM, or run the 'Release Windows' GitHub Actions workflow.\n" +
+      "  To cross-build only the standalone CLI from macOS, run: bun run build:cli:win",
+  );
+  process.exit(1);
+}
 
 const CANARY = process.argv.includes("--canary");
 process.env.AGETOR_RELEASE_BUILD = "1";

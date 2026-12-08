@@ -25,7 +25,11 @@ const HOST_TARGETS: Record<string, string> = {
   "win32-x64": "bun-windows-x64",
 };
 const hostKey = `${process.platform}-${process.arch}`;
-const TARGET = process.env.AGETOR_CLI_TARGET ?? HOST_TARGETS[hostKey];
+// `--target=<bun-target>` is the cross-build seam (e.g. from macOS:
+// `--target=bun-windows-x64`, wired as `bun run build:cli:win`). Bun compiles
+// every target from every host.
+const targetFlag = process.argv.find((a) => a.startsWith("--target="))?.slice("--target=".length);
+const TARGET = targetFlag ?? process.env.AGETOR_CLI_TARGET ?? HOST_TARGETS[hostKey];
 if (!TARGET) {
   console.error(`[build:cli] no default target for host ${hostKey} — set AGETOR_CLI_TARGET explicitly.`);
   process.exit(1);
@@ -110,17 +114,17 @@ mkdirSync(ARTIFACTS_DIR, { recursive: true });
 
 // The standalone binary can't embed the Worker file (Bun's `new Worker` needs a
 // real path). Refresh the daemon bundle first so its BUILD_ID matches this
-// compile, then ship `core-worker.js` beside the exe and checksum it.
-if (IS_WINDOWS) {
-  console.log("[build:cli] refreshing the daemon bundle…");
-  await run(["bun", "scripts/build-daemon-bundle.ts"]);
-  console.log("[build:cli] staging core-worker.js…");
-  const workerBytes = await Bun.file("vendor/daemon/core-worker.js").arrayBuffer();
-  await Bun.write(`${ARTIFACTS_DIR}/core-worker.js`, workerBytes);
-  const workerHasher = new Bun.CryptoHasher("sha256");
-  workerHasher.update(workerBytes);
-  await Bun.write(`${ARTIFACTS_DIR}/core-worker.js.sha256`, `${workerHasher.digest("hex")}  core-worker.js\n`);
-}
+// compile, then ship `core-worker.js` beside the exe and checksum it. This
+// applies to every standalone target, not just Windows: the CLI's hidden
+// `__daemon` boots in-process and starts the same worker.
+console.log("[build:cli] refreshing the daemon bundle…");
+await run(["bun", "scripts/build-daemon-bundle.ts"]);
+console.log("[build:cli] staging core-worker.js…");
+const workerBytes = await Bun.file("vendor/daemon/core-worker.js").arrayBuffer();
+await Bun.write(`${ARTIFACTS_DIR}/core-worker.js`, workerBytes);
+const workerHasher = new Bun.CryptoHasher("sha256");
+workerHasher.update(workerBytes);
+await Bun.write(`${ARTIFACTS_DIR}/core-worker.js.sha256`, `${workerHasher.digest("hex")}  core-worker.js\n`);
 
 console.log(`[build:cli] compiling standalone binary (${TARGET})…`);
 await run([

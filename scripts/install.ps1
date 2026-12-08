@@ -34,7 +34,7 @@ try {
   if ($workerExpected.ToLowerInvariant() -ne $workerActual) {
     throw "core-worker.js SHA-256 mismatch: expected $workerExpected, got $workerActual"
   }
-  Move-Item -Force (Join-Path $tmp "core-worker.js") (Join-Path $installDir "core-worker.js")
+  Move-Item -Force (Join-Path $tmp "core-worker.js") (Join-Path $installDir "agetor-core-worker.js")
 
   $target = Join-Path $installDir "agetor.exe"
   Move-Item -Force (Join-Path $tmp $asset) $target

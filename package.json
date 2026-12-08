@@ -25,6 +25,7 @@
     "build:win": "bun scripts/build-windows.ts",
     "build:win:canary": "bun scripts/build-windows.ts --canary",
     "build:cli": "bun scripts/build-cli.ts",
+    "build:cli:win": "bun scripts/build-cli.ts --target=bun-windows-x64",
     "release": "bun scripts/release.ts",
     "release:build-only": "AGETOR_KEYHELPER_REQUIRE_PROFILE=1 bun run build:stable && bun scripts/verify-release.ts",
     "release:upload-only": "bun scripts/upload-release.ts",

@@ -22,8 +22,10 @@ export function coreWorkerCandidates(): string[] {
   if (fromEnv && (process.env.NODE_ENV === "test" || process.env.AGETOR_E2E_HARNESS_SEAMS === "1")) candidates.push(fromEnv);
   // Next to the running bundle.
   candidates.push(path.join(import.meta.dir, "core-worker.js"));
-  // A standalone CLI: the worker ships beside the executable.
+  // A standalone CLI: the worker ships beside the executable. The installers
+  // give it the unambiguous `agetor-` prefix to avoid a /usr/local/bin clash.
   const exeDir = path.dirname(process.execPath);
+  candidates.push(path.join(exeDir, "agetor-core-worker.js"));
   candidates.push(path.join(exeDir, "core-worker.js"));
   // The packaged app: the launcher may run our bundle from a temp file, so
   // `import.meta.dir` is not reliable there; the executable's own location is.

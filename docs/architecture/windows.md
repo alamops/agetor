@@ -13,11 +13,12 @@ so a Windows and a macOS build of one checkout never overwrite each other.
   (`stable-win-x64-Agetor.tar.zst`) and `stable-win-x64-update.json`. It fails
   loudly if the updater tarball is missing, because Windows auto-update would
   otherwise 404.
-- `bun run build:cli` cross-compiles the standalone
-  `artifacts-win/agetor-windows-x64.exe`, its `.sha256` sidecar, the
-  `core-worker.js` SQLite worker plus its checksum (a compiled Bun `Worker`
-  needs a real file beside the exe), and `install.ps1`. The installer verifies
-  both hashes before putting them in `%LOCALAPPDATA%\Agetor\bin`.
+- `bun run build:cli` cross-compiles the standalone binary for the host target
+  (`artifacts-win/agetor-windows-x64.exe` on Windows, `artifacts/agetor-arm64`
+  on macOS). Every target also stages the `core-worker.js` SQLite worker plus
+  its checksum (a compiled Bun `Worker` needs a real file beside the exe),
+  installed by `install.ps1`/`install.sh` as `agetor-core-worker.js`. The
+  installers verify both hashes.
 - `bun scripts/upload-release.ts` publishes the assets to the release for
   `package.json`'s version. It replaces only the asset names present in this
   build, so adding the Windows assets to a release that already carries the
@@ -25,6 +26,27 @@ so a Windows and a macOS build of one checkout never overwrite each other.
 - `.github/workflows/release-windows.yml` runs that pipeline on
   `windows-latest` with the workflow's `GITHUB_TOKEN`. The build is unsigned
   (SmartScreen prompts once on first install).
+
+### Building from macOS
+
+The **desktop installer/updater cannot be built from macOS** with stock
+Electrobun: `runBuild` targets the host (`currentTarget = { os: OS, arch: ARCH }`),
+so it would emit a macOS app. Use a Windows machine/VM or the
+`Release Windows` workflow (windows-latest). `bun run build:win` now refuses a
+non-Windows host with that explanation.
+
+The **standalone CLI can be cross-built** because Bun compiles every target
+from every host:
+
+```bash
+bun run build:cli:win   # --target=bun-windows-x64
+```
+
+On macOS this writes `artifacts/agetor-windows-x64.exe`,
+`artifacts/core-worker.js`, their `.sha256` sidecars and `install.ps1`; copy
+them beside the Windows installer assets before `upload-release.ts`. The CLI
+still needs to be smoke-tested on Windows (it is a PE executable).
+
 
 ## Process and command layer
 
