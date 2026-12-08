@@ -6,7 +6,7 @@
 | Source | Pipeline task text (quoted in §2), `docs/plans/agetor-whisper-investigation.md`, the owner's grill decisions (kept out of git) |
 | Flags | none |
 | Gates | Grilled by the owner. This plan is waiting for the owner's review |
-| Status | waves 1 to 4 done (committed); wave 5 (tests) next |
+| Status | waves 1 to 6 done (committed); owner gates G0, G1, G2 not run here |
 | Branch | `feature/agetor-whisper` |
 | Base SHA | `1714df1b77af1ef6104ad8d3d6ccb223d768ab51` (v1.2.4) |
 
@@ -526,3 +526,16 @@ Rules wave 2 and later must follow (from the review):
 | TT3: RunPanel exports `joinDictatedText`, `adoptDictatedDraft`, `runPanelProjectWords`, `worktreeBranchSlug`; reset sinks with `__resetControllerForTests` | Review |
 | T14 docs: `run-panel.md` records the sink contract (registered for the body's life, `append`/`adopt` semantics, every whole-draft PUT goes through `trackDraftWrite`) | Review |
 | Not fixed (accepted): recording pill covers the border of `h-7` inputs; a stale hidden `yue` setting under the small model; two concurrent settings PUTs can resolve out of order; milestone titles carry a mic (T12 reads them as titles); each mic is a Tab stop | Low impact |
+
+### 10.4 Waves 5 and 6: tests and docs
+
+| Change or note | Reason |
+|---|---|
+| `src/bun/remote/it/ship-dark.it.test.ts`: the "development bundle holds every forbidden string" line now covers only the Companion seams, and a new test checks that a release bundle of `dictation/helper.ts` and `dictation/models.ts` holds neither dictation seam while a development bundle holds its own | Wave 1 put `AGETOR_DICTATION_BIN` and `AGETOR_DICTATION_MODEL_BASE` in `RELEASE_FORBIDDEN_STRINGS`; the gateway bundle never held them |
+| `scripts/build-dictation.test.ts` fails under `CI=true` on arm64 macOS when the built helper is missing; elsewhere it skips with a printed reason | Plan section 5: a missing tool must not pass silently in CI |
+| TT4 uses its own stub `e2e/dictation-stub-helper.ts`; TT2 uses `src/bun/fixtures/dictation/stub-helper.ts` | The two test layers needed different control surfaces and file-disjoint owners |
+| The e2e "turning dictation off" test cannot fail when the shortcut's enabled check is removed (no mic is mounted, so Cmd+D has no field to act on). `shortcut.test.ts` covers that rule | Found by mutation: kept as a known limit |
+| `DICTATION_PREF_KEYS` is used only by tests (it pins the four stored keys) | Intended |
+| `docs/architecture/dictation.md` lists seven places where the code differs from this plan, including: `PUT /preferences/dictation.*` is refused for every caller; the "added to the draft" notice shows only for a server append; the free-space check counts only the bytes still to download | Docs agent check against the code |
+| Known low-impact items not fixed: a stalled download gets no trailing progress event; the recording pill covers the border of `h-7` inputs; a stale hidden `yue` setting under the small model; two concurrent settings PUTs can resolve out of order; milestone titles carry a mic | Review notes |
+| Flaky in a loaded run, not ours: `src/bun/subagent-watcher-tick.test.ts` (3 timing tests; the module is untouched by this work) | Pre-existing |
