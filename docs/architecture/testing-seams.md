@@ -83,3 +83,7 @@ The fake claude driver (`src/bun/agents.ts`, shared by every kind that uses it) 
 | `__agetor_fake_helper_hang__` | stays open until stopped (a helper for the cascade tests) |
 
 `e2e/pipelines-delegation.spec.ts` holds literal copies, since specs can't import `src/bun`.
+
+## The fake Claude question card
+
+`__agetor_fake_claude_ask__` (`agents.ts`, honoured only under `AGETOR_CLAUDE_DRIVER=fake`) registers a real `scraper` question card through `registerFakeAskQuestions` (`claude-tmux.ts`) and holds the turn until the real `POST /ask-questions/:id/answer` route answers it. `driveAskAnswers` hands the plan it would have typed into tmux to the fake instead, and the turn reports it as an assistant line `ask steps: <JSON>` and ends, so an e2e asserts the exact key and text sequence. The real tmux and Claude path is covered by the stub-tmux driver tests (`claude-tmux-askdrive.test.ts`) and the live check in `docs/plans/claude-answer-notes.md` §10. Suffixes, in any order: `:preview` (the preview layout: no Type row, options with previews, so a note goes to Claude's own notes field), `:multi` (a multiple choice), `:two` (a preview question, then an ordinary one) and `:fail` (the first drive answers `notes-abort`, so the answer is saved to the Messages tray and the same questions appear again). `e2e/claude-ask-notes.spec.ts` holds a literal copy of the marker, since specs can't import `src/bun`; unit coverage is `src/bun/agents-fake-claude-ask.test.ts`.

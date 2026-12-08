@@ -1,9 +1,10 @@
 /**
  * Pure Cursor ask-question helpers shared by the driver, the answer route,
- * the card, and the CLI. The freeform branch reads `CURSOR_ASK_FREEFORM`
- * and is not rewritten when that constant changes.
+ * the card, and the CLI. Cursor's `answered` reply keeps only option ids, so
+ * a note or custom answer travels as a `skipped` reply whose `reason` names
+ * every answer (`cursorAskReply`).
  */
-import { CURSOR_ASK_FREEFORM, type CursorAskFreeform } from "./cursor-ask-verdict.ts";
+import { joinAnswerNote } from "./answer-note.ts";
 
 /** `prompt` when it is non-empty, otherwise `promptMarkdown`, otherwise `""`. */
 export function questionText(
@@ -39,14 +40,13 @@ export interface CursorAskView {
 export interface CursorAskMappedAnswer {
   questionId: string;
   selectedOptionIds: string[];
-  freeformText?: string;
+  /** The text typed for this question: a note beside a pick, or a custom answer. */
+  text?: string;
 }
 
 export type CursorAskLabelMapResult =
   | { ok: true; answers: CursorAskMappedAnswer[] }
   | { ok: false; error: string };
-
-const FREEFORM_OTHER_ID = "__freeform_other__";
 
 export type CursorAskDelivery = "live" | "restart-followup";
 
@@ -133,46 +133,6 @@ export function cursorAskPicksFromValues(
   }
   if (allIds) return { selected: labels, selectedOptionIds: ids };
   return { selected: labels };
-}
-
-/**
- * Whether every question has an answer Cursor can deliver.
- * Unsupported freeform rejects typed text on its own, and typed text on a
- * multi-select even when options are also picked — that note is part of
- * the answer, and sending the options alone would report it answered.
- * A single-select leftover note does not block the selected option.
- */
-export function cursorAskCanAdvance(
-  questions: ReadonlyArray<{ multiSelect?: boolean }>,
-  answers: ReadonlyArray<{ selected: readonly string[]; custom: string }>,
-  freeform: CursorAskFreeform = CURSOR_ASK_FREEFORM,
-): boolean {
-  return questions.every((question, index) => {
-    const answer = answers[index] ?? { selected: [], custom: "" };
-    const custom = answer.custom.trim();
-    const picked = answer.selected.length > 0;
-    if (freeform === "unsupported" && custom.length > 0 && (!picked || question.multiSelect === true)) {
-      return false;
-    }
-    return picked || (freeform !== "unsupported" && custom.length > 0);
-  });
-}
-
-/**
- * Custom text to send with one question. Unsupported freeform drops a
- * leftover note on a single-select so the selected option still submits.
- * A multi-select note is sent through, and the mapper rejects it, so the
- * card stays up instead of answering without that note.
- */
-export function cursorAskWireCustom(
-  multiSelect: boolean,
-  custom: string,
-  freeform: CursorAskFreeform = CURSOR_ASK_FREEFORM,
-): string | undefined {
-  const trimmed = custom.trim();
-  if (!trimmed) return undefined;
-  if (freeform === "unsupported" && !multiSelect) return undefined;
-  return trimmed;
 }
 
 /**
@@ -267,21 +227,12 @@ export function cursorAskFromToolUse(raw: unknown): CursorAskView | null {
 }
 
 /**
- * Map card answers (option labels + optional custom text) onto Cursor
- * option ids. `selectedOptionIds`, when non-empty, is the authority — that
- * is how the second option with a duplicated label is chosen. Otherwise
- * duplicate labels bind to the first option with that label that is not yet
- * used, in option order.
- *
- * `verdict` defaults to the wave-0 constant. Tests pass the other two
- * values; production callers leave it unset.
- *
- * `"unsupported"` cannot deliver typed text. Custom text with no mapped
- * option is an error. Custom text on a multi-select question is an error
- * too: it is part of the answer, and a success result would drop it while
- * `agetor answer` and the TUI report the question answered. Custom text
- * alongside a mapped option on a single-select question is dropped so a
- * leftover textarea does not reject that pick.
+ * Map card answers (option labels + optional text) onto Cursor option ids.
+ * `selectedOptionIds`, when non-empty, is the authority — that is how the
+ * second option with a duplicated label is chosen. Otherwise duplicate labels
+ * bind to the first option with that label that is not yet used, in option
+ * order. The trimmed text rides along as `text` for any question, picked or
+ * not; `cursorAskReply` decides how it is sent.
  */
 export function cursorAskAnswersFromLabels(
   questions: Array<{
@@ -290,7 +241,6 @@ export function cursorAskAnswersFromLabels(
     options: Array<{ id: string; label: string }>;
   }>,
   answers: Array<{ selected: string[]; selectedOptionIds?: string[]; custom?: string }>,
-  verdict: CursorAskFreeform = CURSOR_ASK_FREEFORM,
 ): CursorAskLabelMapResult {
   const mapped: CursorAskMappedAnswer[] = [];
   for (let i = 0; i < questions.length; i++) {
@@ -318,31 +268,24 @@ export function cursorAskAnswersFromLabels(
         selectedOptionIds.push(opt.id);
       }
     }
-    if (verdict === "unsupported" && custom.length > 0 && (selectedOptionIds.length === 0 || question.multiSelect)) {
-      return { ok: false, error: "Cursor cannot accept a custom answer — pick an option" };
-    }
     const item: CursorAskMappedAnswer = { questionId: question.id, selectedOptionIds };
-    if (custom.length > 0 && verdict === "freeformText") {
-      if (!question.multiSelect) item.selectedOptionIds = [];
-      item.freeformText = custom;
-    } else if (custom.length > 0 && verdict === "freeformOther") {
-      item.selectedOptionIds = [...item.selectedOptionIds, FREEFORM_OTHER_ID];
-      item.freeformText = custom;
-    }
+    if (custom.length > 0) item.text = custom;
     mapped.push(item);
   }
   return { ok: true, answers: mapped };
 }
 
 /**
- * Follow-up text for a restarted or exited Cursor card. Built from the
- * mapped answers, so a leftover custom string that the mapper dropped does
- * not replace the option the card accepted. A shared label keeps the option
- * id, the same spelling the card shows, so two options with one label stay
- * different answers.
+ * Follow-up text for a restarted or exited Cursor card, and the `reason` of a
+ * `skipped` reply (`cursorAskReply`). Built from the mapped answers, so every
+ * question and every answer is named. A shared label keeps the option id, the
+ * same spelling the card shows, so two options with one label stay different
+ * answers. A single choice with a pick and text reads `Red. Notes: text`
+ * (`joinAnswerNote`); a multiple-choice question lists the picks and then the
+ * text as one more item; text alone is the answer.
  */
 export function formatCursorAskFollowup(
-  questions: Array<{ question: string; options: Array<{ id?: string; label: string }> }>,
+  questions: Array<{ question: string; multiSelect?: boolean; options: Array<{ id?: string; label: string }> }>,
   answers: CursorAskMappedAnswer[],
 ): string {
   const escape = (s: string) => s.replace(/"/g, '\\"');
@@ -355,12 +298,38 @@ export function formatCursorAskFollowup(
       const shown = cursorAskOptionChoiceLabel(option, question.options);
       if (shown) labels.push(shown);
     }
-    const freeform = answer?.freeformText?.trim();
-    if (freeform) labels.push(freeform);
-    const value = labels.length > 0 ? labels.join(", ") : "(no answer)";
+    const text = answer?.text?.trim();
+    let value: string;
+    if (text && labels.length === 1 && question.multiSelect !== true) value = joinAnswerNote(labels[0]!, text);
+    else {
+      if (text) labels.push(text);
+      value = labels.length > 0 ? labels.join(", ") : "(no answer)";
+    }
     return `"${escape(question.question)}"="${escape(value)}"`;
   });
   return `Here are my answers: ${parts.join(", ")}.`;
+}
+
+/**
+ * What a live Cursor card replies. Cursor's `answered` keeps only option ids,
+ * so any typed text (a note beside a pick, or a custom answer) turns the reply
+ * into `skipped` with every answer in `reason`: Cursor surfaces it as the
+ * rejection text. With no text the reply is the plain `answered` one, option
+ * ids only.
+ */
+export function cursorAskReply(
+  questions: Array<{ question: string; multiSelect?: boolean; options: Array<{ id?: string; label: string }> }>,
+  answers: CursorAskMappedAnswer[],
+):
+  | { outcome: "answered"; answers: Array<{ questionId: string; selectedOptionIds: string[] }> }
+  | { outcome: "skipped"; reason: string } {
+  if (answers.some((a) => (a.text?.trim() ?? "").length > 0)) {
+    return { outcome: "skipped", reason: formatCursorAskFollowup(questions, answers) };
+  }
+  return {
+    outcome: "answered",
+    answers: answers.map((a) => ({ questionId: a.questionId, selectedOptionIds: a.selectedOptionIds })),
+  };
 }
 
 /** Plain lines for logs and the TUI: title (when set), then each question

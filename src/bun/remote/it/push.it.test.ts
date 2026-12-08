@@ -55,7 +55,7 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   received = [];
   respondWith = 200;
   db.run(`DELETE FROM remote_devices`);
-  presence.setNativeWindowFocus(false);
+  presence.__testing.reset(); // also clears `lastFocusedAt`, which would silence pushes for two minutes
   presence.setAppAttached(true);
 });
 
@@ -157,8 +157,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pushes", () => {
     presence.setAppAttached(false);
     const taskA = randomUUID();
     const taskB = randomUUID();
+    // Flushed one by one: pushes in flight together can reach the gateway in any order.
     await r.policy.handleEvent(r.interaction(taskA, "i1"));
+    await r.flush();
     await r.policy.handleEvent(r.runStatus(taskA, "failed")); // a second, different event for the same task
+    await r.flush();
     await r.policy.handleEvent(r.interaction(taskB, "i3"));
     await r.flush();
     const c = received.map((x) => x.body.collapse);
