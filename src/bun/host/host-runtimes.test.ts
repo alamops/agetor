@@ -22,6 +22,9 @@ const { childEnv, coreSpawn } = await import("../core-spawn.ts");
 const { hostPaths } = await import("./paths.ts");
 const { prepareHostRuntime, hostRuntimePath, runtimeDiscriminator } = await import("./runtime-copy.ts");
 const { resolveHostCommand } = await import("./entry.ts");
+const { buildClaudeLaunch } = await import("../claude-sdk-options.ts");
+const { claudeStubEnv, claudeStubPath } = await import("../fixtures/claude/index.ts");
+const { makeStubDirs } = await import("../fixtures/claude/claude-stub-test-util.ts");
 const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, waitUntil, writeLaunchFile } = await import("./host-test-util.ts");
 
 const WIN = process.platform === "win32";
@@ -221,6 +224,56 @@ describe("daemon/agent-host.js", () => {
     expect(await host.exited).toBe(0);
     c.close();
     expect(existsSync(path.join(empty, "node_modules"))).toBe(false);
+    expect(readdirSync(empty)).toEqual(["agent-host.js"]);
+  }, 120_000);
+
+  test.skipIf(WIN)("a claude-sdk host runs from the same empty folder: the lazy local import is inlined, and a turn goes through the Claude stub", async () => {
+    const built = path.join(ROOT, "daemon-out-sdk");
+    const build = await run([process.execPath, path.join(REPO, "scripts", "build-daemon-bundle.ts"), "--out", built], REPO);
+    expect(build.code, build.err + build.out).toBe(0);
+    const bundle = path.join(built, "agent-host.js");
+    const text = readFileSync(bundle, "utf8");
+    // `main.ts` loads `claude-sdk-mode.ts` and `claude-usage.ts` with a dynamic import of a local file; the bundle
+    // must hold them, so no import of a file or package is left in it
+    const scanned = new Bun.Transpiler({ loader: "js" }).scan(text).imports;
+    expect(scanned.filter((i) => i.path.startsWith(".") || i.path.startsWith("/") || i.path.startsWith("@") || i.path.includes("node_modules")).map((i) => i.path)).toEqual([]);
+    expect(text).toContain("claude_code"); // the mode's own text is in the file
+
+    const empty = mkdtempSync(path.join(tmpdir(), "ahs-"));
+    dirs.push(empty);
+    copyFileSync(bundle, path.join(empty, "agent-host.js"));
+    const dd = makeDataDir("ahk-");
+    dirs.push(dd);
+    const stub = makeStubDirs(dd, "stub");
+    const id = newId();
+    const msg = crypto.randomUUID();
+    const launch = makeLaunch(id, {
+      mode: "claude-sdk",
+      argv: [claudeStubPath()],
+      cwd: stub.cwd,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...claudeStubEnv({ configDir: stub.configDir, log: stub.logFile }) },
+      claude: buildClaudeLaunch({ mode: "ask", model: "claude-haiku-stub", effort: null, session: { id: crypto.randomUUID(), resume: false }, configDir: stub.configDir, claudeBin: claudeStubPath(), claudeVersion: "2.1.339" }),
+      first: { msg, text: "ping" },
+    });
+    writeLaunchFile(dd, launch);
+    const host = coreSpawn([process.execPath, path.join(empty, "agent-host.js"), "--data-dir", dd, "--id", id], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+      cwd: empty,
+      env: childEnv({ AGETOR_HOST_TMP_BASE: dd, ...FAST_ENV }),
+    });
+    pids.push(host.pid);
+    await waitUntil(() => existsSync(hostPaths(dd, id).state), 30_000, "state file from the bundle");
+    const c = await TestClient.connect(readState(dd, id).endpoint);
+    c.hello(launch.key, 0);
+    const turn = await c.waitRecord((r) => r.k === "turn", 30_000, "a turn record");
+    expect(turn).toMatchObject({ uuids: [msg], ok: true });
+    expect(c.records().some((r) => r.k === "launched")).toBe(true);
+    c.cmd("end", "stop");
+    await c.waitRecord((r) => r.k === "exit", 20_000, "the exit record");
+    expect(await host.exited).toBe(0);
+    c.close();
     expect(readdirSync(empty)).toEqual(["agent-host.js"]);
   }, 120_000);
 });

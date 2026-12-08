@@ -3,7 +3,7 @@
 // `AGETOR_*` variables in one place only.
 
 import { describe, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 const dir = import.meta.dir;
@@ -17,6 +17,20 @@ function stripComments(src: string): string {
     .split("\n")
     .map((l) => (/^\s*\/\//.test(l) ? "" : l.replace(/\s\/\/ .*$/, "")))
     .join("\n");
+}
+
+/**
+ * The dynamic imports of a source that rule 7 does not allow. Only `main.ts` may have one, and only of a file of
+ * this folder by a string literal beginning with "./": the bundle inlines it, so nothing is read from disk after
+ * the host started (F26), and it is how the hosts that need the Agent SDK load it without the others paying for
+ * it. A package or a variable is refused everywhere.
+ */
+export function lateImports(name: string, code: string): string[] {
+  const found = [...code.matchAll(/\bimport\s*\(\s*([^)]*?)\s*\)/g)].map((m) => m[1]!);
+  return found.filter((arg) => {
+    const local = /^"\.\/([\w-]+)\.ts"$/.exec(arg);
+    return !(name === "main.ts" && local && existsSync(path.join(dir, `${local[1]}.ts`)));
+  });
 }
 
 const named = (n: string) => sources.find((s) => s.name === n)!;
@@ -41,10 +55,21 @@ describe("host sources", () => {
 
   test("rule 7: nothing is imported late and no worker starts", () => {
     for (const s of sources) {
-      expect(/\bimport\s*\(/.test(s.code), `${s.name} has a dynamic import`).toBe(false);
+      expect(lateImports(s.name, s.code), `${s.name} has a dynamic import that is not a local host file in main.ts`).toEqual([]);
       expect(/\brequire\s*\(/.test(s.code), `${s.name} calls require`).toBe(false);
       expect(/new\s+Worker\b|worker_threads/.test(s.code), `${s.name} starts a worker`).toBe(false);
     }
+  });
+
+  test("rule 7's check refuses a package, a variable and a file that is not in this folder, and allows main.ts a local one", () => {
+    expect(lateImports("main.ts", 'x = await import("./claude-sdk-mode.ts");')).toEqual([]);
+    expect(lateImports("claude-sdk-mode.ts", 'x = await import("./claude-usage.ts");')).toHaveLength(1); // only main.ts
+    expect(lateImports("main.ts", 'await import("@anthropic-ai/claude-agent-sdk")')).toHaveLength(1);
+    expect(lateImports("claude-usage.ts", 'await import("@anthropic-ai/claude-agent-sdk")')).toHaveLength(1);
+    expect(lateImports("main.ts", "await import(spec)")).toHaveLength(1);
+    expect(lateImports("main.ts", 'await import(`./${name}.ts`)')).toHaveLength(1);
+    expect(lateImports("main.ts", 'await import("../db.ts")')).toHaveLength(1);
+    expect(lateImports("main.ts", 'await import("./no-such-file.ts")')).toHaveLength(1);
   });
 
   test("a spawn is always coreSpawn, never a raw Bun.spawn or child_process", () => {

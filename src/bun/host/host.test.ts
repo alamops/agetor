@@ -131,7 +131,8 @@ describe("launch refusals", () => {
       ["missing", (_dd: string, _id: string) => {}, /launch file/],
       ["bad json", (dd: string, id: string) => writeFileSync(hostPaths(dd, id).launch, "{nope", { mode: 0o600 }), /not JSON/],
       ["wrong id", (dd: string, id: string) => writeFileSync(hostPaths(dd, id).launch, JSON.stringify(makeLaunch(newId())), { mode: 0o600 }), /another host id/],
-      ["unknown mode", (dd: string, id: string) => writeLaunchFile(dd, makeLaunch(id, { mode: "claude-sdk" })), /no claude-sdk mode/],
+      ["unknown mode", (dd: string, id: string) => writeLaunchFile(dd, makeLaunch(id, { mode: "no-such-mode" as never })), /unknown host mode/],
+      ["claude-sdk with no claude options", (dd: string, id: string) => writeLaunchFile(dd, makeLaunch(id, { mode: "claude-sdk" })), /no usable claude options/],
     ] as const) {
       const dd = dataDir();
       const id = newId();
@@ -144,8 +145,8 @@ describe("launch refusals", () => {
     }
   });
 
-  test("the mode table holds acp, oneshot and server today; a later task adds claude-sdk", () => {
-    expect(Object.keys(HOST_MODES).sort()).toEqual(["acp", "oneshot", "server"]);
+  test("the mode table holds claude-sdk, acp, oneshot and server", () => {
+    expect(Object.keys(HOST_MODES).sort()).toEqual(["acp", "claude-sdk", "oneshot", "server"]);
   });
 
   test("an agent that can't be started records a fail record, after starting", async () => {

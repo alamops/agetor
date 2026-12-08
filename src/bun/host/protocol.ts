@@ -63,8 +63,11 @@ export type HostRecord = { seq: number; at: number } & (
   | { k: "sdk"; ev: ClaudeControlEvent } // limits, retries, background tasks, state, mode, auth
   | { k: "turn"; uuids: string[]; ok: boolean; error?: string; origin?: string }
   | { k: "session"; id: string }
-  | { k: "exit"; code: number | null; signal: string | null }
-  | { k: "fail"; message: string } // the agent never started
+  /** `stderr`: the agent's last lines (claude-sdk mode keeps 40). `error`: what the agent's driver
+   *  reported, or that the conversation ended before its turn did (an exit code of 0 is no proof of a
+   *  finished turn, F31). */
+  | { k: "exit"; code: number | null; signal: string | null; stderr?: string[]; error?: string }
+  | { k: "fail"; message: string; stderr?: string[] } // the agent never started
 );
 
 /** A record before the log stamps its `seq` and `at`. */
@@ -101,7 +104,7 @@ export interface ClaudeLaunch {
   model?: string;
   effort?: string;
   /** `ask` is always passed as `default`. `bypassPermissions` only when launched in bypass. */
-  permissionMode: "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
+  permissionMode: "default" | "acceptEdits" | "plan" | "auto" | "dontAsk" | "bypassPermissions";
   allowDangerouslySkipPermissions: boolean;
   /** One per repository (`--add-dir`). */
   additionalDirectories: string[];
@@ -120,6 +123,8 @@ export interface ClaudeLaunch {
   foregroundToBackgroundMs: number | null;
   /** `CLAUDE_CONFIG_DIR` rule: keys to delete from `env` before the SDK sees it. */
   unsetEnv: string[];
+  /** Pasted image paths of the first prompt (`HostLaunch.first` holds only its text). */
+  firstImages?: string[];
 }
 
 /** What the SDK mode reports in an `sdk` record: everything about the session that
@@ -138,12 +143,35 @@ export type ClaudeControlEvent =
       backgrounded?: boolean;
       outcome?: string;
     }
-  | { ev: "wakeups"; count: number; crons: string[] }
+  /** The full set of live background tasks (`background_tasks_changed`; a replacement, not a delta). */
+  | { ev: "tasks"; tasks: ClaudeTaskSummary[] }
+  /** The Stop hook's view of Claude's scheduled wake-ups (F15): ids, and the cron expressions in the same order. */
+  | { ev: "wakeups"; count: number; crons: string[]; schedules?: string[] }
+  /** The session was ended (P19): what was done, and the ids of our messages Claude had not read. */
+  | {
+      ev: "stop";
+      reason: "stop" | "interrupt";
+      interrupt: "cancel-queued" | "plain" | "none";
+      tasksStopped: string[];
+      unread: string[];
+    }
   | { ev: "mode"; mode: string }
   | { ev: "model"; model: string }
   | { ev: "effort"; effort: string }
   | { ev: "auth"; status: "ok" | "required" | "error"; message?: string }
   | { ev: "stderr"; lines: string[] };
+
+/** One entry of the `tasks` event. */
+export interface ClaudeTaskSummary {
+  taskId: string;
+  taskType: string;
+  description: string;
+  runId?: string;
+  subagentType?: string;
+  parentTaskId?: string;
+  /** Ambient tasks are not activity: they never hold the host and Stop skips them. */
+  ambient?: boolean;
+}
 
 // -- the socket ---------------------------------------------------------------
 
@@ -252,3 +280,34 @@ export function parseMessage(line: string): Record<string, unknown> | null {
 export function isHostCommandType(t: unknown): t is HostCommandType {
   return typeof t === "string" && (HOST_COMMAND_TYPES as readonly string[]).includes(t);
 }
+
+// -- claude-sdk commands --------------------------------------------------------------------------------
+// The shapes of the `cmd` messages `claude-sdk` mode runs (plan §7.4). Types only: the core never imports
+// the mode, because the mode holds the SDK (plan P12).
+
+/** `cmd prompt`: `msg` (the `queued_inputs` id) becomes the SDK message `uuid`, so a message sent again is
+ *  ignored by Claude (F4). `priority` is passed as given; with none, Claude's default folds the message into
+ *  a running turn (F5). `images` are paths of pasted images: the host reads each without following links
+ *  (up to 5 MB) and adds an image block, and the path stays in the text. */
+export interface ClaudePromptCommand extends HostCommand {
+  type: "prompt";
+  msg: string;
+  text: string;
+  priority?: "now" | "next" | "later";
+  images?: string[];
+}
+
+/** `cmd answer`: `req` is the `ask` record's `req`; `value` depends on the ask's kind. An answer for a request
+ *  that is gone is acknowledged and ignored. */
+export type ClaudeAnswer =
+  /** `permission`. `always` applies the request's own suggestions (`updatedPermissions`). */
+  | { decision: "allow"; always?: boolean }
+  /** `permission`, `plan` (feedback or refusal) and `question` (declined). `interrupt` defaults to true for a
+   *  permission and a plan, as Claude Code's own refusal ends the turn. */
+  | { decision: "deny"; message?: string; interrupt?: boolean }
+  /** `question`: answers by question text; `annotations[question].notes` carries a note (F7). */
+  | { answers: Record<string, string>; annotations?: Record<string, { notes?: string; preview?: string }> }
+  /** `plan`: approve, switching to `mode` (F6). */
+  | { decision: "approve"; mode?: "default" | "acceptEdits" | "auto" | "bypassPermissions" | "plan" | "dontAsk" }
+  /** `elicitation` (an MCP form or link). */
+  | { action: "accept" | "decline" | "cancel"; content?: Record<string, unknown> };

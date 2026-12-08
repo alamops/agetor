@@ -84,6 +84,48 @@ describe("a host as a real process", () => {
     expect(lines).toBe(Math.ceil(TOTAL / 100));
   }, 120_000);
 
+  test("a claude-sdk host carries the Agent SDK and has its own bound: it is the only kind that does", async () => {
+    // acp, oneshot and server hosts never load the SDK (the test above holds them under 100 MB with the same
+    // bound as ever); this one loads it at start and is measured with a turn through the Claude stub.
+    const { buildClaudeLaunch } = await import("../claude-sdk-options.ts");
+    const { claudeStubEnv, claudeStubPath } = await import("../fixtures/claude/index.ts");
+    const { makeStubDirs } = await import("../fixtures/claude/claude-stub-test-util.ts");
+    const dd = makeDataDir("ahk-");
+    dirs.push(dd);
+    const stub = makeStubDirs(dd, "stub");
+    const id = newId();
+    const sessionId = crypto.randomUUID();
+    const launch = makeLaunch(id, {
+      mode: "claude-sdk",
+      argv: [claudeStubPath()],
+      cwd: stub.cwd,
+      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", ...claudeStubEnv({ configDir: stub.configDir, log: stub.logFile }) },
+      claude: buildClaudeLaunch({ mode: "ask", model: "claude-haiku-stub", effort: null, session: { id: sessionId, resume: false }, configDir: stub.configDir, claudeBin: claudeStubPath(), claudeVersion: "2.1.339" }),
+      first: { msg: crypto.randomUUID(), text: "hello" },
+    });
+    writeLaunchFile(dd, launch);
+    const host = startHostProcess(dd, id, FAST_ENV);
+    pids.push(host.pid);
+    await waitUntil(() => existsSync(hostPaths(dd, id).state), 30_000, "state file");
+    const atStart = await rssMb(host.pid);
+    let peak = atStart;
+    const c = await TestClient.connect(readState(dd, id).endpoint);
+    c.hello(launch.key, 0);
+    while (!c.records().some((r) => r.k === "turn")) {
+      peak = Math.max(peak, await rssMb(host.pid));
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    peak = Math.max(peak, await rssMb(host.pid));
+    c.cmd("end", "stop");
+    await c.waitRecord((r) => r.k === "exit", 20_000, "the agent's exit record");
+    await host.exited;
+    c.close();
+    expect(atStart).toBeGreaterThan(10);
+    // measured: about 68 MB at start, about 146 MB at the peak once the SDK is loaded and a turn has run
+    expect(atStart).toBeLessThan(150);
+    expect(peak).toBeLessThan(220);
+  }, 120_000);
+
   test("a reader that connects late is fed the whole log from the file, in order, with no gaps", async () => {
     const dd = makeDataDir("ahl-");
     dirs.push(dd);

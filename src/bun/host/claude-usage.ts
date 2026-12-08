@@ -13,13 +13,14 @@
 // way: `{ok:false, reason}` and exit 0. The core then reads Claude Code's own `.claude.json` cache, and failing
 // that shows "unavailable". Never an error toast, and never the token.
 //
-// Wired by `host/main.ts` (T22): `hostMain(argv)` calls `runClaudeUsage(argv.slice(1))` when `argv[0] === "usage"`
-// and exits with its return value.
+// Wired by `host/main.ts` (T22): `hostMain(argv)` loads this file and calls `runClaudeUsage(argv.slice(1))` when
+// `argv[0] === "usage"`, and exits with its return value. Only that subcommand loads it (and with it the SDK), so
+// the SDK is a normal static import here.
 
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import type { Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query as sdkQuery, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { QuotaMeter } from "../../shared/types.ts";
 import { parseClaudeUsage } from "../usage/claude-meters.ts";
 
@@ -59,8 +60,8 @@ export interface ClaudeUsageOptions {
   timeoutMs?: number;
   /** Default: the SDK's own default, this process's environment (the core starts this process with the account's own env, `CLAUDE_CONFIG_DIR`). */
   env?: Record<string, string | undefined>;
-  /** Test seam: where the SDK comes from. Default: the bundled package. */
-  loadSdk?: () => Promise<Pick<typeof import("@anthropic-ai/claude-agent-sdk"), "query">>;
+  /** Test seam: where the SDK comes from. Default: the SDK this file imports. */
+  loadSdk?: () => Promise<{ query: typeof sdkQuery }>;
 }
 
 /** A prompt stream that never yields: the session stays open for control requests until `close()`. */
@@ -98,7 +99,7 @@ export async function fetchClaudeUsage(opts: ClaudeUsageOptions): Promise<Claude
   const timer = setTimeout(() => abort.abort(), opts.timeoutMs ?? CLAUDE_USAGE_TIMEOUT_MS);
   let ownCwd: string | null = null;
   try {
-    const sdk = await (opts.loadSdk ?? (() => import("@anthropic-ai/claude-agent-sdk")))();
+    const sdk = await (opts.loadSdk ?? (async () => ({ query: sdkQuery })))();
     let cwd = opts.cwd;
     if (!cwd) {
       ownCwd = mkdtempSync(path.join(tmpdir(), "agetor-usage-"));

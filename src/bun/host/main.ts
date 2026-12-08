@@ -10,8 +10,7 @@
 // and its imports; there are no late imports, workers or file reads after start, because an update
 // can delete the app bundle under a running host (F26).
 //
-// `claude-sdk` is added by one line in `HOST_MODES`; any mode with no entry fails the launch with a
-// `fail` record.
+// Any mode with no entry in `HOST_MODES` fails the launch with a `fail` record.
 
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { openReadNoFollow } from "../no-follow.ts";
@@ -34,8 +33,14 @@ import {
 } from "./protocol.ts";
 import { startHostServer, type HostServer } from "./socket-server.ts";
 
-/** The mode table. `claude-sdk` is not here yet: its task adds the entry. */
+/**
+ * The mode table. `claude-sdk` and `usage` carry the Agent SDK (about 60 MB of resident memory once loaded),
+ * so they are loaded when a host that needs them starts, never by the others. The specifier is a local file:
+ * in the one-file bundle (`agent-host.js`) Bun inlines it as a module that is evaluated on first use, so
+ * nothing is read from disk after start (rule 7, F26); in a source checkout it is read at that same moment.
+ */
 export const HOST_MODES: Partial<Record<HostMode, HostModeFactory>> = {
+  "claude-sdk": async (ctx) => (await import("./claude-sdk-mode.ts")).claudeSdkMode(ctx),
   acp: acpMode,
   oneshot: oneshotMode,
   server: serverMode,
@@ -446,6 +451,8 @@ export function installCrashHandlers(events: CrashEvents, current: () => Running
 
 /** Run a host as this process: parse the arguments, start, end the agent on SIGTERM. Returns the exit code. */
 export async function hostMain(argv: string[]): Promise<number> {
+  // `usage`: a one-shot subcommand of the host binary (answers on stdout, starts no host).
+  if (argv[0] === "usage") return await (await import("./claude-usage.ts")).runClaudeUsage(argv.slice(1));
   const args = parseHostArgv(argv);
   if (typeof args === "string") {
     process.stderr.write(`agent host: ${args}\n`);
