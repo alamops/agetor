@@ -781,7 +781,7 @@ describe.skipIf(WINDOWS_SKIP)("permission requests: the host's policy in yolo, a
   }, 60_000);
 
   test("fxHostAutoReply: yolo is answered by the host, auto and ask by a card, an unknown mode is rejected", () => {
-    expect(fx.fxHostAutoReply("yolo")).toEqual({ kind: "by-kind", prefer: ["allow_once", "allow_always"], fallbackToFirst: true });
+    expect(fx.fxHostAutoReply("yolo")).toEqual({ kind: "by-kind", prefer: ["allow_once", "allow_always"], fallbackToFirst: true, cancelWhenStopped: true });
     expect(fx.fxHostAutoReply("auto")).toEqual({ kind: "none" });
     expect(fx.fxHostAutoReply("ask")).toEqual({ kind: "none" });
     expect(fx.fxHostAutoReply("something-new")).toEqual({ kind: "by-kind", prefer: ["reject_once", "reject_always"], fallbackToFirst: false });

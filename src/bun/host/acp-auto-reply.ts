@@ -6,7 +6,8 @@
 //
 //  - fx `yolo` (fx-acp.ts, handlePermissionRequest): the first offered option of kind
 //    `allow_once`, else `allow_always`, else the first option offered, else "cancelled":
-//    `{kind: "by-kind", prefer: ["allow_once", "allow_always"], fallbackToFirst: true}`.
+//    `{kind: "by-kind", prefer: ["allow_once", "allow_always"], fallbackToFirst: true, cancelWhenStopped: true}`
+//    (a request that arrives after the turn was stopped is answered "cancelled", as fx's Stop does).
 //  - fx with a mode it doesn't know: `reject_once`, else `reject_always`, no fallback, so
 //    "cancelled" when neither is offered:
 //    `{kind: "by-kind", prefer: ["reject_once", "reject_always"], fallbackToFirst: false}`.
@@ -61,6 +62,7 @@ export function selectAutoReply(policy: AcpAutoReply, params: unknown, state: Au
     case "fixed-option":
       return policy.cancelWhenStopped && state.stopped ? CANCELLED : selected(policy.optionId);
     case "by-kind": {
+      if (policy.cancelWhenStopped && state.stopped) return CANCELLED;
       const options = offeredOptions(params);
       let chosen: { optionId: string } | undefined;
       for (const kind of policy.prefer) {
@@ -80,7 +82,12 @@ export function isAcpAutoReply(v: unknown): v is AcpAutoReply {
   if (p.kind === "none") return true;
   if (p.kind === "fixed-option") return typeof p.optionId === "string" && typeof p.cancelWhenStopped === "boolean";
   if (p.kind === "by-kind") {
-    return Array.isArray(p.prefer) && p.prefer.every((k) => typeof k === "string") && typeof p.fallbackToFirst === "boolean";
+    return (
+      Array.isArray(p.prefer) &&
+      p.prefer.every((k) => typeof k === "string") &&
+      typeof p.fallbackToFirst === "boolean" &&
+      (p.cancelWhenStopped === undefined || typeof p.cancelWhenStopped === "boolean")
+    );
   }
   return false;
 }

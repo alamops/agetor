@@ -4,7 +4,7 @@ import { describe, expect, test } from "bun:test";
 import { PERMISSION_REQUEST_METHOD, isAcpAutoReply, selectAutoReply } from "./acp-auto-reply.ts";
 import type { AcpAutoReply } from "./protocol.ts";
 
-const FX_YOLO: AcpAutoReply = { kind: "by-kind", prefer: ["allow_once", "allow_always"], fallbackToFirst: true };
+const FX_YOLO: AcpAutoReply = { kind: "by-kind", prefer: ["allow_once", "allow_always"], fallbackToFirst: true, cancelWhenStopped: true };
 const FX_UNKNOWN: AcpAutoReply = { kind: "by-kind", prefer: ["reject_once", "reject_always"], fallbackToFirst: false };
 const CURSOR: AcpAutoReply = { kind: "fixed-option", optionId: "allow-once", cancelWhenStopped: true };
 const opts = (...kinds: Array<[string, string]>) => ({ options: kinds.map(([optionId, kind]) => ({ optionId, kind })) });
@@ -45,8 +45,11 @@ describe("selectAutoReply", () => {
     });
     expect(selectAutoReply(CURSOR, undefined, idle)?.outcome).toBe("selected:allow-once");
     expect(selectAutoReply(CURSOR, opts(["x", "allow_once"]), { stopped: true })?.outcome).toBe("cancelled");
-    // fx's policy has no stopped rule, as fx's driver has none
-    expect(selectAutoReply(FX_YOLO, opts(["once", "allow_once"]), { stopped: true })?.outcome).toBe("selected:once");
+    // fx answers "cancelled" after a Stop as well (its driver does); without the flag it would not
+    expect(selectAutoReply(FX_YOLO, opts(["once", "allow_once"]), { stopped: true })?.outcome).toBe("cancelled");
+    expect(selectAutoReply(FX_YOLO, opts(["once", "allow_once"]), idle)?.outcome).toBe("selected:once");
+    const noFlag: AcpAutoReply = { kind: "by-kind", prefer: ["allow_once"], fallbackToFirst: true };
+    expect(selectAutoReply(noFlag, opts(["once", "allow_once"]), { stopped: true })?.outcome).toBe("selected:once");
   });
 
   test("it ignores malformed options instead of throwing", () => {
@@ -55,7 +58,7 @@ describe("selectAutoReply", () => {
 
   test("isAcpAutoReply accepts the three policies and nothing else", () => {
     for (const p of [{ kind: "none" }, FX_YOLO, FX_UNKNOWN, CURSOR]) expect(isAcpAutoReply(p)).toBe(true);
-    for (const bad of [null, "none", { kind: "x" }, { kind: "by-kind", prefer: "a", fallbackToFirst: true }, { kind: "fixed-option", optionId: "a" }, { kind: "by-kind", prefer: [1], fallbackToFirst: false }]) {
+    for (const bad of [null, "none", { kind: "x" }, { kind: "by-kind", prefer: "a", fallbackToFirst: true }, { kind: "fixed-option", optionId: "a" }, { kind: "by-kind", prefer: [1], fallbackToFirst: false }, { kind: "by-kind", prefer: [], fallbackToFirst: false, cancelWhenStopped: "yes" }]) {
       expect(isAcpAutoReply(bad)).toBe(false);
     }
   });

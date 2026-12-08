@@ -3855,7 +3855,7 @@ export interface FxFrozenDriver extends AcpFrozenDriver {
  * makes a card of it (fx's `auto` does not auto-allow).
  */
 export function fxHostAutoReply(mode: string): AcpAutoReply {
-  if (mode === "yolo") return { kind: "by-kind", prefer: ["allow_once", "allow_always"], fallbackToFirst: true };
+  if (mode === "yolo") return { kind: "by-kind", prefer: ["allow_once", "allow_always"], fallbackToFirst: true, cancelWhenStopped: true };
   if (mode === "auto" || mode === "ask") return { kind: "none" };
   return { kind: "by-kind", prefer: ["reject_once", "reject_always"], fallbackToFirst: false };
 }

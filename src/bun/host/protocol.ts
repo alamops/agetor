@@ -87,8 +87,9 @@ export type AcpAutoReply =
   | { kind: "none" }
   /** First offered option whose `kind` is the earliest match of `prefer`;
    *  `fallbackToFirst` takes the first option when none matches, otherwise the
-   *  request is answered "cancelled". fx answers like this. */
-  | { kind: "by-kind"; prefer: string[]; fallbackToFirst: boolean }
+   *  request is answered "cancelled". fx answers like this; with `cancelWhenStopped` a request that
+   *  arrives after a recorded `session/cancel` is answered "cancelled" (fx's Stop does the same). */
+  | { kind: "by-kind"; prefer: string[]; fallbackToFirst: boolean; cancelWhenStopped?: boolean }
   /** Always selects this option id, whatever is offered; with `cancelWhenStopped`
    *  a request that arrives after a recorded `session/cancel` is answered
    *  "cancelled". Cursor answers like this. */
