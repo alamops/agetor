@@ -6,6 +6,7 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 // TS3: pushes to a phone (SC8) through the REAL notification policy, the real phone sink, a real registry/device table and a stub push gateway:
 // needs-you events only, nothing within two minutes of the window's focus, only sealed bodies on the wire, a 410 marks the device dead, and the
 // collapse id is stable per task.
+import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { fromBase64, randomBytes, toHex } from "@agetor/remote-protocol/bytes";
@@ -154,15 +155,19 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pushes", () => {
     await addDevice("Ana");
     const r = rig();
     presence.setAppAttached(false);
-    await r.policy.handleEvent(r.interaction("t1", "i1"));
-    await r.policy.handleEvent(r.runStatus("t1", "failed")); // a second, different event for the same task
-    await r.policy.handleEvent(r.interaction("t2", "i3"));
+    const taskA = randomUUID();
+    const taskB = randomUUID();
+    await r.policy.handleEvent(r.interaction(taskA, "i1"));
+    await r.policy.handleEvent(r.runStatus(taskA, "failed")); // a second, different event for the same task
+    await r.policy.handleEvent(r.interaction(taskB, "i3"));
     await r.flush();
     const c = received.map((x) => x.body.collapse);
     expect(c).toHaveLength(3);
     expect(c[0]).toBe(c[1]!);
     expect(c[0]).not.toBe(c[2]!);
-    expect(c.some((x) => x.includes("t1"))).toBe(false);
+    // The id is an HMAC in base64url. A 2-char task id ("t1") made this assertion
+    // flaky (a random hash can contain that substring), so compare the full UUIDs.
+    expect(c.some((x) => x.includes(taskA) || x.includes(taskB))).toBe(false);
   }, 30_000);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a 410 from the gateway marks the device's push dead, and it is skipped afterwards", async () => {

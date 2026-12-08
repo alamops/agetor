@@ -420,6 +420,17 @@ function branchExists(repo: string, branch: string): boolean {
   return Bun.spawnSync(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repo }).exitCode === 0;
 }
 
+/** Teardown's branch delete is best-effort and runs behind the delete/terminal
+ *  lock; wait for it instead of racing the last git child. */
+async function waitForBranchGone(repo: string, branch: string, ms = 5_000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (!branchExists(repo, branch)) return true;
+    await Bun.sleep(25);
+  }
+  return !branchExists(repo, branch);
+}
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal refuses when a delete starts during prepareWorkdir, leaving no shell and no worktree", async () => {
   const { deleteTask, pendingTeardown } = await import("./orchestrator.ts");
   const repo = await makeRepo();
@@ -438,7 +449,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal refuses when a delete starts du
   // Neither the materialized worktree nor its branch outlived the delete.
   const wt = path.join(process.env.AGETOR_DATA_DIR!, "worktrees", task.id);
   expect(existsSync(wt)).toBe(false);
-  expect(branchExists(repo, "agetor/del-during-open")).toBe(false);
+  expect(await waitForBranchGone(repo, "agetor/del-during-open")).toBe(true);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal refuses when a delete starts while it reuses an existing worktree", async () => {
