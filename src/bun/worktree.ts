@@ -562,7 +562,7 @@ async function gitCommonDirOutside(cwd: string): Promise<string | "" | null> {
   if (!out) return null;
   const commonDir = path.resolve(cwd, out);
   let realCwd = cwd;
-  try { realCwd = realpathSync(cwd); } catch { /* cwd missing — compare as-is */ }
+  try { realCwd = realpathLong(cwd); } catch { /* cwd missing — compare as-is */ }
   const rel = path.relative(realCwd, commonDir);
   const insideCwd = rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
   return insideCwd ? "" : commonDir;
@@ -595,10 +595,10 @@ function canonicalCheckoutPath(dir: string): string {
   const abs = path.resolve(dir);
   if (lexicallyInsideRoot(WORKTREES_DIR, abs)) {
     let base = WORKTREES_DIR;
-    try { base = realpathSync(WORKTREES_DIR); } catch { /* not created yet */ }
+    try { base = realpathLong(WORKTREES_DIR); } catch { /* not created yet */ }
     return path.join(base, path.relative(path.resolve(WORKTREES_DIR), abs));
   }
-  try { return realpathSync(abs); } catch { return abs; }
+  try { return realpathLong(abs); } catch { return abs; }
 }
 
 /**
@@ -1222,6 +1222,15 @@ export function resolveWorktreeRef(
 
 /** A `.git` pointer file is one `gitdir: <path>` line; anything bigger is not one. */
 const GIT_POINTER_MAX_BYTES = 8 * 1024;
+
+/**
+ * `realpathSync.native` also expands Windows 8.3 short names (`RUNNER~1`).
+ * The JS realpath keeps them, while git always reports the long form, so a
+ * plain realpath of a runner temp path never string-matches a git path.
+ */
+function realpathLong(p: string): string {
+  return realpathSync.native(p);
+}
 
 /**
  * Best-effort parse of a linked worktree's `.git` file — for a worktree
@@ -2158,7 +2167,7 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
     if (rels.length > 0) {
       const root = await repoRoot(cwd);
       let realCwd = cwd;
-      try { realCwd = realpathSync(cwd); } catch { /* cwd missing — compare as-is */ }
+      try { realCwd = realpathLong(cwd); } catch { /* cwd missing — compare as-is */ }
       const rawPrefix = root ? path.relative(root, realCwd).split(path.sep).join("/") : "";
       // GIT_WORK_TREE/bind-mount exotics can leave git's toplevel not a
       // prefix of realpath(cwd), in which case `path.relative` returns a

@@ -358,8 +358,8 @@ test("gitWritableRoots finds every linked worktree's common dir from a multi-rep
   const roots = await gitWritableRoots(prepared.cwd, workspaceRepos);
   expect(roots).toHaveLength(2);
   expect(new Set(roots)).toEqual(new Set([
-    realpathSync(path.join(a, ".git")),
-    realpathSync(path.join(b, ".git")),
+    realpathSync.native(path.join(a, ".git")),
+    realpathSync.native(path.join(b, ".git")),
   ]));
   for (const root of roots) {
     expect(root.startsWith(prepared.cwd + path.sep)).toBe(false);
