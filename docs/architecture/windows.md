@@ -160,8 +160,9 @@ macOS keeps the full suite. Windows has two layers:
   leaves a directory variable empty can turn a later `rmSync("")` into a
   recursive delete of the current directory on Windows. `rmTestDataDir` also
   refuses an empty path or the cwd/volume root.
-- Current result on Windows 11 x64: `bun test` → 10,657 pass, 5,898 skip,
-  0 fail across 734 files; `bun run test:win` → 694 pass, 25 skip, 0 fail.
+- Current result on Windows 11 x64: `bun test` → 10,667 pass, 5,890 skip,
+  0 fail across 734 files; `bun run test:win` → 746 pass, 25 skip, 0 fail
+  across 16 gate files.
   The skips are the POSIX-only suites listed by the markers above, not silent
   failures.
 
