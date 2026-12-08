@@ -35,6 +35,27 @@ so a Windows and a macOS build of one checkout never overwrite each other.
   `core-worker.js` (+ SHA-256) and `install.ps1`, alongside the existing
   macOS DMG/updater assets.
 
+### Releasing both platforms
+
+`bun run release` is the one-command flow on macOS:
+
+```bash
+bun run release                              # default: macOS + Windows
+bun run release --platforms macOS,windows    # same, explicit
+bun run release --platforms macOS             # macOS only
+bun run release --platforms windows           # trigger the Windows workflow only
+AGETOR_RELEASE_WINDOWS=0 bun run release      # host platform only
+```
+
+With both selected on macOS, the script builds/uploads the macOS assets, pushes
+`v<version>`, then pushes `windows-build-<version>`; the Release Windows
+workflow builds/uploads the Windows assets to the same release. The Windows
+half is asynchronous — the command returns once the workflow is queued.
+
+On a Windows host, `bun run release` builds/uploads Windows only (the default
+"both" warns that the macOS DMG still needs a Mac). `--platforms macOS` on
+Windows is refused; signing/notarization cannot be cross-built.
+
 ### Building from macOS
 
 The **desktop installer/updater cannot be built from macOS** with stock

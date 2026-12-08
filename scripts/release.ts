@@ -1,20 +1,26 @@
 #!/usr/bin/env bun
 // Manual release orchestrator. Run from the maintainer's laptop:
 //
-//   bun run release           # patch bump (default)
-//   bun run release minor     # minor bump
-//   bun run release major     # major bump
-//   bun run release 1.2.3     # explicit version
+//   bun run release                              # patch bump; macOS + Windows
+//   bun run release minor                        # minor bump; both platforms
+//   bun run release 1.2.3 --platforms macos      # macOS only
+//   bun run release --platforms windows          # trigger the Windows build only
+//   AGETOR_RELEASE_WINDOWS=0 bun run release     # host platform only (no Windows)
+//
+// "Both" means: this host builds its own platform, and on macOS the script
+// also pushes a `windows-build-<version>` tag to run the Release Windows
+// workflow (Electrobun cannot cross-build the desktop app). On Windows the
+// macOS half is skipped with a warning; run the same version on a Mac to add it.
 //
 // Pipeline:
 //   1. Preflight   — clean working tree, on main, signing + GitHub creds present.
 //   2. Bump        — package.json + electrobun.config.ts move in lockstep.
-//   3. Build       — vendor:tmux → vite build → electrobun build (signed + notarized).
-//   4. Verify      — codesign / spctl / stapler checks on the produced artifacts.
+//   3. Build       — host platform: vendor steps → vite → electrobun (signed + notarized on macOS).
+//   4. Verify      — macOS codesign / spctl / stapler checks.
 //   5. Commit/tag  — commit the bump, tag v<version>, push commit + tag.
-//   6. Upload      — create the GitHub Release; the tag already exists on
-//                    remote, so the API associates with it instead of
-//                    auto-creating a lightweight one.
+//   6. Upload      — create the GitHub Release for the host platform's assets.
+//   7. Windows     — on macOS, push windows-build-<version> so the Windows
+//                    workflow builds/uploads to the same release.
 //
 // Order rationale: bump first so the build sees the new version. Build +
 // verify must pass before any commit/tag, so a failed build leaves main
@@ -39,6 +45,7 @@
 import { accessSync, constants, existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { ARTIFACTS_DIR } from "./artifacts-dir.ts";
+import { parseReleasePlatforms, type ReleasePlatform } from "./release-platforms.ts";
 
 const PKG = "package.json";
 const CFG = "electrobun.config.ts";
@@ -50,7 +57,7 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
-async function run(cmd: string[], opts: { capture?: boolean } = {}): Promise<string> {
+async function run(cmd: string[], opts: { capture?: boolean; allowFail?: boolean } = {}): Promise<string> {
   const p = Bun.spawn(cmd, {
     stdout: opts.capture ? "pipe" : "inherit",
     stderr: opts.capture ? "pipe" : "inherit",
@@ -59,11 +66,17 @@ async function run(cmd: string[], opts: { capture?: boolean } = {}): Promise<str
   const out = opts.capture ? await new Response(p.stdout).text() : "";
   const err = opts.capture ? await new Response(p.stderr).text() : "";
   const code = await p.exited;
-  if (code !== 0) {
+  if (code !== 0 && !opts.allowFail) {
     if (opts.capture) console.error((out + err).trim());
     fail(`command failed (${code}): ${cmd.join(" ")}`);
   }
   return out.trim();
+}
+
+function releaseHost(): ReleasePlatform | null {
+  if (process.platform === "darwin") return "macos";
+  if (process.platform === "win32") return "windows";
+  return null;
 }
 
 function parseArg(arg: string | undefined): { kind: BumpKind } | { explicit: string } {
@@ -73,7 +86,7 @@ function parseArg(arg: string | undefined): { kind: BumpKind } | { explicit: str
   fail(`unknown version arg "${arg}" — expected patch|minor|major|X.Y.Z`);
 }
 
-async function preflight(): Promise<void> {
+async function preflight(opts: { needToken: boolean; needMacSigning: boolean }): Promise<void> {
   // Clean working tree — we modify package.json + electrobun.config.ts and
   // commit them later; any stray uncommitted edit would ride along.
   const status = await run(["git", "status", "--porcelain"], { capture: true });
@@ -89,8 +102,10 @@ async function preflight(): Promise<void> {
   }
 
   // GitHub upload needs a token. Same env var the upload script reads — pre-check
-  // here so we fail before the ~3-min build/notarize, not after.
-  if (!process.env.GITHUB_TOKEN) {
+  // here so we fail before the ~3-min build/notarize, not after. A trigger-only
+  // run (e.g. --platforms windows on macOS) lets the Windows workflow use its
+  // own GITHUB_TOKEN, so no local token is needed.
+  if (opts.needToken && !process.env.GITHUB_TOKEN) {
     fail("GITHUB_TOKEN not set — add to .env.local (fine-grained PAT with contents:write on alamops/agetor).");
   }
 
@@ -98,7 +113,7 @@ async function preflight(): Promise<void> {
   // friendly message up front saves a few minutes of confusion. Windows builds
   // are unsigned by Electrobun (SmartScreen prompts once); GITHUB_TOKEN above
   // is the only release credential there.
-  if (process.platform !== "win32") {
+  if (opts.needMacSigning) {
     const requiredSigning = [
       "ELECTROBUN_DEVELOPER_ID",
       "ELECTROBUN_APPLEAPIKEY",
@@ -214,10 +229,55 @@ async function generateNotes(currentTag: string): Promise<string> {
   return `${header}\n\n${lines.join("\n")}`;
 }
 
+async function triggerWindowsWorkflow(version: string): Promise<void> {
+  const trigger = `windows-build-${version}`;
+  console.log(`[release] triggering the Windows release (${trigger})…`);
+  // Replace a stale trigger tag: delete it first, then push the new one, so a
+  // retry is a real tag-creation push event even if the tag already exists.
+  await run(["git", "push", "origin", `:refs/tags/${trigger}`], { capture: true, allowFail: true });
+  await run(["git", "tag", "-f", trigger]);
+  await run(["git", "push", "--force", "origin", `refs/tags/${trigger}`]);
+  console.log("[release] Windows workflow queued:");
+  console.log("  https://github.com/alamops/agetor/actions/workflows/release-windows.yml");
+}
+
 async function main() {
-  const target = parseArg(process.argv[2]);
+  const host = releaseHost();
+  if (!host) fail("release supports macOS and Windows hosts only.");
+
+  let selection;
+  try {
+    selection = parseReleasePlatforms(process.argv.slice(2), process.env, host);
+  } catch (e) {
+    fail(e instanceof Error ? e.message : String(e));
+  }
+  if (selection.positionals.length > 1) {
+    fail(`unexpected argument "${selection.positionals[1]}" — expected one version (patch|minor|major|X.Y.Z).`);
+  }
+  const target = parseArg(selection.positionals[0]);
+  const wantsMac = selection.platforms.includes("macos");
+  const wantsWindows = selection.platforms.includes("windows");
+  const hostBuild = selection.platforms.includes(host);
+
+  // A Windows host can't produce a signed/notarized macOS app. Refuse an
+  // explicit macOS-only run, but let the default "both" build Windows and say
+  // what is missing instead of failing the whole release.
+  if (host === "windows" && wantsMac && !wantsWindows) {
+    fail(
+      "macOS releases must run on macOS (signing/notarization cannot be cross-built). "
+        + "Use --platforms windows here, or run this version on a Mac.",
+    );
+  }
+  if (host === "windows" && wantsMac) {
+    console.warn(
+      "[release] note: macOS assets are not built on Windows — this run publishes Windows only. "
+        + "Run the same version on a Mac to add the DMG.",
+    );
+  }
+
+  console.log(`[release] platforms: ${selection.platforms.join(", ")} (host: ${host})`);
   console.log("[release] preflight…");
-  await preflight();
+  await preflight({ needToken: hostBuild, needMacSigning: host === "macos" && hostBuild });
 
   const { from, to, bumped } = await applyVersion(target);
   if (bumped) {
@@ -233,24 +293,28 @@ async function main() {
   const notes = await generateNotes(`v${to}`);
   console.log(`[release] notes:\n${notes.split("\n").map((l) => `  ${l}`).join("\n")}`);
 
-  if (process.platform === "win32") {
-    console.log("[release] build:win…");
-    await run(["bun", "run", "build:win"]);
-  } else {
-    console.log("[release] build:stable…");
-    await run(["bun", "run", "build:stable"]);
-  }
+  if (hostBuild) {
+    if (host === "windows") {
+      console.log("[release] build:win…");
+      await run(["bun", "run", "build:win"]);
+    } else {
+      console.log("[release] build:stable…");
+      await run(["bun", "run", "build:stable"]);
+    }
 
-  console.log("[release] build:cli (standalone CLI binary + installer)…");
-  await run(["bun", "run", "build:cli"]);
+    console.log("[release] build:cli (standalone CLI binary + installer)…");
+    await run(["bun", "run", "build:cli"]);
 
-  if (process.platform !== "win32") {
-    console.log("[release] verify…");
-    await run(["bun", "scripts/verify-release.ts"]);
+    if (host === "macos") {
+      console.log("[release] verify…");
+      await run(["bun", "scripts/verify-release.ts"]);
+    }
   }
 
   // Commit + tag + push *before* upload. See the order-rationale block
   // at the top of this file for the v0.0.3 incident this guards against.
+  // This also runs for a Windows-only trigger from macOS: the Windows workflow
+  // checks out this tag.
   const tag = `v${to}`;
   if (bumped) {
     console.log(`[release] commit + tag ${tag}`);
@@ -274,21 +338,37 @@ async function main() {
     }
   }
 
-  process.env.AGETOR_RELEASE_NOTES = notes;
-  console.log("[release] upload to GitHub…");
-  await run(["bun", "scripts/upload-release.ts"]);
+  if (hostBuild) {
+    process.env.AGETOR_RELEASE_NOTES = notes;
+    console.log("[release] upload to GitHub…");
+    await run(["bun", "scripts/upload-release.ts"]);
 
-  // Sanity check: the artifacts the auto-updater serves must end up where it
-  // looks for them. We don't fetch them back — just point the user at the
-  // release URL so they can eyeball it.
-  const expectedBundle = process.platform === "win32"
-    ? `${ARTIFACTS_DIR}/Agetor-win-x64.zip`
-    : `${ARTIFACTS_DIR}/Agetor-arm64.dmg`;
-  if (!existsSync(expectedBundle)) {
-    console.warn(`[release] note: ${expectedBundle} missing post-build — check the build output`);
+    // Sanity check: the artifacts the auto-updater serves must end up where it
+    // looks for them. We don't fetch them back — just point the user at the
+    // release URL so they can eyeball it.
+    const expectedBundle = host === "windows"
+      ? `${ARTIFACTS_DIR}/Agetor-win-x64.zip`
+      : `${ARTIFACTS_DIR}/Agetor-arm64.dmg`;
+    if (!existsSync(expectedBundle)) {
+      console.warn(`[release] note: ${expectedBundle} missing post-build — check the build output`);
+    }
   }
-  console.log(`\n✓ release v${to} published`);
-  console.log(`  https://github.com/alamops/agetor/releases/tag/v${to}`);
+
+  const triggeredWindows = host === "macos" && wantsWindows;
+  if (triggeredWindows) await triggerWindowsWorkflow(to);
+
+  if (hostBuild) {
+    console.log(`\n✓ release v${to} published`);
+    console.log(`  https://github.com/alamops/agetor/releases/tag/v${to}`);
+  } else {
+    console.log(`\n✓ release v${to} tagged (host assets not built in this run)`);
+  }
+  if (triggeredWindows) {
+    console.log("  Windows assets will be added by the Release Windows workflow when it finishes.");
+  }
+  if (host === "windows" && wantsMac) {
+    console.log("  macOS assets still need a run on macOS for this version.");
+  }
 }
 
 await main();
