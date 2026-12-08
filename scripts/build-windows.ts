@@ -16,7 +16,7 @@
  * `--canary` builds the canary channel.
  */
 
-import { existsSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
 import * as nodePath from "node:path";
 import { ARTIFACTS_DIR } from "./artifacts-dir.ts";
 
@@ -48,6 +48,62 @@ function run(argv: string[]): Promise<number> {
   return Bun.spawn(argv, { stdio: ["inherit", "inherit", "inherit"], env: process.env }).exited;
 }
 
+/**
+ * Replace Electrobun's console-subsystem self-extractor with a GUI wrapper.
+ * The wrapper runs the real extractor hidden and then launches the installed
+ * app, so double-clicking the download never leaves a Bun terminal open.
+ *
+ * The wrapper is compiled with Bun's `--windows-hide-console` (GUI subsystem),
+ * so the installer itself allocates no console.
+ */
+async function wrapWindowsInstaller(channel: string): Promise<void> {
+  const buildDir = nodePath.join("build-win", `${channel}-win-x64`);
+  const innerExe = nodePath.join(buildDir, "Agetor-Setup.exe");
+  const archive = nodePath.join(buildDir, "Agetor-Setup.tar.zst");
+  const metadata = nodePath.join(buildDir, "Agetor-Setup.metadata.json");
+  for (const f of [innerExe, archive, metadata]) {
+    if (!existsSync(f)) {
+      console.error(`[build:win] missing ${f} — cannot wrap the installer`);
+      process.exit(1);
+    }
+  }
+
+  const stage = nodePath.join(buildDir, ".installer-gui-stage");
+  rmSync(stage, { recursive: true, force: true });
+  mkdirSync(nodePath.join(stage, ".installer"), { recursive: true });
+  copyFileSync(innerExe, nodePath.join(stage, ".installer", "Agetor-Setup-console.exe"));
+  copyFileSync(archive, nodePath.join(stage, ".installer", "Agetor-Setup.tar.zst"));
+  copyFileSync(metadata, nodePath.join(stage, ".installer", "Agetor-Setup.metadata.json"));
+
+  const version = ((await Bun.file("package.json").json()) as { version: string }).version;
+  const icon = nodePath.resolve("src/assets/agetor-icon.ico");
+  let code = await run([
+    "bun",
+    "build",
+    "--compile",
+    "--target=bun-windows-x64",
+    "--windows-hide-console",
+    `--windows-icon=${icon}`,
+    "--windows-title=Agetor",
+    `--windows-version=${version}.0`,
+    "--windows-description=Agetor installer",
+    "--outfile",
+    nodePath.join(stage, "Agetor-Setup.exe"),
+    "scripts/windows-installer-gui.ts",
+  ]);
+  if (code !== 0) process.exit(code);
+
+  const zipPath = nodePath.join(buildDir, "Agetor-Setup.zip");
+  rmSync(zipPath, { force: true });
+  code = await run(["tar", "-a", "-cf", zipPath, "-C", stage, "."]);
+  if (code !== 0) process.exit(code);
+
+  mkdirSync(ARTIFACTS_DIR, { recursive: true });
+  copyFileSync(zipPath, nodePath.join(ARTIFACTS_DIR, `${channel}-win-x64-Agetor-Setup.zip`));
+  rmSync(stage, { recursive: true, force: true });
+  console.log(`[build:win] wrapped installer → ${zipPath}`);
+}
+
 for (const step of [
   "vendor:tmux",
   "vendor:notifier",
@@ -68,6 +124,8 @@ if (code !== 0) process.exit(code);
 const channel = CANARY ? "canary" : "stable";
 code = await run(electrobunArgv("build", `--env=${channel}`));
 if (code !== 0) process.exit(code);
+
+await wrapWindowsInstaller(channel);
 
 // Electrobun's Windows artifacts are `${channel}-win-x64-Agetor-Setup.zip`
 // (the first-install download), `${channel}-win-x64-Agetor.tar.zst` (the
