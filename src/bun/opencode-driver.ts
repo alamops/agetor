@@ -71,7 +71,7 @@
  * mode: child events are ingested and settled, child permissions are answered
  * per mode (Auto: once; Ask/Plan: a card under this run), child questions raise
  * cards, and root events are ignored. It leaves when every background child
- * settled, on `dispose()` or `detach()`, after 24 h, or on the root's next
+ * settled, on `dispose()` or `detach()`, when the hub loses its server, or on the root's next
  * `session.execution.started` (it unsubscribes at once so the hub's wake path
  * takes that execution over). While lingering, open cards of children stay
  * answerable; cards of the root session close at settle. Leaving for the
@@ -97,7 +97,7 @@
  * finds no steer of ours left to deliver. When a child's stop can't be
  * confirmed (an interrupt failed or timed out), the task's `running` child rows
  * are parked `orphaned` (`deps.orphanChildrenOfTask`, K2), as they are when a
- * lingering handle loses its server or a linger gives up at its maximum duration;
+ * lingering handle loses its server;
  * a new turn parks just the adopted children the server lists as not executing
  * (`deps.orphanChild`), so the sync that follows settles them.
  * Only a child the server reports as interrupted is settled `interrupted`; one
@@ -319,8 +319,8 @@ export interface OpencodeDriverDeps {
   /**
    * Park the task's `running` OpenCode child rows `orphaned` (K2), so they stop holding the task and a
    * later sync against a server that answers settles or revives each one. Called when a lingering
-   * handle loses its server, when a Stop could not confirm its children stopped, when a linger gives
-   * up at its maximum duration with children unsettled.
+   * handle loses its server, when a Stop could not confirm its children stopped. A linger has no
+   * clock (P21, plan §7.8): nothing but a server or hub event, a Stop or a dispose ends it.
    */
   orphanChildrenOfTask(taskId: string): void;
   /**
@@ -470,16 +470,12 @@ const REPLY_ATTEMPTS = 3;
 const REPLY_FAILURES_MAX = 3;
 /** A failed catch-up while the turn is live is retried this many times, backing off from `catchRetryMs`. */
 const CATCHUP_RETRIES = 5;
-/** Lingering for background children gives up after this long. */
-const DEFAULT_LINGER_MAX_MS = 24 * 60 * 60_000;
-
 let timings = {
   /** Per-request HTTP budget of the main client; undefined: the client's default. */
   requestMs: undefined as number | undefined,
   /** How long `steer()` waits for the first prompt POST to return before giving up. */
   steerWaitMs: 20_000,
   catchRetryMs: 1000,
-  lingerMaxMs: DEFAULT_LINGER_MAX_MS,
   stopConfirmMs: DEFAULT_STOP_CONFIRM_MS,
   interruptTimeoutMs: DEFAULT_INTERRUPT_TIMEOUT_MS,
   livenessMs: DEFAULT_LIVENESS_MS,
@@ -722,7 +718,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
   let livenessUnknown = false;
   /** Settled root turn, still following background children (see the header). */
   let lingerOn = start.kind === "linger";
-  let lingerTimer: ReturnType<typeof setTimeout> | null = null;
   /** The hub gave up on the server: nothing to linger on. */
   let serverLost = false;
   let promptSent = false;
@@ -904,8 +899,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
   function leaveLinger(closeCards = true): void {
     if (!lingerOn) return;
     lingerOn = false;
-    if (lingerTimer) clearTimeout(lingerTimer);
-    lingerTimer = null;
     unsubscribeHub();
     if (closeCards) closeOpenCards(false);
     else {
@@ -923,16 +916,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
     }
   }
 
-  /** The linger reached its maximum duration: children still unsettled are left to a later sync (K2). */
-  function lingerExpired(): void {
-    lingerTimer = null;
-    if (!lingerOn) return;
-    let unsettled = false;
-    for (const st of children.values()) if (st.background && !st.settled) unsettled = true;
-    if (unsettled) orphanChildren();
-    leaveLinger();
-  }
-
   function settle(code: number): void {
     if (settled) return;
     settled = true;
@@ -942,8 +925,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
     const linger = shouldLinger();
     if (linger) {
       lingerOn = true;
-      lingerTimer = setTimeout(lingerExpired, timings.lingerMaxMs);
-      (lingerTimer as unknown as { unref?: () => void }).unref?.();
     } else {
       unsubscribeHub();
     }
@@ -2199,8 +2180,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
       if (!lingerOn) return;
       detached = true;
       lingerOn = false;
-      if (lingerTimer) clearTimeout(lingerTimer);
-      lingerTimer = null;
       unsubscribeHub();
       openPerms.clear();
       openForms.clear();
@@ -2335,8 +2314,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
           // The children this handle followed will be heard of no more: their rows must not stay `running` (K2).
           orphanChildren();
           lingerOn = false;
-          if (lingerTimer) clearTimeout(lingerTimer);
-          lingerTimer = null;
           subscription = null; // the hub already dropped us
           closeOpenCards(false);
           return;
@@ -2470,8 +2447,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
   }
 
   async function runLinger(s: Extract<StartSpec, { kind: "linger" }>): Promise<void> {
-    lingerTimer = setTimeout(lingerExpired, timings.lingerMaxMs);
-    (lingerTimer as unknown as { unref?: () => void }).unref?.();
     const ref = await connect();
     if (!ref || !client) return;
     const c = client;
@@ -2566,7 +2541,7 @@ export function attachOpencodeServerTurn(a: OpencodeServerAttachArgs): OpencodeS
  * possibly still running (the orchestrator calls it at boot for a held `server=agetor` task). `done`
  * resolves 0 at once. The handle then follows the task's open child rows exactly like a settled turn:
  * it syncs the task's running or orphaned child rows, re-raises their cards, ingests and settles
- * their events, and leaves when they have settled, on the root's next execution, on `dispose()` or after 24 h.
+ * their events, and leaves when they have settled, on the root's next execution, on `dispose()`, or when the hub loses its server. No clock ends it.
  */
 export function attachOpencodeServerLinger(a: OpencodeServerLingerArgs): OpencodeServerTurn {
   return createTurn(a, { kind: "linger", sessionId: a.sessionId });

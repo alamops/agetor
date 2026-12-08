@@ -1,7 +1,7 @@
 import { OPENCODE_CHILD_SOURCE_PREFIX, opencodeStoppedChildren, runs, subagents } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
 import { FX_USAGE_STATUS_PREFIX, type RunEvent, type RunEventStream, type Subagent, type SubagentEvent, type SubagentStatus } from "../shared/types.ts";
-import type { OpencodeSubagentNotice } from "./opencode-tmux.ts";
+import type { OpencodeSubagentNotice } from "./opencode-map-helpers.ts";
 import { exportOutcome, exportToEvents, runOpencodeExport, type OpencodeExport } from "./opencode-export.ts";
 import { createOpencodeEventMapper, type OpencodeMappedChunk } from "./opencode-events.ts";
 import { opencodeErrorMessage } from "./opencode-map-helpers.ts";

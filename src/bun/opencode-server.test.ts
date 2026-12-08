@@ -4,61 +4,11 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import path from "node:path";
 import { setupOpencodeServerSuite } from "./opencode-server-test-util.ts";
 
 // Split from direct-host tests (opencode-server-direct.test.ts) so CI runs both
-// host suites in parallel (~35 s + ~29 s instead of ~64 s serial).
-const { STUB_ROOT, useRealTmux, setEnv, waitFor, __forTest } = await setupOpencodeServerSuite("tmux");
-
-describe.skipIf(AGETOR_WINDOWS_SKIP)("bounded external calls (S8)", () => {
-  const dir = mkdtempSync(path.join(STUB_ROOT, "bounded-"));
-  const alivePid = (pid: number): boolean => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  afterEach(() => {
-    useRealTmux();
-    __forTest.restoreDefaults();
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a wedged tmux has-session is 'unknown' (never proof of death) and the client is killed", async () => {
-    const pidFile = path.join(dir, "has-session.pid");
-    const wrapper = path.join(dir, "tmux-hang");
-    writeFileSync(wrapper, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`);
-    chmodSync(wrapper, 0o755);
-    setEnv("AGETOR_TMUX_BIN", wrapper);
-    __forTest.setTmuxTimeoutMs(1_000);
-    const t0 = Date.now();
-    expect(await __forTest.tmuxHasSession("agetor-ocsrv-anything")).toBe("unknown");
-    expect(Date.now() - t0).toBeLessThan(5_000);
-    const pid = Number(readFileSync(pidFile, "utf8"));
-    await waitFor(() => !alivePid(pid));
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a wedged ps yields an empty table, so nothing is signalled", async () => {
-    const pidFile = path.join(dir, "ps.pid");
-    const wrapper = path.join(dir, "ps-hang");
-    writeFileSync(wrapper, `#!/bin/sh\necho $$ > "${pidFile}"\nexec sleep 30\n`);
-    chmodSync(wrapper, 0o755);
-    __forTest.setPsBin(wrapper);
-    __forTest.setTmuxTimeoutMs(1_000); // room for the wrapper to start on a loaded machine
-    const t0 = Date.now();
-    expect((await __forTest.processTable()).size).toBe(0);
-    expect(Date.now() - t0).toBeLessThan(5_000);
-    await waitFor(() => !alivePid(Number(readFileSync(pidFile, "utf8"))));
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a healthy ps still lists processes", async () => {
-    const table = await __forTest.processTable();
-    expect(table.get(process.pid)).toBe(process.ppid);
-  });
-});
+// host suites in parallel.
+const { __forTest } = await setupOpencodeServerSuite("host");
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("the health probe reads a capped body (S13)", () => {
   afterEach(() => {
