@@ -38,8 +38,26 @@ describe("a release build ships the Companion dark", () => {
     const dev = await bundle("src/bun/remote/gateway.ts", {}, "gateway-dev.js");
     const devText = await Bun.file(dev).text();
     expect(devText.includes(COMPANION_MARKER)).toBe(true);
-    expect(RELEASE_FORBIDDEN_STRINGS.every((s) => devText.includes(s))).toBe(true); // proves the check can fail
+    // Proves the check can fail. The gateway holds only the Companion's seams; the two dictation seams live in their own modules (next test).
+    const companionSeams = RELEASE_FORBIDDEN_STRINGS.filter((s) => !s.startsWith("AGETOR_DICTATION_"));
+    expect(companionSeams.length).toBeGreaterThan(0);
+    expect(companionSeams.every((s) => devText.includes(s))).toBe(true);
   }, 120_000);
+
+  test("the dictation seams are folded out of a release bundle of their modules and present in a development one", async () => {
+    const seams = RELEASE_FORBIDDEN_STRINGS.filter((s) => s.startsWith("AGETOR_DICTATION_"));
+    expect(seams).toEqual(["AGETOR_DICTATION_BIN", "AGETOR_DICTATION_MODEL_BASE"]);
+    for (const [entry, seam] of [
+      ["src/bun/dictation/helper.ts", "AGETOR_DICTATION_BIN"],
+      ["src/bun/dictation/models.ts", "AGETOR_DICTATION_MODEL_BASE"],
+    ] as const) {
+      const name = entry.split("/").pop()!.replace(".ts", "");
+      const dark = await Bun.file(await bundle(entry, { AGETOR_RELEASE_BUILD: "1" }, `${name}-dark.js`)).text();
+      for (const s of seams) expect(dark.includes(s), `${entry} release bundle holds ${s}`).toBe(false);
+      const dev = await Bun.file(await bundle(entry, {}, `${name}-dev.js`)).text();
+      expect(dev.includes(seam), `${entry} development bundle holds ${seam}`).toBe(true);
+    }
+  }, 180_000);
 
   test("running the dark bundle with every seam env var set: the gateway never starts, no relay, no fake helper", async () => {
     const dark = await bundle("src/bun/remote/gateway.ts", { AGETOR_RELEASE_BUILD: "1" }, "gateway-dark2.js");

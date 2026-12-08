@@ -11,9 +11,11 @@ import {
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createServer, type Server } from "node:http";
 import { fileURLToPath } from "node:url";
 import { test as base } from "@playwright/test";
 import { E2E_BASE_URL, E2E_VITE_PORT, assertBrowserSafePort, e2eIntEnv } from "../playwright.config";
+import { DICTATION_MODELS } from "../src/shared/dictation.ts";
 
 export { expect } from "@playwright/test";
 export type { APIRequestContext, Locator, Page } from "@playwright/test";
@@ -58,6 +60,22 @@ export interface E2EBackend {
    *  import-export.md). Not created up front — the server creates it on the
    *  first save, exactly like a missing `~/Downloads`. */
   downloadsDir: string;
+  /** The voice-dictation test seams of this backend (docs/plans/agetor-whisper.md TT4). The backend runs the
+   *  stub helper `e2e/dictation-stub-helper.ts` (`AGETOR_DICTATION_BIN`) and downloads speech models from
+   *  `modelBase` (`AGETOR_DICTATION_MODEL_BASE`), where the `fakeHuggingFace` fixture plays Hugging Face. */
+  dictation: {
+    /** Folder holding the helper wrapper, its dummy voice-activity file, `ctl.json` and `requests.jsonl`. */
+    binDir: string;
+    /** The stub helper's per-request control file (see `e2e/dictation-stub-helper.ts`). Absent = defaults. */
+    ctlFile: string;
+    /** One JSON line per request the helper received (see `e2e/dictation-stub-helper.ts`). */
+    logFile: string;
+    /** `<dataDir>/dictation/models`, where the backend keeps downloaded models. */
+    modelsDir: string;
+    /** Where this backend downloads models from, and the port the `fakeHuggingFace` fixture listens on. */
+    modelBase: string;
+    modelPort: number;
+  };
 }
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
@@ -75,6 +93,10 @@ const REPO_ROOT = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..
 const E2E_PORT_OFFSET = e2eIntEnv("AGETOR_E2E_PORT_OFFSET", 0, 0, 60_000);
 
 const BASE_API_PORT = 4600 + E2E_PORT_OFFSET;
+
+/** A backend's fake Hugging Face (voice-dictation model downloads) listens on its API port plus this: 5100+
+ *  for the worker backends, 5200+ for `freshBackend`. */
+const DICTATION_MODEL_PORT_OFFSET = 500;
 
 // Overridable so a slow/loaded machine (many concurrent worker backends
 // booting at once) can widen the budget without editing source — mirrors the
@@ -350,6 +372,28 @@ function writeAntigravityStubBin(dataDir: string): string {
   return binPath;
 }
 
+/**
+ * The voice-dictation helper stand-in (docs/plans/agetor-whisper.md TT4). The backend refuses a helper
+ * without a `silero-vad.bin` beside it, and the stub itself lives in the repo (`e2e/dictation-stub-helper.ts`,
+ * which cannot have a voice-activity file next to it), so the data folder gets a two-line `agetor-dictation`
+ * wrapper plus a dummy VAD file; the stub's own control and log files live there too, so teardown removes
+ * them with the data folder. Always on, like the fx stub: the backend then reports the helper as present, and
+ * no model is downloaded or loaded until a spec asks (the stub does not read a model).
+ */
+function writeDictationStubBin(dataDir: string): { bin: string; dir: string } {
+  const dir = path.join(dataDir, "dictation-stub-bin");
+  mkdirSync(dir, { recursive: true });
+  const bin = path.join(dir, "agetor-dictation");
+  const stub = path.join(REPO_ROOT, "e2e", "dictation-stub-helper.ts");
+  writeFileSync(
+    bin,
+    ["#!/bin/sh", 'AGETOR_E2E_DICTATION_DIR="$(cd "$(dirname "$0")" && pwd)"', "export AGETOR_E2E_DICTATION_DIR", `exec bun "${stub}" "$@"`, ""].join("\n"),
+  );
+  chmodSync(bin, 0o755);
+  writeFileSync(path.join(dir, "silero-vad.bin"), "e2e voice-activity placeholder\n");
+  return { bin, dir };
+}
+
 function writeCopilotStubBin(dataDir: string): string {
   const binDir = path.join(dataDir, "copilot-stub-bin");
   mkdirSync(binDir, { recursive: true });
@@ -552,6 +596,10 @@ async function provisionBackend(
   const missingCopilotBinPath = path.join(dataDir, "not-installed", "copilot");
   const missingAntigravityBinPath = path.join(dataDir, "not-installed", "agy");
   const antigravityStubBinPath = writeAntigravityStubBin(dataDir);
+  const dictationStub = writeDictationStubBin(dataDir);
+  // The fake Hugging Face (`fakeHuggingFace` below) listens here, one port per backend, disjoint from every
+  // other range (API 4600+, fresh API 4700+, GitHub stubs 4800+/4900+) and from macOS's own 5000 and 7000.
+  const dictationModelPort = apiPort + DICTATION_MODEL_PORT_OFFSET;
   // Backs the `/refs/pick` test seam (src/bun/server.ts) — a spec plants
   // files here, then clicks the picker's Files/Folder button, and the
   // headless backend returns them instead of opening a native panel that
@@ -719,6 +767,11 @@ async function provisionBackend(
       // shells out to `gh auth token` on the dev machine (which could hang,
       // fail, or leak a real token into a test run).
       GITHUB_TOKEN: "e2e-github-token",
+      // Voice dictation (docs/plans/agetor-whisper.md §4.6, testing-seams.md): the stub helper and a model
+      // download base on this machine. Both seams are honored only because AGETOR_E2E_HARNESS_SEAMS=1
+      // above and the backend is not a release build. Inert until something presses a mic.
+      AGETOR_DICTATION_BIN: dictationStub.bin,
+      AGETOR_DICTATION_MODEL_BASE: `http://127.0.0.1:${dictationModelPort}`,
       // Spec-supplied overrides/additions (see `extraEnv`'s doc above) —
       // spread last so they can override any of the defaults above too.
       ...extraEnv,
@@ -807,6 +860,14 @@ async function provisionBackend(
     fakePickDir,
     plantPicks,
     downloadsDir,
+    dictation: {
+      binDir: dictationStub.dir,
+      ctlFile: path.join(dictationStub.dir, "ctl.json"),
+      logFile: path.join(dictationStub.dir, "requests.jsonl"),
+      modelsDir: path.join(dataDir, "dictation", "models"),
+      modelBase: `http://127.0.0.1:${dictationModelPort}`,
+      modelPort: dictationModelPort,
+    },
   };
 
   await use(backend);
@@ -843,10 +904,152 @@ const FRESH_BASE_API_PORT = 4700 + E2E_PORT_OFFSET;
 const GITHUB_STUB_BASE_PORT = 4800 + E2E_PORT_OFFSET;
 const FRESH_GITHUB_STUB_BASE_PORT = 4900 + E2E_PORT_OFFSET;
 
+/** One request the fake Hugging Face answered. */
+export interface FakeHuggingFaceRequest {
+  /** The catalog file name asked for (`ggml-small-q5_1.bin`). */
+  file: string;
+  /** The `Range` header, if the downloader sent one (a resume). */
+  range: string | null;
+  /** How the fake answered: 200 whole file, 206 from the range, 404 for a name that is not in the catalog. */
+  status: number;
+}
+
+/**
+ * A local server that plays Hugging Face for the voice-dictation model download (docs/plans/agetor-whisper.md
+ * TT4). `GET /<catalog file name>` answers that model's exact byte count of zeros (the downloader checks the
+ * size and the stub helper's `verify` accepts any content), with `Range` support so a resume works. Nothing
+ * is held in memory: the body is a 1 MiB buffer written over and over.
+ *
+ * `holdAfter(bytes)` makes the NEXT response trickle (one MiB per 300 ms) up to that many bytes and then wait for
+ * `release()`, so a spec can look at a download in progress (the progress bar, the Cancel button) before letting
+ * it finish. The downloader gives up after 30 s without a byte, so hold only while asserting.
+ */
+export interface FakeHuggingFace {
+  readonly base: string;
+  readonly requests: readonly FakeHuggingFaceRequest[];
+  /** The next response sends only this many bytes of its body, then waits for `release()`. */
+  holdAfter(bytes: number): void;
+  /** Lets every held response continue. */
+  release(): void;
+  close(): Promise<void>;
+}
+
+const FAKE_HF_CHUNK = Buffer.alloc(1024 * 1024);
+
+export async function startFakeHuggingFace(port: number): Promise<FakeHuggingFace> {
+  const requests: FakeHuggingFaceRequest[] = [];
+  /** The hold for the next response, and every hold made so far (`release()` lets all of them go). */
+  let nextHold: { bytes: number; gate: Promise<void> } | null = null;
+  const releases: Array<() => void> = [];
+  const sockets = new Set<import("node:net").Socket>();
+
+  const server: Server = createServer((req, res) => {
+    const file = decodeURIComponent((req.url ?? "").split("?")[0]!.replace(/^\//, ""));
+    const model = DICTATION_MODELS.find((m) => m.file === file);
+    const range = typeof req.headers.range === "string" ? req.headers.range : null;
+    if (req.method !== "GET" || !model) {
+      requests.push({ file, range, status: 404 });
+      res.writeHead(404).end();
+      return;
+    }
+    const total = model.bytes;
+    const match = range ? /^bytes=(\d+)-$/.exec(range) : null;
+    const start = match ? Number(match[1]) : 0;
+    const partial = match !== null && start < total;
+    requests.push({ file, range, status: partial ? 206 : 200 });
+    if (match && start >= total) {
+      res.writeHead(416, { "Content-Range": `bytes */${total}` }).end();
+      return;
+    }
+    res.writeHead(partial ? 206 : 200, {
+      "Content-Type": "application/octet-stream",
+      "Content-Length": String(total - start),
+      "Accept-Ranges": "bytes",
+      ...(partial ? { "Content-Range": `bytes ${start}-${total - 1}/${total}` } : {}),
+    });
+    const hold = nextHold;
+    nextHold = null;
+    let sent = 0;
+    let closed = false;
+    res.on("close", () => {
+      closed = true;
+    });
+    const pump = async (): Promise<void> => {
+      const remaining = total - start;
+      let waited = hold === null;
+      while (sent < remaining && !closed) {
+        if (!waited && sent >= hold!.bytes) {
+          waited = true;
+          await hold!.gate;
+          continue;
+        }
+        const limit = !waited ? Math.min(hold!.bytes, remaining) : remaining;
+        const n = Math.min(FAKE_HF_CHUNK.length, limit - sent);
+        if (!res.write(n === FAKE_HF_CHUNK.length ? FAKE_HF_CHUNK : FAKE_HF_CHUNK.subarray(0, n))) {
+          await new Promise<void>((resolve) => {
+            const done = (): void => {
+              res.off("drain", done);
+              res.off("close", done);
+              resolve();
+            };
+            res.on("drain", done);
+            res.on("close", done);
+          });
+        }
+        sent += n;
+        // Before a hold the body trickles, so the core's progress events (at most 4 a second, sent only when a
+        // chunk arrives) keep coming and the last one is close to the held byte count.
+        if (!waited) await new Promise<void>((resolve) => setTimeout(resolve, 300));
+      }
+      if (!closed) res.end();
+    };
+    void pump().catch(() => res.destroy());
+  });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, "127.0.0.1", resolve);
+  });
+  return {
+    base: `http://127.0.0.1:${port}`,
+    requests,
+    holdAfter(bytes) {
+      let release: () => void = () => {};
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      releases.push(release);
+      nextHold = { bytes, gate };
+    },
+    release() {
+      for (const release of releases.splice(0)) release();
+    },
+    async close() {
+      for (const release of releases.splice(0)) release();
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
 export const test = base.extend<
-  { freshBackend: E2EBackend; backendEnv: Record<string, string> },
+  { freshBackend: E2EBackend; backendEnv: Record<string, string>; fakeHuggingFace: FakeHuggingFace },
   { backend: E2EBackend }
 >({
+  // Test-scoped: a fake Hugging Face on the worker backend's model port, for the voice-dictation download
+  // flow (e2e/dictation.spec.ts). Nothing listens there unless a spec asks for this fixture.
+  fakeHuggingFace: async ({ backend }, use) => {
+    const hf = await startFakeHuggingFace(backend.dictation.modelPort);
+    try {
+      await use(hf);
+    } finally {
+      await hf.close();
+    }
+  },
+
   backend: [
     async ({}, use, workerInfo) => {
       // `parallelIndex` is the stable 0..(workers-1) slot this worker

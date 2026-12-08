@@ -34,7 +34,7 @@
     "test": "bun test",
     "test:fast": "bun scripts/test-ci.ts",
     "test:remote-protocol": "cd packages/remote-protocol && bun test",
-    "test:scripts": "bun test ./scripts/build-keyhelper.test.ts ./scripts/verify-release.test.ts ./scripts/test-ci.test.ts"
+    "test:scripts": "bun test ./scripts/build-keyhelper.test.ts ./scripts/build-dictation.test.ts ./scripts/patch-dictation-plist.test.ts ./scripts/verify-release.test.ts ./scripts/test-ci.test.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",
