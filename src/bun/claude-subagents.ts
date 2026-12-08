@@ -25,7 +25,7 @@
  * session JSONL — this covers BOTH workflow containers AND ordinary
  * async/background subagent rows (`scanLineForTaskNotification` below; live
  * dispatch of the same notification via claude-tmux's `fireBackgroundTaskSettled`
- * is one-shot and never re-dispatched on reattach, so once the tmux tailer is
+ * is one-shot and never re-dispatched on reattach, so once the session tailer is
  * gone this scan is the only restart-safe path left for an async agent); (3)
  * this module's own scan of the MAIN session JSONL for a `tool_result` block
  * whose `tool_use_id` matches a tracked subagent's `toolUseId`
@@ -112,7 +112,7 @@
  * needs no code here, the row PK *is* the notification's `<task-id>`);
  * (2) this module's own main-JSONL scan matching that same notification — the
  * restart-safe backstop, since boot reconciliation arms only the watcher and no
- * tmux tailer; (3) the generic orphan paths. Agent rows settle on their own
+ * session tailer; (3) the generic orphan paths. Agent rows settle on their own
  * end_turn idle, on a `journal.jsonl` `result` receipt (the harness receipt is
  * immune to the terminal-line flush loss that concurrent agents can hit — a
  * workflow runs up to ~10 at once), or by CASCADE when their container settles.
