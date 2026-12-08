@@ -20,6 +20,13 @@ using System.Windows.Forms;
 
 internal static class Installer
 {
+    // The extractor prints its progress (and the exact failing path) to stdout.
+    // Keep a bounded copy so a failure can report the real cause instead of
+    // "exited with code 1" (a security product's AccessDenied used to vanish).
+    private static readonly StringBuilder installerOutput = new StringBuilder();
+    private static readonly object outputLock = new object();
+    private const int MaxOutputChars = 1024 * 1024;
+
     [STAThread]
     private static void Main()
     {
@@ -29,7 +36,7 @@ internal static class Installer
         }
         catch (Exception ex)
         {
-            Fail("The installer failed:\n" + ex.Message);
+            Fail("The installer failed:\n" + ex.Message, CapturedOutput());
         }
     }
 
@@ -62,7 +69,9 @@ internal static class Installer
             return;
         }
 
+        string local = LocalAppData();
         string work = Path.Combine(Path.GetTempPath(), "agetor-setup-" + Guid.NewGuid().ToString("N"));
+        int exitCode = 0;
         try
         {
             Directory.CreateDirectory(Path.Combine(work, ".installer"));
@@ -94,16 +103,12 @@ internal static class Installer
                     Fail("Could not start the installer.");
                     return;
                 }
-                proc.OutputDataReceived += delegate { };
-                proc.ErrorDataReceived += delegate { };
+                proc.OutputDataReceived += CaptureOutput;
+                proc.ErrorDataReceived += CaptureOutput;
                 proc.BeginOutputReadLine();
                 proc.BeginErrorReadLine();
                 proc.WaitForExit();
-                if (proc.ExitCode != 0)
-                {
-                    Fail("The installer exited with code " + proc.ExitCode + ".");
-                    return;
-                }
+                exitCode = proc.ExitCode;
             }
         }
         finally
@@ -111,15 +116,23 @@ internal static class Installer
             try { Directory.Delete(work, true); } catch { }
         }
 
-        string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-        if (string.IsNullOrEmpty(local))
-            local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (string.IsNullOrEmpty(local))
-            local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "Local");
-        string launcher = Path.Combine(local, identifier, channel, "app", "bin", "launcher.exe");
-        if (!File.Exists(launcher))
+        if (exitCode != 0)
         {
-            Fail("Agetor installed, but the launcher was not found at:\n" + launcher);
+            FailInstaller(exitCode, local, identifier, channel);
+            return;
+        }
+
+        string appRoot = Path.Combine(local, identifier, channel, "app");
+        string launcher = Path.Combine(appRoot, "bin", "launcher.exe");
+        string appIndex = Path.Combine(appRoot, "Resources", "app", "bun", "index.js");
+        if (!File.Exists(launcher) || !File.Exists(appIndex))
+        {
+            Fail(
+                "Agetor installed, but its app bundle is incomplete:\n"
+                + (!File.Exists(launcher) ? launcher : appIndex)
+                + "\n\nA security product (antivirus/EDR) may have quarantined the app files."
+                + " Add this folder to its exceptions, then run the installer again:\n"
+                + Path.Combine(local, identifier, channel));
             return;
         }
         // Test seam: lets CI verify the install without opening a window.
@@ -149,12 +162,77 @@ internal static class Installer
         return found.Success ? found.Groups[1].Value : "";
     }
 
+    private static void CaptureOutput(object sender, DataReceivedEventArgs e)
+    {
+        if (e.Data == null) return;
+        lock (outputLock)
+        {
+            if (installerOutput.Length < MaxOutputChars) installerOutput.AppendLine(e.Data);
+        }
+    }
+
+    private static string CapturedOutput()
+    {
+        lock (outputLock) { return installerOutput.ToString(); }
+    }
+
+    private static string LocalAppData()
+    {
+        string local = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        if (string.IsNullOrEmpty(local))
+            local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (string.IsNullOrEmpty(local))
+            local = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "AppData", "Local");
+        return local;
+    }
+
+    // A failure from the extractor. Its output names the exact file it could
+    // not create; an AccessDenied there is almost always antivirus/EDR (for
+    // example Bitdefender's Advanced Threat Defense quarantining the app's JS),
+    // so point the user at the folder to exclude instead of a bare exit code.
+    private static void FailInstaller(int code, string local, string identifier, string channel)
+    {
+        string root = Path.Combine(local, identifier, channel);
+        string output = CapturedOutput();
+        string message;
+        Match denied = Regex.Match(output, @"Failed to create file '([^']+)': error\.AccessDenied");
+        if (denied.Success || output.IndexOf("AccessDenied", StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            string file = denied.Success ? denied.Groups[1].Value : "the Agetor app files";
+            message =
+                "A security product (antivirus/EDR) blocked the installer from writing:\n"
+                + file
+                + "\n\nAdd this folder to its exceptions, then run the installer again:\n"
+                + root;
+        }
+        else
+        {
+            message = "The installer exited with code " + code.ToString() + ".";
+            string tail = Tail(output, 1400);
+            if (tail.Length > 0) message += "\n\n" + tail;
+        }
+        Fail(message, output);
+    }
+
+    private static string Tail(string text, int max)
+    {
+        if (text.Length <= max) return text;
+        return "..." + text.Substring(text.Length - max);
+    }
+
     private static void Fail(string message)
+    {
+        Fail(message, "");
+    }
+
+    private static void Fail(string message, string details)
     {
         try
         {
             string log = Path.Combine(Path.GetTempPath(), "agetor-setup-error-" + DateTime.Now.Ticks + ".log");
-            File.WriteAllText(log, message);
+            string body = message;
+            if (!string.IsNullOrEmpty(details)) body += "\n\n--- extractor output ---\n" + details;
+            File.WriteAllText(log, body, Encoding.UTF8);
             MessageBox.Show(message + "\n\nDetails: " + log, "Agetor setup", MessageBoxButtons.OK, MessageBoxIcon.Error);
         }
         catch { }
