@@ -20,7 +20,7 @@ import {
   type AdaptiveDeathWatchHandle,
 } from "./session-liveness.ts";
 import { isControlSessionAlive, subscribeSessionGone } from "./tmux-control.ts";
-import { FX_USAGE_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } from "../shared/types.ts";
+import { SESSION_DIED_STATUS_PREFIX } from "../shared/types.ts";
 import {
   DEATH_JSONL_QUIET_MS,
   DEATH_MISS_THRESHOLD,
@@ -34,6 +34,13 @@ import {
 } from "./claude-tmux.ts";
 import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { openReadNoFollow, readTextNoFollow } from "./no-follow.ts";
+import {
+  createCursorMapCtx,
+  flushCursorThinking,
+  mapCursorEvent,
+  type CursorEvent,
+  type CursorMapCtx,
+} from "./cursor-events.ts";
 
 /**
  * Driver that hosts a single `cursor-agent -p` turn inside a per-task tmux
@@ -110,275 +117,13 @@ export function readCursorExitCode(runId: string): number | null {
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * Event mapping (cursor `stream-json` event → agetor RunEvent chunks).
+ * Event mapping lives in `cursor-events.ts` (T40). Re-exported here for the importers
+ * that still read it from this file (`agents.ts`, `cursor-tmux.test.ts`) until T70
+ * deletes the tmux driver.
  * ────────────────────────────────────────────────────────────────────────── */
 
-interface CursorMessageBlock {
-  type?: string;
-  text?: string;
-  [k: string]: unknown;
-}
-interface CursorEvent {
-  type?: string;
-  subtype?: string;
-  session_id?: string;
-  call_id?: string;
-  tool_call?: unknown;
-  message?: { content?: CursorMessageBlock[]; [k: string]: unknown };
-  is_error?: boolean;
-  result?: string;
-  /** `thinking/delta` fragment. */
-  text?: unknown;
-  /** `result` token counts (cursor-agent 2026.10.x). */
-  usage?: unknown;
-  [k: string]: unknown;
-}
-
-/** Per-run mapper state threaded into `mapCursorEvent`. Holds the open
- *  `thinking` block: cursor streams reasoning as many `thinking/delta`
- *  fragments, which are coalesced into ONE `thinking` chunk per block rather
- *  than one transcript row per fragment. `firstLineIndex` (the block's first
- *  delta line) keys the flushed chunk, so a reattach replay from offset 0 —
- *  which rebuilds the ctx and re-walks the same lines — derives the same
- *  `line_uuid`. */
-export interface CursorMapCtx {
-  thinking: { firstLineIndex: number; text: string } | null;
-}
-
-export function createCursorMapCtx(): CursorMapCtx {
-  return { thinking: null };
-}
-
-/** Emit the open thinking block (if any) and close it. Called when the block
- *  completes, when any other event type arrives mid-block (before that
- *  event's own chunks, so wire order holds), and when the turn settles with a
- *  block still open. A whitespace-only block emits nothing. */
-export function flushCursorThinking(ctx: CursorMapCtx, onChunk: ChunkHandler): void {
-  const block = ctx.thinking;
-  if (!block) return;
-  ctx.thinking = null;
-  if (block.text.trim()) onChunk("thinking", block.text, `cursor:thinking:${block.firstLineIndex}`);
-}
-
-/** The `result.usage` fields cursor-agent reports, mirrored onto the shared
- *  usage sentinel's `turn` body. */
-const CURSOR_USAGE_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"] as const;
-
-function isPlainObject(v: unknown): v is Record<string, unknown> {
-  return !!v && typeof v === "object" && !Array.isArray(v);
-}
-
-/** Result of mapping one event line. `done` is set when the event terminates
- *  the turn (`result` → 0 on success, 1 on `is_error`). `sessionId` is set on
- *  the first event that carries one (typically `system/init`, but cursor
- *  stamps `session_id` on every event, so any line can supply it).
- *  `assistantTextEmitted` is set (to `true`) only by the `assistant` case
- *  when it actually streamed non-empty text — callers fold this into their
- *  per-run "did we already narrate this turn" state and pass it back in on
- *  the next call as `priorAssistantText` (see `mapCursorEvent`'s `result`
- *  case). */
-export interface CursorMapResult {
-  done?: number;
-  sessionId?: string;
-  assistantTextEmitted?: true;
-}
-
-/** Sibling keys cursor-agent puts next to the tool key inside the inner
- *  `tool_call` payload — never the tool's name. */
-const CURSOR_TOOL_CALL_BOOKKEEPING_KEYS = new Set([
-  "hookAdditionalContexts",
-  "toolCallId",
-  "startedAtMs",
-  "completedAtMs",
-]);
-
-/** Best-effort tool name for generic rendering — the `tool_call` envelope's
- *  inner `tool_call` payload shape is explicitly unstable (plan §2). In
- *  order: the first key ending in `ToolCall` (cursor-agent's live shape,
- *  `{globToolCall: {...}, hookAdditionalContexts, toolCallId, startedAtMs}`,
- *  whatever the key order), then a string-valued `name` / `tool` /
- *  `tool_name` field (so `{name: "shellToolCall", args}` doesn't render the
- *  literal "name"), then the first key that isn't a bookkeeping sibling,
- *  then `"tool_call"`. The orchestrator's `detectCursorPlan` relies on this
- *  resolving `createPlanToolCall`. */
-function bestEffortToolName(toolCall: unknown): string {
-  if (isPlainObject(toolCall)) {
-    const keys = Object.keys(toolCall);
-    const toolKey = keys.find((k) => k.endsWith("ToolCall"));
-    if (toolKey) return toolKey;
-    for (const field of ["name", "tool", "tool_name"]) {
-      const value = toolCall[field];
-      if (typeof value === "string" && value.length > 0) return value;
-    }
-    const firstKey = keys.find((k) => !CURSOR_TOOL_CALL_BOOKKEEPING_KEYS.has(k));
-    if (firstKey) return firstKey;
-  }
-  return "tool_call";
-}
-
-/** Concatenate an assistant message's text content blocks. Cursor's assistant
- *  event carries the FULL message content (not deltas — see plan §2, we
- *  deliberately don't pass `--stream-partial-output`), so this is simply a
- *  join of every `type: "text"` block. */
-function assistantText(message: CursorEvent["message"]): string {
-  const blocks = Array.isArray(message?.content) ? message!.content! : [];
-  return blocks
-    .filter((b) => b?.type === "text" && typeof b.text === "string")
-    .map((b) => b.text as string)
-    .join("");
-}
-
-/**
- * Map a single parsed cursor `stream-json` event to zero or more chunks.
- * `lineIndex` is the 0-based index of this NDJSON line within the per-run
- * log — used (rather than a monotonic in-memory counter) so the derived
- * `line_uuid` is stable across a reattach replay that re-reads the log from
- * offset 0 (plan §3.6/§4 T3 point 4).
- *
- * `priorAssistantText` is whether an earlier line in THIS turn already
- * streamed assistant text (threaded in by the caller the same way
- * `lineIndex` is — `mapCursorEvent` itself is stateless/pure, so it can't
- * remember prior calls on its own). It's only consulted by the `result`
- * case: cursor's `assistant` event and `result` event both carry the same
- * final answer on a normal turn, so the `result` text is suppressed when
- * `priorAssistantText` is true, and only rendered as a fallback for the
- * pure-tool-call turns whose narration shows up nowhere else. Defaults to
- * `false` so callers that don't care (most tests) don't have to pass it.
- *
- * `ctx` carries the per-run thinking accumulator (see `CursorMapCtx`). With
- * it, `thinking/delta` fragments coalesce into one `thinking` chunk per
- * block, flushed on `thinking/completed` or by the next non-thinking event
- * (before that event's own chunks). Without it every delta is emitted as its
- * own one-fragment block and `thinking/completed` emits nothing — callers
- * that map isolated lines keep working.
- *
- * line_uuid scheme:
- *   - `tool_call:<call_id>:<subtype>` for `tool_call` events — the subtype
- *     suffix keeps `started` and `completed` (same call_id) from colliding
- *     under the `(run_id, line_uuid)` unique index.
- *   - `cursor:thinking:<firstLineIndex>` for a thinking block (the line of
- *     its first delta).
- *   - `cursor:usage:<lineIndex>` for the `result.usage` sentinel.
- *   - `cursor:<lineIndex>` for everything else.
- */
-export function mapCursorEvent(
-  evt: CursorEvent,
-  onChunk: ChunkHandler,
-  lineIndex: number,
-  priorAssistantText: boolean = false,
-  ctx?: CursorMapCtx,
-): CursorMapResult {
-  const type = evt.type ?? "";
-  const sessionId = typeof evt.session_id === "string" ? evt.session_id : undefined;
-
-  if (type === "thinking") {
-    const subtype = evt.subtype ?? "";
-    if (subtype === "delta") {
-      const text = typeof evt.text === "string" ? evt.text : "";
-      if (!ctx) {
-        if (text.trim()) onChunk("thinking", text, `cursor:thinking:${lineIndex}`);
-      } else if (ctx.thinking) {
-        ctx.thinking.text += text;
-      } else {
-        ctx.thinking = { firstLineIndex: lineIndex, text };
-      }
-    } else if (subtype === "completed" && ctx) {
-      flushCursorThinking(ctx, onChunk);
-    }
-    // Any other thinking subtype: silent forward-compat, block left as is.
-    return { sessionId };
-  }
-  // Any other event closes an open block first, so the reasoning lands
-  // ahead of whatever this event renders.
-  if (ctx) flushCursorThinking(ctx, onChunk);
-
-  switch (type) {
-    case "system": {
-      // `subtype: "init"` carries the session_id (the analog of codex's
-      // thread.started) — no visible chunk, mirroring codex's silent
-      // handling of its own session-establishing event.
-      return { sessionId };
-    }
-
-    case "user":
-      // Our own prompt echoed back by cursor-agent — not new content.
-      // Mirrors codex's treatment of synthetic/echoed input (silent).
-      return { sessionId };
-
-    case "assistant": {
-      const text = assistantText(evt.message);
-      if (text) {
-        onChunk("assistant", text, `cursor:${lineIndex}`);
-        return { sessionId, assistantTextEmitted: true };
-      }
-      return { sessionId };
-    }
-
-    case "tool_call": {
-      const callId = typeof evt.call_id === "string" ? evt.call_id : `line${lineIndex}`;
-      const subtype = evt.subtype ?? "";
-      const key = `tool_call:${callId}:${subtype}`;
-      const name = bestEffortToolName(evt.tool_call);
-      if (subtype === "started") {
-        onChunk("tool_use", JSON.stringify({
-          id: callId,
-          name,
-          input: evt.tool_call ?? {},
-          serverSide: false,
-        }), key);
-      } else if (subtype === "completed") {
-        onChunk("tool_result", JSON.stringify({
-          toolUseId: callId,
-          content: evt.tool_call ?? {},
-          isError: false,
-        }), key);
-      } else {
-        // Unknown subtype: forward-compat generic rendering rather than
-        // silently dropping it.
-        onChunk("tool_use", JSON.stringify({
-          id: callId,
-          name,
-          input: evt.tool_call ?? {},
-          serverSide: false,
-        }), key);
-      }
-      return { sessionId };
-    }
-
-    case "result": {
-      const isError = evt.is_error === true;
-      // `result` is the authoritative final text — only emit it as an
-      // assistant chunk when the turn produced no assistant text of its own
-      // (some turns are pure tool-call sequences whose narration only shows
-      // up here). Guarded by `priorAssistantText` — cursor's `assistant`
-      // event and `result` event carry the SAME final answer on a normal
-      // turn, so emitting both would double-render it.
-      if (!priorAssistantText && typeof evt.result === "string" && evt.result.length > 0) {
-        onChunk("assistant", evt.result, `cursor:${lineIndex}`);
-      }
-      // Token counts ride the shared usage sentinel (`{turn: {...}}`, the
-      // same body fx's prompt result uses), emitted here — before the caller
-      // acts on `done` — so it's persisted on this run and feeds the run-row
-      // usage chip. Finite numbers only; nothing when none survive.
-      if (isPlainObject(evt.usage)) {
-        const turn: Record<string, number> = {};
-        for (const field of CURSOR_USAGE_FIELDS) {
-          const value = evt.usage[field];
-          if (typeof value === "number" && Number.isFinite(value)) turn[field] = value;
-        }
-        if (Object.keys(turn).length > 0) {
-          onChunk("status", FX_USAGE_STATUS_PREFIX + JSON.stringify({ turn }), `cursor:usage:${lineIndex}`);
-        }
-      }
-      return { sessionId, done: isError ? 1 : 0 };
-    }
-
-    default:
-      // Unknown top-level event types: silent forward-compat, mirroring
-      // codex's default case.
-      return { sessionId };
-  }
-}
+export { createCursorMapCtx, flushCursorThinking, mapCursorEvent } from "./cursor-events.ts";
+export type { CursorMapCtx, CursorMapResult } from "./cursor-events.ts";
 
 /* ────────────────────────────────────────────────────────────────────────── *
  * Session state + tailer.

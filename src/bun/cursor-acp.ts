@@ -1,8 +1,11 @@
 /**
- * Cursor via `cursor-agent acp`: one piped child per turn, NDJSON JSON-RPC
- * on stdio. `cursor/ask_question` blocks on the same ask card Claude uses.
- * There is no mid-turn reattach — a restart rebuilds open rows from
- * `cursor_asks` and the next user message carries the answer.
+ * Cursor via `cursor-agent acp`: one `cursor-agent acp` child per turn, NDJSON
+ * JSON-RPC on stdio. `cursor/ask_question` blocks on the same ask card Claude
+ * uses. The child is reached through an `AcpTransport` (`acp-host-transport.ts`):
+ * by default a direct `coreSpawn` child that dies with the core, or an agent host
+ * that keeps it running while the core is away. With a host, a restarted core
+ * replays the host log through THIS code (docs/architecture/harness-cursor.md,
+ * docs/plans/agent-host-claude-sdk.md §3.1, T40).
  *
  * The in-process answer is flat (`CursorAskAnswer`). The RPC result is
  * nested (`{ outcome: { outcome, answers? } }`), which is what this CLI
@@ -11,42 +14,72 @@
  * Plan and ask (no `--force`) ask `session/request_permission` before shell,
  * read, edit, delete, and MCP. This build treats JSON-RPC `-32601` as a
  * denial, so those requests are answered `allow-once` — the same unprompted
- * allow print mode already used. A killed turn answers `cancelled`.
+ * allow print mode already used. A killed turn answers `cancelled`. Over a host
+ * the host answers them by its launch policy (`CURSOR_HOST_ACP_POLICY`, P7), so
+ * a turn goes on with no core connected, and the driver stays out of it.
  *
  * `tool_call_update` carries the grown `rawInput` and, on `completed` /
  * `failed`, `rawOutput` / `content`. The started `tool_use` row is rewritten
- * in place (a second insert would move `detectCursorPlan` off the plan).
- * Ask and plan calls keep a pinned shape. A later update of the same kind
- * replaces that pin only when its payload is longer: Cursor streams
- * `rawInput` through `refreshToolCall` before the body is complete, and the
- * completed update does not resend it. A shorter or equal replay must not
- * clobber a fuller payload.
+ * in place (a second insert would move `detectCursorPlan` off the plan). The
+ * rewrite goes through the run's emit queue, behind the insert it rewrites, and
+ * while a replay runs it waits for the end of the replay. Ask and plan calls
+ * keep a pinned shape. A later update of the same kind replaces that pin only
+ * when its payload is longer: Cursor streams `rawInput` through
+ * `refreshToolCall` before the body is complete, and the completed update does
+ * not resend it. A shorter or equal replay must not clobber a fuller payload.
  *
  * `session/load` replays the prior transcript as `session/update`s before
  * its result, and `session/new` can emit updates during the handshake.
  * Those lines are dropped until that result line is seen. The gate opens
  * on the result line itself, so a later line in the same stdout chunk is
  * this turn's own update.
+ *
+ * Determinism under replay: every row's id is a function of the run and of the
+ * host log record it came from (`cursor-events.ts`), never of a counter shared
+ * with another run, a clock or a random number, so replaying the whole log, or
+ * a prefix and then the rest, gives the rows a live run gives. A message that
+ * is still half received when the core lets go of the transport is dropped, not
+ * flushed under its final id: `INSERT OR IGNORE` would keep the cut-off row (F37).
  */
-import type { Subprocess } from "bun";
-import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { CURSOR_ASK_RESUME } from "../shared/cursor-ask-verdict.ts";
-import { FX_USAGE_STATUS_PREFIX } from "../shared/types.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
-import { listOpenCursorAsks, runs } from "./db-async.ts";
+import {
+  createAcpHostTransport,
+  createDirectAcpTransport,
+  readFirstPromptMsg,
+  type AcpHostLaunchOptions,
+  type AcpHostTransport,
+  type AcpFrozenDriver,
+  type AcpLineMeta,
+  type AcpTransport,
+} from "./acp-host-transport.ts";
+import {
+  CursorRowIds,
+  acpAskToolData,
+  acpChunkText,
+  acpGenericToolData,
+  acpPlanToolData,
+  acpToolResultData,
+  acpUsageStatusData,
+  cursorToolLineUuid,
+} from "./cursor-events.ts";
+import { listOpenCursorAsks, queuedInputs, runs } from "./db-async.ts";
+import type { AcpAutoReply } from "./host/protocol.ts";
+import { readHostState } from "./host/registry.ts";
 import {
   cancelPendingForTask,
   registerCursorAskQuestions,
   retargetLiveCursorAsksForRun,
   type CursorAskAnswer,
   type CursorAskQuestionInput,
+  type RegisterCursorAskArgs,
 } from "./interactions.ts";
+import { appendAndEmit } from "./run-emit-queue.ts";
 
 /** Prompt marker the fake driver blocks on. `:2` registers two cards. */
 export const FAKE_CURSOR_ASK_PROMPT_MARKER = "__agetor_fake_cursor_ask__";
 
 const RPC_HANDSHAKE_TIMEOUT_MS = 15_000;
-const MAX_STDOUT_BUFFER_BYTES = 8 * 1024 * 1024;
 
 /** Attempts to write a `cursor/ask_question` result after the card was
  *  registered. Counted before the write so a throw on a dead stdin still
@@ -57,11 +90,25 @@ export function cursorAskResultWriteCount(): number {
   return askResultWrites;
 }
 
+/** The ask card of a `cursor/ask_question` request, with the id every replay of the request derives again. */
+export function cursorCardId(runId: string, rpcId: number | string): string {
+  return `cursor-ask:${runId}:${typeof rpcId}:${rpcId}`;
+}
+
+/** Registers the card of one ask request. `cardId` is stable across replays (T60 wires it into `interactions.ts`,
+ *  which today picks a random id and dedupes by task and tool call id). */
+export type CursorRegisterAsk = (args: RegisterCursorAskArgs & { cardId: string }) => {
+  answer: Promise<CursorAskAnswer>;
+};
+
+const defaultRegisterAsk: CursorRegisterAsk = ({ cardId: _cardId, ...args }) => registerCursorAskQuestions(args);
+
 export interface CursorAcpLaunch {
   taskId: string;
   runId: string;
-  argv: string[];
-  env: Record<string, string>;
+  /** The agent's command line and environment. Used by the default (direct) transport; a host launch has them already. */
+  argv?: string[];
+  env?: Record<string, string>;
   cwd: string;
   promptText: string;
   /** `"plan"` and `"ask"` send `session/set_mode`. `"auto"` does not — `--force` is argv. */
@@ -71,6 +118,10 @@ export interface CursorAcpLaunch {
   resumeSessionId?: string;
   onChunk: ChunkHandler;
   onSessionId?: (id: string) => void;
+  /** How the child is reached. Default: today's direct `coreSpawn` child. */
+  transport?: AcpTransport;
+  /** Default: `registerCursorAskQuestions` (the card id is chosen there). */
+  registerAsk?: CursorRegisterAsk;
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -81,20 +132,20 @@ function asString(v: unknown): string | undefined {
   return typeof v === "string" ? v : undefined;
 }
 
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(`cursor acp: ${label} timed out after ${ms}ms`)), ms);
-    p.then(
-      (v) => {
-        clearTimeout(timer);
-        resolve(v);
-      },
-      (err) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
+/** A JSON-RPC error reply, with the log record it came from (the ids of the rows it causes depend on it). */
+class RpcError extends Error {
+  constructor(message: string, readonly seq: number) {
+    super(message);
+    this.name = "RpcError";
+  }
+}
+
+/** Thrown into the handshake's awaits when the driver stops following it (log-only, detached, settled). */
+class HandshakeAbandoned extends Error {
+  constructor() {
+    super("cursor acp: the handshake was abandoned");
+    this.name = "HandshakeAbandoned";
+  }
 }
 
 /**
@@ -150,34 +201,33 @@ function questionsFromRpc(params: unknown): CursorAskQuestionInput[] {
   return out;
 }
 
-function chunkText(update: Record<string, unknown>): string {
-  const content = update.content;
-  if (typeof content === "string") return content;
-  if (isRecord(content) && typeof content.text === "string") return content.text;
-  if (typeof update.text === "string") return update.text;
-  return "";
-}
-
+/**
+ * The assistant and thinking text of one turn. A block is saved when it is complete: at a tool call, a usage
+ * update, the prompt's reply, or the end of the child. Its id names the record its first delta came from, so
+ * a replay of the same log derives the same id. A block still open when the core lets go is dropped (F37).
+ */
 class TurnText {
   private assistant = "";
+  private assistantSeq = 0;
   private thinking = "";
-  private assistantN = 0;
-  private thinkingN = 0;
+  private thinkingSeq = 0;
 
   constructor(
-    private readonly runId: string,
+    private readonly ids: CursorRowIds,
     private readonly emit: ChunkHandler,
   ) {}
 
-  assistantDelta(text: string): void {
+  assistantDelta(text: string, seq: number): void {
     if (!text) return;
     this.flushThinking();
+    if (!this.assistant) this.assistantSeq = seq;
     this.assistant += text;
   }
 
-  thinkingDelta(text: string): void {
+  thinkingDelta(text: string, seq: number): void {
     if (!text) return;
     this.flushAssistant();
+    if (!this.thinking) this.thinkingSeq = seq;
     this.thinking += text;
   }
 
@@ -186,47 +236,32 @@ class TurnText {
     this.flushThinking();
   }
 
+  /** Forget a block that was cut off. */
+  drop(): void {
+    this.assistant = "";
+    this.thinking = "";
+  }
+
   private flushAssistant(): void {
     if (!this.assistant) return;
-    this.emit("assistant", this.assistant, `acp:${this.runId}:a:${this.assistantN++}`);
+    const text = this.assistant;
     this.assistant = "";
+    this.emit("assistant", text, this.ids.next("assistant", this.assistantSeq));
   }
 
   private flushThinking(): void {
     if (!this.thinking) return;
-    this.emit("thinking", this.thinking, `acp:${this.runId}:t:${this.thinkingN++}`);
+    const text = this.thinking;
     this.thinking = "";
+    this.emit("thinking", text, this.ids.next("thinking", this.thinkingSeq));
   }
-}
-
-/**
- * `session/prompt` on cursor-agent 2026.10.22-27dcf5f returns only
- * `{ stopReason }`. `presentInteractionUpdate` never forwards `turnEnded`,
- * which is where print mode's token counts live, and it never emits
- * `usage`. This still records `result.usage` when a later CLI attaches it.
- * `usage_update` is a context-window gauge (`size` / `used`), not tokens.
- */
-function emitUsage(runId: string, result: unknown, emit: ChunkHandler): void {
-  if (!isRecord(result) || !isRecord(result.usage)) return;
-  const usage = result.usage;
-  const keys = ["inputTokens", "outputTokens", "cachedReadTokens", "cachedWriteTokens"] as const;
-  if (!keys.some((k) => typeof usage[k] === "number")) return;
-  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-  const payload = {
-    turn: {
-      inputTokens: num(usage.inputTokens),
-      outputTokens: num(usage.outputTokens),
-      cacheReadTokens: num(usage.cachedReadTokens),
-      cacheWriteTokens: num(usage.cachedWriteTokens),
-    },
-  };
-  emit("status", FX_USAGE_STATUS_PREFIX + JSON.stringify(payload), `acp:${runId}:usage`);
 }
 
 /**
  * Re-register every unanswered `cursor_asks` row. Does not insert a new row
  * and does not scan `run_events`. `follow-up` (the recorded verdict) delivers
- * the answer as the next user message.
+ * the answer as the next user message. A run that lives on a host does not use
+ * this: its open requests come back through the replay (rule 4 of §3.1).
  */
 export async function rebuildOpenCursorAsks(): Promise<void> {
   const delivery = CURSOR_ASK_RESUME === "restores-request" ? "live" : "restart-followup";
@@ -289,18 +324,6 @@ const FAKE_CARDS: Array<{
   },
 ];
 
-function pinnedAsk(toolCallId: string, title: string, questions: unknown[]): string {
-  return JSON.stringify({
-    id: toolCallId,
-    name: "askQuestionToolCall",
-    input: {
-      askQuestionToolCall: { args: { title, questions } },
-      toolCallId,
-    },
-    serverSide: false,
-  });
-}
-
 function fakeAskResultContent(answer: CursorAskAnswer): unknown {
   if (answer.outcome === "answered") return { answered: true, answers: answer.answers };
   if (answer.outcome === "skipped" && answer.reason !== undefined) return { skipped: true, reason: answer.reason };
@@ -323,8 +346,8 @@ export function spawnFakeCursorAsk(opts: {
   const answers = cards.map((card) => {
     opts.onChunk(
       "tool_use",
-      pinnedAsk(card.toolCallId, card.title, card.questions),
-      `tool_call:${card.toolCallId}:started`,
+      acpAskToolData(card.toolCallId, card.title, card.questions),
+      cursorToolLineUuid(opts.runId, card.toolCallId, "started"),
     );
     return registerCursorAskQuestions({
       taskId: opts.taskId,
@@ -337,12 +360,8 @@ export function spawnFakeCursorAsk(opts: {
       if (!killed) {
         opts.onChunk(
           "tool_result",
-          JSON.stringify({
-            toolUseId: card.toolCallId,
-            content: fakeAskResultContent(answer),
-            isError: false,
-          }),
-          `tool_call:${card.toolCallId}:completed`,
+          acpToolResultData(card.toolCallId, fakeAskResultContent(answer), false),
+          cursorToolLineUuid(opts.runId, card.toolCallId, "completed"),
         );
       }
       return answer;
@@ -365,7 +384,19 @@ export function spawnFakeCursorAsk(opts: {
   };
 }
 
+/**
+ * Drives one `cursor-agent acp` turn over a transport. The handshake is an `await` chain (F34): `initialize`,
+ * `session/new` or `session/load`, `session/set_config_option`, `session/set_mode`, `session/prompt`, each sent
+ * after the previous reply. Over a host the transport replays the log through `handleLine` and holds what this
+ * code writes until the log is walked (docs/architecture/harness-cursor.md).
+ */
 export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
+  let transport: AcpTransport;
+  if (opts.transport) transport = opts.transport;
+  else if (opts.argv && opts.env) transport = createDirectAcpTransport({ argv: opts.argv, cwd: opts.cwd, env: opts.env, label: "cursor acp" });
+  else throw new TypeError("spawnCursorViaAcp: pass a transport, or the argv and env of the direct child");
+  const registerAsk = opts.registerAsk ?? defaultRegisterAsk;
+
   let resolveDone!: (code: number) => void;
   const done = new Promise<number>((resolve) => {
     resolveDone = resolve;
@@ -373,12 +404,19 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
   let settled = false;
   let killed = false;
   let userCancelled = false;
+  /** The core let go of the transport: nothing more is emitted and nothing settles. */
+  let detached = false;
+  /** The handshake was abandoned: lines are only mapped (§3.1 rule 5). */
+  let logOnly = false;
   let askInFlight = 0;
   let sessionId: string | null = opts.resumeSessionId ?? null;
   /** False until the `session/new` or `session/load` result line is seen.
    *  History replayed before that result must not be written into this run. */
   let acceptSessionUpdates = false;
   let sessionRpcId: number | undefined;
+  let promptRpcId: number | undefined;
+  /** The log record the line being handled came from; ids of rows that need one without a line of their own use it. */
+  let curSeq = 0;
   const emittedTools = new Set<string>();
   /** `"ask"` / `"plan"` keep the pinned tool_use and may grow it.
    *  `"generic"` may be rewritten on every larger or different payload. */
@@ -386,29 +424,29 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
   const toolPayload = new Map<string, string>();
   const resultEmitted = new Set<string>();
   const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  /** Rewrites of started rows waiting for the end of a replay, by line uuid (the last body wins). */
+  const deferredRewrites = new Map<string, string>();
   let nextId = 1;
-  const text = new TurnText(opts.runId, opts.onChunk);
+  const ids = new CursorRowIds(opts.runId);
+  const text = new TurnText(ids, opts.onChunk);
 
-  const proc = coreSpawn(opts.argv, {
-    cwd: opts.cwd,
-    env: childEnv(opts.env),
-    stdin: "pipe",
-    stdout: "pipe",
-    stderr: "pipe",
-  }) as Subprocess<"pipe", "pipe", "pipe">;
+  function writeMsg(msg: unknown): void {
+    transport.writeLine(JSON.stringify(msg));
+  }
 
-  function writeLine(msg: unknown): void {
-    void proc.stdin.write(`${JSON.stringify(msg)}\n`);
-    const sink = proc.stdin as { flush?: () => void | Promise<unknown> };
-    try {
-      void sink.flush?.();
-    } catch {
-      /* a closed stdin flush is the same as a failed write */
-    }
+  /** The running handshake-step timers, so an abandoned handshake leaves none behind. */
+  const stepTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  function abandonHandshake(): void {
+    for (const t of stepTimers) clearTimeout(t);
+    stepTimers.clear();
+    const err = new HandshakeAbandoned();
+    for (const waiter of pending.values()) waiter.reject(err);
+    pending.clear();
   }
 
   function settle(code: number): void {
-    if (settled) return;
+    if (settled || detached) return;
     settled = true;
     text.flush();
     // The child can no longer read a live RPC result. Leave the row open
@@ -420,26 +458,24 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     } catch {
       /* the card registry must not keep a dead turn alive */
     }
-    const err = new Error("cursor acp settled");
-    for (const waiter of pending.values()) waiter.reject(err);
-    pending.clear();
+    abandonHandshake();
     resolveDone(code);
     try {
-      proc.kill();
+      transport.kill();
     } catch {
       /* already gone */
     }
   }
 
-  function fail(message: string): void {
-    if (!settled) {
+  function fail(message: string, seq: number = curSeq): void {
+    if (!settled && !detached) {
       try {
-        opts.onChunk("status", message);
+        opts.onChunk("status", message, ids.next("status", seq));
       } catch {
         /* a chunk handler must not keep the turn alive */
       }
       try {
-        opts.onChunk("stderr", message);
+        opts.onChunk("stderr", message, ids.next("stderr", seq));
       } catch {
         /* same */
       }
@@ -450,10 +486,11 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
   function sendRpc(method: string, params: unknown): Promise<unknown> {
     const id = nextId++;
     if (method === "session/new" || method === "session/load") sessionRpcId = id;
+    if (method === "session/prompt") promptRpcId = id;
     return new Promise((resolve, reject) => {
       pending.set(id, { resolve, reject });
       try {
-        writeLine({ jsonrpc: "2.0", id, method, params });
+        writeMsg({ jsonrpc: "2.0", id, method, params });
       } catch (err) {
         pending.delete(id);
         reject(err instanceof Error ? err : new Error(String(err)));
@@ -461,11 +498,64 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     });
   }
 
-  function replaceStartedRow(uuid: string, data: string): void {
-    void runs.replaceMainEventDataByLineUuid(opts.runId, uuid, data).catch((err) => {
+  /** A handshake step that fails after `RPC_HANDSHAKE_TIMEOUT_MS`. The clock starts when sending is on: it is
+   *  off while a replay runs, since the reply may be many records away. */
+  function step<T>(p: Promise<T>, label: string): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      let over = false;
+      transport.onLive(() => {
+        if (over) return;
+        timer = setTimeout(() => reject(new Error(`cursor acp: ${label} timed out after ${RPC_HANDSHAKE_TIMEOUT_MS}ms`)), RPC_HANDSHAKE_TIMEOUT_MS);
+        stepTimers.add(timer);
+      });
+      p.then(
+        (v) => {
+          over = true;
+          if (timer) {
+            clearTimeout(timer);
+            stepTimers.delete(timer);
+          }
+          resolve(v);
+        },
+        (err) => {
+          over = true;
+          if (timer) {
+            clearTimeout(timer);
+            stepTimers.delete(timer);
+          }
+          reject(err);
+        },
+      );
+    });
+  }
+
+  function rewriteNow(uuid: string, data: string): void {
+    // Through the run's emit queue: the rewrite lands behind every insert already queued for the run,
+    // including the one of the row it rewrites. Posted, not awaited (this path is synchronous).
+    void appendAndEmit(
+      opts.runId,
+      () => runs.replaceMainEventDataByLineUuid(opts.runId, uuid, data),
+      () => {},
+    ).catch((err: unknown) => {
       console.error("[agetor] cursor tool row rewrite failed:", err);
     });
   }
+
+  function replaceStartedRow(uuid: string, data: string): void {
+    if (transport.replaying) {
+      // A replay walks rows the run already holds, from their first state to their last: apply only the last.
+      deferredRewrites.set(uuid, data);
+      return;
+    }
+    rewriteNow(uuid, data);
+  }
+
+  transport.onLive(() => {
+    const all = [...deferredRewrites];
+    deferredRewrites.clear();
+    for (const [uuid, data] of all) rewriteNow(uuid, data);
+  });
 
   function emitPinned(toolCallId: string, kind: "ask" | "plan", data: string): void {
     if (!toolCallId) return;
@@ -476,12 +566,10 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
       const prev = toolPayload.get(toolCallId);
       if (prev !== undefined && data.length <= prev.length) return;
     }
-    const uuid = `tool_call:${toolCallId}:started`;
+    const uuid = ids.tool(toolCallId, "started");
     // A partial tool_call can arrive before `_toolName` says this is an ask
     // or a plan, and a later partial of the same kind can carry a longer
     // body. Replace that row instead of leaving the first payload in place.
-    // Posted, not awaited (this path is synchronous): the worker applies it in call
-    // order, ahead of any later write from this run.
     if (emittedTools.has(toolCallId)) replaceStartedRow(uuid, data);
     emittedTools.add(toolCallId);
     toolKind.set(toolCallId, kind);
@@ -490,28 +578,19 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
   }
 
   function emitAsk(toolCallId: string, title: string, questions: unknown[]): void {
-    emitPinned(toolCallId, "ask", pinnedAsk(toolCallId, title, questions));
+    emitPinned(toolCallId, "ask", acpAskToolData(toolCallId, title, questions));
   }
 
   function emitPlan(toolCallId: string, name: string, plan: string): void {
-    emitPinned(
-      toolCallId,
-      "plan",
-      JSON.stringify({
-        id: toolCallId,
-        name: "createPlanToolCall",
-        input: { createPlanToolCall: { args: { name, plan } } },
-        serverSide: false,
-      }),
-    );
+    emitPinned(toolCallId, "plan", acpPlanToolData(toolCallId, name, plan));
   }
 
   function publishGenericTool(toolCallId: string, name: string, input: unknown): void {
     if (!toolCallId || toolKind.get(toolCallId) === "ask" || toolKind.get(toolCallId) === "plan") return;
-    const data = JSON.stringify({ id: toolCallId, name, input, serverSide: false });
+    const data = acpGenericToolData(toolCallId, name, input);
     const prev = toolPayload.get(toolCallId);
     if (prev === data) return;
-    const uuid = `tool_call:${toolCallId}:started`;
+    const uuid = ids.tool(toolCallId, "started");
     // Rewrite the started row. A second insert would become lastToolUseData
     // and hide a later createPlanToolCall from detectCursorPlan.
     if (prev !== undefined) replaceStartedRow(uuid, data);
@@ -570,23 +649,19 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     resultEmitted.add(toolCallId);
     opts.onChunk(
       "tool_result",
-      JSON.stringify({
-        toolUseId: toolCallId,
-        content: toolResultContent(update),
-        isError: status === "failed",
-      }),
-      `tool_call:${toolCallId}:completed`,
+      acpToolResultData(toolCallId, toolResultContent(update), status === "failed"),
+      ids.tool(toolCallId, "completed"),
     );
   }
 
-  function onUpdate(update: Record<string, unknown>): void {
+  function onUpdate(update: Record<string, unknown>, seq: number): void {
     const kind = asString(update.sessionUpdate);
     if (kind === "agent_message_chunk") {
-      text.assistantDelta(chunkText(update));
+      text.assistantDelta(acpChunkText(update), seq);
       return;
     }
     if (kind === "agent_thought_chunk") {
-      text.thinkingDelta(chunkText(update));
+      text.thinkingDelta(acpChunkText(update), seq);
       return;
     }
     if (kind === "tool_call") {
@@ -601,10 +676,24 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     if (kind === "usage_update") text.flush();
   }
 
-  async function handleRequest(id: unknown, method: string, params: unknown): Promise<void> {
+  /** The reply to a `session/prompt`: the turn's text is complete, usage is saved, and (the last reply) the turn ends. */
+  function onPromptReply(result: unknown, seq: number, last: boolean): void {
+    if (settled || detached) return;
+    text.flush();
+    const usage = acpUsageStatusData(result);
+    if (usage !== null) opts.onChunk("status", usage, ids.next("status", seq));
+    if (!last) return;
+    const stop = isRecord(result) ? asString(result.stopReason) : undefined;
+    const ok = !killed && !userCancelled && (stop === "end_turn" || stop === undefined);
+    settle(ok ? 0 : 1);
+  }
+
+  async function handleRequest(id: number | string, method: string, params: unknown, meta: AcpLineMeta): Promise<void> {
     if (method === "session/request_permission") {
+      // Over a host, the host's launch policy answers (P7): a second answer would reach the agent twice.
+      if (transport.answersPermissions) return;
       try {
-        writeLine({
+        writeMsg({
           jsonrpc: "2.0",
           id,
           result: cursorPermissionRpcResult(killed || userCancelled || settled),
@@ -615,11 +704,22 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
       return;
     }
     if (method !== "cursor/ask_question") {
+      if (meta.answered !== undefined) return; // the log holds the answer: it is not sent again
       try {
-        writeLine({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
+        writeMsg({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } });
       } catch {
         /* the child is gone */
       }
+      return;
+    }
+    const toolCallId = isRecord(params) ? asString(params.toolCallId) ?? "" : "";
+    const title = isRecord(params) ? asString(params.title) ?? "" : "";
+    const questions = questionsFromRpc(params);
+    if (meta.answered !== undefined) {
+      // Answered while this core was away, or before an earlier replay: no card and no second answer. The row is
+      // what a live run saved; the result row comes from the `tool_call_update` that follows in the log.
+      if (toolCallId) emitAsk(toolCallId, title, questions);
+      if (meta.answered === "cancelled") userCancelled = true;
       return;
     }
     // A line already sitting in the stdout buffer is parsed after `kill()`.
@@ -628,25 +728,23 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     // Answer cancelled and leave the registry alone.
     if (killed || settled) {
       try {
-        writeLine({ jsonrpc: "2.0", id, result: cursorAskRpcResult({ outcome: "cancelled" }) });
+        writeMsg({ jsonrpc: "2.0", id, result: cursorAskRpcResult({ outcome: "cancelled" }) });
       } catch {
         /* the child is gone */
       }
       return;
     }
-    const toolCallId = isRecord(params) ? asString(params.toolCallId) ?? "" : "";
     if (!toolCallId) {
       try {
-        writeLine({ jsonrpc: "2.0", id, result: cursorAskRpcResult({ outcome: "cancelled" }) });
+        writeMsg({ jsonrpc: "2.0", id, result: cursorAskRpcResult({ outcome: "cancelled" }) });
       } catch {
         /* the child is gone */
       }
       return;
     }
-    const title = isRecord(params) ? asString(params.title) ?? "" : "";
-    const questions = questionsFromRpc(params);
     emitAsk(toolCallId, title, questions);
-    const registered = registerCursorAskQuestions({
+    const registered = registerAsk({
+      cardId: cursorCardId(opts.runId, id),
       taskId: opts.taskId,
       runId: opts.runId,
       toolCallId,
@@ -659,11 +757,11 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
       const answer = await registered.answer;
       // settle() already retargeted this card and may have killed the child.
       // A write here would report the answer to a process that has exited.
-      if (settled) return;
+      if (settled || detached) return;
       if (answer.outcome === "cancelled") userCancelled = true;
       try {
         askResultWrites++;
-        writeLine({ jsonrpc: "2.0", id, result: cursorAskRpcResult(answer) });
+        writeMsg({ jsonrpc: "2.0", id, result: cursorAskRpcResult(answer) });
       } catch {
         /* kill already closed stdin */
       }
@@ -676,7 +774,9 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     }
   }
 
-  function handleLine(line: string): void {
+  function handleLine(line: string, meta: AcpLineMeta): void {
+    if (detached) return;
+    curSeq = meta.seq;
     let msg: Record<string, unknown>;
     try {
       const parsed = JSON.parse(line) as unknown;
@@ -686,151 +786,63 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
       return;
     }
     const id = msg.id;
-    const isReply =
-      id !== undefined
-      && pending.has(id as number)
-      && (Object.prototype.hasOwnProperty.call(msg, "result") || Object.prototype.hasOwnProperty.call(msg, "error"));
+    const hasOutcome = Object.prototype.hasOwnProperty.call(msg, "result") || Object.prototype.hasOwnProperty.call(msg, "error");
+    if (logOnly) {
+      handleLogOnlyLine(msg, id, hasOutcome, meta);
+      return;
+    }
+    const isReply = id !== undefined && pending.has(id as number) && hasOutcome;
     if (isReply) {
       const waiter = pending.get(id as number)!;
       pending.delete(id as number);
       if (msg.error) {
         const err = isRecord(msg.error) ? asString(msg.error.message) ?? "rpc error" : "rpc error";
-        waiter.reject(new Error(err));
+        waiter.reject(new RpcError(err, meta.seq));
       } else {
         // Open on this line, not when the await resumes. A live update can
         // share the stdout chunk with the session result and would otherwise
         // be dropped as replay.
         if (id === sessionRpcId) acceptSessionUpdates = true;
+        // The turn ends on this line, not a tick later: its rows carry this record's number.
+        if (id === promptRpcId) onPromptReply(msg.result, meta.seq, true);
         waiter.resolve(msg.result);
       }
       return;
     }
     if (typeof msg.method === "string" && id !== undefined) {
-      void handleRequest(id, msg.method, msg.params);
+      void handleRequest(id as number | string, msg.method, msg.params, meta);
       return;
     }
     if (msg.method === "session/update" && isRecord(msg.params)) {
       if (!acceptSessionUpdates) return;
       const update = isRecord(msg.params.update) ? msg.params.update : msg.params;
-      onUpdate(update);
+      onUpdate(update, meta.seq);
     }
   }
 
-  void (async () => {
-    const reader = proc.stdout.getReader();
-    const decoder = new TextDecoder();
-    let buf = "";
-    try {
-      for (;;) {
-        const { done: streamDone, value } = await reader.read();
-        if (streamDone) break;
-        buf += decoder.decode(value, { stream: true });
-        let nl: number;
-        while ((nl = buf.indexOf("\n")) >= 0) {
-          const line = buf.slice(0, nl);
-          buf = buf.slice(nl + 1);
-          if (line.trim().length > 0) handleLine(line);
-        }
-        if (buf.length * 3 >= MAX_STDOUT_BUFFER_BYTES && Buffer.byteLength(buf, "utf8") > MAX_STDOUT_BUFFER_BYTES) {
-          fail(`cursor acp: stdout exceeded ${MAX_STDOUT_BUFFER_BYTES} bytes without a newline`);
-          return;
-        }
-      }
-    } catch {
-      /* stream closed on process exit */
+  /** Log-only: the handshake is not followed. Updates are mapped, open requests become cards, and the turn ends
+   *  when every `session/prompt` the log holds has its reply. */
+  function handleLogOnlyLine(msg: Record<string, unknown>, id: unknown, hasOutcome: boolean, meta: AcpLineMeta): void {
+    if (typeof msg.method === "string" && id !== undefined) {
+      void handleRequest(id as number | string, msg.method, msg.params, meta);
+      return;
     }
-    if (!settled) settle(1);
-  })();
-
-  void (async () => {
-    const reader = proc.stderr.getReader();
-    const decoder = new TextDecoder();
-    try {
-      for (;;) {
-        const { done: streamDone, value } = await reader.read();
-        if (streamDone) break;
-        const textChunk = decoder.decode(value, { stream: true });
-        for (const raw of textChunk.split("\n")) {
-          const line = raw.trim();
-          if (line) opts.onChunk("stderr", line);
-        }
-      }
-    } catch {
-      /* closed */
+    if (msg.method === "session/update" && isRecord(msg.params)) {
+      const update = isRecord(msg.params.update) ? msg.params.update : msg.params;
+      onUpdate(update, meta.seq);
+      return;
     }
-  })();
-
-  void proc.exited.then((code) => {
-    if (!settled) settle(typeof code === "number" ? code : 1);
-  });
-
-  void (async () => {
-    try {
-      await withTimeout(
-        sendRpc("initialize", {
-          protocolVersion: 1,
-          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
-          clientInfo: { name: "agetor", version: "0" },
-        }),
-        RPC_HANDSHAKE_TIMEOUT_MS,
-        "initialize",
-      );
-      if (settled) return;
-
-      const sessionMethod = opts.resumeSessionId ? "session/load" : "session/new";
-      const sessionParams = opts.resumeSessionId
-        ? { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [] }
-        : { cwd: opts.cwd, mcpServers: [] };
-      const sessionResult = await withTimeout(
-        sendRpc(sessionMethod, sessionParams),
-        RPC_HANDSHAKE_TIMEOUT_MS,
-        sessionMethod,
-      );
-      if (settled) return;
-      const reported = isRecord(sessionResult) ? asString(sessionResult.sessionId) : undefined;
-      sessionId = reported ?? opts.resumeSessionId ?? null;
-      if (!sessionId) {
-        fail("cursor acp: session response had no sessionId");
+    if (meta.promptReply && hasOutcome) {
+      if (msg.error) {
+        const err = isRecord(msg.error) ? asString(msg.error.message) ?? "rpc error" : "rpc error";
+        fail(err, meta.seq);
         return;
       }
-      opts.onSessionId?.(sessionId);
-
-      if (opts.model.trim().length > 0) {
-        await withTimeout(
-          sendRpc("session/set_config_option", { sessionId, configId: "model", value: opts.model }),
-          RPC_HANDSHAKE_TIMEOUT_MS,
-          "session/set_config_option",
-        );
-        if (settled) return;
-      }
-
-      if (opts.mode === "plan" || opts.mode === "ask") {
-        await withTimeout(
-          sendRpc("session/set_mode", { sessionId, modeId: opts.mode }),
-          RPC_HANDSHAKE_TIMEOUT_MS,
-          "session/set_mode",
-        );
-        if (settled) return;
-      }
-
-      const promptResult = await sendRpc("session/prompt", {
-        sessionId,
-        prompt: [{ type: "text", text: opts.promptText }],
-      });
-      if (settled) return;
-      text.flush();
-      emitUsage(opts.runId, promptResult, opts.onChunk);
-      const stop = isRecord(promptResult) ? asString(promptResult.stopReason) : undefined;
-      const ok = !killed && !userCancelled && (stop === "end_turn" || stop === undefined);
-      settle(ok ? 0 : 1);
-    } catch (err) {
-      if (settled) return;
-      const message = err instanceof Error ? err.message : String(err);
-      fail(message);
+      onPromptReply(msg.result, meta.seq, meta.allPromptsReplied === true);
     }
-  })();
+  }
 
-  return {
+  const agent: SpawnedAgent = {
     kill() {
       killed = true;
       try {
@@ -840,7 +852,7 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
       }
       if (sessionId) {
         try {
-          writeLine({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
+          writeMsg({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId } });
         } catch {
           /* stdin already closed */
         }
@@ -852,4 +864,271 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
     },
     done,
   };
+
+  transport.onStdout(handleLine);
+  transport.onStderr((line, meta) => {
+    if (detached) return;
+    opts.onChunk("stderr", line, ids.next("stderr", meta.seq));
+  });
+  transport.onStdoutEnd(() => {
+    if (!settled && !detached) settle(1);
+  });
+  transport.onFatal((message) => fail(message));
+  void transport.exited.then((code) => {
+    if (!settled && !detached) settle(typeof code === "number" ? code : 1);
+  });
+
+  void (async () => {
+    try {
+      await step(
+        sendRpc("initialize", {
+          protocolVersion: 1,
+          clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
+          clientInfo: { name: "agetor", version: "0" },
+        }),
+        "initialize",
+      );
+      if (settled) return;
+
+      const sessionMethod = opts.resumeSessionId ? "session/load" : "session/new";
+      const sessionParams = opts.resumeSessionId
+        ? { sessionId: opts.resumeSessionId, cwd: opts.cwd, mcpServers: [] }
+        : { cwd: opts.cwd, mcpServers: [] };
+      const sessionResult = await step(sendRpc(sessionMethod, sessionParams), sessionMethod);
+      if (settled) return;
+      const reported = isRecord(sessionResult) ? asString(sessionResult.sessionId) : undefined;
+      sessionId = reported ?? opts.resumeSessionId ?? null;
+      if (!sessionId) {
+        fail("cursor acp: session response had no sessionId");
+        return;
+      }
+      opts.onSessionId?.(sessionId);
+
+      if (opts.model.trim().length > 0) {
+        await step(
+          sendRpc("session/set_config_option", { sessionId, configId: "model", value: opts.model }),
+          "session/set_config_option",
+        );
+        if (settled) return;
+      }
+
+      if (opts.mode === "plan" || opts.mode === "ask") {
+        await step(sendRpc("session/set_mode", { sessionId, modeId: opts.mode }), "session/set_mode");
+        if (settled) return;
+      }
+
+      // The reply is handled where it is read (`handleLine`): this only waits for it.
+      await sendRpc("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: opts.promptText }],
+      });
+    } catch (err) {
+      if (settled || detached || logOnly || err instanceof HandshakeAbandoned) return;
+      const message = err instanceof Error ? err.message : String(err);
+      fail(message, err instanceof RpcError ? err.seq : curSeq);
+    }
+  })();
+
+  transport.start({
+    // A recorded Stop is the user's Stop again.
+    cancel: () => agent.kill(),
+    logOnly: () => {
+      logOnly = true;
+      acceptSessionUpdates = true;
+      abandonHandshake();
+    },
+    detached: () => {
+      detached = true;
+      text.drop();
+      abandonHandshake();
+    },
+  });
+
+  return agent;
+}
+
+// -- over an agent host -----------------------------------------------------------------------------------------
+
+/** The version of this driver's request order. Bump it when the order of `spawnCursorViaAcp`'s requests changes:
+ *  a run frozen under an older version keeps that order (§3.1 rule 5). Version 1: `initialize`, `session/new` or
+ *  `session/load`, `session/set_config_option` (model, when set), `session/set_mode` (plan and ask), `session/prompt`. */
+export const CURSOR_ACP_DRIVER_VERSION = 1;
+
+/** What a Cursor host stores as its frozen driver options (`HostLaunch.driver`): no secrets, no environment. */
+export interface CursorFrozenDriver extends AcpFrozenDriver {
+  taskId: string;
+  runId: string;
+  cwd: string;
+  mode: string | null;
+  model: string;
+  resumeSessionId: string | null;
+}
+
+/** P7, F35: the host answers `session/request_permission` with `allow-once` (or `cancelled` once a Stop was
+ *  recorded), which is what `cursorPermissionRpcResult` answers by itself when the driver owns the child. */
+export const CURSOR_HOST_ACP_POLICY: { autoReply: AcpAutoReply; redact: string[] } = {
+  autoReply: { kind: "fixed-option", optionId: "allow-once", cancelWhenStopped: true },
+  redact: [],
+};
+
+export function freezeCursorDriver(
+  o: Pick<CursorAcpLaunch, "taskId" | "runId" | "cwd" | "mode" | "model" | "resumeSessionId">,
+): CursorFrozenDriver {
+  return {
+    version: CURSOR_ACP_DRIVER_VERSION,
+    taskId: o.taskId,
+    runId: o.runId,
+    cwd: o.cwd,
+    mode: o.mode,
+    model: o.model,
+    resumeSessionId: o.resumeSessionId ?? null,
+  };
+}
+
+/** The frozen options a host holds, or null when they are not ours. */
+export function parseFrozenCursorDriver(v: unknown): CursorFrozenDriver | null {
+  if (!isRecord(v)) return null;
+  const { version, taskId, runId, cwd, mode, model, resumeSessionId } = v;
+  if (typeof version !== "number" || !Number.isInteger(version) || version < 1) return null;
+  if (typeof taskId !== "string" || typeof runId !== "string" || typeof cwd !== "string" || typeof model !== "string") return null;
+  if (mode !== null && typeof mode !== "string") return null;
+  if (resumeSessionId !== null && typeof resumeSessionId !== "string") return null;
+  return { version, taskId, runId, cwd, mode, model, resumeSessionId };
+}
+
+/** What a driver on a host adds to the plain handle. */
+export interface CursorHostAgent extends SpawnedAgent {
+  /** Let go of the host without ending it: the driver drops what is half done and settles nothing (P3). */
+  dispose(): void;
+}
+
+export interface CursorHostSeams {
+  /** The text of a queued message (a first prompt that must be sent again, or a recorded steer). Default: `queued_inputs`. */
+  steerText?: (msg: string) => Promise<string | null>;
+  registerAsk?: CursorRegisterAsk;
+  /** Replay stall limit (§3.1 rule 5); tests lower it. */
+  stallMs?: number;
+}
+
+export interface CursorHostLaunch extends Omit<CursorAcpLaunch, "transport"> {
+  dataDir: string;
+  /** The first prompt's `queued_inputs` id; `promptText` is its text. */
+  firstMsg: string;
+  /** Strings the host replaces in every inbound line before it is logged (a key the agent could print). */
+  redact?: string[];
+  hostOptions?: AcpHostLaunchOptions["hostOptions"];
+}
+
+export type CursorHostResult =
+  | {
+      outcome: "ready";
+      agent: CursorHostAgent;
+      transport: AcpHostTransport;
+      hostId: string;
+      /** The host may still be starting (§3.2 "unknown"): keep the run. */
+      launchPending: boolean;
+    }
+  /** The agent never started. */
+  | { outcome: "failed"; hostId: string; message: string };
+
+function hostAgent(agent: SpawnedAgent, transport: AcpHostTransport): CursorHostAgent {
+  return Object.assign(agent, { dispose: () => transport.dispose() });
+}
+
+async function defaultSteerText(msg: string): Promise<string | null> {
+  return (await queuedInputs.get(msg))?.expanded ?? null;
+}
+
+/**
+ * Start a Cursor turn on a new host and drive it. T60 calls this from `spawnAgent`: the host starts the agent
+ * (`acp` mode, `CURSOR_HOST_ACP_POLICY`), and this process holds the driver. Over a host nothing is lost when the
+ * core goes: `reattachCursorOnHost` builds the same driver again and replays the log.
+ */
+export async function spawnCursorOnHost(opts: CursorHostLaunch & CursorHostSeams): Promise<CursorHostResult> {
+  if (!opts.argv || !opts.env) throw new TypeError("spawnCursorOnHost: the agent's argv and env are required");
+  const made = await createAcpHostTransport({
+    dataDir: opts.dataDir,
+    taskId: opts.taskId,
+    runId: opts.runId,
+    currentDriverVersion: CURSOR_ACP_DRIVER_VERSION,
+    driver: freezeCursorDriver(opts),
+    how: {
+      launch: {
+        argv: opts.argv,
+        cwd: opts.cwd,
+        env: opts.env,
+        first: { msg: opts.firstMsg, text: opts.promptText },
+        acp: { autoReply: CURSOR_HOST_ACP_POLICY.autoReply, redact: [...CURSOR_HOST_ACP_POLICY.redact, ...(opts.redact ?? [])] },
+        ...(opts.hostOptions ? { hostOptions: opts.hostOptions } : {}),
+      },
+    },
+    steerText: opts.steerText ?? defaultSteerText,
+    ...(opts.stallMs !== undefined ? { stallMs: opts.stallMs } : {}),
+  });
+  if (made.outcome === "failed") return made;
+  const agent = spawnCursorViaAcp({ ...opts, transport: made.transport });
+  return { outcome: "ready", agent: hostAgent(agent, made.transport), transport: made.transport, hostId: made.hostId, launchPending: made.launchPending };
+}
+
+export interface CursorReattach extends CursorHostSeams {
+  dataDir: string;
+  hostId: string;
+  onChunk: ChunkHandler;
+  onSessionId?: (id: string) => void;
+}
+
+export type CursorReattachResult =
+  | { outcome: "ready"; agent: CursorHostAgent; transport: AcpHostTransport; frozen: CursorFrozenDriver }
+  /** No usable `<id>.json`, so no frozen options: §3.3 row 10 (orphan). */
+  | { outcome: "no-state"; reason: string }
+  | { outcome: "bad-driver" }
+  /** The first prompt's text is not in `queued_inputs`, and the log may not hold the prompt yet. */
+  | { outcome: "no-first-prompt" };
+
+/**
+ * Join a running or dead Cursor host after a core restart (§3.3 rows 4 to 8): build the driver from the frozen
+ * options the host holds and the first prompt, and replay the log from record 1 through it (§3.1). The result
+ * reports through `agent.done` (the run's real end, from the log), `transport.restartNeeded` (§3.3 row 6: nothing
+ * was sent, start the run again) and `transport.onGone` (the host died; `done` has settled only if the log held an
+ * `exit`: otherwise §3.3 row 8 is T60's).
+ */
+export async function reattachCursorOnHost(opts: CursorReattach): Promise<CursorReattachResult> {
+  let st: ReturnType<typeof readHostState>;
+  try {
+    st = readHostState(opts.dataDir, opts.hostId);
+  } catch (e) {
+    return { outcome: "no-state", reason: e instanceof Error ? e.message : String(e) }; // not a host id
+  }
+  if (st.kind !== "ok") return { outcome: "no-state", reason: st.kind === "missing" ? "missing" : st.reason };
+  const frozen = parseFrozenCursorDriver(st.state.driver);
+  if (!frozen) return { outcome: "bad-driver" };
+  const firstMsg = await readFirstPromptMsg(opts.dataDir, opts.hostId);
+  const steerText = opts.steerText ?? defaultSteerText;
+  const promptText = firstMsg === null ? null : await steerText(firstMsg);
+  if (promptText === null) return { outcome: "no-first-prompt" };
+  const made = await createAcpHostTransport({
+    dataDir: opts.dataDir,
+    taskId: frozen.taskId,
+    runId: frozen.runId,
+    currentDriverVersion: CURSOR_ACP_DRIVER_VERSION,
+    driver: frozen,
+    how: { attach: { hostId: opts.hostId, acp: { autoReply: CURSOR_HOST_ACP_POLICY.autoReply } } },
+    steerText,
+    ...(opts.stallMs !== undefined ? { stallMs: opts.stallMs } : {}),
+  });
+  if (made.outcome === "failed") return { outcome: "no-state", reason: made.message };
+  const agent = spawnCursorViaAcp({
+    taskId: frozen.taskId,
+    runId: frozen.runId,
+    cwd: frozen.cwd,
+    promptText,
+    mode: frozen.mode,
+    model: frozen.model,
+    ...(frozen.resumeSessionId !== null ? { resumeSessionId: frozen.resumeSessionId } : {}),
+    onChunk: opts.onChunk,
+    ...(opts.onSessionId ? { onSessionId: opts.onSessionId } : {}),
+    transport: made.transport,
+    ...(opts.registerAsk ? { registerAsk: opts.registerAsk } : {}),
+  });
+  return { outcome: "ready", agent: hostAgent(agent, made.transport), transport: made.transport, frozen };
 }

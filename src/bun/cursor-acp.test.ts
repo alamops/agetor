@@ -13,6 +13,11 @@ import { cursorAcpStubArgv, cursorAcpStubEnv, readCursorAcpCapture } from "./fix
 
 const dataDir = mkdtempSync(path.join(tmpdir(), "agetor-cursor-acp-"));
 process.env.AGETOR_DATA_DIR = dataDir;
+// A test never reads or writes the real home or an agent's own config dirs.
+const homeRoot = mkdtempSync(path.join(tmpdir(), "agetor-cursor-acp-home-"));
+process.env.HOME = path.join(homeRoot, "home");
+process.env.CLAUDE_CONFIG_DIR = path.join(homeRoot, "claude");
+process.env.CODEX_HOME = path.join(homeRoot, "codex");
 
 const scratch = mkdtempSync(path.join(tmpdir(), "agetor-cursor-acp-peer-"));
 const [, fakeScript = ""] = cursorAcpStubArgv();
@@ -38,6 +43,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
 
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
+  rmSync(homeRoot, { recursive: true, force: true });
   // Never a raw rmSync of the data dir: bun test shares one db.ts singleton, and
   // when this file opened it the sqlite lives here (CLAUDE.md test rules).
   rmTestDataDir(dataDir);
@@ -92,7 +98,7 @@ function launch(
 }
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("ask blocks until the card is answered, then the turn succeeds", async () => {
-  const { agent, taskId, capture, chunks, sessionIds } = launch("ask");
+  const { agent, taskId, runId, capture, chunks, sessionIds } = launch("ask");
   await waitFor(() => listPendingForTask(taskId).length === 1);
   const pending = listPendingForTask(taskId)[0]!;
   expect(pending.kind).toBe("ask_questions");
@@ -106,7 +112,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("ask blocks until the card is answered, then th
   expect(await agent.done).toBe(0);
   expect(sessionIds).toEqual(["sess-new"]);
   const tool = chunks.find((c) => c.stream === "tool_use");
-  expect(tool?.lineUuid).toBe("tool_call:call-1:started");
+  expect(tool?.lineUuid).toBe(`tool_call:${runId}:call-1:started`);
   const parsed = JSON.parse(tool!.data) as { name: string; input: { askQuestionToolCall: { args: { title: string } } } };
   expect(parsed.name).toBe("askQuestionToolCall");
   expect(parsed.input.askQuestionToolCall.args.title).toBe("Pick one");
@@ -115,7 +121,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("ask blocks until the card is answered, then th
   expect(toolUses[0]!.data).toContain("askQuestionToolCall");
   expect(toolUses[0]!.data).not.toContain("should-not-replace-the-ask");
   const resultChunk = chunks.find((c) => c.stream === "tool_result");
-  expect(resultChunk?.lineUuid).toBe("tool_call:call-1:completed");
+  expect(resultChunk?.lineUuid).toBe(`tool_call:${runId}:call-1:completed`);
   expect(JSON.parse(resultChunk!.data)).toEqual({
     toolUseId: "call-1",
     content: { answered: true },
@@ -140,11 +146,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("an ask without a tool call id is cancelled wit
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a larger ask update replaces the pin and a shorter one does not", async () => {
-  const { agent, chunks } = launch("ask-grow");
+  const { agent, runId, chunks } = launch("ask-grow");
   expect(await agent.done).toBe(0);
   const uses = chunks.filter((c) => c.stream === "tool_use");
   expect(uses).toHaveLength(2);
-  expect(uses.every((c) => c.lineUuid === "tool_call:call-1:started")).toBe(true);
+  expect(uses.every((c) => c.lineUuid === `tool_call:${runId}:call-1:started`)).toBe(true);
   const last = JSON.parse(uses[1]!.data) as {
     input: { askQuestionToolCall: { args: { questions: Array<{ prompt: string; options: Array<{ label: string }> }> } } };
   };
@@ -154,14 +160,14 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a larger ask update replaces the pin and a sho
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a newline in the tool-call id is preserved on the card and the line uuid", async () => {
-  const { agent, taskId, chunks } = launch("ask-newline");
+  const { agent, taskId, runId, chunks } = launch("ask-newline");
   await waitFor(() => listPendingForTask(taskId).length === 1);
   const pending = listPendingForTask(taskId)[0]!;
   if (pending.kind !== "ask_questions") throw new Error("expected ask");
   expect(pending.toolCallId).toBe("call\n1");
   answerCursorAsk(pending.id, { outcome: "answered", answers: [{ questionId: "q1", selectedOptionIds: ["a"] }] });
   expect(await agent.done).toBe(0);
-  expect(chunks.some((c) => c.lineUuid === "tool_call:call\n1:started")).toBe(true);
+  expect(chunks.some((c) => c.lineUuid === `tool_call:${runId}:call\n1:started`)).toBe(true);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("skip sends the nested skipped outcome and the turn succeeds", async () => {
@@ -231,7 +237,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("prompt usage is one status chunk with cache to
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("createPlan tool_call matches the pinned shape", async () => {
-  const { agent, chunks } = launch("plan");
+  const { agent, runId, chunks } = launch("plan");
   expect(await agent.done).toBe(0);
   const tool = chunks.find((c) => c.stream === "tool_use");
   const parsed = JSON.parse(tool!.data) as {
@@ -240,21 +246,21 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("createPlan tool_call matches the pinned shape"
   };
   expect(parsed.name).toBe("createPlanToolCall");
   expect(parsed.input.createPlanToolCall.args).toEqual({ name: "Ship it", plan: "do the thing" });
-  expect(tool?.lineUuid).toBe("tool_call:plan-1:started");
+  expect(tool?.lineUuid).toBe(`tool_call:${runId}:plan-1:started`);
   expect(chunks.filter((c) => c.stream === "tool_use")).toHaveLength(1);
   const planResult = chunks.find((c) => c.stream === "tool_result");
-  expect(planResult?.lineUuid).toBe("tool_call:plan-1:completed");
+  expect(planResult?.lineUuid).toBe(`tool_call:${runId}:plan-1:completed`);
   expect(JSON.parse(planResult!.data).content).toEqual({ planUri: "" });
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("tool_call_update grows rawInput and emits rawOutput as the tool_result", async () => {
-  const { agent, chunks } = launch("tool");
+  const { agent, runId, chunks } = launch("tool");
   expect(await agent.done).toBe(0);
   const uses = chunks.filter((c) => c.stream === "tool_use");
   expect(uses.map((c) => JSON.parse(c.data).input)).toEqual([{ command: "l" }, { command: "ls" }]);
-  expect(uses.every((c) => c.lineUuid === "tool_call:sh-1:started")).toBe(true);
+  expect(uses.every((c) => c.lineUuid === `tool_call:${runId}:sh-1:started`)).toBe(true);
   const result = chunks.find((c) => c.stream === "tool_result");
-  expect(result?.lineUuid).toBe("tool_call:sh-1:completed");
+  expect(result?.lineUuid).toBe(`tool_call:${runId}:sh-1:completed`);
   expect(JSON.parse(result!.data)).toEqual({
     toolUseId: "sh-1",
     content: { stdout: "a.ts\n", exitCode: 0 },
@@ -297,7 +303,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("session/request_permission is allow-once, not 
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("session/load replay is dropped; an update after the result line is kept", async () => {
-  const { agent, chunks } = launch("replay", { resumeSessionId: "sess-old" });
+  const { agent, runId, chunks } = launch("replay", { resumeSessionId: "sess-old" });
   expect(await agent.done).toBe(0);
   const joined = chunks.map((c) => c.data).join("\n");
   expect(joined).not.toContain("REPLAY_ASSISTANT");
@@ -307,8 +313,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("session/load replay is dropped; an update afte
   expect(joined).toContain("AFTER_RESOLVE");
   expect(joined).toContain("LIVE_TURN");
   expect(joined).toContain("live-cmd");
-  expect(chunks.some((c) => c.lineUuid === "tool_call:replay-1:started")).toBe(false);
-  expect(chunks.some((c) => c.lineUuid === "tool_call:live-1:started")).toBe(true);
+  expect(chunks.some((c) => c.lineUuid === `tool_call:${runId}:replay-1:started`)).toBe(false);
+  expect(chunks.some((c) => c.lineUuid === `tool_call:${runId}:live-1:started`)).toBe(true);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("session/new drops updates until its result line", async () => {
@@ -362,7 +368,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fake ask marker blocks until the card is answe
   expect(await agent.done).toBe(0);
   expect(chunks.some((c) => c.stream === "tool_use" && c.data.includes("askQuestionToolCall"))).toBe(true);
   const result = chunks.find((c) => c.stream === "tool_result");
-  expect(result?.lineUuid).toBe("tool_call:fake-ask-1:completed");
+  expect(result?.lineUuid).toBe("tool_call:run-fake:fake-ask-1:completed");
   expect(JSON.parse(result?.data ?? "{}")).toEqual({
     toolUseId: "fake-ask-1",
     content: "skipped",
@@ -525,4 +531,92 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a cursor launch handed a pipeline server sends
   } finally {
     if (prevDriver !== undefined) process.env.AGETOR_CURSOR_DRIVER = prevDriver;
   }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("row ids are a function of the run and of the stdout line, with no clock, random number or shared counter", async () => {
+  const a = launch("thinking");
+  const b = launch("thinking");
+  expect(await a.agent.done).toBe(0);
+  expect(await b.agent.done).toBe(0);
+  const idsOf = (c: { chunks: Chunk[]; runId: string }) => c.chunks.map((x) => [x.stream, x.data, x.lineUuid?.split(c.runId).join("RUN")]);
+  expect(idsOf(a)).toEqual(idsOf(b));
+  expect(a.chunks.map((c) => c.stream)).toEqual(["thinking", "assistant"]);
+  for (const c of a.chunks) expect(c.lineUuid).toMatch(new RegExp(`^(thinking|assistant):${a.runId}:\\d+:0$`));
+  // the thinking text starts on the first stdout line after the handshake replies, then the assistant text
+  const [thinking, assistant] = a.chunks.map((c) => Number(c.lineUuid!.split(":")[2]));
+  expect(assistant!).toBeGreaterThan(thinking!);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("every status and stderr row has an id, and a usage row is named after the prompt reply", async () => {
+  const { agent, runId, chunks } = launch("usage");
+  expect(await agent.done).toBe(0);
+  const status = chunks.filter((c) => c.stream === "status");
+  expect(status).toHaveLength(1);
+  expect(status[0]!.data.startsWith(FX_USAGE_STATUS_PREFIX)).toBe(true);
+  expect(status[0]!.lineUuid).toMatch(new RegExp(`^status:${runId}:\\d+:0$`));
+  for (const c of chunks) expect(c.lineUuid, c.stream).toBeTruthy();
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a failed handshake saves a status and a stderr row, both named after the line that failed it", async () => {
+  const chunks: Chunk[] = [];
+  const failing = spawnCursorViaAcp({
+    taskId: `task-${randomUUID()}`,
+    runId: "run-fail",
+    argv: ["/bin/sh", "-c", `echo '{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"boom"}}'; sleep 1`],
+    env: { PATH: process.env.PATH ?? "" },
+    cwd: scratch,
+    promptText: "hello",
+    mode: "auto",
+    model: "",
+    onChunk: (stream, data, lineUuid) => chunks.push({ stream, data, lineUuid }),
+  });
+  expect(await failing.done).toBe(1);
+  expect(chunks).toEqual([
+    { stream: "status", data: "boom", lineUuid: "status:run-fail:1:0" },
+    { stream: "stderr", data: "boom", lineUuid: "stderr:run-fail:1:0" },
+  ]);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("the ask card is registered with an id every replay of the request derives again", async () => {
+  __testing.reset();
+  const taskId = `task-${randomUUID()}`;
+  const runId = `run-${randomUUID()}`;
+  const cardIds: string[] = [];
+  const agent = spawnCursorViaAcp({
+    taskId,
+    runId,
+    argv: cursorAcpStubArgv(),
+    env: { PATH: process.env.PATH ?? "", ...cursorAcpStubEnv({ scenario: "ask" }) },
+    cwd: scratch,
+    promptText: "hello",
+    mode: "auto",
+    model: "composer-1",
+    onChunk: () => {},
+    registerAsk: (args) => {
+      cardIds.push(args.cardId);
+      return { answer: Promise.resolve({ outcome: "skipped" as const }) };
+    },
+  });
+  expect(await agent.done).toBe(0);
+  expect(cardIds).toHaveLength(1);
+  expect(cardIds[0]).toMatch(new RegExp(`^cursor-ask:${runId}:number:\\d+$`));
+});
+
+test("a launch with neither a transport nor an argv and env is refused", () => {
+  expect(() =>
+    spawnCursorViaAcp({ taskId: "t", runId: "r", cwd: scratch, promptText: "x", mode: null, model: "", onChunk: () => {} }),
+  ).toThrow(TypeError);
+});
+
+test("the frozen driver options carry a version, and parseFrozenCursorDriver refuses what is not ours", async () => {
+  const { freezeCursorDriver, parseFrozenCursorDriver, CURSOR_ACP_DRIVER_VERSION, CURSOR_HOST_ACP_POLICY } = await import("./cursor-acp.ts");
+  const frozen = freezeCursorDriver({ taskId: "t", runId: "r", cwd: "/w", mode: "plan", model: "m" });
+  expect(frozen).toEqual({ version: CURSOR_ACP_DRIVER_VERSION, taskId: "t", runId: "r", cwd: "/w", mode: "plan", model: "m", resumeSessionId: null });
+  expect(parseFrozenCursorDriver(JSON.parse(JSON.stringify(frozen)))).toEqual(frozen);
+  expect(parseFrozenCursorDriver({ ...frozen, version: 0 })).toBeNull();
+  expect(parseFrozenCursorDriver({ ...frozen, version: "1" })).toBeNull();
+  expect(parseFrozenCursorDriver({ ...frozen, mode: 3 })).toBeNull();
+  expect(parseFrozenCursorDriver(null)).toBeNull();
+  // the host answers permissions with the option the driver itself answers a direct child with
+  expect(CURSOR_HOST_ACP_POLICY.autoReply).toEqual({ kind: "fixed-option", optionId: "allow-once", cancelWhenStopped: true });
 });
