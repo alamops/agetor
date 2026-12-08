@@ -217,6 +217,13 @@ describe("one connection", () => {
     }
   });
 
+  test("close() before connect() does not throw and the client stays closed", async () => {
+    const client = new HostClient({ dataDir: "/nonexistent-agetor-data-dir", id: "0123456789ab" });
+    expect(() => client.close()).not.toThrow();
+    expect(client.connected).toBe(false);
+    await expect(client.send({ id: "c1", type: "stdin-line" } as never)).rejects.toBeDefined();
+  });
+
   test("a client started with afterSeq 5 asks for records after 5 and ignores older ones", async () => {
     const h = scripted();
     h.onHello = (c) => {

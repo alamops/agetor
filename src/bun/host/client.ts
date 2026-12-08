@@ -146,7 +146,8 @@ export class HostClient {
   private delivered = 0;
   private started: Promise<{ lastSeq: number }> | null = null;
   private resolveFirst!: (v: { lastSeq: number }) => void;
-  private rejectFirst!: (e: Error) => void;
+  /** Set by `connect()`; absent when `close()` is called before it. */
+  private rejectFirst: ((e: Error) => void) | null = null;
   private firstDone = false;
   private closedFlag = false;
   private goneReason: HostLivenessReason | null = null;
@@ -212,7 +213,7 @@ export class HostClient {
       console.warn(`[host-client ${this.id}] the connection loop failed: ${e instanceof Error ? e.message : String(e)}`);
       if (!this.firstDone) {
         this.firstDone = true;
-        this.rejectFirst(e instanceof Error ? e : new Error(String(e)));
+        this.rejectFirst?.(e instanceof Error ? e : new Error(String(e)));
       }
     });
     return this.started;
@@ -251,7 +252,7 @@ export class HostClient {
     this.wake?.();
     if (!this.firstDone) {
       this.firstDone = true;
-      this.rejectFirst(new HostClientClosedError());
+      this.rejectFirst?.(new HostClientClosedError());
     }
   }
 
@@ -315,7 +316,7 @@ export class HostClient {
     this.failPending(new HostGoneError(reason));
     if (!this.firstDone) {
       this.firstDone = true;
-      this.rejectFirst(new HostGoneError(reason));
+      this.rejectFirst?.(new HostGoneError(reason));
     }
     this.emit("gone", { reason });
   }
