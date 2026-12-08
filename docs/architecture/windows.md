@@ -13,11 +13,11 @@ so a Windows and a macOS build of one checkout never overwrite each other.
   (`stable-win-x64-Agetor.tar.zst`) and `stable-win-x64-update.json`. It fails
   loudly if the updater tarball is missing, because Windows auto-update would
   otherwise 404.
-- The shipped installer is a **GUI wrapper** (`scripts/windows-installer-gui.ts`,
-  compiled with `--windows-hide-console`) around Electrobun's console
-  self-extractor: it runs the extractor hidden, then launches the installed
-  `launcher.exe`. Double-clicking the download never leaves a Bun terminal
-  open; the app window opens when installation finishes.
+- The shipped installer is a **GUI wrapper** (`scripts/windows-installer-gui.cs`,
+  a tiny .NET WinExe compiled by the in-box `csc.exe`) around Electrobun's
+  console self-extractor: it runs the extractor hidden, then launches the
+  installed `launcher.exe`. Double-clicking the download never leaves a Bun
+  terminal open; the app window opens when installation finishes.
 - `bun run build:cli` cross-compiles the standalone binary for the host target
   (`artifacts-win/agetor-windows-x64.exe` on Windows, `artifacts/agetor-arm64`
   on macOS). Every target also stages the `core-worker.js` SQLite worker plus

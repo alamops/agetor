@@ -53,8 +53,9 @@ function run(argv: string[]): Promise<number> {
  * The wrapper runs the real extractor hidden and then launches the installed
  * app, so double-clicking the download never leaves a Bun terminal open.
  *
- * The wrapper is compiled with Bun's `--windows-hide-console` (GUI subsystem),
- * so the installer itself allocates no console.
+ * The wrapper is a tiny .NET WinExe (`/target:winexe`), compiled by the
+ * in-box csc.exe so it adds ~50 KB, not a second Bun runtime. It runs the real
+ * extractor hidden and then launches the installed app.
  */
 async function wrapWindowsInstaller(channel: string): Promise<void> {
   const buildDir = nodePath.join("build-win", `${channel}-win-x64`);
@@ -75,21 +76,26 @@ async function wrapWindowsInstaller(channel: string): Promise<void> {
   copyFileSync(archive, nodePath.join(stage, ".installer", "Agetor-Setup.tar.zst"));
   copyFileSync(metadata, nodePath.join(stage, ".installer", "Agetor-Setup.metadata.json"));
 
-  const version = ((await Bun.file("package.json").json()) as { version: string }).version;
   const icon = nodePath.resolve("src/assets/agetor-icon.ico");
+  const cscCandidates = [
+    nodePath.join(process.env.WINDIR ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe"),
+    nodePath.join(process.env.WINDIR ?? "C:\\Windows", "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe"),
+  ];
+  const csc = cscCandidates.find((p) => existsSync(p));
+  if (!csc) {
+    console.error("[build:win] csc.exe (in-box .NET Framework compiler) not found — cannot build the GUI installer wrapper");
+    process.exit(1);
+  }
   let code = await run([
-    "bun",
-    "build",
-    "--compile",
-    "--target=bun-windows-x64",
-    "--windows-hide-console",
-    `--windows-icon=${icon}`,
-    "--windows-title=Agetor",
-    `--windows-version=${version}.0`,
-    "--windows-description=Agetor installer",
-    "--outfile",
-    nodePath.join(stage, "Agetor-Setup.exe"),
-    "scripts/windows-installer-gui.ts",
+    csc,
+    "/nologo",
+    "/target:winexe",
+    "/platform:x64",
+    "/optimize+",
+    `/win32icon:${icon}`,
+    `/out:${nodePath.resolve(stage, "Agetor-Setup.exe")}`,
+    "/r:System.Windows.Forms.dll",
+    nodePath.resolve("scripts/windows-installer-gui.cs"),
   ]);
   if (code !== 0) process.exit(code);
 
