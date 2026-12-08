@@ -97,7 +97,9 @@ export async function refreshOne(
 
   if (!opts?.force) {
     const cached = await harnessUsage.get(harness.id);
-    if (cached && Date.now() - cached.fetchedAtMs < USAGE_MIN_REFRESH_MS) {
+    // A snapshot `noteRateLimitEvent` built holds one window under a fresh stamp: it is not a complete read, so it
+    // never counts for the floor.
+    if (cached && !isPartialSnapshot(cached) && Date.now() - cached.fetchedAtMs < USAGE_MIN_REFRESH_MS) {
       return cached;
     }
   }
@@ -123,16 +125,30 @@ export async function refreshOne(
     };
   }
 
+  partialStamps.delete(harness.id);
   await harnessUsage.upsert(quota);
   broadcastAppEvent({ type: "harness_usage", quota, ts: Date.now() });
   return quota;
 }
 
 /**
+ * The `fetchedAtMs` of the snapshot `noteRateLimitEvent` last stored for each harness. The stored row has no
+ * "partial" column, so a snapshot is partial exactly when its stamp is the one recorded here: anything else that
+ * replaces the row (a full provider read, a restart) carries another stamp, or no entry, and counts as complete.
+ * One entry per Claude harness at most.
+ */
+const partialStamps = new Map<string, number>();
+
+function isPartialSnapshot(quota: HarnessQuota): boolean {
+  return partialStamps.get(quota.harnessId) === quota.fetchedAtMs;
+}
+
+/**
  * Fold a Claude `rate_limit_event` (seen during a turn) into the harness's snapshot, so the meters move while a
  * task runs and no extra read is needed. `usageFromRateLimitEvent` gives the one window the event is about; it
  * replaces that window in a snapshot that is still fresh, and otherwise starts a snapshot of its own (the older
- * windows are not vouched for by a newer timestamp). Saves and broadcasts like `refreshOne`. Resolves `null`
+ * windows are not vouched for by a newer timestamp). The result is recorded as partial, so a later `refreshOne` does
+ * not take it for a complete read inside the 60 s floor. Saves and broadcasts like `refreshOne`. Resolves `null`
  * for an unknown or non-Claude harness, a message that is no rate-limit event, or an event with no number.
  * Called by the SDK driver (T42); never throws into it.
  */
@@ -154,6 +170,9 @@ export async function noteRateLimitEvent(harnessId: string, ev: unknown, now: nu
     meters: [...kept, update.meter],
     reason: null,
   };
+  // Recorded as partial: it holds the one window the event named (plus whatever the prior snapshot held), so
+  // `refreshOne` must still run the full read when the 60 s floor matters.
+  partialStamps.set(harness.id, now);
   await harnessUsage.upsert(quota);
   broadcastAppEvent({ type: "harness_usage", quota, ts: now });
   return quota;

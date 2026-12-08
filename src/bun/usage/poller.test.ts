@@ -259,6 +259,34 @@ describe("noteRateLimitEvent", () => {
     expect(quota?.planType).toBeNull();
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an event-sourced snapshot is partial: refreshOne still runs the full read inside the floor, then the floor holds", async () => {
+    const now = Date.now();
+    const partial = await noteRateLimitEvent("claude-code", event({ status: "allowed", rateLimitType: "five_hour", utilization: 0.4 }), now);
+    expect(partial?.meters.map((m) => m.id)).toEqual(["five_hour"]);
+
+    let calls = 0;
+    const full = fakeQuota({
+      fetchedAtMs: now + 5,
+      meters: [
+        { id: "five_hour", label: "Session (5h)", usedPercent: 41, resetsAtMs: null },
+        { id: "seven_day", label: "Weekly", usedPercent: 51, resetsAtMs: null },
+      ],
+    });
+    __setUsageProviderForTest("claude-code", async () => {
+      calls++;
+      return full;
+    });
+
+    // Non-forced and well inside USAGE_MIN_REFRESH_MS of the event's stamp: the one-meter snapshot must not satisfy it.
+    expect(await refreshOne("claude-code")).toEqual(full);
+    expect(calls).toBe(1);
+    expect(harnessUsage.get("claude-code")).toEqual(full);
+
+    // The full read is complete, so the floor applies to it as before.
+    expect(await refreshOne("claude-code")).toEqual(full);
+    expect(calls).toBe(1);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("anything else changes nothing: a non-event, an unknown harness, a non-Claude harness", async () => {
     expect(await noteRateLimitEvent("claude-code", { type: "assistant" })).toBeNull();
     expect(await noteRateLimitEvent("no-such-harness", event({ status: "allowed", rateLimitType: "five_hour", utilization: 0.4 }))).toBeNull();

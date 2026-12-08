@@ -136,12 +136,11 @@ with a real tmux on PATH can still run the POSIX flow.
 - **Harness stacks.** Login evidence falls back to credential files instead of
   the macOS Keychain; the config mirror, backup and swap paths are
   cross-platform.
-- **Cursor usage.** The quota meter reads the signed-in Cursor IDE's
-  `state.vscdb` on every OS: `%APPDATA%\Cursor\User\globalStorage\state.vscdb`
-  on Windows, `~/Library/Application Support/Cursor/...` on macOS and
-  `~/.config/Cursor/...` on Linux. Browser-cookie import remains unimplemented
-  on every platform; if the IDE is not signed in the meter reports
-  `unavailable` with a reason. Runs are unaffected.
+- **Usage meters.** Each meter comes only from the agent's own CLI or SDK (Claude
+  through the host's SDK call, Codex through `codex app-server`, Antigravity
+  through `agy usage`), the same on every OS. There is no Cursor meter, and
+  Agetor reads no login token, browser cookie or IDE database for usage
+  (`src/bun/usage-sources.test.ts`). Runs are unaffected.
 - **Antigravity, fx, Cursor, OpenCode** run as ACP/HTTP children over stdio and
   are not tmux-based; their Windows paths are covered by the core suites and
   the packaged-app smoke test.
