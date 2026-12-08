@@ -190,14 +190,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("happy path (first turn)", () => {
       // (closed by the thought chunk that follows them), carrying the first
       // delta's uuid — the second delta's seq (1) is consumed but unused.
       expect(assistantChunks.map((c) => c.data)).toEqual(["Hello world"]);
-      expect(assistantChunks.map((c) => c.lineUuid)).toEqual([`fx:${runId}:0`]);
+      expect(assistantChunks.map((c) => c.lineUuid)).toEqual([expect.stringMatching(new RegExp(`^assistant:${runId}:\\d+:0$`))]);
 
       expect(thinkingChunks).toHaveLength(1);
       expect(thinkingChunks[0]?.data).toBe("thinking...");
-      expect(thinkingChunks[0]?.lineUuid).toBe(`fx:${runId}:2`);
+      expect(thinkingChunks[0]?.lineUuid).toMatch(new RegExp(`^thinking:${runId}:\\d+:0$`));
 
       expect(toolUseChunks).toHaveLength(1);
-      expect(toolUseChunks[0]?.lineUuid).toBe("fx:tool:tc-42:use");
+      expect(toolUseChunks[0]?.lineUuid).toBe(`fx:tool:${runId}:tc-42:use`);
       expect(JSON.parse(toolUseChunks[0]!.data)).toMatchObject({
         id: "tc-42",
         name: "Run ls (execute)",
@@ -206,7 +206,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("happy path (first turn)", () => {
       });
 
       expect(toolResultChunks).toHaveLength(1);
-      expect(toolResultChunks[0]?.lineUuid).toBe("fx:tool:tc-42:result");
+      expect(toolResultChunks[0]?.lineUuid).toBe(`fx:tool:${runId}:tc-42:result`);
       expect(JSON.parse(toolResultChunks[0]!.data)).toMatchObject({
         toolUseId: "tc-42",
         content: { stdout: "a.txt" },
@@ -1214,7 +1214,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("[context] diagnostics and delta coalescing
       // Every line_uuid is run-scoped and distinct — the seq counter
       // advanced once per status line and once per delta.
       const uuids = [...statusLines, ...assistantChunks].map((c) => c.lineUuid);
-      for (const u of uuids) expect(u).toStartWith(`fx:${runId}:`);
+      for (const u of uuids) expect(u).toMatch(new RegExp(`^(status|assistant):${runId}:\\d+:\\d+$`));
       expect(new Set(uuids).size).toBe(uuids.length);
 
       // Wire order preserved: the diagnostics precede the prose.
@@ -1321,16 +1321,18 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("reapLiveFxProcs", () => {
  * 13. Signal-handler registration (module-load side effect).
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe.skipIf(AGETOR_WINDOWS_SKIP)("signal handlers", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("SIGINT/SIGTERM/SIGHUP reap handlers are installed once fx-acp.ts has been imported", () => {
-    // fx-acp.ts is imported at the top of this file, so its top-level
-    // `for (const [sig] of FX_REAP_SIGNALS) process.on(sig, ...)` loop has
-    // already run by the time this test executes — verified by presence,
-    // not by re-importing (Bun's module cache means a second import
-    // wouldn't re-run the registration anyway).
-    expect(process.listenerCount("SIGINT")).toBeGreaterThanOrEqual(1);
-    expect(process.listenerCount("SIGTERM")).toBeGreaterThanOrEqual(1);
-    expect(process.listenerCount("SIGHUP")).toBeGreaterThanOrEqual(1);
+describe.skipIf(AGETOR_WINDOWS_SKIP)("no exit or signal hooks", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fx-acp.ts installs no process exit or signal handler: a host owns the agent, and a direct child is reaped by its caller", async () => {
+    // A fresh process imports the module and counts the listeners it added: none of "exit", SIGINT, SIGTERM or SIGHUP.
+    const script = `
+      const before = ["exit","SIGINT","SIGTERM","SIGHUP"].map((s) => process.listenerCount(s));
+      await import(${JSON.stringify(path.join(import.meta.dir, "fx-acp.ts"))});
+      const after = ["exit","SIGINT","SIGTERM","SIGHUP"].map((s) => process.listenerCount(s));
+      console.log(JSON.stringify({ before, after }));
+    `;
+    const proc = Bun.spawnSync([process.execPath, "-e", script], { stdout: "pipe", stderr: "pipe", env: { PATH: process.env.PATH ?? "", HOME: scratchDir, AGETOR_DATA_DIR: path.join(scratchDir, "hooks-data"), NODE_ENV: "test" } });
+    const out = JSON.parse(proc.stdout.toString().trim().split("\n").pop() ?? "{}") as { before: number[]; after: number[] };
+    expect(out.after).toEqual(out.before);
   });
 });
 
@@ -1947,15 +1949,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("session/resume structured replay (0.0.9+) 
   test.skipIf(AGETOR_WINDOWS_SKIP)(
     "replayed tool_call/tool_call_update/assistant content never reach onChunk; the recovery (replayed:true) and title sentinels do; the live turn's own tool call and assistant text after session/prompt arrive normally",
     async () => {
-      const { agent, chunks } = spawnFake("resume-replay-structured", {
+      const { agent, chunks, runId } = spawnFake("resume-replay-structured", {
         resumeSessionId: "resume-replay-structured-1",
       });
       const code = await agent.done;
       expect(code).toBe(0);
 
       // Nothing from the replayed history reached onChunk.
-      expect(chunks.some((c) => c.lineUuid === "fx:tool:hist-1:use")).toBe(false);
-      expect(chunks.some((c) => c.lineUuid === "fx:tool:hist-1:result")).toBe(false);
+      expect(chunks.some((c) => c.lineUuid === `fx:tool:${runId}:hist-1:use`)).toBe(false);
+      expect(chunks.some((c) => c.lineUuid === `fx:tool:${runId}:hist-1:result`)).toBe(false);
       expect(chunks.some((c) => c.stream === "assistant" && c.data.includes("partial answer"))).toBe(false);
 
       // The recovery sentinel DID arrive, marked replayed — followed by the
@@ -1981,8 +1983,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("session/resume structured replay (0.0.9+) 
 
       // The LIVE tool call/result pair (sent after session/prompt, once
       // state.replaying is back to false) DID arrive.
-      expect(chunks.some((c) => c.lineUuid === "fx:tool:live-1:use")).toBe(true);
-      expect(chunks.some((c) => c.lineUuid === "fx:tool:live-1:result")).toBe(true);
+      expect(chunks.some((c) => c.lineUuid === `fx:tool:${runId}:live-1:use`)).toBe(true);
+      expect(chunks.some((c) => c.lineUuid === `fx:tool:${runId}:live-1:result`)).toBe(true);
 
       // The LIVE assistant text DID arrive.
       const assistantChunks = chunks.filter((c) => c.stream === "assistant");
@@ -1996,7 +1998,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("session/resume replay window closes on the
   test.skipIf(AGETOR_WINDOWS_SKIP)(
     "a live update in the SAME stdout chunk as the resume response reaches onChunk; a replayed update earlier in that same chunk is still dropped",
     async () => {
-      const { agent, chunks } = spawnFake("resume-same-chunk-update", {
+      const { agent, chunks, runId } = spawnFake("resume-same-chunk-update", {
         resumeSessionId: "resume-same-chunk-1",
       });
       const code = await agent.done;
@@ -2006,8 +2008,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("session/resume replay window closes on the
       // same raw stdout.write call, is still inside the replay window by
       // line order and must be dropped exactly as it would be if it had
       // arrived in its own separate chunk.
-      expect(chunks.some((c) => c.lineUuid === "fx:tool:same-chunk-hist-1:use")).toBe(false);
-      expect(chunks.some((c) => c.lineUuid === "fx:tool:same-chunk-hist-1:result")).toBe(false);
+      expect(chunks.some((c) => c.lineUuid === `fx:tool:${runId}:same-chunk-hist-1:use`)).toBe(false);
+      expect(chunks.some((c) => c.lineUuid === `fx:tool:${runId}:same-chunk-hist-1:result`)).toBe(false);
 
       // The live agent_message_chunk, written AFTER the resume response in
       // that SAME chunk, must reach onChunk as an assistant event — this is
@@ -2106,21 +2108,21 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("initialize advertises clientCapabilities.s
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("notice + tool identity meta through the live driver (fx ≥0.0.14)", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("a notice becomes a status line; an internal call's use/result are stamped; an MCP call is labelled server · tool", async () => {
-    const { agent, chunks } = spawnFake("tool-meta");
+    const { agent, chunks, runId } = spawnFake("tool-meta");
     expect(await agent.done).toBe(0);
 
     expect(chunks.filter((c) => c.stream === "status").map((c) => c.data)).toContain("⚠ fx: e2e notice");
 
-    const internalUse = chunks.find((c) => c.lineUuid === "fx:tool:tc-internal:use");
-    const internalResult = chunks.find((c) => c.lineUuid === "fx:tool:tc-internal:result");
+    const internalUse = chunks.find((c) => c.lineUuid === `fx:tool:${runId}:tc-internal:use`);
+    const internalResult = chunks.find((c) => c.lineUuid === `fx:tool:${runId}:tc-internal:result`);
     expect(JSON.parse(internalUse!.data).internal).toBe(true);
     expect(JSON.parse(internalResult!.data).internal).toBe(true);
 
-    const mcpUse = JSON.parse(chunks.find((c) => c.lineUuid === "fx:tool:tc-mcp:use")!.data);
+    const mcpUse = JSON.parse(chunks.find((c) => c.lineUuid === `fx:tool:${runId}:tc-mcp:use`)!.data);
     expect(mcpUse.name).toBe("e2e-mcp · lookup");
     expect(mcpUse.mcp).toEqual({ server: "e2e-mcp", tool: "lookup" });
     expect("internal" in mcpUse).toBe(false);
-    const mcpResult = JSON.parse(chunks.find((c) => c.lineUuid === "fx:tool:tc-mcp:result")!.data);
+    const mcpResult = JSON.parse(chunks.find((c) => c.lineUuid === `fx:tool:${runId}:tc-mcp:result`)!.data);
     expect("internal" in mcpResult).toBe(false);
 
     // The steered user echo fx sends after delivering a steer emits nothing.
