@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
@@ -15,7 +20,7 @@ import {
 
 const FETCHED_AT_MS = 1_700_000_000_000;
 
-describe("parseCodexUsage", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexUsage", () => {
   test("maps a wham/usage-shaped body to session + weekly + credits meters", () => {
     const json = {
       plan_type: "plus",
@@ -191,7 +196,7 @@ describe("parseCodexUsage", () => {
   });
 });
 
-describe("parseCodexSessionRateLimits", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexSessionRateLimits", () => {
   test("maps a session-JSONL rate_limits blob to a weekly meter using resets_in_seconds", () => {
     const rateLimits = {
       primary: { used_percent: 6, window_minutes: 10080, resets_in_seconds: 275281 },
@@ -307,7 +312,7 @@ describe("parseCodexSessionRateLimits", () => {
   });
 });
 
-describe("codex account files — agent-writable CODEX_HOME", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("codex account files — agent-writable CODEX_HOME", () => {
   // `codexHome` is `<home>/.codex` for an aliased harness.
   const alias = (home: string): Harness => ({
     id: "codex-alias",

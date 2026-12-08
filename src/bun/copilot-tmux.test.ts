@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, describe, beforeAll, afterAll } from "bun:test";
 import {
   chmodSync,
@@ -97,7 +102,7 @@ function ev(type: string, data: Record<string, unknown>, extra: Record<string, u
  * mapCopilotEvent
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("mapCopilotEvent", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("mapCopilotEvent", () => {
   test("assistant.message with content emits assistant under copilot:<id>", () => {
     const res = mapCopilotEvent(
       JSON.stringify({ type: "assistant.message", id: "abc", data: { messageId: "m", content: "Hello" } }),
@@ -452,7 +457,7 @@ describe("mapCopilotEvent", () => {
  * Usage + plan helpers
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("parseCopilotUsageFile", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCopilotUsageFile", () => {
   test("sums token metrics across models and never surfaces the unverified nano-AIU credits", () => {
     const text = JSON.stringify({
       modelMetrics: {
@@ -500,7 +505,7 @@ describe("parseCopilotUsageFile", () => {
   });
 });
 
-describe("readCopilotPlanFile", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("readCopilotPlanFile", () => {
   function planDir(sessionId: string, content: string): { home: string; file: string } {
     const home = mkdtempSync(path.join(scratch, "home-"));
     const dir = path.join(home, "session-state", sessionId);
@@ -532,7 +537,7 @@ describe("readCopilotPlanFile", () => {
   });
 });
 
-test("copilotPlanChunk is a copilot_plan tool_use with a stable id and line uuid", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("copilotPlanChunk is a copilot_plan tool_use with a stable id and line uuid", () => {
   const chunk = copilotPlanChunk("run-9", "# Plan");
   expect(chunk.stream).toBe("tool_use");
   expect(chunk.lineUuid).toBe("copilot:plan:run-9");
@@ -544,7 +549,7 @@ test("copilotPlanChunk is a copilot_plan tool_use with a stable id and line uuid
   expect(COPILOT_PLAN_TOOL_NAME).toBe("copilot_plan");
 });
 
-describe("finalizeCopilotTurn", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("finalizeCopilotTurn", () => {
   const usageText = JSON.stringify({ modelMetrics: { m: { usage: { inputTokens: 5, outputTokens: 1 } } } });
 
   function run(over: Partial<Parameters<typeof finalizeCopilotTurn>[0]> = {}) {
@@ -620,7 +625,7 @@ describe("finalizeCopilotTurn", () => {
  * buildCopilotShellCommand
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("buildCopilotShellCommand", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("buildCopilotShellCommand", () => {
   const base = {
     argv: ["copilot", "--output-format", "json"],
     promptPath: "/d/run.prompt.txt",
@@ -734,7 +739,7 @@ describe("buildCopilotShellCommand", () => {
  * copilotHome
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("copilotHome", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("copilotHome", () => {
   const home = process.env.HOME ?? "";
   test("precedence: harness env > harness.home > process env > ~/.copilot", () => {
     expect(
@@ -765,7 +770,7 @@ describe("copilotHome", () => {
  * Paths
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("per-run paths live under <dataDir>/copilot-logs", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("per-run paths live under <dataDir>/copilot-logs", async () => {
   // Under a full `bun test` run db.ts's dataDir may come from whichever test
   // file imported it first, not this file's AGETOR_DATA_DIR.
   const { dataDir } = await import("./db.ts");
@@ -1106,7 +1111,7 @@ lifecycle("spawnCopilotViaTmux lifecycle", () => {
   });
 });
 
-test("a failed tmux launch throws instead of hanging", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a failed tmux launch throws instead of hanging", async () => {
   const dir = mkdtempSync(path.join(scratch, "faketmux-"));
   const bin = path.join(dir, "tmux");
   writeFileSync(bin, `#!${process.execPath}\nprocess.stderr.write("no server running");\nprocess.exit(1);\n`);
@@ -1130,7 +1135,7 @@ test("a failed tmux launch throws instead of hanging", async () => {
  * copilot-fake: scripted turns play through the real mapper.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("copilot-fake", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("copilot-fake", () => {
   const input = { runId: "run-fake", sessionId: "sess-fake", model: "auto", subagentMs: 30 };
 
   test("marker detection: last marker wins, none → basic", () => {

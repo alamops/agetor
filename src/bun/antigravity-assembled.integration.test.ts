@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // A Google-account Antigravity harness driven end to end by the CLI token
 // (docs/architecture/harness-antigravity.md): the CLI's own client against a
 // real `Bun.serve`, the real orchestrator and ACP driver, and the `agy acp`
@@ -137,7 +142,7 @@ async function settled(runId: string) {
 
 const runsOf = (taskId: string) => db.runs.listForTask(taskId).sort((a, b) => a.startedAt - b.startedAt);
 
-describe("the CLI token drives a Google-account Antigravity task on the stub child", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Antigravity task on the stub child", () => {
   test("create, start, send, and answer the question card: both turns run on agy", async () => {
     const harnessList = (await (await fetch(`http://127.0.0.1:${PORT}/harnesses`, {
       headers: { authorization: `Bearer ${(await import("./api-config.ts")).CLI_TOKEN}` },

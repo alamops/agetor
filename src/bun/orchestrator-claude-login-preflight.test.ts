@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // The Claude Code login pre-flight through the real Start entry point
 // (`startTask`), docs/plans/claude-enter-to-confirm-prompts.md SC9 / T3 / T7,
 // owner decisions D5–D7. A stub `claude` answers `claude auth status` from
@@ -139,7 +144,7 @@ function statusLines(runId: string): string[] {
   return db.runs.events(runId).filter((e) => e.stream === "status").map((e) => e.data);
 }
 
-describe("Start pre-flight: claude auth status", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("Start pre-flight: claude auth status", () => {
   test("a logged-out account is refused with the login hint, nothing runs, and logging in makes the next Start go through", async () => {
     const a = account("out");
     const task = makeTask(a.id);
@@ -171,7 +176,7 @@ describe("Start pre-flight: claude auth status", () => {
   }, 20_000);
 });
 
-describe("Start pre-flight on a harness stack", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("Start pre-flight on a harness stack", () => {
   test("a current account that logged out since the stack's login cache was warmed moves to the backup, and the run says why, once", async () => {
     const a = account("in");
     const b = account("in");

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 /* ────────────────────────────────────────────────────────────────────────── *
  * Gate tests for the turn-stall watchdog (2dot2dot code-review incident
  * 2026-08-15: an `/auto-mode-setup` wizard the pane scraper had no matcher
@@ -53,7 +58,7 @@ afterEach(() => {
 
 /* ── 1. stallTickOutcome ─────────────────────────────────────────────────── */
 
-test("stallTickOutcome: quiet in-flight turn past threshold fires once, then holds", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("stallTickOutcome: quiet in-flight turn past threshold fires once, then holds", () => {
   const base = { turnInFlight: true, thresholdMs: 100, subagentsFresh: never };
   expect(stallTickOutcome({ ...base, quietMs: 99, fired: false })).toBe("none");
   expect(stallTickOutcome({ ...base, quietMs: 100, fired: false })).toBe("fire");
@@ -61,7 +66,7 @@ test("stallTickOutcome: quiet in-flight turn past threshold fires once, then hol
   expect(stallTickOutcome({ ...base, quietMs: 5_000, fired: true })).toBe("none");
 });
 
-test("stallTickOutcome: activity returning mid-turn clears live; turn ending clears silently", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("stallTickOutcome: activity returning mid-turn clears live; turn ending clears silently", () => {
   const base = { thresholdMs: 100, subagentsFresh: never };
   // Quiet dropped under threshold (a flush stamped the append clock) while
   // the turn is still going → announce the recovery.
@@ -72,14 +77,14 @@ test("stallTickOutcome: activity returning mid-turn clears live; turn ending cle
   expect(stallTickOutcome({ ...base, turnInFlight: false, quietMs: 5_000, fired: false })).toBe("none");
 });
 
-test("stallTickOutcome: live subagent activity vetoes the fire (and clears an existing mark)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("stallTickOutcome: live subagent activity vetoes the fire (and clears an existing mark)", () => {
   const base = { turnInFlight: true, quietMs: 5_000, thresholdMs: 100 };
   expect(stallTickOutcome({ ...base, fired: false, subagentsFresh: always })).toBe("none");
   // A subagent waking up counts as recovery for an already-marked turn too.
   expect(stallTickOutcome({ ...base, fired: true, subagentsFresh: always })).toBe("clear-live");
 });
 
-test("stallTickOutcome: the veto thunk is not consulted below the threshold", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("stallTickOutcome: the veto thunk is not consulted below the threshold", () => {
   let asked = false;
   const spy = () => { asked = true; return false; };
   stallTickOutcome({ turnInFlight: true, quietMs: 10, thresholdMs: 100, fired: false, subagentsFresh: spy });
@@ -103,7 +108,7 @@ function freshSession() {
   return { taskId, jsonlPath, state };
 }
 
-test("checkTurnStall: fires the sentinel once on a quiet in-flight turn, resumes on activity", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("checkTurnStall: fires the sentinel once on a quiet in-flight turn, resumes on activity", async () => {
   process.env.AGETOR_TURN_STALL_MS = "50";
   const { taskId, state } = freshSession();
   const rec = recorder();
@@ -138,7 +143,7 @@ test("checkTurnStall: fires the sentinel once on a quiet in-flight turn, resumes
   __forTest.uninstallSession(taskId);
 });
 
-test("checkTurnStall: includes the last scraped pane lines when available", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("checkTurnStall: includes the last scraped pane lines when available", async () => {
   process.env.AGETOR_TURN_STALL_MS = "1";
   const { taskId, state } = freshSession();
   const rec = recorder();
@@ -152,7 +157,7 @@ test("checkTurnStall: includes the last scraped pane lines when available", asyn
   __forTest.uninstallSession(taskId);
 });
 
-test("checkTurnStall: a turn that ends while marked unlatches silently, and an idle session never fires", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("checkTurnStall: a turn that ends while marked unlatches silently, and an idle session never fires", async () => {
   process.env.AGETOR_TURN_STALL_MS = "1";
   const { taskId, state } = freshSession();
   const rec = recorder();
@@ -177,7 +182,7 @@ test("checkTurnStall: a turn that ends while marked unlatches silently, and an i
   __forTest.uninstallSession(taskId);
 });
 
-test("default threshold is 10 minutes (long tool calls write no JSONL — anything shorter false-positives)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("default threshold is 10 minutes (long tool calls write no JSONL — anything shorter false-positives)", () => {
   expect(TURN_STALL_DEFAULT_MS).toBe(600_000);
 });
 
@@ -205,7 +210,7 @@ function seedSubagent(taskId: string, opts: { status: "running" | "completed"; m
   });
 }
 
-test("subagentActivityWithin: fresh running subagent → true; stale or settled → false", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("subagentActivityWithin: fresh running subagent → true; stale or settled → false", async () => {
   const freshTask = seedTask();
   seedSubagent(freshTask, { status: "running", mtimeAgoMs: 0 });
   expect(await subagentActivityWithin(freshTask, 60_000)).toBe(true);

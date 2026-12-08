@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +18,7 @@ import {
   __testing,
 } from "./claude-tool-shells.ts";
 
-test("isToolShellCommand matches claude's snapshot-sourcing Bash shells only", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("isToolShellCommand matches claude's snapshot-sourcing Bash shells only", () => {
   expect(
     isToolShellCommand(
       "/bin/zsh -c source /Users/u/.claude/shell-snapshots/snapshot-zsh-1796057177726-0wkzh4.sh 2>/dev/null || true && eval 'bun test'",
@@ -23,7 +28,7 @@ test("isToolShellCommand matches claude's snapshot-sourcing Bash shells only", (
   expect(isToolShellCommand("/bin/zsh -c 'echo hi'")).toBe(false);
 });
 
-test("parsePsTable reads pid, ppid and the full command line", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parsePsTable reads pid, ppid and the full command line", () => {
   const rows = parsePsTable(
     "    1     0 /sbin/launchd\n22195 18696 /bin/zsh -c source /x/shell-snapshots/snapshot-zsh-1.sh && eval 'a  b'\ngarbage\n",
   );
@@ -33,7 +38,7 @@ test("parsePsTable reads pid, ppid and the full command line", () => {
   ]);
 });
 
-test("parseLsofTaskOutputs keeps only claude task output files, by id", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseLsofTaskOutputs keeps only claude task output files, by id", () => {
   const out = [
     "p22195",
     "n/dev/ttys004",
@@ -45,7 +50,7 @@ test("parseLsofTaskOutputs keeps only claude task output files, by id", () => {
   expect([...parseLsofTaskOutputs(out)]).toEqual(["bj8i12d8y"]);
 });
 
-test("hasLiveToolShells is false for an unreadable probe and an empty one", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("hasLiveToolShells is false for an unreadable probe and an empty one", () => {
   expect(hasLiveToolShells(null)).toBe(false);
   expect(hasLiveToolShells({ toolShellPids: [], liveOutputIds: new Set() })).toBe(false);
   expect(hasLiveToolShells({ toolShellPids: [1], liveOutputIds: new Set() })).toBe(true);
@@ -99,7 +104,7 @@ test.skipIf(!existsSync("/usr/sbin/lsof") || !existsSync("/bin/ps"))(
   },
 );
 
-test("probeClaudeToolShells finds the claude process through the registered pane resolver, and can't tell without one", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("probeClaudeToolShells finds the claude process through the registered pane resolver, and can't tell without one", async () => {
   const asked: string[] = [];
   // claude-tmux.ts registers the real resolver at load, when a sibling test file loaded it.
   const registered = __testing.panePidResolver();

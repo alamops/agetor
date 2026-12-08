@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, mock, afterAll, beforeEach, describe } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -159,7 +164,7 @@ async function inTempDir(fn: (dir: string) => Promise<void>): Promise<void> {
   }
 }
 
-describe("flag parsers", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("flag parsers", () => {
   test("parseExportFlags: repeatable selectors, --agent alias, --all, --out, --force", () => {
     expect(
       parseExportFlags(["--profile", "a", "--agent", "b", "--pipeline", "p", "--out", "-", "--force"]),
@@ -268,7 +273,7 @@ describe("flag parsers", () => {
   });
 });
 
-describe("printers", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("printers", () => {
   test("importPlanLines: agents with their bound harness and resolution, pipelines, warnings", () => {
     const lines = importPlanLines(
       plan({
@@ -497,7 +502,7 @@ describe("printers", () => {
   });
 });
 
-describe("prompt and input helpers", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("prompt and input helpers", () => {
   test("expandTabs pads to the next 4-column stop; textBlockLines never prints \\u0009", () => {
     expect(expandTabs("a\tb")).toBe("a   b");
     expect(expandTabs("\tx\tyy\t")).toBe("    x   yy  ");
@@ -601,7 +606,7 @@ describe("prompt and input helpers", () => {
   });
 });
 
-describe("cmdExport", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cmdExport", () => {
   test("resolves --profile/--pipeline refs to ids client-side and prints the text", async () => {
     const sent: unknown[] = [];
     currentClient = {
@@ -738,7 +743,7 @@ describe("cmdExport", () => {
   });
 });
 
-describe("cmdImport", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cmdImport", () => {
   test("sends --harness-map, --name and --enable-harnesses as import options", async () => {
     await inTempDir(async (dir) => {
       const file = path.join(dir, "in.json");
@@ -1103,7 +1108,7 @@ describe("cmdImport", () => {
   });
 });
 
-describe("printableLines", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("printableLines", () => {
   test("splits on CRLF, LF and a bare CR, expands tabs and escapes by the multi-line rule", async () => {
     const { printableLines } = await import("./bundle.ts");
     expect(printableLines("run evil\rbenign\r\nnext\nlast\t!")).toEqual(["run evil", "benign", "next", "last    !"]);

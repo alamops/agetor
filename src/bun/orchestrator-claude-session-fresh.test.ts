@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -138,7 +143,7 @@ function flag(argv: string[], name: string): string | null {
   return i >= 0 ? (argv[i + 1] ?? null) : null;
 }
 
-describe("resolveClaudeResume (pure)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveClaudeResume (pure)", () => {
   const newId = () => "new-id";
   test("no prior id: a fresh session under a new id", () => {
     expect(resolveClaudeResume({ resumeSessionId: null, jsonlExists: () => true, newId })).toEqual({ sessionId: "new-id", resume: false, status: null });
@@ -159,7 +164,7 @@ describe("resolveClaudeResume (pure)", () => {
   });
 });
 
-describe("spawnAgent claude branch — session id timing and the resume check", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent claude branch — session id timing and the resume check", () => {
   test("a boot that never writes the session file records NO id, and the next turn starts fresh", async () => {
     setBootTimeoutMs(1_200);
     // A screen that never lets claude start (an Enter-only screen nobody presses).
@@ -245,7 +250,7 @@ describe("spawnAgent claude branch — session id timing and the resume check", 
   }, 30_000);
 });
 
-describe("spawnAgent forwards the auto-trust list to the driver and changes no argv byte", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent forwards the auto-trust list to the driver and changes no argv byte", () => {
   test("the claude argv is identical with and without autoTrustDirectories", async () => {
     const id = randomUUID();
     const dirs = [{ name: "repo-e", paths: ["/Users/me/.agetor/worktrees/x/repo-e"] }];

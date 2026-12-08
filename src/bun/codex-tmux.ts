@@ -13,6 +13,7 @@ import {
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
+import { buildCaptureTail } from "./capture-command.ts";
 import { resolveTmuxBin, tmuxSocketArgs, spawnTmuxNewSession } from "./tmux-resolution.ts";
 import {
   createAdaptiveDeathWatch,
@@ -664,6 +665,17 @@ export async function spawnCodexViaTmux(opts: CodexLaunchOptions): Promise<Spawn
     ? `if [ -f ${sq(opts.envFile)} ]; then . ${sq(opts.envFile)}; rm -f -- ${sq(opts.envFile)}; fi; `
     : "";
   const inner = `${source}${launchEnv.unset ? "unset CODEX_HOME; " : ""}exec ${opts.argv.map(sq).join(" ")} < ${sq(promptPath)} > ${sq(logPath)} 2>&1`;
+  const captureTail = buildCaptureTail(
+    {
+      argv: opts.argv,
+      stdinPath: promptPath,
+      stdoutPath: logPath,
+      stderrPath: logPath,
+      envFile: opts.envFile,
+      unset: launchEnv.unset ? ["CODEX_HOME"] : [],
+    },
+    inner,
+  );
   const envArgs: string[] = [];
   // Forward PATH so codex's own shell-tool invocations resolve dev binaries,
   // plus the harness env (CODEX_HOME/HOME) that controls codex's login/history.
@@ -676,7 +688,7 @@ export async function spawnCodexViaTmux(opts: CodexLaunchOptions): Promise<Spawn
     "-x", "200", "-y", "50",
     "-c", opts.cwd,
     ...envArgs,
-    "--", "sh", "-c", inner,
+    "--", ...captureTail,
   ];
   const res = await spawnTmuxNewSession(tmux, args);
 

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -152,7 +157,7 @@ async function importOne(id: string, opts?: Parameters<typeof importOpencodeSess
   return r;
 }
 
-test("maps the launch fields and the title from the export", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("maps the launch fields and the title from the export", () => {
   const exp = parseOpencodeExport(JSON.stringify(v2Export("ses_maponly1", { updated: 1, agent: "plan", variant: "high" })), 2)!;
   expect(opencodeImportLaunch(exportSummary(exp))).toEqual({ model: "opencode/glm-5.3-flash-free", effort: "high", mode: "plan" });
   const build = parseOpencodeExport(JSON.stringify(v2Export("ses_maponly2", { updated: 1 })), 2)!;
@@ -168,7 +173,7 @@ test("maps the launch fields and the title from the export", () => {
   expect(opencodeImportTitle("ses_x", { ...exportSummary(build), title: "Own" }, "Listed")).toBe("Own");
 });
 
-test("an import creates a Review task bound to the session, with a seed run and the history", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an import creates a Review task bound to the session, with a seed run and the history", async () => {
   const { id, exp } = plant({ listTitle: "Listed title" });
   const r = await importOne(id);
   expect(r.error).toBeUndefined();
@@ -197,7 +202,7 @@ test("an import creates a Review task bound to the session, with a seed run and 
   expect((await importOne(id)).error).toBe("session is already imported");
 });
 
-test("backfill sends each imported row with its stored id and ts, in id order", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("backfill sends each imported row with its stored id and ts, in id order", async () => {
   // Forward resume (docs/plans/event-stream-forward-resume.md D11): a panel
   // opened mid-import resumes by these ids, so a live frame must equal its row.
   const { subscribe } = await import("./orchestrator.ts");
@@ -223,14 +228,14 @@ test("backfill sends each imported row with its stored id and ts, in id order", 
   }
 });
 
-test("plan agent and a variant map to plan mode and that effort", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("plan agent and a variant map to plan mode and that effort", async () => {
   const { id } = plant({ agent: "plan", variant: "high" });
   const task = tasks.get((await importOne(id)).taskId!)!;
   expect(task.mode).toBe("plan");
   expect(task.effort).toBe("high");
 });
 
-test("two concurrent imports of one session: one wins, the other loses the claim", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("two concurrent imports of one session: one wins, the other loses the claim", async () => {
   const { id } = plant();
   const [a, b] = await Promise.all([importOpencodeSessions([id]), importOpencodeSessions([id])]);
   const all = [...a.results, ...b.results];
@@ -241,7 +246,7 @@ test("two concurrent imports of one session: one wins, the other loses the claim
   expect(tasks.findTaskByImportedOpencodeSession(id)?.id).toBe(winners[0]!.taskId);
 });
 
-test("a recent unfinished session is refused; an old one imports with a status line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a recent unfinished session is refused; an old one imports with a status line", async () => {
   const busy = plant({ updated: Date.now() - 30_000, unfinished: true });
   const before = tasks.list().length;
   const refused = await importOne(busy.id);
@@ -257,7 +262,7 @@ test("a recent unfinished session is refused; an old one imports with a status l
   expect(stored.at(-1)).toMatchObject({ stream: "status", data: OPENCODE_UNFINISHED_STATUS });
 });
 
-test("refusals: unknown id, missing folder at commit, a failed export, an unknown harness", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refusals: unknown id, missing folder at commit, a failed export, an unknown harness", async () => {
   expect((await importOne("ses_neverlisted1")).error).toBe("session not found");
 
   const goneDir = path.join(scratch, "gone");
@@ -281,7 +286,7 @@ test("refusals: unknown id, missing folder at commit, a failed export, an unknow
   expect(r.error).toBe('unknown OpenCode harness "no-such-harness"');
 });
 
-test("opts.gateCwd runs first: a refusal is the session's result and imports nothing; null allows", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("opts.gateCwd runs first: a refusal is the session's result and imports nothing; null allows", async () => {
   const { id } = plant();
   const seen: string[] = [];
   const refused = await importOne(id, {
@@ -317,7 +322,7 @@ test("opts.gateCwd runs first: a refusal is the session's result and imports not
   expect(allowed.taskId).toBeTruthy();
 });
 
-test("opts.harnessId runs the task under another OpenCode harness", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("opts.harnessId runs the task under another OpenCode harness", async () => {
   const { id } = plant();
   const task = tasks.get((await importOne(id, { harnessId: hB.id })).taskId!)!;
   expect(task.agent).toBe(hB.id);
@@ -326,7 +331,7 @@ test("opts.harnessId runs the task under another OpenCode harness", async () => 
   expect(task.importedOpencode?.status).toBe("ready");
 });
 
-test("opts.harnessId refuses a harness that reads another OpenCode data dir", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("opts.harnessId refuses a harness that reads another OpenCode data dir", async () => {
   // A harness with its own home has its own `opencode.db`: `-s <id>` there
   // can't see the session, and v2 would silently start an empty one (Q4).
   const hHome = harnesses.insert({
@@ -348,7 +353,7 @@ test("opts.harnessId refuses a harness that reads another OpenCode data dir", as
   }
 });
 
-test("retry re-runs the export for a failed import", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("retry re-runs the export for a failed import", async () => {
   const { id } = plant();
   const r = await importOne(id);
   const taskId = r.taskId!;
@@ -373,7 +378,7 @@ test("retry re-runs the export for a failed import", async () => {
   expect(await retryOpencodeImport(plain.task.id)).toEqual({ error: "task is not an imported session" });
 });
 
-test("resume finishes an import a crash left between the claim and the seed run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resume finishes an import a crash left between the claim and the seed run", async () => {
   const { id, exp } = plant();
   const created = await createTask({ title: "crashed", prompt: "p", workdir: proj, isolation: "none", column: "review", agent: hA.id });
   if ("error" in created) throw new Error(created.error);
@@ -391,7 +396,7 @@ test("resume finishes an import a crash left between the claim and the seed run"
   expect(eventsFor(run.id).length).toBe(exportToEvents(parseOpencodeExport(JSON.stringify(exp), 2)!).length);
 });
 
-test("a task deleted mid-backfill stops the import quietly", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a task deleted mid-backfill stops the import quietly", async () => {
   const { id } = plant();
   let open!: () => void;
   const gate = new Promise<void>((resolve) => { open = resolve; });
@@ -432,7 +437,7 @@ async function withEmptyClaudeHome<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-test("the launch scan holds an OpenCode notice until a client connects, sends it once, and records the ids", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the launch scan holds an OpenCode notice until a client connects, sends it once, and records the ids", async () => {
   const fresh = plant();
   const busy = sid();
   writeExport(busy, v2Export(busy, { updated: Date.now() - 20_000, unfinished: true }));
@@ -472,7 +477,7 @@ test("the launch scan holds an OpenCode notice until a client connects, sends it
   expect(live.filter((e) => e.type === "opencode_sessions_found")).toEqual([]);
 });
 
-test("a connected client gets the OpenCode notice live; a held id imported meanwhile is dropped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a connected client gets the OpenCode notice live; a held id imported meanwhile is dropped", async () => {
   const live1 = plant();
   preferences.set(CLAUDE_SESSIONS_LAUNCH_SCAN_PREF, "1");
   resetSeen();
@@ -499,7 +504,7 @@ test("a connected client gets the OpenCode notice live; a held id imported meanw
   expect(seenIds().has(held.id)).toBe(false);
 });
 
-test("the scan preference off skips the OpenCode scan too", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the scan preference off skips the OpenCode scan too", async () => {
   plant();
   preferences.set(CLAUDE_SESSIONS_LAUNCH_SCAN_PREF, "0");
   resetSeen();
@@ -515,7 +520,7 @@ test("the scan preference off skips the OpenCode scan too", async () => {
   }
 });
 
-test("the history is stored a batch at a time: one appendEvents call for a short export, never one appendEvent per row", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the history is stored a batch at a time: one appendEvents call for a short export, never one appendEvent per row", async () => {
   const { id, exp } = plant();
   const rpc = (await import("./db-rpc.ts")).getDbRpc();
   const seen: string[] = [];

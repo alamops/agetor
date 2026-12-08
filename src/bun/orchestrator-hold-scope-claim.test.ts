@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -82,7 +87,7 @@ async function waitFor(fn: () => boolean | Promise<boolean>, ms = 8000): Promise
   return fn();
 }
 
-test("Stop on a failed card with running background agents, while a Run holds the start claim, cancels the turn that start mints (A2)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a failed card with running background agents, while a Run holds the start claim, cancels the turn that start mints (A2)", async () => {
   const taskId = randomUUID();
   createdTaskIds.push(taskId);
   const workdir = mkdtempSync(path.join(DATA_DIR, "wd-"));

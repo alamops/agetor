@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 /**
  * The orchestrator's named atomic ops (`db-core/ops/orchestrator-ops.ts`)
  * against a REAL database worker thread, the way production runs them: the
@@ -62,7 +67,7 @@ async function insertRun(taskId: string, overrides: Partial<Run> = {}): Promise<
 const getTask = async (id: string) => (await rpc.call("tasks", "get", [id])) as Task | null;
 const getRun = async (id: string) => (await rpc.call("runs", "get", [id])) as Run | null;
 
-describe("orchestrator.setColumn", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator.setColumn", () => {
   test("returns the column it replaced, read in the same transaction", async () => {
     const task = await insertTask({ column: "review" });
     expect(await rpc.op("orchestrator.setColumn", [task.id, "done", null])).toEqual({ prev: "review", applied: true });
@@ -100,7 +105,7 @@ describe("orchestrator.setColumn", () => {
   });
 });
 
-describe("run writes", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("run writes", () => {
   test("persistRunStart points the task at the new run and inserts it, all or nothing, and returns the prior column", async () => {
     const task = await insertTask({ column: "review" });
     const run = makeRun(task.id);
@@ -154,7 +159,7 @@ describe("run writes", () => {
   });
 });
 
-describe("snapshot and stamp reads", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("snapshot and stamp reads", () => {
   test("taskSnapshot reads the task, its harness and its hold in one hop", async () => {
     const task = await insertTask({ column: "running" });
     const run = await insertRun(task.id, { status: "succeeded" });
@@ -181,7 +186,7 @@ describe("snapshot and stamp reads", () => {
   });
 });
 
-describe("read-modify-writes in one transaction", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("read-modify-writes in one transaction", () => {
   test("stashBatch skips a text the tray held before, keeps both copies inside one batch, and keeps nothing for an archived task", async () => {
     const task = await insertTask({ backlog: [{ id: "b1", text: "held before", references: [], createdAt: 1 }] });
     expect(await rpc.op("orchestrator.stashBatch", [task.id, ["held before", "new", "new"]])).toBe(2);

@@ -48,7 +48,7 @@ export type HeadlessNotificationSink = {
  * has the helper.
  */
 export function isHeadlessNotificationsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (process.platform !== "darwin") return false;
+  if (process.platform !== "darwin" && process.platform !== "win32") return false;
   const flag = env.AGETOR_HEADLESS_NOTIFICATIONS;
   if (flag === "0") return false;
   if (flag === "1") return true;

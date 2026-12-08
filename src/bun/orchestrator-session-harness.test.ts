@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -155,7 +160,7 @@ async function sendAndSettle(taskId: string, runId: string, line: string): Promi
   return sent.runId;
 }
 
-test("findLastSessionIdForHarness picks the newest id the given harness recorded", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("findLastSessionIdForHarness picks the newest id the given harness recorded", async () => {
   const taskId = randomUUID();
   db.tasks.insert(makeTask(taskId, "codex", null));
   db.harnesses.insert({ id: "codex-unit-alt", kind: "codex", label: "Codex (unit alt)" });
@@ -204,7 +209,7 @@ for (const c of KINDS) {
   });
 }
 
-test("a stacked account resumes its own session, or the conversation a swap copied onto it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a stacked account resumes its own session, or the conversation a swap copied onto it", async () => {
   db.harnesses.insert({ id: "stack-a", kind: "claude-code", label: "Stack A" });
   db.harnesses.insert({ id: "stack-b", kind: "claude-code", label: "Stack B" });
   const taskId = randomUUID();
@@ -229,7 +234,7 @@ test("a stacked account resumes its own session, or the conversation a swap copi
   expect(await orch.findLastSessionIdForHarness(taskId, "claude_session_id", "stack-a")).toBe("sess-primary");
 });
 
-test("an imported Claude task resumes its imported session (the seed run carries the importing harness id)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an imported Claude task resumes its imported session (the seed run carries the importing harness id)", async () => {
   const altId = "claude-import-alt";
   db.harnesses.insert({ id: altId, kind: "claude-code", label: "Claude (import alt)" });
   const taskId = randomUUID();
@@ -253,7 +258,7 @@ test("an imported Claude task resumes its imported session (the seed run carries
   expect(statusLines(runId)).toContain(`resuming claude session ${sessionId.slice(0, 8)}…`);
 });
 
-test("fx recovery gating respects the harness: another fx account's pause is not resumable here", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fx recovery gating respects the harness: another fx account's pause is not resumable here", async () => {
   const { FX_RECOVERY_STATUS_PREFIX } = await import("../shared/types.ts");
   const altId = "fx-recovery-alt";
   db.harnesses.insert({ id: altId, kind: "fx", label: "fx (recovery alt)" });

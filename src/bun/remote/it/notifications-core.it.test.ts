@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS3: the notification cutover in the core (grill D5, docs/architecture/notifications.md): ONE decision for the OS and the phone, from the same
 // events and the window's presence. An app-mode core with a recording OS sink posts once per qualifying event; the webview's presence (the task
 // open in the window, or a focused window) suppresses the OS post; the phone sink decides for itself.
@@ -26,7 +31,7 @@ function rig() {
   return { policy, os, osRemoved, phone, waiting };
 }
 
-describe("the core decides once", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the core decides once", () => {
   test("an unfocused app with the task not open: the OS posts once and the phone is offered the same decision", async () => {
     const r = rig();
     await r.policy.handleEvent(r.waiting("i1"));

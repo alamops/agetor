@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -126,7 +131,7 @@ function makeRun(taskId: string): string {
 // 1. runs.appendEvent: returns the inserted id, null on line_uuid dedup.
 // ---------------------------------------------------------------------------
 
-test("appendEvent returns the inserted event id, and null when a duplicate (run_id, line_uuid) is appended again", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("appendEvent returns the inserted event id, and null when a duplicate (run_id, line_uuid) is appended again", () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -159,7 +164,7 @@ test("appendEvent returns the inserted event id, and null when a duplicate (run_
 //    never moves backwards, never touches updatedAt.
 // ---------------------------------------------------------------------------
 
-test("noteAssistantEvent sets the watermark from NULL, bumps only for strictly-greater ids, and never touches updatedAt", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("noteAssistantEvent sets the watermark from NULL, bumps only for strictly-greater ids, and never touches updatedAt", async () => {
   const taskId = randomUUID();
   const inserted = tasks.insert(makeTaskRow(taskId));
   const originalUpdatedAt = inserted.updatedAt;
@@ -196,7 +201,7 @@ test("noteAssistantEvent sets the watermark from NULL, bumps only for strictly-g
 // 3. unread derivation lifecycle via tasks.get / tasks.list.
 // ---------------------------------------------------------------------------
 
-test("unread derivation: false on a fresh task, true after an assistant event, false after markSeen, true again on a later event", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("unread derivation: false on a fresh task, true after an assistant event, false after markSeen, true again on a later event", () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -223,7 +228,7 @@ test("unread derivation: false on a fresh task, true after an assistant event, f
 // 4. tasks.markSeen semantics.
 // ---------------------------------------------------------------------------
 
-test("markSeen returns the updated Task, is idempotent, and never touches updatedAt", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("markSeen returns the updated Task, is idempotent, and never touches updatedAt", async () => {
   const taskId = randomUUID();
   const inserted = tasks.insert(makeTaskRow(taskId));
   const originalUpdatedAt = inserted.updatedAt;
@@ -249,7 +254,7 @@ test("markSeen returns the updated Task, is idempotent, and never touches update
   }
 });
 
-test("markSeen no-ops (but still returns the Task) on a task with no assistant events at all", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("markSeen no-ops (but still returns the Task) on a task with no assistant events at all", () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -266,7 +271,7 @@ test("markSeen no-ops (but still returns the Task) on a task with no assistant e
   }
 });
 
-test("markSeen returns null for an unknown task id", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("markSeen returns null for an unknown task id", () => {
   expect(tasks.markSeen("does-not-exist")).toBeNull();
 });
 
@@ -274,7 +279,7 @@ test("markSeen returns null for an unknown task id", () => {
 // 5. Generic tasks.update doesn't clobber the watermarks.
 // ---------------------------------------------------------------------------
 
-test("a generic tasks.update (e.g. title change) does not clobber the unread watermarks", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a generic tasks.update (e.g. title change) does not clobber the unread watermarks", () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -296,7 +301,7 @@ test("a generic tasks.update (e.g. title change) does not clobber the unread wat
 // 6. POST /tasks/:id/seen route.
 // ---------------------------------------------------------------------------
 
-test("POST /tasks/:id/seen returns 200 with the full Task JSON, unread flipped to false", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/seen returns 200 with the full Task JSON, unread flipped to false", async () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -317,14 +322,14 @@ test("POST /tasks/:id/seen returns 200 with the full Task JSON, unread flipped t
   }
 });
 
-test("POST /tasks/:id/seen 404s for an unknown task id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/seen 404s for an unknown task id", async () => {
   const res = await call(`/tasks/does-not-exist/seen`, { method: "POST" });
   expect(res.status).toBe(404);
   const body = (await res.json()) as { error: string };
   expect(body.error).toBe("not found");
 });
 
-test("POST /tasks/:id/seen works on an archived task (clearing the dot in the archived view is not a mutation)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/seen works on an archived task (clearing the dot in the archived view is not a mutation)", async () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -352,7 +357,7 @@ test("POST /tasks/:id/seen works on an archived task (clearing the dot in the ar
 //    of its logic at the db layer.
 // ---------------------------------------------------------------------------
 
-test("a run that never emits an assistant chunk (user prompt + stdout + status only) never flips unread", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a run that never emits an assistant chunk (user prompt + stdout + status only) never flips unread", async () => {
   const created = await createTask({
     title: "no assistant chunk",
     prompt: "hello world",
@@ -383,7 +388,7 @@ test("a run that never emits an assistant chunk (user prompt + stdout + status o
   }
 });
 
-test("a run that emits a top-level assistant chunk flips the task to unread by the time it settles", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a run that emits a top-level assistant chunk flips the task to unread by the time it settles", async () => {
   const prevTodos = process.env.AGETOR_FAKE_CLAUDE_TODOS;
   process.env.AGETOR_FAKE_CLAUDE_TODOS = "1";
 
@@ -425,7 +430,7 @@ test("a run that emits a top-level assistant chunk flips the task to unread by t
 //    task that has never observed an assistant event (nothing to re-flag).
 // ---------------------------------------------------------------------------
 
-test("hasAssistantMessages is false on a fresh task and flips true after noteAssistantEvent; markUnread is a no-op with no assistant event yet", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("hasAssistantMessages is false on a fresh task and flips true after noteAssistantEvent; markUnread is a no-op with no assistant event yet", () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -453,7 +458,7 @@ test("hasAssistantMessages is false on a fresh task and flips true after noteAss
 //    calls).
 // ---------------------------------------------------------------------------
 
-test("markUnread flips a caught-up task back to unread, and is idempotent (raw last_seen_event_id column stable across repeat calls)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("markUnread flips a caught-up task back to unread, and is idempotent (raw last_seen_event_id column stable across repeat calls)", () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -487,7 +492,7 @@ test("markUnread flips a caught-up task back to unread, and is idempotent (raw l
 //     through a full mark-unread → mark-seen → new-message cycle.
 // ---------------------------------------------------------------------------
 
-test("markSeen re-clears after markUnread, and a later assistant event flips it back to unread", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("markSeen re-clears after markUnread, and a later assistant event flips it back to unread", () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -516,7 +521,7 @@ test("markSeen re-clears after markUnread, and a later assistant event flips it 
 //     `>=` guard only fires when the task is currently caught-up-or-ahead.
 // ---------------------------------------------------------------------------
 
-test("markUnread does not move the raw watermark when the task is already unread via a lower (not just caught-up) last_seen_event_id", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("markUnread does not move the raw watermark when the task is already unread via a lower (not just caught-up) last_seen_event_id", () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -543,7 +548,7 @@ test("markUnread does not move the raw watermark when the task is already unread
 //     server-managed read-state, not a task mutation.
 // ---------------------------------------------------------------------------
 
-test("markUnread and markSeen never touch updatedAt, across a full mark-unread/mark-seen cycle", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("markUnread and markSeen never touch updatedAt, across a full mark-unread/mark-seen cycle", async () => {
   const taskId = randomUUID();
   const inserted = tasks.insert(makeTaskRow(taskId));
   const originalUpdatedAt = inserted.updatedAt;
@@ -570,7 +575,7 @@ test("markUnread and markSeen never touch updatedAt, across a full mark-unread/m
 // 13. markUnread on an unknown task id.
 // ---------------------------------------------------------------------------
 
-test("markUnread returns null for an unknown task id", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("markUnread returns null for an unknown task id", () => {
   expect(tasks.markUnread("does-not-exist")).toBeNull();
 });
 
@@ -579,7 +584,7 @@ test("markUnread returns null for an unknown task id", () => {
 //     context menu).
 // ---------------------------------------------------------------------------
 
-test("DELETE /tasks/:id/seen returns 200 with the full Task JSON, unread flipped to true, and stays true on a repeat call", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /tasks/:id/seen returns 200 with the full Task JSON, unread flipped to true, and stays true on a repeat call", async () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -607,7 +612,7 @@ test("DELETE /tasks/:id/seen returns 200 with the full Task JSON, unread flipped
   }
 });
 
-test("DELETE /tasks/:id/seen 404s for an unknown task id, and 401s without a bearer token", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /tasks/:id/seen 404s for an unknown task id, and 401s without a bearer token", async () => {
   const res = await call(`/tasks/does-not-exist/seen`, { method: "DELETE" });
   expect(res.status).toBe(404);
   const body = (await res.json()) as { error: string };
@@ -627,7 +632,7 @@ test("DELETE /tasks/:id/seen 404s for an unknown task id, and 401s without a bea
   }
 });
 
-test("DELETE /tasks/:id/seen works on an archived task (re-flagging in the archived view is not a mutation)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /tasks/:id/seen works on an archived task (re-flagging in the archived view is not a mutation)", async () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -654,7 +659,7 @@ test("DELETE /tasks/:id/seen works on an archived task (re-flagging in the archi
 //     (the board's task context menu gates "Mark as unread" on it).
 // ---------------------------------------------------------------------------
 
-test("GET /tasks and GET /tasks/:id include hasAssistantMessages as a boolean, flipping true after an assistant event", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks and GET /tasks/:id include hasAssistantMessages as a boolean, flipping true after an assistant event", async () => {
   const taskId = randomUUID();
   tasks.insert(makeTaskRow(taskId));
   try {
@@ -681,7 +686,7 @@ test("GET /tasks and GET /tasks/:id include hasAssistantMessages as a boolean, f
   }
 });
 
-test("rapid assistant chunks coalesce noteAssistantEvent writes and POST /tasks/:id/seen flushes before marking seen", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("rapid assistant chunks coalesce noteAssistantEvent writes and POST /tasks/:id/seen flushes before marking seen", async () => {
   const { __dispatchChunkForTest } = await import("./orchestrator.ts");
   const { spyOn } = await import("bun:test");
   const { getDbRpc } = await import("./db-rpc.ts");

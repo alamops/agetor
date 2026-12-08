@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, describe, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, chmodSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -86,7 +91,7 @@ afterAll(() => {
 
 // --- loadRefProjectTree: main ref, default pathspecs ------------------------
 
-describe("loadRefProjectTree — main ref, default pathspecs", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("loadRefProjectTree — main ref, default pathspecs", () => {
   test("list('') has .claude/.codex/.mcp.json with correct isDir, nothing outside the pathspecs", async () => {
     const tree = await loadRefProjectTree(repo, "main");
     expect(tree).not.toBeNull();
@@ -138,7 +143,7 @@ describe("loadRefProjectTree — main ref, default pathspecs", () => {
 
 // --- loadRefProjectTree: feature branch -------------------------------------
 
-test("loadRefProjectTree at feature/x shows the branch-only skill", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("loadRefProjectTree at feature/x shows the branch-only skill", async () => {
   const tree = await loadRefProjectTree(repo, "feature/x");
   expect(tree).not.toBeNull();
   const names = tree!.list(".claude/skills").map((e) => e.name).sort();
@@ -147,7 +152,7 @@ test("loadRefProjectTree at feature/x shows the branch-only skill", async () => 
 
 // --- shouldRead filter -------------------------------------------------------
 
-test("shouldRead filters which listed files get content, without removing them from list()", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("shouldRead filters which listed files get content, without removing them from list()", async () => {
   const tree = await loadRefProjectTree(repo, "main", {
     shouldRead: (p) => p !== ".claude/skills/alpha/extra.md",
   });
@@ -162,7 +167,7 @@ test("shouldRead filters which listed files get content, without removing them f
 
 // --- custom pathspecs ---------------------------------------------------------
 
-test("custom pathspecs option is respected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("custom pathspecs option is respected", async () => {
   const tree = await loadRefProjectTree(repo, "main", { pathspecs: ["src"] });
   expect(tree).not.toBeNull();
   // Now in-scope.
@@ -174,7 +179,7 @@ test("custom pathspecs option is respected", async () => {
 
 // --- origin-only ref ----------------------------------------------------------
 
-test("a ref that exists only as refs/remotes/origin/<ref> resolves via the retry", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a ref that exists only as refs/remotes/origin/<ref> resolves via the retry", async () => {
   const featureSha = git(["rev-parse", "feature/x"], repo).stdout.trim();
   git(["update-ref", "refs/remotes/origin/only-remote", featureSha], repo);
   const tree = await loadRefProjectTree(repo, "only-remote");
@@ -185,7 +190,7 @@ test("a ref that exists only as refs/remotes/origin/<ref> resolves via the retry
 
 // --- resolution failure modes -------------------------------------------------
 
-describe("resolution failures return null (never throw)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resolution failures return null (never throw)", () => {
   test("unknown ref", async () => {
     const tree = await loadRefProjectTree(repo, "totally-unknown-ref-xyz");
     expect(tree).toBeNull();
@@ -227,7 +232,7 @@ describe("resolution failures return null (never throw)", () => {
 // any path containing `\n`/`\0` from `toRead` (stays LISTED, `read()` just
 // returns null for it) — this pins that both the desync can't happen and the
 // documented "listed but not fetched" contract still holds for such a path.
-describe("cat-file --batch request/record desync guard", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cat-file --batch request/record desync guard", () => {
   let desyncRepo: string;
 
   beforeAll(() => {
@@ -273,7 +278,7 @@ describe("cat-file --batch request/record desync guard", () => {
 
 // --- subdir cwd ----------------------------------------------------------------
 
-test("resolves root-relative paths (--full-tree) even when dir is a repo subdirectory", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolves root-relative paths (--full-tree) even when dir is a repo subdirectory", async () => {
   const tree = await loadRefProjectTree(path.join(repo, "src"), "main");
   expect(tree).not.toBeNull();
   expect(tree!.read(".claude/skills/alpha/SKILL.md")).toBe(ALPHA_SKILL_MD);
@@ -283,7 +288,7 @@ test("resolves root-relative paths (--full-tree) even when dir is a repo subdire
 
 // --- refProjectTree (pure, map-backed) ------------------------------------------
 
-describe("refProjectTree", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("refProjectTree", () => {
   test("derives directories from path prefixes and answers list/read", () => {
     const tree = refProjectTree(new Map([["a/b/c.md", "x"], ["a/d.md", null]]));
     expect(tree.list("")).toEqual([{ name: "a", isDir: true }]);
@@ -308,7 +313,7 @@ describe("refProjectTree", () => {
 
 // --- diskProjectTree -------------------------------------------------------------
 
-describe("diskProjectTree", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("diskProjectTree", () => {
   test("mirrors disk entries; a symlinked directory counts as a dir", () => {
     const root = mkdtempSync(path.join(tmpRoot, "disk-"));
     mkdirSync(path.join(root, "realdir"));
@@ -378,7 +383,7 @@ describe("diskProjectTree", () => {
 
 // --- emptyProjectTree -------------------------------------------------------------
 
-test("emptyProjectTree always answers empty/missing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("emptyProjectTree always answers empty/missing", () => {
   const tree = emptyProjectTree();
   expect(tree.list("")).toEqual([]);
   expect(tree.read("anything")).toBeNull();

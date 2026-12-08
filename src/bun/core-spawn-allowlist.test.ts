@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -136,7 +141,7 @@ function scan(): { hits: Hit[]; disclaimArgvCalls: string[]; tmuxClientEnv: stri
   return { hits, disclaimArgvCalls, tmuxClientEnv };
 }
 
-describe("core spawn allowlist", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("core spawn allowlist", () => {
   const { hits, disclaimArgvCalls, tmuxClientEnv } = scan();
 
   test("the scan sees the wrapper and the source tree (guards against a vacuous pass)", () => {

@@ -195,7 +195,7 @@ test("aliased codex with a home override emits CODEX_HOME only (HOME is preserve
     { ...codexDefaults },
   );
   expect(result.env?.HOME).toBeUndefined();
-  expect(result.env?.CODEX_HOME).toBe("/tmp/agetor-test/codex-2/.codex");
+  expect(result.env?.CODEX_HOME).toBe(path.join("/tmp/agetor-test/codex-2", ".codex"));
 });
 
 test("aliased harness bin override beats the AGETOR_*_BIN env fallback", () => {
@@ -238,8 +238,8 @@ test("the config-dir override helpers follow harnessEnv's precedence (env wins o
   expect(claudeConfigDirOverrideFor({ home: null, env: {} })).toBeNull();
 
   expect(codexHomeOverrideFor({ home: "/h", env: { CODEX_HOME: "/c" } })).toBe("/c");
-  expect(codexHomeOverrideFor({ home: "/h", env: {} })).toBe(path.join("/h", ".codex"));
-  expect(codexHomeOverrideFor({ home: "/h", env: { CODEX_HOME: "  " } })).toBe(path.join("/h", ".codex"));
+  expect(codexHomeOverrideFor({ home: "/h", env: {} })).toBe("/h/.codex");
+  expect(codexHomeOverrideFor({ home: "/h", env: { CODEX_HOME: "  " } })).toBe("/h/.codex");
   expect(codexHomeOverrideFor({ home: null, env: {} })).toBeNull();
 });
 
@@ -2908,7 +2908,7 @@ test("a config-dir alias launches with CLAUDE_CONFIG_DIR inline and never HOME (
 
 test("a codex alias re-homes inline via CODEX_HOME only", () => {
   expect(buildHarnessTerminalCommand(alias("codex", { home: "/cfg" }))).toBe(
-    "CODEX_HOME='/cfg/.codex' codex",
+    `CODEX_HOME='${path.join("/cfg", ".codex")}' codex`,
   );
 });
 
@@ -3119,7 +3119,7 @@ test("opencode resolveBin: AGETOR_OPENCODE_BIN override, harness.bin wins over i
 test("harnessEnv drops a blank config-root key from the env map so the spawn reads the resolver's root (S17)", () => {
   expect(harnessEnv(alias("claude-code", { home: "/h/c", env: { CLAUDE_CONFIG_DIR: "", HOME: " ", FOO: "" } })))
     .toEqual({ CLAUDE_CONFIG_DIR: "/h/c", FOO: "" });
-  expect(harnessEnv(alias("codex", { home: "/h/x", env: { CODEX_HOME: "  " } }))).toEqual({ CODEX_HOME: "/h/x/.codex" });
+  expect(harnessEnv(alias("codex", { home: "/h/x", env: { CODEX_HOME: "  " } }))).toEqual({ CODEX_HOME: path.join("/h/x", ".codex") });
   // A non-blank value still wins, as before.
   expect(harnessEnv(alias("codex", { home: "/h/x", env: { CODEX_HOME: "/pinned" } }))).toEqual({ CODEX_HOME: "/pinned" });
 });
@@ -3158,9 +3158,9 @@ test("opencode harnessEnv: a home pins HOME plus all four XDG dirs under it; the
   expect(harnessEnv(builtin("opencode"))).toEqual({});
   expect(harnessEnv(alias("opencode", { home: "/h/oc-2", env: { XDG_CACHE_HOME: "/elsewhere" } }))).toEqual({
     HOME: "/h/oc-2",
-    XDG_CONFIG_HOME: "/h/oc-2/.config",
-    XDG_DATA_HOME: "/h/oc-2/.local/share",
-    XDG_STATE_HOME: "/h/oc-2/.local/state",
+    XDG_CONFIG_HOME: path.join("/h/oc-2", ".config"),
+    XDG_DATA_HOME: path.join("/h/oc-2", ".local", "share"),
+    XDG_STATE_HOME: path.join("/h/oc-2", ".local", "state"),
     XDG_CACHE_HOME: "/elsewhere",
   });
 });
@@ -3170,8 +3170,9 @@ test("gemini harnessEnv stays GEMINI_CLI_HOME after the fall-through became an e
 });
 
 test("opencode buildHarnessTerminalCommand re-homes inline through HOME + XDG", () => {
-  expect(buildHarnessTerminalCommand(alias("opencode", { home: "/h" }))).toBe(
-    "HOME='/h' XDG_CONFIG_HOME='/h/.config' XDG_DATA_HOME='/h/.local/share' XDG_STATE_HOME='/h/.local/state' XDG_CACHE_HOME='/h/.cache' opencode",
+  const h = "/h";
+  expect(buildHarnessTerminalCommand(alias("opencode", { home: h }))).toBe(
+    `HOME='${h}' XDG_CONFIG_HOME='${path.join(h, ".config")}' XDG_DATA_HOME='${path.join(h, ".local", "share")}' XDG_STATE_HOME='${path.join(h, ".local", "state")}' XDG_CACHE_HOME='${path.join(h, ".cache")}' opencode`,
   );
 });
 
@@ -3253,7 +3254,7 @@ test("opencode env: OPENCODE_DISABLE_AUTOUPDATE defaults to 1; a harness env val
   expect(buildCommand(builtin("opencode"), "p", { ...opencodeDefaults, cliVersion: V2 }).env).toEqual({ OPENCODE_DISABLE_AUTOUPDATE: "1" });
   const env = buildCommand(alias("opencode", { home: "/h", env: { OPENCODE_DISABLE_AUTOUPDATE: "0" } }), "p", { ...opencodeDefaults, cliVersion: V2 }).env;
   expect(env?.OPENCODE_DISABLE_AUTOUPDATE).toBe("0");
-  expect(env?.XDG_DATA_HOME).toBe("/h/.local/share");
+  expect(env?.XDG_DATA_HOME).toBe(path.join("/h", ".local", "share"));
   expect(env?.HOME).toBe("/h");
 });
 

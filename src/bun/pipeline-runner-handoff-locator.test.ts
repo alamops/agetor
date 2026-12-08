@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterEach, afterAll } from "bun:test";
 import { mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -147,7 +152,7 @@ async function reminderEventsFor(parentId: string): Promise<number> {
     .filter((e) => e.stream === "user" && isHandoffReminderMarker(e.data.split("\n", 1)[0] ?? "")).length;
 }
 
-test(":mention — a `<handoff>` quoted in inline code before the real block advances with no reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)(":mention — a `<handoff>` quoted in inline code before the real block advances with no reminder", async () => {
   const { parentId, steps, run } = await runChain("mention", ["mention"]);
 
   expect(run.blocked.length).toBe(0);
@@ -160,7 +165,7 @@ test(":mention — a `<handoff>` quoted in inline code before the real block adv
   await waitUntilIdle(parentId);
 });
 
-test(":fenced-then-done — a block wrapped in a fence is handoff-missing: one reminder, then done", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)(":fenced-then-done — a block wrapped in a fence is handoff-missing: one reminder, then done", async () => {
   const { parentId, steps, run } = await runChain("fenced", ["fenced-then-done"]);
 
   expect(run.blocked.length).toBe(0);
@@ -173,7 +178,7 @@ test(":fenced-then-done — a block wrapped in a fence is handoff-missing: one r
   await waitUntilIdle(parentId);
 });
 
-test("handoff files written for the next step have names parseHandoffFilePath accepts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("handoff files written for the next step have names parseHandoffFilePath accepts", async () => {
   const { parseHandoffFilePath } = await import("../shared/pipeline.ts");
   const { pipelineRunsDir } = await import("./pipeline-runner.ts");
   const { parentId, run } = await runChain("filenames", ["mention", "done"]);
@@ -192,7 +197,7 @@ test("handoff files written for the next step have names parseHandoffFilePath ac
   await waitUntilIdle(parentId);
 });
 
-test("the scan mode follows the run's harness: a fence split across two delta events hides the block only for a message-level harness", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the scan mode follows the run's harness: a fence split across two delta events hides the block only for a message-level harness", async () => {
   const { createTask } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
   const { __forTest } = await import("./pipeline-runner.ts");

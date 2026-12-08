@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -73,7 +78,7 @@ async function waitFor(cond: () => boolean, timeoutMs = 3_000): Promise<void> {
   }
 }
 
-test("waitForLaunchesToSettle resolves at once when nothing is launching", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("waitForLaunchesToSettle resolves at once when nothing is launching", async () => {
   const { launchesInFlight, waitForLaunchesToSettle } = await import("./orchestrator.ts");
   expect(launchesInFlight()).toBe(0);
   const t0 = Date.now();
@@ -81,7 +86,7 @@ test("waitForLaunchesToSettle resolves at once when nothing is launching", async
   expect(Date.now() - t0).toBeLessThan(100);
 });
 
-test("a slow spawn counts as in flight until it registers; the wait is bounded", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a slow spawn counts as in flight until it registers; the wait is bounded", async () => {
   const { createTask, startTask, launchesInFlight, waitForLaunchesToSettle, cancelRun } = await import(
     "./orchestrator.ts"
   );
@@ -109,7 +114,7 @@ test("a slow spawn counts as in flight until it registers; the wait is bounded",
   if ("runId" in result && result.runId) await cancelRun(result.runId);
 });
 
-test("a claude tmux op chain (a paste between its text and its Enter) counts as in flight", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a claude tmux op chain (a paste between its text and its Enter) counts as in flight", async () => {
   const { launchesInFlight, waitForLaunchesToSettle } = await import("./orchestrator.ts");
   const { __forTest, claudeTmuxOpsInFlight } = await import("./claude-tmux.ts");
   let release!: () => void;
@@ -126,7 +131,7 @@ test("a claude tmux op chain (a paste between its text and its Enter) counts as 
   expect(claudeTmuxOpsInFlight()).toBe(0);
 });
 
-test("freezeLaunches: new starts, sends and fx resumes are refused; queued follow-ups move to the backlog and never drain", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("freezeLaunches: new starts, sends and fx resumes are refused; queued follow-ups move to the backlog and never drain", async () => {
   const {
     createTask,
     startTask,

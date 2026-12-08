@@ -1,10 +1,16 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 // db.ts opens on import (the driver rewrites tool rows through db-async), so
 // the data dir exists before any import that touches it.
-const dataRoot = mkdtempSync("/tmp/agt-agy-acp-data-");
+const dataRoot = mkdtempSync(path.join(tmpdir(), "agt-agy-acp-data-"));
 process.env.AGETOR_DATA_DIR = dataRoot;
 
 const { rmTestDataDir } = await import("./test-data-dir.ts");
@@ -15,10 +21,15 @@ const { parseHandoff } = await import("../shared/pipeline.ts");
 const { FX_USAGE_STATUS_PREFIX } = await import("../shared/types.ts");
 
 const STUB = path.resolve(import.meta.dir, "fixtures/antigravity/agy-acp-stub.ts");
-const work = mkdtempSync("/tmp/agt-agy-acp-work-");
-const wrapper = path.join(work, "agy");
-writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${STUB}" "$@"\n`);
-chmodSync(wrapper, 0o755);
+const work = mkdtempSync(path.join(tmpdir(), "agt-agy-acp-work-"));
+const wrapper = path.join(work, process.platform === "win32" ? "agy.cmd" : "agy");
+writeFileSync(
+  wrapper,
+  process.platform === "win32"
+    ? `@echo off\r\n"${process.execPath}" "${STUB}" %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${STUB}" "$@"\n`,
+);
+if (process.platform !== "win32") chmodSync(wrapper, 0o755);
 
 const restoreGrace = acp.__testing.setGraceMs(150, 150);
 afterAll(() => {
@@ -101,7 +112,7 @@ async function waitFor<T>(fn: () => T | undefined | null | false, ms = 5000): Pr
   }
 }
 
-describe("handshake order and capabilities (C1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("handshake order and capabilities (C1)", () => {
   test("initialize (no elicitation without a question handler) → session/new → set_mode → set_model → prompt, then exit 0", async () => {
     const r = await runTurn();
     expect(r.code).toBe(0);
@@ -154,7 +165,7 @@ describe("handshake order and capabilities (C1)", () => {
   });
 });
 
-describe("sign-in (C5)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("sign-in (C5)", () => {
   test("Google account: no authenticate call; an auth-shaped session/new error gives the sign-in hint and no prompt", async () => {
     const ok = await runTurn();
     expect(ok.methods).not.toContain("authenticate");
@@ -212,7 +223,7 @@ describe("sign-in (C5)", () => {
   });
 });
 
-describe("session continuity", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session continuity", () => {
   test("a stored id resumes with session/resume (no load, no new)", async () => {
     const r = await runTurn({ resume: "stub-old-1" });
     expect(r.code).toBe(0);
@@ -238,7 +249,7 @@ describe("session continuity", () => {
   });
 });
 
-describe("a mode agy does not offer fails closed", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a mode agy does not offer fails closed", () => {
   test("a mode agy doesn't list refuses before the prompt", async () => {
     const r = await runTurn({ scenario: "modes=default,plan", acpMode: "accept-edits" });
     expect(r.code).toBe(1);
@@ -271,7 +282,7 @@ describe("a mode agy does not offer fails closed", () => {
   });
 });
 
-describe("model rules", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("model rules", () => {
   test("a suffixed id the session offers is set as is", async () => {
     const r = await runTurn({ modelId: "gemini-4-neon-low", effort: "low" });
     expect(r.log.calls().find((c) => c.method === "session/set_model")!.params.modelId).toBe("gemini-4-neon-low");
@@ -342,7 +353,7 @@ describe("model rules", () => {
   });
 });
 
-describe("event mapping", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
   test("deltas and whole chunks both give one assistant row; thinking is separate; ids are antigravity:acp:<n>", async () => {
     for (const scenario of ["", "deltas"]) {
       const r = await runTurn({ scenario });
@@ -438,7 +449,7 @@ describe("event mapping", () => {
   });
 });
 
-describe("stop reasons and Stop", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("stop reasons and Stop", () => {
   test("cancelled, refusal and max_tokens fail the run with a message", async () => {
     for (const stop of ["cancelled", "refusal", "max_tokens"]) {
       const r = await runTurn({ scenario: `stop=${stop}` });
@@ -464,7 +475,7 @@ describe("stop reasons and Stop", () => {
   });
 });
 
-describe("permission cards", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("permission cards", () => {
   async function pendingCard(taskId: string) {
     return await waitFor(() => interactions.listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
   }
@@ -580,7 +591,7 @@ function answering(reply: ElicitationReply) {
   return { asked, onQuestion };
 }
 
-describe("elicitation (question forms)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("elicitation (question forms)", () => {
   const yesNo = [
     { value: "true", label: "Yes" },
     { value: "false", label: "No" },
@@ -809,7 +820,7 @@ describe("elicitation (question forms)", () => {
   });
 });
 
-describe("steering", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("steering", () => {
   const prompts = (r: { log: ReturnType<typeof stubLog> }) =>
     r.log.calls().filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text as string);
 
@@ -956,7 +967,7 @@ describe("steering", () => {
   });
 });
 
-describe("tier", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("tier", () => {
   test("the session's tier name is reported once, on a new and on a resumed session", async () => {
     for (const resume of [undefined, "stub-old-tier"]) {
       const tiers: string[] = [];
@@ -986,7 +997,7 @@ describe("tier", () => {
   });
 });
 
-describe("the default model isn't offered", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the default model isn't offered", () => {
   const MODELS = "models=gemini-4-hydrogen-high,gemini-3.1-pro-high,current=gemini-3.1-pro-high";
   const line = (current: string) =>
     `Antigravity doesn't offer the default model "gemini-4-neon-high" on this account; running the session's current model "${current}".`;
@@ -1041,7 +1052,7 @@ describe("the default model isn't offered", () => {
   });
 });
 
-describe("agy's own subagents", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("agy's own subagents", () => {
   /** Subagent events, interleaved with the chunk streams in arrival order. */
   function track() {
     const events: SubagentEvent[] = [];
@@ -1110,7 +1121,7 @@ describe("agy's own subagents", () => {
   });
 });
 
-describe("a turn that ends silently after a rejection", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a turn that ends silently after a rejection", () => {
   const LINE = "A permission was rejected, and Antigravity ended the turn without a reply.";
   async function answered(prompt: string, optionId: string) {
     const r = launch({ prompt });
@@ -1127,7 +1138,7 @@ describe("a turn that ends silently after a rejection", () => {
   });
 });
 
-describe("method allowlist", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("method allowlist", () => {
   test("a full turn sends only allowlisted methods, none about tier, quota or usage", async () => {
     const r = await runTurn({ prompt: "__stub_tool__ __stub_plan__ __stub_noise__" });
     const sent = r.methods.filter((m) => !m.startsWith("client-reply:"));
@@ -1145,7 +1156,7 @@ describe("method allowlist", () => {
   });
 });
 
-describe("version helpers", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("version helpers", () => {
   test("versionBelow / parseSemver", () => {
     expect(acp.versionBelow("1.5.14", "1.5.15")).toBe(true);
     expect(acp.versionBelow("1.5.15", "1.5.15")).toBe(false);
@@ -1157,7 +1168,7 @@ describe("version helpers", () => {
   });
 });
 
-describe("dropAntigravitySession and sweepAntigravityLogs (C9)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("dropAntigravitySession and sweepAntigravityLogs (C9)", () => {
   let tmuxLog = "";
   let prevBin: string | undefined;
   beforeEach(() => {
@@ -1208,7 +1219,7 @@ describe("dropAntigravitySession and sweepAntigravityLogs (C9)", () => {
   });
 });
 
-describe("fake driver", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("fake driver", () => {
   test("the permission marker registers a card through the same path and blocks; allow and deny differ", async () => {
     const run = async (optionId: string) => {
       const chunks: Chunk[] = [];
@@ -1242,7 +1253,7 @@ describe("fake driver", () => {
 // Antigravity delegates with a `<delegate>` block, never over MCP (plan PC2):
 // even an `agy` that advertises HTTP MCP is handed no server, on any of the
 // three ways a session opens.
-describe("pipeline MCP: the driver hands agy no server", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline MCP: the driver hands agy no server", () => {
   test("session/new, session/resume and session/load carry an empty mcpServers, with HTTP MCP advertised", async () => {
     const opened = async (o: TurnOpts, method: string) => {
       const r = await runTurn({ ...o, scenario: ["mcp-http", o.scenario].filter(Boolean).join(",") });
@@ -1259,7 +1270,7 @@ describe("pipeline MCP: the driver hands agy no server", () => {
 // Every variant, from the harness row to the child: `spawnAgent` builds the
 // command (`buildCommand`) and hands it to this driver, which talks to the
 // stub. Each of the five modes, and an unset one, on each sign-in class.
-describe("every mode on every sign-in class reaches agy", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("every mode on every sign-in class reaches agy", () => {
   // Logs the argv `agy` is started with, then runs the stub.
   const argvWrapper = path.join(work, "agy-argv");
   writeFileSync(argvWrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$AGY_ARGV_LOG"\nexec "${process.execPath}" "${STUB}" "$@"\n`);

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Remote levels in ROUTE_POLICY (docs/plans/remote-readiness.md RP): the pinned v1 set, the startup checks, the device branch of the
 // walker against synthetic tables and the real wrapped handlers, and invariant 7 (a device caller only from the private mark).
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -64,7 +69,7 @@ const V1_SET = [
   "PUT /tasks/:id/backlog → respond/unlock/normal",
 ].sort();
 
-describe("the pinned v1 remote set", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the pinned v1 remote set", () => {
   test("the routes a phone may call, and at which level, are exactly the plan's table", () => {
     const got = allRemoteRoutes().map((r) => `${r.method} ${r.route} → ${r.policy.level}/${r.policy.stepUp}/${r.policy.rate}`).sort();
     expect(got).toEqual(V1_SET);
@@ -115,7 +120,7 @@ describe("the pinned v1 remote set", () => {
   });
 });
 
-describe("startup checks", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("startup checks", () => {
   const ok = { level: "respond", stepUp: "none", rate: "normal", since: 1 } as const;
   const opts = (policy: Record<string, unknown>) => ({
     policy: policy as never,
@@ -155,7 +160,7 @@ describe("startup checks", () => {
   });
 });
 
-describe("the device branch of the walker (synthetic table)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the device branch of the walker (synthetic table)", () => {
   const seen: Array<{ caller: ReturnType<typeof callerOf>; gated: string[] }> = [];
   const table: Record<string, unknown> = {
     "/app": { callers: "app", remote: "none" },
@@ -237,7 +242,7 @@ describe("the device branch of the walker (synthetic table)", () => {
   });
 });
 
-describe("invariant 7: a device caller exists only from the private mark", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 7: a device caller exists only from the private mark", () => {
   const policy: RoutePolicy = { callers: "app+cli", remote: "none", legacyQueryToken: true };
 
   test("no header name or value, query token or bearer produces device (fuzz)", () => {
@@ -284,7 +289,7 @@ describe("invariant 7: a device caller exists only from the private mark", () =>
   });
 });
 
-describe("the device branch against the real wrapped handlers", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the device branch against the real wrapped handlers", () => {
   let server: { stop: () => void };
   let routes: Record<string, unknown>;
   beforeAll(async () => {

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS2, invariant 6: a device reaches no app route and nothing above its level. Every ROUTE_POLICY key and method, at every device level, through
 // the real router into the REAL API server's served handlers.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -27,7 +32,7 @@ afterAll(() => {
   rmTestDataDir(DATA);
 });
 
-describe("invariant 6: deny by default, and a level ceiling", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 6: deny by default, and a level ceiling", () => {
   test("inv6: every ROUTE_POLICY key and method at every level: not-remote when the route has no remote policy, level when the device is below it, and never either when it is at or above", async () => {
     let t = 1_800_000_000_000;
     const router = createRouter({

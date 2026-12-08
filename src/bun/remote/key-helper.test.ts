@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // The real key-helper client against a stub helper process (a Bun script that serves the fake over the JSON-lines protocol), the
 // conformance of fake and client, crash and timeout handling, and the seam guard.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
@@ -70,7 +75,7 @@ function rigs(): Rig[] {
   ];
 }
 
-describe("conformance: the fake and the real client agree", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("conformance: the fake and the real client agree", () => {
   for (const name of ["the fake directly", "the real client over a stub process"]) {
     describe(name, () => {
       const rig = () => rigs().find((r) => r.name === name)!;
@@ -134,7 +139,7 @@ describe("conformance: the fake and the real client agree", () => {
   }
 });
 
-describe("the real client", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the real client", () => {
   test("a missing helper is reported as helper-missing, for every call", async () => {
     const h = createRealKeyHelper({ resolveBin: () => null });
     toClose.push(h);
@@ -236,7 +241,7 @@ await serveHelperOverStdio(h, { stdin: Bun.stdin.stream(), write: (l) => process
   });
 });
 
-describe("the seam guard (grill D4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the seam guard (grill D4)", () => {
   test("under NODE_ENV=test, AGETOR_FAKE_KEY_HELPER=1 yields the fake", () => {
     process.env.AGETOR_FAKE_KEY_HELPER = "1";
     expect(getKeyHelper()).toBeInstanceOf(FakeKeyHelper);

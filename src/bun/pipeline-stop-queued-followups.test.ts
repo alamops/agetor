@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -121,7 +126,7 @@ async function startCodexStepWithQueuedFollowUp(label: string, followUp: string)
   return { parentId, stepTaskId: step.id, firstRunId };
 }
 
-test("a follow-up queued before the pipeline's Stop goes to the backlog; the run stays stopped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up queued before the pipeline's Stop goes to the backlog; the run stays stopped", async () => {
   const { cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -149,7 +154,7 @@ test("a follow-up queued before the pipeline's Stop goes to the backlog; the run
   expect(statusLines.some((d) => d.startsWith("queued message not sent — this pipeline step was stopped"))).toBe(true);
 });
 
-test("a follow-up queued before a Stop on the step's own panel goes to the backlog too", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up queued before a Stop on the step's own panel goes to the backlog too", async () => {
   const { cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -168,7 +173,7 @@ test("a follow-up queued before a Stop on the step's own panel goes to the backl
   expect(tasks.get(s.stepTaskId)!.backlog.map((b) => b.text)).toEqual([followUp]);
 });
 
-test("several queued follow-ups land in the backlog in send order (oldest on top)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("several queued follow-ups land in the backlog in send order (oldest on top)", async () => {
   const { cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { sendInput } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -189,7 +194,7 @@ test("several queued follow-ups land in the backlog in send order (oldest on top
   expect(tasks.get(s.parentId)!.pipelineRun!.status).toBe("cancelled");
 });
 
-test("an ordinary codex task still drains its queued follow-up after a Stop", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an ordinary codex task still drains its queued follow-up after a Stop", async () => {
   const { createTask, startTask, sendInput, cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -218,7 +223,7 @@ test("an ordinary codex task still drains its queued follow-up after a Stop", as
   expect(tasks.get(taskId)!.backlog).toEqual([]);
 });
 
-test("an fx steer the stopped turn dropped goes to the backlog, without a 'sending it as the next turn' line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an fx steer the stopped turn dropped goes to the backlog, without a 'sending it as the next turn' line", async () => {
   const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
   const { cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks, runs, pipelines, agentProfiles } = await import("./db.ts");

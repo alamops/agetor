@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Endpoint tests for the preview twins (docs/plans/picked-image-preview-tcc.md,
 // U3): twins are written by exactly the three user gestures and nothing else,
 // and `/files/preview` falls back to one only when the original is denied.
@@ -92,7 +97,7 @@ const hasTwin = (p: string) => {
   return t !== null && existsSync(t);
 };
 
-describe("/refs/pick writes a twin of each picked image", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/pick writes a twin of each picked image", () => {
   test("native panel: an image gets a twin; a .txt does not", async () => {
     const png = file("pick.png");
     const txt = file("pick.txt", "hi");
@@ -198,7 +203,7 @@ describe("/refs/pick writes a twin of each picked image", () => {
   });
 });
 
-describe("/refs/drag twins only non-uploadable images the drop vouches for", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/drag twins only non-uploadable images the drop vouches for", () => {
   test("a named .heic gets a twin; an unnamed one does not; a .png never does", async () => {
     const named = file("drag-named.heic");
     const unnamed = file("drag-unnamed.heic");
@@ -285,7 +290,7 @@ describe("/refs/drag twins only non-uploadable images the drop vouches for", () 
   });
 });
 
-describe("/refs/resolve twins only for the app caller that asks for it", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("/refs/resolve twins only for the app caller that asks for it", () => {
   test("the app token without the flag: no twin (SentFilesCard / handoff / @-scope callers)", async () => {
     const png = file("resolve-noflag.png");
     const res = await post("/refs/resolve", { paths: [png] });
@@ -363,7 +368,7 @@ describe("/refs/resolve twins only for the app caller that asks for it", () => {
 
 // The same answers with the original read in-process and through the disclaim
 // helper (a passthrough stub stands in for it).
-describe("/files/preview falls back to the twin only when the original is denied", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview falls back to the twin only when the original is denied", () => {
   let stub: string;
   let savedBin: string | undefined;
   let savedSwitch = true;

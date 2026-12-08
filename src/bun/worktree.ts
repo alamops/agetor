@@ -1242,22 +1242,28 @@ export function parseWorktreeGitPointer(worktreeDir: string): string | null {
     // FIFO, and never slurp more than a pointer file's worth (no-follow.ts).
     if (!lstatSync(worktreeDir).isDirectory()) return null;
     const gitFile = path.join(worktreeDir, ".git");
+    // On Windows O_NOFOLLOW is a no-op; refuse a planted symlink explicitly
+    // before the no-follow read so the parser never follows one.
+    if (lstatSync(gitFile).isSymbolicLink()) return null;
     const contents = readTextNoFollow(gitFile, { maxBytes: GIT_POINTER_MAX_BYTES }).trim();
     const match = /^gitdir:\s*(.+)$/.exec(contents);
     if (!match) return null;
-    const gitdir = match[1]!;
-    const marker = `${path.sep}.git${path.sep}worktrees${path.sep}`;
-    const idx = gitdir.indexOf(marker);
-    if (idx < 0) return null;
+    const gitdir = match[1]!.trim();
+    // Git writes this pointer with `/` separators even on Windows (a
+    // `gitdir: C:/repo/.git/worktrees/<id>` line), but a hand-edited or
+    // MSYS-created checkout may use `\`. Accept both and return the prefix
+    // exactly as it appeared, so a native Windows path stays native and a
+    // scripted POSIX path stays POSIX.
+    const pointer = /^(.*)[\\/]\.git[\\/]worktrees[\\/]([^\\/]+)$/.exec(gitdir);
+    if (!pointer) return null;
     // Exactly ONE segment follows the marker: `.git/worktrees/<id>`.
     // A submodule checked out inside a linked worktree points at
     // `<repo>/.git/worktrees/<id>/modules/<sub>` — the same marker, with a
     // deeper tail. Treating that as a linked worktree would split one
     // single-repository worktree into bogus nested repository rows (and,
     // for an orphan, attribute its checkout to the submodule path).
-    const remainder = gitdir.slice(idx + marker.length);
-    if (!remainder || remainder.includes("/") || remainder.includes(path.sep)) return null;
-    return gitdir.slice(0, idx);
+    if (!pointer[1] || !pointer[2]) return null;
+    return pointer[1];
   } catch {
     return null;
   }
@@ -2163,7 +2169,10 @@ export async function getTaskDiff(task: Task, repoName?: string | null): Promise
       prefix = rawPrefix.startsWith("..") ? "" : rawPrefix;
     }
     for (const rel of rels) {
-      const res = await git(["diff", "--no-color", "--no-index", "--", "/dev/null", rel], cwd);
+      // Git for Windows treats the POSIX device path differently; `NUL` is its
+      // null device. `rel` stays a repo path (forward slashes are accepted).
+      const nullDevice = process.platform === "win32" ? "NUL" : "/dev/null";
+      const res = await git(["diff", "--no-color", "--no-index", "--", nullDevice, rel], cwd);
       if (res.exitCode !== 0 && res.exitCode !== 1) continue;
       const [parsed] = parseGitDiff(res.stdout);
       const emittedPath = prefix ? `${prefix}/${rel}` : rel;

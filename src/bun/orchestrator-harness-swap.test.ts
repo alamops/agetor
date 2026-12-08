@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // The assembled harness-stack swap (TT5): a fake-driver limit on the primary
 // account settles the old run, transfers the conversation and keeps the task
 // running on the backup. Nothing here touches a real CLI.
@@ -163,7 +168,7 @@ function seedPriorConversation(task: Task, harnessId: string, sessionId: string)
   return runId;
 }
 
-describe("harness-stack swap", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
   test("a limit on the primary transfers the conversation and keeps the task running", async () => {
     const idA = `swap-a-${seq}`;
     const idB = `swap-b-${seq}`;
@@ -1529,7 +1534,7 @@ describe("harness-stack swap", () => {
 // route, records a `manual-switch` move (not "the previous account left"), and
 // holds the task's start claim for the whole transcript copy so a Run or a
 // message cannot touch the old account's still-live REPL.
-describe("manual same-stack account switch", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("manual same-stack account switch", () => {
   test("records lastMove reason manual-switch and copies the conversation", async () => {
     const idA = `manual-a-${seq}`;
     const idB = `manual-b-${seq}`;

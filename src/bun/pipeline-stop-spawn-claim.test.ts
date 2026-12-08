@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -163,7 +168,7 @@ async function expectStoppedAfterClaim(parentId: string, stepTaskId: string, run
   return minted.id;
 }
 
-test("a pipeline Stop during a step's send still in its spawn claim cancels the turn it mints and stays stopped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a pipeline Stop during a step's send still in its spawn claim cancels the turn it mints and stays stopped", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -186,7 +191,7 @@ test("a pipeline Stop during a step's send still in its spawn claim cancels the 
   if (sent.delivered) expect(sent.runId).toBe(minted);
 });
 
-test("a pipeline Stop while a queued follow-up's drain is in its spawn claim cancels the drained turn and keeps it and the rest in the backlog, in send order", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a pipeline Stop while a queued follow-up's drain is in its spawn claim cancels the drained turn and keeps it and the rest in the backlog, in send order", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -218,7 +223,7 @@ test("a pipeline Stop while a queued follow-up's drain is in its spawn claim can
   expect(statusLines.some((l) => l.startsWith("2 queued messages not sent — this pipeline step was stopped"))).toBe(true);
 });
 
-test("a Stop recorded against a claim that ends without a run (a CLI floor decline) does not cancel a later turn", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop recorded against a claim that ends without a run (a CLI floor decline) does not cancel a later turn", async () => {
   const { createTask, startTask, sendInput, cancelLiveRunOfTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -285,7 +290,7 @@ async function startOrdinaryCodexTask(label: string) {
   return { taskId: created.task.id, firstRunId: started.runId };
 }
 
-test("a Stop on the step alone during a queued follow-up's drain claim cancels the drained turn, keeps the queue in the backlog in send order, and stops only that execution", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop on the step alone during a queued follow-up's drain claim cancels the drained turn, keeps the queue in the backlog in send order, and stops only that execution", async () => {
   const { sendInput, cancelLiveRunOfTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -331,7 +336,7 @@ test("a Stop on the step alone during a queued follow-up's drain claim cancels t
   expect(tasks.get(s.stepTaskId)!.column).toBe("ready");
 });
 
-test("on an ordinary task a Stop during a queued follow-up's drain claim cancels the drained turn and drops the queue: nothing in the backlog, nothing drained", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("on an ordinary task a Stop during a queued follow-up's drain claim cancels the drained turn and drops the queue: nothing in the backlog, nothing drained", async () => {
   const { sendInput, cancelLiveRunOfTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -367,7 +372,7 @@ test("on an ordinary task a Stop during a queued follow-up's drain claim cancels
   await deleteAfter(t.taskId);
 });
 
-test("a Stop while startTask still holds its claim (the pre-flight CLI probe) cancels the run it mints, and a later Run starts normally", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop while startTask still holds its claim (the pre-flight CLI probe) cancels the run it mints, and a later Run starts normally", async () => {
   const { createTask, startTask, cancelLiveRunOfTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -405,7 +410,7 @@ test("a Stop while startTask still holds its claim (the pre-flight CLI probe) ca
   await deleteAfter(taskId);
 });
 
-test("a turn minted under a claim-adopted Stop whose spawn then fails is recorded failed (not cancelled), and a later turn runs normally", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a turn minted under a claim-adopted Stop whose spawn then fails is recorded failed (not cancelled), and a later turn runs normally", async () => {
   const { sendInput, cancelLiveRunOfTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 

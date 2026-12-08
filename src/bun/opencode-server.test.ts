@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -7,7 +12,7 @@ import { setupOpencodeServerSuite } from "./opencode-server-test-util.ts";
 // host suites in parallel (~35 s + ~29 s instead of ~64 s serial).
 const { STUB_ROOT, useRealTmux, setEnv, waitFor, __forTest } = await setupOpencodeServerSuite("tmux");
 
-describe("bounded external calls (S8)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("bounded external calls (S8)", () => {
   const dir = mkdtempSync(path.join(STUB_ROOT, "bounded-"));
   const alivePid = (pid: number): boolean => {
     try {
@@ -55,7 +60,7 @@ describe("bounded external calls (S8)", () => {
   });
 });
 
-describe("the health probe reads a capped body (S13)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the health probe reads a capped body (S13)", () => {
   afterEach(() => {
     __forTest.restoreDefaults();
   });
@@ -102,7 +107,7 @@ describe("the health probe reads a capped body (S13)", () => {
   });
 });
 
-describe("the direct test host is gated (N1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the direct test host is gated (N1)", () => {
   const withEnv = (vars: Record<string, string | undefined>, fn: () => void): void => {
     const keys = Object.keys(vars);
     const prev = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
@@ -147,7 +152,7 @@ describe("the direct test host is gated (N1)", () => {
   });
 });
 
-describe("id handling", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("id handling", () => {
   test("filenames and session names only ever contain [A-Za-z0-9_-]", () => {
     expect(__forTest.safeId("opencode")).toBe("opencode");
     for (const raw of ["../../etc/passwd", "a b", "x/y", "ünï", "", "a".repeat(200)]) {

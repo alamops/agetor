@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Route-level tests for the Agents/Pipelines bundle (docs/plans/
 // agents-pipelines-import-export.md K4, TT-B): `/bundle/export`,
 // `/bundle/export/save`, `/bundle/pick-file`, `/bundle/import/preview` and
@@ -155,14 +160,14 @@ async function exportedSecondaryBundle(): Promise<string> {
   return text;
 }
 
-test("every bundle route requires the bearer token", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("every bundle route requires the bearer token", async () => {
   for (const route of ["/bundle/export", "/bundle/export/save", "/bundle/pick-file", "/bundle/import/preview", "/bundle/import"]) {
     const res = await fetch(`${HEADLESS}${route}`, { method: "POST", body: "{}" });
     expect(res.status).toBe(401);
   }
 });
 
-describe("POST /bundle/export", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/export", () => {
   test("exports by ids and embeds the referenced Agents once", async () => {
     addSecondaryHarness();
     const planner = await createProfile({ name: "Planner", harness: "secondary-claude-code" });
@@ -258,7 +263,7 @@ describe("POST /bundle/export", () => {
   });
 });
 
-describe("POST /bundle/export/save", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/export/save", () => {
   test("Save to Downloads writes the export text, numbers a second save, and reports revealed:false headless", async () => {
     const p = await createProfile({ name: "Worker" });
     const exported = (await (await call("/bundle/export", { agentIds: [p.id] })).json()) as { text: string };
@@ -427,7 +432,7 @@ describe("POST /bundle/export/save", () => {
   });
 });
 
-describe("POST /bundle/pick-file", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/pick-file", () => {
   test("the seam returns the first .json file in name order", async () => {
     mkdirSync(PICKS, { recursive: true });
     writeFileSync(path.join(PICKS, "b.json"), '{"b":1}');
@@ -468,7 +473,7 @@ describe("POST /bundle/pick-file", () => {
   });
 });
 
-describe("POST /bundle/import/preview", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/import/preview", () => {
   test("a missing additional-account harness falls back to the built-in with a warning", async () => {
     const text = await exportedSecondaryBundle();
     const res = await call("/bundle/import/preview", { text });
@@ -639,7 +644,7 @@ describe("POST /bundle/import/preview", () => {
   });
 });
 
-describe("drainRefusedBody", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("drainRefusedBody", () => {
   test("gives up on a body that stalls mid-upload, and cancels it", async () => {
     const { drainRefusedBody } = await import("./server.ts");
     let cancelled = false;
@@ -677,7 +682,7 @@ describe("drainRefusedBody", () => {
   });
 });
 
-describe("POST /bundle/import", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/import", () => {
   test("creates the Agents and the Pipeline with step references rewritten to the new ids", async () => {
     const text = await exportedSecondaryBundle();
     const res = await call("/bundle/import", { text });
@@ -1009,7 +1014,7 @@ describe("POST /bundle/import", () => {
   });
 });
 
-describe("speed (D15)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("speed (D15)", () => {
   test("an Ultrafast Agent exports speed plus fast and imports back as Ultrafast", async () => {
     const ultra = await createProfile({ name: "Ultra", speed: "ultrafast" });
     expect(ultra.speed).toBe("ultrafast");
@@ -1052,7 +1057,7 @@ describe("speed (D15)", () => {
   });
 });
 
-describe("opencodeServer (D-4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("opencodeServer (D-4)", () => {
   test("an imported Agent with opencodeServer standalone creates a profile that keeps it", async () => {
     // Point the OpenCode probe at a missing binary so no real CLI is spawned:
     // a not-installed harness only adds a warning, it never blocks the import.
@@ -1084,7 +1089,7 @@ describe("opencodeServer (D-4)", () => {
   });
 });
 
-describe("known model ids for the bundle planner (dynamic model catalog)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("known model ids for the bundle planner (dynamic model catalog)", () => {
   test("opencode is per-harness, a discovered claude model is known, and cursor knows its flat variant ids", async () => {
     const discovery = await import("./agent-discovery.ts");
     const { localStateFrom } = await import("./bundle.ts");

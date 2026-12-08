@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -126,7 +131,7 @@ async function makeApp(running: () => string[] = () => []) {
   return { gate, allowed, confirms, quit, vetoes: () => vetoes };
 }
 
-test("a quit with a launch in flight is held, new work is refused, and the re-issued quit keeps a 'completely' asked for meanwhile", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a quit with a launch in flight is held, new work is refused, and the re-issued quit keeps a 'completely' asked for meanwhile", async () => {
   const orchestrator = await import("./orchestrator.ts");
   const guard = await import("./quit-guard.ts");
   const { startTask, launchesInFlight, launchesFrozen, LAUNCHES_FROZEN_REASON, cancelRun } = orchestrator;
@@ -176,7 +181,7 @@ test("a quit with a launch in flight is held, new work is refused, and the re-is
   if ("runId" in result && result.runId) await cancelRun(result.runId);
 }, 20_000);
 
-test("a plain quit with nothing launching goes straight through, still freezing new work first", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a plain quit with nothing launching goes straight through, still freezing new work first", async () => {
   const { launchesInFlight, launchesFrozen, startTask, LAUNCHES_FROZEN_REASON } = await import("./orchestrator.ts");
   expect(launchesInFlight()).toBe(0);
   const app = await makeApp();
@@ -188,7 +193,7 @@ test("a plain quit with nothing launching goes straight through, still freezing 
   expect(await startTask(createdId)).toEqual({ error: LAUNCHES_FROZEN_REASON, code: "launches-frozen" });
 });
 
-test("the confirm dialog's 'Quit completely' (force-quit armed completely) carries through the gate", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the confirm dialog's 'Quit completely' (force-quit armed completely) carries through the gate", async () => {
   const guard = await import("./quit-guard.ts");
   const app = await makeApp();
   guard.armForceQuit({ completely: true });
@@ -196,7 +201,7 @@ test("the confirm dialog's 'Quit completely' (force-quit armed completely) carri
   expect(app.allowed).toEqual([{ completely: true }]);
 });
 
-test("a forced quit skips the running-tasks check; an unforced one never reaches the gate while tasks run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a forced quit skips the running-tasks check; an unforced one never reaches the gate while tasks run", async () => {
   const guard = await import("./quit-guard.ts");
   const { launchesFrozen } = await import("./orchestrator.ts");
   let queried = 0;
@@ -214,7 +219,7 @@ test("a forced quit skips the running-tasks check; an unforced one never reaches
   expect(app.allowed).toEqual([{ completely: true }]);
 });
 
-test("decideBeforeQuit stops the supervisor only for a complete quit with one alive", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("decideBeforeQuit stops the supervisor only for a complete quit with one alive", async () => {
   const { createQuitLaunchGate, decideBeforeQuit } = await import("./quit-launch-gate.ts");
   const gate = createQuitLaunchGate({
     launchesInFlight: () => 0,
@@ -236,7 +241,7 @@ test("decideBeforeQuit stops the supervisor only for a complete quit with one al
   expect(decide(false, true)).toEqual({ kind: "allow", completely: false, stopSupervisor: false });
 });
 
-test("index.ts's before-quit handler applies decideBeforeQuit over the real gate and quit-guard flags", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("index.ts's before-quit handler applies decideBeforeQuit over the real gate and quit-guard flags", () => {
   const src = readFileSync(path.join(import.meta.dir, "index.ts"), "utf8");
   const handlerAt = src.indexOf('"before-quit"');
   expect(handlerAt).toBeGreaterThan(-1);

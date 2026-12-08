@@ -19,6 +19,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { registerLogSecret } from "./core-log.ts";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
+import { buildCaptureTail } from "./capture-command.ts";
 import { resolveTmuxBin, tmuxSocketArgs, ensureDisclaimedServer, tmuxEnv } from "./tmux-resolution.ts";
 import { notifyTmuxServerLive, runViaTmuxControlClient } from "./tmux-control.ts";
 import { SCRUBBED_ENV_KEYS, childEnv, coreSpawn, coreSpawnSync } from "./core-spawn.ts";
@@ -718,8 +719,18 @@ function hostState(t: TerminateTarget): Promise<HostState> | HostState {
 /** pid → ppid for every process. Empty on failure (callers then signal nothing). */
 async function processTable(): Promise<Map<number, number>> {
   const table = new Map<number, number>();
-  const res = await runBounded([psBin, "-axo", "pid=,ppid="], tmuxTimeoutMs);
-  if (res.timedOut || res.code !== 0) return table; // a failed or wedged ps names nothing to signal
+  // Windows has no `ps`; Win32_Process carries the same pid/ppid pair. The
+  // query is bounded by the same tmux timeout and only feeds stop-time tree
+  // discovery, so a slow CIM call degrades to "signal only the pane root".
+  const argv = process.platform === "win32"
+    ? [
+      path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+      "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+      "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId)\" }",
+    ]
+    : [psBin, "-axo", "pid=,ppid="];
+  const res = await runBounded(argv, tmuxTimeoutMs);
+  if (res.timedOut || res.code !== 0) return table; // a failed or wedged query names nothing to signal
   for (const line of res.stdout.split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
     if (m) table.set(Number(m[1]), Number(m[2]));
@@ -849,14 +860,21 @@ async function launchInTmux(spec: OpencodeServerSpec, password: string): Promise
     .sort()
     .map((k) => `export ${k}=${shellQuote(env[k]!)}`);
   writePrivateFile(envPath(spec.harnessId), `${lines.join("\n")}\n`);
+  const captureTail = buildCaptureTail(
+    {
+      argv: [spec.bin, "serve", "--hostname", "127.0.0.1", "--port", "0"],
+      stdoutPath: logPath(spec.harnessId),
+      stderrPath: logPath(spec.harnessId),
+      envFile: envPath(spec.harnessId),
+    },
+    TMUX_INNER_SCRIPT,
+  );
   const args = [
     ...tmuxSocketArgs(),
     "new-session", "-d", "-s", sessionNameFor(spec.harnessId),
     "-x", "200", "-y", "50",
     "-c", spec.cwd,
-    "--", "sh", "-c", TMUX_INNER_SCRIPT, "sh",
-    envPath(spec.harnessId), logPath(spec.harnessId),
-    spec.bin, "serve", "--hostname", "127.0.0.1", "--port", "0",
+    "--", ...captureTail,
   ];
   let res = await tmuxNewSession(args);
   // Stopping the last session makes tmux's server exit, and it unlinks its socket

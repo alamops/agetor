@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 /**
  * Which launches the orchestrator registers the `pipeline` MCP server for, and
  * what it does with a pipeline helper's profile and prompt
@@ -188,7 +193,7 @@ const callsFor = (taskId: string) => seen.filter((c) => c.path === `/mcp/pipelin
 const filesFor = (taskId: string) =>
   [`${taskId}.claude.json`, `${taskId}.codex.env`].filter((f) => existsSync(mcpFile(f)));
 
-describe("registration at spawn", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("registration at spawn", () => {
   test("only the kinds that delegate over MCP are registered, the same split the step prompt reads", async () => {
     const step = makeStep(makeParent());
     const kinds: AgentKind[] = ["claude-code", "codex", "cursor", "gemini", "fx", "antigravity", "copilot", "opencode"];
@@ -355,7 +360,7 @@ describe("registration at spawn", () => {
   }, 20_000);
 });
 
-describe("which CLIs, configs and kinds a launch registers on", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("which CLIs, configs and kinds a launch registers on", () => {
   const scratch = mkdtempSync(path.join(tmpdir(), "agetor-orch-pipeline-mcp-floor-"));
   /** No `.codex/config.toml`: nothing of the project's blocks a launch. */
   const emptyProject = mkdtempSync(path.join(tmpdir(), "agetor-orch-pipeline-mcp-project-"));
@@ -479,7 +484,7 @@ describe("which CLIs, configs and kinds a launch registers on", () => {
   }, 30_000);
 });
 
-describe("boot", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot", () => {
   // A core that died between a launch and its settle left these behind.
   test("reconcile sweeps the launch files of steps with no live run, and keeps a live step's own", async () => {
     const { reconcilePipelineRuns } = await import("./pipeline-runner.ts");
@@ -505,7 +510,7 @@ describe("boot", () => {
   });
 });
 
-describe("teardown", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown", () => {
   const configOf = (taskId: string) => mcpFile(`${taskId}.claude.json`);
 
   test("deleting a step task removes its token files", async () => {
@@ -530,7 +535,7 @@ describe("teardown", () => {
   }, 20_000);
 });
 
-describe("pipeline helpers", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline helpers", () => {
   test("a helper's effective profile is its persona from the parent's snapshot", async () => {
     const parent = makeParent();
     const helper = makeTask({ pipelineParentId: parent.id, helperOfTaskId: "step", helperRound: 1, helperProfileId: "p1" });

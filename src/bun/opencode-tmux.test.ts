@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, describe, afterAll } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -72,7 +77,7 @@ function usages(chunks: Chunk[]) {
  * Mapper (D-8 table, A4) against the captured v1 and v2 fixtures.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("mapOpencodeEvent — v2 fixtures", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v2 fixtures", () => {
   test("basic run: session id, reasoning → thinking, text → assistant, read tool pair, cumulative usage", () => {
     const { chunks, sessionIds, proc } = runFixture("v2-run-basic.jsonl", 2);
     expect(sessionIds).toEqual(["ses_e82633d29ffe0DoEvC6EOxs6O7"]);
@@ -196,7 +201,7 @@ describe("mapOpencodeEvent — v2 fixtures", () => {
   });
 });
 
-describe("mapOpencodeEvent — v1 fixtures", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("mapOpencodeEvent — v1 fixtures", () => {
   test("todowrite: v1 part.id is the line uuid, callID the toolUseId; priority dropped; every step closed", () => {
     const { chunks, proc } = runFixture("v1-run-tools-todowrite.jsonl", 1);
     const uses = toolUses(chunks);
@@ -287,7 +292,7 @@ describe("mapOpencodeEvent — v1 fixtures", () => {
   });
 });
 
-test("line uuids are stable on replay: a second pass with the same seen set emits nothing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("line uuids are stable on replay: a second pass with the same seen set emits nothing", () => {
   const first = runFixture("v2-run-subagent.jsonl", 2);
   expect(first.chunks.length).toBeGreaterThan(0);
   const replay: Chunk[] = [];
@@ -303,7 +308,7 @@ test("line uuids are stable on replay: a second pass with the same seen set emit
   expect(again.chunks.map((c) => c.lineUuid)).toEqual(first.chunks.map((c) => c.lineUuid));
 });
 
-test("todowrite: cancelled reads as completed", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("todowrite: cancelled reads as completed", () => {
   const ctx = createOpencodeMapCtx(2);
   const line = JSON.stringify({
     type: "tool_use",
@@ -401,7 +406,7 @@ function ids() {
   return { taskId: `task-oc-${randomUUID()}`, runId: `run-oc-${randomUUID()}` };
 }
 
-test("wrapper argv: trap prefix, prompt on stdin (< prompt), prompt never in argv, -x 200 -y 50, env via -e", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("wrapper argv: trap prefix, prompt on stdin (< prompt), prompt never in argv, -x 200 -y 50, env via -e", async () => {
   process.env.FAKE_TMUX_FAIL_NEW = "1";
   try {
     const { taskId, runId } = ids();
@@ -435,7 +440,7 @@ test("wrapper argv: trap prefix, prompt on stdin (< prompt), prompt never in arg
   }
 });
 
-test("settle on exit 0: streams the fixture, reports the session id, prompt arrives on stdin, beforeSettle awaited first", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("settle on exit 0: streams the fixture, reports the session id, prompt arrives on stdin, beforeSettle awaited first", async () => {
   const { taskId, runId } = ids();
   const stdinCopy = path.join(TMUX_DIR, `${runId}.stdin`);
   const bin = fakeOpencode(`cat > ${JSON.stringify(stdinCopy)}\ncat ${JSON.stringify(path.join(FIXTURES, "v1-run-tools-todowrite.jsonl"))}\nexit 0`);
@@ -461,7 +466,7 @@ test("settle on exit 0: streams the fixture, reports the session id, prompt arri
   expect(opencodeSessionActive(taskId)).toBe(false);
 });
 
-test("settle on exit 0 with an error event reads as failed (1); exit 1 surfaces the error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("settle on exit 0 with an error event reads as failed (1); exit 1 surfaces the error", async () => {
   const { taskId, runId } = ids();
   const bin = fakeOpencode(`cat > /dev/null\ncat ${JSON.stringify(path.join(FIXTURES, "v2-run-error-in-session.jsonl"))}\nexit 0`);
   const { chunks, onChunk } = collectChunks();
@@ -477,7 +482,7 @@ test("settle on exit 0 with an error event reads as failed (1); exit 1 surfaces 
   expect(c2.chunks.some((c) => c.data === "opencode: exited with code 1")).toBe(true);
 });
 
-test("settle on exit 130: Stop sends C-c, the trap keeps sh alive to record 130", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("settle on exit 130: Stop sends C-c, the trap keeps sh alive to record 130", async () => {
   const { taskId, runId } = ids();
   const bin = fakeOpencode(`cat > /dev/null\nsleep 30`);
   const { chunks, onChunk } = collectChunks();
@@ -492,7 +497,7 @@ test("settle on exit 130: Stop sends C-c, the trap keeps sh alive to record 130"
   expect(chunks.some((c) => c.data.startsWith("opencode: exited with code"))).toBe(false);
 });
 
-test("a spawned turn hints a 402 from its argv model: Zen yes, Go no (the -m value, effort variant included)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a spawned turn hints a 402 from its argv model: Zen yes, Go no (the -m value, effort variant included)", async () => {
   const fixture = path.join(FIXTURES, "v2-run-error-insufficient-funds.jsonl");
   const statusOf = async (model: string, explicit?: string) => {
     const { taskId, runId } = ids();
@@ -512,7 +517,7 @@ test("a spawned turn hints a 402 from its argv model: Zen yes, Go no (the -m val
   expect((await statusOf("opencode/x", "opencode-go/x"))[0]).not.toContain("(OpenCode Go)");
 });
 
-test("fresh retry (D-9): v1 resume-not-found relaunches once with freshArgv and posts the breadcrumb", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fresh retry (D-9): v1 resume-not-found relaunches once with freshArgv and posts the breadcrumb", async () => {
   const { taskId, runId } = ids();
   const notFound = path.join(FIXTURES, "v1-resume-not-found.txt");
   const ok = path.join(FIXTURES, "v1-run-unknown-variant-accepted.jsonl");
@@ -545,7 +550,7 @@ test("fresh retry (D-9): v1 resume-not-found relaunches once with freshArgv and 
   expect(proc.result()).toMatchObject({ failed: false, sessionId: "ses_e8258cb06ffe2TIM1rQNRs9f1p" });
 });
 
-test("no retry without freshArgv: resume-not-found just fails", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("no retry without freshArgv: resume-not-found just fails", async () => {
   const { taskId, runId } = ids();
   const bin = fakeOpencode(`cat > /dev/null\ncat ${JSON.stringify(path.join(FIXTURES, "v1-resume-not-found.txt"))} >&2\nexit 1`);
   const { chunks, onChunk } = collectChunks();
@@ -555,7 +560,7 @@ test("no retry without freshArgv: resume-not-found just fails", async () => {
   expect(chunks.some((c) => c.data.startsWith("couldn't resume"))).toBe(false);
 });
 
-test("a throwing beforeSettle can't hang the run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a throwing beforeSettle can't hang the run", async () => {
   const { taskId, runId } = ids();
   const bin = fakeOpencode(`cat > /dev/null\nexit 0`);
   const agent = await spawnOpencodeViaTmux({
@@ -565,7 +570,7 @@ test("a throwing beforeSettle can't hang the run", async () => {
   expect(await agent.done).toBe(0);
 });
 
-test("drop sends C-c, waits out the grace, then kills the session", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("drop sends C-c, waits out the grace, then kills the session", async () => {
   const { taskId, runId } = ids();
   // Ignores SIGINT, so only the kill can end it.
   const bin = fakeOpencode(`trap '' INT\ncat > /dev/null\nsleep 30`);
@@ -585,7 +590,7 @@ test("drop sends C-c, waits out the grace, then kills the session", async () => 
   expect(opencodeSessionActive(taskId)).toBe(false);
 });
 
-test("drop of a client that honors C-c returns quickly", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("drop of a client that honors C-c returns quickly", async () => {
   const { taskId, runId } = ids();
   const bin = fakeOpencode(`cat > /dev/null\nsleep 30`);
   const agent = await spawnOpencodeViaTmux({ taskId, runId, argv: [bin], env: {}, cwd: TMUX_DIR, promptText: "x", major: 2, onChunk: () => {} });
@@ -596,7 +601,7 @@ test("drop of a client that honors C-c returns quickly", async () => {
   await agent.done;
 });
 
-test("Stop escalates to a kill when the client ignores C-c", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop escalates to a kill when the client ignores C-c", async () => {
   const prev = __forTest.setStopEscalateMs(400);
   try {
     const { taskId, runId } = ids();
@@ -610,7 +615,7 @@ test("Stop escalates to a kill when the client ignores C-c", async () => {
   }
 });
 
-test("death watch: a session killed with no exit file posts the session-ended sentinel and fails", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("death watch: a session killed with no exit file posts the session-ended sentinel and fails", async () => {
   const { taskId, runId } = ids();
   const bin = fakeOpencode(`cat > /dev/null\nsleep 30`);
   const { chunks, onChunk } = collectChunks();
@@ -622,7 +627,7 @@ test("death watch: a session killed with no exit file posts the session-ended se
   expect(chunks.some((c) => c.stream === "status" && c.data.startsWith(SESSION_DIED_STATUS_PREFIX))).toBe(true);
 }, 15_000);
 
-test("death watch after a Stop: a dead pane with no exit file reads as cancelled (130), no sentinel", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("death watch after a Stop: a dead pane with no exit file reads as cancelled (130), no sentinel", async () => {
   const { taskId, runId } = ids();
   const bin = fakeOpencode(`trap '' INT\ncat > /dev/null\nsleep 30`);
   const { chunks, onChunk } = collectChunks();
@@ -634,7 +639,7 @@ test("death watch after a Stop: a dead pane with no exit file reads as cancelled
   expect(chunks.some((c) => c.data.startsWith(SESSION_DIED_STATUS_PREFIX))).toBe(false);
 }, 15_000);
 
-test("reattach: null when the session is gone; otherwise replays the log deduped and settles on the exit file", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reattach: null when the session is gone; otherwise replays the log deduped and settles on the exit file", async () => {
   expect(await reattachOpencodeSession({
     taskId: "t-none", runId: "r-none", sessionName: "agetor-nope", onChunk: () => {}, seenLineUuids: new Set(), major: 2,
   })).toBeNull();
@@ -655,7 +660,7 @@ test("reattach: null when the session is gone; otherwise replays the log deduped
   expect(replay.chunks.filter((c) => c.lineUuid && first.chunks.some((f) => f.lineUuid === c.lineUuid))).toEqual([]);
 });
 
-test("v2 missing final step_finish: usage reconciled from the export before settle", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("v2 missing final step_finish: usage reconciled from the export before settle", async () => {
   const prev = exportMod.__forTest.setExportRunner(async (a) => {
     expect(a.standalone).toBe(true);
     return exportMod.parseOpencodeExport(readFileSync(path.join(FIXTURES, "v2-session-export.json"), "utf8"), 2);

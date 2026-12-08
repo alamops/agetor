@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 /**
  * db-rpc against a REAL worker thread (docs/plans/non-blocking-core.md, T8, X4).
  * The worker opens its own temp database file, never the db.ts singleton, so
@@ -92,7 +97,7 @@ afterAll(async () => {
   }
 });
 
-describe("worker lifecycle", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("worker lifecycle", () => {
   test("opens, migrates (093 applied) and reports ready", async () => {
     const { rpc, dbPath } = newClient();
     await rpc.dbReady();
@@ -183,7 +188,7 @@ describe("worker lifecycle", () => {
   });
 });
 
-describe("ordering and consistency", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("ordering and consistency", () => {
   test("insert then get is consistent, and an error keeps its class", async () => {
     const { rpc } = newClient();
     const t = makeTask();
@@ -278,7 +283,7 @@ describe("ordering and consistency", () => {
   });
 });
 
-describe("main thread stays responsive", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("main thread stays responsive", () => {
   test("a heavy read runs while a 5 ms timer keeps ticking (max gap <= max(100 ms, 3 x the idle baseline))", async () => {
     const { rpc } = newClient();
     const t = makeTask();
@@ -327,7 +332,7 @@ describe("main thread stays responsive", () => {
   }, 120_000);
 });
 
-describe("crash and restart", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("crash and restart", () => {
   test("a crash rejects in-flight calls with DbRestartingError and the next call succeeds", async () => {
     const { rpc, workers } = newClient();
     await rpc.dbReady();
@@ -374,7 +379,7 @@ describe("crash and restart", () => {
   });
 });
 
-describe("worker console output", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("worker console output", () => {
   test("a worker's console.log reaches the main-thread console with the db-worker prefix", async () => {
     const lines: string[] = [];
     const original = console.log;
@@ -418,7 +423,7 @@ describe("worker console output", () => {
   });
 });
 
-describe("close", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("close", () => {
   test("closeDb asks the worker to close its connection before terminating it", async () => {
     const events: string[] = [];
     const { rpc, dbPath } = newClient({

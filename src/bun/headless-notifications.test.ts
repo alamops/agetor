@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 /**
  * The pure policy of src/bun/headless-notifications.ts. The expected titles,
  * bodies and kinds are the ones the webview raises (src/mainview/lib/toasts.ts
@@ -56,7 +61,7 @@ const lookup = (id: string) => TASKS[id] ?? null;
 const f = (ev: GlobalEvent, ctx?: { prevPipelineStatus?: PipelineRunStatus | null }) =>
   headlessNotificationFor(ev, lookup, ctx);
 
-describe("interaction", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("interaction", () => {
   test("pending → Waiting on you, naming the task and its harness", () => {
     expect(
       f({ kind: "interaction", taskId: "t1", runId: "r", state: "pending", interactionId: "i", ts: 1 }),
@@ -111,7 +116,7 @@ describe("interaction", () => {
   });
 });
 
-describe("run-status", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("run-status", () => {
   const rs = (status: string, extra: object = {}) =>
     f({ kind: "run-status", taskId: "t1", runId: "r", status, ts: 1, ...extra } as GlobalEvent);
 
@@ -149,7 +154,7 @@ describe("run-status", () => {
   });
 });
 
-describe("column", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("column", () => {
   const col = (reason: string | undefined, extra: object = {}, column = "blocked") =>
     f({ kind: "column", taskId: "t1", runId: null, column, prev: "running", ts: 1, reason, ...extra } as GlobalEvent);
 
@@ -194,7 +199,7 @@ describe("column", () => {
   });
 });
 
-describe("files-sent", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("files-sent", () => {
   const fs = (count: number, caption: string | null, extra: object = {}) =>
     f({ kind: "files-sent", taskId: "t1", runId: "r", count, caption, proactive: false, ts: 1, ...extra } as GlobalEvent);
 
@@ -223,7 +228,7 @@ describe("files-sent", () => {
   });
 });
 
-describe("pipeline", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline", () => {
   const pl = (status: PipelineRunStatus, prev?: PipelineRunStatus | null) =>
     f({ kind: "pipeline", taskId: "p1", status, activeStepIds: [], stepCount: 2, ts: 1 }, { prevPipelineStatus: prev });
 
@@ -246,7 +251,7 @@ describe("pipeline", () => {
   });
 });
 
-describe("events that never notify", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("events that never notify", () => {
   test("update / send-failed / fx-auto-resume", () => {
     expect(f({ kind: "update", taskId: "t1", ts: 1 } as unknown as GlobalEvent)).toBeNull();
     expect(
@@ -256,7 +261,7 @@ describe("events that never notify", () => {
   });
 });
 
-describe("isHeadlessNotificationsEnabled", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("isHeadlessNotificationsEnabled", () => {
   const darwin = process.platform === "darwin";
 
   test("=0 turns it off anywhere", () => {
@@ -278,7 +283,7 @@ describe("isHeadlessNotificationsEnabled", () => {
   });
 });
 
-describe("shouldPostHeadlessNotifications", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("shouldPostHeadlessNotifications", () => {
   const darwin = process.platform === "darwin";
   const on = { AGETOR_HEADLESS_NOTIFICATIONS: "1" };
 
@@ -310,7 +315,7 @@ describe("shouldPostHeadlessNotifications", () => {
   });
 });
 
-describe("stateful handler: \"Pipeline needs you\" for a block with no step question", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("stateful handler: \"Pipeline needs you\" for a block with no step question", () => {
   type Row = {
     column?: string;
     archivedAt?: number | null;
@@ -424,7 +429,7 @@ describe("stateful handler: \"Pipeline needs you\" for a block with no step ques
   });
 });
 
-describe("decideOwedPipelineAlert", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("decideOwedPipelineAlert", () => {
   const blocked = (b: Array<{ taskId: string | null; kind: PipelineBlockKind }>) => ({
     pipelineRun: { status: "blocked" as PipelineRunStatus, blocked: b.map((x) => ({ ...x, stepId: null, message: "" })) },
   });
@@ -448,7 +453,7 @@ describe("decideOwedPipelineAlert", () => {
 
 // ── Human gates ─────────────────────────────────────────────────────────
 
-describe("pipeline human gates", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline human gates", () => {
   function harness() {
     const posted: Array<{ title: string; body: string; taskId: string; kind?: string }> = [];
     const handle = createHeadlessNotificationHandler({
@@ -513,7 +518,7 @@ describe("pipeline human gates", () => {
   });
 });
 
-describe("harness stacks", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("harness stacks", () => {
   test("an old run's harness-swap/exhausted failure is silent", () => {
     expect(f({ kind: "run-status", taskId: "t1", runId: "r1", status: "failed", reason: "harness-swap", ts: 1 })).toBeNull();
     expect(f({ kind: "run-status", taskId: "t1", runId: "r1", status: "failed", reason: "harness-exhausted", ts: 1 })).toBeNull();
@@ -552,7 +557,7 @@ describe("harness stacks", () => {
   });
 });
 
-describe("headless device notifications", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("headless device notifications", () => {
   test("a device notification reaches the notifier helper under the device id; dispose stops it", async () => {
     const stubDir = mkdtempSync(path.join(tmpdir(), "agetor-headless-device-"));
     const log = path.join(stubDir, "argv.log");

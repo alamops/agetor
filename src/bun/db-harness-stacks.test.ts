@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Migration 084 + the DB accessors it added (harness stacks T01).
 // Runs in the shared test DB, so every row it creates is unique and every
 // row it mutates is restored through `snapshotHarnessState`.
@@ -85,7 +90,7 @@ function seedRun(taskId: string, patch: Partial<import("../shared/types.ts").Run
   return id;
 }
 
-describe("084 tables and tasks.harness_state", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("084 tables and tasks.harness_state", () => {
   test("the tables and column exist", () => {
     for (const table of ["harness_stacks", "harness_stack_members", "harness_limit_state", "harness_session_handoffs"]) {
       expect(dbm.db.query(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(table), table).toBeTruthy();
@@ -373,7 +378,7 @@ describe("084 tables and tasks.harness_state", () => {
   });
 });
 
-describe("boot normalization re-reads the row (088 review N1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot normalization re-reads the row (088 review N1)", () => {
   test("a row re-keyed after the pass listed it is never overwritten from the stale snapshot", () => {
     const taskId = seedTask();
     const s1 = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -425,7 +430,7 @@ describe("boot normalization re-reads the row (088 review N1)", () => {
   });
 });
 
-describe("snapshotHarnessState covers the 088/089 tables (review N8)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("snapshotHarnessState covers the 088/089 tables (review N8)", () => {
   test("orphaned copies and mirror sources a test adds are removed, and the snapshot's rows come back whole", async () => {
     const { snapshotHarnessState } = await import("./test-harness-state.ts");
     const sid = "cccccccc-0000-4000-8000-000000000001";
@@ -458,7 +463,7 @@ describe("snapshotHarnessState covers the 088/089 tables (review N8)", () => {
   });
 });
 
-describe("harnessOrphanedCopies stamps and planted rows (review N3, S4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("harnessOrphanedCopies stamps and planted rows (review N3, S4)", () => {
   const sid = "dddddddd-0000-4000-8000-000000000001";
   const plant = (harnessId: string, column: string, p: string, createdAtSql: string) =>
     dbm.db.run(

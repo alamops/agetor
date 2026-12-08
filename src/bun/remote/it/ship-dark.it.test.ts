@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS1: a build made with the release define ships the Companion dark (docs/architecture/remote-gateway.md "Ship dark"): the bundle holds no test
 // seam and no Companion marker, and a core that runs it never starts the gateway and ignores the seams even when their env vars are set.
 import { afterAll, describe, expect, test } from "bun:test";
@@ -29,7 +34,7 @@ function run(script: string, env: Record<string, string>): { code: number; out: 
 
 const SEAMS = { AGETOR_FAKE_KEY_HELPER: "1", AGETOR_FAKE_KEY_HELPER_DIR: dir, AGETOR_REMOTE_RELAY_URL: "ws://127.0.0.1:9", AGETOR_REMOTE_PUSH_URL: "http://127.0.0.1:9", AGETOR_E2E_HARNESS_SEAMS: "1" };
 
-describe("a release build ships the Companion dark", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a release build ships the Companion dark", () => {
   test("the gateway bundle holds no seam name and no Companion marker; a development bundle holds both kinds", async () => {
     const dark = await bundle("src/bun/remote/gateway.ts", { AGETOR_RELEASE_BUILD: "1" }, "gateway-dark.js");
     const darkText = await Bun.file(dark).text();

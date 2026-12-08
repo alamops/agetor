@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 /**
  * Unit tests for the persistent core log (docs/plans/non-blocking-core.md, T1).
  * Every test uses its own mkdtemp data dir (never the real ~/.agetor) and
@@ -49,7 +54,7 @@ afterEach(async () => {
 const logFile = () => path.join(dir, "logs", "core.log");
 const mode = (p: string) => statSync(p).mode & 0o777;
 
-describe("core log", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("core log", () => {
   test("writes land in <dataDir>/logs/core.log with 0600/0700 and the original console still runs", async () => {
     installCoreLog({ dataDir: dir });
     console.log("hello", { a: 1 });

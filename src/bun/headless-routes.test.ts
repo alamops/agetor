@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,12 +34,12 @@ const auth = () => ({
 });
 const u = (p: string) => `http://127.0.0.1:${PORT}${p}`;
 
-test("non-native routes work headless (/info, /tasks)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("non-native routes work headless (/info, /tasks)", async () => {
   expect((await fetch(u("/info"), { headers: auth() })).status).toBe(200);
   expect((await fetch(u("/tasks"), { headers: auth() })).status).toBe(200);
 });
 
-test("every native-host route returns 501 when running headless", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("every native-host route returns 501 when running headless", async () => {
   const cases: Array<[string, RequestInit]> = [
     ["/notifications", { method: "POST", headers: auth(), body: JSON.stringify({ title: "x" }) }],
     ["/open-external", { method: "POST", headers: auth(), body: JSON.stringify({ url: "https://example.com" }) }],
@@ -53,7 +58,7 @@ test("every native-host route returns 501 when running headless", async () => {
   }
 });
 
-test("native routes still enforce the token (401 without it)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("native routes still enforce the token (401 without it)", async () => {
   const res = await fetch(u("/notifications"), {
     method: "POST",
     headers: { "content-type": "application/json" },

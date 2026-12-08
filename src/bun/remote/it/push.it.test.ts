@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS3: pushes to a phone (SC8) through the REAL notification policy, the real phone sink, a real registry/device table and a stub push gateway:
 // needs-you events only, nothing within two minutes of the window's focus, only sealed bodies on the wire, a 410 marks the device dead, and the
 // collapse id is stable per task.
@@ -91,7 +96,7 @@ function rig() {
   return { policy, interaction, runStatus, flush };
 }
 
-describe("pushes", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pushes", () => {
   test("a needs-you event is pushed to a device with a push address, sealed; a quiet one (a success) is not", async () => {
     const id = await addDevice("Ana");
     await addDevice("No push address", false);

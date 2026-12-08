@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // `POST /mcp/pipeline/:stepTaskId` over HTTP, against the real server, the real
 // pipeline runner and the fake codex/claude drivers (docs/architecture/security.md):
 // who the route lets in, how much of a body it reads, and what `delegate` does
@@ -189,7 +194,7 @@ function paddedRequest(bytes: number): string {
   return rpc("tools/list", { pad: "x".repeat(bytes - Buffer.byteLength(bare)) });
 }
 
-describe("who the MCP route lets in", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("who the MCP route lets in", () => {
   test("the step's own token gets tools/list as one JSON reply", async () => {
     const res = await send(running.step.id, mcp.stepTokenFor(running.step.id));
     expect(res.status).toBe(200);
@@ -283,7 +288,7 @@ describe("who the MCP route lets in", () => {
   });
 });
 
-describe("how much of a body the MCP route reads", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("how much of a body the MCP route reads", () => {
   test("a body of exactly the limit is handled; one byte more is 413", async () => {
     const token = mcp.stepTokenFor(running.step.id);
     const atLimit = paddedRequest(MAX_BODY);
@@ -337,7 +342,7 @@ describe("how much of a body the MCP route reads", () => {
   }, 15_000);
 });
 
-describe("what the tools do to a run", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("what the tools do to a run", () => {
   test("a step that is finished, or has no turn in flight, cannot delegate", async () => {
     for (const [step, reason] of [[finishedStep, "step is not active"], [idleStep, "step is not running"]] as const) {
       const before = db.tasks.stepsForParent(step.pipelineParentId!).length;

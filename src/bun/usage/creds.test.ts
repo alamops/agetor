@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync, mkdirSync, symlinkSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -22,7 +27,7 @@ const mkHarness = (home: string | null): Harness => ({
   enabled: true,
 });
 
-describe("claudeDotJsonPath", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeDotJsonPath", () => {
   test("main account (home=null) resolves to ~/.claude.json", () => {
     expect(claudeDotJsonPath(mkHarness(null))).toBe(
       path.join(homedir(), ".claude.json"),
@@ -37,7 +42,7 @@ describe("claudeDotJsonPath", () => {
   });
 });
 
-describe("claudeCredentialsPath", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeCredentialsPath", () => {
   test("main account (home=null) returns null (keychain signal)", () => {
     expect(claudeCredentialsPath(mkHarness(null))).toBeNull();
   });
@@ -114,7 +119,7 @@ describe("claudeCredentialsPath", () => {
   });
 });
 
-describe("readClaudeToken — alias/keychain isolation", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("readClaudeToken — alias/keychain isolation", () => {
   test("alias with an on-disk creds file returns that file's token + scopes", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "agetor-creds-"));
     writeFileSync(
@@ -145,7 +150,7 @@ describe("readClaudeToken — alias/keychain isolation", () => {
   });
 });
 
-describe("readClaudeToken — agent-writable creds file", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("readClaudeToken — agent-writable creds file", () => {
   const writeCreds = (file: string) =>
     writeFileSync(file, JSON.stringify({ claudeAiOauth: { accessToken: "sk-ant-oat-test-linked", scopes: ["user:profile"] } }));
 

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -68,7 +73,7 @@ async function makeTask(title: string) {
  * 1 — Fast path (no delay): byte-identical to today's shape, no `pending` key
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("fast path: startTask with no spawn delay returns runId and no pending key", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fast path: startTask with no spawn delay returns runId and no pending key", async () => {
   delete process.env.AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS;
   const { startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
@@ -84,7 +89,7 @@ test("fast path: startTask with no spawn delay returns runId and no pending key"
   await waitFor(() => tasks.get(taskId)?.column === "review");
 });
 
-test("fast path: sendInput on a finished claude task (idle → resume) with no spawn delay returns delivered and no pending key", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fast path: sendInput on a finished claude task (idle → resume) with no spawn delay returns delivered and no pending key", async () => {
   delete process.env.AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS;
   const { startTask, sendInput } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
@@ -115,7 +120,7 @@ test("fast path: sendInput on a finished claude task (idle → resume) with no s
  *     settles normally afterward.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("slow spawn: startTask responds within the budget with pending:true, and the run completes after settling", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("slow spawn: startTask responds within the budget with pending:true, and the run completes after settling", async () => {
   process.env.AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS = String(SLOW_SPAWN_DELAY_MS);
   try {
     const { startTask } = await import("./orchestrator.ts");
@@ -159,7 +164,7 @@ test("slow spawn: startTask responds within the budget with pending:true, and th
  *     is accepted once it settles.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("slow spawn: startTask claim is held across the early return, and released once the spawn settles", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("slow spawn: startTask claim is held across the early return, and released once the spawn settles", async () => {
   process.env.AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS = String(SLOW_SPAWN_DELAY_MS);
   try {
     const { startTask } = await import("./orchestrator.ts");
@@ -202,7 +207,7 @@ test("slow spawn: startTask claim is held across the early return, and released 
  *     held across the early return, released + registered after settle.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("slow spawn: sendInput (resume path) responds within the budget with pending:true, and the run completes after settling", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("slow spawn: sendInput (resume path) responds within the budget with pending:true, and the run completes after settling", async () => {
   delete process.env.AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS;
   const { startTask, sendInput } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -239,7 +244,7 @@ test("slow spawn: sendInput (resume path) responds within the budget with pendin
   }
 });
 
-test("slow spawn: a second sendInput during the pending window is rejected, and a later send registers after settle", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("slow spawn: a second sendInput during the pending window is rejected, and a later send registers after settle", async () => {
   delete process.env.AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS;
   const { startTask, sendInput, cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -287,7 +292,7 @@ test("slow spawn: a second sendInput during the pending window is rejected, and 
  *     in flight must not leak a registered/running run and must not throw.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("delete mid-spawn: deleting the task before a slow spawn settles leaves no running run and no exception", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("delete mid-spawn: deleting the task before a slow spawn settles leaves no running run and no exception", async () => {
   process.env.AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS = String(SLOW_SPAWN_DELAY_MS);
   try {
     const { startTask, deleteTask } = await import("./orchestrator.ts");
@@ -333,7 +338,7 @@ test("delete mid-spawn: deleting the task before a slow spawn settles leaves no 
  *     ends `cancelled`, the task returns to `ready`, nothing registers.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("cancel mid-spawn: Stop during the pending window is honored once the spawn settles", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cancel mid-spawn: Stop during the pending window is honored once the spawn settles", async () => {
   process.env.AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS = String(SLOW_SPAWN_DELAY_MS);
   try {
     const { startTask, cancelRun } = await import("./orchestrator.ts");
@@ -370,7 +375,7 @@ test("cancel mid-spawn: Stop during the pending window is honored once the spawn
  *     Claude resume.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("force-archive during the first-turn spawn settles the task to ready", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("force-archive during the first-turn spawn settles the task to ready", async () => {
   process.env.AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS = String(SLOW_SPAWN_DELAY_MS);
   try {
     const { startTask, archiveTask, unarchiveTask, isAnyRunOfTaskLive, subscribeGlobal } = await import("./orchestrator.ts");
@@ -424,7 +429,7 @@ test("force-archive during the first-turn spawn settles the task to ready", asyn
   }
 });
 
-test("force-archive during a Claude resume spawn settles the task to ready", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("force-archive during a Claude resume spawn settles the task to ready", async () => {
   delete process.env.AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS;
   const { startTask, sendInput, archiveTask, unarchiveTask, isAnyRunOfTaskLive, subscribeGlobal } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");

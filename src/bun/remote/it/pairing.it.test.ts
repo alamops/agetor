@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS1: pairing and invariant 2 (nothing adds a device or raises a level except the native window, the code and Touch ID), against the real
 // gateway in app mode over the local relay, with the fake key helper's window driven by its test controls and a headless phone, on a real database.
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
@@ -74,7 +79,7 @@ async function pair(level: RemoteLevel, name = "Ana's iPhone"): Promise<{ phone:
   return { phone, result: await handle.result };
 }
 
-describe("pairing end to end", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pairing end to end", () => {
   test("a phone pairs at the level the owner picked in the native window, the row is in SQLite, and it connects", async () => {
     // Capture the QR the fake helper draws (the same payload the real one would show).
     const origBegin = FakeKeyHelper.prototype.pairBegin;
@@ -103,7 +108,7 @@ describe("pairing end to end", () => {
   }, 60_000);
 });
 
-describe("invariant 2: nothing but the native window adds a device or raises a level", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 2: nothing but the native window adds a device or raises a level", () => {
   test("inv2: no route, in any scope, pairs, adds a device, turns remote access on or changes a level", () => {
     const writes: string[] = [];
     for (const [key, entry] of Object.entries(ROUTE_POLICY)) {

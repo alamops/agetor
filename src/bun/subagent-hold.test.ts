@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -155,7 +160,7 @@ async function insertRunningMonitor(taskId: string): Promise<string> {
   return id;
 }
 
-test("hold: a succeeded run with a running subagent keeps the task in running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("hold: a succeeded run with a running subagent keeps the task in running", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -176,7 +181,7 @@ test("hold: a succeeded run with a running subagent keeps the task in running", 
   expect(run?.status).toBe("succeeded");
 });
 
-test("release: the last subagent leaving running fires the settle hook and moves the task to review", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("release: the last subagent leaving running fires the settle hook and moves the task to review", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
   const { orphanRunningSubagents } = await import("./claude-subagents.ts");
@@ -204,7 +209,7 @@ test("release: the last subagent leaving running fires the settle hook and moves
   expect(task?.column).toBe("review");
 });
 
-test("no hold (regression guard): a succeeded run with no subagent rows goes straight to review", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("no hold (regression guard): a succeeded run with no subagent rows goes straight to review", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
 
@@ -224,7 +229,7 @@ test("no hold (regression guard): a succeeded run with no subagent rows goes str
 // / release exactly like a `"subagent"` row — `hasRunning` and the release
 // predicate are kind-agnostic by design (no orchestrator/db changes needed).
 
-test("hold: a succeeded run with a running bg_session row (backgrounded shell) keeps the task in running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("hold: a succeeded run with a running bg_session row (backgrounded shell) keeps the task in running", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -243,7 +248,7 @@ test("hold: a succeeded run with a running bg_session row (backgrounded shell) k
   expect(run?.status).toBe("succeeded");
 });
 
-test("release: settling a bg_session row via settleSubagentById releases the task to review", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("release: settling a bg_session row via settleSubagentById releases the task to review", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
   const { settleSubagentById } = await import("./claude-subagents.ts");
@@ -270,7 +275,7 @@ test("release: settling a bg_session row via settleSubagentById releases the tas
   expect(task?.column).toBe("review");
 });
 
-test("hasRunning treats subagent and bg_session rows alike: settling only the subagent leaves the bg_session hold intact", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("hasRunning treats subagent and bg_session rows alike: settling only the subagent leaves the bg_session hold intact", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
   const { settleSubagentById } = await import("./claude-subagents.ts");
@@ -302,7 +307,7 @@ test("hasRunning treats subagent and bg_session rows alike: settling only the su
   expect(tasks.get(taskId)?.column).toBe("review");
 });
 
-test("cancelled wins over a hold: task goes to ready, not running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cancelled wins over a hold: task goes to ready, not running", async () => {
   const { startTask, cancelRun } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
 
@@ -324,7 +329,7 @@ test("cancelled wins over a hold: task goes to ready, not running", async () => 
   expect(task?.column).toBe("ready");
 });
 
-test("api-error wins over a hold: task goes to blocked, not running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("api-error wins over a hold: task goes to blocked, not running", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
 
@@ -349,7 +354,7 @@ test("api-error wins over a hold: task goes to blocked, not running", async () =
   expect(task?.column).toBe("blocked");
 });
 
-test("session-died wins over a hold: task goes to blocked, not running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("session-died wins over a hold: task goes to blocked, not running", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
 
@@ -371,7 +376,7 @@ test("session-died wins over a hold: task goes to blocked, not running", async (
   expect(task?.column).toBe("blocked");
 });
 
-test("codex is inert to the hold gate: no subagent rows means straight to review", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("codex is inert to the hold gate: no subagent rows means straight to review", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, harnesses } = await import("./db.ts");
 
@@ -404,7 +409,7 @@ test("codex is inert to the hold gate: no subagent rows means straight to review
   }
 });
 
-test("maybeReleaseHeldTask does not misfire when the user dragged the card out of running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("maybeReleaseHeldTask does not misfire when the user dragged the card out of running", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { orphanRunningSubagents } = await import("./claude-subagents.ts");
@@ -428,7 +433,7 @@ test("maybeReleaseHeldTask does not misfire when the user dragged the card out o
   expect(task?.column).toBe("done");
 });
 
-test("maybeReleaseHeldTask does not misfire when a newer run is already in flight", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("maybeReleaseHeldTask does not misfire when a newer run is already in flight", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
   const { orphanRunningSubagents } = await import("./claude-subagents.ts");
@@ -473,7 +478,7 @@ test("maybeReleaseHeldTask does not misfire when a newer run is already in fligh
   runs.update(runId2, { status: "succeeded", endedAt: Date.now(), exitCode: 0 });
 });
 
-test("Stop on a held task releases it: cancelRun orphans subagents and moves the card to review", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a held task releases it: cancelRun orphans subagents and moves the card to review", async () => {
   const { startTask, cancelRun } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
 
@@ -510,7 +515,7 @@ test("Stop on a held task releases it: cancelRun orphans subagents and moves the
 // `hasRunning` and the release predicate are kind-agnostic by design (no
 // orchestrator/db changes needed for the hold itself).
 
-test("hold: a succeeded run with a running monitor row keeps the task in running and emits the hold breadcrumb", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("hold: a succeeded run with a running monitor row keeps the task in running and emits the hold breadcrumb", async () => {
   const { startTask, subscribe } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -544,7 +549,7 @@ test("hold: a succeeded run with a running monitor row keeps the task in running
   expect(runs.events(runId).some((e) => e.stream === "status" && e.data === "background agents still running (1) — holding in running")).toBe(true);
 });
 
-test("release: await settleSubagentById(id, \"completed\", \"receipt\") on a monitor row releases the task to review", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("release: await settleSubagentById(id, \"completed\", \"receipt\") on a monitor row releases the task to review", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
   const { settleSubagentById } = await import("./claude-subagents.ts");
@@ -572,7 +577,7 @@ test("release: await settleSubagentById(id, \"completed\", \"receipt\") on a mon
   expect(task?.column).toBe("review");
 });
 
-test("hasRunning treats monitor and bg_session rows alike: settling one leaves the hold intact, settling both releases (count-agnostic)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("hasRunning treats monitor and bg_session rows alike: settling one leaves the hold intact, settling both releases (count-agnostic)", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
   const { settleSubagentById } = await import("./claude-subagents.ts");
@@ -606,7 +611,7 @@ test("hasRunning treats monitor and bg_session rows alike: settling one leaves t
   expect(tasks.get(taskId)?.column).toBe("review");
 });
 
-test("cancelled wins over a monitor hold: task goes to ready, not running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cancelled wins over a monitor hold: task goes to ready, not running", async () => {
   const { startTask, cancelRun } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
 
@@ -628,7 +633,7 @@ test("cancelled wins over a monitor hold: task goes to ready, not running", asyn
   expect(task?.column).toBe("ready");
 });
 
-test("subagents.runningCountForTask and runningCountsByTask count a monitor row — what the board badge shows", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("subagents.runningCountForTask and runningCountsByTask count a monitor row — what the board badge shows", async () => {
   const { subagents } = await import("./db.ts");
 
   const taskId = await createClaudeTask("hold-monitor-count");

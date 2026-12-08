@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
@@ -116,7 +121,7 @@ function writeAliasSshStub(): string {
   return bin;
 }
 
-describe("resolveCloneRepo", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveCloneRepo", () => {
   beforeEach(() => {
     process.env.AGETOR_SSH_BIN = writeAliasSshStub();
   });
@@ -433,7 +438,7 @@ describe("resolveCloneRepo", () => {
 // cloneAuthEnv
 // ---------------------------------------------------------------------------
 
-describe("cloneAuthEnv", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthEnv", () => {
   const auth = { origin: "https://github.com/", header: "Authorization: Basic abc123" };
 
   test("fresh env (no GIT_CONFIG_COUNT) appends at indices 0/1", async () => {
@@ -481,7 +486,7 @@ describe("cloneAuthEnv", () => {
 // isAuthShapedCloneFailure
 // ---------------------------------------------------------------------------
 
-describe("isAuthShapedCloneFailure", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("isAuthShapedCloneFailure", () => {
   const authShaped = [
     "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
     "fatal: could not read Password for 'https://github.com': terminal prompts disabled",
@@ -519,7 +524,7 @@ describe("isAuthShapedCloneFailure", () => {
 // explainCloneFailure
 // ---------------------------------------------------------------------------
 
-describe("explainCloneFailure", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("explainCloneFailure", () => {
   const originalLine = "fatal: could not read Username for 'https://github.com': terminal prompts disabled";
 
   test("auth-shaped + https + no token used yet: 'add a token' hint, original line kept first", async () => {
@@ -651,7 +656,7 @@ describe("explainCloneFailure", () => {
 // pickCloneDisplayLine + the real ssh-epilogue-noise fix (review finding #1)
 // ---------------------------------------------------------------------------
 
-describe("pickCloneDisplayLine — real git-over-ssh epilogue noise", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pickCloneDisplayLine — real git-over-ssh epilogue noise", () => {
   // Captured live (no network needed): `GIT_SSH_COMMAND="ssh -o
   // BatchMode=yes -o ConnectTimeout=5" git clone
   // ssh://git@127.0.0.1:2/does/not/exist.git <dest>` — connection refused.
@@ -774,7 +779,7 @@ describe("pickCloneDisplayLine — real git-over-ssh epilogue noise", () => {
 // sanitizeCloneStderr (review finding #2a) + ReDoS linearity (#2b)
 // ---------------------------------------------------------------------------
 
-describe("sanitizeCloneStderr", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("sanitizeCloneStderr", () => {
   test("strips C0/C1 control characters (including a literal \\r a real ssh emits) and neutralizes ANSI escapes, keeps \\n/\\t", async () => {
     const withControlChars =
       "fatal: \x1b[31mAuthentication failed\x1b[0m for 'https://x/'\r\n\x07bell\x1b]0;evil-title\x07done\tindented";
@@ -799,7 +804,7 @@ describe("sanitizeCloneStderr", () => {
   });
 });
 
-describe("ReDoS linearity (review finding #2b)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("ReDoS linearity (review finding #2b)", () => {
   test("isAuthShapedCloneFailure and explainCloneFailure stay well under 200ms on a 200KB adversarial single line", async () => {
     // Many repeated "repository " occurrences with NO "not found" anywhere —
     // the exact shape that made the old unbounded `/repository.*not
@@ -833,7 +838,7 @@ describe("ReDoS linearity (review finding #2b)", () => {
 // Addendum A.
 // ---------------------------------------------------------------------------
 
-describe("parseCloneProgress", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCloneProgress", () => {
   const cases: Array<[string, { phase: string; percent: number | null }]> = [
     ["Cloning into 'dest3'...", { phase: "starting", percent: null }],
     ["remote: Enumerating objects: 60003, done.        ", { phase: "counting", percent: null }],
@@ -992,7 +997,7 @@ function streamOfChunks(chunks: string[], delayMs = 0): ReadableStream<Uint8Arra
   });
 }
 
-describe("readCloneStderrStream", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("readCloneStderrStream", () => {
   test("splits on both \\r and \\n, excludes progress records from the returned text, keeps non-progress lines", async () => {
     const text =
       "Cloning into 'x'...\r" +
@@ -1210,7 +1215,7 @@ function decodeBasic(header: string): string {
   return Buffer.from(b64, "base64").toString("utf8");
 }
 
-describe("cloneAuthHeader", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneAuthHeader", () => {
   test("github: stored token becomes x-access-token:<tok>", async () => {
     setGitHubToken("github.com", "gh-tok-1");
     const header = await cloneAuthHeader("github", "github.com");
@@ -1302,7 +1307,7 @@ describe("cloneAuthHeader", () => {
 // defaultCloneDest
 // ---------------------------------------------------------------------------
 
-describe("defaultCloneDest", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("defaultCloneDest", () => {
   test("lands directly under $HOME", async () => {
     expect(defaultCloneDest("bar")).toBe(path.join(homedir(), "bar"));
   });
@@ -1312,7 +1317,7 @@ describe("defaultCloneDest", () => {
 // cloneRepo
 // ---------------------------------------------------------------------------
 
-describe("cloneRepo", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cloneRepo", () => {
   let dir: string;
   let sourceRepo: string;
 

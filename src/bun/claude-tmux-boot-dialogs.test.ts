@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { DIRS, REPO_E, REPO_F, setupBootDialogsHarness, until } from "./claude-tmux-boot-dialogs-test-util.ts";
@@ -17,7 +22,7 @@ const {
   setBootTimeoutMs,
 } = await setupBootDialogsHarness();
 
-describe("boot poller — add-dir auto-confirm (preference on)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — add-dir auto-confirm (preference on)", () => {
   test("two untrusted repositories: Down+Enter each, ≥500 ms after mount, ≥150 ms apart, a status line per repo, then ready", async () => {
     const b = await boot({ dialogs: [REPO_E, REPO_F] }, { autoTrustDirectories: DIRS });
     try {
@@ -93,7 +98,7 @@ describe("boot poller — add-dir auto-confirm (preference on)", () => {
   }, 40_000);
 });
 
-describe("boot poller — identical follow-up dialog (defect 2)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — identical follow-up dialog (defect 2)", () => {
   test("two identical (same-fingerprint) dialogs: the second is carded once the 3 s TTL passes, and the boot window stays open", async () => {
     setBootTimeoutMs(3_000);
     const b = await boot({ dialogs: [{ kind: "chrome" }, { kind: "chrome" }] }, { withRun: true });
@@ -116,7 +121,7 @@ describe("boot poller — identical follow-up dialog (defect 2)", () => {
   }, 40_000);
 });
 
-describe("boot poller — Enter-only, code and theme screens", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — Enter-only, code and theme screens", () => {
   test("the theme picker of a logged-out boot is a card after two sightings", async () => {
     const b = await boot({ dialogs: [{ kind: "theme" }] }, { withRun: true });
     try {
@@ -181,7 +186,7 @@ describe("boot poller — Enter-only, code and theme screens", () => {
   }, 30_000);
 });
 
-describe("boot poller — session file readiness (defect 4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — session file readiness (defect 4)", () => {
   test("onSessionFileReady fires once when the file appears, never on a boot timeout", async () => {
     setBootTimeoutMs(1_200);
     const never = await boot({ dialogs: [{ kind: "enter-only" }] });

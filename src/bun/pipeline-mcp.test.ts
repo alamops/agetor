@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
@@ -30,7 +35,7 @@ afterAll(() => {
 
 // ── the step token ──────────────────────────────────────────────────────────
 
-describe("step tokens", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("step tokens", () => {
   beforeEach(clearKey);
 
   test("are hex HMAC-SHA256 of the step id under the 0600 32-byte key file, so a restart derives the same one", () => {
@@ -116,7 +121,7 @@ describe("step tokens", () => {
 
 // ── over HTTP: Bun's params, the walker and the real verifier ───────────────
 
-describe("a step route served by Bun with the real verifier", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a step route served by Bun with the real verifier", () => {
   let server: ReturnType<typeof Bun.serve>;
   beforeAll(() => {
     clearKey();
@@ -159,7 +164,7 @@ describe("a step route served by Bun with the real verifier", () => {
   });
 });
 
-describe("a phone", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a phone", () => {
   test("whose call reaches a step handler gets 403 not-remote and never runs it", async () => {
     let ran = 0;
     const wrapped = applyRoutePolicy(
@@ -228,7 +233,7 @@ async function toolResult(res: Response): Promise<{ text: string; isError: boole
   return { text: result.content[0]!.text, isError: result.isError };
 }
 
-describe("lifecycle", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("lifecycle", () => {
   test("initialize echoes each supported protocol version and names the server pipeline, with no session id", async () => {
     for (const version of ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]) {
       const res = await send(rpc("initialize", { protocolVersion: version, capabilities: {} }, 7));
@@ -282,7 +287,7 @@ describe("lifecycle", () => {
   });
 });
 
-describe("tools/list", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("tools/list", () => {
   test("lists delegate and helper_status with the shared descriptions, schemas carrying the limits, and no product name", async () => {
     const res = await send(rpc("tools/list"));
     const text = await res.text();
@@ -301,7 +306,7 @@ describe("tools/list", () => {
   });
 });
 
-describe("tools/call delegate", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("tools/call delegate", () => {
   test("hands the requests to the runner for the verified step, on the mcp channel, and returns the round", async () => {
     const { deps, calls } = fakeDeps();
     const result = await toolResult(await send(
@@ -383,7 +388,7 @@ describe("tools/call delegate", () => {
   });
 });
 
-describe("tools/call helper_status", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("tools/call helper_status", () => {
   const helper: DelegationHelper = {
     taskId: "h1", profileId: "profile-1", persona: "Reviewer", task: "look", status: "succeeded", summary: "fine", artifacts: ["a.md"], openQuestions: [],
   };
@@ -457,7 +462,7 @@ describe("tools/call helper_status", () => {
   });
 });
 
-describe("protocol errors", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("protocol errors", () => {
   test("an unknown tool and non-object params or arguments are -32602", async () => {
     for (const msg of [toolCall("cancel", {}), toolCall("delegate", "x"), toolCall("delegate", []), rpc("tools/call"), rpc("tools/call", {})]) {
       const body = (await (await send(msg)).json()) as { error: { code: number } };
@@ -501,7 +506,7 @@ describe("protocol errors", () => {
   });
 });
 
-describe("batches", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("batches", () => {
   test("are handled item by item, in order, each answered on its own", async () => {
     const { deps, calls } = fakeDeps();
     const res = await send(
@@ -541,7 +546,7 @@ describe("batches", () => {
 
 // Whatever the handler writes reaches the agent as a tool result or a protocol
 // error, and nothing put in front of an agent names the product (CLAUDE.md).
-describe("what the agent reads", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("what the agent reads", () => {
   test("no reply the handler writes itself names the product", async () => {
     const { deps } = fakeDeps({ requestDelegation: async () => { throw new Error("agetor internals"); } });
     const warn = console.warn;

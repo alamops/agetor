@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Provider-session transfer (T05/T12): Claude transcript + sidecars, Codex
 // rollout, handoff recording, cleanup and unsafe-source refusal.
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
@@ -112,7 +117,7 @@ function write(p: string, text = "x"): void {
   writeFileSync(p, text);
 }
 
-describe("claudeSessionTransfer", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("claudeSessionTransfer", () => {
   test("copies the transcript + sidecars, records a handoff and cleans up", async () => {
     const from = alias("claude-code");
     const to = alias("claude-code");
@@ -232,7 +237,7 @@ describe("claudeSessionTransfer", () => {
   });
 });
 
-describe("codexSessionTransfer", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("codexSessionTransfer", () => {
   test("finds and copies a rollout by thread id and records the handoff", async () => {
     const from = alias("codex");
     const to = alias("codex");
@@ -294,7 +299,7 @@ describe("codexSessionTransfer", () => {
   });
 });
 
-describe("codex rollout projection migration (T12)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("codex rollout projection migration (T12)", () => {
   /** A destination account whose `codex` binary is a shell script, so the
    *  migration branch can be observed without the real CLI. */
   function codexAccountWithBin(home: string, bin: string, env: Record<string, string> = {}): string {
@@ -466,7 +471,7 @@ describe("codex rollout projection migration (T12)", () => {
   });
 });
 
-describe("hasPriorSessionForHarness", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("hasPriorSessionForHarness", () => {
   function seedRun(taskId: string, agent: string, sessionId: string | null, startedAt = Date.now()): string {
     const id = randomUUID();
     dbm.runs.insert({
@@ -517,7 +522,7 @@ describe("hasPriorSessionForHarness", () => {
   });
 });
 
-describe("collectHarnessSessionCopies / removeHarnessSessionCopies (harness delete)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("collectHarnessSessionCopies / removeHarnessSessionCopies (harness delete)", () => {
   test("collect is read-only and remove runs only after a successful delete (R13-S2)", async () => {
     const to = alias("claude-code");
     const taskId = seedTask(`task-collect-${seq}`);
@@ -598,7 +603,7 @@ describe("collectHarnessSessionCopies / removeHarnessSessionCopies (harness dele
   });
 });
 
-describe("transfer safety (review S5, S27, contract C5)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer safety (review S5, S27, contract C5)", () => {
   test("an A→B→A wrap never records A's own original transcript for cleanup", async () => {
     const a = alias("claude-code");
     const b = alias("claude-code");
@@ -825,7 +830,7 @@ describe("transfer safety (review S5, S27, contract C5)", () => {
   });
 });
 
-describe("transfer completeness and cleanup (fix round T4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("transfer completeness and cleanup (fix round T4)", () => {
   const cwd = "/tmp/agetor-t4-cwd";
   const sid = "55555555-5555-4555-8555-555555555555";
   const run = (from: { id: string }, to: { id: string }, taskId: string, c = cwd, s = sid) =>
@@ -976,7 +981,7 @@ describe("transfer completeness and cleanup (fix round T4)", () => {
   });
 });
 
-describe("TT-B: fix-round transfer regressions", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: fix-round transfer regressions", () => {
   const cwd = "/tmp/agetor-ttb-cwd";
   const sid = "77777777-7777-4777-8777-777777777777";
   const run = (from: { id: string }, to: { id: string }, taskId: string, s = sid) =>
@@ -1183,7 +1188,7 @@ describe("TT-B: fix-round transfer regressions", () => {
   });
 });
 
-describe("roots redirected into a macOS-protected folder (contract CR4, review R-S6)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("roots redirected into a macOS-protected folder (contract CR4, review R-S6)", () => {
   function protectedHome() {
     const home = realpathSync(tempDir("agetor-xfer-tcc-home-"));
     const documents = path.join(home, "Documents");
@@ -1258,7 +1263,7 @@ describe("roots redirected into a macOS-protected folder (contract CR4, review R
   });
 });
 
-describe("orphaned handoff copies (migration 088)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("orphaned handoff copies (migration 088)", () => {
   const cwd = "/tmp/agetor-orphan-cwd";
   const oldSid = "88888888-0000-4000-8000-000000000001";
   const newSid = "88888888-0000-4000-8000-000000000002";
@@ -1705,7 +1710,7 @@ describe("orphaned handoff copies (migration 088)", () => {
   });
 });
 
-describe("orphan and handoff records whose column is not the account's kind (review S4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("orphan and handoff records whose column is not the account's kind (review S4)", () => {
   const sid = "5a5a5a5a-5a5a-4a5a-8a5a-5a5a5a5a5a5a";
   const plant = (harnessId: string, column: string, p: string) =>
     dbm.db.run(
@@ -1808,7 +1813,7 @@ describe("orphan and handoff records whose column is not the account's kind (rev
 // The pure halves of the session-id rule, shared by the async lookup here and
 // the orchestrator's synchronous spawn paths (non-blocking-core T10b-1).
 // ---------------------------------------------------------------------------
-describe("session id rule helpers", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session id rule helpers", () => {
   const handoff = (createdAt: number) => ({
     taskId: "t", harnessId: "h", columnName: "claude_session_id" as const, sessionId: "handoff-sid", copiedPaths: [], createdAt,
   });

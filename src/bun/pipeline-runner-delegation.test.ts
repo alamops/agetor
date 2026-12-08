@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterEach, afterAll, onTestFinished } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -205,7 +210,7 @@ async function startWaitingStep() {
   return { ...s, helperTaskId: helper.id };
 }
 
-test("a <delegate> block launches a hidden helper into the step's worktree, and one results message completes the step without a reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a <delegate> block launches a hidden helper into the step's worktree, and one results message completes the step without a reminder", async () => {
   const { tasks } = await import("./db.ts");
   const s = await startStep({ instructions: (p) => `Do A. ${delegate(p, `Check it ${HANDOFF}`)}` });
   const done = await waitForRunStatus(s.parentId, "done");
@@ -240,7 +245,7 @@ test("a <delegate> block launches a hidden helper into the step's worktree, and 
   expect(done.pipelineRun!.history).toHaveLength(1);
 }, 60_000);
 
-test("a codex helper of a claude step reports back to the claude step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a codex helper of a claude step reports back to the claude step", async () => {
   const { runs } = await import("./db.ts");
   const s = await startStep({
     personaHarness: "codex",
@@ -255,7 +260,7 @@ test("a codex helper of a claude step reports back to the claude step", async ()
   expect(await resultMessages(s.stepTaskId)).toHaveLength(1);
 }, 60_000);
 
-test("cap 1 with two requests accepts one and rejects one as 'cap reached'; an unknown persona is rejected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cap 1 with two requests accepts one and rejects one as 'cap reached'; an unknown persona is rejected", async () => {
   const s = await startStep({
     cap: 1,
     instructions: (p) => `Do A. ${delegate("Nobody", "x")} ${delegate(p, `one ${HANDOFF}`)} ${delegate(p, `two ${HANDOFF}`)}`,
@@ -273,7 +278,7 @@ test("cap 1 with two requests accepts one and rejects one as 'cap reached'; an u
   expect(message).toContain("unknown persona");
 }, 60_000);
 
-test("a persona whose mode its agent doesn't offer is refused, and one it does offer launches", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a persona whose mode its agent doesn't offer is refused, and one it does offer launches", async () => {
   // `yolo` is fx's full-access id; claude-code has no such mode.
   const bad = await startStep({ instructions: (p) => `Do A. ${delegate(p, "look")}`, personaMode: "yolo" });
   await waitFor(() => roundsSync(bad.parentId, bad.stepTaskId)[0]);
@@ -287,7 +292,7 @@ test("a persona whose mode its agent doesn't offer is refused, and one it does o
   expect(helper.mode).toBe("bypass");
 });
 
-test("a block whose every request is rejected still gets its results message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a block whose every request is rejected still gets its results message", async () => {
   const s = await startStep({ instructions: () => `Do A. ${delegate("Nobody", "x")}` });
   await waitForRunStatus(s.parentId, "done");
   await settleBeat();
@@ -296,7 +301,7 @@ test("a block whose every request is rejected still gets its results message", a
   expect(message).toContain("No helper was launched.");
 }, 60_000);
 
-test("a helper that ends without a handoff fails with its last message, gets no reminder, and the round still delivers", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a helper that ends without a handoff fails with its last message, gets no reminder, and the round still delivers", async () => {
   const s = await startStep({ instructions: (p) => `Do A. ${delegate(p, "just look around")}` });
   await waitForRunStatus(s.parentId, "done");
   await settleBeat();
@@ -308,7 +313,7 @@ test("a helper that ends without a handoff fails with its last message, gets no 
   expect(await resultMessages(s.stepTaskId)).toHaveLength(1);
 }, 60_000);
 
-test("a long last message with no handoff keeps its end, where the conclusion is", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a long last message with no handoff keeps its end, where the conclusion is", async () => {
   const { runs } = await import("./db.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const s = await startStep({ instructions: (p) => `Do A. ${delegate(p, "just look around")}` });
@@ -322,7 +327,7 @@ test("a long last message with no handoff keeps its end, where the conclusion is
   expect(outcome!.summary!).not.toContain("OPENING");
 }, 60_000);
 
-test("a waiting step stays active with no reminder, and Stop cancels its helper and closes the round without delivering", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a waiting step stays active with no reminder, and Stop cancels its helper and closes the round without delivering", async () => {
   const { tasks, runs } = await import("./db.ts");
   const { cancelPipelineRun } = await import("./pipeline-runner.ts");
   const s = await startWaitingStep();
@@ -344,7 +349,7 @@ test("a waiting step stays active with no reminder, and Stop cancels its helper 
   expect(runs.listForTask(s.stepTaskId)).toHaveLength(1);
 }, 60_000);
 
-test("a Stop on one helper fails only that helper: its sibling keeps working and the round delivers both", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop on one helper fails only that helper: its sibling keeps working and the round delivers both", async () => {
   const { tasks, runs } = await import("./db.ts");
   const { cancelRun } = await import("./orchestrator.ts");
   const s = await startStep({
@@ -371,7 +376,7 @@ test("a Stop on one helper fails only that helper: its sibling keeps working and
   expect(await resultMessages(s.stepTaskId)).toHaveLength(1);
 }, 60_000);
 
-test("Restart archives the old run's helpers and stops them; the replaced round is never delivered", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Restart archives the old run's helpers and stops them; the replaced round is never delivered", async () => {
   const { tasks, runs } = await import("./db.ts");
   const { startPipelineRun, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const s = await startWaitingStep();
@@ -392,7 +397,7 @@ test("Restart archives the old run's helpers and stops them; the replaced round 
   await cancelPipelineRun(s.parentId);
 }, 60_000);
 
-test("deleting the pipeline task deletes its running helper", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleting the pipeline task deletes its running helper", async () => {
   const { tasks } = await import("./db.ts");
   const { deleteTask } = await import("./orchestrator.ts");
   const s = await startWaitingStep();
@@ -402,7 +407,7 @@ test("deleting the pipeline task deletes its running helper", async () => {
   expect(tasks.get(s.stepTaskId)).toBeNull();
 }, 60_000);
 
-test("archiving the pipeline task stops its helper and closes the round", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archiving the pipeline task stops its helper and closes the round", async () => {
   const { tasks, runs } = await import("./db.ts");
   const { archiveTask } = await import("./orchestrator.ts");
   const s = await startWaitingStep();
@@ -420,7 +425,7 @@ test("archiving the pipeline task stops its helper and closes the round", async 
   expect(tasks.get(s.parentId)!.pipelineRun!.history[0]!.outcome).toBe("cancelled");
 }, 60_000);
 
-test("Retry of a blocked waiting step cancels the old helper and starts clean", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Retry of a blocked waiting step cancels the old helper and starts clean", async () => {
   const { runs, tasks } = await import("./db.ts");
   const { retryPipelineStep, __forTest } = await import("./pipeline-runner.ts");
   const s = await startWaitingStep();
@@ -445,7 +450,7 @@ test("Retry of a blocked waiting step cancels the old helper and starts clean", 
   expect(await resultMessages(s.stepTaskId)).toEqual([]);
 }, 60_000);
 
-test("Advance past a waiting step cancels its helper", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Advance past a waiting step cancels its helper", async () => {
   const { runs } = await import("./db.ts");
   const { advancePipeline } = await import("./pipeline-runner.ts");
   const s = await startWaitingStep();
@@ -508,7 +513,7 @@ for (const [name, end] of RELEASE_CASES) {
 // armed yet. A real settlement also holds the start claim, which reads as a live
 // run; the seam raises the swap window alone, so this pins the Stop's own check
 // of the window, not a path production reaches by it.
-test("Stop reaches a step whose account limit is still being settled", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop reaches a step whose account limit is still being settled", async () => {
   const { cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { cancelRun, __testing } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
@@ -527,7 +532,7 @@ test("Stop reaches a step whose account limit is still being settled", async () 
   expect(tasks.get(s.parentId)!.pipelineRun!.stopRequestedAt).toBeGreaterThan(0);
 }, 60_000);
 
-test("requestDelegation refuses a helper, an unknown task and a finished execution; helperStatus lists this step's helpers", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("requestDelegation refuses a helper, an unknown task and a finished execution; helperStatus lists this step's helpers", async () => {
   const { requestDelegation, helperStatus } = await import("./pipeline-runner.ts");
   const s = await startStep({ instructions: (p) => `Do A. ${delegate(p, `Check it ${HANDOFF}`)}` });
   await waitForRunStatus(s.parentId, "done");
@@ -545,7 +550,7 @@ test("requestDelegation refuses a helper, an unknown task and a finished executi
   expect(await helperStatus(helper!.id)).toEqual({ error: "only a pipeline step can delegate" });
 }, 60_000);
 
-test("requestDelegation from a running step returns accepted and rejected at once; the cap counts earlier calls; an idle step is refused", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("requestDelegation from a running step returns accepted and rejected at once; the cap counts earlier calls; an idle step is refused", async () => {
   const { tasks, runs } = await import("./db.ts");
   const { requestDelegation, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const s = await startStep({ cap: 1, instructions: () => `Do A. ${HANG}` });
@@ -576,7 +581,7 @@ test("requestDelegation from a running step returns accepted and rejected at onc
   await cancelPipelineRun(s.parentId);
 }, 60_000);
 
-test("a withheld or busy results message is retried and delivered exactly once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a withheld or busy results message is retried and delivered exactly once", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const { runs } = await import("./db.ts");
@@ -600,7 +605,7 @@ test("a withheld or busy results message is retried and delivered exactly once",
   expect(texts).toHaveLength(3);
 }, 60_000);
 
-test("Advance is refused while the helper results are on their way to the step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Advance is refused while the helper results are on their way to the step", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { __forTest, advancePipeline } = await import("./pipeline-runner.ts");
   const gate = Promise.withResolvers<void>();
@@ -620,7 +625,7 @@ test("Advance is refused while the helper results are on their way to the step",
   expect(await resultMessages(s.stepTaskId)).toHaveLength(1);
 }, 60_000);
 
-test("a results message that never gets through blocks the step once the retries are spent, with the round still owed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a results message that never gets through blocks the step once the retries are spent, with the round still owed", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   __forTest.setBusyRecheckDelaysMs([10, 10]);
   let sends = 0;
@@ -636,7 +641,7 @@ test("a results message that never gets through blocks the step once the retries
   expect((await rounds(s.parentId, s.stepTaskId))[0]!.deliveredAt).toBeNull();
 }, 60_000);
 
-test("two settles racing the same round send one message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("two settles racing the same round send one message", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const { runs } = await import("./db.ts");
@@ -663,7 +668,7 @@ test("two settles racing the same round send one message", async () => {
   expect(await resultMessages(s.stepTaskId)).toHaveLength(1);
 }, 60_000);
 
-test("a Stop while the results message is on its way cancels the turn it started and stays stopped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop while the results message is on its way cancels the turn it started and stays stopped", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -687,7 +692,7 @@ test("a Stop while the results message is on its way cancels the turn it started
   expect(tasks.get(s.parentId)!.pipelineRun!.status).toBe("cancelled");
 }, 60_000);
 
-test("Retry after a Stop is refused until the results message on its way has landed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Retry after a Stop is refused until the results message on its way has landed", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { __forTest, cancelPipelineRun, retryPipelineStep } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -720,7 +725,7 @@ test("Retry after a Stop is refused until the results message on its way has lan
   await cancelPipelineRun(s.parentId);
 }, 60_000);
 
-test("reconcile fails a helper that died unseen as interrupted and delivers the round", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reconcile fails a helper that died unseen as interrupted and delivers the round", async () => {
   const { __forTest, reconcilePipelineRuns } = await import("./pipeline-runner.ts");
   const { cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs, db } = await import("./db.ts");
@@ -743,7 +748,7 @@ test("reconcile fails a helper that died unseen as interrupted and delivers the 
   expect(await resultMessages(s.stepTaskId)).toHaveLength(1);
 }, 60_000);
 
-test("a delegate block from a step with no personas launches nothing and gets the handoff reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a delegate block from a step with no personas launches nothing and gets the handoff reminder", async () => {
   const s = await startStep({ withPersona: false, instructions: (p) => `Do A. ${delegate(p, "x")}` });
   const done = await waitForRunStatus(s.parentId, "done");
   await settleBeat();
@@ -753,7 +758,7 @@ test("a delegate block from a step with no personas launches nothing and gets th
   expect(record.reminder?.reason).toBe("handoff-missing");
 }, 60_000);
 
-test("an @file token in a delegated task is never resolved, and the results message arrives as composed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an @file token in a delegated task is never resolved, and the results message arrives as composed", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const { composeHelperResultsMessage } = await import("../shared/pipeline.ts");
@@ -783,7 +788,7 @@ test("an @file token in a delegated task is never resolved, and the results mess
   expect(await resultMessages(s.stepTaskId)).toEqual([composed]);
 }, 60_000);
 
-test("a refusal on a helper task calls it a helper task, not a step task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a refusal on a helper task calls it a helper task, not a step task", async () => {
   const { archiveTask } = await import("./orchestrator.ts");
   const s = await startWaitingStep();
   const refused = await archiveTask(s.helperTaskId, { force: true });
@@ -794,7 +799,7 @@ test("a refusal on a helper task calls it a helper task, not a step task", async
   expect("error" in step && step.error).toStartWith("step task belongs to a pipeline");
 });
 
-test("the results message is cut to fit a harness that takes its prompt on argv", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the results message is cut to fit a harness that takes its prompt on argv", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { promptByteOverage } = await import("../shared/prompt-limits.ts");
   const round: DelegationRound = {
@@ -818,7 +823,7 @@ test("the results message is cut to fit a harness that takes its prompt on argv"
   expect(__forTest.resultsMessageFor(round, "A", "claude-code").length).toBeGreaterThan(8000);
 });
 
-test("the results message still fits that cap with the most helpers and rejections, in long non-Latin names", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the results message still fits that cap with the most helpers and rejections, in long non-Latin names", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { promptByteOverage } = await import("../shared/prompt-limits.ts");
   const name = "\u4EE3".repeat(200);
@@ -844,7 +849,7 @@ test("the results message still fits that cap with the most helpers and rejectio
   expect(message).toContain("8 requests were rejected");
 });
 
-test("a <delegate> block that doesn't parse is reported back as a rejected request, never failing the step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a <delegate> block that doesn't parse is reported back as a rejected request, never failing the step", async () => {
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs, db } = await import("./db.ts");
@@ -942,7 +947,7 @@ async function endTurnAsSucceeded(taskId: string, extraAssistantText?: string) {
   await __forTest.handleRunStatus(taskId, runId, "succeeded");
 }
 
-test("a <delegate> block after a handoff that never advanced opens a round, and its results are delivered", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a <delegate> block after a handoff that never advanced opens a round, and its results are delivered", async () => {
   const s = await startUnresolvedStep();
   await followUp(s.stepTaskId, delegate(s.personaName, `check ${HANDOFF}`));
   await waitFor(() => userMessagesSync(s.stepTaskId).some((m) => m.includes("Helper results for step")));
@@ -950,7 +955,7 @@ test("a <delegate> block after a handoff that never advanced opens a round, and 
   expect(round!.helpers.map((h) => h.status)).toEqual(["succeeded"]);
 }, 60_000);
 
-test("a tool delegation after a handoff that never advanced keeps its helpers and gets their results", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a tool delegation after a handoff that never advanced keeps its helpers and gets their results", async () => {
   const { runs, tasks } = await import("./db.ts");
   const { requestDelegation } = await import("./pipeline-runner.ts");
   const s = await startUnresolvedStep();
@@ -966,7 +971,7 @@ test("a tool delegation after a handoff that never advanced keeps its helpers an
   expect(round!.helpers.find((h) => h.task.startsWith("slow"))!.status).toBe("running");
 }, 60_000);
 
-test("with every helper done, results reach a step whose older handoff never advanced it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("with every helper done, results reach a step whose older handoff never advanced it", async () => {
   const { runs, tasks } = await import("./db.ts");
   const { requestDelegation } = await import("./pipeline-runner.ts");
   const s = await startUnresolvedStep();
@@ -978,7 +983,7 @@ test("with every helper done, results reach a step whose older handoff never adv
   await waitFor(() => userMessagesSync(s.stepTaskId).some((m) => m.includes("Helper results for step")));
 }, 60_000);
 
-test("a turn that delegated through the tool and also wrote a <delegate> block opens one round", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a turn that delegated through the tool and also wrote a <delegate> block opens one round", async () => {
   const { runs, tasks } = await import("./db.ts");
   const { requestDelegation } = await import("./pipeline-runner.ts");
   const s = await startStep({ instructions: () => `Do A. ${HANG}` });
@@ -992,7 +997,7 @@ test("a turn that delegated through the tool and also wrote a <delegate> block o
   expect((await rounds(s.parentId, s.stepTaskId)).map((r) => r.source)).toEqual(["mcp"]);
 }, 60_000);
 
-test("the helper cap still counts after a Stop and a Retry, and the refusal says so", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the helper cap still counts after a Stop and a Retry, and the refusal says so", async () => {
   const { runs, tasks } = await import("./db.ts");
   const { cancelPipelineRun, retryPipelineStep } = await import("./pipeline-runner.ts");
   const s = await startStep({ cap: 1, instructions: (p) => `Do A. ${delegate(p, `wait ${HANG}`)}` });
@@ -1032,7 +1037,7 @@ for (const status of ["cancelled", "failed"] as const) {
   }, 60_000);
 }
 
-test("boot reconcile goes on past a pipeline whose helpers can't be reconciled", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot reconcile goes on past a pipeline whose helpers can't be reconciled", async () => {
   const { tasks, db } = await import("./db.ts");
   const { cancelRun } = await import("./orchestrator.ts");
   const { __forTest, reconcilePipelineRuns } = await import("./pipeline-runner.ts");
@@ -1076,7 +1081,7 @@ async function startStepWithPausedFxHelper() {
   return { ...s, helper };
 }
 
-test("a helper paused with an fx auto-resume pending is not settled until the schedule is gone", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a helper paused with an fx auto-resume pending is not settled until the schedule is gone", async () => {
   const { runs } = await import("./db.ts");
   const { cancelFxAutoResume } = await import("./orchestrator.ts");
   const s = await startStepWithPausedFxHelper();
@@ -1091,7 +1096,7 @@ test("a helper paused with an fx auto-resume pending is not settled until the sc
   expect((await rounds(s.parentId, s.stepTaskId))[0]!.helpers[0]!.status).toBe("failed");
 }, 60_000);
 
-test("Stop on a helper paused on an fx auto-resume records it cancelled and the round delivers", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a helper paused on an fx auto-resume records it cancelled and the round delivers", async () => {
   const { runs } = await import("./db.ts");
   const { cancelRun } = await import("./orchestrator.ts");
   const s = await startStepWithPausedFxHelper();
@@ -1102,7 +1107,7 @@ test("Stop on a helper paused on an fx auto-resume records it cancelled and the 
   expect(await resultMessages(s.stepTaskId)).toHaveLength(1);
 }, 60_000);
 
-test("an uncapped step has no limit on helpers running at once: a ninth starts beside eight working ones", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an uncapped step has no limit on helpers running at once: a ninth starts beside eight working ones", async () => {
   const { requestDelegation } = await import("./pipeline-runner.ts");
   const s = await startStep({
     instructions: (p) => `Do A. ${Array.from({ length: 8 }, (_, i) => delegate(p, `t${i} ${HANG}`)).join(" ")}`,
@@ -1113,7 +1118,7 @@ test("an uncapped step has no limit on helpers running at once: a ninth starts b
   expect(ninth.ok && ninth.accepted).toHaveLength(1);
 }, 60_000);
 
-test("a delegate call during a launch freeze is refused without naming the product", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a delegate call during a launch freeze is refused without naming the product", async () => {
   const { requestDelegation } = await import("./pipeline-runner.ts");
   const { freezeLaunches, __resetLaunchFreezeForTest } = await import("./orchestrator.ts");
   const s = await startWaitingStep();
@@ -1123,7 +1128,7 @@ test("a delegate call during a launch freeze is refused without naming the produ
   expect(out).toEqual({ ok: false, error: "no new helpers can start right now: try again in a moment" });
 }, 60_000);
 
-test("a helper whose error line names the product reaches the step without it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a helper whose error line names the product reaches the step without it", async () => {
   const { tasks } = await import("./db.ts");
   const { helperStatus, __forTest } = await import("./pipeline-runner.ts");
   const { composeHelperStatusText } = await import("../shared/pipeline.ts");
@@ -1143,7 +1148,7 @@ test("a helper whose error line names the product reaches the step without it", 
   expect(helpers.some((h) => h.error?.includes("agetor-0123456789ab"))).toBe(true);
 }, 60_000);
 
-test("helper results past the execution's byte budget are cut", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("helper results past the execution's byte budget are cut", async () => {
   const { tasks } = await import("./db.ts");
   const { requestDelegation, __forTest } = await import("./pipeline-runner.ts");
   const s = await startWaitingStep();
@@ -1209,7 +1214,7 @@ async function startStepWithHelperAwaitingAccountRetry() {
 // The exhaustion path moves the card to `blocked` before it arms the retry. The
 // seam raises the swap window without the start claim a real settlement holds
 // too, so this pins the runner's check of the window.
-test("a helper's blocked card seen before its account retry is armed leaves it working", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a helper's blocked card seen before its account retry is armed leaves it working", async () => {
   const { __testing } = await import("./orchestrator.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
@@ -1233,7 +1238,7 @@ test("a helper's blocked card seen before its account retry is armed leaves it w
   expect((await rounds(s.parentId, s.stepTaskId))[0]!.helpers[0]!.status).toBe("failed");
 }, 60_000);
 
-test("Stop on a helper that only has an account retry armed records it cancelled and the round delivers", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a helper that only has an account retry armed records it cancelled and the round delivers", async () => {
   const { cancelRun } = await import("./orchestrator.ts");
   const s = await startStepWithHelperAwaitingAccountRetry();
   expect(await cancelRun(s.helperRunId)).toBe(true);
@@ -1244,7 +1249,7 @@ test("Stop on a helper that only has an account retry armed records it cancelled
 
 // A claude background shell outliving the limited turn sends the Stop down
 // `cancelRun`'s held-task branch, which cancels the retry too.
-test("Stop on a helper with an armed account retry and a background agent still running records it cancelled", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a helper with an armed account retry and a background agent still running records it cancelled", async () => {
   const { cancelRun } = await import("./orchestrator.ts");
   const { subagents, tasks } = await import("./db.ts");
   const s = await startStepWithHelperAwaitingAccountRetry();
@@ -1327,7 +1332,7 @@ for (const phase of ["retry-after-warm", "retry-before-commit"] as const) {
 }
 
 // The cap and a cancel from the card emit no run event.
-test("a helper whose account retry is dropped without an event is still settled", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a helper whose account retry is dropped without an event is still settled", async () => {
   const { tasks } = await import("./db.ts");
   const s = await startStepWithHelperAwaitingAccountRetry();
   tasks.setHarnessState(s.helperTaskId, { ...tasks.get(s.helperTaskId)!.harnessState!, allExhausted: null });
@@ -1336,7 +1341,7 @@ test("a helper whose account retry is dropped without an event is still settled"
   expect(await resultMessages(s.stepTaskId)).toHaveLength(1);
 }, 60_000);
 
-test("Retry of a step blocked only because its results could not be sent sends them again", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Retry of a step blocked only because its results could not be sent sends them again", async () => {
   const { __forTest, retryPipelineStep } = await import("./pipeline-runner.ts");
   __forTest.setBusyRecheckDelaysMs([10, 10]);
   __forTest.setResultsSend(async () => ({ delivered: false, reason: "synthetic refusal" }));
@@ -1356,7 +1361,7 @@ test("Retry of a step blocked only because its results could not be sent sends t
   expect(promptsSent()).toBe(promptsBefore);
 }, 60_000);
 
-test("Retry sends a finished round's results while another round of the step still works", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Retry sends a finished round's results while another round of the step still works", async () => {
   const { __forTest, retryPipelineStep } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
   __forTest.setBusyRecheckDelaysMs([10, 10]);
@@ -1382,7 +1387,7 @@ test("Retry sends a finished round's results while another round of the step sti
   expect(promptsSent()).toBe(promptsBefore);
 }, 60_000);
 
-test("the results claim is held until a turn with nothing to work for is cancelled", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the results claim is held until a turn with nothing to work for is cancelled", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -1414,7 +1419,7 @@ test("the results claim is held until a turn with nothing to work for is cancell
   expect(tasks.get(s.parentId)!.pipelineRun!.status).toBe("cancelled");
 }, 60_000);
 
-test("a Retry that cannot start the step leaves its helpers working", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a Retry that cannot start the step leaves its helpers working", async () => {
   const { runs, tasks } = await import("./db.ts");
   const { retryPipelineStep, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const s = await startWaitingStep();
@@ -1434,7 +1439,7 @@ test("a Retry that cannot start the step leaves its helpers working", async () =
 }, 60_000);
 
 // A paused helper has no live run: only its round says there is work to stop.
-test("Stop reaches a paused helper that a failed step left behind", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop reaches a paused helper that a failed step left behind", async () => {
   const { tasks } = await import("./db.ts");
   const { cancelPipelineRun } = await import("./pipeline-runner.ts");
   const s = await startStepWithHelperAwaitingAccountRetry();
@@ -1448,7 +1453,7 @@ test("Stop reaches a paused helper that a failed step left behind", async () => 
   expect(tasks.get(s.helperTaskId)!.harnessState!.allExhausted).toBeNull();
 }, 60_000);
 
-test("a handoff while a helper still works stops the helper, closes its round undelivered and advances the step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a handoff while a helper still works stops the helper, closes its round undelivered and advances the step", async () => {
   const { runs } = await import("./db.ts");
   const { requestDelegation } = await import("./pipeline-runner.ts");
   const s = await startStep({ instructions: () => `Do A. ${HANG}` });
@@ -1515,7 +1520,7 @@ async function settleAgain(s: { stepTaskId: string; runId: string }) {
 const blockedMessages = (parentId: string) =>
   (syncDb.tasks.get(parentId)?.pipelineRun?.blocked ?? []).map((b) => b.message);
 
-test("a finished turn is read once for its <delegate> block across settles, and read again once a later line lands", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a finished turn is read once for its <delegate> block across settles, and read again once a later line lands", async () => {
   const { runs } = await import("./db.ts");
   const { cancelPipelineRun } = await import("./pipeline-runner.ts");
   const s = await startRemindedStepWithEndedTurn("Looked around, nothing to hand out.");
@@ -1543,7 +1548,7 @@ test("a finished turn is read once for its <delegate> block across settles, and 
   await cancelPipelineRun(s.parentId);
 }, 60_000);
 
-test("a turn whose row still reads running is read afresh on every settle, so a block filled in later is taken up", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a turn whose row still reads running is read afresh on every settle, so a block filled in later is taken up", async () => {
   const { runs, db } = await import("./db.ts");
   const { cancelPipelineRun } = await import("./pipeline-runner.ts");
   const s = await startRemindedStepWithEndedTurn("Working on it.");
@@ -1606,7 +1611,7 @@ async function startFanOutWithDelegatingBranch() {
   return { parentId, bTaskId: await taskOf(b.id), cTaskId: await taskOf(c.id) };
 }
 
-test("a run-level Retry restarts the other stopped step and leaves alone the one whose results are on their way", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a run-level Retry restarts the other stopped step and leaves alone the one whose results are on their way", async () => {
   const { sendInput, isAnyRunOfTaskLive } = await import("./orchestrator.ts");
   const { __forTest, cancelPipelineRun, retryPipelineStep } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -1655,7 +1660,7 @@ test("a run-level Retry restarts the other stopped step and leaves alone the one
 
 // A crash before a helper's first run started leaves a round entry with no run
 // to read.
-test("reconcile fails a helper that never got a run as interrupted, and the round still delivers", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reconcile fails a helper that never got a run as interrupted, and the round still delivers", async () => {
   const { __forTest, reconcilePipelineRuns } = await import("./pipeline-runner.ts");
   const { cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -1685,7 +1690,7 @@ test("reconcile fails a helper that never got a run as interrupted, and the roun
 
 // Stop goes by the helper rows, not only the rounds: a helper still working
 // that no round names (its record lost) is stopped with the run.
-test("Stop of a failed step reaches a working helper that no round names", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop of a failed step reaches a working helper that no round names", async () => {
   const { tasks, runs } = await import("./db.ts");
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const s = await startWaitingStep();

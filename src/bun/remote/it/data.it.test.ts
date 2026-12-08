@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS3: what a phone reads (SC6): the board's delta and push, a task's stream with its first-load budget, a tool result that arrives cut and is
 // fetched whole by event id, the projected forms, backpressure. Against a REAL core with events written straight into its SQLite file.
 import { Database } from "bun:sqlite";
@@ -40,7 +45,7 @@ function insertEvents(core: CoreHandle, taskId: string, runId: string, events: A
 /** An assistant event stores its text as is (the stream-json is parsed before it is stored). */
 const assistant = (text: string) => text;
 
-describe("a task's stream", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a task's stream", () => {
   test("the first load is bounded (256 KB), says there is more, and a later page fetches the rest", async () => {
     const core = await boot();
     const taskId = await makeTask(core);
@@ -99,7 +104,7 @@ describe("a task's stream", () => {
   }, 90_000);
 });
 
-describe("the board", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the board", () => {
   test("the delta read returns what changed since a cursor, and creating a task is pushed on the global subscription", async () => {
     const core = await boot();
     const phone = core.devices[0]!.phone;
@@ -124,7 +129,7 @@ describe("the board", () => {
   }, 90_000);
 });
 
-describe("a large replay behind the relay's budget", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a large replay behind the relay's budget", () => {
   test("arrives in order, once each, at the pace the relay's limits allow, and the session stays up (the 4 MB cap itself is pinned by subscriptions.test.ts and session.test.ts)", async () => {
     const core = await boot();
     const taskId = await makeTask(core);

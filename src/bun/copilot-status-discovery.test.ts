@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,7 +82,7 @@ afterEach(() => {
   rmSync(sandbox, { recursive: true, force: true });
 });
 
-describe("checkHarness (copilot identity gate)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("checkHarness (copilot identity gate)", () => {
   test("GitHub Copilot CLI: available, version parsed, loggedIn null", async () => {
     process.env.AGETOR_COPILOT_BIN = stub("copilot", GITHUB_BODY);
     const status = await checkHarness(builtin("copilot"));
@@ -148,7 +153,7 @@ describe("checkHarness (copilot identity gate)", () => {
   });
 });
 
-describe("upgradeHintFor (copilot)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("upgradeHintFor (copilot)", () => {
   test("Homebrew cask install -> brew upgrade --cask", () => {
     expect(upgradeHintFor("copilot", "/opt/homebrew/bin/copilot")).toBe("brew upgrade --cask copilot-cli");
     expect(upgradeHintFor("copilot", "/opt/homebrew/Caskroom/copilot-cli/1.0.104/copilot")).toBe(
@@ -169,7 +174,7 @@ describe("upgradeHintFor (copilot)", () => {
   });
 });
 
-describe("parseCopilotModels", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCopilotModels", () => {
   test("reads only the model block, dedupes, stops at the next key", () => {
     expect(discoveryTesting.parseCopilotModels(HELP_CONFIG)).toEqual([
       { id: "claude-sonnet-5.5" },
@@ -191,7 +196,7 @@ describe("parseCopilotModels", () => {
   });
 });
 
-describe("discoverCopilot / runRefreshKind", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("discoverCopilot / runRefreshKind", () => {
   test("discoverCopilot runs `help config` offline via the stub", async () => {
     const bin = stub("copilot", GITHUB_BODY);
     const models = await discoveryTesting.discoverCopilot({}, bin);

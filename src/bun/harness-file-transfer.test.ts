@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Entry-budget accounting for the cooperative tree copy (T04 / R17-S1). The
 // walk used to charge each file twice (once when its parent listed it, once
 // after the copy), halving every caller's documented budget.
@@ -42,7 +47,7 @@ function fixture(fileCount: number): { src: string; dest: string; names: string[
   return { src, dest, names };
 }
 
-describe("copyTreeCooperative entry budget", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("copyTreeCooperative entry budget", () => {
   test("a tree of N files fits an N-entry budget (each entry counted once)", async () => {
     const { src, dest, names } = fixture(10);
     const result = await copyTreeCooperative(src, dest, { maxEntries: 10 });
@@ -79,7 +84,7 @@ describe("copyTreeCooperative entry budget", () => {
   });
 });
 
-describe("copyTreeCooperative created/unchanged reporting (contracts C4, C5)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("copyTreeCooperative created/unchanged reporting (contracts C4, C5)", () => {
   test("created lists only destinations that did not exist; skipUnchanged leaves matching files alone", async () => {
     const src = mkdtempSync(path.join(tmpdir(), "agetor-created-src-"));
     const dest = mkdtempSync(path.join(tmpdir(), "agetor-created-dest-"));
@@ -152,7 +157,7 @@ afterEach(() => {
   }
 });
 
-describe("resolvePathLexically (review R-S5, contract CR4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resolvePathLexically (review R-S5, contract CR4)", () => {
   test("follows relative, absolute and chained links like realpath, applying .. to the resolved prefix", () => {
     const base = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-lex-")));
     mkdirSync(path.join(base, "real", "deep", "x"), { recursive: true });
@@ -210,7 +215,7 @@ describe("resolvePathLexically (review R-S5, contract CR4)", () => {
   });
 });
 
-describe("rootRedirectRefusal (contract CR4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("rootRedirectRefusal (contract CR4)", () => {
   test("a root that became a symlink into a protected folder is refused; nothing below it is touched", () => {
     const { home, documents, lock } = fakeHome();
     setTccHomeForTests(home);
@@ -268,7 +273,7 @@ describe("rootRedirectRefusal (contract CR4)", () => {
   });
 });
 
-describe("removeCopiedPathsDetailed shouldStop", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("removeCopiedPathsDetailed shouldStop", () => {
   test("asked before the first file: a yes retains everything, a no removes everything", async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, existsSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
@@ -292,7 +297,7 @@ describe("removeCopiedPathsDetailed shouldStop", () => {
   });
 });
 
-describe("stale .agetor-tmp-* leftovers (review N3)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("stale .agetor-tmp-* leftovers (review N3)", () => {
   afterEach(() => setStaleTempAgeForTests(null));
 
   function plant(dir: string) {
@@ -359,7 +364,7 @@ describe("stale .agetor-tmp-* leftovers (review N3)", () => {
   });
 });
 
-describe("temp-file mode is set by descriptor (re-review nit)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("temp-file mode is set by descriptor (re-review nit)", () => {
   test("a link swapped in at the temp name is never chmod-ed through", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-fchmod-"));
     const victim = path.join(mkdtempSync(path.join(tmpdir(), "agetor-fchmod-victim-")), "victim.txt");
@@ -389,7 +394,7 @@ describe("temp-file mode is set by descriptor (re-review nit)", () => {
   });
 });
 
-describe("removeCopiedPathsDetailed async shouldStop", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("removeCopiedPathsDetailed async shouldStop", () => {
   test("an async check (a database read) is awaited: its answer decides, and it runs before the first file", async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, existsSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");

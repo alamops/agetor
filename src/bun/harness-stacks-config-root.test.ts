@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // The single config-root resolver (harness-config-root.ts, review S17): every
 // reader of an account's files must land where the spawn's `harnessEnv`
 // points the CLI, including the env-map HOME and blank-value cases.
@@ -31,7 +36,7 @@ afterEach(() => {
   }
 });
 
-describe("claude", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("claude", () => {
   test("precedence: env map CLAUDE_CONFIG_DIR, home, process, env-map HOME, real home", () => {
     expect(root.claudeConfigDirFor({ home: "/h", env: { CLAUDE_CONFIG_DIR: "/pin", HOME: "/eh" } })).toBe("/pin");
     expect(root.claudeConfigDirFor({ home: "/h", env: { HOME: "/eh" } })).toBe("/h");
@@ -76,7 +81,7 @@ describe("claude", () => {
   });
 });
 
-describe("codex", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("codex", () => {
   test("precedence: env map CODEX_HOME, <home>/.codex, process, env-map HOME, real home", () => {
     expect(root.codexHomeFor({ home: "/h", env: { CODEX_HOME: "/pin", HOME: "/eh" } })).toBe("/pin");
     expect(root.codexHomeFor({ home: "/h", env: { HOME: "/eh" } })).toBe("/h/.codex");
@@ -117,7 +122,7 @@ describe("codex", () => {
  * `CLAUDE_CONFIG_DIR || <HOME>/.claude` rule) are exactly what the readers'
  * claudeConfigDirFor / claudeJsonDirFor return.
  */
-describe("claude spawn ↔ reader parity", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("claude spawn ↔ reader parity", () => {
   const harness = (shape: { home: string | null; env: Record<string, string> }) =>
     ({ id: "claude-shape", kind: "claude-code", label: "shape", isBuiltin: false, enabled: true, bin: null, ...shape }) as never;
 
@@ -174,7 +179,7 @@ describe("claude spawn ↔ reader parity", () => {
   });
 });
 
-describe("shared precedence (CR6)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("shared precedence (CR6)", () => {
   test("joinRootPath matches path.posix.join", () => {
     const bases = ["/a", "/a/", "/a//b", "/a/./b", "/a/b/..", "a", "a/../..", "./x", "/", "//x", "/a/b/../../.."];
     const segments = [".claude", ".codex", "./x", "../y", "z/"];

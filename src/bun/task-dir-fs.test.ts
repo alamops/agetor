@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Parity tests for the task-directory helpers (D25): every operation runs in
 // both modes — in-process, and through a recording `AGETOR_DISCLAIM_BIN` stub
 // (logs its argv, then `exec "$@"`) with the disclaim switch on — and must give
@@ -374,7 +379,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
   });
 }
 
-describe("task-dir-fs (disclaimed, helper failure)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("task-dir-fs (disclaimed, helper failure)", () => {
   test("a missing helper fails safe: resolve null, exists false, read error, write throws", async () => {
     process.env.AGETOR_DISCLAIM_BIN = path.join(root, "no-such-helper");
     setDisclaimSwitch(true);

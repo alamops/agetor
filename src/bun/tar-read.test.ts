@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, linkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -93,7 +98,7 @@ function paxEntry(type: "x" | "g", rec: Record<string, string>): Uint8Array {
 
 const END = new Uint8Array(1024);
 
-describe("parseTar (hand-built ustar)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseTar (hand-built ustar)", () => {
   test("reads regular files, skips directories and symlinks", () => {
     const tar = concat(
       header({ name: "dir/", type: "5" }),
@@ -141,7 +146,7 @@ describe("parseTar (hand-built ustar)", () => {
   });
 });
 
-describe("parseTar (pax headers)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseTar (pax headers)", () => {
   test("per-file x header overrides path and applies to one entry only", () => {
     const longPath = `${"d".repeat(120)}/${"n".repeat(60)}.md`;
     const tar = concat(
@@ -215,7 +220,7 @@ describe("parseTar (pax headers)", () => {
   });
 });
 
-describe("parseTar (truncation and damage)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseTar (truncation and damage)", () => {
   const full = concat(fileEntry("one.md", "1".repeat(900)), fileEntry("two.md", "2".repeat(900)), END);
 
   test("a truncated final entry is dropped, earlier ones kept", () => {
@@ -255,7 +260,7 @@ describe("parseTar (truncation and damage)", () => {
   });
 });
 
-describe("parseTar (archives written by /usr/bin/tar --format=pax)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseTar (archives written by /usr/bin/tar --format=pax)", () => {
   function makeArchive(root: string, args: string[]): Uint8Array {
     const res = Bun.spawnSync(["/usr/bin/tar", "-c", "-f", "-", "--format=pax", ...args], {
       env: { ...process.env, COPYFILE_DISABLE: "1", LC_ALL: "C" },

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS1: removing authority is immediate and trust cannot be forged through the database (invariants 3 and 9), against a REAL headless core.
 import { Database } from "bun:sqlite";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -23,7 +28,7 @@ interface DevicesResult {
 }
 const devices = async (c: CoreHandle) => ((await (await c.api("GET", "/remote-access/devices")).json()) as DevicesResult).devices;
 
-describe("removal is immediate (invariant 9)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("removal is immediate (invariant 9)", () => {
   test("inv9: revoke mid-session closes within 1 s, and the other device keeps its session", async () => {
     const core = await boot({ devices: [{ name: "Ana", level: "respond" }, { name: "Ben", level: "respond" }] });
     await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");
@@ -62,7 +67,7 @@ describe("removal is immediate (invariant 9)", () => {
   }, 90_000);
 });
 
-describe("trust comes from the signature and the helper's revocation list (invariant 3)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("trust comes from the signature and the helper's revocation list (invariant 3)", () => {
   const sqlite = (core: CoreHandle) => {
     const d = new Database(path.join(core.dataDir, "agetor.sqlite"));
     d.run("PRAGMA busy_timeout = 10000"); // the core is writing too

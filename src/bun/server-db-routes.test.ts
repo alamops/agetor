@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Route-level tests for the database-maintenance routes
 // (docs/plans/non-blocking-session-restore.md §2.4, TT5): `GET /db/stats`,
 // `POST /db/compact`, `POST /db/retention/run`, the retention hook on
@@ -163,7 +168,7 @@ async function seedArchivedTask(rows: number, kb: number): Promise<{ taskId: str
   return { taskId, runId };
 }
 
-describe("GET /db/stats", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /db/stats", () => {
   test("returns every DbStats field with the right types; activeRunCount mirrors the orchestrator", async () => {
     const res = await get("/db/stats");
     expect(res.status).toBe(200);
@@ -197,7 +202,7 @@ describe("GET /db/stats", () => {
   });
 });
 
-describe("POST /db/compact", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /db/compact", () => {
   test("409 with the running-tasks message + activeRunCount while a run is active; 200 once idle", async () => {
     // Hold the fake codex turn in flight long enough to observe the gate.
     process.env.AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS = "1500";
@@ -280,7 +285,7 @@ describe("POST /db/compact", () => {
   });
 });
 
-describe("POST /db/retention/run", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /db/retention/run", () => {
   test("400 when the preference is off", async () => {
     await idleRetention();
     preferences.set(ARCHIVED_HISTORY_RETENTION_PREF, "off");
@@ -328,7 +333,7 @@ describe("POST /db/retention/run", () => {
   });
 });
 
-describe("PUT /preferences/archivedHistoryRetentionDays", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("PUT /preferences/archivedHistoryRetentionDays", () => {
   test("a non-off value schedules a debounced pass", async () => {
     await idleRetention();
     clearRetentionBookkeeping();
@@ -405,7 +410,7 @@ describe("PUT /preferences/archivedHistoryRetentionDays", () => {
   });
 });
 
-describe("native file dialogs carry a context-free lag label", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("native file dialogs carry a context-free lag label", () => {
   test("every route that opens the Open panel brackets it with \"native file dialog\"", async () => {
     delete process.env.AGETOR_FAKE_PICK_REFS_DIR;
     dialogLabels.length = 0;
@@ -427,7 +432,7 @@ describe("native file dialogs carry a context-free lag label", () => {
   });
 });
 
-describe("POST /test/block-event-loop", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /test/block-event-loop", () => {
   test("404 on a server started without AGETOR_TEST_BLOCK_ROUTE=1 (token or not)", async () => {
     expect((await post("/test/block-event-loop", { ms: 1 }, PLAIN)).status).toBe(404);
     expect((await fetch(`${PLAIN}/test/block-event-loop`, { method: "POST" })).status).toBe(404);

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,7 +26,7 @@ import {
 } from "./tmux-control.ts";
 import { parseAllSessionActivities } from "./claude-tmux.ts";
 
-describe("quoteTmuxArg & formatTmuxControlCommand", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("quoteTmuxArg & formatTmuxControlCommand", () => {
   test("quotes tricky characters safely and rejects newlines / NUL", () => {
     expect(quoteTmuxArg("has-session")).toBe("has-session");
     expect(quoteTmuxArg("=agetor-1234")).toBe("=agetor-1234");
@@ -55,7 +60,7 @@ describe("quoteTmuxArg & formatTmuxControlCommand", () => {
   });
 });
 
-describe("TmuxControlParser", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("TmuxControlParser", () => {
   test("parses chunked %begin/%end/%error, preserves flags, ignores fake %end inside body, and emits push events", () => {
     const events: TmuxControlEvent[] = [];
     const parser = new TmuxControlParser((ev) => events.push(ev));
@@ -112,7 +117,7 @@ describe("TmuxControlParser", () => {
   });
 });
 
-describe("isControlModeEligible", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("isControlModeEligible", () => {
   const prevFlag = process.env.AGETOR_TMUX_CONTROL_MODE;
   const tmpDirs: string[] = [];
 
@@ -179,7 +184,7 @@ describe("isControlModeEligible", () => {
   });
 });
 
-describe("parseAllSessionActivities filters internal control session", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseAllSessionActivities filters internal control session", () => {
   test("excludes _agetor-ctl from activity map", () => {
     const out = `${CONTROL_SESSION_NAME}\t1:1700000100\nagetor-abc\t0:1700000200\n`;
     const map = parseAllSessionActivities(out);
@@ -191,7 +196,7 @@ describe("parseAllSessionActivities filters internal control session", () => {
 // Real-tmux integration test on an isolated private socket (skipped if tmux is absent).
 const REAL_TMUX = Bun.which("tmux");
 
-describe("real tmux -C integration", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("real tmux -C integration", () => {
   const prevSock = process.env.AGETOR_TMUX_SOCKET;
   const prevBin = process.env.AGETOR_TMUX_BIN;
   const prevFlag = process.env.AGETOR_TMUX_CONTROL_MODE;

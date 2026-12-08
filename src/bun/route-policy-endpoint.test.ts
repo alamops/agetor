@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // The route policy end to end, against two real in-process servers
 // (docs/plans/master-token-agent-read.md, TT15a): one headless core and one
 // with a fake native host ("app mode"). `route-policy.test.ts` pins the table
@@ -199,7 +204,7 @@ function send(base: string, token: string | null, route: string, method: string)
 
 // ── desktop-only routes, both tokens, both modes ────────────────────────────
 
-test("the desktop-only set is non-trivial (the iteration below can't silently go empty)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the desktop-only set is non-trivial (the iteration below can't silently go empty)", () => {
   const routes = desktopOnlyRoutes();
   expect(routes.length).toBeGreaterThanOrEqual(25);
   expect(routes.some((r) => r.route === "/terminals/:id/ws-ticket")).toBe(true);
@@ -208,7 +213,7 @@ test("the desktop-only set is non-trivial (the iteration below can't silently go
   expect(routes.some((r) => r.headless501)).toBe(true);
 });
 
-test("app mode: the CLI token gets 403 desktop-only on every desktop-only route + method; the master gets neither 401 nor 403", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("app mode: the CLI token gets 403 desktop-only on every desktop-only route + method; the master gets neither 401 nor 403", async () => {
   for (const { route, method } of desktopOnlyRoutes()) {
     const viaCli = await send(APP, cli, route, method);
     expect(viaCli.status, `CLI ${method} ${route}`).toBe(403);
@@ -223,7 +228,7 @@ test("app mode: the CLI token gets 403 desktop-only on every desktop-only route 
   }
 });
 
-test("headless: the CLI token gets 501 on headless501 routes and 403 desktop-only on the rest; the master is never 401/403", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("headless: the CLI token gets 501 on headless501 routes and 403 desktop-only on the rest; the master is never 401/403", async () => {
   for (const { route, method, headless501 } of desktopOnlyRoutes()) {
     const viaCli = await send(HEADLESS, cli, route, method);
     if (headless501) {
@@ -240,7 +245,7 @@ test("headless: the CLI token gets 501 on headless501 routes and 403 desktop-onl
   }
 });
 
-test("headless: the headless501 flag is truthful — the master gets the same 501 on every flagged route", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("headless: the headless501 flag is truthful — the master gets the same 501 on every flagged route", async () => {
   const seam = process.env.AGETOR_FAKE_PICK_REFS_DIR?.trim();
   for (const { route, method, headless501 } of desktopOnlyRoutes()) {
     if (!headless501) continue;
@@ -252,7 +257,7 @@ test("headless: the headless501 flag is truthful — the master gets the same 50
   }
 });
 
-test("no desktop-only route that the master reaches headless without a 501 claims headless501", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("no desktop-only route that the master reaches headless without a 501 claims headless501", async () => {
   // The converse of the test above: a route that does NOT 501 for the master
   // on a headless core must not be flagged, or the CLI would see a 501 where
   // the master sees a real answer.
@@ -266,7 +271,7 @@ test("no desktop-only route that the master reaches headless without a 501 claim
 
 // ── public / unauthenticated / CLI-scoped ───────────────────────────────────
 
-test("/health is public; /info answers the CLI token and the master", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/health is public; /info answers the CLI token and the master", async () => {
   for (const base of [HEADLESS, APP]) {
     expect((await fetch(`${base}/health`)).status).toBe(200);
     expect((await fetch(`${base}/info`, { headers: bearer(cli) })).status).toBe(200);
@@ -274,7 +279,7 @@ test("/health is public; /info answers the CLI token and the master", async () =
   }
 });
 
-test("no token -> 401 on app, app+cli and desktop-only routes, in both modes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("no token -> 401 on app, app+cli and desktop-only routes, in both modes", async () => {
   const samples: Array<[string, string]> = [
     ["GET", "/tasks"],
     ["GET", "/preferences"],
@@ -320,7 +325,7 @@ async function openStream(url: string): Promise<{ status: number; first: string 
   }
 }
 
-test("?token=<master> is 401 on ordinary routes and on all three legacy SSE GETs", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("?token=<master> is 401 on ordinary routes and on all three legacy SSE GETs", async () => {
   const paths = [
     "/tasks",
     "/preferences",
@@ -339,7 +344,7 @@ test("?token=<master> is 401 on ordinary routes and on all three legacy SSE GETs
   }
 });
 
-test("?token=<CLI token> opens the three legacy SSE GETs and nothing else", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("?token=<CLI token> opens the three legacy SSE GETs and nothing else", async () => {
   for (const base of [HEADLESS, APP]) {
     for (const p of ["/events", "/app/events", `/tasks/${taskId}/events`]) {
       const { status, first } = await openStream(`${base}${p}?token=${encodeURIComponent(cli)}`);
@@ -355,7 +360,7 @@ test("?token=<CLI token> opens the three legacy SSE GETs and nothing else", asyn
   }
 });
 
-test("the CLI token in a Bearer header opens the same SSE GETs", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token in a Bearer header opens the same SSE GETs", async () => {
   for (const p of ["/events", "/app/events", `/tasks/${taskId}/events`]) {
     const ac = new AbortController();
     const res = await fetch(`${APP}${p}`, { headers: bearer(cli), signal: ac.signal });
@@ -397,14 +402,14 @@ function connect(pathAndQuery: string): Promise<"open" | "refused"> {
   });
 }
 
-test("terminal WS: a ticket opens the socket exactly once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("terminal WS: a ticket opens the socket exactly once", async () => {
   const id = await newTerminal();
   const ticket = await mintTicket(id);
   expect(await connect(`/terminals/${id}/ws?ticket=${ticket}`)).toBe("open");
   expect(await connect(`/terminals/${id}/ws?ticket=${ticket}`)).toBe("refused");
 });
 
-test("terminal WS: a ticket for another terminal, an expired one, a missing or a made-up one are refused", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("terminal WS: a ticket for another terminal, an expired one, a missing or a made-up one are refused", async () => {
   const a = await newTerminal();
   const b = await newTerminal();
 
@@ -430,14 +435,14 @@ test("terminal WS: a ticket for another terminal, an expired one, a missing or a
   expect(await connect(`/terminals/${a}/ws?ticket=${"0".repeat(64)}`)).toBe("refused");
 });
 
-test("terminal WS: ?token= (either token) on the WS path is refused", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("terminal WS: ?token= (either token) on the WS path is refused", async () => {
   const id = await newTerminal();
   expect(await connect(`/terminals/${id}/ws?token=${master}`)).toBe("refused");
   expect(await connect(`/terminals/${id}/ws?token=${cli}`)).toBe("refused");
   expect((await fetch(`${APP}/terminals/${id}/ws?token=${master}`)).status).toBe(401);
 });
 
-test("terminal WS: only the master can mint a ticket", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("terminal WS: only the master can mint a ticket", async () => {
   const id = await newTerminal();
   const viaCli = await fetch(`${APP}/terminals/${id}/ws-ticket`, { method: "POST", headers: bearer(cli) });
   expect(viaCli.status).toBe(403);
@@ -458,7 +463,7 @@ async function storedDisclaim(): Promise<string | undefined> {
   return ((await res.json()) as Record<string, string>)["disclaimSpawnedAgents"];
 }
 
-test("disclaim: CLI token + \"false\" is 403 desktop-only and stores nothing (app and headless)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("disclaim: CLI token + \"false\" is 403 desktop-only and stores nothing (app and headless)", async () => {
   const { setDisclaimSwitch, getDisclaimSwitch } = mods.disclaim;
   for (const base of [APP, HEADLESS]) {
     setDisclaimSwitch(true);
@@ -471,7 +476,7 @@ test("disclaim: CLI token + \"false\" is 403 desktop-only and stores nothing (ap
   }
 });
 
-test("disclaim: the CLI token may turn it ON", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("disclaim: the CLI token may turn it ON", async () => {
   mods.disclaim.setDisclaimSwitch(true);
   const res = await putPref(APP, cli, "true");
   expect(res.status).toBeLessThan(300);
@@ -480,7 +485,7 @@ test("disclaim: the CLI token may turn it ON", async () => {
   expect(mods.disclaim.getDisclaimSwitch()).toBe(true);
 });
 
-test("disclaim: master on the app stores \"false\" and turns the switch off at once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("disclaim: master on the app stores \"false\" and turns the switch off at once", async () => {
   mods.disclaim.setDisclaimSwitch(true);
   try {
     const res = await putPref(APP, master, "false");
@@ -494,7 +499,7 @@ test("disclaim: master on the app stores \"false\" and turns the switch off at o
   }
 });
 
-test("disclaim: master on a headless core stores \"false\" but the switch stays on", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("disclaim: master on a headless core stores \"false\" but the switch stays on", async () => {
   mods.disclaim.setDisclaimSwitch(true);
   try {
     const res = await putPref(HEADLESS, master, "false");
@@ -513,7 +518,7 @@ test("disclaim: master on a headless core stores \"false\" but the switch stays 
 // the CLI token may turn the auto-trust preference on AND off — the database it
 // lives in is agent-writable anyway. Pinned so a value rule is never added by
 // accident.
-test("claude auto-trust: the CLI token may set the preference either way, and the launch gate reads it (D14)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("claude auto-trust: the CLI token may set the preference either way, and the launch gate reads it (D14)", async () => {
   const { CLAUDE_AUTO_TRUST_PREF, isClaudeAutoTrustOn } = await import("../shared/claude-auto-trust.ts");
   const saved = mods.db.preferences.get(CLAUDE_AUTO_TRUST_PREF);
   const put = (base: string, token: string, value: string) =>
@@ -583,7 +588,7 @@ test.skipIf(asRoot)("path gate: an unreadable directory is 403 path-not-accessib
   }
 });
 
-test("path gate: a missing path passes the gate — the handler answers with its own error, not 403", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("path gate: a missing path passes the gate — the handler answers with its own error, not 403", async () => {
   const missing = path.join(SCRATCH, "does-not-exist");
   const project = await fetch(`${APP}/projects`, {
     method: "POST",
@@ -599,7 +604,7 @@ test("path gate: a missing path passes the gate — the handler answers with its
   await index.text();
 });
 
-test("path gate: a readable directory is registered for the CLI token", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("path gate: a readable directory is registered for the CLI token", async () => {
   const ok = path.join(SCRATCH, "readable");
   mkdirSync(ok);
   const res = await fetch(`${APP}/projects`, {
@@ -706,7 +711,7 @@ test.skipIf(asRoot)("path gate: POST /tasks refuses a locked repositories[].path
 
 // `tmux_source` belongs to the desktop-only POST /tmux-source; the generic
 // preference route must not let the CLI token set it either.
-test("tmux_source: the CLI token can't set it through PUT /preferences/:key; the master is validated and updates the live source", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tmux_source: the CLI token can't set it through PUT /preferences/:key; the master is validated and updates the live source", async () => {
   const tmux = await import("./tmux-resolution.ts");
   const before = mods.db.preferences.get(tmux.TMUX_SOURCE_KEY);
   const put = (token: string, value: string) =>
@@ -761,7 +766,7 @@ function fixRoundCall(base: string, r: (typeof FIX_ROUND_ROUTES)[number], opts: 
   });
 }
 
-test("fix-round routes are app+cli in the real table", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fix-round routes are app+cli in the real table", () => {
   const table = mods.policy.ROUTE_POLICY as Record<string, Record<string, { callers: string; pathParams?: unknown; headless501?: boolean }>>;
   for (const r of FIX_ROUND_ROUTES) {
     const key = r.path
@@ -777,7 +782,7 @@ test("fix-round routes are app+cli in the real table", () => {
   }
 });
 
-test("fix-round routes: no token -> 401; the CLI token and the master reach the handler in app and headless mode", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fix-round routes: no token -> 401; the CLI token and the master reach the handler in app and headless mode", async () => {
   for (const base of [HEADLESS, APP]) {
     for (const r of FIX_ROUND_ROUTES) {
       const none = await fixRoundCall(base, r);
@@ -792,7 +797,7 @@ test("fix-round routes: no token -> 401; the CLI token and the master reach the 
   }
 });
 
-test("fix-round routes: ?token= (either token) is 401 on them — only the three legacy SSE GETs take it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fix-round routes: ?token= (either token) is 401 on them — only the three legacy SSE GETs take it", async () => {
   for (const r of FIX_ROUND_ROUTES) {
     for (const token of [cli, master]) {
       const res = await fixRoundCall(APP, r, { query: `?token=${token}` });

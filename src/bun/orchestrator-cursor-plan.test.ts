@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -96,7 +101,7 @@ const FAKE_PLAN_MARKDOWN = "# Fake Plan\n\n- step one\n- step two";
 
 // --- 1. Detection: a run ending on createPlanToolCall lands a pending plan --
 
-test("cursor run ending on createPlanToolCall lands in review with a pending plan", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cursor run ending on createPlanToolCall lands in review with a pending plan", async () => {
   const { id } = await newCursorTask();
   const { task, runId } = await startAndDetect(id);
 
@@ -114,7 +119,7 @@ test("cursor run ending on createPlanToolCall lands in review with a pending pla
 
 // --- 2. PATCH edit route ----------------------------------------------------
 
-test("PATCH plan edit: validation and persistence", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH plan edit: validation and persistence", async () => {
   const { id } = await newCursorTask();
   const { task } = await startAndDetect(id);
   const planId = task.plans[0]!.id;
@@ -175,7 +180,7 @@ test("PATCH plan edit: validation and persistence", async () => {
 
 // --- 3. Approve unedited -----------------------------------------------------
 
-test("approve (unedited): writes the original content to .cursor/plans, marks approved, sends an approval message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("approve (unedited): writes the original content to .cursor/plans, marks approved, sends an approval message", async () => {
   const { id, workdir } = await newCursorTask(); // mode defaults to auto
   const { task: beforeApprove } = await startAndDetect(id);
   const plan = beforeApprove.plans[0]!;
@@ -214,7 +219,7 @@ test("approve (unedited): writes the original content to .cursor/plans, marks ap
 
 // --- 4. Approve edited -------------------------------------------------------
 
-test("approve (edited): writes the EDITED content, wording says 'with edits', approvedEdited=true", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("approve (edited): writes the EDITED content, wording says 'with edits', approvedEdited=true", async () => {
   const { id, workdir } = await newCursorTask();
   const { task } = await startAndDetect(id);
   const plan = task.plans[0]!;
@@ -247,7 +252,7 @@ test("approve (edited): writes the EDITED content, wording says 'with edits', ap
 
 // --- 5. Ask-mode embeds the full plan ---------------------------------------
 
-test("approve on an ask-mode task embeds the full effective plan inline", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("approve on an ask-mode task embeds the full effective plan inline", async () => {
   const { id } = await newCursorTask({ mode: "ask" });
   const { task } = await startAndDetect(id);
   const plan = task.plans[0]!;
@@ -269,7 +274,7 @@ test("approve on an ask-mode task embeds the full effective plan inline", async 
 
 // --- 6. Double-approve --------------------------------------------------------
 
-test("double-approve: the second POST is rejected and does not re-send", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("double-approve: the second POST is rejected and does not re-send", async () => {
   const { id } = await newCursorTask();
   const { task } = await startAndDetect(id);
   const plan = task.plans[0]!;
@@ -291,7 +296,7 @@ test("double-approve: the second POST is rejected and does not re-send", async (
 
 // --- 7. Supersede -------------------------------------------------------------
 
-test("a second detected plan supersedes a still-pending first plan", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a second detected plan supersedes a still-pending first plan", async () => {
   const { id } = await newCursorTask();
   const { task: firstState, runId: firstRunId } = await startAndDetect(id);
   const firstPlan = firstState.plans[0]!;
@@ -317,7 +322,7 @@ test("a second detected plan supersedes a still-pending first plan", async () =>
 
 // --- 8. Archived task --------------------------------------------------------
 
-test("archived task: both PATCH edit and approve are rejected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archived task: both PATCH edit and approve are rejected", async () => {
   const { id } = await newCursorTask();
   const { task } = await startAndDetect(id);
   const plan = task.plans[0]!;
@@ -341,7 +346,7 @@ test("archived task: both PATCH edit and approve are rejected", async () => {
 
 // --- 9. Non-cursor task guard --------------------------------------------------
 
-test("plan routes 400 on a non-cursor (claude-code) task, before any runId/plan check", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("plan routes 400 on a non-cursor (claude-code) task, before any runId/plan check", async () => {
   // No need to start this task at all: `planKindGuard` runs
   // immediately after the task lookup, before either route touches
   // `task.plans` or `task.runId` — so the guard fires even for a
@@ -381,7 +386,7 @@ const FLIP_STATUS = "plan approved — switched this task to Auto (force) so cur
 const BOUND_WARNING =
   "plan approved, but this task's agent runs cursor in Plan mode — detach the agent or switch the mode to implement";
 
-test("approve on an unbound plan-mode task flips mode to auto BEFORE the approval message is sent", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("approve on an unbound plan-mode task flips mode to auto BEFORE the approval message is sent", async () => {
   const { id } = await newCursorTask({ mode: "plan" });
   const { task } = await startAndDetect(id);
   expect(task.mode).toBe("plan");
@@ -427,7 +432,7 @@ test("approve on an unbound plan-mode task flips mode to auto BEFORE the approva
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("approve on a profile-bound plan-mode task keeps plan, warns, and embeds the plan", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("approve on a profile-bound plan-mode task keeps plan, warns, and embeds the plan", async () => {
   const { id } = await newCursorTask({ mode: "plan" });
   const { task } = await startAndDetect(id);
   const plan = task.plans[0]!;
@@ -459,7 +464,7 @@ test("approve on a profile-bound plan-mode task keeps plan, warns, and embeds th
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("approve on an ask-mode task keeps ask with no warning or mode status line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("approve on an ask-mode task keeps ask with no warning or mode status line", async () => {
   const { id } = await newCursorTask({ mode: "ask" });
   const { task } = await startAndDetect(id);
   const plan = task.plans[0]!;
@@ -477,7 +482,7 @@ test("approve on an ask-mode task keeps ask with no warning or mode status line"
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("a plan-mode approve whose message is not delivered reverts the mode and adds no status line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a plan-mode approve whose message is not delivered reverts the mode and adds no status line", async () => {
   const { id } = await newCursorTask({ mode: "plan" });
   const { task } = await startAndDetect(id);
   const plan = task.plans[0]!;

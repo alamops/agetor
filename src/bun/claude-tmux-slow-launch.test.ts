@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -53,25 +58,25 @@ afterAll(() => {
  * (a) formatSlowLaunchStatus — pure, no side effects, no tmux/db involved.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("formatSlowLaunchStatus formats the stage breakdown with a one-decimal total", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("formatSlowLaunchStatus formats the stage breakdown with a one-decimal total", () => {
   expect(
     formatSlowLaunchStatus({ killMs: 4000, settingsMs: 1200, newSessionMs: 300 }),
   ).toBe("session launch took 5.5s (kill 4000ms · settings 1200ms · tmux new-session 300ms)");
 });
 
-test("formatSlowLaunchStatus rounds only the displayed total, not the per-stage ms values", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("formatSlowLaunchStatus rounds only the displayed total, not the per-stage ms values", () => {
   expect(
     formatSlowLaunchStatus({ killMs: 0, settingsMs: 0, newSessionMs: 5001 }),
   ).toBe("session launch took 5.0s (kill 0ms · settings 0ms · tmux new-session 5001ms)");
 });
 
-test("formatSlowLaunchStatus handles a sub-second total", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("formatSlowLaunchStatus handles a sub-second total", () => {
   expect(
     formatSlowLaunchStatus({ killMs: 1, settingsMs: 2, newSessionMs: 3 }),
   ).toBe("session launch took 0.0s (kill 1ms · settings 2ms · tmux new-session 3ms)");
 });
 
-test("formatSlowLaunchStatus appends the watcher stage and folds it into the total when provided", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("formatSlowLaunchStatus appends the watcher stage and folds it into the total when provided", () => {
   // 4000 + 1200 + 300 + 700 = 6200ms = 6.2s.
   expect(
     formatSlowLaunchStatus({ killMs: 4000, settingsMs: 1200, newSessionMs: 300, watcherMs: 700 }),
@@ -84,7 +89,7 @@ test("formatSlowLaunchStatus appends the watcher stage and folds it into the tot
   ).toBe("session launch took 0.0s (kill 1ms · settings 2ms · tmux new-session 3ms · watcher 0ms)");
 });
 
-test("formatSlowLaunchStatus without watcherMs is byte-identical to the three-stage string", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("formatSlowLaunchStatus without watcherMs is byte-identical to the three-stage string", () => {
   const stages = { killMs: 4000, settingsMs: 1200, newSessionMs: 300 };
   const three = "session launch took 5.5s (kill 4000ms · settings 1200ms · tmux new-session 300ms)";
   expect(formatSlowLaunchStatus(stages)).toBe(three);
@@ -93,7 +98,7 @@ test("formatSlowLaunchStatus without watcherMs is byte-identical to the three-st
   expect(formatSlowLaunchStatus({ ...stages, watcherMs: undefined })).toBe(three);
 });
 
-test("formatSlowLaunchStatus sums all three stages into the total, not just the largest", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("formatSlowLaunchStatus sums all three stages into the total, not just the largest", () => {
   // 2500 + 2500 + 2500 = 7500ms = 7.5s — no single stage alone would round to
   // that total, so this pins that the total is a genuine sum.
   expect(
@@ -105,7 +110,7 @@ test("formatSlowLaunchStatus sums all three stages into the total, not just the 
  * (b) setSlowLaunchWarnMs — save/restore seam contract.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("setSlowLaunchWarnMs returns the previous value, and null restores SLOW_LAUNCH_WARN_MS", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setSlowLaunchWarnMs returns the previous value, and null restores SLOW_LAUNCH_WARN_MS", () => {
   // Module starts at the default (nothing has overridden it yet in this file).
   expect(setSlowLaunchWarnMs(1000)).toBe(SLOW_LAUNCH_WARN_MS);
   expect(setSlowLaunchWarnMs(2000)).toBe(1000);
@@ -213,7 +218,7 @@ async function runSpawnWithStubTmux(opts: {
   return chunks;
 }
 
-test("spawnClaudeViaTmux emits the slow-launch breadcrumb before the ready status when the launch is slow", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnClaudeViaTmux emits the slow-launch breadcrumb before the ready status when the launch is slow", async () => {
   // Threshold well under the stub's new-session sleep, so kill+settings+new-
   // session's combined total is guaranteed to cross it.
   const chunks = await runSpawnWithStubTmux({ newSessionSleepMs: 400, warnThresholdMs: 200 });
@@ -237,7 +242,7 @@ test("spawnClaudeViaTmux emits the slow-launch breadcrumb before the ready statu
   expect(readyIdx).toBeGreaterThan(breadcrumbIdx);
 });
 
-test("spawnClaudeViaTmux does not emit a slow-launch breadcrumb when the launch is under threshold", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnClaudeViaTmux does not emit a slow-launch breadcrumb when the launch is under threshold", async () => {
   // Threshold set far above the stub's new-session sleep — the combined
   // pre-launch total can never cross it, so no breadcrumb should fire even
   // though the launch itself still takes real wall-clock time.
@@ -256,7 +261,7 @@ test("spawnClaudeViaTmux does not emit a slow-launch breadcrumb when the launch 
   expect(readyIdx).toBeGreaterThanOrEqual(0);
 });
 
-test("spawnClaudeViaTmux tails the CLAUDE_CONFIG_DIR a home-less harness's env map names", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnClaudeViaTmux tails the CLAUDE_CONFIG_DIR a home-less harness's env map names", async () => {
   const configDir = mkdtempSync(path.join(tmpdir(), "agetor-slow-launch-cfg-"));
   try {
     const chunks = await runSpawnWithStubTmux({

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, afterEach, describe } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -46,49 +51,49 @@ const previewWithHeader = (p: string) =>
 const previewWithQueryToken = (p: string) =>
   fetch(`${previewUrl(p)}&token=${token}`);
 
-test("/files/preview requires a token", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview requires a token", async () => {
   const res = await fetch(previewUrl(PNG_FILE));
   expect(res.status).toBe(401);
 });
 
-test("/files/preview accepts an Authorization: Bearer header", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview accepts an Authorization: Bearer header", async () => {
   const res = await previewWithHeader(PNG_FILE);
   expect(res.status).toBe(200);
 });
 
-test("/files/preview refuses a ?token= query param (D13: the webview fetches a blob with a header)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview refuses a ?token= query param (D13: the webview fetches a blob with a header)", async () => {
   const res = await previewWithQueryToken(PNG_FILE);
   expect(res.status).toBe(401);
 });
 
-test("/files/preview 400s when path is missing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview 400s when path is missing", async () => {
   const res = await fetch(`http://127.0.0.1:4441/files/preview?path=`, {
     headers: { authorization: `Bearer ${token}` },
   });
   expect(res.status).toBe(400);
 });
 
-test("/files/preview 400s on a relative path", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview 400s on a relative path", async () => {
   const res = await previewWithHeader("shot.png");
   expect(res.status).toBe(400);
 });
 
-test("/files/preview 400s on a non-image extension", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview 400s on a non-image extension", async () => {
   const res = await previewWithHeader(TXT_FILE);
   expect(res.status).toBe(400);
 });
 
-test("/files/preview 404s for a nonexistent .png path", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview 404s for a nonexistent .png path", async () => {
   const res = await previewWithHeader(path.join(SCRATCH, "gone.png"));
   expect(res.status).toBe(404);
 });
 
-test("/files/preview 404s for a directory named like an image (dir.png)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview 404s for a directory named like an image (dir.png)", async () => {
   const res = await previewWithHeader(DIR_PNG);
   expect(res.status).toBe(404);
 });
 
-test("/files/preview 200s with matching bytes, content-type, and cache headers", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview 200s with matching bytes, content-type, and cache headers", async () => {
   const res = await previewWithHeader(PNG_FILE);
   expect(res.status).toBe(200);
   const bytes = new Uint8Array(await res.arrayBuffer());
@@ -99,20 +104,20 @@ test("/files/preview 200s with matching bytes, content-type, and cache headers",
   expect(res.headers.get("x-content-type-options")).toBe("nosniff");
 });
 
-test("/files/preview sends the sandbox CSP header on the byte response", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview sends the sandbox CSP header on the byte response", async () => {
   const res = await previewWithHeader(PNG_FILE);
   expect(res.status).toBe(200);
   expect(res.headers.get("content-security-policy")).toBe("sandbox; default-src 'none'");
   expect(res.headers.get("x-content-type-options")).toBe("nosniff");
 });
 
-test("/files/preview 404 does not carry the sandbox CSP header (only the byte response does)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview 404 does not carry the sandbox CSP header (only the byte response does)", async () => {
   const res = await previewWithHeader(path.join(SCRATCH, "gone.png"));
   expect(res.status).toBe(404);
   expect(res.headers.get("content-security-policy")).toBeNull();
 });
 
-test("/files/preview 304s on a matching If-None-Match with an empty body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview 304s on a matching If-None-Match with an empty body", async () => {
   const first = await previewWithHeader(PNG_FILE);
   const etag = first.headers.get("etag");
   expect(etag).toBeTruthy();
@@ -128,7 +133,7 @@ test("/files/preview 304s on a matching If-None-Match with an empty body", async
   expect(body.byteLength).toBe(0);
 });
 
-test("/files/preview is case-insensitive on the extension (.PNG)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview is case-insensitive on the extension (.PNG)", async () => {
   const res = await previewWithHeader(UPPER_PNG_FILE);
   expect(res.status).toBe(200);
   expect(res.headers.get("content-type")).toBe("image/png");
@@ -137,7 +142,7 @@ test("/files/preview is case-insensitive on the extension (.PNG)", async () => {
 // D26(j): while disclaiming, the bytes come from a disclaimed child (a
 // recording passthrough stub stands in for the helper), never the core's own
 // process — same answers as in-process.
-test("/files/preview reads through the disclaim helper while the switch is on", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview reads through the disclaim helper while the switch is on", async () => {
   const { chmodSync, readFileSync } = await import("node:fs");
   const { getDisclaimSwitch, setDisclaimSwitch } = await import("./disclaim.ts");
   const stub = path.join(SCRATCH, "disclaim-stub.sh");
@@ -176,7 +181,7 @@ test("/files/preview reads through the disclaim helper while the switch is on", 
 // D26(j), both disclaim modes: a file the core can't read answers 403 before
 // any 200 (never a 200 whose body dies), and a FIFO named like an image is a
 // 404 at once (never a response that hangs on a pipe nobody writes).
-describe("/files/preview answers the same in both disclaim modes", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("/files/preview answers the same in both disclaim modes", () => {
   const LOCKED_PNG = path.join(SCRATCH, "locked.png");
   const FIFO_PNG = path.join(SCRATCH, "fifo.png");
   const LINK_PNG = path.join(SCRATCH, "link.png");

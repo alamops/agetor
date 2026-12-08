@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -100,7 +105,7 @@ async function makeClaudeTask(): Promise<string> {
   return created.task.id;
 }
 
-test("POST /tasks/:id/start answers 503 launches-frozen while frozen, and starts again once the freeze is lifted", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/start answers 503 launches-frozen while frozen, and starts again once the freeze is lifted", async () => {
   const { freezeLaunches, LAUNCHES_FROZEN_REASON } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
   const taskId = await makeClaudeTask();
@@ -121,7 +126,7 @@ test("POST /tasks/:id/start answers 503 launches-frozen while frozen, and starts
   await waitFor(() => runs.listForTask(taskId).every((r) => r.status !== "running"));
 });
 
-test("a frozen core refuses a follow-up message without creating a run, and an fx resume before any other check", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a frozen core refuses a follow-up message without creating a run, and an fx resume before any other check", async () => {
   const { freezeLaunches, startTask, LAUNCHES_FROZEN_REASON } = await import("./orchestrator.ts");
   const { runs, tasks } = await import("./db.ts");
   const taskId = await makeClaudeTask();
@@ -146,7 +151,7 @@ test("a frozen core refuses a follow-up message without creating a run, and an f
   expect(resumed.json).toEqual({ error: LAUNCHES_FROZEN_REASON });
 });
 
-test("a frozen core refuses pipeline start, restart, advance and retry with the freeze reason", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a frozen core refuses pipeline start, restart, advance and retry with the freeze reason", async () => {
   const { freezeLaunches, createTask, LAUNCHES_FROZEN_REASON } = await import("./orchestrator.ts");
   const { tasks, pipelines, agentProfiles } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");

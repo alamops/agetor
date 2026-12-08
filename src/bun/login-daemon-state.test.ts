@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -52,7 +57,7 @@ beforeAll(() => {
   deadPid = r.pid;
 });
 
-describe("state file", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("state file", () => {
   test("round-trips, with and without lastExit", () => {
     const dir = freshDir();
     const a = sample({ lastExit: "bundle-changed" });
@@ -162,7 +167,7 @@ describe("state file", () => {
   });
 });
 
-describe("liveSupervisor", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("liveSupervisor", () => {
   test("a record whose pid is alive is the live supervisor", () => {
     const dir = freshDir();
     const s = sample({ state: "parked", corePid: null });
@@ -191,7 +196,7 @@ describe("liveSupervisor", () => {
   });
 });
 
-describe("stop request (control file)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("stop request (control file)", () => {
   test("is written 0600, consumed once, and the file is removed", () => {
     const dir = freshDir();
     const file = path.join(dir, "login-daemon-control.json");
@@ -256,7 +261,7 @@ describe("stop request (control file)", () => {
   });
 });
 
-describe("handback marker", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("handback marker", () => {
   test("round-trips, 0600, consumed on read", () => {
     const dir = freshDir();
     const file = path.join(dir, "login-daemon-handback.json");
@@ -304,7 +309,7 @@ describe("handback marker", () => {
   });
 });
 
-describe("liveSupervisor pid-reuse guard", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("liveSupervisor pid-reuse guard", () => {
   test("a fresh heartbeat on a live pid is a live supervisor", () => {
     const dir = freshDir();
     const now = 5_000_000;

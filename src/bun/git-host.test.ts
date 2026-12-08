@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeEach, afterEach, afterAll } from "bun:test";
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -76,7 +81,7 @@ async function makeRepo(remoteUrl: string): Promise<string> {
 // providerInfoForDir
 // ---------------------------------------------------------------------------
 
-test("providerInfoForDir resolves a github repo", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerInfoForDir resolves a github repo", async () => {
   const dir = await makeGitHubRepo("acme", "app");
   createdDirs.push(dir);
   expect(await providerInfoForDir(dir)).toEqual({
@@ -89,7 +94,7 @@ test("providerInfoForDir resolves a github repo", async () => {
   });
 });
 
-test("providerInfoForDir resolves a gitlab repo", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerInfoForDir resolves a gitlab repo", async () => {
   const dir = await makeRepo("https://gitlab.com/acme/app.git");
   expect(await providerInfoForDir(dir)).toEqual({
     ok: true,
@@ -101,7 +106,7 @@ test("providerInfoForDir resolves a gitlab repo", async () => {
   });
 });
 
-test("providerInfoForDir resolves a bitbucket repo", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerInfoForDir resolves a bitbucket repo", async () => {
   const dir = await makeRepo("https://bitbucket.org/acme/app.git");
   expect(await providerInfoForDir(dir)).toEqual({
     ok: true,
@@ -113,7 +118,7 @@ test("providerInfoForDir resolves a bitbucket repo", async () => {
   });
 });
 
-test("providerInfoForDir resolves an ssh host-alias bitbucket remote — provider bitbucket, host canonicalized, remoteHost preserved as the alias", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerInfoForDir resolves an ssh host-alias bitbucket remote — provider bitbucket, host canonicalized, remoteHost preserved as the alias", async () => {
   const dir = await makeRepo("git@bitbucket-work.com:acme/app.git");
   expect(await providerInfoForDir(dir)).toEqual({
     ok: true,
@@ -125,7 +130,7 @@ test("providerInfoForDir resolves an ssh host-alias bitbucket remote — provide
   });
 });
 
-test("providerInfoForDir errors on an unsupported git remote", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerInfoForDir errors on an unsupported git remote", async () => {
   const dir = await makeRepo("git@example.com:acme/app.git");
   expect(await providerInfoForDir(dir)).toEqual({
     ok: false,
@@ -137,7 +142,7 @@ test("providerInfoForDir errors on an unsupported git remote", async () => {
 // Dispatch: listItems
 // ---------------------------------------------------------------------------
 
-test("listItems dispatches a gitlab repo to the GitLab API and stitches sourcePath", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listItems dispatches a gitlab repo to the GitLab API and stitches sourcePath", async () => {
   const dir = await makeRepo("https://gitlab.com/acme/app.git");
   fetchMock = mockGitHubFetch([
     {
@@ -171,7 +176,7 @@ test("listItems dispatches a gitlab repo to the GitLab API and stitches sourcePa
   expect(call?.url).toContain("/projects/acme%2Fapp/merge_requests");
 });
 
-test("listItems dispatches a bitbucket repo to the Bitbucket API and stitches sourcePath", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listItems dispatches a bitbucket repo to the Bitbucket API and stitches sourcePath", async () => {
   const dir = await makeRepo("https://bitbucket.org/acme/app.git");
   fetchMock = mockGitHubFetch([
     {
@@ -204,7 +209,7 @@ test("listItems dispatches a bitbucket repo to the Bitbucket API and stitches so
   expect(call?.url).toContain("/2.0/repositories/acme/app/pullrequests");
 });
 
-test("listItems dispatches a github repo to the GitHub API (existing behavior preserved)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listItems dispatches a github repo to the GitHub API (existing behavior preserved)", async () => {
   const dir = await makeGitHubRepo("acme", "app");
   createdDirs.push(dir);
   fetchMock = mockGitHubFetch([
@@ -247,7 +252,7 @@ test("listItems dispatches a github repo to the GitHub API (existing behavior pr
 // labels
 // ---------------------------------------------------------------------------
 
-test("labels on a bitbucket repo returns an empty list without any fetch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("labels on a bitbucket repo returns an empty list without any fetch", async () => {
   const dir = await makeRepo("https://bitbucket.org/acme/app.git");
   fetchMock = mockGitHubFetch([]); // any fetch call would throw — asserting none happens
 
@@ -260,7 +265,7 @@ test("labels on a bitbucket repo returns an empty list without any fetch", async
 // pullDefaults
 // ---------------------------------------------------------------------------
 
-test("pullDefaults on a gitlab repo fills head from the local current branch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pullDefaults on a gitlab repo fills head from the local current branch", async () => {
   const dir = await makeRepo("https://gitlab.com/acme/app.git");
   fetchMock = mockGitHubFetch([
     {
@@ -273,7 +278,7 @@ test("pullDefaults on a gitlab repo fills head from the local current branch", a
   expect(res).toEqual({ ok: true, repo: "acme/app", head: "main", base: "develop" });
 });
 
-test("pullDefaults on a bitbucket repo fills head from the local current branch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pullDefaults on a bitbucket repo fills head from the local current branch", async () => {
   const dir = await makeRepo("https://bitbucket.org/acme/app.git");
   fetchMock = mockGitHubFetch([
     {
@@ -290,7 +295,7 @@ test("pullDefaults on a bitbucket repo fills head from the local current branch"
 // Unsupported-op errors surface through the facade
 // ---------------------------------------------------------------------------
 
-test("pullReopen on a bitbucket repo surfaces the 'cannot be reopened' error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pullReopen on a bitbucket repo surfaces the 'cannot be reopened' error", async () => {
   const dir = await makeRepo("https://bitbucket.org/acme/app.git");
   fetchMock = mockGitHubFetch([]); // reopenBitbucketPull never fetches — asserting none happens
 
@@ -305,7 +310,7 @@ test("pullReopen on a bitbucket repo surfaces the 'cannot be reopened' error", a
 // pullBlob
 // ---------------------------------------------------------------------------
 
-test("pullBlob on a gitlab repo dispatches to getGitLabPullBlob and returns the file bytes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pullBlob on a gitlab repo dispatches to getGitLabPullBlob and returns the file bytes", async () => {
   const dir = await makeRepo("https://gitlab.com/acme/app.git");
   fetchMock = mockGitHubFetch([
     {
@@ -339,7 +344,7 @@ test("pullBlob on a gitlab repo dispatches to getGitLabPullBlob and returns the 
 // attempting a fetch. A catch-all route means whatever endpoint(s) the
 // Bitbucket adapter calls get *some* response instead of mockGitHubFetch
 // throwing "no route for ...".
-test("pullBlob on a bitbucket repo dispatches to the provider instead of returning 501", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pullBlob on a bitbucket repo dispatches to the provider instead of returning 501", async () => {
   const dir = await makeRepo("https://bitbucket.org/acme/app.git");
   fetchMock = mockGitHubFetch([{ match: /.*/, status: 404, json: { error: { message: "not found" } } }]);
 
@@ -350,7 +355,7 @@ test("pullBlob on a bitbucket repo dispatches to the provider instead of returni
   expect(fetchMock.calls.length).toBeGreaterThan(0);
 });
 
-test("pullBlob rejects an unsafe (path-traversal) filePath with 400 before dispatching to any provider — even github", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pullBlob rejects an unsafe (path-traversal) filePath with 400 before dispatching to any provider — even github", async () => {
   const dir = await makeGitHubRepo("acme", "app");
   createdDirs.push(dir);
   fetchMock = mockGitHubFetch([]); // a safe dispatch would fetch the Contents API — asserting it never gets there
@@ -360,7 +365,7 @@ test("pullBlob rejects an unsafe (path-traversal) filePath with 400 before dispa
   expect(fetchMock.calls).toHaveLength(0);
 });
 
-test("pullBlob rejects an absolute filePath with 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pullBlob rejects an absolute filePath with 400", async () => {
   const dir = await makeGitHubRepo("acme", "app");
   createdDirs.push(dir);
   fetchMock = mockGitHubFetch([]);
@@ -370,7 +375,7 @@ test("pullBlob rejects an absolute filePath with 400", async () => {
   expect(fetchMock.calls).toHaveLength(0);
 });
 
-test("pullBlob on a repo with no supported git remote returns 400 without a path/provider check", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pullBlob on a repo with no supported git remote returns 400 without a path/provider check", async () => {
   const dir = await makeRepo("git@example.com:acme/app.git");
   fetchMock = mockGitHubFetch([]);
 
@@ -424,7 +429,7 @@ function gitOnlyPath(): string {
   return dir;
 }
 
-test("issueThread dispatches a github repo directly (sourcePath already stamped) with refetchCommand null when gh isn't on PATH", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("issueThread dispatches a github repo directly (sourcePath already stamped) with refetchCommand null when gh isn't on PATH", async () => {
   const dir = await makeGitHubRepo("acme", "app");
   createdDirs.push(dir);
   fetchMock = mockGitHubFetch([
@@ -446,7 +451,7 @@ test("issueThread dispatches a github repo directly (sourcePath already stamped)
   }
 });
 
-test("issueThread with includeComments:false passes it through to the github adapter, skipping the comments fetch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("issueThread with includeComments:false passes it through to the github adapter, skipping the comments fetch", async () => {
   const dir = await makeGitHubRepo("acme", "app1b");
   createdDirs.push(dir);
   fetchMock = mockGitHubFetch([
@@ -461,7 +466,7 @@ test("issueThread with includeComments:false passes it through to the github ada
   expect(res.truncated).toBe(false);
 });
 
-test("issueThread dispatches a gitlab repo and stitches sourcePath onto the item", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("issueThread dispatches a gitlab repo and stitches sourcePath onto the item", async () => {
   const dir = await makeRepo("https://gitlab.com/acme/app.git");
   fetchMock = mockGitHubFetch([
     {
@@ -498,7 +503,7 @@ test("issueThread dispatches a gitlab repo and stitches sourcePath onto the item
   }
 });
 
-test("issueThread dispatches a bitbucket repo and stitches sourcePath onto the item; refetchCommand is always null (no Bitbucket CLI)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("issueThread dispatches a bitbucket repo and stitches sourcePath onto the item; refetchCommand is always null (no Bitbucket CLI)", async () => {
   const dir = await makeRepo("https://bitbucket.org/acme/app.git");
   fetchMock = mockGitHubFetch([
     {
@@ -527,7 +532,7 @@ test("issueThread dispatches a bitbucket repo and stitches sourcePath onto the i
   expect(res.refetchCommand).toBeNull();
 });
 
-test("issueThread on a repo with no supported git remote returns the facade's NO_REMOTE_ERROR", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("issueThread on a repo with no supported git remote returns the facade's NO_REMOTE_ERROR", async () => {
   const dir = await makeRepo("git@example.com:acme/app.git");
   const res = await issueThread({ dir, number: 1 });
   expect(res).toEqual({
@@ -540,7 +545,7 @@ test("issueThread on a repo with no supported git remote returns the facade's NO
 // refetchCommandFor — pure, no I/O
 // ---------------------------------------------------------------------------
 
-test("refetchCommandFor builds a `gh issue view <url> --comments` command for github when gh is available, single-quoting the url", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refetchCommandFor builds a `gh issue view <url> --comments` command for github when gh is available, single-quoting the url", () => {
   expect(
     refetchCommandFor({
       provider: "github",
@@ -553,7 +558,7 @@ test("refetchCommandFor builds a `gh issue view <url> --comments` command for gi
   ).toBe("gh issue view 'https://github.com/acme/app/issues/7' --comments");
 });
 
-test("refetchCommandFor escapes an embedded single quote in the url as '\\''", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refetchCommandFor escapes an embedded single quote in the url as '\\''", () => {
   expect(
     refetchCommandFor({
       provider: "github",
@@ -566,7 +571,7 @@ test("refetchCommandFor escapes an embedded single quote in the url as '\\''", (
   ).toBe("gh issue view 'https://github.com/acme/app/issues/7'\\''; rm -rf /' --comments");
 });
 
-test("refetchCommandFor returns null for github when gh is not available", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refetchCommandFor returns null for github when gh is not available", () => {
   expect(
     refetchCommandFor({
       provider: "github",
@@ -579,7 +584,7 @@ test("refetchCommandFor returns null for github when gh is not available", () =>
   ).toBeNull();
 });
 
-test("refetchCommandFor builds a `glab issue view <n> --comments --repo <owner/name>` command for gitlab when glab is available, single-quoting the repo slug", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refetchCommandFor builds a `glab issue view <n> --comments --repo <owner/name>` command for gitlab when glab is available, single-quoting the repo slug", () => {
   expect(
     refetchCommandFor({
       provider: "gitlab",
@@ -592,7 +597,7 @@ test("refetchCommandFor builds a `glab issue view <n> --comments --repo <owner/n
   ).toBe("glab issue view 5 --comments --repo 'acme/app'");
 });
 
-test("refetchCommandFor keeps a nested GitLab group's repo slug intact when single-quoting it", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refetchCommandFor keeps a nested GitLab group's repo slug intact when single-quoting it", () => {
   expect(
     refetchCommandFor({
       provider: "gitlab",
@@ -605,7 +610,7 @@ test("refetchCommandFor keeps a nested GitLab group's repo slug intact when sing
   ).toBe("glab issue view 5 --comments --repo 'group/sub/project'");
 });
 
-test("refetchCommandFor returns null for gitlab when glab is not available", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refetchCommandFor returns null for gitlab when glab is not available", () => {
   expect(
     refetchCommandFor({
       provider: "gitlab",
@@ -618,7 +623,7 @@ test("refetchCommandFor returns null for gitlab when glab is not available", () 
   ).toBeNull();
 });
 
-test("refetchCommandFor always returns null for bitbucket, regardless of gh/glab availability", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refetchCommandFor always returns null for bitbucket, regardless of gh/glab availability", () => {
   expect(
     refetchCommandFor({
       provider: "bitbucket",

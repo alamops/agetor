@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +53,7 @@ async function waitSettled(taskId: string): Promise<void> {
   }
 }
 
-test("a chunk for a run whose task was deleted is dropped without throwing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a chunk for a run whose task was deleted is dropped without throwing", async () => {
   const { taskId, runId } = await startedClaudeTask();
   await waitSettled(taskId);
   await orch.deleteTask(taskId);
@@ -58,7 +63,7 @@ test("a chunk for a run whose task was deleted is dropped without throwing", asy
   ).not.toThrow();
 });
 
-test("a chunk for a live run is still recorded", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a chunk for a live run is still recorded", async () => {
   const { taskId, runId } = await startedClaudeTask();
   await waitSettled(taskId);
   await orch.__dispatchChunkForTest(runId, taskId, "claude-code", "stderr", "late stderr line");

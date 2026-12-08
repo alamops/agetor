@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -55,7 +60,7 @@ function signals(chunks: Chunk[]): Record<string, unknown>[] {
     .map((c) => JSON.parse(c.data.slice(HARNESS_LIMIT_STATUS_PREFIX.length)) as Record<string, unknown>);
 }
 
-describe("codex limit detection", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("codex limit detection", () => {
   test("the real usage-limit prose: error → turn.failed emits exactly one quota signal, before the stderr line", () => {
     const { chunks, done } = run([
       { type: "thread.started", thread_id: "0199-thread" },
@@ -220,7 +225,7 @@ function writeLog(events: Record<string, unknown>[]): string {
   return file;
 }
 
-describe("codex exit without a terminal event (CR3)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("codex exit without a terminal event (CR3)", () => {
   test("an `error`-then-exit build emits the remembered limit before done resolves", async () => {
     const chunks: Chunk[] = [];
     const file = writeLog([
@@ -268,7 +273,7 @@ describe("codex exit without a terminal event (CR3)", () => {
   });
 });
 
-describe("pinCodexHome", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pinCodexHome", () => {
   test("a harness pin wins; otherwise this process's CODEX_HOME is passed, else unset", () => {
     expect(pinCodexHome({ CODEX_HOME: "/pin", HOME: "/eh" }, { CODEX_HOME: "/proc" }))
       .toEqual({ env: { CODEX_HOME: "/pin", HOME: "/eh" }, unset: false });
@@ -281,7 +286,7 @@ describe("pinCodexHome", () => {
   });
 });
 
-test("spawnCodexViaTmux hands an unpinned turn this process's CODEX_HOME, or unsets it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnCodexViaTmux hands an unpinned turn this process's CODEX_HOME, or unsets it", async () => {
   // A fake tmux that logs its argv and fails new-session, so the spawn bails
   // out synchronously (same trick as codex-tmux.test.ts).
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-codex-home-tmux-"));

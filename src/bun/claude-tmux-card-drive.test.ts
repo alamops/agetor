@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -90,7 +95,7 @@ function cardFor(d: Drive, extra: { runId?: string } = {}) {
   }).req;
 }
 
-describe("answerTmuxPromptInPane — choice cards", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — choice cards", () => {
   test("the cursor moved since registration: it is read live, so no Down is sent (Enter only)", async () => {
     const d = drive({ dialogs: [REPO_E] });
     const card = cardFor(d); // registered with the cursor on "No, exit"
@@ -212,7 +217,7 @@ describe("answerTmuxPromptInPane — choice cards", () => {
   });
 });
 
-describe("answerTmuxPromptInPane — Enter-only cards", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — Enter-only cards", () => {
   test("exactly one Enter, only when the live pane is the same screen", async () => {
     const d = drive({ dialogs: [{ kind: "enter-only" }] });
     const card = cardFor(d);
@@ -239,7 +244,7 @@ describe("answerTmuxPromptInPane — Enter-only cards", () => {
   });
 });
 
-describe("answerTmuxPromptInPane — OAuth code cards", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — OAuth code cards", () => {
   test("types the code with send-keys -l -- then Enter, escapes a trailing semicolon, and leaks the code nowhere", async () => {
     const d = drive({ dialogs: [{ kind: "paste-code" }], echoTyped: false });
     const card = cardFor(d);
@@ -284,7 +289,7 @@ describe("answerTmuxPromptInPane — OAuth code cards", () => {
   });
 });
 
-describe("answerTmuxPromptInPane — a field that already has text, and a prompt that moves on mid-code", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — a field that already has text, and a prompt that moves on mid-code", () => {
   test("a code is never appended to text already in the field (typed in the terminal, or a failed earlier Enter)", async () => {
     const d = drive({ dialogs: [{ kind: "paste-code" }], echoTyped: true });
     const card = cardFor(d);
@@ -361,7 +366,7 @@ describe("answerTmuxPromptInPane — a field that already has text, and a prompt
   });
 });
 
-describe("answerTmuxPromptInPane — reject", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("answerTmuxPromptInPane — reject", () => {
   test("one Escape while the live pane still shows the card, on a choice, an Enter-only and a code card", async () => {
     for (const cfg of [{ dialogs: [REPO_E] }, { dialogs: [{ kind: "enter-only" as const }] }, { dialogs: [{ kind: "paste-code" as const }] }]) {
       const d = drive(cfg);
@@ -380,7 +385,7 @@ describe("answerTmuxPromptInPane — reject", () => {
   });
 });
 
-describe("the add-dir 'wrap hazard'", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the add-dir 'wrap hazard'", () => {
   test("cursor on Yes and target Yes sends no arrow (a Down would wrap onto 'No, exit')", async () => {
     const d = drive({ dialogs: [REPO_E] }, { cursor: 1, lastKey: "down-counted" });
     const card = cardFor(d);

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // `GET /tasks?delta=1[&since=<cursor>]`, the `tasks.changedSince` op and the
 // `tasks-changed` push (docs/plans/non-blocking-core.md T12/T14b, X5;
 // docs/architecture/core-responsiveness.md "Delta and push"). Same harness as
@@ -132,7 +137,7 @@ const getDelta = async (qs: string, since?: string): Promise<TaskDelta> => {
 };
 const idsOf = (d: TaskDelta) => d.tasks.map((t) => t.id);
 
-describe("GET /tasks?delta=1", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks?delta=1", () => {
   test("no cursor: a full snapshot with a cursor, no removals", async () => {
     const a = makeTask();
     const b = makeTask();
@@ -281,7 +286,7 @@ describe("GET /tasks?delta=1", () => {
   });
 });
 
-describe("legacy GET /tasks", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("legacy GET /tasks", () => {
   test("is byte-identical to the pre-delta handler's output, and the delta snapshot agrees row for row", async () => {
     const live = makeTask();
     const archived = makeTask(Date.now());
@@ -308,7 +313,7 @@ describe("legacy GET /tasks", () => {
   });
 });
 
-describe("sparse decorations and push", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("sparse decorations and push", () => {
   test("a stall mark rides the next delta and fires a push trigger", async () => {
     const a = makeTask();
     const first = await getDelta("");
@@ -390,7 +395,7 @@ describe("sparse decorations and push", () => {
   });
 });
 
-describe("tasks-changed throttle", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("tasks-changed throttle", () => {
   function harness() {
     let t = 1000;
     const timers: Array<{ at: number; fn: () => void; id: number; live: boolean }> = [];

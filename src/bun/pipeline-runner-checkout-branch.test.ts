@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -81,7 +86,7 @@ async function onePipelineTask(stepInstructions: string) {
   return created.task.id;
 }
 
-test("a step's run start/settle writes the parent; refresh on a drifted worktree records it without a checkout; steps mirror it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a step's run start/settle writes the parent; refresh on a drifted worktree records it without a checkout; steps mirror it", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
@@ -121,7 +126,7 @@ test("a step's run start/settle writes the parent; refresh on a drifted worktree
   expect(tasks.get(step!.id)?.checkoutBranch).toBe("implement/x");
 });
 
-test("a step settle observes a branch switched mid-turn and mirrors it onto the parent", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a step settle observes a branch switched mid-turn and mirrors it onto the parent", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");

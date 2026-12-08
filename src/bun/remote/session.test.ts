@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // The session manager against the local test relay, the real relay link, the fake key helper and the headless test phone.
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomBytes, toHex } from "@agetor/remote-protocol/bytes";
@@ -113,7 +118,7 @@ async function rig(opts: { level?: RemoteLevel; deps?: Partial<SessionManagerDep
   };
 }
 
-describe("a session opens", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a session opens", () => {
   test("handshake, binding, then a hello with the device's level, the routes it may call, the audit head, the clock and the Mac's name", async () => {
     const r = await rig({ level: "operate" });
     const t0 = Date.now();
@@ -157,7 +162,7 @@ describe("a session opens", () => {
   });
 });
 
-describe("a session that ends while its binding is still being recorded", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a session that ends while its binding is still being recorded", () => {
   test("no hello, no intervals, no touch and no open callback: nothing is armed on a dead session", async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((res) => void (release = res));
@@ -194,7 +199,7 @@ describe("a session that ends while its binding is still being recorded", () => 
   });
 });
 
-describe("the transport fails closed (invariants 13 and 14)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the transport fails closed (invariants 13 and 14)", () => {
   for (const [what, tamper] of [["a flipped bit", { flipBit: true }], ["a replayed frame", { replay: true }], ["reordered frames", { reorder: true }]] as const) {
     test(`${what} ends the session`, async () => {
       const r = await rig();
@@ -249,7 +254,7 @@ describe("the transport fails closed (invariants 13 and 14)", () => {
   });
 });
 
-describe("dispatch", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("dispatch", () => {
   test("a registered op receives the strictly parsed body and the channel", async () => {
     const r = await rig();
     const seen: Array<{ ch: PhoneChannel; body: unknown }> = [];
@@ -302,7 +307,7 @@ describe("dispatch", () => {
   });
 });
 
-describe("S1/S2: a slow op does not hold the frames behind it, and a redelivered frame is not a replay", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("S1/S2: a slow op does not hold the frames behind it, and a redelivered frame is not a replay", () => {
   test("S1: an op that has not finished does not delay the next frame of the same session", async () => {
     const r = await rig();
     let release: () => void = () => undefined;
@@ -342,7 +347,7 @@ describe("S1/S2: a slow op does not hold the frames behind it, and a redelivered
   });
 });
 
-describe("the in-flight cap", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the in-flight cap", () => {
   test("an op past MAX_INFLIGHT_OPS is refused as busy and audited, never run; once the held ops finish the session takes ops again", async () => {
     const r = await rig();
     let release: () => void = () => undefined;
@@ -375,7 +380,7 @@ describe("the in-flight cap", () => {
   });
 });
 
-describe("R5-S2: removals past the in-flight cap", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("R5-S2: removals past the in-flight cap", () => {
   test("with the cap full, a removal (an unsubscribe here) still runs; a non-removal is still refused busy", async () => {
     const r = await rig({ deps: { isRemoval: (type) => type === "unsubscribe" } });
     expect(REMOVAL_HEADROOM_OPS).toBeGreaterThan(0);
@@ -407,7 +412,7 @@ describe("R5-S2: removals past the in-flight cap", () => {
   });
 });
 
-describe("R5-S3: an op already dispatched when its session ends", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("R5-S3: an op already dispatched when its session ends", () => {
   test("an ordered op waiting behind a slow one never runs once the session has ended", async () => {
     const r = await rig();
     let release: () => void = () => undefined;
@@ -438,7 +443,7 @@ describe("R5-S3: an op already dispatched when its session ends", () => {
   });
 });
 
-describe("R2: a redelivered handshake frame, and ordered terminal ops", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("R2: a redelivered handshake frame, and ordered terminal ops", () => {
   test("R2-S1: the handshake frame delivered again after the session opened is dropped, and the session lives on", async () => {
     const r = await rig();
     const seen: string[] = [];
@@ -496,7 +501,7 @@ describe("R2: a redelivered handshake frame, and ordered terminal ops", () => {
   });
 });
 
-describe("sending", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("sending", () => {
   test("a channel sends chunked, padded messages the phone reassembles (a 300 KB response)", async () => {
     const r = await rig();
     await r.connect();
@@ -547,7 +552,7 @@ describe("sending", () => {
   });
 });
 
-describe("rekey", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("rekey", () => {
   test("after the message budget both directions keep working (core → phone and phone → core)", async () => {
     const r = await rig({ deps: { limits: { rekeyMessages: 4 } } });
     const got: string[] = [];
@@ -575,7 +580,7 @@ describe("rekey", () => {
   });
 });
 
-describe("lifetimes and the kill switches", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("lifetimes and the kill switches", () => {
   test("15 idle minutes (scaled down) end it; activity keeps it", async () => {
     // The session's clock is the test's: wall-clock gaps under load can neither end it early nor keep it alive.
     let t = Date.now();

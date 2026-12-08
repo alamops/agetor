@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -90,7 +95,7 @@ function rig(over: Partial<TerminalDeps> = {}) {
 const attachMsg = (over: Partial<AttachMessage> = {}): AttachMessage => ({ id: "a1", taskId: "t1", cols: 80, rows: 24, payload: { signed: true }, sig: "ab".repeat(64), ...over });
 const text = (s: string) => new TextEncoder().encode(s);
 
-describe("attach", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("attach", () => {
   test("a configure device with a good signature attaches to the task's own session, and everyone is told", async () => {
     const r = rig();
     const c = fakeChannel();
@@ -170,7 +175,7 @@ describe("attach", () => {
   });
 });
 
-describe("output", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("output", () => {
   test("output within 50 ms goes out as one message; over 16 KB it is split", async () => {
     const r = rig();
     const c = fakeChannel();
@@ -196,7 +201,7 @@ describe("output", () => {
   });
 });
 
-describe("input", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("input", () => {
   test("input and resize reach the tmux client; the input is not in the audit", async () => {
     const r = rig();
     const c = fakeChannel();
@@ -219,7 +224,7 @@ describe("input", () => {
   });
 });
 
-describe("every way it ends kills only the tmux client, tells the phone, audits and raises the app event", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("every way it ends kills only the tmux client, tells the phone, audits and raises the app event", () => {
   async function attached() {
     const r = rig();
     const c = fakeChannel();
@@ -305,7 +310,7 @@ const tmuxPath = (() => {
   return bin && Bun.spawnSync([bin, "-V"]).exitCode === 0 ? bin : null;
 })();
 
-describe("with a real tmux", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("with a real tmux", () => {
   const sessions: string[] = [];
   const savedBin = process.env.AGETOR_TMUX_BIN;
   afterEach(async () => {
@@ -358,7 +363,7 @@ describe("with a real tmux", () => {
 
 // ── the live tmux client's environment ───────────────────────────────────────────────────────────────────────────────────
 
-describe("the live tmux client", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the live tmux client", () => {
   test("it runs with the core's live environment (PATH, what the core set) and TERM=xterm-256color, minus the master token and TMUX", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agt-term-env-"));
     const out = path.join(dir, "env.txt");

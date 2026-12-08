@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // The gateway composed from its real parts (registry, sessions, router, subscriptions, link gate, relay link) against the local test
 // relay, the fake key helper and the headless test phone. Rows are signed by the fake helper's registry key, so the real trust check runs.
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
@@ -169,7 +174,7 @@ async function rig(): Promise<Rig> {
   };
 }
 
-describe("the release flag", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the release flag", () => {
   test("with the Companion compiled out it is a no-op that logs once and never touches the helper", async () => {
     const r = await rig();
     let touched = 0;
@@ -186,7 +191,7 @@ describe("the release flag", () => {
   });
 });
 
-describe("the link follows the switch and the devices", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the link follows the switch and the devices", () => {
   test("switch off: no relay connection at all, even with a trusted device", async () => {
     const r = await rig();
     await r.enroll();
@@ -358,7 +363,7 @@ describe("the link follows the switch and the devices", () => {
   });
 });
 
-describe("pairing entry", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pairing entry", () => {
   test("only the app's gateway can start pairing, and only with the switch on", async () => {
     const r = await rig();
     const app = await r.start("app");
@@ -380,7 +385,7 @@ describe("pairing entry", () => {
   });
 });
 
-describe("session ops through the gateway", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session ops through the gateway", () => {
   test("unlock, push registration and revoke-self", async () => {
     const r = await rig();
     const dev = await r.enroll("respond");
@@ -421,7 +426,7 @@ describe("session ops through the gateway", () => {
   });
 });
 
-describe("the bind warning (D11)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the bind warning (D11)", () => {
   test("a wildcard bind is logged and reported; loopback is silent", async () => {
     const r = await rig();
     const prev = process.env.AGETOR_API_HOST;
@@ -441,7 +446,7 @@ describe("the bind warning (D11)", () => {
   });
 });
 
-describe("no relay configured (this release)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("no relay configured (this release)", () => {
   test("the link stays down and says why; nothing throws", async () => {
     const r = await rig();
     await r.enroll();

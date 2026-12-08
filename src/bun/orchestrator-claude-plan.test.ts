@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -95,7 +100,7 @@ function toolResult(toolUseId: string, content: string): string {
 
 // --- Claude plan history: ExitPlanMode lifecycle ----------------------------
 
-test("ExitPlanMode tool_use lands a pending plan on the task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("ExitPlanMode tool_use lands a pending plan on the task", async () => {
   const { id } = await newClaudeTask();
   const runId = await startAndGetRunId(id);
 
@@ -120,7 +125,7 @@ test("ExitPlanMode tool_use lands a pending plan on the task", async () => {
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("plain approval tool_result resolves the plan to approved, no edited content", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("plain approval tool_result resolves the plan to approved, no edited content", async () => {
   const { id } = await newClaudeTask();
   const runId = await startAndGetRunId(id);
 
@@ -151,7 +156,7 @@ test("plain approval tool_result resolves the plan to approved, no edited conten
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("approval tool_result with the edited-plan marker stores the edited content and approvedEdited=true", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("approval tool_result with the edited-plan marker stores the edited content and approvedEdited=true", async () => {
   const { id } = await newClaudeTask();
   const runId = await startAndGetRunId(id);
 
@@ -186,7 +191,7 @@ test("approval tool_result with the edited-plan marker stores the edited content
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("a non-approval tool_result (rejection/interrupt) resolves the plan to rejected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a non-approval tool_result (rejection/interrupt) resolves the plan to rejected", async () => {
   const { id } = await newClaudeTask();
   const runId = await startAndGetRunId(id);
 
@@ -208,7 +213,7 @@ test("a non-approval tool_result (rejection/interrupt) resolves the plan to reje
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("a second ExitPlanMode supersedes a still-pending first plan", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a second ExitPlanMode supersedes a still-pending first plan", async () => {
   const { id } = await newClaudeTask();
   const runId = await startAndGetRunId(id);
 
@@ -225,7 +230,7 @@ test("a second ExitPlanMode supersedes a still-pending first plan", async () => 
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("plan detection is scoped to claude-code — a cursor-kind chunk with the same shape is ignored", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("plan detection is scoped to claude-code — a cursor-kind chunk with the same shape is ignored", async () => {
   const { id } = await newClaudeTask();
   const runId = await startAndGetRunId(id);
 
@@ -240,7 +245,7 @@ test("plan detection is scoped to claude-code — a cursor-kind chunk with the s
 
 // --- Board todo-progress summary --------------------------------------------
 
-test("TaskCreate + TaskUpdate chunk sequence lands the right todo_progress summary", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("TaskCreate + TaskUpdate chunk sequence lands the right todo_progress summary", async () => {
   const { id } = await newClaudeTask();
   const runId = await startAndGetRunId(id);
 
@@ -281,7 +286,7 @@ test("TaskCreate + TaskUpdate chunk sequence lands the right todo_progress summa
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("todo_progress derivation works for a non-claude agent kind too (chunks are generic)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("todo_progress derivation works for a non-claude agent kind too (chunks are generic)", async () => {
   // Board summary derivation is not gated on agent kind — only claude plan
   // history is. Use a claude-kind task purely as a convenient way to get a
   // real run row (the fake driver requires it), but dispatch the chunk
@@ -305,7 +310,7 @@ test("todo_progress derivation works for a non-claude agent kind too (chunks are
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("an unrelated chunk (no todo-family marker) does not touch todo_progress", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an unrelated chunk (no todo-family marker) does not touch todo_progress", async () => {
   const { id } = await newClaudeTask();
   const runId = await startAndGetRunId(id);
 
@@ -316,7 +321,7 @@ test("an unrelated chunk (no todo-family marker) does not touch todo_progress", 
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("TaskUpdate by a claude-assigned (out-of-sequence) task number resolves correctly through the server path", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("TaskUpdate by a claude-assigned (out-of-sequence) task number resolves correctly through the server path", async () => {
   // Regression for: tool_result rows never survived the `todoRelevantEventsForTask`
   // LIKE filter, so the server-side derivation only ever saw the tool_use
   // side and silently fell back to sequential numbering — diverging from the
@@ -348,7 +353,7 @@ test("TaskUpdate by a claude-assigned (out-of-sequence) task number resolves cor
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("a second run whose TaskCreate numbering restarts at 1 resets the board summary — no stale tail from the prior run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a second run whose TaskCreate numbering restarts at 1 resets the board summary — no stale tail from the prior run", async () => {
   const { id } = await newClaudeTask();
   const runId1 = await startAndGetRunId(id);
 
@@ -389,7 +394,7 @@ test("a second run whose TaskCreate numbering restarts at 1 resets the board sum
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("a follow-up run that ADDS a task continues the session's numbering — board summary extends, never resets", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up run that ADDS a task continues the session's numbering — board summary extends, never resets", async () => {
   const { id } = await newClaudeTask();
   const runId1 = await startAndGetRunId(id);
 
@@ -428,7 +433,7 @@ test("a follow-up run that ADDS a task continues the session's numbering — boa
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("an assistant chunk quoting ExitPlanMode/TaskCreate/TaskUpdate in prose does not trip todo/plan detection", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an assistant chunk quoting ExitPlanMode/TaskCreate/TaskUpdate in prose does not trip todo/plan detection", async () => {
   // Pre-filter behavior: the hot-path markers must match the serialized
   // envelope form ("name":"ExitPlanMode" / "name":"TaskCreate" / …), not a
   // bare tool-name substring — agetor dogfoods itself, so a chunk that
@@ -465,7 +470,7 @@ test("an assistant chunk quoting ExitPlanMode/TaskCreate/TaskUpdate in prose doe
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("a tool_result quoting 'created successfully' does not affect claude plan tracking when no plan is pending", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a tool_result quoting 'created successfully' does not affect claude plan tracking when no plan is pending", async () => {
   // Finding-5 pre-filter: maybeTrackClaudePlan's tool_result short-circuit
   // (task has no pending plan) must not be broken by this chunk also being
   // eligible for the todo-progress pre-filter — the two detectors are
@@ -489,7 +494,7 @@ test("a tool_result quoting 'created successfully' does not affect claude plan t
 
 // --- parseTodoProgress bounds (db.ts) ---------------------------------------
 
-test("parseTodoProgress rejects out-of-bounds/malformed todo_progress JSON, falls back to null", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseTodoProgress rejects out-of-bounds/malformed todo_progress JSON, falls back to null", async () => {
   const { id } = await newClaudeTask();
 
   const invalidCases = [
@@ -517,7 +522,7 @@ test("parseTodoProgress rejects out-of-bounds/malformed todo_progress JSON, fall
 
 // --- PATCH allow-list excludes both server-managed columns ------------------
 
-test("PATCH /tasks/:id cannot set plans or todoProgress — both stay server-managed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id cannot set plans or todoProgress — both stay server-managed", async () => {
   const { id } = await newClaudeTask();
   const runId = await startAndGetRunId(id);
 
@@ -553,7 +558,7 @@ test("PATCH /tasks/:id cannot set plans or todoProgress — both stay server-man
   db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
 });
 
-test("maybeTrackClaudePlan caches no-pending-plan state across tool_result chunks and only hits tasks.get once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("maybeTrackClaudePlan caches no-pending-plan state across tool_result chunks and only hits tasks.get once", async () => {
   const { spyOn } = await import("bun:test");
   const { getDbRpc } = await import("./db-rpc.ts");
   const { id } = await newClaudeTask();

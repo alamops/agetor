@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Harness account stack store (T03): CRUD, blockers, warnings, cooldown and
 // task resolution. Restores harness + stack state afterwards.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -57,7 +62,7 @@ function input(members: string[], extra: Partial<{ label: string; mirrorMode: "f
   return { label: extra.label ?? "train", kind: "claude-code" as const, members, mirrorMode: extra.mirrorMode };
 }
 
-describe("harnessStacks", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("harnessStacks", () => {
   test("create/list/get keeps order and rejects a second membership", async () => {
     const stack = await stacks.harnessStacks.create(input(["stack-a", "stack-b"]));
     expect(stack.members.map((m) => m.harnessId)).toEqual(["stack-a", "stack-b"]);
@@ -526,7 +531,7 @@ describe("harnessStacks", () => {
 
 // Login evidence is what decides whether a stack may Run or fail over to an
 // account at all, so every supported auth shape needs a case (R15-M1).
-describe("loginEvidence", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("loginEvidence", () => {
   const cleared = [
     "CLAUDE_CONFIG_DIR",
     "CLAUDE_SECURESTORAGE_CONFIG_DIR",
@@ -966,7 +971,7 @@ describe("loginEvidence", () => {
   });
 });
 
-describe("per-model cooldowns, conditional clear and optimistic edits (087)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("per-model cooldowns, conditional clear and optimistic edits (087)", () => {
   const sig = (model: string | null, resetAtMs: number) => ({
     reason: "quota" as const,
     resetAtMs,
@@ -1041,7 +1046,7 @@ describe("per-model cooldowns, conditional clear and optimistic edits (087)", ()
   });
 });
 
-describe("TT-B: cooldown reads never write, same-millisecond edits conflict, cloud keys are not login evidence", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-B: cooldown reads never write, same-millisecond edits conflict, cloud keys are not login evidence", () => {
   const sigFor = (model: string | null, resetAtMs: number) => ({
     reason: "quota" as const,
     resetAtMs,

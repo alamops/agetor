@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,7 +35,7 @@ const {
 // doc comment on decideAskDriveStep for the full semantics this pins.
 // ────────────────────────────────────────────────────────────────────────────
 
-describe("decideAskDriveStep — kind=null (modal left the pane)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("decideAskDriveStep — kind=null (modal left the pane)", () => {
   test("→ 'done' regardless of confirmSent/resends — the only success case", () => {
     for (const confirmSent of [false, true]) {
       for (const resends of [0, 1, ASK_VERIFY_MAX_RESENDS, ASK_VERIFY_MAX_RESENDS + 1]) {
@@ -40,7 +45,7 @@ describe("decideAskDriveStep — kind=null (modal left the pane)", () => {
   });
 });
 
-describe("decideAskDriveStep — kind='review'", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("decideAskDriveStep — kind='review'", () => {
   test("confirmSent=false → 'send-enter' (first confirm, not bounded by resends)", () => {
     // This is the initial confirm sent as soon as the review screen renders
     // during the confirm-wait phase — not a resend, so the resend cap does
@@ -64,7 +69,7 @@ describe("decideAskDriveStep — kind='review'", () => {
   });
 });
 
-describe("decideAskDriveStep — kind='question'", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("decideAskDriveStep — kind='question'", () => {
   test("confirmSent=false (mid-drive, still navigating the tab bar) → 'wait'", () => {
     expect(decideAskDriveStep("question", false, 0)).toBe("wait");
   });
@@ -79,7 +84,7 @@ describe("decideAskDriveStep — kind='question'", () => {
   });
 });
 
-test("decideAskDriveStep — exhaustive table over kind × confirmSent × resends", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("decideAskDriveStep — exhaustive table over kind × confirmSent × resends", () => {
   // Belt-and-suspenders: walk the full grid so a regression in any single
   // combination names itself instead of hiding behind the grouped cases
   // above. Mirrors the table in the plan doc (docs/plans/fix-ask-submit-
@@ -110,7 +115,7 @@ test("decideAskDriveStep — exhaustive table over kind × confirmSent × resend
 // paneShowsTypedAnswer — pure echo check for a typed custom answer.
 // ────────────────────────────────────────────────────────────────────────────
 
-describe("paneShowsTypedAnswer", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("paneShowsTypedAnswer", () => {
   test("true for a single-select echo on the cursor row", () => {
     expect(paneShowsTypedAnswer("Question?\n  1. red\n❯ 4. purple\n", "purple")).toBe(true);
   });
@@ -186,7 +191,7 @@ describe("paneShowsTypedAnswer", () => {
   });
 });
 
-describe("paneFocusedRowIsEmptyType", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("paneFocusedRowIsEmptyType", () => {
   test("true for an empty Type row focused (single-select, multi-select, either cursor glyph)", () => {
     expect(paneFocusedRowIsEmptyType("  3. green\n❯ 4. Type something.\n  5. Chat about this\n")).toBe(true);
     expect(paneFocusedRowIsEmptyType("  3. [ ] green\n❯ 4. [ ] Type something\n     Next\n")).toBe(true);
@@ -203,7 +208,7 @@ describe("paneFocusedRowIsEmptyType", () => {
   });
 });
 
-describe("escapeTypedTrailingSemicolon", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("escapeTypedTrailingSemicolon", () => {
   test("escapes only a trailing `;` as `\\;`", () => {
     expect(escapeTypedTrailingSemicolon("done;")).toBe("done\\;");
     expect(escapeTypedTrailingSemicolon(";")).toBe("\\;");
@@ -320,7 +325,7 @@ const TYPED_STEPS: DriveStep[] = ["Down", "Down", "Down", { type: "text", text: 
 
 const TYPE_ROW_PANE = "Pick a colour\n  1. red\n  2. blue\n  3. green\n❯ 4. Type something.\n  5. Chat about this\n\nEnter to select · Esc to cancel\n";
 
-describe("driveAskAnswers — typed text step over a recorded fake tmux", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("driveAskAnswers — typed text step over a recorded fake tmux", () => {
   test("sends the text as ONE `send-keys -l -- <text>` argv, in order, and returns true", async () => {
     const fake = makeFakeTmux({
       emptyPaneOnEnter: true,
@@ -441,7 +446,7 @@ describe("driveAskAnswers — typed text step over a recorded fake tmux", () => 
 // finding: a 30 ms Down+Enter pair was accepted by tmux but ignored by claude).
 // ────────────────────────────────────────────────────────────────────────────
 
-describe("confirmStartupDialog — live-read key drive over a recorded fake tmux", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("confirmStartupDialog — live-read key drive over a recorded fake tmux", () => {
   // The unnumbered 2.1.284+ workspace-trust dialog: cursor starts on "No, exit".
   const trustPane = (cursorOnYes: boolean) =>
     "Quick safety check: Is this a project you created or one you trust?\n\n"
@@ -630,7 +635,7 @@ const CLEAN_REPL = `\n${RULE}\n❯ \n${RULE}\n${IDLE_STATUS_BAR}\n`;
 const DIRTY_REPL = readFileSync(path.join(import.meta.dir, "fixtures/askuserquestion/v284_typed_single.txt"), "utf8");
 const MODAL_PANE = TYPE_ROW_PANE;
 
-describe("dismissAskModalForMessage — over a scripted fake tmux", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("dismissAskModalForMessage — over a scripted fake tmux", () => {
   test("fixture sanity: the recorded declined-modal pane has draft text in the composer; the clean one does not", () => {
     expect(__forTest.paneShowsComposerText(DIRTY_REPL)).toBe(true);
     expect(__forTest.paneShowsComposerText(CLEAN_REPL)).toBe(false);

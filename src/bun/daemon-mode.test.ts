@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -9,7 +14,7 @@ import {
   resolveIdleTimeoutMs,
 } from "./daemon-mode.ts";
 
-describe("launchedBy", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("launchedBy", () => {
   test("login-item only for the exact marker value", () => {
     expect(launchedBy({ AGETOR_LAUNCHED_BY: "login-item" })).toBe("login-item");
   });
@@ -35,7 +40,7 @@ describe("launchedBy", () => {
   });
 });
 
-describe("resolveIdleTimeoutMs", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveIdleTimeoutMs", () => {
   test("unset on the CLI path keeps the 5-minute default", () => {
     expect(resolveIdleTimeoutMs({})).toBe(300_000);
     expect(resolveIdleTimeoutMs({ AGETOR_LAUNCHED_BY: "cli" })).toBe(300_000);
@@ -84,7 +89,7 @@ describe("resolveIdleTimeoutMs", () => {
   });
 });
 
-describe("constants the supervisor and core agree on", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("constants the supervisor and core agree on", () => {
   test("exit codes are distinct and non-zero", () => {
     expect(CORE_EXIT_PARK).toBe(76);
     expect(SUPERVISOR_EXIT_BUNDLE_CHANGED).toBe(75);
@@ -146,7 +151,7 @@ function findImportChain(
 const BUN_DIR = import.meta.dir;
 const isDb = (f: string) => path.basename(f) === "db.ts";
 
-describe("import graph", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("import graph", () => {
   test("the scanner finds a transitive path to a forbidden file (positive control)", () => {
     const files: Record<string, string> = {
       "/x/a.ts": `import { b } from "./b.ts";\nimport fs from "node:fs";`,

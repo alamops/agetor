@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS1: a core that dies mid-session and a new one that takes over the same data dir (docs/architecture/remote-gateway.md "Handoff"): the phone
 // re-handshakes on its own and resumes each task stream from its cursor with no duplicate events. `kill -9`, not a clean stop: nothing runs.
 import { Database } from "bun:sqlite";
@@ -30,7 +35,7 @@ function addEvents(core: CoreHandle, taskId: string, runId: string, from: number
   }
 }
 
-describe("handoff", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("handoff", () => {
   test("kill -9 core A mid-session, start core B on the same data dir: the phone re-handshakes and resumes from its cursor with no duplicates", async () => {
     const a = await startCore({ devices: [{ name: "Ana", level: "observe" }] });
     cores.push(a);

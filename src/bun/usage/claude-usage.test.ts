@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
@@ -20,7 +25,7 @@ function parse(json: unknown) {
   return parseClaudeUsage(json, HARNESS_ID, KIND, SOURCE, FETCHED_AT_MS);
 }
 
-describe("parseClaudeUsage — scalar shape", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — scalar shape", () => {
   test("maps all five scalar fields with correct percent, resetsAtMs, and scope", () => {
     const json = {
       five_hour: { utilization: 0.28, resets_at: "2026-08-12T17:00:00Z" },
@@ -65,7 +70,7 @@ describe("parseClaudeUsage — scalar shape", () => {
   });
 });
 
-describe("parseClaudeUsage — extra_usage", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — extra_usage", () => {
   test("is_enabled:true produces a credit/extra meter", () => {
     const meters = parse({
       extra_usage: { is_enabled: true, utilization: 0.42, resets_at: "2026-09-01T00:00:00Z" },
@@ -96,7 +101,7 @@ describe("parseClaudeUsage — extra_usage", () => {
   });
 });
 
-describe("parseClaudeUsage — limits[] shape supersedes scalar fields", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — limits[] shape supersedes scalar fields", () => {
   test("limits[] alone maps to meters with derived id/label/scope", () => {
     const meters = parse({
       limits: [
@@ -176,7 +181,7 @@ describe("parseClaudeUsage — limits[] shape supersedes scalar fields", () => {
   });
 });
 
-describe("parseClaudeUsage — defensive handling", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseClaudeUsage — defensive handling", () => {
   test("null input returns []", () => {
     expect(parse(null)).toEqual([]);
   });
@@ -223,7 +228,7 @@ describe("parseClaudeUsage — defensive handling", () => {
   });
 });
 
-describe("fetchClaudeQuota — agent-writable .claude.json", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("fetchClaudeQuota — agent-writable .claude.json", () => {
   // An alias harness with no `.credentials.json` never reaches the network,
   // so the quota comes from the `.claude.json` cache alone.
   const alias = (home: string): Harness => ({

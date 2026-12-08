@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, test, expect } from "bun:test";
 import { mkdtempSync, existsSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,7 +46,7 @@ async function makeRepo(name: string): Promise<string> {
   return repo;
 }
 
-test("a two-repository create keeps both repositories and materializes one worktree each", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a two-repository create keeps both repositories and materializes one worktree each", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { WORKTREES_DIR } = await import("./worktree.ts");

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Harness-stack fix round, Phase 6 group TT-D (docs/plans/harness-stacks-fix-round.md
 // §1 SC1-SC5/SC8/SC9, §3 D1-D6/D12, §4 findings 1-5 and 22a/b, §7a): the
 // orchestrator regressions, driven through the fake Claude/Codex drivers.
@@ -174,7 +179,7 @@ const limitChunk = (extra: Record<string, unknown> = {}) =>
 // Finding 1 (SC1, D1): a limit that lands while the swap/boot claim is held
 // ---------------------------------------------------------------------------
 
-describe("finding 1: a successor limit while a claim is held is deferred, then settled", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 1: a successor limit while a claim is held is deferred, then settled", () => {
   /** Hold the task's teardown queue open: the held-follow-up delivery awaits it
    *  (`pendingTeardown`), so the swap window stays open for as long as the gate. */
   function openGate(task: Task): () => void {
@@ -422,7 +427,7 @@ describe("finding 1: a successor limit while a claim is held is deferred, then s
 // settled once, by its deferred settlement, not blocked first
 // ---------------------------------------------------------------------------
 
-describe("S8: a live successor's deferred limit during the boot swap claim", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("S8: a live successor's deferred limit during the boot swap claim", () => {
   test("is swapped once on release, never blocked by the boot reconcile first", async () => {
     // The task the review is about: its successor (on B) is live after the
     // restart, and the persisted swap (A -> B) is still in its state.
@@ -510,7 +515,7 @@ describe("S8: a live successor's deferred limit during the boot swap claim", () 
 // Finding 2 (SC2, D2): a core killed mid-transfer resumes the swap at boot
 // ---------------------------------------------------------------------------
 
-describe("finding 2: a crash mid-swap resumes instead of orphaning", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 2: a crash mid-swap resumes instead of orphaning", () => {
   test("old run still running: no orphaned event, no step settle, the swap resumes", async () => {
     const a = alias("f2-a");
     const b = alias("f2-b");
@@ -585,7 +590,7 @@ describe("finding 2: a crash mid-swap resumes instead of orphaning", () => {
 // Finding 3 (SC3, D3): Codex queued follow-ups reach the tray on every ending
 // ---------------------------------------------------------------------------
 
-describe("finding 3: Codex queued follow-ups are stashed on every ending without a successor", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 3: Codex queued follow-ups are stashed on every ending without a successor", () => {
   const CODEX_ENV = { AGETOR_CODEX_DRIVER: "fake", AGETOR_CODEX_BIN: "/bin/echo", AGETOR_FAKE_CODEX_RESOLVE_DELAY_MS: "400" };
 
   async function codexStack(prefix: string) {
@@ -727,7 +732,7 @@ describe("finding 3: Codex queued follow-ups are stashed on every ending without
 // Finding 4 (SC3, D3) and review M1/S6: clean-retry follow-ups
 // ---------------------------------------------------------------------------
 
-describe("finding 4: clean-retry follow-ups survive every ending of the retry", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 4: clean-retry follow-ups survive every ending of the retry", () => {
   /** A task blocked on an armed clean retry of `original` (rows P and F1). */
   async function armedCleanRetry(prefix: string) {
     const a = alias(`${prefix}-a`);
@@ -874,7 +879,7 @@ describe("finding 4: clean-retry follow-ups survive every ending of the retry", 
 // Finding 5 (SC4, D4): a success clears only the cooldown it could have seen
 // ---------------------------------------------------------------------------
 
-describe("finding 5: cooldown clears are conditional", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 5: cooldown clears are conditional", () => {
   test("a success that started before another task's limit leaves that cooldown alone", async () => {
     const a = alias("f5-a");
     const b = alias("f5-b");
@@ -1018,7 +1023,7 @@ describe("finding 5: cooldown clears are conditional", () => {
 // SC8 (D6): exactly one history row per move and per blocked outcome
 // ---------------------------------------------------------------------------
 
-describe("swap history: one row per move, per trigger", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("swap history: one row per move, per trigger", () => {
   test("limit: one row with the limit's reason, source and both account ids", async () => {
     const a = alias("h-limit-a");
     const b = alias("h-limit-b");
@@ -1169,7 +1174,7 @@ describe("swap history: one row per move, per trigger", () => {
 // 22a/22b and the cooldown clear (D13, Phase 5 decisions)
 // ---------------------------------------------------------------------------
 
-describe("a 1-member stack is inert at Run (22a)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a 1-member stack is inert at Run (22a)", () => {
   test("Run takes the normal pre-flight and clears a stale retry and its timer", async () => {
     const a = alias("inert-a");
     const b = alias("inert-b");
@@ -1198,7 +1203,7 @@ describe("a 1-member stack is inert at Run (22a)", () => {
   }, 20_000);
 });
 
-describe("rearmRetriesAfterCooldownClear: only limit-blocked, waiting tasks; no attempt spent (22b companion)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("rearmRetriesAfterCooldownClear: only limit-blocked, waiting tasks; no attempt spent (22b companion)", () => {
   test("skips in-flight, no-usable-member, capped, archived and other-stack tasks; keeps the attempt count", async () => {
     const a = alias("rearm2-a");
     const b = alias("rearm2-b");
@@ -1241,7 +1246,7 @@ describe("rearmRetriesAfterCooldownClear: only limit-blocked, waiting tasks; no 
   });
 });
 
-describe("cancelHarnessRetryForTask with a live in-flight retry (22b)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cancelHarnessRetryForTask with a live in-flight retry (22b)", () => {
   test("clears the loop marker only: no status line, no stash, the live successor keeps its follow-ups", async () => {
     const a = alias("cancel-live-a");
     const b = alias("cancel-live-b");
@@ -1287,7 +1292,7 @@ describe("cancelHarnessRetryForTask with a live in-flight retry (22b)", () => {
   });
 });
 
-describe("boot sweeps orphaned handoff copies (migration 088)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot sweeps orphaned handoff copies (migration 088)", () => {
   test("reconcileOrphans removes an orphaned copy and its record", async () => {
     const { existsSync, mkdirSync, writeFileSync } = await import("node:fs");
     const id = alias("boot-orphan");

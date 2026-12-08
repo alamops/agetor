@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -76,7 +81,7 @@ beforeAll(() => {
 
 const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
 
-describe("probePaths classification", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("probePaths classification", () => {
   const cases: Array<[string, () => string, ProbeKind]> = [
     ["directory", () => fx.dir, "dir"],
     ["regular file", () => fx.file, "file"],
@@ -161,7 +166,7 @@ describe("probePaths classification", () => {
   });
 });
 
-describe("gateCallerPath", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("gateCallerPath", () => {
   test("app caller is never refused", async () => {
     expect(await gateCallerPath(fx.dir, "app", "exists")).toBeNull();
     expect(await gateCallerPath(fx.missing, "app", "nearest-ancestor")).toBeNull();
@@ -235,7 +240,7 @@ function walkFiles(tree: ProjectTree, rels: readonly string[]): Map<string, stri
   return out;
 }
 
-describe("callerProjectTree", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("callerProjectTree", () => {
   const root = path.join(scratch, "proj");
   const longName = "L".repeat(110);
 
@@ -477,7 +482,7 @@ describe.skipIf(process.platform !== "darwin")("disclaimed children", () => {
 
 // ---- runChildCapped -------------------------------------------------------
 
-describe("runChildCapped", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("runChildCapped", () => {
   test("reads a child's stdout to the end", async () => {
     const r = await runChildCapped(["/bin/echo", "hello"], { maxBytes: 1024, timeoutMs: 5_000 });
     expect(Buffer.from(r.bytes).toString("utf8")).toBe("hello\n");
@@ -519,7 +524,7 @@ describe("runChildCapped", () => {
   });
 });
 
-describe("completeNulNames", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("completeNulNames", () => {
   const bytes = (s: string) => new TextEncoder().encode(s);
   test("keeps every NUL-terminated name and drops a cut final one", () => {
     expect(completeNulNames(bytes("a\0b\0"))).toEqual(["a", "b"]);

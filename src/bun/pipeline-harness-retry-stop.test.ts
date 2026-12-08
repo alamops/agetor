@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // A pipeline step waiting on a harness-stack all-exhausted retry has no live
 // run, but work is still scheduled. The pipeline Stop must find it (not 409)
 // and cancel the timer; otherwise the retry fires after the user asked for
@@ -82,7 +87,7 @@ function account(label: string): string {
   return id;
 }
 
-describe("pipeline Stop and a pending harness-stack retry", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline Stop and a pending harness-stack retry", () => {
   test("cancels the armed retry instead of 409ing, and the run reads cancelled", async () => {
     const a = account("a");
     const b = account("b");

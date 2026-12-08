@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Route-level tests for pipelines (docs/plans/pipelines.md §3/T4): the
 // `/pipelines*` CRUD routes, `POST /tasks`'s `pipelineId` binding, `GET
 // /tasks/:id/pipeline`, the three run-control routes
@@ -222,7 +227,7 @@ async function waitForPipelineSettled(taskId: string, attempts = 100, intervalMs
 // GET /pipelines — empty + list
 // ---------------------------------------------------------------------------
 
-test("GET /pipelines on an empty table returns []", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /pipelines on an empty table returns []", async () => {
   const res = await call("/pipelines");
   expect(res.status).toBe(200);
   expect(await res.json()).toEqual([]);
@@ -232,7 +237,7 @@ test("GET /pipelines on an empty table returns []", async () => {
 // POST /pipelines — happy path + exact shape
 // ---------------------------------------------------------------------------
 
-test("POST /pipelines happy path creates and returns the pipeline with the exact shape", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines happy path creates and returns the pipeline with the exact shape", async () => {
   const graph = oneStepGraph(null);
   const res = await call("/pipelines", {
     method: "POST",
@@ -254,7 +259,7 @@ test("POST /pipelines happy path creates and returns the pipeline with the exact
   expect(list).toEqual([created]);
 });
 
-test("POST /pipelines defaults description to '' and maxSteps to the default when omitted", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines defaults description to '' and maxSteps to the default when omitted", async () => {
   const res = await call("/pipelines", {
     method: "POST",
     body: JSON.stringify({ name: "Minimal", graph: oneStepGraph(null) }),
@@ -280,7 +285,7 @@ test.each([
   expect(parsed.error).toBeTruthy();
 });
 
-test("POST /pipelines with a missing name → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines with a missing name → 400", async () => {
   const res = await call("/pipelines", {
     method: "POST",
     body: JSON.stringify({ graph: oneStepGraph(null) }),
@@ -289,7 +294,7 @@ test("POST /pipelines with a missing name → 400", async () => {
   expect((await res.json()).error).toBeTruthy();
 });
 
-test("POST /pipelines with a name over the limit → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines with a name over the limit → 400", async () => {
   const res = await call("/pipelines", {
     method: "POST",
     body: JSON.stringify({ name: "x".repeat(PIPELINE_LIMITS.name + 1), graph: oneStepGraph(null) }),
@@ -298,7 +303,7 @@ test("POST /pipelines with a name over the limit → 400", async () => {
   expect((await res.json()).error).toContain(String(PIPELINE_LIMITS.name));
 });
 
-test("POST /pipelines with a description over the limit → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines with a description over the limit → 400", async () => {
   const res = await call("/pipelines", {
     method: "POST",
     body: JSON.stringify({
@@ -311,13 +316,13 @@ test("POST /pipelines with a description over the limit → 400", async () => {
   expect((await res.json()).error).toContain("description");
 });
 
-test("POST /pipelines with a missing graph → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines with a missing graph → 400", async () => {
   const res = await call("/pipelines", { method: "POST", body: JSON.stringify({ name: "No Graph" }) });
   expect(res.status).toBe(400);
   expect((await res.json()).error).toBeTruthy();
 });
 
-test("POST /pipelines with a graph containing a dangling edge → 400 (parser's own message)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines with a graph containing a dangling edge → 400 (parser's own message)", async () => {
   const res = await call("/pipelines", {
     method: "POST",
     body: JSON.stringify({ name: "Dangling", graph: danglingEdgeGraph() }),
@@ -326,7 +331,7 @@ test("POST /pipelines with a graph containing a dangling edge → 400 (parser's 
   expect((await res.json()).error).toContain("unknown step");
 });
 
-test("POST /pipelines with a graph containing duplicate (case-insensitive) step names → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines with a graph containing duplicate (case-insensitive) step names → 400", async () => {
   const res = await call("/pipelines", {
     method: "POST",
     body: JSON.stringify({ name: "Dup Names", graph: duplicateNameGraph() }),
@@ -354,7 +359,7 @@ test.each([
 // 409 duplicate name — POST and PATCH
 // ---------------------------------------------------------------------------
 
-test("POST /pipelines with a duplicate name → 409", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines with a duplicate name → 409", async () => {
   await createPipeline(null, { name: "Dup" });
   const res = await call("/pipelines", {
     method: "POST",
@@ -364,7 +369,7 @@ test("POST /pipelines with a duplicate name → 409", async () => {
   expect((await res.json()).error).toBeTruthy();
 });
 
-test("PATCH /pipelines/:id with a name colliding with another pipeline → 409", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /pipelines/:id with a name colliding with another pipeline → 409", async () => {
   await createPipeline(null, { name: "Taken" });
   const other = await createPipeline(null, { name: "Other" });
   const res = await call(`/pipelines/${other.id}`, {
@@ -381,13 +386,13 @@ test("PATCH /pipelines/:id with a name colliding with another pipeline → 409",
 // GET/PATCH/DELETE /pipelines/:id — 404s
 // ---------------------------------------------------------------------------
 
-test("GET /pipelines/:id on an unknown id → 404", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /pipelines/:id on an unknown id → 404", async () => {
   const res = await call("/pipelines/does-not-exist");
   expect(res.status).toBe(404);
   expect((await res.json()).error).toBeTruthy();
 });
 
-test("PATCH /pipelines/:id on an unknown id → 404", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /pipelines/:id on an unknown id → 404", async () => {
   const res = await call("/pipelines/does-not-exist", {
     method: "PATCH",
     body: JSON.stringify({ name: "x" }),
@@ -396,7 +401,7 @@ test("PATCH /pipelines/:id on an unknown id → 404", async () => {
   expect((await res.json()).error).toBeTruthy();
 });
 
-test("DELETE /pipelines/:id on an unknown id → 404", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /pipelines/:id on an unknown id → 404", async () => {
   const res = await call("/pipelines/does-not-exist", { method: "DELETE" });
   expect(res.status).toBe(404);
   expect((await res.json()).error).toBeTruthy();
@@ -406,7 +411,7 @@ test("DELETE /pipelines/:id on an unknown id → 404", async () => {
 // PATCH /pipelines/:id — partial update + 400 matrix
 // ---------------------------------------------------------------------------
 
-test("PATCH /pipelines/:id updates only the provided fields", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /pipelines/:id updates only the provided fields", async () => {
   const created = await createPipeline(null, { name: "Before", description: "d1" });
   const res = await call(`/pipelines/${created.id}`, {
     method: "PATCH",
@@ -419,7 +424,7 @@ test("PATCH /pipelines/:id updates only the provided fields", async () => {
   expect(updated.graph).toEqual(created.graph); // untouched
 });
 
-test("PATCH /pipelines/:id with a graph containing a dangling edge → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /pipelines/:id with a graph containing a dangling edge → 400", async () => {
   const created = await createPipeline(null);
   const res = await call(`/pipelines/${created.id}`, {
     method: "PATCH",
@@ -428,7 +433,7 @@ test("PATCH /pipelines/:id with a graph containing a dangling edge → 400", asy
   expect(res.status).toBe(400);
 });
 
-test("PATCH /pipelines/:id with an invalid maxSteps → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /pipelines/:id with an invalid maxSteps → 400", async () => {
   const created = await createPipeline(null);
   const res = await call(`/pipelines/${created.id}`, {
     method: "PATCH",
@@ -441,7 +446,7 @@ test("PATCH /pipelines/:id with an invalid maxSteps → 400", async () => {
 // DELETE /pipelines/:id — never blocked, even with a bound task
 // ---------------------------------------------------------------------------
 
-test("DELETE /pipelines/:id succeeds even when a task is bound to it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /pipelines/:id succeeds even when a task is bound to it", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -459,7 +464,7 @@ test("DELETE /pipelines/:id succeeds even when a task is bound to it", async () 
 // taskCount
 // ---------------------------------------------------------------------------
 
-test("GET /pipelines list and GET /pipelines/:id carry taskCount: 0 for a fresh pipeline", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /pipelines list and GET /pipelines/:id carry taskCount: 0 for a fresh pipeline", async () => {
   await createPipeline(null, { name: "Fresh" });
   const list = (await (await call("/pipelines")).json()) as Pipeline[];
   expect(list).toHaveLength(1);
@@ -469,7 +474,7 @@ test("GET /pipelines list and GET /pipelines/:id carry taskCount: 0 for a fresh 
   expect(fetched.taskCount).toBe(0);
 });
 
-test("taskCount goes to 1 after POST /tasks with pipelineId, and back to 0 after the task is deleted", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("taskCount goes to 1 after POST /tasks with pipelineId, and back to 0 after the task is deleted", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
 
@@ -493,7 +498,7 @@ test("taskCount goes to 1 after POST /tasks with pipelineId, and back to 0 after
 // POST /tasks with pipelineId — create the parent + wire shape validation
 // ---------------------------------------------------------------------------
 
-test("POST /tasks with pipelineId creates a parent task bound to the pipeline with an idle run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks with pipelineId creates a parent task bound to the pipeline with an idle run", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
 
@@ -506,24 +511,24 @@ test("POST /tasks with pipelineId creates a parent task bound to the pipeline wi
   expect(task.pipelineRun?.pipelineId).toBe(pipeline.id);
 });
 
-test("POST /tasks with an unknown pipelineId → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks with an unknown pipelineId → 400", async () => {
   const res = await createTaskRaw({ pipelineId: "does-not-exist" });
   expect(res.status).toBe(400);
   expect((await res.json()).error).toBeTruthy();
 });
 
-test("POST /tasks with a non-string pipelineId → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks with a non-string pipelineId → 400", async () => {
   const res = await createTaskRaw({ pipelineId: 123 });
   expect(res.status).toBe(400);
   expect((await res.json()).error).toContain("pipelineId");
 });
 
-test("POST /tasks with pipelineId: null → 200 with pipelineId null (same as omitting it)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks with pipelineId: null → 200 with pipelineId null (same as omitting it)", async () => {
   const task = await createTask({ pipelineId: null });
   expect(task.pipelineId ?? null).toBeNull();
 });
 
-test("POST /tasks with both pipelineId and agentProfileId → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks with both pipelineId and agentProfileId → 400", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const res = await createTaskRaw({ pipelineId: pipeline.id, agentProfileId: profile.id });
@@ -535,7 +540,7 @@ test("POST /tasks with both pipelineId and agentProfileId → 400", async () => 
 // GET /tasks/:id/pipeline
 // ---------------------------------------------------------------------------
 
-test("GET /tasks/:id/pipeline returns { task, steps } for a pipeline parent", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks/:id/pipeline returns { task, steps } for a pipeline parent", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -547,14 +552,14 @@ test("GET /tasks/:id/pipeline returns { task, steps } for a pipeline parent", as
   expect(data.steps).toEqual([]);
 });
 
-test("GET /tasks/:id/pipeline on a plain (non-pipeline) task → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks/:id/pipeline on a plain (non-pipeline) task → 400", async () => {
   const task = await createTask();
   const res = await call(`/tasks/${task.id}/pipeline`);
   expect(res.status).toBe(400);
   expect((await res.json()).error).toContain("not a pipeline task");
 });
 
-test("GET /tasks/:id/pipeline on an unknown task → 404", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks/:id/pipeline on an unknown task → 404", async () => {
   const res = await call("/tasks/does-not-exist/pipeline");
   expect(res.status).toBe(404);
 });
@@ -564,7 +569,7 @@ test("GET /tasks/:id/pipeline on an unknown task → 404", async () => {
 // delete/archive/column-PATCH guards on its step task(s).
 // ---------------------------------------------------------------------------
 
-test("step tasks: DELETE and archive are 409, column PATCH is 409, other-field PATCH is 200", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("step tasks: DELETE and archive are 409, column PATCH is 409, other-field PATCH is 200", async () => {
   // The fake claude driver resolves near-instantly, but this test also
   // waits for the run to fully settle (waitForPipelineSettled) so the
   // NEXT test's beforeEach truncation can't race an in-flight event
@@ -613,7 +618,7 @@ test("step tasks: DELETE and archive are 409, column PATCH is 409, other-field P
 // Pipeline fields are server-managed: not in ALLOWED_PATCH_FIELDS
 // ---------------------------------------------------------------------------
 
-test("PATCH /tasks/:id silently ignores pipelineId/pipelineRun/pipelineParentId/pipelineStepId and the helper fields", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id silently ignores pipelineId/pipelineRun/pipelineParentId/pipelineStepId and the helper fields", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -645,7 +650,7 @@ test("PATCH /tasks/:id silently ignores pipelineId/pipelineRun/pipelineParentId/
 // Advance / retry / cancel — status codes
 // ---------------------------------------------------------------------------
 
-test("POST /tasks/:id/pipeline/advance on an idle (never-started) pipeline → 409", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/advance on an idle (never-started) pipeline → 409", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -657,7 +662,7 @@ test("POST /tasks/:id/pipeline/advance on an idle (never-started) pipeline → 4
   expect(res.status).toBe(409);
 });
 
-test("POST /tasks/:id/pipeline/retry on an idle (never-started) pipeline → 409", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/retry on an idle (never-started) pipeline → 409", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -666,7 +671,7 @@ test("POST /tasks/:id/pipeline/retry on an idle (never-started) pipeline → 409
   expect(res.status).toBe(409);
 });
 
-test("POST /tasks/:id/pipeline/cancel on an idle (never-started) pipeline → 409", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/cancel on an idle (never-started) pipeline → 409", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -675,7 +680,7 @@ test("POST /tasks/:id/pipeline/cancel on an idle (never-started) pipeline → 40
   expect(res.status).toBe(409);
 });
 
-test("POST /tasks/:id/pipeline/advance on an unknown task → 404", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/advance on an unknown task → 404", async () => {
   const res = await call("/tasks/does-not-exist/pipeline/advance", {
     method: "POST",
     body: JSON.stringify({ nextStepIds: null }),
@@ -683,17 +688,17 @@ test("POST /tasks/:id/pipeline/advance on an unknown task → 404", async () => 
   expect(res.status).toBe(404);
 });
 
-test("POST /tasks/:id/pipeline/retry on an unknown task → 404", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/retry on an unknown task → 404", async () => {
   const res = await call("/tasks/does-not-exist/pipeline/retry", { method: "POST", body: JSON.stringify({}) });
   expect(res.status).toBe(404);
 });
 
-test("POST /tasks/:id/pipeline/cancel on an unknown task → 404", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/cancel on an unknown task → 404", async () => {
   const res = await call("/tasks/does-not-exist/pipeline/cancel", { method: "POST" });
   expect(res.status).toBe(404);
 });
 
-test("POST /tasks/:id/pipeline/advance with a missing nextStepIds → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/advance with a missing nextStepIds → 400", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -702,7 +707,7 @@ test("POST /tasks/:id/pipeline/advance with a missing nextStepIds → 400", asyn
   expect(res.status).toBe(400);
 });
 
-test("POST /tasks/:id/pipeline/advance with a non-array, non-null nextStepIds → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/advance with a non-array, non-null nextStepIds → 400", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -714,7 +719,7 @@ test("POST /tasks/:id/pipeline/advance with a non-array, non-null nextStepIds �
   expect(res.status).toBe(400);
 });
 
-test("POST /tasks/:id/pipeline/advance with a non-string entry in nextStepIds → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/advance with a non-string entry in nextStepIds → 400", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -726,7 +731,7 @@ test("POST /tasks/:id/pipeline/advance with a non-string entry in nextStepIds �
   expect(res.status).toBe(400);
 });
 
-test("POST /tasks/:id/pipeline/advance with a non-object handoff → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/advance with a non-object handoff → 400", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -738,7 +743,7 @@ test("POST /tasks/:id/pipeline/advance with a non-object handoff → 400", async
   expect(res.status).toBe(400);
 });
 
-test("POST /tasks/:id/pipeline/advance with a non-string fromTaskId → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/advance with a non-string fromTaskId → 400", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -750,7 +755,7 @@ test("POST /tasks/:id/pipeline/advance with a non-string fromTaskId → 400", as
   expect(res.status).toBe(400);
 });
 
-test("POST /tasks/:id/pipeline/advance with a non-object JSON body → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/advance with a non-object JSON body → 400", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -759,7 +764,7 @@ test("POST /tasks/:id/pipeline/advance with a non-object JSON body → 400", asy
   expect(res.status).toBe(400);
 });
 
-test("POST /tasks/:id/pipeline/retry with a non-string taskId → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/retry with a non-string taskId → 400", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -771,7 +776,7 @@ test("POST /tasks/:id/pipeline/retry with a non-string taskId → 400", async ()
   expect(res.status).toBe(400);
 });
 
-test("POST /tasks/:id/pipeline/retry with an empty-string taskId → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/retry with an empty-string taskId → 400", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -784,7 +789,7 @@ test("POST /tasks/:id/pipeline/retry with an empty-string taskId → 400", async
   expect(((await res.json()) as { error: string }).error).toBe("taskId must be a non-empty string");
 });
 
-test("POST /tasks/:id/pipeline/retry with no body at all → treated as {} (not a 400)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/retry with no body at all → treated as {} (not a 400)", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -800,19 +805,19 @@ test("POST /tasks/:id/pipeline/retry with no body at all → treated as {} (not 
 // restart-after-done round trip.
 // ---------------------------------------------------------------------------
 
-test("POST /tasks/:id/pipeline/restart on an unknown task → 404", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/restart on an unknown task → 404", async () => {
   const res = await call("/tasks/does-not-exist/pipeline/restart", { method: "POST" });
   expect(res.status).toBe(404);
 });
 
-test("POST /tasks/:id/pipeline/restart on a plain (non-pipeline) task → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/restart on a plain (non-pipeline) task → 400", async () => {
   const task = await createTask();
   const res = await call(`/tasks/${task.id}/pipeline/restart`, { method: "POST" });
   expect(res.status).toBe(400);
   expect((await res.json()).error).toContain("not a pipeline task");
 });
 
-test("POST /tasks/:id/pipeline/restart on an already-running pipeline → 409", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/restart on an already-running pipeline → 409", async () => {
   const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
   // Widen the window between "turn started" and "turn resolved" so the
   // restart call below reliably lands while the run is still genuinely
@@ -837,7 +842,7 @@ test("POST /tasks/:id/pipeline/restart on an already-running pipeline → 409", 
   }
 }, 20_000);
 
-test("POST /tasks/:id/pipeline/restart runs a finished (done) pipeline again from the top; plain start on it 400s", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/restart runs a finished (done) pipeline again from the top; plain start on it 400s", async () => {
   const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
   const profile = await createProfile();
   const graph = oneStepGraph(profile.id, { instructions: `Do it. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
@@ -871,7 +876,7 @@ test("POST /tasks/:id/pipeline/restart runs a finished (done) pipeline again fro
   expect(resettled.task.pipelineRun?.startedAt).not.toBe(firstStartedAt);
 }, 20_000);
 
-test("POST /tasks/:id/pipeline/restart on a blocked run also runs it again from the top (Major 3) — a plain start retries in place instead", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/restart on a blocked run also runs it again from the top (Major 3) — a plain start retries in place instead", async () => {
   const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
   const profile = await createProfile();
   // `:missing` emits prose with no `<handoff>` block at all, which the
@@ -922,7 +927,7 @@ test("POST /tasks/:id/pipeline/restart on a blocked run also runs it again from 
 // otherwise leave the row stuck forever.
 // ---------------------------------------------------------------------------
 
-test("DELETE /tasks/:id on an orphaned pipeline step (parent row gone) is allowed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /tasks/:id on an orphaned pipeline step (parent row gone) is allowed", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const parent = await createTask({ pipelineId: pipeline.id, workdir: WORKDIR, isolation: "none" });
@@ -946,7 +951,7 @@ test("DELETE /tasks/:id on an orphaned pipeline step (parent row gone) is allowe
   expect(getRes.status).toBe(404);
 }, 20_000);
 
-test("POST /tasks/:id/unarchive on a (non-orphaned) pipeline step → 409, same as archive", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/unarchive on a (non-orphaned) pipeline step → 409, same as archive", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const parent = await createTask({ pipelineId: pipeline.id, workdir: WORKDIR, isolation: "none" });
@@ -962,7 +967,7 @@ test("POST /tasks/:id/unarchive on a (non-orphaned) pipeline step → 409, same 
   expect(((await res.json()) as { error: string }).error).toBe("step task belongs to a pipeline — act on the pipeline task");
 }, 20_000);
 
-test("POST /tasks/:id/archive on an orphaned pipeline step (parent row gone) is allowed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/archive on an orphaned pipeline step (parent row gone) is allowed", async () => {
   const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
   const profile = await createProfile();
   const graph = oneStepGraph(profile.id, { instructions: `Do it. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
@@ -991,7 +996,7 @@ test("POST /tasks/:id/archive on an orphaned pipeline step (parent row gone) is 
 // counts, the same way the batched `tasks.list()` pass already does (D11).
 // ---------------------------------------------------------------------------
 
-test("GET /tasks/:id aggregates pipeline step pending-interaction counts onto the parent", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks/:id aggregates pipeline step pending-interaction counts onto the parent", async () => {
   const { registerTmuxPrompt } = await import("./interactions.ts");
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
@@ -1030,7 +1035,7 @@ test("GET /tasks/:id aggregates pipeline step pending-interaction counts onto th
 // Review-fix wave: H4 / M-S3 / M-S4 / M-R5 / L-S1 / L-S6 / L-S10 pins.
 // ---------------------------------------------------------------------------
 
-test("GET /tasks/:id/interactions/pending on a pipeline PARENT unions its step tasks' pending requests, and each request carries pipelineParentId (H4)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks/:id/interactions/pending on a pipeline PARENT unions its step tasks' pending requests, and each request carries pipelineParentId (H4)", async () => {
   const { registerTmuxPrompt, listPendingForTask } = await import("./interactions.ts");
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
@@ -1085,7 +1090,7 @@ test("GET /tasks/:id/interactions/pending on a pipeline PARENT unions its step t
   expect(viaPlain.map((r) => r.id)).toEqual([plainReq.id]);
 }, 20_000);
 
-test("GET /tasks ships a trimmed pipelineRun (no handoffs, no profile snapshots); GET /tasks/:id and /tasks/:id/pipeline ship the full state (M-S3)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks ships a trimmed pipelineRun (no handoffs, no profile snapshots); GET /tasks/:id and /tasks/:id/pipeline ship the full state (M-S3)", async () => {
   const { tasks } = await import("./db.ts");
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
@@ -1190,7 +1195,7 @@ test("GET /tasks ships a trimmed pipelineRun (no handoffs, no profile snapshots)
   expect(tasks.get(parent.id)!.pipelineRun!.history[0]!.handoff).toEqual(handoff);
 });
 
-test("PATCH /tasks/:id column on a pipeline PARENT → 409 when it differs; a same-value resend is a no-op 200 (M-S4)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id column on a pipeline PARENT → 409 when it differs; a same-value resend is a no-op 200 (M-S4)", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const parent = await createTask({ pipelineId: pipeline.id });
@@ -1212,7 +1217,7 @@ test("PATCH /tasks/:id column on a pipeline PARENT → 409 when it differs; a sa
   expect(((await plainMoved.json()) as Task).column).toBe("ready");
 });
 
-test("PATCH /tasks/:id column on a finished pipeline parent accepts Done and refuses every other column", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id column on a finished pipeline parent accepts Done and refuses every other column", async () => {
   const { tasks } = await import("./db.ts");
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
@@ -1261,7 +1266,7 @@ test("PATCH /tasks/:id column on a finished pipeline parent accepts Done and ref
   expect(((await (await call(`/tasks/${cancelled.id}`)).json()) as Task).column).toBe("ready");
 });
 
-test("POST /tasks/:id/start on a (non-orphaned) pipeline step task → 409 (M-R5)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/start on a (non-orphaned) pipeline step task → 409 (M-R5)", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const parent = await createTask({ pipelineId: pipeline.id, workdir: WORKDIR, isolation: "none" });
@@ -1281,7 +1286,7 @@ test("POST /tasks/:id/start on a (non-orphaned) pipeline step task → 409 (M-R5
   expect(after.length).toBe(before.length);
 }, 20_000);
 
-test("POST/PATCH /pipelines reject a name with control characters (L-S1)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST/PATCH /pipelines reject a name with control characters (L-S1)", async () => {
   for (const bad of ["Tab\tName", "New\nLine", "Bell\u0007", "Del\u007f"]) {
     const res = await call("/pipelines", {
       method: "POST",
@@ -1307,7 +1312,7 @@ test("POST/PATCH /pipelines reject a name with control characters (L-S1)", async
   expect((await badStep.json()).error).toContain("control characters");
 });
 
-test("POST/PATCH /pipelines refuse lone surrogates, and control characters in Agent references", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST/PATCH /pipelines refuse lone surrogates, and control characters in Agent references", async () => {
   const post = (body: Record<string, unknown>) =>
     call("/pipelines", { method: "POST", body: JSON.stringify({ graph: oneStepGraph(), ...body, name: body.name ?? "Lone" }) });
   const cases: [Record<string, unknown>, string][] = [
@@ -1337,7 +1342,7 @@ test("POST/PATCH /pipelines refuse lone surrogates, and control characters in Ag
   expect((await patched.json()).error).toBe("pipeline description must not contain a lone surrogate");
 });
 
-test("POST/PATCH /pipelines with a non-string description → 400 'description must be a string' (L-S6)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST/PATCH /pipelines with a non-string description → 400 'description must be a string' (L-S6)", async () => {
   const post = await call("/pipelines", {
     method: "POST",
     body: JSON.stringify({ name: "Desc", description: ["not", "a", "string"], graph: oneStepGraph() }),
@@ -1360,7 +1365,7 @@ test("POST/PATCH /pipelines with a non-string description → 400 'description m
   expect(nulled.status).toBe(400);
 });
 
-test("POST /pipelines maxSteps 0 / maxStepsMax+1 / 1.5 → 400, boundary values 1 and maxStepsMax → 201 (L-S10)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /pipelines maxSteps 0 / maxStepsMax+1 / 1.5 → 400, boundary values 1 and maxStepsMax → 201 (L-S10)", async () => {
   for (const bad of [0, PIPELINE_LIMITS.maxStepsMax + 1, 1.5, -1, "10"]) {
     const res = await call("/pipelines", {
       method: "POST",
@@ -1375,7 +1380,7 @@ test("POST /pipelines maxSteps 0 / maxStepsMax+1 / 1.5 → 400, boundary values 
   expect(max.maxSteps).toBe(PIPELINE_LIMITS.maxStepsMax);
 });
 
-test("every /pipelines* and /tasks/:id/pipeline* route is 401 without a bearer token (L-S10)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("every /pipelines* and /tasks/:id/pipeline* route is 401 without a bearer token (L-S10)", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -1403,7 +1408,7 @@ test("every /pipelines* and /tasks/:id/pipeline* route is 401 without a bearer t
   expect((await (await call(`/pipelines/${pipeline.id}`)).json()).id).toBe(pipeline.id);
 });
 
-test("POST /tasks/:id/pipeline/advance: an unknown nextStepIds entry → 400, an empty array is accepted by the route, fromTaskId '' → 400 (L-S10)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/advance: an unknown nextStepIds entry → 400, an empty array is accepted by the route, fromTaskId '' → 400 (L-S10)", async () => {
   const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
   const profile = await createProfile();
   const graph = oneStepGraph(profile.id, { instructions: `Do it. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:missing` });
@@ -1474,7 +1479,7 @@ async function waitForGate(taskId: string, attempts = 150, intervalMs = 50): Pro
   throw new Error(`timed out waiting for a human gate on ${taskId}`);
 }
 
-test("POST /tasks/:id/pipeline/review on an idle run → 409; unknown task → 404", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/review on an idle run → 409; unknown task → 404", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -1490,7 +1495,7 @@ test("POST /tasks/:id/pipeline/review on an idle run → 409; unknown task → 4
   expect(missing.status).toBe(404);
 });
 
-test("POST /tasks/:id/pipeline/review validates the body → 400", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/review validates the body → 400", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const task = await createTask({ pipelineId: pipeline.id });
@@ -1505,7 +1510,7 @@ test("POST /tasks/:id/pipeline/review validates the body → 400", async () => {
   expect((await post({ stepId: "h", seq: 1, decision: "accept", mode: "other" })).status).toBe(400);
 });
 
-test("GET /tasks trims a human gate's arrival handoff but keeps stepId/seq; the single fetch does not", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks trims a human gate's arrival handoff but keeps stepId/seq; the single fetch does not", async () => {
   const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
   const profile = await createProfile();
   const aId = randomUUID();
@@ -1541,7 +1546,7 @@ test("GET /tasks trims a human gate's arrival handoff but keeps stepId/seq; the 
   expect(data.task.pipelineRun!.humanSteps![0]!.arrivals[0]!.handoff).not.toBeNull();
 });
 
-test("POST /tasks/:id/pipeline/review accepts a real gate → 200 with the updated task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/pipeline/review accepts a real gate → 200 with the updated task", async () => {
   const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER } = await import("./agents.ts");
   const profile = await createProfile();
   const aId = randomUUID();
@@ -1579,7 +1584,7 @@ test("POST /tasks/:id/pipeline/review accepts a real gate → 200 with the updat
   expect(again.status).toBe(409);
 });
 
-test("GET /tasks/:id/pipeline lists the current run's archived helpers and leaves out a replaced run's", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET /tasks/:id/pipeline lists the current run's archived helpers and leaves out a replaced run's", async () => {
   const profile = await createProfile();
   const pipeline = await createPipeline(profile.id);
   const parent = await createTask({ pipelineId: pipeline.id });

@@ -13,6 +13,7 @@ import {
 import { StringDecoder } from "node:string_decoder";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
+import { buildCaptureTail } from "./capture-command.ts";
 import { resolveTmuxBin, tmuxSocketArgs, spawnTmuxNewSession, tmuxEnv } from "./tmux-resolution.ts";
 import { coreSpawn } from "./core-spawn.ts";
 import { openReadNoFollow, readTextNoFollow } from "./no-follow.ts";
@@ -602,13 +603,24 @@ async function launchTmux(
   const envArgs: string[] = [];
   if (process.env.PATH) envArgs.push("-e", `PATH=${process.env.PATH}`);
   for (const [k, v] of Object.entries(launch.env)) envArgs.push("-e", `${k}=${v}`);
+  const captureTail = buildCaptureTail(
+    {
+      argv,
+      stdinPath: opencodePromptPath(state.runId),
+      stdoutPath: opencodeLogPath(state.runId),
+      stderrPath: opencodeLogPath(state.runId),
+      appendStdout: true,
+      exitCodePath: opencodeExitPath(state.runId),
+    },
+    opencodeInnerScript(state.runId),
+  );
   const args = [
     ...tmuxSocketArgs(),
     "new-session", "-d", "-s", state.sessionName,
     "-x", "200", "-y", "50",
     "-c", launch.cwd,
     ...envArgs,
-    "--", "sh", "-c", opencodeInnerScript(state.runId), "sh", ...argv,
+    "--", ...captureTail,
   ];
   const res = await spawnTmuxNewSession(tmux, args);
   if (res.status === 0) return { ok: true };

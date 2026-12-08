@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { DIRS, REPO_E, REPO_F, setupBootDialogsHarness, until } from "./claude-tmux-boot-dialogs-test-util.ts";
 
@@ -15,7 +20,7 @@ const {
   __forTest,
 } = await setupBootDialogsHarness();
 
-describe("boot poller — resume consent window", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — resume consent window", () => {
   test("a --resume launch (session file already there) still auto-confirms the re-asked add-dir dialogs, without carding them", async () => {
     const b = await boot({ dialogs: [REPO_E, REPO_F] }, { autoTrustDirectories: DIRS, resume: true, withRun: true });
     try {
@@ -35,7 +40,7 @@ describe("boot poller — resume consent window", () => {
   }, 50_000);
 });
 
-describe("boot poller — resume window waits behind a pending card", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — resume window waits behind a pending card", () => {
   test("a card still awaiting the user past the boot timeout keeps the window open, so a later add-dir dialog is still auto-confirmed", async () => {
     // After a harness-stack account swap claude re-asks workspace trust on
     // resume; that dialog is carded and the user may take longer than the boot
@@ -64,7 +69,7 @@ describe("boot poller — resume window waits behind a pending card", () => {
   }, 40_000);
 });
 
-describe("boot poller — resume window never acts on a quoted dialog", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — resume window never acts on a quoted dialog", () => {
   test("a resumed pane whose transcript quotes the trust-folder and bypass dialogs above the idle composer gets no keys", async () => {
     // The old transcript of a resumed session can contain a pasted/quoted
     // consent dialog. The bypass / trust-folder matchers are not bottom
@@ -98,7 +103,7 @@ describe("boot poller — resume window never acts on a quoted dialog", () => {
   }, 30_000);
 });
 
-describe("boot poller — auto-confirm gives up and hands the dialog to a card", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot poller — auto-confirm gives up and hands the dialog to a card", () => {
   test("claude refusing every confirm: 4 attempts, one 'answer it in the terminal' line, then a card the user answers and the boot proceeds", async () => {
     const b = await boot({ dialogs: [REPO_E], refuseEnters: 99 }, { autoTrustDirectories: DIRS, withRun: true });
     const enters = () => b.tmux.keys().filter((k) => k.k === "Enter").length;
@@ -136,7 +141,7 @@ describe("boot poller — auto-confirm gives up and hands the dialog to a card",
   }, 70_000);
 });
 
-describe("boot timeout while a respawn is between its pre-kill and taking the session over", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot timeout while a respawn is between its pre-kill and taking the session over", () => {
   test("the expired boot kills nothing by the shared tmux name and leaves the entry alone", async () => {
     setBootTimeoutMs(800);
     const b = await boot({ dialogs: [{ kind: "raw", text: " Starting up…\n" }] });

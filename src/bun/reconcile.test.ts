@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -157,7 +162,7 @@ afterAll(async () => {
   }
 });
 
-test("reconcileOrphans marks running rows as orphaned and returns tasks to ready", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans marks running rows as orphaned and returns tasks to ready", async () => {
   const { db, tasks, runs } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
@@ -220,7 +225,7 @@ test("reconcileOrphans marks running rows as orphaned and returns tasks to ready
   expect(await reconcileOrphans()).toBe(0);
 });
 
-test("reattach pre-seed SQL: detects a prior api-error status row scoped to the run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reattach pre-seed SQL: detects a prior api-error status row scoped to the run", async () => {
   // Locks in the query shape used by `reconcileOrphans` to pre-seed
   // `handle.apiError` on reattach. A real reattach test would need a live
   // tmux session + JSONL — too heavy — so we exercise the SQL directly
@@ -303,7 +308,7 @@ test("reattach pre-seed SQL: detects a prior api-error status row scoped to the 
   expect(ask(cleanRunId)).toBe(0);
 });
 
-test("startTask honors cancel — exit handler records status 'cancelled'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask honors cancel — exit handler records status 'cancelled'", async () => {
   // Codex now hosts its turn in a real tmux session (codex-tmux.ts). Point the
   // codex bin at a `sleep 30` stub so the session stays alive until cancelled;
   // cancelRun → kill the session → the driver resolves `done` and the exit
@@ -404,7 +409,7 @@ test("startTask honors cancel — exit handler records status 'cancelled'", asyn
  * added.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("held-task boot pass: dead tmux session → subagent orphaned, task released to review", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: dead tmux session → subagent orphaned, task released to review", async () => {
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
@@ -431,7 +436,7 @@ test("held-task boot pass: dead tmux session → subagent orphaned, task release
   }
 });
 
-test("held-task boot pass: a task whose terminal run is still 'running' has its run orphaned by the first pass, then its dangling subagent row orphaned by the widened second pass", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: a task whose terminal run is still 'running' has its run orphaned by the first pass, then its dangling subagent row orphaned by the widened second pass", async () => {
   // This task LOOKS held-shaped (column='running', a `running` subagent
   // row) but its run hasn't actually finished, so `isHeldByBackgroundAgents`
   // is false and the FIRST pass (runs WHERE status='running') must own the
@@ -495,7 +500,7 @@ test("held-task boot pass: a task whose terminal run is still 'running' has its 
   }
 });
 
-test("held-task boot pass: succeeded run with no running subagents is left untouched in running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: succeeded run with no running subagents is left untouched in running", async () => {
   // Not held (no `running` subagent row) → `isHeldByBackgroundAgents` is
   // false → the pass's `if (!isHeldByBackgroundAgents(heldId)) continue;`
   // skips this task outright. Verified by reading orchestrator.ts, not
@@ -525,7 +530,7 @@ test("held-task boot pass: succeeded run with no running subagents is left untou
   expect(sub?.status).toBe("completed");
 });
 
-test("held-task boot pass: a non-claude task's stray running subagent row is orphaned and the card released", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: a non-claude task's stray running subagent row is orphaned and the card released", async () => {
   // Only claude's watcher can re-arm and settle a subagents row across a
   // restart. A row still `running` on a task of any other kind (here a
   // synthetic codex task — codex never writes these, but a harness switch
@@ -557,7 +562,7 @@ test("held-task boot pass: a non-claude task's stray running subagent row is orp
   expect(task?.column).toBe("review");
 });
 
-test("held-task boot pass: null claudeSessionId with a live tmux session is released, not stranded", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: null claudeSessionId with a live tmux session is released, not stranded", async () => {
   // No JSONL session id means there's no watch directory to derive, so a
   // live tmux session can't help re-arm a watcher — orchestrator.ts's
   // `if (!run?.claudeSessionId)` branch treats this exactly like a dead
@@ -601,7 +606,7 @@ test("held-task boot pass: null claudeSessionId with a live tmux session is rele
  * asserted unchanged in each case, not just the subagent row's status.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("boot pass (blind spot): review-column task with a dead-session subagent row is orphaned; column is left alone", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task with a dead-session subagent row is orphaned; column is left alone", async () => {
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans, subscribeGlobal } = await import("./orchestrator.ts");
 
@@ -640,7 +645,7 @@ test("boot pass (blind spot): review-column task with a dead-session subagent ro
   }
 });
 
-test("boot pass (blind spot): review-column task with a live session + recoverable claudeSessionId re-arms the watcher instead of orphaning", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task with a live session + recoverable claudeSessionId re-arms the watcher instead of orphaning", async () => {
   // Distinguishing observable from the dead-session and no-claudeSessionId
   // cases (both of which orphan the row synchronously, inside
   // `reconcileOrphans()` itself): a recoverable live session takes the
@@ -676,7 +681,7 @@ test("boot pass (blind spot): review-column task with a live session + recoverab
   }
 });
 
-test("boot pass (blind spot): review-column task with a live session but no claudeSessionId is released, not stranded (mirrors the running-column case)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task with a live session but no claudeSessionId is released, not stranded (mirrors the running-column case)", async () => {
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
@@ -702,7 +707,7 @@ test("boot pass (blind spot): review-column task with a live session but no clau
   }
 });
 
-test("boot pass (blind spot): a non-claude task's stray running subagent row is orphaned outside the running column too, with no tmux kill", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): a non-claude task's stray running subagent row is orphaned outside the running column too, with no tmux kill", async () => {
   // Same non-claude branch as the running-column case above, pinned against
   // the blind-spot source set: a codex task parked in `review` with a
   // (synthetic) running subagent row has its row orphaned, while the settle
@@ -741,7 +746,7 @@ test("boot pass (blind spot): a non-claude task's stray running subagent row is 
   expect(log).not.toContain("kill-session");
 });
 
-test("boot pass: never issues a tmux kill — dead and live review-column cases both leave kill-session absent from the tmux call log", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass: never issues a tmux kill — dead and live review-column cases both leave kill-session absent from the tmux call log", async () => {
   // HARD INVARIANT documented at the blind-spot branch in orchestrator.ts:
   // the widened pass only ever re-arms a watcher or flips DB rows, never
   // touches tmux beyond a has-session probe. `fakeTmux`'s optional logging

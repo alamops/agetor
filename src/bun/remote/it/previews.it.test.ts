@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS2: file previews for a phone (grill D15) against a REAL core: inside the task's folders is an observe read, anywhere else needs operate, a
 // symlink is never followed, and a big file arrives in chunks that stay inside the relay's own counters (no frame dropped for rate, no burst).
 import { afterEach, describe, expect, test } from "bun:test";
@@ -39,7 +44,7 @@ async function world() {
   return { core, work, inside, outsideFile, preview, taskId };
 }
 
-describe("D15: where a preview may read", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("D15: where a preview may read", () => {
   test("inside the task's folders: observe is enough", async () => {
     const w = await world();
     const res = await w.preview(0, w.inside);
@@ -80,7 +85,7 @@ describe("D15: where a preview may read", () => {
   }, 120_000);
 });
 
-describe("a big preview", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a big preview", () => {
   test("arrives whole, in chunks, inside the relay's own counters: no frame dropped for rate, no second over 50 frames, never over 2 MB in ten seconds", async () => {
     const w = await world();
     const big = path.join(w.work, "shots", "big.png");

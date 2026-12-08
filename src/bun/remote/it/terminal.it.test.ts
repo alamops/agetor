@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS2: the phone terminal (grill D17) against the real gateway, the real API server and a REAL tmux session on agetor's test socket: attach
 // needs a configure device and a signed attach; the Mac can Detach over HTTP; a revoke detaches; and in every case the tmux SESSION lives on.
 // Skips loudly without tmux, and fails under CI=true (the CI runner installs tmux).
@@ -213,7 +218,7 @@ describe.skipIf(!TMUX && process.env.CI !== "true")("the phone terminal", () => 
   }, 60_000);
 });
 
-describe("tmux availability", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("tmux availability", () => {
   test("tmux is present, or this suite said so loudly (and fails under CI=true)", () => {
     if (!TMUX) {
       if (process.env.CI === "true") throw new Error("tmux is required in CI (brew install tmux, or bun run vendor:tmux)");

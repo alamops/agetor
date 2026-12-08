@@ -1,0 +1,103 @@
+# Windows support
+
+Agetor runs on Windows 10/11 x64 from the same source tree as macOS. Everything
+below is implemented unless a section says otherwise; the release pipeline is
+`bun run build:win` + `bun run build:cli`, which stage assets in `artifacts-win/`
+so a Windows and a macOS build of one checkout never overwrite each other.
+
+## Build and release
+
+- `bun run build:win` vendors the platform-neutral helpers, runs Vite and
+  Electrobun, and stages the self-extracting installer zip
+  (`stable-win-x64-Agetor-Setup*.zip`), the updater bundle
+  (`stable-win-x64-Agetor.tar.zst`) and `stable-win-x64-update.json`. It fails
+  loudly if the updater tarball is missing, because Windows auto-update would
+  otherwise 404.
+- `bun run build:cli` cross-compiles the standalone
+  `artifacts-win/agetor-windows-x64.exe`, its `.sha256` sidecar and
+  `install.ps1`.
+- `bun scripts/upload-release.ts` publishes the assets to the release for
+  `package.json`'s version. It replaces only the asset names present in this
+  build, so adding the Windows assets to a release that already carries the
+  macOS DMG/tarball leaves those in place.
+- `.github/workflows/release-windows.yml` runs that pipeline on
+  `windows-latest` with the workflow's `GITHUB_TOKEN`. The build is unsigned
+  (SmartScreen prompts once on first install).
+
+## Process and command layer
+
+- `src/bun/platform.ts` centralizes the host differences: PATH separator, home
+  directory, the default interactive shell (`cmd.exe` with no `-l`), the
+  non-interactive shell envelope, Windows argv quoting, and executable-name
+  lookup (`.exe`/`.cmd`/`.bat`).
+- `src/bun/windows-command.ts` resolves npm/bun `.cmd` shims to the real
+  target (an adjacent `.exe`, or `node <package>/cli.js`) instead of passing a
+  prompt through cmd.exe, which rejects cmd metacharacters and cannot quote a
+  path with spaces under psmux.
+- `src/bun/capture-command.ts` keeps the "capture stdout/stderr and the exit
+  code into a directory" contract used by the tmux drivers. POSIX uses `/bin/sh`
+  redirection; Windows runs `src/bun/run-capture.ts` in the psmux/ConPTY
+  session, which writes the same files and exit status.
+- Every spawn still goes through `coreSpawn`, and the `src/bun/platform.ts`
+  helpers keep the POSIX paths unchanged.
+
+## tmux
+
+The tmux-based drivers (Claude Code, Codex, Gemini, Copilot, legacy OpenCode)
+are unchanged: `scripts/fetch-tmux.ts` downloads psmux and the build stages it
+as `tmux.exe`. `AGETOR_TMUX_BIN` points at that binary, and socket naming,
+`tmux -L`, and the control client work through the same code path. A developer
+with a real tmux on PATH can still run the POSIX flow.
+
+## Terminals, window chrome and notifications
+
+- The task terminal shells out to ConPTY through the existing terminal driver;
+  `defaultTerminalShellArgv()` picks `cmd.exe` (or `%COMSPEC%`) with no login
+  flag.
+- The main window is frameless with native resize borders on Windows; the
+  renderer draws the minimize/maximize/close controls and the window lifecycle
+  keeps the process alive after close, as on macOS.
+- Native notifications run `src/bun/windows-notifier.ps1` through
+  `powershell.exe -EncodedCommand` (the script is embedded in the Bun bundle,
+  no `.ps1` is written to disk). Activation uses the `agetor://` scheme
+  registered under HKCU.
+- "Keep Agetor running in the background" installs an `Agetor.cmd` in the
+  user's Startup folder that launches the cross-platform `login-daemon.js`;
+  the daemon file is written with CRLF, and the headless core host/port and
+  takeover logic are shared with macOS.
+
+## Feature scope
+
+- **Companion / remote access.** Official release builds compile the Companion
+  dark (`COMPANION_ENABLED` is false unless `AGETOR_COMPANION_BUILD=1`), so the
+  macOS-only Secure Enclave key helper is not a dependency of the Windows
+  release. A future Windows Companion build needs a DPAPI/CNG-backed key
+  helper; the phone protocol, router and terminal code are platform-neutral.
+- **Harness stacks.** Login evidence falls back to credential files instead of
+  the macOS Keychain; the config mirror, backup and swap paths are
+  cross-platform.
+- **Cursor usage.** The cookie-based quota import reads macOS Safari/Chrome
+  paths, so Cursor's usage meter shows a "not available on Windows" notice.
+  Runs are unaffected.
+- **Antigravity, fx, Cursor, OpenCode** run as ACP/HTTP children over stdio and
+  are not tmux-based; their Windows paths are covered by the core suites and
+  the packaged-app smoke test.
+
+## Tests
+
+macOS keeps the full suite. Windows has two layers:
+
+- `bun run test:win` is the Windows gate: platform/command resolution, capture,
+  core spawn, worktrees, agents, notifier, background derivation, route policy
+  and the app bar. It must stay green.
+- Plain `bun test` runs every cross-platform suite. Suites that depend on
+  POSIX-only fixtures (`/bin/sh` script stubs, tmux sockets, ssh stubs, POSIX
+  permissions/symlink assumptions, `/tmp` paths) skip explicitly on win32 with
+  `const AGETOR_WINDOWS_SKIP = process.platform === "win32"` and
+  `test.skipIf(...)` / `describe.skipIf(...)`; they still run on macOS. This
+  keeps the full run green on both hosts without pretending a POSIX stub works
+  on Windows.
+
+When adding a suite, prefer making it cross-platform (use `tmpdir()`,
+`path.join`, the platform helpers and `.cmd` wrappers). Only reach for
+`AGETOR_WINDOWS_SKIP` when the fixture itself is POSIX-only.

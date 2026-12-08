@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Switch to the next account (docs/plans/harness-stacks-fix-round.md D12) and
 // the boot-resume of an interrupted swap (finding 2), driven through the fake
 // Claude driver. Minimal verification of the orchestrator side; the
@@ -112,7 +117,7 @@ async function waitFor(fn: () => boolean | Promise<boolean>, ms = 8000): Promise
 
 const events = async (stackId: string) => (await history.harnessSwapEvents.page(stackId, { limit: 50 })).events;
 
-describe("switchTaskAccountNow", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("switchTaskAccountNow", () => {
   test("a lone account is refused up front", async () => {
     const a = alias("lone");
     const task = makeTask(a, "work");
@@ -258,7 +263,7 @@ describe("switchTaskAccountNow", () => {
   }, 20_000);
 });
 
-describe("refusals during a swap, retry or launch freeze (review S1, S3)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("refusals during a swap, retry or launch freeze (review S1, S3)", () => {
   async function refusalCode(taskId: string): Promise<string | null> {
     try {
       await orch.switchTaskAccountNow(taskId);
@@ -339,7 +344,7 @@ describe("refusals during a swap, retry or launch freeze (review S1, S3)", () =>
   });
 });
 
-describe("boot", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot", () => {
   test("a scheduled switch whose turn ended during downtime is performed", async () => {
     const a = alias("boot-a");
     const b = alias("boot-b");
@@ -389,7 +394,7 @@ describe("boot", () => {
   }, 20_000);
 });
 
-describe("clean retry follow-ups", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("clean retry follow-ups", () => {
   test("a cancelled clean retry stashes the follow-ups after the original prompt, once", async () => {
     const a = alias("clean-a");
     const b = alias("clean-b");
@@ -430,7 +435,7 @@ describe("clean retry follow-ups", () => {
   }, 20_000);
 });
 
-describe("wave 3 review fixes", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("wave 3 review fixes", () => {
   test("M2: a throw while resuming an interrupted swap at boot blocks the card instead of leaving it running", async () => {
     const a = alias("m2-a");
     const b = alias("m2-b");
@@ -550,7 +555,7 @@ describe("wave 3 review fixes", () => {
 // review decisions): the refusals and settlement paths not covered above.
 // ---------------------------------------------------------------------------
 
-describe("refusals with per-member reasons and in-memory windows (TT-D)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("refusals with per-member reasons and in-memory windows (TT-D)", () => {
   async function refusal(taskId: string): Promise<InstanceType<typeof orch.SwitchAccountRefusedError> | null> {
     try {
       await orch.switchTaskAccountNow(taskId);
@@ -641,7 +646,7 @@ describe("refusals with per-member reasons and in-memory windows (TT-D)", () => 
   }, 20_000);
 });
 
-describe("a scheduled switch is performed when the turn FAILS (TT-D)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a scheduled switch is performed when the turn FAILS (TT-D)", () => {
   test("a turn that ends failed moves the task to the next account, as a `scheduled` row", async () => {
     const a = alias("fail-a");
     const b = alias("fail-b");
@@ -676,7 +681,7 @@ describe("a scheduled switch is performed when the turn FAILS (TT-D)", () => {
 // left waiting after its turn ended (S7), the boot `manual` label.
 // ---------------------------------------------------------------------------
 
-describe("an account removed from its stack (S6)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("an account removed from its stack (S6)", () => {
   async function orphanedTask(prefix: string, extra: Partial<Task> = {}) {
     const a = alias(`${prefix}-a`);
     const b = alias(`${prefix}-b`);
@@ -727,7 +732,7 @@ describe("an account removed from its stack (S6)", () => {
   });
 });
 
-describe("a scheduled switch left waiting after its turn ended (S7)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a scheduled switch left waiting after its turn ended (S7)", () => {
   const statusOf = (runId: string) => db.runs.events(runId).filter((e) => e.stream === "status").map((e) => e.data);
 
   test("a FAILED turn whose background agents were still running switches once they finish", async () => {
@@ -838,7 +843,7 @@ describe("a scheduled switch left waiting after its turn ended (S7)", () => {
   }, 40_000);
 });
 
-describe("boot completion of an interrupted switch-now (label)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot completion of an interrupted switch-now (label)", () => {
   test("an idle `manual` switch-now finished at boot keeps the switch-now label; a plain manual switch does not", async () => {
     for (const switchNow of ["manual", undefined] as const) {
       const a = alias(`bootlbl-${switchNow ?? "plain"}-a`);
@@ -870,7 +875,7 @@ describe("boot completion of an interrupted switch-now (label)", () => {
   });
 });
 
-describe("a limit settlement that throws before consuming a scheduled switch (S7)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a limit settlement that throws before consuming a scheduled switch (S7)", () => {
   test("drops the request with a status line instead of leaving it for a later turn", async () => {
     const a = alias("s7throw-a");
     const b = alias("s7throw-b");
@@ -904,7 +909,7 @@ describe("a limit settlement that throws before consuming a scheduled switch (S7
   }, 20_000);
 });
 
-describe("a background agent settling inside the turn-end pump (S7 race)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a background agent settling inside the turn-end pump (S7 race)", () => {
   test("the turn-end path applies the scheduled switch, not the subagent release edge", async () => {
     const { settleSubagentById } = await import("./claude-subagents.ts");
     const a = alias("s7pump-a");
@@ -949,7 +954,7 @@ describe("a background agent settling inside the turn-end pump (S7 race)", () =>
   }, 20_000);
 });
 
-describe("a FAILED turn's background agents hold a scheduled switch at boot (M2, Q1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a FAILED turn's background agents hold a scheduled switch at boot (M2, Q1)", () => {
   test("boot leaves the request alone until the agent finishes, then its release edge applies it", async () => {
     const { settleSubagentById } = await import("./claude-subagents.ts");
     const a = alias("m2boot-a");
@@ -996,7 +1001,7 @@ describe("a FAILED turn's background agents hold a scheduled switch at boot (M2,
   }, 20_000);
 });
 
-describe("a scheduled switch survives until its move succeeds (S5)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a scheduled switch survives until its move succeeds (S5)", () => {
   const statusOf = (runId: string) => db.runs.events(runId).filter((e) => e.stream === "status").map((e) => e.data);
 
   async function scheduledIdleTask(prefix: string) {
@@ -1104,7 +1109,7 @@ describe("a scheduled switch survives until its move succeeds (S5)", () => {
   });
 });
 
-describe("waiting-switch settle edges (N1, N6)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("waiting-switch settle edges (N1, N6)", () => {
   test("N1: a throw settling the switch on a claim release is logged, not left as an uncaught microtask error", async () => {
     const a = alias("n1-a");
     const b = alias("n1-b");
@@ -1182,7 +1187,7 @@ describe("waiting-switch settle edges (N1, N6)", () => {
   }, 20_000);
 });
 
-describe("a FAILED turn's background agents are stopped and respected like a held task's (Q1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a FAILED turn's background agents are stopped and respected like a held task's (Q1)", () => {
   const statusOf = (runId: string) => db.runs.events(runId).filter((e) => e.stream === "status").map((e) => e.data);
 
   /** A stacked task whose last turn failed (card `blocked`) while one
@@ -1289,7 +1294,7 @@ describe("a FAILED turn's background agents are stopped and respected like a hel
   });
 });
 
-describe("only a held card or a FAILED blocked one is held by its background agents (A1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("only a held card or a FAILED blocked one is held by its background agents (A1)", () => {
   /** A stacked task on `a` whose last run ended with `status` on a `column`
    *  card while one agent row (a background shell, a persistent monitor) is
    *  still `running`. */
@@ -1432,7 +1437,7 @@ describe("only a held card or a FAILED blocked one is held by its background age
   });
 });
 
-describe("a restart before a switch-now move started keeps a carried scheduled request (A4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a restart before a switch-now move started keeps a carried scheduled request (A4)", () => {
   test("a manual switch-now intent carrying a scheduled request says it stays scheduled, and boot applies it", async () => {
     const a = alias("a4-a");
     const b = alias("a4-b");

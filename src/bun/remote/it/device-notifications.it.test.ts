@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS3 / M1: device notifications from a HEADLESS core (docs/architecture/notifications.md). A CLI revoke, or Revoke all, on a core with no app
 // window posts its notice through the notifier helper under the device's own id (`agetor.device.<id>`, or `agetor.device.all`), with no deep
 // link. The core is a real child process (`bun src/bun/headless.ts`); the helper is a stub that records each post's argv and acks it.

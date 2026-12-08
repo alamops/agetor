@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 /**
  * T0 — the resume spike (docs/plans/pipeline-human-step-resume-spike.md).
  *
@@ -165,10 +170,10 @@ async function proveResume(harness: "claude-code" | "codex"): Promise<void> {
   }
 }
 
-test("resume (persistent session): a settled execution is re-armed on the same task, settles into a new record, and is forced back to its gate", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resume (persistent session): a settled execution is re-armed on the same task, settles into a new record, and is forced back to its gate", async () => {
   await proveResume("claude-code");
 });
 
-test("resume (one-shot harness): the same re-arm/forced-edge seam works on the fake codex driver", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resume (one-shot harness): the same re-arm/forced-edge seam works on the fake codex driver", async () => {
   await proveResume("codex");
 });

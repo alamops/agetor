@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -23,7 +28,7 @@ import {
 const fx = (name: string): string =>
   readFileSync(path.join(import.meta.dir, "fixtures", "askuserquestion", `${name}.txt`), "utf8");
 
-describe("detectAskModal", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("detectAskModal", () => {
   test("flat single-select question screen → 'question'", () => {
     expect(detectAskModal(fx("single_select"))).toBe("question");
   });
@@ -61,7 +66,7 @@ describe("detectAskModal", () => {
   });
 });
 
-describe("isTabbedAskModal", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("isTabbedAskModal", () => {
   test("flat single-select is not tabbed", () => {
     expect(isTabbedAskModal(fx("single_select"))).toBe(false);
     expect(isTabbedAskModal(fx("single_with_other"))).toBe(false);
@@ -72,7 +77,7 @@ describe("isTabbedAskModal", () => {
   });
 });
 
-describe("parseAskModal", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseAskModal", () => {
   test("returns kind + tabbed + a non-empty paneText + stable fingerprint", () => {
     const p = parseAskModal(fx("multi_initial_toppings"));
     expect(p).not.toBeNull();
@@ -97,7 +102,7 @@ describe("parseAskModal", () => {
   });
 });
 
-describe("stripPreviewColumn — removes the side-by-side preview box from a row", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("stripPreviewColumn — removes the side-by-side preview box from a row", () => {
   test("cuts the box off an option row at the gutter", () => {
     expect(stripPreviewColumn("❯ 1. One combined line            ┌──────────────┐"))
       .toBe("❯ 1. One combined line");
@@ -131,7 +136,7 @@ describe("stripPreviewColumn — removes the side-by-side preview box from a row
   });
 });
 
-describe("parseModalPane — reads the visible question off the pane", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseModalPane — reads the visible question off the pane", () => {
   test("flat single-select (Color): question + options, no tab bar, not multiSelect", () => {
     const p = parseModalPane(fx("single_select"))!;
     expect(p.tabbed).toBe(false);
@@ -322,7 +327,7 @@ describe("parseModalPane — reads the visible question off the pane", () => {
   });
 });
 
-describe("extractFocusedPreview", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("extractFocusedPreview", () => {
   test("pulls the full preview from the side panel of a grown capture", () => {
     const got = extractFocusedPreview(fx("single_preview_full").split("\n"));
     expect(got?.truncated).toBe(false);
@@ -350,7 +355,7 @@ describe("extractFocusedPreview", () => {
   });
 });
 
-describe("planAskAnswers — drive sequences", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("planAskAnswers — drive sequences", () => {
   test("single single-select question submits on the option Enter (no review)", () => {
     const specs: AskQuestionSpec[] = [
       { question: "Which color?", multiSelect: false, options: ["Red", "Green", "Blue"] },
@@ -433,7 +438,7 @@ describe("planAskAnswers — drive sequences", () => {
   });
 });
 
-describe("planAskAnswers — message fallbacks", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("planAskAnswers — message fallbacks", () => {
   const specs: AskQuestionSpec[] = [
     { question: "Which color?", multiSelect: false, options: ["Red", "Green", "Blue"] },
   ];
@@ -479,7 +484,7 @@ describe("planAskAnswers — message fallbacks", () => {
   });
 });
 
-describe("formatAnswersMessage", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("formatAnswersMessage", () => {
   test("joins multi-select picks and includes custom text", () => {
     const specs: AskQuestionSpec[] = [
       { question: "Pick toppings", multiSelect: true, options: ["Cheese", "Ham"] },
@@ -524,7 +529,7 @@ function synthPane(opts: {
   ].join("\n");
 }
 
-describe("parseModalPane — 2.1.284 real captures", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseModalPane — 2.1.284 real captures", () => {
   test("v284_flat: flat header, gutter-stripped 3-row question, 3 options with descriptions", () => {
     const p = parseModalPane(fx("v284_flat"))!;
     expect(p).not.toBeNull();
@@ -713,7 +718,7 @@ describe("parseModalPane — 2.1.284 real captures", () => {
   });
 });
 
-describe("parseModalPane — question gutter + paragraphs", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseModalPane — question gutter + paragraphs", () => {
   test("a 3-row gutter question joins with single spaces and drops every `│`", () => {
     const p = parseModalPane(
       synthPane({
@@ -744,7 +749,7 @@ describe("parseModalPane — question gutter + paragraphs", () => {
   });
 });
 
-describe("parseModalPane — OPTION_RE anchoring, edge markers, answered suffix", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseModalPane — OPTION_RE anchoring, edge markers, answered suffix", () => {
   test("a 5-space-indented `2. …` description row is NOT an option", () => {
     const p = parseModalPane(
       synthPane({
@@ -780,7 +785,7 @@ describe("parseModalPane — OPTION_RE anchoring, edge markers, answered suffix"
   });
 });
 
-describe("parseModalPane — Next/Submit rows are never descriptions", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseModalPane — Next/Submit rows are never descriptions", () => {
   const tabBar = "←  ☐ Type  ✔ Submit  →";
 
   test("a `Submit` row under the Type row gives no option a description", () => {
@@ -819,7 +824,7 @@ describe("parseModalPane — Next/Submit rows are never descriptions", () => {
   });
 });
 
-describe("parseModalPane — `complete` verdict over every pre-2.1.284 fixture", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseModalPane — `complete` verdict over every pre-2.1.284 fixture", () => {
   const table: Array<[string, boolean]> = [
     ["single_select", true],
     ["single_with_other", true],
@@ -839,7 +844,7 @@ describe("parseModalPane — `complete` verdict over every pre-2.1.284 fixture",
   }
 });
 
-describe("paneWrapRisk", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("paneWrapRisk", () => {
   test("false for v284_flat — near-edge gutter question rows are excluded", () => {
     expect(paneWrapRisk(fx("v284_flat"))).toBe(false);
   });
@@ -865,7 +870,7 @@ describe("paneWrapRisk", () => {
   });
 });
 
-describe("paneWrapRisk — long-token wrap and scrollback", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("paneWrapRisk — long-token wrap and scrollback", () => {
   test("a label well short of the edge whose continuation starts with a long path wraps early (Ink wraps at the word)", () => {
     // 52-col row + 1 + 49-char path > 80: the path could not fit, so Ink wrapped
     // it onto the next line even though the row is far from the right edge.
@@ -917,7 +922,7 @@ describe("paneWrapRisk — long-token wrap and scrollback", () => {
   });
 });
 
-describe("formatAnswersMessage — single-select custom wins", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("formatAnswersMessage — single-select custom wins", () => {
   test("single-select: only the custom text; multi-select keeps picks + custom", () => {
     const specs: AskQuestionSpec[] = [
       { question: "Color?", multiSelect: false, options: ["Red", "Blue"] },
@@ -931,7 +936,7 @@ describe("formatAnswersMessage — single-select custom wins", () => {
   });
 });
 
-describe("planAskAnswers — hasTypeRow and unsafe custom text", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("planAskAnswers — hasTypeRow and unsafe custom text", () => {
   const spec = (hasTypeRow?: boolean, multiSelect = false): AskQuestionSpec => ({
     question: "q", multiSelect, options: ["A", "B"], ...(hasTypeRow !== undefined ? { hasTypeRow } : {}),
   });
@@ -972,7 +977,7 @@ describe("planAskAnswers — hasTypeRow and unsafe custom text", () => {
   });
 });
 
-describe("planAskAnswers — 2.1.284 typed custom answers", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("planAskAnswers — 2.1.284 typed custom answers", () => {
   const single = (options: string[]): AskQuestionSpec => ({ question: "q", multiSelect: false, options });
   const multi = (options: string[]): AskQuestionSpec => ({ question: "q", multiSelect: true, options });
 

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Safety contracts of the multi-repository worktree engine (issue #291,
 // docs/architecture/multi-repo-tasks.md): what may be granted to a codex
 // sandbox, what prepare may clear or adopt, per-task serialization, teardown
@@ -137,7 +142,7 @@ afterAll(async () => {
 
 // ── M1: codex writable roots come from the task row, never from the disk ──
 
-describe("gitWritableRoots (M1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("gitWritableRoots (M1)", () => {
   test("a non-git cwd with a planted separate-git-dir child grants nothing", async () => {
     const { gitWritableRoots } = await import("./worktree.ts");
     const cwd = tmp("agetor-safety-plant-");
@@ -195,7 +200,7 @@ describe("gitWritableRoots (M1)", () => {
 
 // ── M2: prepare never clears a directory that holds a .git it can't prove ──
 
-describe("prepareTaskWorkdir reuse guard (M2)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("prepareTaskWorkdir reuse guard (M2)", () => {
   test("adopts an unrecorded checkout when the selected repository is itself a linked worktree", async () => {
     const { prepareTaskWorkdir, WORKTREES_DIR } = await import("./worktree.ts");
     const main = await makeRepo();
@@ -279,7 +284,7 @@ describe("prepareTaskWorkdir reuse guard (M2)", () => {
 
 // ── M3: overlapping prepares of one task are serialized ──
 
-test("an overlapping failing prepare cannot roll back the checkout a concurrent prepare returned (M3)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an overlapping failing prepare cannot roll back the checkout a concurrent prepare returned (M3)", async () => {
   const { prepareTaskWorkdir, readCheckoutBranch, WORKTREES_DIR } = await import("./worktree.ts");
   const a = await makeRepo();
   const b = await makeRepo();
@@ -318,7 +323,7 @@ test("an overlapping failing prepare cannot roll back the checkout a concurrent 
 
 // ── N9: a throwing worker still triggers the rollback ──
 
-test("a worker that throws becomes a failed repository and the others are rolled back (N9)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a worker that throws becomes a failed repository and the others are rolled back (N9)", async () => {
   const { prepareTaskWorkdir, WORKTREES_DIR } = await import("./worktree.ts");
   const a = await makeRepo();
   const b = await makeRepo();
@@ -332,7 +337,7 @@ test("a worker that throws becomes a failed repository and the others are rolled
 
 // ── S1: a workdir pointing at another task's workspace is not adopted ──
 
-test("workspacePathFor ignores another task's workspace (S1)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("workspacePathFor ignores another task's workspace (S1)", async () => {
   const { workspacePathFor, worktreePath, WORKTREES_DIR } = await import("./worktree.ts");
   const victim = randomUUID();
   const other = path.join(WORKTREES_DIR, victim);
@@ -346,7 +351,7 @@ test("workspacePathFor ignores another task's workspace (S1)", async () => {
 
 // ── S3: teardown and adoption of checkouts the row never recorded ──
 
-describe("unrecorded checkouts (S3)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("unrecorded checkouts (S3)", () => {
   test("removeWorktree tears down a materialized checkout whose path was never persisted", async () => {
     const { prepareTaskWorkdir, removeWorktree, WORKTREES_DIR } = await import("./worktree.ts");
     const a = await makeRepo();
@@ -399,7 +404,7 @@ describe("unrecorded checkouts (S3)", () => {
 
 // ── S4: per-repository base-ref pinning is bounded ──
 
-test("pinMissingRepositoryBaseRefs runs at most MULTI_REPO_CONCURRENCY git calls at once (S4)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pinMissingRepositoryBaseRefs runs at most MULTI_REPO_CONCURRENCY git calls at once (S4)", async () => {
   const { pinMissingRepositoryBaseRefs, MULTI_REPO_CONCURRENCY } = await import("./worktree.ts");
   const repos: TaskRepository[] = [];
   for (let i = 0; i < 8; i++) repos.push(entry(await makeRepo(), `r${i}`));
@@ -427,7 +432,7 @@ test("pinMissingRepositoryBaseRefs runs at most MULTI_REPO_CONCURRENCY git calls
 
 // ── S7: per-repository warnings and unknown reads ──
 
-describe("prepare result labelling (S7)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("prepare result labelling (S7)", () => {
   test("each warning is prefixed with its repository name", async () => {
     const { prepareTaskWorkdir, WORKTREES_DIR } = await import("./worktree.ts");
     const a = await makeRepo();
@@ -483,7 +488,7 @@ describe("prepare result labelling (S7)", () => {
 
 // ── S8: teardown confinement on stored paths ──
 
-describe("teardown confinement (S8)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown confinement (S8)", () => {
   async function victimSetup() {
     const { WORKTREES_DIR } = await import("./worktree.ts");
     const a = await makeRepo();
@@ -534,7 +539,7 @@ describe("teardown confinement (S8)", () => {
 
 // ── M6: workspace-root scratch cleanup goes through task-dir-fs (D25) ──
 
-describe("workspace scratch cleanup (M6)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("workspace scratch cleanup (M6)", () => {
   let stubBin = "";
   let stubLog = "";
   const savedBin = process.env.AGETOR_DISCLAIM_BIN;

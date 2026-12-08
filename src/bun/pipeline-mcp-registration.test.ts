@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 /**
  * The per-kind `pipeline` MCP registration: what each launch writes, with which
  * modes, and that the step token is never in argv
@@ -60,7 +65,7 @@ const mcp = (stepTaskId: string, token = TOKEN) => ({
 });
 const mode = (file: string) => statSync(file).mode & 0o777;
 
-test("the URL is the core's loopback address on the port it serves", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the URL is the core's loopback address on the port it serves", () => {
   const prev = process.env.AGETOR_API_PORT;
   process.env.AGETOR_API_PORT = "45123";
   try {
@@ -71,7 +76,7 @@ test("the URL is the core's loopback address on the port it serves", () => {
   }
 });
 
-describe("per-kind pieces", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("per-kind pieces", () => {
   test("claude-code: a 0600 config file in the data dir, carrying the url and the bearer header", () => {
     const pieces = pipelineMcpRegistration("claude-code", mcp("step-claude"));
     expect(pieces).toEqual({ claudeConfigPath: fileOf("step-claude.claude.json") });
@@ -124,7 +129,7 @@ describe("per-kind pieces", () => {
   });
 });
 
-describe("when a launch must not register", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("when a launch must not register", () => {
   test("a codex config that already defines a server of our name, however it spells it", () => {
     for (const text of [
       '[mcp_servers.pipeline]\ncommand = "my-server"\n',
@@ -174,7 +179,7 @@ describe("when a launch must not register", () => {
   });
 });
 
-describe("writes and removal", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("writes and removal", () => {
   test("a later launch replaces the file; release removes both and is safe to repeat", async () => {
     const first = pipelineMcpRegistration("claude-code", mcp("step-again", "first-token-value"));
     const second = pipelineMcpRegistration("claude-code", mcp("step-again", "second-token-value"));
@@ -230,7 +235,7 @@ describe("writes and removal", () => {
   });
 });
 
-test("the boot sweep removes the token files of steps with no live run, and nothing else", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the boot sweep removes the token files of steps with no live run, and nothing else", async () => {
   for (const id of ["sweep-live", "sweep-dead"]) {
     pipelineMcpRegistration("claude-code", mcp(id, "sweep-token-synthetic-0123456789"));
     pipelineMcpRegistration("codex", mcp(id, "sweep-token-synthetic-0123456789"));

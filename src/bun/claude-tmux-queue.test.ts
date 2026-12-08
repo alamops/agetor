@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, afterEach } from "bun:test";
 import {
   mkdtempSync,
@@ -110,7 +115,7 @@ function assistantLineId(text: string, id: string): string {
   }) + "\n";
 }
 
-test("single-turn dispatch: end_turn pops the slot and resolves its promise", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("single-turn dispatch: end_turn pops the slot and resolves its promise", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -132,7 +137,7 @@ test("single-turn dispatch: end_turn pops the slot and resolves its promise", as
   }
 });
 
-test("pipelined sends: queued slots resolve in FIFO order on successive end_turns", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pipelined sends: queued slots resolve in FIFO order on successive end_turns", async () => {
   // Low-level turnQueue mechanism. NOTE: the orchestrator no longer pushes a
   // slot per rapid follow-up — a message sent while a turn is in flight folds
   // into the active run via `pasteFollowUp` (no new slot). This FIFO behavior
@@ -176,7 +181,7 @@ test("pipelined sends: queued slots resolve in FIFO order on successive end_turn
   }
 });
 
-test("pasteFollowUp: folds into the active turn without pushing a new slot", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteFollowUp: folds into the active turn without pushing a new slot", async () => {
   // The fold-while-busy path: a follow-up sent mid-turn pastes into the live
   // session but does NOT open a second turn slot. This is what prevents the
   // stranding bug — claude can coalesce queued messages into fewer end_turn
@@ -227,7 +232,7 @@ test("pasteFollowUp: folds into the active turn without pushing a new slot", asy
   });
 });
 
-test("pasteFollowUp: returns false when no live session exists", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteFollowUp: returns false when no live session exists", async () => {
   expect(await pasteFollowUp(randomUUID(), "msg")).toBe(false);
 });
 
@@ -238,7 +243,7 @@ test("pasteFollowUp: returns false when no live session exists", async () => {
 // finds out via `onPasteFailure` so it can re-stash the message instead of
 // losing it. ───
 
-test("pasteFollowUp({onPasteFailure}): a blocked pane fires the callback once (phase 'pre-paste') and pastes nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteFollowUp({onPasteFailure}): a blocked pane fires the callback once (phase 'pre-paste') and pastes nothing", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     // Shrink the modal guard's grace/poll so a persistently-blocked pane
     // withholds in milliseconds instead of paying the real
@@ -280,7 +285,7 @@ test("pasteFollowUp({onPasteFailure}): a blocked pane fires the callback once (p
   });
 });
 
-test("pasteFollowUp without {onPasteFailure}: a blocked pane withholds silently — nothing throws", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteFollowUp without {onPasteFailure}: a blocked pane withholds silently — nothing throws", async () => {
   await withFakeTmuxBin(async () => {
     const prevGrace = __forTest.setPasteModalGraceMs(20);
     const prevPoll = __forTest.setPasteModalPollMs(5);
@@ -310,7 +315,7 @@ test("pasteFollowUp without {onPasteFailure}: a blocked pane withholds silently 
   });
 });
 
-test("pasteFollowUp: holds the run open across folded turns until the session goes idle", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteFollowUp: holds the run open across folded turns until the session goes idle", async () => {
   // The fix for the review's medium finding: a single mid-turn follow-up must
   // NOT bounce the run to "succeeded" (task → review) on the intermediate
   // end_turn while claude is still answering the folded message. The run stays
@@ -371,7 +376,7 @@ test("pasteFollowUp: holds the run open across folded turns until the session go
   });
 });
 
-test("multiple events including end_turn in one flush dispatch correctly", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("multiple events including end_turn in one flush dispatch correctly", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -400,7 +405,7 @@ test("multiple events including end_turn in one flush dispatch correctly", async
   }
 });
 
-test("between-turn metadata hangs over onto the previously popped slot", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("between-turn metadata hangs over onto the previously popped slot", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -422,7 +427,7 @@ test("between-turn metadata hangs over onto the previously popped slot", async (
   }
 });
 
-test("async flush guards against a sync flush that advanced the offset", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("async flush guards against a sync flush that advanced the offset", async () => {
   // Simulates the watcher-vs-sendTurn race: the watcher fires and starts
   // an async flush; before its `await readAppended` settles, sendTurn's
   // flushSync runs and dispatches all the lines + pushes a NEW slot. The
@@ -465,7 +470,7 @@ test("async flush guards against a sync flush that advanced the offset", async (
   }
 });
 
-test("session-killed rejection settles every queued slot", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("session-killed rejection settles every queued slot", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -484,7 +489,7 @@ test("session-killed rejection settles every queued slot", async () => {
   }
 });
 
-test("partial trailing line is left for the next flush", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("partial trailing line is left for the next flush", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -602,7 +607,7 @@ function readTmuxLog(logPath: string): Array<{ ms: number; argv: string[] }> {
   });
 }
 
-test("queuePaste: chained pastes run in FIFO order", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste: chained pastes run in FIFO order", async () => {
   await withFakeTmuxBin(async () => {
     const prev = __forTest.setSlashCommandSettleMs(0);
     try {
@@ -624,7 +629,7 @@ test("queuePaste: chained pastes run in FIFO order", async () => {
   });
 });
 
-test("queuePaste: settle window holds the next paste for slash commands", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste: settle window holds the next paste for slash commands", async () => {
   // Settle window chosen large enough that a 30ms scheduling tolerance
   // still keeps the assertion meaningful (settle MUST add ≥ SETTLE−TOLERANCE
   // vs. the 0ms baseline). Loose enough that a busy CI runner that wakes
@@ -666,7 +671,7 @@ test("queuePaste: settle window holds the next paste for slash commands", async 
   });
 });
 
-test("queuePaste: pastes for different taskIds don't block each other", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste: pastes for different taskIds don't block each other", async () => {
   await withFakeTmuxBin(async () => {
     // Settle chosen large: task-B's elapsed includes a fake-tmux process
     // spawn whose cost under a loaded full-suite run has been observed at
@@ -703,7 +708,7 @@ test("queuePaste: pastes for different taskIds don't block each other", async ()
   });
 });
 
-test("queueTmuxOp: dismissTmuxPrompt-style op serializes behind a queued paste", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queueTmuxOp: dismissTmuxPrompt-style op serializes behind a queued paste", async () => {
   // Regression for the dismiss/paste interleave: a modal click's `"1"`
   // + Enter must not land between an in-flight paste's `paste-buffer`
   // and its `Enter`. Both operations share the same chain, so the
@@ -734,7 +739,7 @@ test("queueTmuxOp: dismissTmuxPrompt-style op serializes behind a queued paste",
   });
 });
 
-test("dismissTmuxPrompt waits behind an in-flight paste on the same task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dismissTmuxPrompt waits behind an in-flight paste on the same task", async () => {
   // Direct test of the user-facing function (not just the underlying
   // queueTmuxOp primitive): a modal click that lands while a slash
   // command is mid-settle must be held by the chain. This is what
@@ -781,7 +786,7 @@ test("dismissTmuxPrompt waits behind an in-flight paste on the same task", async
   });
 });
 
-test("dismissTmuxPrompt mid-body re-gate (key '2', one Down + Enter): trailing Enter skipped on dispose mid-gap", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dismissTmuxPrompt mid-body re-gate (key '2', one Down + Enter): trailing Enter skipped on dispose mid-gap", async () => {
   // Covers the residual race the entry-only identity gate left open:
   // a `dropSession` lands during the gap between the navigation arrow
   // and the trailing Enter, and `send-keys Enter` would otherwise leak
@@ -826,7 +831,7 @@ test("dismissTmuxPrompt mid-body re-gate (key '2', one Down + Enter): trailing E
   });
 });
 
-test("queueTmuxOp: skips its body if the session was disposed between scheduling and execution", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queueTmuxOp: skips its body if the session was disposed between scheduling and execution", async () => {
   // Closes the race where `sessionNameFor(taskId)` is deterministic, so
   // a same-taskId respawn reuses the tmux session name — a previously-
   // queued op would otherwise send keystrokes into the *new* session.
@@ -868,7 +873,7 @@ test("queueTmuxOp: skips its body if the session was disposed between scheduling
 // `reconcileTaskSession`'s post-cycle `ensureInstalledForCwd(cwd, "plan")`
 // call would otherwise walk into. ───
 
-test("cycleToMode('plan'): a blocked pane withholds the /plan paste — result is { ok: false, reason: 'paste withheld' }", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleToMode('plan'): a blocked pane withholds the /plan paste — result is { ok: false, reason: 'paste withheld' }", async () => {
   await withFakeTmuxBin(async () => {
     const prevGrace = __forTest.setPasteModalGraceMs(20);
     const prevPoll = __forTest.setPasteModalPollMs(5);
@@ -887,7 +892,7 @@ test("cycleToMode('plan'): a blocked pane withholds the /plan paste — result i
   });
 });
 
-test("cycleToMode('plan'): a clear pane still returns { ok: true, via: 'slash-plan' } (modal guard is a no-op when nothing is blocking)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleToMode('plan'): a clear pane still returns { ok: true, via: 'slash-plan' } (modal guard is a no-op when nothing is blocking)", async () => {
   await withFakeTmuxBin(async () => {
     const { taskId, jsonlPath } = freshSession();
     __forTest.installSession(taskId, jsonlPath);
@@ -915,25 +920,25 @@ test("cycleToMode('plan'): a clear pane still returns { ok: true, via: 'slash-pl
 // helpers signal an image path in the paste. Get the rule wrong in
 // either direction and either every bracketed paste pays 600 ms+ of
 // latency for nothing, or the image-attach race re-opens.
-test("pasteContainsImagePath: matches absolute file paths with image extensions", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteContainsImagePath: matches absolute file paths with image extensions", () => {
   // Real prompt shape — `appendReferences` writes `- /abs/path` bullets.
   const prompt =
     "fix the bug\n\nReferenced files/folders:\n- /Users/me/.agetor/screenshots/screenshot-2026-06-02_17-47-49-b51759d7.png";
   expect(__forTest.pasteContainsImagePath(prompt)).toBe(true);
 });
 
-test("pasteContainsImagePath: matches each supported extension", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteContainsImagePath: matches each supported extension", () => {
   for (const ext of ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "heic"]) {
     expect(__forTest.pasteContainsImagePath(`see /tmp/foo.${ext}`)).toBe(true);
   }
 });
 
-test("pasteContainsImagePath: case-insensitive on the extension", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteContainsImagePath: case-insensitive on the extension", () => {
   expect(__forTest.pasteContainsImagePath("attached: /tmp/Foo.PNG")).toBe(true);
   expect(__forTest.pasteContainsImagePath("attached: /tmp/bar.JPEG")).toBe(true);
 });
 
-test("pasteContainsImagePath: a bare `.png` token (no word before the dot) does NOT match", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteContainsImagePath: a bare `.png` token (no word before the dot) does NOT match", () => {
   // The regex requires a `\w` immediately before the extension dot so
   // prose mentioning the extension doesn't trip the long gap. Likewise
   // edge inputs like `..png` (consecutive dots) and `,png` (non-word
@@ -943,13 +948,13 @@ test("pasteContainsImagePath: a bare `.png` token (no word before the dot) does 
   expect(__forTest.pasteContainsImagePath("see ..png file")).toBe(false);
 });
 
-test("pasteContainsImagePath: non-image extensions do not match", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteContainsImagePath: non-image extensions do not match", () => {
   expect(__forTest.pasteContainsImagePath("see /tmp/foo.ts")).toBe(false);
   expect(__forTest.pasteContainsImagePath("/Users/me/notes.md")).toBe(false);
   expect(__forTest.pasteContainsImagePath("hello world")).toBe(false);
 });
 
-test("pasteContainsImagePath: is stateless across repeated calls (global regex regression)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteContainsImagePath: is stateless across repeated calls (global regex regression)", () => {
   // `IMAGE_PATH_RE` carries the /g flag so `.match()` can count occurrences
   // for the scaled settle. Without an explicit `lastIndex = 0` reset, a
   // repeat `.test()` on the same string alternates true/false — a footgun
@@ -960,7 +965,7 @@ test("pasteContainsImagePath: is stateless across repeated calls (global regex r
   expect(__forTest.pasteContainsImagePath(s)).toBe(true);
 });
 
-test("countImagePaths: counts each image reference for settle-window scaling", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("countImagePaths: counts each image reference for settle-window scaling", () => {
   expect(__forTest.countImagePaths("no images here")).toBe(0);
   expect(__forTest.countImagePaths("- /tmp/a.png")).toBe(1);
   expect(__forTest.countImagePaths("- /tmp/a.png\n- /tmp/b.jpg\n- /tmp/c.webp")).toBe(3);
@@ -976,7 +981,7 @@ test("countImagePaths: counts each image reference for settle-window scaling", (
 // branch, re-gating the Enter through `stillCurrent()` so a dispose during
 // the gap can't leak the keystroke into a respawned pane. ───
 
-test("queuePaste(bracketed): load-buffer → paste-buffer -p → delete-buffer → (gap) → send-keys Enter, and never a send-keys before load-buffer", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste(bracketed): load-buffer → paste-buffer -p → delete-buffer → (gap) → send-keys Enter, and never a send-keys before load-buffer", async () => {
   // Pins the plain bracketed shape now that the paste lead-in
   // (docs/plans/remove-paste-lead-in.md) has been retired — no keystroke
   // is ever typed before `load-buffer` anymore. The timing floor on the
@@ -1032,7 +1037,7 @@ test("queuePaste(bracketed): load-buffer → paste-buffer -p → delete-buffer �
   });
 });
 
-test("queuePaste(bracketed): trailing Enter is skipped when the session is disposed mid-gap", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste(bracketed): trailing Enter is skipped when the session is disposed mid-gap", async () => {
   // Mid-body re-gate symmetry with the dismissTmuxPrompt test above:
   // `dropSession` lands during the post-paste sleep, the bracketed
   // branch's `stillCurrent()` check fires false, and the trailing
@@ -1102,7 +1107,7 @@ test("queuePaste(bracketed): trailing Enter is skipped when the session is dispo
 // load-buffer → paste-buffer → delete-buffer → (gap) → send-keys Enter,
 // with no extra keystrokes typed in front. ───
 
-test("queuePaste(bracketed) with a '/cmd' send: load-buffer → paste-buffer → delete-buffer → (gap) → send-keys Enter", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste(bracketed) with a '/cmd' send: load-buffer → paste-buffer → delete-buffer → (gap) → send-keys Enter", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevGap = __forTest.setBracketedEnterGapMs(0);
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
@@ -1119,7 +1124,7 @@ test("queuePaste(bracketed) with a '/cmd' send: load-buffer → paste-buffer →
   });
 });
 
-test("queuePaste(bracketed) with a '!cmd' send (leading whitespace/newlines too): load-buffer → paste-buffer → delete-buffer → (gap) → send-keys Enter", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste(bracketed) with a '!cmd' send (leading whitespace/newlines too): load-buffer → paste-buffer → delete-buffer → (gap) → send-keys Enter", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevGap = __forTest.setBracketedEnterGapMs(0);
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
@@ -1135,7 +1140,7 @@ test("queuePaste(bracketed) with a '!cmd' send (leading whitespace/newlines too)
   });
 });
 
-test("queuePaste(non-bracketed): load-buffer → paste-buffer → delete-buffer → send-keys Enter, even for ordinary prose", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste(non-bracketed): load-buffer → paste-buffer → delete-buffer → send-keys Enter, even for ordinary prose", async () => {
   // Non-bracketed pastes (slash-command mirrors like `/model`) stream as
   // plain keystrokes and never had a lead-in shape to begin with.
   await withRecordingTmuxBin(async (logPath) => {
@@ -1151,7 +1156,7 @@ test("queuePaste(non-bracketed): load-buffer → paste-buffer → delete-buffer 
   });
 });
 
-test("queuePaste(bracketed): a load-buffer failure reports op \"load-buffer\" and leaves composerHoldsText false (nothing was typed before it)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste(bracketed): a load-buffer failure reports op \"load-buffer\" and leaves composerHoldsText false (nothing was typed before it)", async () => {
   // A recording stub that fails the FIRST `load-buffer` call outright. With
   // the lead-in retired, nothing is typed before `load-buffer` runs, so a
   // failure there must leave the composer untouched.
@@ -1204,7 +1209,7 @@ test("queuePaste(bracketed): a load-buffer failure reports op \"load-buffer\" an
   }
 });
 
-test("queuePaste(non-bracketed): keeps the original synchronous load-buffer → paste-buffer → delete-buffer → send-keys Enter shape (no gap)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste(non-bracketed): keeps the original synchronous load-buffer → paste-buffer → delete-buffer → send-keys Enter shape (no gap)", async () => {
   // Slash-command path must NOT regress to the split-Enter form — the
   // gap is bracketed-only. This pins the non-bracketed argv ordering
   // AND confirms paste-buffer has no `-p` flag. A separate timing test
@@ -1246,7 +1251,7 @@ test("queuePaste(non-bracketed): keeps the original synchronous load-buffer → 
 // one per paste, image or not — so a second Enter can't cause a stray
 // empty submit or interrupt against an idle pane. ───
 
-test("queuePaste(image): single-image paste replaces the base gap with the longer image-attach window", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste(image): single-image paste replaces the base gap with the longer image-attach window", async () => {
   // The structural assertion (one Enter, gap floor) mirrors the bracketed
   // test above; the timing floor uses `imageAttachSettleMs * 1` instead
   // of `bracketedEnterGapMs`. We pin the base gap to 0 so any observed
@@ -1288,7 +1293,7 @@ test("queuePaste(image): single-image paste replaces the base gap with the longe
   });
 });
 
-test("queuePaste(image): gap scales linearly with the number of image paths", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste(image): gap scales linearly with the number of image paths", async () => {
   // 3 images × per-image settle, capped at IMAGE_ATTACH_SETTLE_MAX_MS.
   // Lower bound `2.5 * IMG` is generous against scheduler slop while
   // still proving the multiplication wasn't dropped.
@@ -1320,7 +1325,7 @@ test("queuePaste(image): gap scales linearly with the number of image paths", as
   });
 });
 
-test("queuePaste(image): non-image bracketed paste does NOT take the long gap (uses base bracketed gap instead)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste(image): non-image bracketed paste does NOT take the long gap (uses base bracketed gap instead)", async () => {
   // Bloat the image settle to a value the detector must NOT pick, and set
   // the base bracketed gap to a distinctive small value. Two independent
   // assertions then pin which path `queuePaste` chose: the recorded
@@ -1373,7 +1378,7 @@ test("queuePaste(image): non-image bracketed paste does NOT take the long gap (u
   });
 });
 
-test("queuePaste(image): sends exactly ONE Enter (no stray empty submit / pane interrupt)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste(image): sends exactly ONE Enter (no stray empty submit / pane interrupt)", async () => {
   // Earlier iterations of the image fix sent two Enters on image paths;
   // the second was a guess at dismissing a suspected attach-confirm
   // modal that there's no evidence of in the bracketed-paste flow. The
@@ -1423,7 +1428,7 @@ function staleKeystrokeAt(): number {
   return Date.now() - 100_000;
 }
 
-test("sendTurn bumps state.lastKeystrokeAt via queuePaste's pre-dispatch write site", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendTurn bumps state.lastKeystrokeAt via queuePaste's pre-dispatch write site", async () => {
   await withFakeTmuxBin(async () => {
     const { taskId, jsonlPath } = freshSession();
     const state = __forTest.installSession(taskId, jsonlPath);
@@ -1439,7 +1444,7 @@ test("sendTurn bumps state.lastKeystrokeAt via queuePaste's pre-dispatch write s
   });
 });
 
-test("pasteFollowUp bumps state.lastKeystrokeAt via queuePaste's pre-dispatch write site", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pasteFollowUp bumps state.lastKeystrokeAt via queuePaste's pre-dispatch write site", async () => {
   await withFakeTmuxBin(async () => {
     const { taskId, jsonlPath } = freshSession();
     const state = __forTest.installSession(taskId, jsonlPath);
@@ -1457,7 +1462,7 @@ test("pasteFollowUp bumps state.lastKeystrokeAt via queuePaste's pre-dispatch wr
   });
 });
 
-test("dismissTmuxPrompt bumps state.lastKeystrokeAt (walkCursor / literal-key / confirm keystrokes)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dismissTmuxPrompt bumps state.lastKeystrokeAt (walkCursor / literal-key / confirm keystrokes)", async () => {
   await withFakeTmuxBin(async () => {
     const { taskId, jsonlPath } = freshSession();
     const state = __forTest.installSession(taskId, jsonlPath);
@@ -1476,7 +1481,7 @@ test("dismissTmuxPrompt bumps state.lastKeystrokeAt (walkCursor / literal-key / 
   });
 });
 
-test("sendModalKeys bumps state.lastKeystrokeAt", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendModalKeys bumps state.lastKeystrokeAt", async () => {
   await withFakeTmuxBin(async () => {
     const { taskId, jsonlPath } = freshSession();
     const state = __forTest.installSession(taskId, jsonlPath);
@@ -1492,7 +1497,7 @@ test("sendModalKeys bumps state.lastKeystrokeAt", async () => {
   });
 });
 
-test("bumpActivity alone (a turn resolving purely from claude's own JSONL content, no agetor keystroke) does NOT touch lastKeystrokeAt", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bumpActivity alone (a turn resolving purely from claude's own JSONL content, no agetor keystroke) does NOT touch lastKeystrokeAt", () => {
   // Drives popEndOfTurn -> bumpActivity with no tmux call anywhere in the
   // path (flushSync's end_turn staging + force-fire is pure JSONL/queue
   // bookkeeping) — isolates bumpActivity's write site from bumpKeystroke's.
@@ -1522,7 +1527,7 @@ test("bumpActivity alone (a turn resolving purely from claude's own JSONL conten
 // "{onPasteFailure}"/"without {onPasteFailure}" tests) since those already
 // set up the exact landed/withheld scenarios this contract cares about. ───
 
-test("sendTurn(...).pasteOutcome resolves { ok: true } once the bracketed paste (paste-buffer + Enter) actually lands", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendTurn(...).pasteOutcome resolves { ok: true } once the bracketed paste (paste-buffer + Enter) actually lands", async () => {
   await withFakeTmuxBin(async () => {
     const { taskId, jsonlPath } = freshSession();
     __forTest.installSession(taskId, jsonlPath);
@@ -1535,7 +1540,7 @@ test("sendTurn(...).pasteOutcome resolves { ok: true } once the bracketed paste 
   });
 });
 
-test("sendTurn(...).pasteOutcome resolves the modal-guard failure (with phase) when a live modal withholds the opening paste, and the turn's done() rejects", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendTurn(...).pasteOutcome resolves the modal-guard failure (with phase) when a live modal withholds the opening paste, and the turn's done() rejects", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevGrace = __forTest.setPasteModalGraceMs(20);
     const prevPoll = __forTest.setPasteModalPollMs(5);
@@ -1564,7 +1569,7 @@ test("sendTurn(...).pasteOutcome resolves the modal-guard failure (with phase) w
   });
 });
 
-test("sendTurn(...).pasteOutcome resolves a PASTE_DROPPED_OUTCOME-shaped failure (never hangs) when the session is torn down before the queued paste runs", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendTurn(...).pasteOutcome resolves a PASTE_DROPPED_OUTCOME-shaped failure (never hangs) when the session is torn down before the queued paste runs", async () => {
   const { taskId, jsonlPath } = freshSession();
   __forTest.installSession(taskId, jsonlPath);
   // Deliberately NOT awaited here. `sendTurn` is `async` now (the tmux()
@@ -1638,7 +1643,7 @@ function withBackgroundViewTiming<T>(fn: () => Promise<T>): Promise<T> {
   });
 }
 
-test("queuePaste: the background-sessions view is left with one Escape before the paste, through the redraw frame", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste: the background-sessions view is left with one Escape before the paste, through the redraw frame", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     await withBackgroundViewTiming(async () => {
       const { taskId, jsonlPath } = freshSession();
@@ -1668,7 +1673,7 @@ test("queuePaste: the background-sessions view is left with one Escape before th
   });
 });
 
-test("queuePaste: a background-sessions view that stays is withheld (pre-paste) after one Escape — nothing is pasted into it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste: a background-sessions view that stays is withheld (pre-paste) after one Escape — nothing is pasted into it", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     await withBackgroundViewTiming(async () => {
       const { taskId, jsonlPath } = freshSession();
@@ -1721,7 +1726,7 @@ function withPaneFileTmuxBin<T>(fn: (logPath: string, panePath: string) => Promi
   });
 }
 
-test("scrapeOnce: a turn gone quiet behind the background-sessions view gets one Escape back to the conversation", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("scrapeOnce: a turn gone quiet behind the background-sessions view gets one Escape back to the conversation", async () => {
   await withPaneFileTmuxBin(async (logPath, panePath) => {
     await withBackgroundViewTiming(async () => {
       const { taskId, jsonlPath } = freshSession();
@@ -1749,7 +1754,7 @@ test("scrapeOnce: a turn gone quiet behind the background-sessions view gets one
   });
 });
 
-test("scrapeOnce: the background-sessions view is left alone while the conversation is still writing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("scrapeOnce: the background-sessions view is left alone while the conversation is still writing", async () => {
   await withPaneFileTmuxBin(async (logPath, panePath) => {
     await withBackgroundViewTiming(async () => {
       const { taskId, jsonlPath } = freshSession();

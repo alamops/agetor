@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS3 and invariant 12 (SC7): the hash-chained audit. In-process on a real SQLite file: the chain verifies, a forged row is detected, a trim leaves
 // an anchor that still verifies, and an attempt with no result reads "outcome unknown" even after the process that wrote it is gone.
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -27,7 +32,7 @@ function resetAudit(): void {
 beforeEach(resetAudit);
 afterEach(resetAudit);
 
-describe("the chain", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the chain", () => {
   test("rows verify, the head is the last row, and every row names the one before it", async () => {
     const audit = createAudit();
     for (let i = 0; i < 12; i++) await audit.event("session-open", { deviceId: "ab".repeat(16) });
@@ -70,7 +75,7 @@ describe("the chain", () => {
   });
 });
 
-describe("invariant 12: audited first", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 12: audited first", () => {
   function rigWithHandler(handler: () => Promise<Response>) {
     const audit = createAudit();
     const routes = { "/runs/:id/cancel": { POST: handler }, "/tasks": { GET: async () => Response.json({ tasks: [] }) } };

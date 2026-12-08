@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, afterAll, beforeAll, spyOn } from "bun:test";
 import { mkdtempSync, existsSync, rmSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -123,7 +128,7 @@ async function preparedSingle(title: string, repo: string): Promise<Task> {
 
 // ── M1 ────────────────────────────────────────────────────────────────────
 
-test("M1: a multi-repository codex spawn receives codexWorkspaceRepos; a single-repository one doesn't", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M1: a multi-repository codex spawn receives codexWorkspaceRepos; a single-repository one doesn't", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { harnesses } = await import("./db.ts");
   const agents = await import("./agents.ts");
@@ -176,7 +181,7 @@ test("M1: a multi-repository codex spawn receives codexWorkspaceRepos; a single-
 
 // ── M4 ────────────────────────────────────────────────────────────────────
 
-test("M4: deleteOrphanWorktree refuses a nested id under a live single-repository task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M4: deleteOrphanWorktree refuses a nested id under a live single-repository task", async () => {
   const { deleteOrphanWorktree } = await import("./orchestrator.ts");
   const repo = await makeRepo("single-orphan");
   const task = await preparedSingle("single orphan guard", repo);
@@ -192,7 +197,7 @@ test("M4: deleteOrphanWorktree refuses a nested id under a live single-repositor
   }
 });
 
-test("M4: deleteOrphanWorktree refuses a case variant of a live repository name", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M4: deleteOrphanWorktree refuses a case variant of a live repository name", async () => {
   const { deleteOrphanWorktree } = await import("./orchestrator.ts");
   const a = await makeRepo("api");
   const b = await makeRepo("web");
@@ -219,7 +224,7 @@ test("M4: deleteOrphanWorktree refuses a case variant of a live repository name"
 
 // ── M5 / S5 ───────────────────────────────────────────────────────────────
 
-test("M5: deleting a single task never deletes a branch an archived multi task holds in the same repo", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M5: deleting a single task never deletes a branch an archived multi task holds in the same repo", async () => {
   const { archiveTask, deleteTask, teardownBranchesForTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const a = await makeRepo("shared");
@@ -248,7 +253,7 @@ test("M5: deleting a single task never deletes a branch an archived multi task h
   }
 });
 
-test("S5: delete previews never resolve a multi task's workspace root as a repository", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("S5: delete previews never resolve a multi task's workspace root as a repository", async () => {
   const { teardownBranchesForTask } = await import("./orchestrator.ts");
   const worktree = await import("./worktree.ts");
   const { tasks } = await import("./db.ts");
@@ -270,7 +275,7 @@ test("S5: delete previews never resolve a multi task's workspace root as a repos
   }
 });
 
-test("M5: createTask's existingBranch collision check sees a live multi task's branch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M5: createTask's existingBranch collision check sees a live multi task's branch", async () => {
   const { createTask } = await import("./orchestrator.ts");
   const a = await makeRepo("collide");
   const b = await makeRepo("collide-other");
@@ -294,7 +299,7 @@ test("M5: createTask's existingBranch collision check sees a live multi task's b
 
 // ── S2 ────────────────────────────────────────────────────────────────────
 
-test("S2: unarchiving a never-started multi task creates no worktrees or branches", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("S2: unarchiving a never-started multi task creates no worktrees or branches", async () => {
   const { createTask, archiveTask, unarchiveTask } = await import("./orchestrator.ts");
   const a = await makeRepo("never-a");
   const b = await makeRepo("never-b");
@@ -327,7 +332,7 @@ test("S2: unarchiving a never-started multi task creates no worktrees or branche
 
 // ── S3 ────────────────────────────────────────────────────────────────────
 
-test("S3: a start refused after the prepare still records every materialized checkout", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("S3: a start refused after the prepare still records every materialized checkout", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, harnesses } = await import("./db.ts");
   const { uniqueRepoSlugs } = await import("../shared/multi-repo.ts");
@@ -364,7 +369,7 @@ test("S3: a start refused after the prepare still records every materialized che
 
 // ── S6 ────────────────────────────────────────────────────────────────────
 
-test("S6: a multi step row with one repository checkout missing is refused on start and follow-up", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("S6: a multi step row with one repository checkout missing is refused on start and follow-up", async () => {
   const { startTask, sendInput } = await import("./orchestrator.ts");
   const { tasks, runs, db } = await import("./db.ts");
   const a = await makeRepo("step-a");
@@ -411,7 +416,7 @@ test("S6: a multi step row with one repository checkout missing is refused on st
 
 // ── N4 ────────────────────────────────────────────────────────────────────
 
-test("N4: the same repository twice with different base refs is refused, naming the path", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("N4: the same repository twice with different base refs is refused, naming the path", async () => {
   const { createTask } = await import("./orchestrator.ts");
   const a = await makeRepo("dup-a");
   const b = await makeRepo("dup-b");
@@ -454,7 +459,7 @@ test("N4: the same repository twice with different base refs is refused, naming 
 
 // ── S7 ────────────────────────────────────────────────────────────────────
 
-test("S7: a prepare reporting an unknown checkout doesn't overwrite the stored checkoutBranch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("S7: a prepare reporting an unknown checkout doesn't overwrite the stored checkoutBranch", async () => {
   const { noteRestoredCheckout } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const a = await makeRepo("unknown-a");

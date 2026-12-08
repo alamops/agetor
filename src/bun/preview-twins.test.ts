@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Unit tests for the preview-twin module (docs/plans/picked-image-preview-tcc.md,
 // U2). It takes `dataDir` as an argument, so these never import db.ts.
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -60,7 +65,7 @@ afterEach(async () => {
   await __forTest.idle();
 });
 
-describe("previewTwinPath", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("previewTwinPath", () => {
   test("is deterministic and keeps the lowercased extension", () => {
     const a = previewTwinPath("/d", "/Users/me/Desktop/Shot.PNG");
     expect(a).toBe(previewTwinPath("/d", "/Users/me/Desktop/Shot.PNG"));
@@ -81,7 +86,7 @@ describe("previewTwinPath", () => {
   });
 });
 
-describe("writePreviewTwin", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("writePreviewTwin", () => {
   test("copies the bytes exactly with mode 0600 and leaves no temp file", async () => {
     const { dataDir, src, previews } = fixture();
     const orig = path.join(src, "shot.png");
@@ -299,7 +304,7 @@ describe("writePreviewTwin", () => {
   });
 });
 
-describe("sweepPreviewTwins", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("sweepPreviewTwins", () => {
   function seed(previews: string, name: string, size: number, ageMs: number): string {
     mkdirSync(previews, { recursive: true });
     const file = path.join(previews, name);
@@ -401,7 +406,7 @@ describe("sweepPreviewTwins", () => {
   });
 });
 
-describe("requestPreviewTwinSweep", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("requestPreviewTwinSweep", () => {
   test("five rapid requests run at most two passes", async () => {
     const { dataDir, previews } = fixture();
     mkdirSync(previews, { recursive: true });

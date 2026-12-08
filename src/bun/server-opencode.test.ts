@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -142,7 +147,7 @@ async function createProfile(extra: Record<string, unknown> = {}): Promise<Respo
   });
 }
 
-describe("POST /harnesses", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /harnesses", () => {
   test("accepts kind opencode", async () => {
     const res = await call("POST", "/harnesses", { id: "opencode-2", kind: "opencode", label: "OpenCode (work)" });
     expect(res.status).toBeLessThan(300);
@@ -157,7 +162,7 @@ describe("POST /harnesses", () => {
   });
 });
 
-describe("opencodeServer validation", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("opencodeServer validation", () => {
   test("POST /tasks: junk is a 400, a valid value is stored, omitted is shared", async () => {
     for (const junk of ["bogus", 1, null, true]) {
       const res = await createTask({ opencodeServer: junk });
@@ -225,7 +230,7 @@ describe("opencodeServer validation", () => {
   });
 });
 
-describe("bound-profile lock", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("bound-profile lock", () => {
   test("a profile's value overrides the body; the retired field is no longer locked (plan D2)", async () => {
     const profile = (await (await createProfile({ harness: "claude-code", model: "claude-opus-5-5" })).json()) as AgentProfile;
     expect(profile.opencodeServer).toBe("shared");
@@ -246,7 +251,7 @@ describe("bound-profile lock", () => {
   });
 });
 
-describe("GET /harnesses auto-enable (D-14)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /harnesses auto-enable (D-14)", () => {
   function setDisabled(): void {
     db.harnesses.setEnabled("codex", false);
     db.harnesses.setEnabled("opencode", false);
@@ -294,7 +299,7 @@ describe("GET /harnesses auto-enable (D-14)", () => {
   });
 });
 
-describe("/opencode-sessions", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("/opencode-sessions", () => {
   beforeAll(() => {
     db.harnesses.setEnabled("opencode", true);
     db.projects.upsert(projectDir, "project");

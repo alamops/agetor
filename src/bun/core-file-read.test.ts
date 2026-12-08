@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // `openFileBytes` / `readFileBytes` (D26(j)): every case runs in-process (switch
 // off) and through a recording `AGETOR_DISCLAIM_BIN` passthrough stub (switch
 // on), and must answer the same — except that the disclaimed path is the one
@@ -251,7 +256,7 @@ for (const mode of modes) {
   });
 }
 
-test("the disclaimed path goes through the helper with the path only as argv", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the disclaimed path goes through the helper with the path only as argv", async () => {
   process.env.AGETOR_DISCLAIM_BIN = stubBin;
   setDisclaimSwitch(true);
   writeFileSync(stubLog, "");
@@ -306,7 +311,7 @@ async function drain(body: ReadableStream<Uint8Array> | Blob | Uint8Array): Prom
   return { bytes: Uint8Array.from(parts), error: null };
 }
 
-describe("openFileBytes (disclaimed, scripted helper)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("openFileBytes (disclaimed, scripted helper)", () => {
   const p = (name: string) => path.join(root, name);
   const useScripted = () => {
     process.env.AGETOR_DISCLAIM_BIN = scriptedBin;

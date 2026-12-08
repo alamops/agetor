@@ -23,6 +23,7 @@ import type { Task, TerminalTab } from "../shared/types.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
 import { tasks } from "./db-async.ts";
 import { childEnv } from "./core-spawn.ts";
+import { defaultTerminalShellArgv } from "./platform.ts";
 import { noteDecorationChanged } from "./task-decoration-rev.ts";
 // NOTE: worktree.ts is imported *dynamically* inside createTerminal, not at
 // the top level. worktree.ts reads db.ts's `dataDir` at module init; importing
@@ -303,7 +304,7 @@ export async function createTerminal(
     await noteRestoredCheckout(taskId, prepared);
 
     const id = randomUUID();
-    const shell = process.env.SHELL || "/bin/zsh";
+    const shellArgv = defaultTerminalShellArgv();
     // Monotonic label number (never collides, never reused after a close).
     const seq = (labelSeq.get(taskId) ?? 0) + 1;
     labelSeq.set(taskId, seq);
@@ -328,7 +329,9 @@ export async function createTerminal(
     };
 
     // spawn-exempt(terminal-tab): the user's own interactive shell stays on Agetor's TCC identity (owner decision D8); it still gets a scrubbed env.
-    const proc = Bun.spawn([shell, "-l"], {
+    // Windows has no login shell: defaultTerminalShellArgv() names cmd.exe (or
+    // COMSPEC) with no `-l`; macOS/Linux keep the login shell.
+    const proc = Bun.spawn(shellArgv, {
       cwd: spawnCwd,
       // Inherit the user's env (minus the master API token); force a sane TERM
       // so colors/cursor work in xterm.

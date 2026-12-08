@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -34,7 +39,7 @@ const DIRS = [
   { name: "repo-f", paths: [REPO_F] },
 ];
 
-describe("parseAddDirDialog", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseAddDirDialog", () => {
   test("startup dialog, armed: title, path, labels, cursor on No", () => {
     const d = parseAddDirDialog(pane("add-dir-startup-armed"))!;
     expect(d.variant).toBe("startup");
@@ -106,7 +111,7 @@ describe("parseAddDirDialog", () => {
   });
 });
 
-describe("matchAddDirAutoTrust", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("matchAddDirAutoTrust", () => {
   test("startup fixture + listed path → accept index 1, cursor 0, armed", () => {
     const m = matchAddDirAutoTrust(pane("add-dir-startup-armed"), DIRS)!;
     expect(m.name).toBe("repo-e");
@@ -205,7 +210,7 @@ describe("matchAddDirAutoTrust", () => {
   });
 });
 
-describe("matchEnterOnlyScreen", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("matchEnterOnlyScreen", () => {
   test.each(["login-successful", "security-notes", "press-enter-retry"])("%s is an enter-only screen", (name) => {
     const m = matchEnterOnlyScreen(pane(name));
     expect(m).not.toBeNull();
@@ -232,7 +237,7 @@ describe("matchEnterOnlyScreen", () => {
   });
 });
 
-describe("matchPasteCodeScreen + redactPaneSecrets", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("matchPasteCodeScreen + redactPaneSecrets", () => {
   test("matches the paste-code prompt, with and without a typed code", () => {
     expect(matchPasteCodeScreen(pane("paste-code"))).not.toBeNull();
     expect(matchPasteCodeScreen(pane("paste-code-typed"))).not.toBeNull();
@@ -345,7 +350,7 @@ describe("matchPasteCodeScreen + redactPaneSecrets", () => {
   });
 });
 
-describe("matchThemePicker", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("matchThemePicker", () => {
   test("the logged-out first screen: rows, cursor, the saved ✔ is not the cursor", () => {
     const m = matchThemePicker(pane("theme-picker"))!;
     expect(m.choices.map((c) => c.label)).toEqual(["Auto (match terminal)", "Dark mode", "Light mode"]);
@@ -367,7 +372,7 @@ describe("matchThemePicker", () => {
   });
 });
 
-describe("footer vocabulary", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("footer vocabulary", () => {
   const MODAL_VERBS = ["confirm", "select", "continue", "continue anyway", "save", "choose", "apply", "add", "answer", "connect", "create"];
   test.each(MODAL_VERBS)("modal verb %s is an Enter-hint footer", (verb) => {
     expect(ENTER_HINT_FOOTER_RE.test(` Enter to ${verb} · Esc to cancel`)).toBe(true);
@@ -400,7 +405,7 @@ describe("footer vocabulary", () => {
   });
 });
 
-describe("validateOAuthCode", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("validateOAuthCode", () => {
   test("accepts a normal code and trims surrounding spaces", () => {
     expect(validateOAuthCode("  abc123#xyz  ")).toEqual({ ok: true, code: "abc123#xyz" });
   });

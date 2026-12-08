@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -75,7 +80,7 @@ function card(cfg: ScriptedConfig, over: { withSession?: boolean } = {}) {
   return { taskId, session: null as unknown as ScriptedSession, req: reg.req, answer: reg.answer };
 }
 
-describe("body validation: a closed allow-list", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("body validation: a closed allow-list", () => {
   test("an empty body, or more than one member, is a 400", async () => {
     const c = card({ dialogs: [{ kind: "enter-only" }] });
     for (const body of [{}, "not json", { key: "1", enter: true }, { enter: true, code: "abc" }, { reject: true, key: "1" }]) {
@@ -129,7 +134,7 @@ describe("body validation: a closed allow-list", () => {
   });
 });
 
-describe("drive results and tokens", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("drive results and tokens", () => {
   test("an Enter-only card: the master token types one Enter and the card resolves with the __enter__ sentinel", async () => {
     const c = card({ dialogs: [{ kind: "enter-only" }] });
     const res = await post(c.req.id, { enter: true });
@@ -275,7 +280,7 @@ describe("drive results and tokens", () => {
   }, 20_000);
 });
 
-describe("reject, and one answer at a time", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("reject, and one answer at a time", () => {
   test("{reject:true} sends one Escape and resolves the card, on a choice card and on an Enter-only card", async () => {
     for (const cfg of [{ dialogs: [REPO_E] }, { dialogs: [{ kind: "enter-only" as const }] }]) {
       const c = card(cfg);

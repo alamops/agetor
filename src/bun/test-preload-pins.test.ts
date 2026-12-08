@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,7 +29,7 @@ const BARE_ANTIGRAVITY_BIN = /AGETOR_ANTIGRAVITY_BIN["'`\]]*\s*[:=]\s*(["'`])([^
 // that cannot exist; a test that needs one plants a stub and sets it itself.
 const PRELOAD = readFileSync(path.resolve(import.meta.dir, "../test-preload.ts"), "utf8");
 
-describe("src/test-preload.ts pins", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("src/test-preload.ts pins", () => {
   for (const name of ["AGETOR_OPENCODE_BIN", "AGETOR_ANTIGRAVITY_BIN"]) {
     test(`${name} defaults to a path that cannot exist`, () => {
       const m = PRELOAD.match(new RegExp(`^process\\.env\\.${name} \\?\\?= "(/nonexistent/[^"]+)";$`, "m"));

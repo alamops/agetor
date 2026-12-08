@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, test, expect, beforeAll } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -951,7 +956,7 @@ async function waitForFxPermissionCard(taskId: string, timeoutMs = 4000): Promis
  * 1. Happy path — first turn.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("happy path (first turn)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("happy path (first turn)", () => {
   test(
     "streams assistant/thinking/tool chunks with correctly-shaped line_uuids, fires onSessionId, resolves ok, and reaps the child",
     async () => {
@@ -1011,7 +1016,7 @@ describe("happy path (first turn)", () => {
  * 2. Resume — follow-up turn.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("resume turn", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resume turn", () => {
   test(
     "sends session/resume with the prior session id and does not re-fire onSessionId",
     async () => {
@@ -1036,7 +1041,7 @@ describe("resume turn", () => {
  *    anything replayed as session/update before the load response.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("resume fallback (session/load)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resume fallback (session/load)", () => {
   test(
     "falls back to session/load on -32601 and discards replayed session/update history",
     async () => {
@@ -1083,7 +1088,7 @@ describe("resume fallback (session/load)", () => {
   );
 });
 
-describe("resume of a session fx never saved (fx 0.0.15)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resume of a session fx never saved (fx 0.0.15)", () => {
   test(
     "resume and load both answer Session not found → a fresh session/new, a status line, the new id recorded, and the prompt runs there",
     async () => {
@@ -1130,7 +1135,7 @@ describe("resume of a session fx never saved (fx 0.0.15)", () => {
  *     for credential failures.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("resume credential re-check failure (-32600)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resume credential re-check failure (-32600)", () => {
   test(
     "attempts session/load after a resume -32600 (not an early exit); when load also answers -32600, fx's verbatim load-response text is what surfaces — not resume's — with no wrapper and no '(code -32600)' suffix",
     async () => {
@@ -1196,7 +1201,7 @@ describe("resume credential re-check failure (-32600)", () => {
  *      error (kept wrapped, unchanged behavior).
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("prompt credential re-check failure (-32600)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("prompt credential re-check failure (-32600)", () => {
   test(
     "fails the turn with fx's byte-identical message (via RpcError.rawMessage — no 'session/prompt failed:' wrapper and no trailing '(code -32600)'), once",
     async () => {
@@ -1215,7 +1220,7 @@ describe("prompt credential re-check failure (-32600)", () => {
   );
 });
 
-describe("prompt non-auth error keeps the existing wrapper", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("prompt non-auth error keeps the existing wrapper", () => {
   test(
     "a non -32600 session/prompt error (e.g. -32603) is still wrapped as 'fx acp: session/prompt failed: ...' — unchanged from before RpcError existed",
     async () => {
@@ -1236,7 +1241,7 @@ describe("prompt non-auth error keeps the existing wrapper", () => {
  * 3d. Provider sentinel — `configOptions` on session/new / session/resume.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("provider sentinel (configOptions)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("provider sentinel (configOptions)", () => {
   test(
     "session/new configOptions with a provider entry emits exactly one FX_PROVIDER_STATUS_PREFIX status chunk, carrying a unique line_uuid",
     async () => {
@@ -1293,7 +1298,7 @@ describe("provider sentinel (configOptions)", () => {
   );
 });
 
-describe("provider sentinel absent", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("provider sentinel absent", () => {
   test("no configOptions on session/new produces no provider status chunk at all", async () => {
     const { agent, chunks } = spawnFake("happy");
 
@@ -1308,7 +1313,7 @@ describe("provider sentinel absent", () => {
  * 4. Permission policy.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("session/request_permission auto-answer policy", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session/request_permission auto-answer policy", () => {
   /** Shared by every mode that answers `session/request_permission`
    *  SYNCHRONOUSLY — yolo (allow) and any unknown/future mode id (fail-closed
    *  reject) — neither ever surfaces a card, so this also asserts
@@ -1496,7 +1501,7 @@ describe("session/request_permission auto-answer policy", () => {
  * 4b. `plan` → synthetic TodoWrite tool_use.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("plan session/update → TodoWrite tool_use", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("plan session/update → TodoWrite tool_use", () => {
   test(
     "coerces entries (blank content dropped, bogus status → pending, priority dropped) and a later empty-entries plan clears it",
     async () => {
@@ -1552,7 +1557,7 @@ describe("plan session/update → TodoWrite tool_use", () => {
  * 4c. `usage_update` → FX_USAGE_STATUS_PREFIX status chunk.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("usage_update session/update → status chunk", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("usage_update session/update → status chunk", () => {
   test(
     "valid used/size/cost emits a chunk; a malformed cost drops only cost; non-numeric used/size drops the whole update",
     async () => {
@@ -1582,7 +1587,7 @@ describe("usage_update session/update → status chunk", () => {
  *     FX_USAGE_STATUS_PREFIX sentinel, emitted before settlement.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("session/prompt usage → FX_USAGE_STATUS_PREFIX turn sentinel", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session/prompt usage → FX_USAGE_STATUS_PREFIX turn sentinel", () => {
   test(
     "emits exactly one turn sentinel, dropping the non-numeric and unknown-key fields, before the run settles",
     async () => {
@@ -1622,7 +1627,7 @@ describe("session/prompt usage → FX_USAGE_STATUS_PREFIX turn sentinel", () => 
  *     produce two separate sentinels, in wire order, never merged/clobbered.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("usage_update notification + session/prompt usage in the same turn", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("usage_update notification + session/prompt usage in the same turn", () => {
   test("emits two usage sentinels in order: the usage_update payload, then the turn payload", async () => {
     const { agent, chunks } = spawnFake("usage-update-then-prompt-usage");
     const code = await agent.done;
@@ -1640,7 +1645,7 @@ describe("usage_update notification + session/prompt usage in the same turn", ()
  * 4f. `agent_message_chunk.messageId` (fx >=0.0.8) coalescer split rule.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("agent_message_chunk messageId coalescer split", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("agent_message_chunk messageId coalescer split", () => {
   test("two different messageIds with no intervening non-text chunk split into two separate assistant events", async () => {
     const { agent, chunks } = spawnFake("message-id-split");
     const code = await agent.done;
@@ -1683,7 +1688,7 @@ describe("agent_message_chunk messageId coalescer split", () => {
  *     information.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("tool_call name / title", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("tool_call name / title", () => {
   test("fx >=0.0.8 shape: name wins as the tool_use name, and a distinct title rides alongside it", async () => {
     const { agent, chunks } = spawnFake("tool-call-name");
     const code = await agent.done;
@@ -1724,7 +1729,7 @@ describe("tool_call name / title", () => {
  *     FX_SESSION_TITLE_STATUS_PREFIX sentinel, deduped per turn.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("session_info_update → FX_SESSION_TITLE_STATUS_PREFIX sentinel", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session_info_update → FX_SESSION_TITLE_STATUS_PREFIX sentinel", () => {
   test(
     "placeholder title skipped, a real title emitted once, a repeat deduped, and a title-less update ignored",
     async () => {
@@ -1746,7 +1751,7 @@ describe("session_info_update → FX_SESSION_TITLE_STATUS_PREFIX sentinel", () =
  * 5. stopReason mapping.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("stopReason mapping", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("stopReason mapping", () => {
   test(
     "refusal fails the turn and emits a status chunk naming it",
     async () => {
@@ -1820,7 +1825,7 @@ describe("stopReason mapping", () => {
  * 6. Unauthenticated initialize.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("unauthenticated fx binary", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("unauthenticated fx binary", () => {
   test(
     "surfaces the actionable Vercel AI Gateway message as a status chunk and fails the turn",
     async () => {
@@ -1846,7 +1851,7 @@ describe("unauthenticated fx binary", () => {
  * fx's own actionable message.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("RpcTimeoutError classification", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("RpcTimeoutError classification", () => {
   test(
     "a real fx error whose message starts with 'timed out waiting for' is surfaced verbatim, never reclassified as SESSION_DIED",
     async () => {
@@ -1872,7 +1877,7 @@ describe("RpcTimeoutError classification", () => {
  * 7. Kill / cancel.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("kill() during an in-flight turn", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("kill() during an in-flight turn", () => {
   test(
     "sends session/cancel, the fake resolves with stopReason cancelled, and done resolves promptly (no hang on the grace period)",
     async () => {
@@ -1908,7 +1913,7 @@ describe("kill() during an in-flight turn", () => {
  * 8. Death.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("process death", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("process death", () => {
   test(
     "an unexpected mid-turn exit with no prompt response emits the SESSION_DIED sentinel and fails the turn",
     async () => {
@@ -1957,7 +1962,7 @@ describe("process death", () => {
  * 9. Malformed line mid-stream.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("malformed stdout line", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("malformed stdout line", () => {
   test(
     "a non-JSON line is skipped without interrupting subsequent chunks or the turn",
     async () => {
@@ -1978,7 +1983,7 @@ describe("malformed stdout line", () => {
  * 9b. fx `[context]` diagnostics + delta coalescing, end-to-end through emit.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("[context] diagnostics and delta coalescing", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("[context] diagnostics and delta coalescing", () => {
   test(
     "a [context]-only chunk lands as one status line per warning, and the deltas after it land as ONE assistant event",
     async () => {
@@ -2012,7 +2017,7 @@ describe("[context] diagnostics and delta coalescing", () => {
  * 10. tool_call_update with a missing toolCallId.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("tool_call_update with no toolCallId", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("tool_call_update with no toolCallId", () => {
   test(
     "is dropped rather than emitted as an orphan tool_result",
     async () => {
@@ -2030,7 +2035,7 @@ describe("tool_call_update with no toolCallId", () => {
  * 11. dropFxSession.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("dropFxSession", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("dropFxSession", () => {
   test(
     "kills a live turn's process and clears the in-memory session",
     async () => {
@@ -2062,7 +2067,7 @@ describe("dropFxSession", () => {
  * 12. reapLiveFxProcs.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("reapLiveFxProcs", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("reapLiveFxProcs", () => {
   test(
     "SIGKILLs every live fx child directly (no signal sent to the test process itself) and the turn settles failed once the exit is observed",
     async () => {
@@ -2105,7 +2110,7 @@ describe("reapLiveFxProcs", () => {
  * 13. Signal-handler registration (module-load side effect).
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("signal handlers", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("signal handlers", () => {
   test("SIGINT/SIGTERM/SIGHUP reap handlers are installed once fx-acp.ts has been imported", () => {
     // fx-acp.ts is imported at the top of this file, so its top-level
     // `for (const [sig] of FX_REAP_SIGNALS) process.on(sig, ...)` loop has
@@ -2123,7 +2128,7 @@ describe("signal handlers", () => {
  *     docs/plans/fix-fx-harness-rate-limit.md TT3.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("recovery storm → paused → refused (scenario 1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("recovery storm → paused → refused (scenario 1)", () => {
   test(
     "emits one FX_RECOVERY_STATUS_PREFIX sentinel per distinct payload (4, no dupes), exactly one paused summary line, and an enriched refused status; done=1",
     async () => {
@@ -2165,7 +2170,7 @@ describe("recovery storm → paused → refused (scenario 1)", () => {
   );
 });
 
-describe("continueRecovery — resumes a paused checkpoint without a new prompt (scenario 2)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("continueRecovery — resumes a paused checkpoint without a new prompt (scenario 2)", () => {
   test(
     "sends session/prompt with an empty prompt array and continueRecovery:true (no text block); recovered sentinel + its plain summary; no cleared sentinel; done=0",
     async () => {
@@ -2210,7 +2215,7 @@ describe("continueRecovery — resumes a paused checkpoint without a new prompt 
   );
 });
 
-describe("continueRecovery rejected by fx (-32602) (scenario 3)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("continueRecovery rejected by fx (-32602) (scenario 3)", () => {
   test("surfaces fx's exact message verbatim — no 'fx acp: session/prompt failed:' wrapper, no '(code -32602)' suffix", async () => {
     const resumeId = "resume-continue-rejected-1";
     const { agent, chunks } = spawnFake("continue-rejected", { resumeSessionId: resumeId, continueRecovery: true });
@@ -2223,7 +2228,7 @@ describe("continueRecovery rejected by fx (-32602) (scenario 3)", () => {
   }, 10_000);
 });
 
-describe("continueRecovery without a prior session id (scenario 4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("continueRecovery without a prior session id (scenario 4)", () => {
   test(
     "fails immediately with a dedicated status message, before any RPC traffic — the fake server dispatches no session/resume|load|prompt call",
     async () => {
@@ -2261,7 +2266,7 @@ describe("continueRecovery without a prior session id (scenario 4)", () => {
   );
 });
 
-describe("session/resume replays a paused checkpoint onto a NEW run (scenario 5)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session/resume replays a paused checkpoint onto a NEW run (scenario 5)", () => {
   test(
     "the replayed paused sentinel carries replayed:true and its terminal summary line is suppressed; a NORMAL follow-up prompt emits a `cleared` sentinel — but only AFTER session/prompt resolves, so it lands after the turn's own content chunks, not before the RPC is sent (finding #4)",
     async () => {
@@ -2359,7 +2364,7 @@ describe("session/resume replays a paused checkpoint onto a NEW run (scenario 5)
   );
 });
 
-describe("replay-seeded dedupe reset (finding #2): a live re-pause right after the replay window is not swallowed by the replayed one", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("replay-seeded dedupe reset (finding #2): a live re-pause right after the replay window is not swallowed by the replayed one", () => {
   test(
     "session/resume replays a paused checkpoint, then the continueRecovery prompt immediately pushes a byte-identical LIVE paused update and answers refused — the live update still emits its own sentinel, summary line, and enriched refused status (not deduped against the replay)",
     async () => {
@@ -2410,7 +2415,7 @@ describe("replay-seeded dedupe reset (finding #2): a live re-pause right after t
   );
 });
 
-describe("session/prompt -32602 without continueRecovery keeps the existing wrapper (scenario 6)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session/prompt -32602 without continueRecovery keeps the existing wrapper (scenario 6)", () => {
   test("wraps the message as 'fx acp: session/prompt failed: ...' — the continueRecovery-only verbatim carve-out doesn't apply to a normal turn", async () => {
     const { agent, chunks } = spawnFake("prompt-invalid-params");
     const code = await agent.done;
@@ -2436,7 +2441,7 @@ describe("session/prompt -32602 without continueRecovery keeps the existing wrap
  * generic "the active model" phrase.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("applyFxEffort — session/new applies the task's stored effort (TT1 scenario 1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("applyFxEffort — session/new applies the task's stored effort (TT1 scenario 1)", () => {
   test("sends exactly one session/set_config_option before session/prompt; no breadcrumb", async () => {
     const { agent, chunks, captureFile } = spawnFake("effort-set", {
       effort: "high",
@@ -2459,7 +2464,7 @@ describe("applyFxEffort — session/new applies the task's stored effort (TT1 sc
   }, 10_000);
 });
 
-describe("applyFxEffort — effort 'auto' matches currentValue 'auto' (TT1 scenario 2)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("applyFxEffort — effort 'auto' matches currentValue 'auto' (TT1 scenario 2)", () => {
   test("no RPC, no breadcrumb", async () => {
     const { agent, chunks, captureFile } = spawnFake("effort-auto-default", {
       effort: "auto",
@@ -2476,7 +2481,7 @@ describe("applyFxEffort — effort 'auto' matches currentValue 'auto' (TT1 scena
   }, 10_000);
 });
 
-describe("applyFxEffort — effort not in the offered list (TT1 scenario 3)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("applyFxEffort — effort not in the offered list (TT1 scenario 3)", () => {
   test("emits one breadcrumb naming the offers, sends no RPC, and the turn still completes normally", async () => {
     const { agent, chunks, captureFile } = spawnFake("effort-not-offered", {
       effort: "medium",
@@ -2499,7 +2504,7 @@ describe("applyFxEffort — effort not in the offered list (TT1 scenario 3)", ()
   }, 10_000);
 });
 
-describe("applyFxEffort — configOptions carries no effort entry at all (0.0.8-shaped result / no-effort model, TT1 scenario 4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("applyFxEffort — configOptions carries no effort entry at all (0.0.8-shaped result / no-effort model, TT1 scenario 4)", () => {
   test("effort set → one breadcrumb naming the model, no RPC", async () => {
     const { agent, chunks, captureFile } = spawnFake("effort-option-absent", {
       effort: "high",
@@ -2535,7 +2540,7 @@ describe("applyFxEffort — configOptions carries no effort entry at all (0.0.8-
   }, 10_000);
 });
 
-describe("applyFxEffort — configOptions carries a PRESENT-but-EMPTY effort entry (Phase 5 review fix)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("applyFxEffort — configOptions carries a PRESENT-but-EMPTY effort entry (Phase 5 review fix)", () => {
   test("effort set → the same 'exposes no reasoning-effort setting' breadcrumb as an absent entry, no RPC", async () => {
     const { agent, chunks, captureFile } = spawnFake("effort-option-empty", {
       effort: "high",
@@ -2574,7 +2579,7 @@ describe("applyFxEffort — configOptions carries a PRESENT-but-EMPTY effort ent
   }, 10_000);
 });
 
-describe("applyFxEffort — session/set_config_option RPC error degrades to a breadcrumb (TT1 scenario 5)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("applyFxEffort — session/set_config_option RPC error degrades to a breadcrumb (TT1 scenario 5)", () => {
   test("carries fx's own error message verbatim; session/prompt is still sent and the turn completes", async () => {
     const { agent, chunks, captureFile } = spawnFake("effort-set-error", {
       effort: "high",
@@ -2598,7 +2603,7 @@ describe("applyFxEffort — session/set_config_option RPC error degrades to a br
   }, 10_000);
 });
 
-describe("applyFxEffort — session/resume result carries the persisted effort (TT1 scenario 6)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("applyFxEffort — session/resume result carries the persisted effort (TT1 scenario 6)", () => {
   test("stored effort already matches the persisted currentValue 'high' → no RPC", async () => {
     const { agent, captureFile } = spawnFake("effort-on-resume", {
       resumeSessionId: "resume-effort-1",
@@ -2628,7 +2633,7 @@ describe("applyFxEffort — session/resume result carries the persisted effort (
   }, 10_000);
 });
 
-describe("applyFxEffort — resume falls back to session/load; effort applied from load's result (TT1 scenario 7)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("applyFxEffort — resume falls back to session/load; effort applied from load's result (TT1 scenario 7)", () => {
   test("one set call after load, before prompt", async () => {
     const { agent, captureFile } = spawnFake("effort-on-load", {
       resumeSessionId: "resume-effort-load-1",
@@ -2652,7 +2657,7 @@ describe("applyFxEffort — resume falls back to session/load; effort applied fr
   }, 10_000);
 });
 
-describe("applyFxEffort — no stored effort at all (TT1 scenario 8)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("applyFxEffort — no stored effort at all (TT1 scenario 8)", () => {
   test("effort: null → no RPC, no breadcrumb, even though the option is present", async () => {
     const { agent, chunks, captureFile } = spawnFake("effort-set", {
       effort: null,
@@ -2691,7 +2696,7 @@ describe("applyFxEffort — no stored effort at all (TT1 scenario 8)", () => {
   }, 10_000);
 });
 
-describe("parseFxEffortOption — pure helper matrix", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseFxEffortOption — pure helper matrix", () => {
   test("null configOptions / non-array → null", () => {
     expect(parseFxEffortOption(undefined)).toBeNull();
     expect(parseFxEffortOption(null)).toBeNull();
@@ -2727,7 +2732,7 @@ describe("parseFxEffortOption — pure helper matrix", () => {
   });
 });
 
-describe("session/resume structured replay (0.0.9+) is suppressed except session_info_update (TT1 scenario 9)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session/resume structured replay (0.0.9+) is suppressed except session_info_update (TT1 scenario 9)", () => {
   test(
     "replayed tool_call/tool_call_update/assistant content never reach onChunk; the recovery (replayed:true) and title sentinels do; the live turn's own tool call and assistant text after session/prompt arrive normally",
     async () => {
@@ -2776,7 +2781,7 @@ describe("session/resume structured replay (0.0.9+) is suppressed except session
   );
 });
 
-describe("session/resume replay window closes on the reply LINE, not on the awaiting microtask (Phase 5 review fix)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session/resume replay window closes on the reply LINE, not on the awaiting microtask (Phase 5 review fix)", () => {
   test(
     "a live update in the SAME stdout chunk as the resume response reaches onChunk; a replayed update earlier in that same chunk is still dropped",
     async () => {
@@ -2814,7 +2819,7 @@ describe("session/resume replay window closes on the reply LINE, not on the awai
  * the live driver, and `applyFxSpeed`'s lane reconciliation.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("session/set_mode is never sent (fx 0.0.14 would save it into the user's ~/.fx/settings.json)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session/set_mode is never sent (fx 0.0.14 would save it into the user's ~/.fx/settings.json)", () => {
   for (const mode of ["yolo", "auto", "ask"] as const) {
     test(`mode ${mode}: neither session/new nor session/resume is followed by a set_mode call`, async () => {
       const fresh = spawnFake("happy", { mode });
@@ -2832,7 +2837,7 @@ describe("session/set_mode is never sent (fx 0.0.14 would save it into the user'
   }
 });
 
-describe("profile MCP servers `_meta.fx.profileMcpServers` (fx ≥0.0.13)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("profile MCP servers `_meta.fx.profileMcpServers` (fx ≥0.0.13)", () => {
   const META = { fx: { profileMcpServers: true } };
 
   test("undefined (default) and true: session/new carries the _meta", async () => {
@@ -2874,7 +2879,7 @@ describe("profile MCP servers `_meta.fx.profileMcpServers` (fx ≥0.0.13)", () =
   }, 10_000);
 });
 
-describe("initialize advertises clientCapabilities.session.notices (fx ≥0.0.14)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("initialize advertises clientCapabilities.session.notices (fx ≥0.0.14)", () => {
   test("keeps the existing fs/terminal fields and adds session.notices", async () => {
     const { agent, captureFile } = spawnFake("happy");
     expect(await agent.done).toBe(0);
@@ -2888,7 +2893,7 @@ describe("initialize advertises clientCapabilities.session.notices (fx ≥0.0.14
   }, 10_000);
 });
 
-describe("notice + tool identity meta through the live driver (fx ≥0.0.14)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("notice + tool identity meta through the live driver (fx ≥0.0.14)", () => {
   test("a notice becomes a status line; an internal call's use/result are stamped; an MCP call is labelled server · tool", async () => {
     const { agent, chunks } = spawnFake("tool-meta");
     expect(await agent.done).toBe(0);
@@ -2912,7 +2917,7 @@ describe("notice + tool identity meta through the live driver (fx ≥0.0.14)", (
   }, 10_000);
 });
 
-describe("applyFxSpeed — fast/ultrafast configOptions reconciliation (fx ≥0.0.13)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("applyFxSpeed — fast/ultrafast configOptions reconciliation (fx ≥0.0.13)", () => {
   const speedCalls = (captureFile: string) =>
     readCaptured(captureFile)
       .filter((e) => e.label === "session/set_config_option")
@@ -3079,7 +3084,7 @@ describe("applyFxSpeed — fast/ultrafast configOptions reconciliation (fx ≥0.
   }, 10_000);
 });
 
-describe("steering (fx ≥0.0.13 _meta.fx.steer)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("steering (fx ≥0.0.13 _meta.fx.steer)", () => {
   const steerReqs = (captureFile: string) => readCaptured(captureFile).filter((e) => e.label === "steer");
   const droppedLines = (chunks: Chunk[]) =>
     chunks.filter((c) => c.stream === "status" && c.data === FX_STEER_DROPPED_STATUS);
@@ -3217,7 +3222,7 @@ describe("steering (fx ≥0.0.13 _meta.fx.steer)", () => {
  * A pipeline step's `pipeline` MCP server (FxLaunchOptions.mcpServers).
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("per-launch HTTP MCP server", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("per-launch HTTP MCP server", () => {
   const TOKEN = "feedfacecafebeef0123456789abcdef";
   const entry = {
     type: "http" as const,

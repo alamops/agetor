@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Route-level tests for the harness-stack API (T07): CRUD, validation,
 // payloads, and the same-stack live-switch guard. A unique port; the data dir
 // is set before db/server import.
@@ -134,7 +139,7 @@ function seedTaskRow(patch: Partial<Task> = {}): string {
   return id;
 }
 
-describe("harness-stacks routes", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stacks routes", () => {
   test("create → get → patch → delete", async () => {
     const created = await call("POST", "/harness-stacks", {
       label: "API train",
@@ -542,7 +547,7 @@ describe("harness-stacks routes", () => {
 // ignores permission bits, so these cases are skipped when run as root.
 const IS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
 
-describe("harness account roots and the CLI path gate", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("harness account roots and the CLI path gate", () => {
   let lockedParent = "";
   let locked = "";
   let cliToken = "";
@@ -762,7 +767,7 @@ describe("harness account roots and the CLI path gate", () => {
 // S5 (contract C9): PATCH /harnesses/:id re-validates a stack member's root.
 // ---------------------------------------------------------------------------
 
-describe("PATCH /harnesses/:id on a stack member", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /harnesses/:id on a stack member", () => {
   test("refuses re-pointing a member at another member's config root (also via a symlink), allows its own new root", async () => {
     const ids = ["a", "b"].map((x) => `api-s5-${x}-${randomUUID().slice(0, 6)}`);
     for (const id of ids) {
@@ -804,7 +809,7 @@ describe("PATCH /harnesses/:id on a stack member", () => {
 // keeps records and saved originals for is refused until confirmed.
 // ---------------------------------------------------------------------------
 
-describe("PATCH /harnesses/:id that would drop the account's mirror records", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /harnesses/:id that would drop the account's mirror records", () => {
   test("refused 409 mirror-records without confirmMirrorDrop (nothing applied); saved with it; never asked when nothing would drop", async () => {
     const ids = ["p", "b", "fresh"].map((x) => `api-md-${x}-${randomUUID().slice(0, 6)}`);
     const homes = ids.map((id) => path.join(DATA_DIR, "homes", id));
@@ -857,7 +862,7 @@ describe("PATCH /harnesses/:id that would drop the account's mirror records", ()
 // armed all-exhausted retry.
 // ---------------------------------------------------------------------------
 
-describe("PATCH /tasks/:id column move off blocked", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id column move off blocked", () => {
   test("cancels the armed retry timer, clears allExhausted, and the timer never fires", async () => {
     const failover = await import("./harness-failover.ts");
     const fired: string[] = [];
@@ -906,7 +911,7 @@ describe("PATCH /tasks/:id column move off blocked", () => {
   }, 30_000);
 });
 
-describe("review S1 / S10 route guards", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("review S1 / S10 route guards", () => {
   test("PATCH /tasks/:id refuses a prompt that is exactly the hidden continuation wrapper", async () => {
     const { wrapHarnessStackContinuation, isHarnessStackContinuation } = await import("../shared/harness-stack.ts");
     const taskId = seedTaskRow();
@@ -970,7 +975,7 @@ describe("review S1 / S10 route guards", () => {
 // continuation agetor sends after a swap.
 // ---------------------------------------------------------------------------
 
-describe("rebuild-events anchor", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("rebuild-events anchor", () => {
   test("anchors on the user's last real message, not a hidden harness-stack continuation", async () => {
     const { encodeProjectPath } = await import("./claude-tmux.ts");
     const cwd = path.join(DATA_DIR, `anchor-cwd-${randomUUID().slice(0, 8)}`);
@@ -1014,7 +1019,7 @@ describe("rebuild-events anchor", () => {
 // (a root re-pointed into a protected folder after the stack save).
 // ---------------------------------------------------------------------------
 
-describe("same-stack switch guards on PATCH /tasks/:id", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("same-stack switch guards on PATCH /tasks/:id", () => {
   test("a task held by running background agents refuses the switch (N3)", async () => {
     const created = await call("POST", "/harness-stacks", { label: "held", kind: "claude-code", members: ["api-a", "api-b"] });
     expect(created.status).toBe(201);
@@ -1179,7 +1184,7 @@ describe("same-stack switch guards on PATCH /tasks/:id", () => {
 // root setting is an env-map HOME is `<HOME>/.claude`, not the spawn pin.
 // ---------------------------------------------------------------------------
 
-describe("claude file readers follow claudeConfigDirFor", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("claude file readers follow claudeConfigDirFor", () => {
   test("account-usage and rebuild-events read `<HOME>/.claude` for an env-map-HOME-only account", async () => {
     const prevConfigDir = process.env.CLAUDE_CONFIG_DIR;
     delete process.env.CLAUDE_CONFIG_DIR;
@@ -1224,7 +1229,7 @@ describe("claude file readers follow claudeConfigDirFor", () => {
   }, 30_000);
 });
 
-describe("fix-round routes: cooldown clear, history, preview, restore, switch, concurrency", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("fix-round routes: cooldown clear, history, preview, restore, switch, concurrency", () => {
   test("DELETE /harnesses/:id/limit-state: 404 for an unknown account; clears all rows or one model's", async () => {
     expect((await call("DELETE", "/harnesses/nope-acct/limit-state")).status).toBe(404);
     const { harnessStacks } = await import("./harness-stacks.ts");
@@ -1358,7 +1363,7 @@ describe("fix-round routes: cooldown clear, history, preview, restore, switch, c
 // harness-delete backups, the cooldown `rearmed` count and the finding-19
 // idle-timeout lift.
 // ---------------------------------------------------------------------------
-describe("TT-E: fix-round routes (shapes, gates, 22b, finding 19)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("TT-E: fix-round routes (shapes, gates, 22b, finding 19)", () => {
   const cleanup: (() => void | Promise<void>)[] = [];
   afterAll(async () => {
     for (const fn of cleanup.reverse()) await fn();

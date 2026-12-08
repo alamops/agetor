@@ -218,7 +218,11 @@ test("tmuxSocketArgs: mirrors tmuxSocketName() as -L flags, or [] for the defaul
 // `can't find terminfo database` and exited (issue #298). These pin the
 // runtime search path and its bundled-only application.
 
-test("terminfoDirsFor: the binary's sibling terminfo/ comes FIRST, then the system DB", () => {
+// Windows has no terminfo database and psmux does not read one; the bundled
+// path has no `terminfo/` sibling there.
+const onWindows = process.platform === "win32";
+
+test.skipIf(onWindows)("terminfoDirsFor: the binary's sibling terminfo/ comes FIRST, then the system DB", () => {
   const root = mkdtempSync(path.join(tmpdir(), "agetor-ti-"));
   const binDir = path.join(root, "bin");
   const vendored = path.join(binDir, "terminfo");
@@ -228,7 +232,7 @@ test("terminfoDirsFor: the binary's sibling terminfo/ comes FIRST, then the syst
   expect(terminfoDirsFor(path.join(binDir, "tmux"), system)).toBe(`${vendored}:${system}`);
 });
 
-test("terminfoDirsFor: only the system DB, or null when neither directory exists", () => {
+test.skipIf(onWindows)("terminfoDirsFor: only the system DB, or null when neither directory exists", () => {
   const root = mkdtempSync(path.join(tmpdir(), "agetor-ti-"));
   const binDir = path.join(root, "bin");
   const system = path.join(root, "system-terminfo");
@@ -238,7 +242,7 @@ test("terminfoDirsFor: only the system DB, or null when neither directory exists
   expect(terminfoDirsFor(path.join(binDir, "tmux"), path.join(root, "missing"))).toBeNull();
 });
 
-test("terminfoDirsFor: a directory that does not exist is never included (default system dir)", () => {
+test.skipIf(onWindows)("terminfoDirsFor: a directory that does not exist is never included (default system dir)", () => {
   const root = mkdtempSync(path.join(tmpdir(), "agetor-ti-"));
   const binDir = path.join(root, "bin");
   mkdirSync(binDir, { recursive: true });
@@ -252,7 +256,7 @@ test("terminfoDirsFor: a directory that does not exist is never included (defaul
 test("isBundledTmuxBin: true for the bundled path (and a lexical variant), false for a system tmux", () => {
   const bundled = bundledTmuxPath();
   expect(isBundledTmuxBin(bundled)).toBe(true);
-  expect(isBundledTmuxBin(path.join(path.dirname(bundled), ".", "tmux"))).toBe(true);
+  expect(isBundledTmuxBin(path.join(path.dirname(bundled), ".", path.basename(bundled)))).toBe(true);
   expect(isBundledTmuxBin("/usr/bin/tmux")).toBe(false);
   expect(isBundledTmuxBin("/opt/homebrew/bin/tmux")).toBe(false);
 });
@@ -271,7 +275,7 @@ test("tmuxEnv: system tmux is byte-equal to childEnv(), adds no TERMINFO_DIRS, a
   }
 });
 
-test("tmuxEnv: bundled tmux gets a real terminfo search path, keeps the master token out, and keeps an existing TERMINFO_DIRS AFTER the bundled dirs (never replaced)", () => {
+test.skipIf(onWindows)("tmuxEnv: bundled tmux gets a real terminfo search path, keeps the master token out, and keeps an existing TERMINFO_DIRS AFTER the bundled dirs (never replaced)", () => {
   delete process.env.TERMINFO_DIRS;
   process.env.AGETOR_API_TOKEN = "master-token-for-test";
   try {

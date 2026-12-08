@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -89,7 +94,7 @@ function transcriptText(events: Array<{ stream: string; data: string }>): string
   return events.filter((e) => e.stream === "user" || e.stream === "stdout").map((e) => e.data).join("\n");
 }
 
-test("startTask (claude, worktree isolation) expands @tokens to the worktree's absolute paths; unresolvable tokens stay verbatim; task.prompt keeps the raw @tokens", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (claude, worktree isolation) expands @tokens to the worktree's absolute paths; unresolvable tokens stay verbatim; task.prompt keeps the raw @tokens", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, runs, harnesses } = await import("./db.ts");
   harnesses.setEnabled("claude-code", true);
@@ -134,7 +139,7 @@ test("startTask (claude, worktree isolation) expands @tokens to the worktree's a
   tasks.delete(taskId);
 });
 
-test("startTask (claude, isolation none) expands @tokens to <workdir>-rooted absolute paths", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (claude, isolation none) expands @tokens to <workdir>-rooted absolute paths", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -166,7 +171,7 @@ test("startTask (claude, isolation none) expands @tokens to <workdir>-rooted abs
   tasks.delete(taskId);
 });
 
-test("sendInput (claude follow-up) expands @tokens against the task's live cwd (worktree)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (claude follow-up) expands @tokens against the task's live cwd (worktree)", async () => {
   const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -212,7 +217,7 @@ test("sendInput (claude follow-up) expands @tokens against the task's live cwd (
   tasks.delete(taskId);
 });
 
-test("startTask (gemini) rejects before any run row exists when @ expansion pushes the prompt over the argv budget, even though the raw prompt fits", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (gemini) rejects before any run row exists when @ expansion pushes the prompt over the argv budget, even though the raw prompt fits", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, runs, harnesses } = await import("./db.ts");
   const { expandAtReferences } = await import("./project-files.ts");
@@ -261,7 +266,7 @@ test("startTask (gemini) rejects before any run row exists when @ expansion push
   tasks.delete(taskId);
 });
 
-test("sendInput (gemini follow-up) rejects a message that only exceeds the argv budget after @ expansion, even though the raw follow-up fits (R5)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (gemini follow-up) rejects a message that only exceeds the argv budget after @ expansion, even though the raw follow-up fits (R5)", async () => {
   const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
   const { tasks, runs, harnesses } = await import("./db.ts");
   const { expandAtReferences } = await import("./project-files.ts");
@@ -309,7 +314,7 @@ test("sendInput (gemini follow-up) rejects a message that only exceeds the argv 
   tasks.delete(taskId);
 });
 
-test("sendInput (claude, withheld paste): re-stash keeps the RAW @token text, not the expanded absolute path, so it dedupes against a pre-existing raw tray item (R2)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (claude, withheld paste): re-stash keeps the RAW @token text, not the expanded absolute path, so it dedupes against a pre-existing raw tray item (R2)", async () => {
   const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
   const { tasks, backlog } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -413,7 +418,7 @@ test.each(["claude-code", "codex", "gemini"] as const)(
   },
 );
 
-test("sendInput verbatim is idle-only: a live turn refuses it with nothing queued or written", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput verbatim is idle-only: a live turn refuses it with nothing queued or written", async () => {
   const { createTask, startTask, sendInput, __testing } = await import("./orchestrator.ts");
   const { tasks, runs, harnesses } = await import("./db.ts");
   harnesses.setEnabled("gemini", true);
@@ -467,7 +472,7 @@ test.each(["swap-window", "switch-now"] as const)(
   },
 );
 
-test("sendInput verbatim (claude, withheld paste) stashes nothing in the backlog and says the message wasn't delivered", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput verbatim (claude, withheld paste) stashes nothing in the backlog and says the message wasn't delivered", async () => {
   const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
   const claudeTmux = await import("./claude-tmux.ts");
@@ -500,7 +505,7 @@ test("sendInput verbatim (claude, withheld paste) stashes nothing in the backlog
   }
 }, 10_000);
 
-test("only the pipeline runner sets `verbatim`: no route, client or CLI can", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("only the pipeline runner sets `verbatim`: no route, client or CLI can", () => {
   const src = path.join(import.meta.dir, "..");
   const setters = [...new Bun.Glob("**/*.{ts,tsx}").scanSync({ cwd: src })]
     .filter((f) => !/\.test\.tsx?$/.test(f))

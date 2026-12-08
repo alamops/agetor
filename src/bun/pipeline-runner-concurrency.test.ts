@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterEach, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,7 +99,7 @@ async function settledRun(stepTaskId: string) {
   });
 }
 
-test("fan-out siblings settling at the same instant (duplicates included) land both outcomes and launch the join exactly once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fan-out siblings settling at the same instant (duplicates included) land both outcomes and launch the join exactly once", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -175,7 +180,7 @@ test("fan-out siblings settling at the same instant (duplicates included) land b
   expect(finished.history.filter((h) => h.outcome === "succeeded").length).toBe(4);
 });
 
-test("concurrent manual advances of one blocked step resolve it once: one wins, the rest are refused, one successor launches", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("concurrent manual advances of one blocked step resolve it once: one wins, the rest are refused, one successor launches", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -238,7 +243,7 @@ test("concurrent manual advances of one blocked step resolve it once: one wins, 
   await waitFor(() => tasks.get(parentId)?.pipelineRun?.status === "done");
 });
 
-test("a Stop racing the siblings' completions wins: no successor launches, every outcome is kept, the stop marker survives", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop racing the siblings' completions wins: no successor launches, every outcome is kept, the stop marker survives", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");

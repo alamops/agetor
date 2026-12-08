@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS2, invariant 8 and the consent rules (grill D8, D9, D10): consent that runs code is signed over the exact content the phone showed. The
 // router, the five-check verifier and the class rules are the real ones; the served handlers record what actually got through, and the audit and
 // idempotency stores are the real SQLite tables.
@@ -77,7 +82,7 @@ function rig() {
 
 const PLAN_T: ContentTarget = { kind: "plan", taskId: "x1", planId: "x1" };
 
-describe("inv8: consent is signed over the exact content shown", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("inv8: consent is signed over the exact content shown", () => {
   test("inv8: a correct signed approval is accepted, and each way of getting it wrong is refused on its own check", async () => {
     plan = "# Plan\n1. add a login form";
     const r = rig();
@@ -148,7 +153,7 @@ describe("inv8: consent is signed over the exact content shown", () => {
   });
 });
 
-describe("D8: tmux rows", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("D8: tmux rows", () => {
   test("an exact 'Yes' needs a signature; an always row, an unknown row and an extra-word row are refused even with a perfect signature", async () => {
     const r = rig();
     const card: ContentTarget = { kind: "tmux-card", taskId: "t1", promptId: "bash1" };
@@ -171,7 +176,7 @@ describe("D8: tmux rows", () => {
   });
 });
 
-describe("D9: Claude's plan modal at each level", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("D9: Claude's plan modal at each level", () => {
   const modal = (row: "auto" | "manual"): ContentTarget => ({ kind: "claude-plan", taskId: "t1", promptId: "plan1", row });
   const answer = async (r: ReturnType<typeof rig>, level: RemoteLevel, key: string, row: "auto" | "manual") =>
     r.call(level, "POST", "/tmux-prompts/plan1/answer", { key }, signDecision(principal(level), await r.challenge(level, modal(row)), modal(row), "POST /tmux-prompts/plan1/answer", "approve"));
@@ -198,7 +203,7 @@ describe("D9: Claude's plan modal at each level", () => {
   });
 });
 
-describe("D10: words sent with a refusal are content", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("D10: words sent with a refusal are content", () => {
   test("a bare reject needs nothing; a reject with text needs the unlock window on an autonomous task", async () => {
     task = { agent: "claude-code", mode: "auto" };
     const r = rig();
@@ -211,7 +216,7 @@ describe("D10: words sent with a refusal are content", () => {
   });
 });
 
-describe("the unlock window", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the unlock window", () => {
   test("a follow-up into an autonomous task is refused without it, accepted with it, and refused again after it expires; an ask-mode task never needs it", async () => {
     task = { agent: "claude-code", mode: "auto" };
     const r = rig();
@@ -235,7 +240,7 @@ describe("the unlock window", () => {
   });
 });
 
-describe("what was audited", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("what was audited", () => {
   test("every consent attempt left an attempt row with the signature and a body hash, and a result row naming it; no body is in the log", async () => {
     plan = "# Plan\n1. add a login form";
     const r = rig();

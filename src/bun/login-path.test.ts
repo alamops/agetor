@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -28,7 +33,7 @@ function snapshotEnv(): () => void {
   };
 }
 
-describe("defaultDevPaths", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("defaultDevPaths", () => {
   let restore: () => void;
   let tmp: string;
 
@@ -135,7 +140,7 @@ describe("defaultDevPaths", () => {
   });
 });
 
-describe("parseLoginShellProbe", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseLoginShellProbe", () => {
   test("extracts both PATH and FNM_DIR when present", () => {
     const stdout =
       `banner noise${MARKER_START}/opt/homebrew/bin:/usr/bin${MARKER_END}` +
@@ -160,7 +165,7 @@ describe("parseLoginShellProbe", () => {
   });
 });
 
-describe("rehydratePath", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("rehydratePath", () => {
   let restore: () => void;
   let tmp: string;
 
@@ -239,7 +244,7 @@ printf '%s' '${FNM_START}'; printf '%s' '${fnmDir}'; printf '%s' '${FNM_END}'
   });
 });
 
-describe("rehydratePath login-shell probe", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("rehydratePath login-shell probe", () => {
   let restore: () => void;
   let tmp: string;
 

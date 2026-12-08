@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterEach, expect, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -67,7 +72,7 @@ function userLine(cwd: string, text: string, extra: Record<string, unknown> = {}
 
 const harnessFor = (configDir: string) => [{ id: "claude-code", kind: "claude-code", home: configDir }];
 
-test("a harness env CLAUDE_CONFIG_DIR is the scanned root, not its home", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a harness env CLAUDE_CONFIG_DIR is the scanned root, not its home", async () => {
   const root = home();
   const cwd = path.join(root, "repo-env");
   mkdirSync(cwd, { recursive: true });
@@ -93,7 +98,7 @@ test("a harness env CLAUDE_CONFIG_DIR is the scanned root, not its home", async 
   expect(dirs).not.toContain(path.join(root, "not-this-home"));
 });
 
-test("scan hides owned, worktree, agetor tmux, temp agetor, and empty transcripts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("scan hides owned, worktree, agetor tmux, temp agetor, and empty transcripts", async () => {
   const root = home();
   const cwd = path.join(root, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -171,7 +176,7 @@ test("scan hides owned, worktree, agetor tmux, temp agetor, and empty transcript
   expect(existsSync(sentinel)).toBe(false);
 });
 
-test("scan marks live and no-harness and sorts newest first", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("scan marks live and no-harness and sorts newest first", async () => {
   const root = home();
   const cwd = path.join(root, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -217,7 +222,7 @@ test("scan marks live and no-harness and sorts newest first", async () => {
   expect(other.liveness).toBe("idle");
 });
 
-test("a long plain encoding is long-path until encode returns the directory name", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a long plain encoding is long-path until encode returns the directory name", async () => {
   const root = home();
   const cwd = path.join(root, "p".repeat(210));
   mkdirSync(cwd, { recursive: true });
@@ -245,7 +250,7 @@ test("a long plain encoding is long-path until encode returns the directory name
   expect(open[0]?.liveness).toBe("idle");
 });
 
-test("a failed liveness probe drops a stale idle cache", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a failed liveness probe drops a stale idle cache", async () => {
   const root = home();
   const cwd = path.join(root, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -282,7 +287,7 @@ test("a failed liveness probe drops a stale idle cache", async () => {
   }
 });
 
-test("a session whose folder is gone is listed but blocked, and a re-check keeps it blocked", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a session whose folder is gone is listed but blocked, and a re-check keeps it blocked", async () => {
   const root = home();
   const cwd = path.join(root, "deleted-repo");
   const config = plant({
@@ -310,7 +315,7 @@ test("a session whose folder is gone is listed but blocked, and a re-check keeps
   expect(found?.importable).toBe(false);
 });
 
-test("a list skips owned files unread, reuses an unchanged parse, and re-reads a grown file", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a list skips owned files unread, reuses an unchanged parse, and re-reads a grown file", async () => {
   const root = home();
   const cwd = path.join(root, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -353,7 +358,7 @@ test("a list skips owned files unread, reuses an unchanged parse, and re-reads a
   }
 });
 
-test("a folder named like an Agetor worktree is peeked, and only a real worktree cwd skips the parse", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a folder named like an Agetor worktree is peeked, and only a real worktree cwd skips the parse", async () => {
   const root = home();
   // Not named `.agetor`: under tmpdir that alone hides a cwd (isTempAgetorCwd).
   const worktrees = path.join(root, "data", "worktrees");
@@ -394,7 +399,7 @@ test("a folder named like an Agetor worktree is peeked, and only a real worktree
   }
 });
 
-test("the liveness probe runs the owning harness's bin and records when it ran", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the liveness probe runs the owning harness's bin and records when it ran", async () => {
   const root = home();
   const cwd = path.join(root, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -437,7 +442,7 @@ test("the liveness probe runs the owning harness's bin and records when it ran",
 
 // An agent can plant a symlink where Claude writes regular files; the core
 // must never open or list through it (no-follow.ts).
-test("a symlinked transcript or project dir is skipped, never read through", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked transcript or project dir is skipped, never read through", async () => {
   const root = home();
   const cwd = path.join(root, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -464,7 +469,7 @@ test("a symlinked transcript or project dir is skipped, never read through", asy
 
 // One level up: a whole `projects/` (or `sessions/`) folder linked elsewhere is
 // never listed in-process either — only the config dir itself is trusted.
-test("a symlinked projects/ or sessions/ folder is not listed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked projects/ or sessions/ folder is not listed", async () => {
   const root = home();
   const cwd = path.join(root, "repo");
   mkdirSync(cwd, { recursive: true });
@@ -493,7 +498,7 @@ test("a symlinked projects/ or sessions/ folder is not listed", async () => {
   expect(await readClaudeRegistry(config)).toEqual([]);
 });
 
-test("discoverAgetorWorktreeRoots lists only .agetor data dirs that hold agetor.sqlite", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverAgetorWorktreeRoots lists only .agetor data dirs that hold agetor.sqlite", async () => {
   const root = home();
   for (const name of [".agetor", ".agetor-dev", ".agetor-empty", ".other"]) {
     mkdirSync(path.join(root, name), { recursive: true });
@@ -507,7 +512,7 @@ test("discoverAgetorWorktreeRoots lists only .agetor data dirs that hold agetor.
   expect(await discoverAgetorWorktreeRoots(path.join(root, "missing"))).toEqual([]);
 });
 
-test("claudeConfigDirsToScan finds .claude* dirs under home, de-duplicated, skipping missing ones", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("claudeConfigDirsToScan finds .claude* dirs under home, de-duplicated, skipping missing ones", async () => {
   const root = home();
   mkdirSync(path.join(root, ".claude"), { recursive: true });
   mkdirSync(path.join(root, ".claude-work"), { recursive: true });
@@ -519,7 +524,7 @@ test("claudeConfigDirsToScan finds .claude* dirs under home, de-duplicated, skip
   expect(dirs.sort()).toEqual([path.join(root, ".claude"), path.join(root, ".claude-work")]);
 });
 
-test("the registry reader refuses an oversized planted sessions/*.json instead of reading it whole", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the registry reader refuses an oversized planted sessions/*.json instead of reading it whole", async () => {
   const root = home();
   const dir = path.join(root, "sessions");
   mkdirSync(dir, { recursive: true });
@@ -530,7 +535,7 @@ test("the registry reader refuses an oversized planted sessions/*.json instead o
   expect(records.map((r) => r.sessionId)).toEqual(["s-ok"]);
 });
 
-test("the agents stub file is capped too: an oversized one yields no agents", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the agents stub file is capped too: an oversized one yields no agents", async () => {
   const root = home();
   const small = path.join(root, "small.json");
   const big = path.join(root, "big.json");

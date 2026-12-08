@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -152,7 +157,7 @@ function fxAutoResumeDelete(taskId: string, auth = true): Promise<Response> {
   });
 }
 
-test("POST /tasks/:id/fx-resume — unknown task id → 404 {error}, with CORS headers on the error response", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/fx-resume — unknown task id → 404 {error}, with CORS headers on the error response", async () => {
   const res = await fxResume("does-not-exist-task-id");
   expect(res.status).toBe(404);
   const body = await res.json();
@@ -163,13 +168,13 @@ test("POST /tasks/:id/fx-resume — unknown task id → 404 {error}, with CORS h
   expect(res.headers.get("access-control-allow-origin")).toBeTruthy();
 });
 
-test("POST /tasks/:id/fx-resume — without a bearer token → 401, with CORS headers still present", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/fx-resume — without a bearer token → 401, with CORS headers still present", async () => {
   const res = await fetch(`${BASE}/tasks/does-not-exist-task-id/fx-resume`, { method: "POST" });
   expect(res.status).toBe(401);
   expect(res.headers.get("access-control-allow-origin")).toBeTruthy();
 });
 
-test("POST /tasks/:id/fx-resume — a real fx task with no paused run (an ordinary succeeded turn) → 400 {error: 'no paused fx response to resume'}", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/fx-resume — a real fx task with no paused run (an ordinary succeeded turn) → 400 {error: 'no paused fx response to resume'}", async () => {
   // No FAKE_FX_RECOVERY_PROMPT_MARKER — the fake driver's default fx turn:
   // a short ordinary reply that resolves succeeded.
   const taskId = await newFxTask();
@@ -185,7 +190,7 @@ test("POST /tasks/:id/fx-resume — a real fx task with no paused run (an ordina
   expect(body.error).toBe("no paused fx response to resume");
 });
 
-test("POST /tasks/:id/fx-resume — happy path: paused storm → 200 {ok:true, runId}; an immediate second POST is gated", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/fx-resume — happy path: paused storm → 200 {ok:true, runId}; an immediate second POST is gated", async () => {
   const taskId = await newFxTask(` ${FAKE_FX_RECOVERY_PROMPT_MARKER}`);
   const started = await startTask(taskId);
   if ("error" in started) throw new Error(started.error);
@@ -233,7 +238,7 @@ test("POST /tasks/:id/fx-resume — happy path: paused storm → 200 {ok:true, r
 /* ── TT3 (docs/plans/fx-recovery-follow-ups.md §3 T2 item 11):
  * DELETE /tasks/:id/fx-auto-resume ───────────────────────────────────────── */
 
-test("DELETE /tasks/:id/fx-auto-resume — unknown task id → 404 {error}, with CORS headers on the error response", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /tasks/:id/fx-auto-resume — unknown task id → 404 {error}, with CORS headers on the error response", async () => {
   const res = await fxAutoResumeDelete("does-not-exist-task-id");
   expect(res.status).toBe(404);
   const body = await res.json();
@@ -241,13 +246,13 @@ test("DELETE /tasks/:id/fx-auto-resume — unknown task id → 404 {error}, with
   expect(res.headers.get("access-control-allow-origin")).toBeTruthy();
 });
 
-test("DELETE /tasks/:id/fx-auto-resume — without a bearer token → 401, with CORS headers still present", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /tasks/:id/fx-auto-resume — without a bearer token → 401, with CORS headers still present", async () => {
   const res = await fxAutoResumeDelete("does-not-exist-task-id", false);
   expect(res.status).toBe(401);
   expect(res.headers.get("access-control-allow-origin")).toBeTruthy();
 });
 
-test("DELETE /tasks/:id/fx-auto-resume — a paused fx task with NO pending timer (auto-resume disabled) → 400 {error: 'no auto-resume pending'}", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /tasks/:id/fx-auto-resume — a paused fx task with NO pending timer (auto-resume disabled) → 400 {error: 'no auto-resume pending'}", async () => {
   // Disable the preference so the storm's pause records
   // autoResumeStopped:'disabled' with no timer ever armed — the cleanest,
   // fastest way to reach "paused but nothing pending" without first racing
@@ -272,7 +277,7 @@ test("DELETE /tasks/:id/fx-auto-resume — a paused fx task with NO pending time
   }
 });
 
-test("DELETE /tasks/:id/fx-auto-resume — a paused fx task WITH a pending timer → 200 {ok:true}; the row shows autoResumeStopped:'cancelled' and autoResume:null", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("DELETE /tasks/:id/fx-auto-resume — a paused fx task WITH a pending timer → 200 {ok:true}; the row shows autoResumeStopped:'cancelled' and autoResume:null", async () => {
   const taskId = await newFxTask(` ${FAKE_FX_RECOVERY_PROMPT_MARKER}`);
   const started = await startTask(taskId);
   if ("error" in started) throw new Error(started.error);
@@ -299,7 +304,7 @@ test("DELETE /tasks/:id/fx-auto-resume — a paused fx task WITH a pending timer
   expect(second.status).toBe(400);
 });
 
-test("POST /tasks/:id/fx-resume — two truly concurrent requests on the same paused task → exactly one 200 {ok:true}, the other 409 'already in flight'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /tasks/:id/fx-resume — two truly concurrent requests on the same paused task → exactly one 200 {ok:true}, the other 409 'already in flight'", async () => {
   const taskId = await newFxTask(` ${FAKE_FX_RECOVERY_PROMPT_MARKER}`);
   const started = await startTask(taskId);
   if ("error" in started) throw new Error(started.error);

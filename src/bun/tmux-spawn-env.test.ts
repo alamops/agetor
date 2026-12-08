@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -108,7 +113,7 @@ function mutatePath(): string {
   return marker;
 }
 
-test("spawnTmuxNewSession: a post-startup PATH mutation reaches the tmux client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnTmuxNewSession: a post-startup PATH mutation reaches the tmux client", async () => {
   const log = installPathRecordingTmux();
   const marker = mutatePath();
   await spawnTmuxNewSession(process.env.AGETOR_TMUX_BIN!, ["new-session"]);
@@ -117,7 +122,7 @@ test("spawnTmuxNewSession: a post-startup PATH mutation reaches the tmux client"
   for (const p of seen) expect(p.split(":")).toContain(marker);
 });
 
-test("ensureDisclaimedServer: a post-startup PATH mutation reaches the tmux client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("ensureDisclaimedServer: a post-startup PATH mutation reaches the tmux client", async () => {
   const log = installPathRecordingTmux();
   const marker = mutatePath();
   await ensureDisclaimedServer();
@@ -126,7 +131,7 @@ test("ensureDisclaimedServer: a post-startup PATH mutation reaches the tmux clie
   for (const p of seen) expect(p.split(":")).toContain(marker);
 });
 
-test("claude-tmux runner: a post-startup PATH mutation reaches the tmux client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("claude-tmux runner: a post-startup PATH mutation reaches the tmux client", async () => {
   const log = installPathRecordingTmux();
   const marker = mutatePath();
   await sessionExistsByName("agetor-spawn-env-probe");

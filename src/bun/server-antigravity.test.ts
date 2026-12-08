@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // The HTTP boundary of Antigravity (docs/architecture/harness-antigravity.md,
 // security.md), against a real `Bun.serve` with both tokens and the `agy acp`
 // stub: the CLI token drives a Google-account harness like any other (create,
@@ -177,7 +182,7 @@ afterAll(() => {
   rmTestDataDir(DATA_DIR);
 });
 
-describe("the CLI token drives a Google-account Antigravity harness", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Antigravity harness", () => {
   test("POST /tasks by agent and by agent profile (padded ids included)", async () => {
     const base = { title: "t", prompt: "p", isolation: "none", workdir: tmpdir() };
     const byAgent = await call(cli, "POST", "/tasks", { ...base, agent: "antigravity" });
@@ -378,7 +383,7 @@ describe("the CLI token drives a Google-account Antigravity harness", () => {
   });
 });
 
-describe("every mode and model is accepted on every sign-in class", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("every mode and model is accepted on every sign-in class", () => {
   const WRITES = [{ mode: "auto" }, { mode: "yolo" }, { model: "claude-opus-5-5" }] as const;
 
   test("POST and PATCH /tasks", async () => {
@@ -429,7 +434,7 @@ describe("every mode and model is accepted on every sign-in class", () => {
 
 // A key account's default is `yolo`; a Google account's asks. A move that names
 // no mode never carries the first onto the second, and never raises one.
-describe("a move between accounts never carries a default `yolo` onto a Google account", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a move between accounts never carries a default `yolo` onto a Google account", () => {
   let n = 0;
 
   /** `PATCH /tasks/:id` of a task on `from`; the mode the reply and the row hold. */
@@ -545,7 +550,7 @@ describe("a move between accounts never carries a default `yolo` onto a Google a
   });
 });
 
-describe("what the CLI token still can't do: the secrets rules", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("what the CLI token still can't do: the secrets rules", () => {
   test("GET /harnesses: the CLI sees every env value redacted with the keys kept; the app sees values; Antigravity rows carry the class", async () => {
     const asCli = (await call(cli, "GET", "/harnesses")).json.harnesses as Array<any>;
     const asApp = (await call(master, "GET", "/harnesses")).json.harnesses as Array<any>;
@@ -784,7 +789,7 @@ describe("what the CLI token still can't do: the secrets rules", () => {
   });
 });
 
-describe("no caller-based Antigravity refusal exists (source scan)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("no caller-based Antigravity refusal exists (source scan)", () => {
   // Spelled in pieces so a repository-wide search for the retired names stays
   // empty.
   const RETIRED = [["antigravityCli", "Refusal"], ["personOnly", "Refusal"], ["antigravity", "-person-only"]].map((p) => p.join(""));

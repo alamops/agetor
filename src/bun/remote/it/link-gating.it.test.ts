@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS1: the link follows the switch and the devices, against a REAL headless core (src/bun/remote/it/harness.ts).
 import { afterEach, describe, expect, test } from "bun:test";
 import { coreOnRelay, connectDevice, startCore, until, type CoreHandle } from "./harness.ts";
@@ -16,7 +21,7 @@ const boot = async (o: Parameters<typeof startCore>[0]) => {
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe("the link (invariant 1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the link (invariant 1)", () => {
   test("inv1: link stays down with switch on and no devices", async () => {
     const core = await boot({ devices: [], remoteOn: true });
     await sleep(1500);
@@ -59,7 +64,7 @@ describe("the link (invariant 1)", () => {
   }, 60_000);
 });
 
-describe("no downgrade (invariant 14)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("no downgrade (invariant 14)", () => {
   test("inv14: protocol version is bound into the handshake: a phone speaking another version fails against the real core", async () => {
     const core = await boot({ devices: [{ name: "Ana's iPhone", level: "respond" }] });
     await until(() => coreOnRelay(core.relay), 15_000, "the core to join the relay");
@@ -80,7 +85,7 @@ describe("no downgrade (invariant 14)", () => {
   }, 60_000);
 });
 
-describe("a session is not a way to add a device (invariant 2)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a session is not a way to add a device (invariant 2)", () => {
   test("inv2: a `pairing-request` on an open session is an unknown op, a core message type too, and no device row appears", async () => {
     const core = await boot({ devices: [{ name: "Ana's iPhone", level: "respond" }] });
     await until(() => coreOnRelay(core.relay), 15_000, "the core to join the relay");

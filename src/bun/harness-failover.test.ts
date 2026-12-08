@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Failover engine decisions (T08): the lap/wrap planner and all-exhausted
 // persistence/cap. Timers are not fired here — the boot/handoff behaviour is
 // exercised by the orchestrator suite and the boot reconcile is read-only.
@@ -73,7 +78,7 @@ function makeTask(agent: string): string {
   return id;
 }
 
-describe("planNextMember", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("planNextMember", () => {
   test("walks forward, skips a cooling member, wraps once", async () => {
     const a = account();
     const b = account();
@@ -158,7 +163,7 @@ describe("planNextMember", () => {
   });
 });
 
-describe("cooldown and boot recovery", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cooldown and boot recovery", () => {
   test("a manual prepare resets the lap but keeps the account-global cooldown", async () => {
     const a = account();
     const b = account();
@@ -676,7 +681,7 @@ describe("cooldown and boot recovery", () => {
   });
 });
 
-describe("planExhausted", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("planExhausted", () => {
   test("persists the schedule and increments the attempt", async () => {
     const a = account();
     const b = account();
@@ -732,7 +737,7 @@ describe("planExhausted", () => {
   });
 });
 
-describe("auto-retry timer claim", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("auto-retry timer claim", () => {
   /** Persist an exhausted schedule that fires at `at` (the two-arg shape the
    *  real settlement/retry write). */
   function schedule(taskId: string, at: number): void {
@@ -810,7 +815,7 @@ describe("auto-retry timer claim", () => {
   });
 });
 
-describe("review fixes (fix round)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("review fixes (fix round)", () => {
   test("two overdue retries are staggered apart, not fired in one tick (S9)", async () => {
     const a = account();
     const b = account();
@@ -940,7 +945,7 @@ describe("review fixes (fix round)", () => {
   });
 });
 
-describe("retry-wait seam (D20)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("retry-wait seam (D20)", () => {
   test("AGETOR_HARNESS_RETRY_MIN_MS is honored under NODE_ENV=test, bounded, and ignored in production", () => {
     const prevEnv = process.env.NODE_ENV;
     const prevMs = process.env.AGETOR_HARNESS_RETRY_MIN_MS;
@@ -966,7 +971,7 @@ describe("retry-wait seam (D20)", () => {
   });
 });
 
-describe("memberReasonsFor and the 1-member early return", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("memberReasonsFor and the 1-member early return", () => {
   test("includeCurrent prefixes the current account; a tried, non-cooling member reads 'tried this lap'", async () => {
     const a = account();
     const b = account();
@@ -1008,7 +1013,7 @@ describe("memberReasonsFor and the 1-member early return", () => {
 // the 1-member inert rule (22a) and the `unavailable` history row (SC8)
 // ---------------------------------------------------------------------------
 
-describe("per-model cooldowns in selection (D5, W1 review S2)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("per-model cooldowns in selection (D5, W1 review S2)", () => {
   /** The member selection lands on for `task`, or null when none is usable. */
   const pick = async (task: object, now: number): Promise<string | null> => {
     const plan = await fo.planNextMember(task as never, { now });
@@ -1061,7 +1066,7 @@ describe("per-model cooldowns in selection (D5, W1 review S2)", () => {
   });
 });
 
-describe("a default-model task is checked against the backup's CLI floor (finding 9)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a default-model task is checked against the backup's CLI floor (finding 9)", () => {
   test("a backup whose cached CLI is below the default model's floor is skipped; a pinned model without a floor is not", async () => {
     const { DEFAULT_MODEL, MODEL_MIN_CLI_VERSION } = await import("../shared/types.ts");
     const agentStatus = await import("./agent-status.ts");
@@ -1107,7 +1112,7 @@ describe("a default-model task is checked against the backup's CLI floor (findin
   });
 });
 
-describe("discovery first: a CLI catalog decides model availability, the frozen table only when it says nothing", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("discovery first: a CLI catalog decides model availability, the frozen table only when it says nothing", () => {
   test("a codex backup whose own catalog lists a floored model is usable on an old CLI; with no catalog the table still refuses", async () => {
     const { MODEL_MIN_CLI_VERSION } = await import("../shared/types.ts");
     const discovery = await import("./agent-discovery.ts");
@@ -1216,7 +1221,7 @@ describe("discovery first: a CLI catalog decides model availability, the frozen 
   });
 });
 
-describe("a 1-member stack is inert (22a) and prepare moves record `unavailable`", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a 1-member stack is inert (22a) and prepare moves record `unavailable`", () => {
   let harnessSwapEvents: typeof import("./harness-swap-history.ts").harnessSwapEvents;
   beforeAll(async () => {
     harnessSwapEvents = (await import("./harness-swap-history.ts")).harnessSwapEvents;
@@ -1264,7 +1269,7 @@ describe("a 1-member stack is inert (22a) and prepare moves record `unavailable`
 // The harness_state read-modify-write is atomic per task (non-blocking-core
 // T10b-1): a per-task mutex plus a compare-and-set at the write.
 // ---------------------------------------------------------------------------
-describe("harness_state read-modify-write atomicity", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("harness_state read-modify-write atomicity", () => {
   async function stackedTask(): Promise<{ taskId: string; stackId: string }> {
     const a = account();
     const b = account();
@@ -1369,7 +1374,7 @@ describe("harness_state read-modify-write atomicity", () => {
 // (docs/plans/claude-enter-to-confirm-prompts.md T8, owner decision D7.) The
 // probe is `claude auth status`; a stub `claude` reads a LOGGED_OUT marker in the
 // account's CLAUDE_CONFIG_DIR so each account's answer is scripted.
-describe("logged-out Claude accounts (claude auth status)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("logged-out Claude accounts (claude auth status)", () => {
   let savedBin: string | undefined;
   let stubDir: string;
   beforeAll(() => {

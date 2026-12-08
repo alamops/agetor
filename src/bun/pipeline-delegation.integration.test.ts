@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Pipeline delegation assembled (docs/architecture/pipelines.md,
 // security.md): the CLI's own client against a real `Bun.serve`, the real
 // orchestrator and runner, the real step token and MCP route, and fake drivers
@@ -247,7 +252,7 @@ async function expectDeliveredRound(
   return { stepTask, helper, round };
 }
 
-describe("a round over the MCP channel", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a round over the MCP channel", () => {
   test("the step's own token reaches the real route, the helper settles and the results resume the step", async () => {
     const s = await createRun({
       lead: "claude-code",
@@ -304,7 +309,7 @@ describe("a round over the MCP channel", () => {
   }, 180_000);
 });
 
-describe("a round over the block channel", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a round over the block channel", () => {
   test("a step whose harness takes no MCP server delegates with a block and is resumed with the results", async () => {
     const s = await createRun({
       lead: "cursor",
@@ -389,7 +394,7 @@ setInterval(() => {}, 1000);
   }
 }
 
-describe("a core killed while a round is running", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a core killed while a round is running", () => {
   // Cursor is ACP over stdio: its helper dies with the core and is never
   // reattached.
   const cases = [
@@ -460,7 +465,7 @@ describe("a core killed while a round is running", () => {
   }
 });
 
-describe("while a step's helper results are on their way", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("while a step's helper results are on their way", () => {
   test("Advance and Retry over HTTP answer 409 and change nothing", async () => {
     const s = await createRun({
       lead: "claude-code",

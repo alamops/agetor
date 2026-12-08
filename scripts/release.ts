@@ -38,6 +38,7 @@
 
 import { accessSync, constants, existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
+import { ARTIFACTS_DIR } from "./artifacts-dir.ts";
 
 const PKG = "package.json";
 const CFG = "electrobun.config.ts";
@@ -93,33 +94,37 @@ async function preflight(): Promise<void> {
     fail("GITHUB_TOKEN not set — add to .env.local (fine-grained PAT with contents:write on alamops/agetor).");
   }
 
-  // Signing creds — electrobun build will fail without these, but a friendly
-  // message up front saves a few minutes of confusion.
-  const requiredSigning = [
-    "ELECTROBUN_DEVELOPER_ID",
-    "ELECTROBUN_APPLEAPIKEY",
-    "ELECTROBUN_APPLEAPIISSUER",
-    "ELECTROBUN_APPLEAPIKEYPATH",
-  ];
-  const missing = requiredSigning.filter((k) => !process.env[k]);
-  if (missing.length) {
-    fail(`missing signing env vars: ${missing.join(", ")} — set in .env.local (see .env.example).`);
-  }
+  // Signing creds — electrobun build will fail without these on macOS, but a
+  // friendly message up front saves a few minutes of confusion. Windows builds
+  // are unsigned by Electrobun (SmartScreen prompts once); GITHUB_TOKEN above
+  // is the only release credential there.
+  if (process.platform !== "win32") {
+    const requiredSigning = [
+      "ELECTROBUN_DEVELOPER_ID",
+      "ELECTROBUN_APPLEAPIKEY",
+      "ELECTROBUN_APPLEAPIISSUER",
+      "ELECTROBUN_APPLEAPIKEYPATH",
+    ];
+    const missing = requiredSigning.filter((k) => !process.env[k]);
+    if (missing.length) {
+      fail(`missing signing env vars: ${missing.join(", ")} — set in .env.local (see .env.example).`);
+    }
 
-  // The Companion's key helper needs a Developer ID provisioning profile for its data-protection keychain access group, and its
-  // signature must carry it: without one the helper is ad hoc and notarization fails after a full build. The profile lives OUTSIDE the
-  // repo (it names the owner's team); a local `bun run build` falls back to an ad-hoc helper with a warning, a release never does.
-  const profile = process.env.AGETOR_KEYHELPER_PROFILE;
-  if (!profile) {
-    fail(
-      "AGETOR_KEYHELPER_PROFILE is not set — point it at the Developer ID .provisionprofile for dev.agetor.mac.keyhelper "
-        + "(created in the Apple Developer portal, kept outside the repo) in .env.local. See docs/architecture/remote-gateway.md § Release.",
-    );
-  }
-  try {
-    accessSync(profile, constants.R_OK);
-  } catch {
-    fail(`AGETOR_KEYHELPER_PROFILE is not readable: ${profile} — check the path and its permissions.`);
+    // The Companion's key helper needs a Developer ID provisioning profile for its data-protection keychain access group, and its
+    // signature must carry it: without one the helper is ad hoc and notarization fails after a full build. The profile lives OUTSIDE the
+    // repo (it names the owner's team); a local `bun run build` falls back to an ad-hoc helper with a warning, a release never does.
+    const profile = process.env.AGETOR_KEYHELPER_PROFILE;
+    if (!profile) {
+      fail(
+        "AGETOR_KEYHELPER_PROFILE is not set — point it at the Developer ID .provisionprofile for dev.agetor.mac.keyhelper "
+          + "(created in the Apple Developer portal, kept outside the repo) in .env.local. See docs/architecture/remote-gateway.md § Release.",
+      );
+    }
+    try {
+      accessSync(profile, constants.R_OK);
+    } catch {
+      fail(`AGETOR_KEYHELPER_PROFILE is not readable: ${profile} — check the path and its permissions.`);
+    }
   }
 }
 
@@ -228,14 +233,21 @@ async function main() {
   const notes = await generateNotes(`v${to}`);
   console.log(`[release] notes:\n${notes.split("\n").map((l) => `  ${l}`).join("\n")}`);
 
-  console.log("[release] build:stable…");
-  await run(["bun", "run", "build:stable"]);
+  if (process.platform === "win32") {
+    console.log("[release] build:win…");
+    await run(["bun", "run", "build:win"]);
+  } else {
+    console.log("[release] build:stable…");
+    await run(["bun", "run", "build:stable"]);
+  }
 
   console.log("[release] build:cli (standalone CLI binary + installer)…");
   await run(["bun", "run", "build:cli"]);
 
-  console.log("[release] verify…");
-  await run(["bun", "scripts/verify-release.ts"]);
+  if (process.platform !== "win32") {
+    console.log("[release] verify…");
+    await run(["bun", "scripts/verify-release.ts"]);
+  }
 
   // Commit + tag + push *before* upload. See the order-rationale block
   // at the top of this file for the v0.0.3 incident this guards against.
@@ -269,8 +281,11 @@ async function main() {
   // Sanity check: the artifacts the auto-updater serves must end up where it
   // looks for them. We don't fetch them back — just point the user at the
   // release URL so they can eyeball it.
-  if (!existsSync("artifacts/Agetor-arm64.dmg")) {
-    console.warn("[release] note: artifacts/Agetor-arm64.dmg missing post-build — check rename-dmg output");
+  const expectedBundle = process.platform === "win32"
+    ? `${ARTIFACTS_DIR}/Agetor-win-x64.zip`
+    : `${ARTIFACTS_DIR}/Agetor-arm64.dmg`;
+  if (!existsSync(expectedBundle)) {
+    console.warn(`[release] note: ${expectedBundle} missing post-build — check the build output`);
   }
   console.log(`\n✓ release v${to} published`);
   console.log(`  https://github.com/alamops/agetor/releases/tag/v${to}`);

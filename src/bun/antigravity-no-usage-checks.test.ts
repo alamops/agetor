@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Pins the boundary in docs/architecture/harness-antigravity.md: agetor reaches
 // Antigravity only through the unmodified `agy` binary (its ACP server, and
 // `agy usage --json` / `agy models`). Usage is read in one module, only on
@@ -49,7 +54,7 @@ function functionSource(code: string, name: string): string {
 const DRIVER = path.join(SRC, "bun", "antigravity-acp.ts");
 const READER = path.join(USAGE_DIR, "antigravity-usage.ts");
 
-describe("antigravity: usage is read only through agy, only on demand", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("antigravity: usage is read only through agy, only on demand", () => {
   test("antigravity is usage-supported and on-demand", () => {
     expect((USAGE_SUPPORTED_KINDS as readonly string[]).includes("antigravity")).toBe(true);
     expect([...USAGE_ON_DEMAND_KINDS]).toEqual(["antigravity"]);
@@ -91,7 +96,7 @@ describe("antigravity: usage is read only through agy, only on demand", () => {
   });
 });
 
-describe("antigravity: what stays banned", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("antigravity: what stays banned", () => {
   test("antigravity is not a harness-stack kind (no limit cooldowns or limit retries)", () => {
     expect((HARNESS_STACK_KINDS as readonly string[]).includes("antigravity")).toBe(false);
   });

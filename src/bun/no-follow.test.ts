@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, describe, expect, test } from "bun:test";
 import { closeSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -16,7 +21,7 @@ import { withDisclaimOn } from "./test-disclaim-on.ts";
 const dir = mkdtempSync(path.join(tmpdir(), "agetor-no-follow-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-test("a regular file reads normally; a symlink at the final component is refused with ELOOP", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a regular file reads normally; a symlink at the final component is refused with ELOOP", () => {
   const real = path.join(dir, "real.txt");
   writeFileSync(real, "hello\n");
   const link = path.join(dir, "link.txt");
@@ -31,7 +36,7 @@ test("a regular file reads normally; a symlink at the final component is refused
   expect(() => openReadNoFollow(link)).toThrow(expect.objectContaining({ code: "ELOOP" }));
 });
 
-test("a symlinked parent directory is still followed (only the final component is checked)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a symlinked parent directory is still followed (only the final component is checked)", () => {
   const sub = path.join(dir, "sub");
   mkdirSync(sub);
   writeFileSync(path.join(sub, "f.txt"), "x");
@@ -39,7 +44,7 @@ test("a symlinked parent directory is still followed (only the final component i
   expect(readTextNoFollow(path.join(dir, "sublink", "f.txt"))).toBe("x");
 });
 
-test("a missing file throws ENOENT like readFileSync", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a missing file throws ENOENT like readFileSync", () => {
   expect(() => readTextNoFollow(path.join(dir, "missing"))).toThrow(expect.objectContaining({ code: "ENOENT" }));
 });
 
@@ -53,7 +58,7 @@ test.skipIf(process.platform === "win32")("a named pipe is refused at once inste
   expect(Date.now() - started).toBeLessThan(1_000);
 });
 
-test("a file over maxBytes is refused with EFBIG; within it reads normally", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a file over maxBytes is refused with EFBIG; within it reads normally", () => {
   const f = path.join(dir, "sized.txt");
   writeFileSync(f, "x".repeat(100));
   expect(readTextNoFollow(f, { maxBytes: 100 })).toHaveLength(100);
@@ -63,7 +68,7 @@ test("a file over maxBytes is refused with EFBIG; within it reads normally", () 
 // readTextNonBlocking: the switch-off reader for agent-writable files. Only
 // the hang matters there (Agetor's identity isn't at stake), so a symlink is
 // followed, but a FIFO or a directory is refused at once.
-describe("readTextNonBlocking", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("readTextNonBlocking", () => {
   test("reads a regular file, and follows a symlink at the final component", () => {
     const real = path.join(dir, "nb-real.txt");
     writeFileSync(real, "héllo\n");
@@ -102,7 +107,7 @@ describe("readTextNonBlocking", () => {
   });
 });
 
-test("isPlainDirBelow: real directories pass; a symlinked, missing or file component fails", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("isPlainDirBelow: real directories pass; a symlinked, missing or file component fails", () => {
   const base = path.join(dir, "base");
   mkdirSync(path.join(base, "a", "b"), { recursive: true });
   writeFileSync(path.join(base, "file"), "");
@@ -125,7 +130,7 @@ test("isPlainDirBelow: real directories pass; a symlinked, missing or file compo
   expect(isPlainDirBelow(path.join(base, "linked"), path.join(base, "linked", "b"))).toBe(true);
 });
 
-describe("readAccountFileText", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("readAccountFileText", () => {
   const acct = path.join(dir, "acct");
   mkdirSync(acct);
   const real = path.join(acct, "real.json");

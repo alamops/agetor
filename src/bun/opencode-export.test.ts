@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, describe, afterAll } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,7 +37,7 @@ function load(name: string, major: 1 | 2) {
   return exp;
 }
 
-describe("v2 session export", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("v2 session export", () => {
   test("events: user text, reasoning, text, tool pairs with opencode:<messageId>:<index> uuids", () => {
     const events = exportToEvents(load("v2-session-export.json", 2));
     expect(events[0]).toMatchObject({ stream: "user", lineUuid: "opencode:msg_17d9ec75e001Uf4pGKwCsNMK0E:user" });
@@ -114,7 +119,7 @@ describe("v2 session export", () => {
   });
 });
 
-describe("v1 export", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("v1 export", () => {
   test("events reuse the run mapper's part uuids; user text parts become user events", () => {
     const events = exportToEvents(load("v1-session-export.json", 1));
     expect(events[0]).toMatchObject({ stream: "user", lineUuid: "opencode:text:prt_17da13f19001vPP26aWmXtSUid" });
@@ -153,20 +158,20 @@ describe("v1 export", () => {
   });
 });
 
-test("parse tolerates chatter around the JSON and rejects non-exports", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parse tolerates chatter around the JSON and rejects non-exports", () => {
   expect(parseOpencodeExport(`Exporting session: x\n{"info":{"id":"ses_a"},"messages":[]}\n`, 1)).not.toBeNull();
   expect(parseOpencodeExport("not json", 2)).toBeNull();
   expect(parseOpencodeExport(`{"info":{},"messages":[]}`, 2)).toBeNull();
   expect(parseOpencodeExport(`{"info":{"id":"x"}}`, 2)).toBeNull();
 });
 
-test("export argv per line", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("export argv per line", () => {
   expect(opencodeExportArgv({ bin: "oc", sessionId: "ses_a", major: 2, standalone: true })).toEqual(["oc", "session", "export", "--standalone", "ses_a"]);
   expect(opencodeExportArgv({ bin: "oc", sessionId: "ses_a", major: 2, standalone: false })).toEqual(["oc", "session", "export", "ses_a"]);
   expect(opencodeExportArgv({ bin: "oc", sessionId: "ses_a", major: 1, standalone: true })).toEqual(["oc", "export", "ses_a"]);
 });
 
-test("runOpencodeExport runs the binary with the harness env; non-zero exit → null", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("runOpencodeExport runs the binary with the harness env; non-zero exit → null", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-opencode-export-bin-"));
   const bin = path.join(dir, "opencode");
   const fixture = path.join(FIXTURES, "v1-session-export.json");
@@ -186,7 +191,7 @@ cat ${JSON.stringify(fixture)}
   expect(await runOpencodeExport({ sessionId: "ses_a", bin: path.join(dir, "nope"), env: {}, cwd: dir, major: 2, standalone: true })).toBeNull();
 });
 
-test("runOpencodeExport times out", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("runOpencodeExport times out", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-opencode-export-slow-"));
   const bin = path.join(dir, "opencode");
   writeFileSync(bin, "#!/bin/sh\nsleep 5\n");
@@ -196,7 +201,7 @@ test("runOpencodeExport times out", async () => {
   expect(Date.now() - t0).toBeLessThan(3_000);
 });
 
-test("fake seam: ses_fakechild ids get the canned complete child export; __forTest override wins", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fake seam: ses_fakechild ids get the canned complete child export; __forTest override wins", async () => {
   const prevDriver = process.env.AGETOR_OPENCODE_DRIVER;
   process.env.AGETOR_OPENCODE_DRIVER = "fake";
   try {
