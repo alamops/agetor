@@ -73,9 +73,10 @@ function launch(o: TurnOpts = {}) {
   const chunks: Chunk[] = [];
   const sessionIds: string[] = [];
   const taskId = `t-${seq++}`;
+  const runId = `r-${seq++}`;
   const agent = acp.spawnAntigravityViaAcp({
     taskId,
-    runId: `r-${seq++}`,
+    runId,
     argv: o.argv ?? [wrapper, "acp"],
     env: { AGY_STUB_LOG: log.path, AGY_STUB_SCENARIO: o.scenario ?? "", ...(o.env ?? {}) },
     cwd: work,
@@ -91,7 +92,7 @@ function launch(o: TurnOpts = {}) {
     onSessionId: (id) => sessionIds.push(id),
     ...o.extra,
   });
-  return { agent, chunks, sessionIds, log, taskId };
+  return { agent, chunks, sessionIds, log, taskId, runId };
 }
 
 async function runTurn(o: TurnOpts = {}) {
@@ -354,7 +355,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("model rules", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("deltas and whole chunks both give one assistant row; thinking is separate; ids are antigravity:acp:<n>", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("deltas and whole chunks both give one assistant row; thinking is separate; ids are <kind>:<run>:<record seq>:<index>", async () => {
     for (const scenario of ["", "deltas"]) {
       const r = await runTurn({ scenario });
       const a = r.chunks.filter((c) => c.stream === "assistant");
@@ -362,7 +363,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
       expect(a[0]!.data).toBe("Hello from the stub. You said: hello");
       const t = r.chunks.filter((c) => c.stream === "thinking");
       expect(t.map((x) => x.data)).toEqual(["thinking about it"]);
-      for (const c of [...a, ...t]) expect(c.uuid).toMatch(/^antigravity:acp:\d+$/);
+      expect(a[0]!.uuid).toMatch(new RegExp(`^assistant:${r.runId}:\\d+:0$`));
+      expect(t[0]!.uuid).toMatch(new RegExp(`^thinking:${r.runId}:\\d+:0$`));
       expect(new Set([...a, ...t].map((c) => c.uuid)).size).toBe(2);
     }
   });
@@ -371,12 +373,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
     const r = await runTurn({ prompt: "__stub_tool__" });
     const uses = r.chunks.filter((c) => c.stream === "tool_use");
     expect(uses.length).toBeGreaterThanOrEqual(1);
-    expect(new Set(uses.map((u) => u.uuid))).toEqual(new Set(["tool_call:tc-1:started"]));
+    expect(new Set(uses.map((u) => u.uuid))).toEqual(new Set([`tool_call:${r.runId}:tc-1:started`]));
     expect(JSON.parse(uses[uses.length - 1]!.data)).toMatchObject({ id: "tc-1", name: "Run ls", input: { command: "ls -la" } });
     const results = r.chunks.filter((c) => c.stream === "tool_result");
     expect(results).toHaveLength(1);
     expect(JSON.parse(results[0]!.data)).toMatchObject({ toolUseId: "tc-1", isError: false });
-    expect(results[0]!.uuid).toBe("tool_call:tc-1:completed");
+    expect(results[0]!.uuid).toBe(`tool_call:${r.runId}:tc-1:completed`);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a plan update becomes a synthetic TodoWrite tool_use", async () => {
@@ -394,7 +396,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
     const row = r.chunks.find((c) => c.stream === "status")!;
     expect(row.data.startsWith(FX_USAGE_STATUS_PREFIX)).toBe(true);
     expect(JSON.parse(row.data.slice(FX_USAGE_STATUS_PREFIX.length))).toEqual({ used: 10, size: 1000 });
-    expect(row.uuid).toMatch(/^antigravity:acp:\d+$/);
+    expect(row.uuid).toMatch(new RegExp(`^status:${r.runId}:\\d+:0$`));
     // The row doesn't split the message around it.
     expect(r.chunks.filter((c) => c.stream === "assistant")).toHaveLength(1);
   });
@@ -444,7 +446,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
     // reads the child's output (its stderr line arrives after them).
     await waitFor(() => r.chunks.some((c) => c.stream === "stderr" && c.data === "late updates sent"));
     expect(r.log.calls().some((c) => c.method === "stub:late-update")).toBe(true);
-    expect(r.chunks.slice(settledAt)).toEqual([{ stream: "stderr", data: "late updates sent" }]);
+    expect(r.chunks.slice(settledAt)).toEqual([{ stream: "stderr", data: "late updates sent", uuid: expect.stringMatching(new RegExp(`^stderr:${r.runId}:\\d+:0$`)) }]);
     expect(r.chunks.some((c) => c.data.includes("LATE AFTER SETTLE") || c.data.includes("777") || c.data.includes("Run late"))).toBe(false);
   });
 });

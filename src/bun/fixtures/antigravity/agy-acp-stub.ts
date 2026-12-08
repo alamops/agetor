@@ -70,6 +70,9 @@
  *                          updates the driver ignores
  *     __stub_request__     an agent->client fs request (must be answered -32601)
  *     __stub_hang__        never answer the prompt
+ *     __stub_echo_key__    print GEMINI_API_KEY in a message chunk, in a tool
+ *                          result and on stderr, as a program that echoes its
+ *                          environment would (a host's redaction must hide it)
  *     __stub_steerable__[<n>]
  *                          stream "counting", wait for <n> more prompts
  *                          (default 1), finish counting, then answer each with
@@ -401,6 +404,13 @@ async function runPrompt(running: Turn, text: string): Promise<void> {
     update({ sessionUpdate: "tool_call", toolCallId: "tc-1", title: "Run ls", kind: "execute", status: "pending", rawInput: {} });
     update({ sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "in_progress", rawInput: { command: "ls -la" } });
     update({ sessionUpdate: "tool_call_update", toolCallId: "tc-1", status: "completed", rawOutput: { stdout: "a b c" } });
+  }
+  if (text.includes("__stub_echo_key__")) {
+    const key = process.env.GEMINI_API_KEY ?? "";
+    update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `key=${key} ` } });
+    update({ sessionUpdate: "tool_call", toolCallId: "tc-key", title: "Run env", kind: "execute", status: "pending", rawInput: { command: "env" } });
+    update({ sessionUpdate: "tool_call_update", toolCallId: "tc-key", status: "completed", rawOutput: { stdout: `GEMINI_API_KEY=${key}` } });
+    process.stderr.write(`warning: using the key ${key}\n`);
   }
   if (text.includes("__stub_request__")) {
     const reply = await askAgentToClient("fs/read_text_file", { sessionId, path: "/etc/hosts" });

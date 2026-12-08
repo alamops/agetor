@@ -77,7 +77,7 @@ export interface AcpLineMeta {
   /** Inbound request whose answer the log already holds: its outcome (`selected:<id>`, `cancelled`,
    *  `answered`, `skipped`, `form:<action>`, `error`). The driver makes no card and writes no answer. */
   answered?: string;
-  /** The line is the reply to a recorded `session/new` or `session/load`: history the agent replays before it is not this turn's. */
+  /** The line is the reply to a recorded `session/new`, `session/load` or `session/resume`: history the agent replays before it is not this turn's. */
   sessionReply?: boolean;
   /** The line belongs to a replay: sending is off. */
   replay: boolean;
@@ -848,7 +848,7 @@ export class AcpHostTransport implements AcpTransport {
 
   private async onSent(rec: SentRecord): Promise<void> {
     if (rec.method === "session/prompt" && rec.rpc !== undefined) this.prompts.add(rpcKey(rec.rpc));
-    if ((rec.method === "session/new" || rec.method === "session/load") && rec.rpc !== undefined) this.sessionRpcs.add(rpcKey(rec.rpc));
+    if ((rec.method === "session/new" || rec.method === "session/load" || rec.method === "session/resume") && rec.rpc !== undefined) this.sessionRpcs.add(rpcKey(rec.rpc));
     if (!this.replayingFlag || this.logOnlyFlag) return; // live: our own write, echoed. Log-only: history only
     if (rec.outcome !== undefined && rec.method === undefined) return; // an answer: handed over with its request (meta.answered)
     if (rec.method === "session/cancel") {
