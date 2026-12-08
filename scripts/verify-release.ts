@@ -31,6 +31,7 @@ import {
   DEFAULT_UPDATE_BASE_URL,
   MIN_WINDOWS_BUN_VERSION,
   STOCK_BUN_WAIT_LINE,
+  UPDATE_SCRIPT_FALLBACK_LINE,
   UPDATE_SCRIPT_MARKER,
   WINDOWS_BUN_VERSION,
   compareVersions,
@@ -310,6 +311,7 @@ export async function verifyUpdateScriptPatch(mainBundle: string): Promise<Layou
   const stock = text.includes(STOCK_BUN_WAIT_LINE);
   return [
     { name: "update script is patched", ok: patched, detail: patched ? `carries ${UPDATE_SCRIPT_MARKER}` : `${UPDATE_SCRIPT_MARKER} is missing: patches/electrobun@*.patch was not applied` },
+    { name: "update script falls back when the check cannot run", ok: text.includes(UPDATE_SCRIPT_FALLBACK_LINE), detail: `the line "${UPDATE_SCRIPT_FALLBACK_LINE}" must separate a clean check from one that failed, or the update never waits when PowerShell is blocked` },
     { name: "update script no longer waits for any bun.exe", ok: !stock, detail: stock ? `still contains "${STOCK_BUN_WAIT_LINE}"` : "clean" },
   ];
 }

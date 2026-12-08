@@ -5,26 +5,27 @@
 // run from the app folder and must not have it as its working directory. The launcher runs the host
 // from a copy of the runtime instead:
 //
-//   <dataDir>/host-runtime/<build>/agetor-host.exe
+//   <dataDir>/host-runtime/<build>-<runtime>/agetor-host.exe
 //
-// `<build>` is the build id of the code that started the host, so two builds never share a copy and a
-// copy that a running host holds open (Windows cannot replace or delete it) is never touched by another
-// build. The copy is written to a temporary name in the same folder and renamed, so a crash leaves no
-// half-written `agetor-host.exe`. Copies of other builds are removed at boot (`pruneHostRuntimes`); one
-// a running host still holds stays until that host ends. On every other platform nothing is copied:
-// `prepareHostRuntime` returns the original path and `pruneHostRuntimes` removes nothing.
+// `<build>` is the build id of the code that started the host and `<runtime>` is 8 hex characters of a
+// hash of the source runtime's size and modification time. Both are in the folder name because one
+// build can start hosts from two different runtimes (the app's bun.exe and the compiled agetor.exe),
+// and a bundled Bun that changes under the same build id is another runtime too. A running host holds
+// its copy open, and Windows cannot replace or delete a file that is open, so a different runtime must
+// never be written over a copy that may be running. The copy is written to a temporary name in the
+// same folder and renamed, so a crash leaves no half-written `agetor-host.exe`.
+//
+// A runtime is about 100 MB and Defender scans it as it is written, so every file operation here is
+// asynchronous: the core's main thread never waits on the copy (CLAUDE.md, core responsiveness).
+//
+// Copies the current launch does not need are removed at boot (`pruneHostRuntimes`); one a running host
+// still holds open cannot be deleted and stays until that host ends. On every other platform nothing is
+// copied: `prepareHostRuntime` returns the original path and `pruneHostRuntimes` removes nothing.
 //
 // File access is injected (`fs`, `platform`) so the rules are tested without a Windows machine.
 
-import {
-  copyFileSync as nodeCopyFileSync,
-  existsSync as nodeExistsSync,
-  mkdirSync as nodeMkdirSync,
-  readdirSync as nodeReaddirSync,
-  renameSync as nodeRenameSync,
-  rmSync as nodeRmSync,
-  statSync as nodeStatSync,
-} from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFile, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 
 /** The copy's file name: not `bun.exe`, and not a name an updater or a developer's own tooling waits on. */
@@ -50,26 +51,17 @@ export class HostRuntimeCopyError extends Error {
   }
 }
 
-/** The file operations the copy uses. Every one is synchronous and local. */
+/** The file operations the copy uses. All asynchronous. `stat` rejects when the file is not there. */
 export interface RuntimeCopyFs {
-  existsSync(file: string): boolean;
-  statSync(file: string): { size: number; isDirectory(): boolean };
-  mkdirSync(dir: string, opts: { recursive: true }): void;
-  copyFileSync(from: string, to: string): void;
-  renameSync(from: string, to: string): void;
-  rmSync(file: string, opts: { recursive?: boolean; force?: boolean }): void;
-  readdirSync(dir: string): string[];
+  stat(file: string): Promise<{ size: number; mtimeMs: number }>;
+  mkdir(dir: string, opts: { recursive: true }): Promise<unknown>;
+  copyFile(from: string, to: string): Promise<void>;
+  rename(from: string, to: string): Promise<void>;
+  rm(file: string, opts: { recursive?: boolean; force?: boolean }): Promise<void>;
+  readdir(dir: string): Promise<string[]>;
 }
 
-const realFs: RuntimeCopyFs = {
-  existsSync: nodeExistsSync,
-  statSync: nodeStatSync,
-  mkdirSync: (dir, opts) => void nodeMkdirSync(dir, opts),
-  copyFileSync: nodeCopyFileSync,
-  renameSync: nodeRenameSync,
-  rmSync: nodeRmSync,
-  readdirSync: (dir) => nodeReaddirSync(dir),
-};
+const realFs: RuntimeCopyFs = { stat, mkdir, copyFile, rename, rm, readdir: (dir) => readdir(dir) };
 
 export interface RuntimeCopyOptions {
   /** Default `process.platform`. Only `win32` copies. */
@@ -92,9 +84,19 @@ export function hostRuntimeRoot(dataDir: string): string {
   return path.join(dataDir, HOST_RUNTIME_DIR);
 }
 
-/** `<dataDir>/host-runtime/<build>/agetor-host.exe`. */
-export function hostRuntimePath(dataDir: string, buildId: string): string {
-  return path.join(hostRuntimeRoot(dataDir), buildId, HOST_RUNTIME_EXE);
+/** Eight hex characters that tell one runtime file from another: a hash of its size and modification time. */
+export function runtimeDiscriminator(file: { size: number; mtimeMs: number }): string {
+  return createHash("sha256").update(`${file.size}:${Math.trunc(file.mtimeMs)}`).digest("hex").slice(0, 8);
+}
+
+/** The folder name of one copy: `<build>-<runtime>`. */
+export function hostRuntimeDirName(buildId: string, discriminator: string): string {
+  return `${buildId}-${discriminator}`;
+}
+
+/** `<dataDir>/host-runtime/<build>-<runtime>/agetor-host.exe`. */
+export function hostRuntimePath(dataDir: string, buildId: string, discriminator: string): string {
+  return path.join(hostRuntimeRoot(dataDir), hostRuntimeDirName(buildId, discriminator), HOST_RUNTIME_EXE);
 }
 
 function errReason(e: unknown): string {
@@ -103,42 +105,52 @@ function errReason(e: unknown): string {
   return typeof code === "string" ? `${code}: ${message}` : message;
 }
 
+/** Copies in flight, by target: two launches that need the same copy at once make it once. */
+const inFlight = new Map<string, Promise<string>>();
+
 /**
- * The runtime the launcher spawns. On Windows: the versioned copy, made now if it is missing or has a
- * different size than `runtimePath`. Everywhere else: `runtimePath` itself, unchanged. Throws
- * `HostRuntimeCopyError` when the copy cannot be made; nothing was started.
+ * The runtime the launcher spawns. On Windows: the versioned copy of this runtime, made now if it is
+ * missing or has another size than `runtimePath`. Everywhere else: `runtimePath` itself, unchanged.
+ * Rejects with `HostRuntimeCopyError` when the copy cannot be made; nothing was started.
  */
-export function prepareHostRuntime(opts: PrepareHostRuntimeOptions): string {
+export async function prepareHostRuntime(opts: PrepareHostRuntimeOptions): Promise<string> {
   const platform = opts.platform ?? process.platform;
   if (platform !== "win32") return opts.runtimePath;
   const fs = opts.fs ?? realFs;
-  const target = hostRuntimePath(opts.dataDir, opts.buildId);
   if (!BUILD_ID_PATTERN.test(opts.buildId)) {
-    throw new HostRuntimeCopyError(opts.runtimePath, target, `the build id ${JSON.stringify(opts.buildId)} is not usable in a file name`);
+    throw new HostRuntimeCopyError(opts.runtimePath, path.join(hostRuntimeRoot(opts.dataDir), opts.buildId), `the build id ${JSON.stringify(opts.buildId)} is not usable in a file name`);
   }
-  let size: number;
+  let source: { size: number; mtimeMs: number };
   try {
-    size = fs.statSync(opts.runtimePath).size;
+    source = await fs.stat(opts.runtimePath);
   } catch (e) {
-    throw new HostRuntimeCopyError(opts.runtimePath, target, `the runtime cannot be read: ${errReason(e)}`, e);
+    throw new HostRuntimeCopyError(opts.runtimePath, path.join(hostRuntimeRoot(opts.dataDir), opts.buildId), `the runtime cannot be read: ${errReason(e)}`, e);
   }
-  // A copy of this build that is already there and has the runtime's size is used as it is: a running
-  // host may hold it open, and the same runtime would only be copied over itself.
+  const target = hostRuntimePath(opts.dataDir, opts.buildId, runtimeDiscriminator(source));
+  const pending = inFlight.get(target);
+  if (pending) return pending;
+  const work = copyRuntime(opts, fs, source.size, target).finally(() => inFlight.delete(target));
+  inFlight.set(target, work);
+  return work;
+}
+
+async function copyRuntime(opts: PrepareHostRuntimeOptions, fs: RuntimeCopyFs, size: number, target: string): Promise<string> {
+  // A copy of this runtime that is already there with its size is used as it is: a running host may hold it open.
   try {
-    if (fs.existsSync(target) && fs.statSync(target).size === size) return target;
+    if ((await fs.stat(target)).size === size) return target;
   } catch {
-    // unreadable: fall through and replace it
+    // not there, or unreadable: make it
   }
   const dir = path.dirname(target);
   const temp = path.join(dir, `${TEMP_PREFIX}${opts.tempSuffix ?? `${process.pid}-${Math.random().toString(36).slice(2, 10)}`}${TEMP_SUFFIX}`);
   try {
-    fs.mkdirSync(dir, { recursive: true });
-    fs.copyFileSync(opts.runtimePath, temp);
-    if (fs.statSync(temp).size !== size) throw new Error("the copy has a different size than the runtime");
-    fs.renameSync(temp, target);
+    await fs.mkdir(dir, { recursive: true });
+    await fs.copyFile(opts.runtimePath, temp);
+    if ((await fs.stat(temp)).size !== size) throw new Error("the copy has a different size than the runtime");
+    await fs.rename(temp, target);
   } catch (e) {
     try {
-      fs.rmSync(temp, { force: true });
+      await fs.rm(temp, { force: true });
     } catch {
       // the temporary file goes at the next prune
     }
@@ -148,34 +160,37 @@ export function prepareHostRuntime(opts: PrepareHostRuntimeOptions): string {
 }
 
 export interface PruneResult {
-  /** Build folders deleted. */
+  /** Copy folders deleted. */
   removed: string[];
-  /** Build folders that could not be deleted, usually because a running host holds its runtime open. */
+  /** Copy folders that could not be deleted, usually because a running host holds its runtime open. */
   kept: string[];
 }
 
 /**
- * At boot: delete the copies of every build but `keepBuild`, and any half-written temporary file left
- * in the kept build's folder. A folder a running host still holds open cannot be deleted on Windows;
- * it is reported in `kept` and tried again at the next boot. Never throws. A no-op off Windows.
+ * At boot: delete every copy but the one in use by the current launch, and any half-written temporary
+ * file left in the kept folder. `keep` is the folder name of the copy to keep (`<build>-<runtime>`) or
+ * the path `prepareHostRuntime` returned. A copy a running host still holds open cannot be deleted on
+ * Windows (EBUSY, EPERM); it is left, reported in `kept`, and tried again at the next boot. Never
+ * rejects. A no-op off Windows.
  */
-export function pruneHostRuntimes(dataDir: string, keepBuild: string, opts: RuntimeCopyOptions = {}): PruneResult {
+export async function pruneHostRuntimes(dataDir: string, keep: string, opts: RuntimeCopyOptions = {}): Promise<PruneResult> {
   const result: PruneResult = { removed: [], kept: [] };
   if ((opts.platform ?? process.platform) !== "win32") return result;
   const fs = opts.fs ?? realFs;
   const root = hostRuntimeRoot(dataDir);
+  const keepName = path.basename(keep.endsWith(HOST_RUNTIME_EXE) ? path.dirname(keep) : keep);
   let names: string[];
   try {
-    names = fs.readdirSync(root);
+    names = await fs.readdir(root);
   } catch {
     return result;
   }
   for (const name of names) {
     const full = path.join(root, name);
-    if (name === keepBuild) {
+    if (name === keepName) {
       try {
-        for (const entry of fs.readdirSync(full)) {
-          if (entry.startsWith(TEMP_PREFIX) && entry.endsWith(TEMP_SUFFIX)) fs.rmSync(path.join(full, entry), { force: true });
+        for (const entry of await fs.readdir(full)) {
+          if (entry.startsWith(TEMP_PREFIX) && entry.endsWith(TEMP_SUFFIX)) await fs.rm(path.join(full, entry), { force: true });
         }
       } catch {
         // a temporary file held open stays until the next boot
@@ -183,9 +198,13 @@ export function pruneHostRuntimes(dataDir: string, keepBuild: string, opts: Runt
       continue;
     }
     try {
-      fs.rmSync(full, { recursive: true, force: true });
-      if (fs.existsSync(full)) result.kept.push(full);
-      else result.removed.push(full);
+      await fs.rm(full, { recursive: true, force: true });
+      try {
+        await fs.stat(full);
+        result.kept.push(full); // some of it could not go
+      } catch {
+        result.removed.push(full);
+      }
     } catch {
       result.kept.push(full);
     }

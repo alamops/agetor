@@ -31,6 +31,7 @@ Line numbers refer to `main` at `1714df1b` merged with `windows-support` (`429fe
 1. **T02 CI rows not run.** Running them needs a public draft pull request and GitHub's Windows machines. Pushing a branch publicly was not asked for in this run, so nothing is pushed. The Windows fallbacks of T02 are taken as the default: loopback TCP with the key (P4), the runtime copy (P5), no pid signalling when a check can't be read (row e). `scripts/spikes/host-gate.ts` is still written so the owner can run the rows.
 2. **Packaged and live checks (T32, T33, T85, T86)** run only where this machine and its logins allow; each gap is listed in the report. Nothing signs, notarises, publishes or touches `~/.agetor`.
 3. **Pull request, website pull request and release notes** are prepared as files and commits, not opened or pushed.
+4. **Windows builds pin Bun 1.4.5 (T13), not the Preflight spike result.** T02 was not run, so no Windows machine proved an older or newer Bun; the choice is `WINDOWS_BUN_VERSION` in `scripts/build-channel.ts`, with 1.3.14 as the floor, and T02 on a Windows runner is what would confirm it.
 
 ## 1. Objective & success criteria
 

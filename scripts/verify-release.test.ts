@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_UPDATE_BASE_URL, STOCK_BUN_WAIT_LINE, UPDATE_SCRIPT_MARKER, WINDOWS_BUN_VERSION } from "./build-channel.ts";
+import { DEFAULT_UPDATE_BASE_URL, STOCK_BUN_WAIT_LINE, UPDATE_SCRIPT_FALLBACK_LINE, UPDATE_SCRIPT_MARKER, WINDOWS_BUN_VERSION } from "./build-channel.ts";
 import {
   COMPANION_MARKER,
   RELEASE_FORBIDDEN_STRINGS,
@@ -154,7 +154,7 @@ describe("M3: a Developer ID without a key-helper profile is a local build", () 
   });
 });
 
-const PATCHED_INDEX = `const script = \`@echo off\n:: ${UPDATE_SCRIPT_MARKER}\npowershell ...\``;
+const PATCHED_INDEX = `const script = \`@echo off\n:: ${UPDATE_SCRIPT_MARKER}\npowershell ...\n${UPDATE_SCRIPT_FALLBACK_LINE}\``;
 const STOCK_INDEX = `const script = \`@echo off\ntasklist /FI "${STOCK_BUN_WAIT_LINE}" 2>NUL | find /I /N "bun.exe">NUL\``;
 
 describe("verifyUpdateScriptPatch (P24)", () => {
@@ -171,7 +171,11 @@ describe("verifyUpdateScriptPatch (P24)", () => {
   });
 
   test("Electrobun's stock script (the patch was not applied) fails both checks", async () => {
-    expect(failed(await verifyUpdateScriptPatch(bundle(STOCK_INDEX)))).toEqual(["update script is patched", "update script no longer waits for any bun.exe"]);
+    expect(failed(await verifyUpdateScriptPatch(bundle(STOCK_INDEX)))).toEqual(["update script is patched", "update script falls back when the check cannot run", "update script no longer waits for any bun.exe"]);
+  });
+
+  test("a patched script without the fallback (a wait that gives up when PowerShell is blocked) fails", async () => {
+    expect(failed(await verifyUpdateScriptPatch(bundle(PATCHED_INDEX.replace(UPDATE_SCRIPT_FALLBACK_LINE, ""))))).toEqual(["update script falls back when the check cannot run"]);
   });
 
   test("a bundle with the marker but also the stock wait line fails, and a missing bundle fails closed", async () => {
@@ -242,7 +246,7 @@ describe("verifyWindowsApp (P23, P24, T13)", () => {
   });
 
   test("an unpatched update script, a missing agent host and a stable build with another update address each fail alone", async () => {
-    expect(failed(await verifyWindowsApp(winApp({ index: STOCK_INDEX })))).toEqual(["update script is patched", "update script no longer waits for any bun.exe"]);
+    expect(failed(await verifyWindowsApp(winApp({ index: STOCK_INDEX })))).toEqual(["update script is patched", "update script falls back when the check cannot run", "update script no longer waits for any bun.exe"]);
     expect(failed(await verifyWindowsApp(winApp({ host: false })))).toEqual(["daemon agent-host.js"]);
     expect(failed(await verifyWindowsApp(winApp({ baseUrl: "https://updates.example.com" }), { channel: "stable" }))).toEqual(["update address is the release address"]);
     expect(failed(await verifyWindowsApp(winApp({ baseUrl: "https://updates.example.com" }), { channel: "canary" }))).toEqual([]);
@@ -260,6 +264,50 @@ describe("the agent host in the daemon folder (macOS layout check)", () => {
       { name: "daemon agent-host.js", ok: true, detail: expect.any(String) },
     ]);
     expect(failed(named(await verifyBackgroundLayout(without)))).toEqual(["daemon agent-host.js"]);
+  });
+});
+
+/** The update.bat text the installed (patched) Updater.ts would write for an app at `runningAppWin`. */
+function renderUpdateScript(updaterSource: string, runningAppWin: string): string {
+  const start = updaterSource.indexOf("const updateScript = `") + "const updateScript = ".length;
+  const template = updaterSource.slice(start, updaterSource.indexOf("`;", start) + 1);
+  return new Function("runningAppWin", "newAppWin", "extractionDirWin", "launcherPathWin", `return ${template};`)(runningAppWin, "N", "E", "L") as string;
+}
+
+describe("the patched update.bat (P24)", () => {
+  const root = join(import.meta.dir, "..");
+  const script = renderUpdateScript(readFileSync(join(root, "node_modules/electrobun/dist/api/bun/core/Updater.ts"), "utf8"), "C:\\Users\\x\\AppData\\Local\\Agetor\\app");
+  const lines = script.split(/\r?\n/);
+  const at = (needle: string) => lines.findIndex((l) => l.includes(needle));
+
+  test("it waits only for programs under the app folder: the folder is handed to PowerShell, with its trailing backslash, and no tasklist line names bun.exe", () => {
+    expect(script).toContain('set "agetorAppDir=C:\\Users\\x\\AppData\\Local\\Agetor\\app\\"');
+    expect(script).toContain("$env:agetorAppDir");
+    expect(script).not.toContain(STOCK_BUN_WAIT_LINE);
+    expect(script).not.toContain('IMAGENAME eq bun Helper.exe');
+  });
+
+  test("only exit 3 waits; exit 0 ends the wait; any other exit code (PowerShell missing, blocked, refused) falls back to Electrobun's own wait for launcher.exe", () => {
+    const ps = at("powershell ");
+    const waits = at("if %errorlevel% EQU 3 goto waitsleep");
+    const done = at(UPDATE_SCRIPT_FALLBACK_LINE);
+    const fallback = at('tasklist /FI "IMAGENAME eq launcher.exe"');
+    const giveUp = at(":waitdone");
+    expect(ps).toBeGreaterThan(-1);
+    expect([ps, waits, done, fallback, giveUp].every((n, i, a) => n > -1 && (i === 0 || n > a[i - 1]!))).toBe(true);
+    expect(lines[fallback]).toContain("goto waitsleep");
+    expect(lines[fallback + 1]).toBe("goto waitdone");
+  });
+
+  test("the folder match is a case-insensitive string comparison that needs no .NET enum, which PowerShell's constrained language mode refuses", () => {
+    expect(script).toContain(".ToLower().StartsWith(");
+    expect(script).not.toContain("StringComparison");
+    expect(script).not.toContain("OrdinalIgnoreCase");
+  });
+
+  test("the wait is bounded, and its comment does not claim a number of minutes it does not keep", () => {
+    expect(script).toContain("if %waitCount% GEQ 180 goto waitdone");
+    expect(script).not.toContain("about 3 minutes");
   });
 });
 

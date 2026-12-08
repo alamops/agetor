@@ -1,7 +1,10 @@
 // How to start the agent host in the runtime this process runs in (docs/plans/agent-host-claude-sdk.md T13,
-// P5, P12, F1, F20, F26). The launcher (`launcher.ts`, T21) calls `resolveHostCommand`, passes `argv[0]`
-// to `prepareHostRuntime` (`runtime-copy.ts`) and spawns the result through `coreSpawn` with the data
-// folder as the working directory. This file only decides; it spawns nothing and reads no environment.
+// P5, P12, F1, F20, F26). The launcher (`launcher.ts`, T21) calls `resolveHostCommand`, awaits
+// `prepareHostRuntime` (`runtime-copy.ts`, asynchronous: the copy is about 100 MB) on `argv[0]` and spawns
+// the result through `coreSpawn` with the data folder as the working directory. On Windows that copy is
+// `<dataDir>/host-runtime/<build>-<runtime>/agetor-host.exe`: the runtime is part of the folder name because
+// the app's bun.exe and the compiled agetor.exe of one build are two runtimes. This file only decides; it
+// spawns nothing, copies nothing and reads no environment.
 //
 // The order, first match wins:
 //   1. `override`: an explicit argv prefix. The test seam, and the one place a caller can say "run this".
@@ -32,7 +35,7 @@ export interface HostCommand {
   cwdHint: string;
   /** Which step of the order matched. */
   source: HostCommandSource;
-  /** Whether `argv[0]` is a runtime a Windows launch copies to `<dataDir>/host-runtime/` first (`prepareHostRuntime`). False for an override. */
+  /** Whether `argv[0]` is a runtime a Windows launch copies to `<dataDir>/host-runtime/<build>-<runtime>/` first (`await prepareHostRuntime`). False for an override. */
   copyRuntime: boolean;
 }
 

@@ -24,7 +24,7 @@
 // and AGETOR_DATA_DIR point into one temporary folder before any repository module loads. Every process it
 // starts is ended at the end by the pid it recorded, never by name.
 
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -50,7 +50,7 @@ const { childEnv, coreSpawn } = await import("../../src/bun/core-spawn.ts");
 const { ensureHostsDir, hostPaths, newHostId } = await import("../../src/bun/host/paths.ts");
 const { HOST_PROTOCOL, encodeCoreMessage, parseEndpoint } = await import("../../src/bun/host/protocol.ts");
 const { AGENT_HOST_SUBCOMMAND, resolveHostCommand } = await import("../../src/bun/host/entry.ts");
-const { hostRuntimePath, prepareHostRuntime } = await import("../../src/bun/host/runtime-copy.ts");
+const { hostRuntimePath, prepareHostRuntime, runtimeDiscriminator } = await import("../../src/bun/host/runtime-copy.ts");
 const { descendantsOf, endVerified, readProcId, systemProcessTable } = await import("../../src/bun/host/process-tree.ts");
 type HostRecord = import("../../src/bun/host/protocol.ts").HostRecord;
 type HostLaunch = import("../../src/bun/host/protocol.ts").HostLaunch;
@@ -304,8 +304,8 @@ async function rowC(): Promise<Outcome> {
   const appBun = path.join(app, "bin", `bun${EXE}`);
   copyFileSync(process.execPath, appBun);
   // the copy P5 describes, made as it would be on Windows whatever this platform is
-  const copy = prepareHostRuntime({ dataDir: dd, runtimePath: appBun, buildId: "spike", platform: "win32" });
-  if (copy !== hostRuntimePath(dd, "spike")) return fail(`the copy went to ${copy}`);
+  const copy = await prepareHostRuntime({ dataDir: dd, runtimePath: appBun, buildId: "spike", platform: "win32" });
+  if (copy !== hostRuntimePath(dd, "spike", runtimeDiscriminator(statSync(appBun)))) return fail(`the copy went to ${copy}`);
   const id = newHostId();
   writeLaunch(dd, makeLaunch(id, dd));
   const host = coreSpawn([copy, HOST_MAIN, "--data-dir", dd, "--id", id], { stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true, windowsHide: true, cwd: dd, env: childEnv({ AGETOR_HOST_TMP_BASE: dd, ...FAST_HOST_ENV }) });
@@ -333,7 +333,7 @@ async function rowD(): Promise<Outcome> {
   const id = newHostId();
   const cmd = resolveHostCommand({ dataDir: dd, id, execPath: built, mainPath: WIN ? "B:\\~BUN\\root\\agetor.exe" : "/$bunfs/root/agetor", moduleDir: "/$bunfs/root" });
   if (cmd.source !== "compiled-cli" || cmd.argv[1] !== AGENT_HOST_SUBCOMMAND) return fail(`resolveHostCommand chose ${cmd.source}: ${cmd.argv.join(" ")}`);
-  const copy = prepareHostRuntime({ dataDir: dd, runtimePath: cmd.argv[0]!, buildId: "spike", platform: "win32" });
+  const copy = await prepareHostRuntime({ dataDir: dd, runtimePath: cmd.argv[0]!, buildId: "spike", platform: "win32" });
   rmSync(built, { force: true }); // the installed binary is gone, as after an update
   const bare = await run([copy, AGENT_HOST_SUBCOMMAND], dd);
   if (bare.code !== 2 || !bare.err.includes("agent host:")) return fail(`${path.basename(copy)} ${AGENT_HOST_SUBCOMMAND} with no arguments exited ${bare.code}: ${bare.err.trim()}`);

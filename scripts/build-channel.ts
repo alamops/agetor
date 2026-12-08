@@ -12,6 +12,8 @@ export const DEFAULT_UPDATE_BASE_URL = "https://github.com/alamops/agetor/releas
 
 /** The marker comment the Electrobun patch (patches/electrobun@*.patch) puts in the Windows update script; the packaged app must contain it. */
 export const UPDATE_SCRIPT_MARKER = "agetor-update-wait-by-app-folder";
+/** The patched script's line that ends the wait when the PowerShell check says no program of this app runs; the lines after it are the fallback for a check that could not run. */
+export const UPDATE_SCRIPT_FALLBACK_LINE = "if %errorlevel% EQU 0 goto waitdone";
 /** A line of Electrobun's own update script that waits for any `bun.exe` on the machine; the patched app must not contain it. */
 export const STOCK_BUN_WAIT_LINE = 'IMAGENAME eq bun.exe';
 

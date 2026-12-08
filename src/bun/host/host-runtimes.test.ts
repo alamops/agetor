@@ -20,7 +20,7 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 
 const { childEnv, coreSpawn } = await import("../core-spawn.ts");
 const { hostPaths } = await import("./paths.ts");
-const { prepareHostRuntime, hostRuntimePath } = await import("./runtime-copy.ts");
+const { prepareHostRuntime, hostRuntimePath, runtimeDiscriminator } = await import("./runtime-copy.ts");
 const { resolveHostCommand } = await import("./entry.ts");
 const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, waitUntil, writeLaunchFile } = await import("./host-test-util.ts");
 
@@ -142,9 +142,9 @@ describe("the compiled CLI as the host (C11)", () => {
     const id = newId();
     const cmd = resolveHostCommand({ dataDir: dd, id, execPath: cli, mainPath: "/$bunfs/root/agetor", moduleDir: "/$bunfs/root" });
     expect(cmd.source).toBe("compiled-cli");
-    // the Windows launch copies the runtime to <dataDir>/host-runtime/<build>/agetor-host.exe and runs that copy
-    const exe = prepareHostRuntime({ dataDir: dd, runtimePath: cmd.argv[0]!, buildId: "build-1", platform: "win32" });
-    expect(exe).toBe(hostRuntimePath(dd, "build-1"));
+    // the Windows launch copies the runtime to <dataDir>/host-runtime/<build>-<runtime>/agetor-host.exe and runs that copy
+    const exe = await prepareHostRuntime({ dataDir: dd, runtimePath: cmd.argv[0]!, buildId: "build-1", platform: "win32" });
+    expect(exe).toBe(hostRuntimePath(dd, "build-1", runtimeDiscriminator(statSync(cli))));
     expect(path.basename(exe)).toBe("agetor-host.exe");
     expect(readFileSync(exe).equals(readFileSync(cli))).toBe(true);
     await survivesLauncherKill(dd, id, [exe, ...cmd.argv.slice(1)], () => {
@@ -175,11 +175,19 @@ describe("daemon/agent-host.js", () => {
     expect(build.code, build.err + build.out).toBe(0);
     const bundle = path.join(built, "agent-host.js");
     const text = readFileSync(bundle, "utf8");
-    // one self-contained file: nothing but built-in modules is imported, nothing is loaded late (F26)
-    const imports = [...text.matchAll(/(?:from|import)\s*["']([^"']+)["']/g)].map((m) => m[1]!);
-    expect(imports.filter((m) => !m.startsWith("bun:") && !builtinModules.includes(m.replace(/^node:/, "")))).toEqual([]);
-    expect(text).not.toMatch(/\bimport\s*\(|\brequire\s*\(|new Worker\b|worker_threads/);
-    for (const needle of ["bun:sqlite", "agetor.sqlite", "ROUTE_POLICY", "db-async", "claude-agent-sdk-"]) expect(text).not.toContain(needle);
+    // One self-contained file (F26). The imports are read from the syntax, not from the text, so the claude SDK
+    // may be bundled in: its code-generation strings mention `require("...")` without ever calling it.
+    const scanned = new Bun.Transpiler({ loader: "js" }).scan(text).imports;
+    expect(scanned.length).toBeGreaterThan(0);
+    const bare = (p: string): string => p.replace(/^node:/, "");
+    // only Node and Bun built-ins are imported, by whatever route (static import, require call, dynamic import)
+    expect(scanned.filter((i) => !i.path.startsWith("bun:") && !builtinModules.includes(bare(i.path))).map((i) => `${i.kind} ${i.path}`)).toEqual([]);
+    // nothing names a package path or a file next to the bundle
+    expect(scanned.filter((i) => i.path.startsWith(".") || i.path.startsWith("/") || i.path.startsWith("@") || i.path.includes("node_modules")).map((i) => i.path)).toEqual([]);
+    // the SDK's native binaries are separate packages that are never installed with the app: the bundle must not
+    // name one, as an import or as a name it would look up at run time
+    expect(text).not.toMatch(/claude-agent-sdk-/);
+    for (const needle of ["bun:sqlite", "agetor.sqlite", "ROUTE_POLICY", "db-async"]) expect(text).not.toContain(needle);
     expect(readdirSync(built)).toContain("agent-host.js");
 
     // an empty folder: only the bundle, no node_modules, no repo files, no package.json

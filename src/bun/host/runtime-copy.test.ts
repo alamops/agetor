@@ -1,39 +1,40 @@
-// The Windows runtime copy (plan P5, T13): atomic, versioned by build id, pruned at boot, a clear error
-// on failure, and a no-op on every other platform. File access is injected, so this runs everywhere.
+// The Windows runtime copy (plan P5, T13): atomic, versioned by build id and by runtime, asynchronous,
+// pruned at boot, a clear error on failure, and a no-op on every other platform. File access is
+// injected, so this runs everywhere.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync as renameReal, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFile, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { HOST_RUNTIME_EXE, HostRuntimeCopyError, hostRuntimePath, hostRuntimeRoot, pruneHostRuntimes, prepareHostRuntime, type RuntimeCopyFs } from "./runtime-copy.ts";
+import { HOST_RUNTIME_EXE, HostRuntimeCopyError, hostRuntimePath, hostRuntimeRoot, pruneHostRuntimes, prepareHostRuntime, runtimeDiscriminator, type RuntimeCopyFs } from "./runtime-copy.ts";
 
 const ROOT = mkdtempSync(path.join(tmpdir(), "rc-"));
 afterAll(() => rmSync(ROOT, { recursive: true, force: true }));
 
 let n = 0;
 /** A fresh data dir with a fake runtime file of `bytes` bytes. */
-function setup(bytes = 1000): { dataDir: string; runtime: string } {
+function setup(bytes = 1000, name = "bun.exe"): { dataDir: string; runtime: string } {
   const dir = path.join(ROOT, `case-${n++}`);
   mkdirSync(path.join(dir, "app", "bin"), { recursive: true });
-  const runtime = path.join(dir, "app", "bin", "bun.exe");
+  const runtime = path.join(dir, "app", "bin", name);
   writeFileSync(runtime, Buffer.alloc(bytes, 7));
   const dataDir = path.join(dir, "data");
   mkdirSync(dataDir, { recursive: true });
   return { dataDir, runtime };
 }
 
-/** The real file system with hooks around the operations a test wants to break or count. */
+/** A second runtime file beside the first, as the compiled CLI is beside the app's bun. */
+function otherRuntime(runtime: string, bytes: number, name = "agetor.exe"): string {
+  const file = path.join(path.dirname(runtime), name);
+  writeFileSync(file, Buffer.alloc(bytes, 3));
+  return file;
+}
+
+/** The real file system with hooks around the operations a test wants to break, delay or count. */
 function fsWith(over: Partial<RuntimeCopyFs> = {}): RuntimeCopyFs & { calls: string[] } {
   const calls: string[] = [];
-  const base: RuntimeCopyFs = {
-    existsSync,
-    statSync,
-    mkdirSync: (dir, opts) => void mkdirSync(dir, opts),
-    copyFileSync,
-    renameSync: (a, b) => renameReal(a, b),
-    rmSync,
-    readdirSync: (dir) => readdirSync(dir),
-  };
+  const base: RuntimeCopyFs = { stat, mkdir, copyFile, rename, rm, readdir: (dir) => readdir(dir) };
   const wrapped = { calls } as RuntimeCopyFs & { calls: string[] };
   for (const key of Object.keys(base) as Array<keyof RuntimeCopyFs>) {
     const fn = (over[key] ?? base[key]) as (...a: unknown[]) => unknown;
@@ -44,89 +45,155 @@ function fsWith(over: Partial<RuntimeCopyFs> = {}): RuntimeCopyFs & { calls: str
   }
   return wrapped;
 }
+
 const win = { platform: "win32" as const };
+const copyDirOf = (file: string): string => path.dirname(file);
 
 describe("prepareHostRuntime", () => {
-  test("off Windows it returns the runtime it was given and touches nothing", () => {
+  test("off Windows it returns the runtime it was given and touches nothing", async () => {
     const { dataDir, runtime } = setup();
     const fs = fsWith();
-    expect(prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", platform: "darwin", fs })).toBe(runtime);
-    expect(prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", platform: "linux", fs })).toBe(runtime);
+    expect(await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", platform: "darwin", fs })).toBe(runtime);
+    expect(await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", platform: "linux", fs })).toBe(runtime);
     expect(fs.calls).toEqual([]);
     expect(existsSync(hostRuntimeRoot(dataDir))).toBe(false);
   });
 
-  test("on Windows it copies the runtime to <dataDir>/host-runtime/<build>/agetor-host.exe, which is not bun.exe and not in the app folder", () => {
+  test("on Windows it copies the runtime to <dataDir>/host-runtime/<build>-<runtime>/agetor-host.exe, which is not bun.exe and not in the app folder", async () => {
     const { dataDir, runtime } = setup(4321);
-    const out = prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
-    expect(out).toBe(path.join(dataDir, "host-runtime", "b1", "agetor-host.exe"));
-    expect(out).toBe(hostRuntimePath(dataDir, "b1"));
+    const out = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    const disc = runtimeDiscriminator(statSync(runtime));
+    expect(disc).toMatch(/^[0-9a-f]{8}$/);
+    expect(out).toBe(path.join(dataDir, "host-runtime", `b1-${disc}`, "agetor-host.exe"));
+    expect(out).toBe(hostRuntimePath(dataDir, "b1", disc));
     expect(path.basename(out)).toBe(HOST_RUNTIME_EXE);
     expect(path.basename(out).toLowerCase()).not.toBe("bun.exe");
-    expect(out.startsWith(path.join(path.dirname(path.dirname(runtime))))).toBe(false);
+    expect(out.startsWith(path.dirname(path.dirname(runtime)))).toBe(false);
     expect(readFileSync(out).equals(readFileSync(runtime))).toBe(true);
-    // no temporary file is left beside it
-    expect(readdirSync(path.dirname(out))).toEqual([HOST_RUNTIME_EXE]);
+    expect(readdirSync(copyDirOf(out))).toEqual([HOST_RUNTIME_EXE]); // no temporary file beside it
   });
 
-  test("a copy of this build with the runtime's size is reused: nothing is copied again", () => {
+  test("nothing is done on the calling thread: every file operation is awaited, none is a *Sync call", async () => {
     const { dataDir, runtime } = setup();
-    const first = prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
-    const fs = fsWith();
-    const second = prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win });
-    expect(second).toBe(first);
-    expect(fs.calls).not.toContain("copyFileSync");
-    expect(fs.calls).not.toContain("renameSync");
+    let sawPending = false;
+    const fs = fsWith({
+      copyFile: async (a, b) => {
+        // the copy has not finished when control returns to the caller: it is asynchronous
+        sawPending = true;
+        await copyFile(a, b);
+      },
+    });
+    const promise = prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win });
+    expect(promise).toBeInstanceOf(Promise);
+    expect(existsSync(hostRuntimeRoot(dataDir))).toBe(false); // the caller got control back before any file was written
+    await promise;
+    expect(sawPending).toBe(true);
+    const source = readFileSync(path.join(import.meta.dir, "runtime-copy.ts"), "utf8");
+    expect(source).not.toMatch(/\b(copyFileSync|renameSync|rmSync|statSync|readdirSync|mkdirSync|existsSync)\b/);
   });
 
-  test("a copy of this build with another size is replaced, and a new build gets its own folder", () => {
+  test("a copy of this runtime with its size is reused: nothing is copied again", async () => {
+    const { dataDir, runtime } = setup();
+    const first = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    const fs = fsWith();
+    const second = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win });
+    expect(second).toBe(first);
+    expect(fs.calls).not.toContain("copyFile");
+    expect(fs.calls).not.toContain("rename");
+  });
+
+  test("two launches at once for the same copy make it once", async () => {
+    const { dataDir, runtime } = setup();
+    const fs = fsWith();
+    const [a, b] = await Promise.all([
+      prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win }),
+      prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win }),
+    ]);
+    expect(a).toBe(b);
+    expect(fs.calls.filter((c) => c === "copyFile")).toHaveLength(1);
+  });
+
+  test("the app's bun and the compiled agetor of the SAME build get different copies, so the second never replaces a file the first host holds open", async () => {
     const { dataDir, runtime } = setup(1000);
-    const first = prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
-    writeFileSync(runtime, Buffer.alloc(2000, 9));
-    const again = prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    const cli = otherRuntime(runtime, 2500);
+    const first = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    // the first host is running: its copy cannot be replaced or deleted
+    const fs = fsWith({
+      rename: async (_a, b) => {
+        if (b === first) throw Object.assign(new Error("resource busy or locked"), { code: "EBUSY" });
+        throw new Error("only the first copy is locked");
+      },
+    });
+    const second = await prepareHostRuntime({ dataDir, runtimePath: cli, buildId: "b1", fs: fsWith(), ...win });
+    expect(second).not.toBe(first);
+    expect(copyDirOf(second)).not.toBe(copyDirOf(first));
+    expect(statSync(first).size).toBe(1000);
+    expect(statSync(second).size).toBe(2500);
+    // asking for the first again reuses it with no write at all, so a lock on it cannot fail the launch
+    expect(await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win })).toBe(first);
+    expect(fs.calls).not.toContain("rename");
+  });
+
+  test("a bundled Bun that changes under the same build id (same path, new size or time) gets a new copy beside the old one", async () => {
+    const { dataDir, runtime } = setup(1000);
+    const first = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    writeFileSync(runtime, Buffer.alloc(1000, 9)); // same size, different content: only the time differs
+    utimesSync(runtime, new Date(2030, 0, 1), new Date(2030, 0, 1));
+    const second = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    expect(second).not.toBe(first);
+    expect(readFileSync(second)[0]).toBe(9);
+    expect(readFileSync(first)[0]).toBe(7); // the old copy a running host holds is untouched
+    writeFileSync(runtime, Buffer.alloc(2000, 5)); // a new size
+    const third = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    expect(new Set([first, second, third]).size).toBe(3);
+  });
+
+  test("a damaged copy of this runtime (wrong size) is replaced, and a new build gets its own folder", async () => {
+    const { dataDir, runtime } = setup(1000);
+    const first = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    writeFileSync(first, Buffer.alloc(10));
+    const again = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
     expect(again).toBe(first);
-    expect(statSync(again).size).toBe(2000);
-    const other = prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b2", ...win });
+    expect(statSync(again).size).toBe(1000);
+    const other = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b2", ...win });
     expect(other).not.toBe(first);
     expect(existsSync(first)).toBe(true);
     expect(existsSync(other)).toBe(true);
   });
 
-  test("the final name appears only by rename: while the copy is written the target does not exist", () => {
+  test("the final name appears only by rename: while the copy is written the target does not exist", async () => {
     const { dataDir, runtime } = setup();
-    const target = hostRuntimePath(dataDir, "b1");
-    const seen: { targetDuringCopy: boolean | null } = { targetDuringCopy: null };
-    let renamedFrom = "";
+    const seen: { targetDuringCopy: boolean | null; renamedFrom: string; renamedTo: string } = { targetDuringCopy: null, renamedFrom: "", renamedTo: "" };
     const fs = fsWith({
-      copyFileSync: (a, b) => {
-        copyFileSync(a, b);
-        seen.targetDuringCopy = existsSync(target);
+      copyFile: async (a, b) => {
+        await copyFile(a, b);
+        seen.targetDuringCopy = existsSync(path.join(path.dirname(b), HOST_RUNTIME_EXE));
       },
-      renameSync: (a, b) => {
-        renamedFrom = a;
-        renameReal(a, b);
+      rename: async (a, b) => {
+        seen.renamedFrom = a;
+        seen.renamedTo = b;
+        await rename(a, b);
       },
     });
-    prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, tempSuffix: "t1", ...win });
+    await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, tempSuffix: "t1", ...win });
     expect(seen.targetDuringCopy).toBe(false);
-    expect(path.dirname(renamedFrom)).toBe(path.dirname(target)); // same folder, so the rename is atomic
-    expect(path.basename(renamedFrom)).toBe(".agetor-host-t1.tmp");
+    expect(path.dirname(seen.renamedFrom)).toBe(path.dirname(seen.renamedTo)); // same folder, so the rename is atomic
+    expect(path.basename(seen.renamedFrom)).toBe(".agetor-host-t1.tmp");
   });
 
-  test("a copy that fails halfway leaves no target, no temporary file, and an older copy intact", () => {
+  test("a copy that fails halfway leaves no target, no temporary file, and an older copy of the same runtime intact", async () => {
     const { dataDir, runtime } = setup(1000);
-    const target = hostRuntimePath(dataDir, "b1");
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, Buffer.alloc(500, 1)); // an older copy of another size
+    const first = await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", ...win });
+    writeFileSync(first, Buffer.alloc(500, 1)); // damaged: the next call wants to replace it
     const fs = fsWith({
-      copyFileSync: (_a, b) => {
+      copyFile: async (_a, b) => {
         writeFileSync(b, Buffer.alloc(10)); // half written
         throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
       },
     });
     let error: unknown;
     try {
-      prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win });
+      await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win });
     } catch (e) {
       error = e;
     }
@@ -134,87 +201,114 @@ describe("prepareHostRuntime", () => {
     const message = (error as HostRuntimeCopyError).message;
     expect(message).toContain("Cannot start the agent host");
     expect(message).toContain(runtime);
-    expect(message).toContain(target);
+    expect(message).toContain(first);
     expect(message).toContain("ENOSPC");
     expect((error as HostRuntimeCopyError).source).toBe(runtime);
-    expect(statSync(target).size).toBe(500); // the older copy was never replaced
-    expect(readdirSync(path.dirname(target))).toEqual([HOST_RUNTIME_EXE]);
+    expect(statSync(first).size).toBe(500); // the older file was never replaced
+    expect(readdirSync(copyDirOf(first))).toEqual([HOST_RUNTIME_EXE]);
   });
 
-  test("a rename that fails (the target is locked by a running host) is the same clear error and removes the temporary file", () => {
+  test("a rename that fails is the same clear error and removes the temporary file", async () => {
     const { dataDir, runtime } = setup(1000);
-    const target = hostRuntimePath(dataDir, "b1");
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, Buffer.alloc(500, 1));
     const fs = fsWith({
-      renameSync: () => {
+      rename: async () => {
         throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
       },
     });
-    expect(() => prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win })).toThrow(HostRuntimeCopyError);
-    expect(readdirSync(path.dirname(target))).toEqual([HOST_RUNTIME_EXE]);
+    let error: unknown;
+    try {
+      await prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win });
+    } catch (e) {
+      error = e;
+    }
+    expect(error).toBeInstanceOf(HostRuntimeCopyError);
+    expect((error as Error).message).toContain("EPERM");
+    const dirs = readdirSync(hostRuntimeRoot(dataDir));
+    expect(dirs).toHaveLength(1);
+    expect(readdirSync(path.join(hostRuntimeRoot(dataDir), dirs[0]!))).toEqual([]);
   });
 
-  test("a copy whose size is wrong is refused", () => {
+  test("a copy whose size is wrong is refused", async () => {
     const { dataDir, runtime } = setup(1000);
-    const fs = fsWith({ copyFileSync: (_a, b) => writeFileSync(b, Buffer.alloc(3)) });
-    expect(() => prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win })).toThrow(/different size/);
-    expect(existsSync(hostRuntimePath(dataDir, "b1"))).toBe(false);
+    const fs = fsWith({ copyFile: async (_a, b) => void writeFileSync(b, Buffer.alloc(3)) });
+    await expect(prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, ...win })).rejects.toThrow(/different size/);
+    expect(readdirSync(hostRuntimeRoot(dataDir)).flatMap((d) => readdirSync(path.join(hostRuntimeRoot(dataDir), d)))).toEqual([]);
   });
 
-  test("an unreadable runtime and an unusable build id fail with the same error", () => {
+  test("an unreadable runtime and an unusable build id fail with the same error", async () => {
     const { dataDir } = setup();
-    expect(() => prepareHostRuntime({ dataDir, runtimePath: path.join(dataDir, "missing.exe"), buildId: "b1", ...win })).toThrow(/cannot be read/);
+    await expect(prepareHostRuntime({ dataDir, runtimePath: path.join(dataDir, "missing.exe"), buildId: "b1", ...win })).rejects.toThrow(/cannot be read/);
     const { runtime } = setup();
     for (const bad of ["", "..", "a/b", "a\\b", "x".repeat(65)]) {
-      expect(() => prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: bad, ...win })).toThrow(HostRuntimeCopyError);
+      await expect(prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: bad, ...win })).rejects.toBeInstanceOf(HostRuntimeCopyError);
     }
   });
 });
 
 describe("pruneHostRuntimes", () => {
-  function makeBuild(dataDir: string, build: string, extra: string[] = []): string {
-    const dir = path.join(hostRuntimeRoot(dataDir), build);
+  function makeCopy(dataDir: string, name: string, extra: string[] = []): string {
+    const dir = path.join(hostRuntimeRoot(dataDir), name);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, HOST_RUNTIME_EXE), "x");
     for (const e of extra) writeFileSync(path.join(dir, e), "t");
     return dir;
   }
 
-  test("removes every build but the kept one, and the kept build's half-written temporary files", () => {
+  test("removes every copy but the current one, and the current one's half-written temporary files; the keep argument may be the folder name or the path prepare returned", async () => {
     const { dataDir } = setup();
-    const old1 = makeBuild(dataDir, "old1");
-    const old2 = makeBuild(dataDir, "old2");
-    const keep = makeBuild(dataDir, "now", [".agetor-host-123.tmp", "notes.txt"]);
-    const r = pruneHostRuntimes(dataDir, "now", win);
-    expect(r.removed.sort()).toEqual([old1, old2].sort());
+    const old1 = makeCopy(dataDir, "old-aaaaaaaa");
+    const sameBuildOtherRuntime = makeCopy(dataDir, "now-bbbbbbbb");
+    const keep = makeCopy(dataDir, "now-cccccccc", [".agetor-host-123.tmp", "notes.txt"]);
+    const r = await pruneHostRuntimes(dataDir, "now-cccccccc", win);
+    expect(r.removed.sort()).toEqual([old1, sameBuildOtherRuntime].sort());
     expect(r.kept).toEqual([]);
     expect(existsSync(old1)).toBe(false);
-    expect(existsSync(old2)).toBe(false);
+    expect(existsSync(sameBuildOtherRuntime)).toBe(false);
     expect(readdirSync(keep).sort()).toEqual([HOST_RUNTIME_EXE, "notes.txt"]);
+    const other = makeCopy(dataDir, "old-dddddddd");
+    const r2 = await pruneHostRuntimes(dataDir, path.join(keep, HOST_RUNTIME_EXE), win);
+    expect(r2.removed).toEqual([other]);
+    expect(existsSync(keep)).toBe(true);
   });
 
-  test("a build a running host still holds open is kept and reported, and the rest are still removed", () => {
+  test("a copy a running host still holds open (EBUSY or EPERM) is left and reported, and the rest are still removed", async () => {
     const { dataDir } = setup();
-    const busy = makeBuild(dataDir, "busy");
-    const gone = makeBuild(dataDir, "gone");
+    const busy = makeCopy(dataDir, "busy-11111111");
+    const locked = makeCopy(dataDir, "locked-22222222");
+    const gone = makeCopy(dataDir, "gone-33333333");
     const fs = fsWith({
-      rmSync: (file, opts) => {
+      rm: async (file, opts) => {
         if (file === busy) throw Object.assign(new Error("resource busy or locked"), { code: "EBUSY" });
-        rmSync(file, opts);
+        if (file === locked) throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+        await rm(file, opts);
       },
     });
-    const r = pruneHostRuntimes(dataDir, "now", { fs, ...win });
-    expect(r.kept).toEqual([busy]);
+    const r = await pruneHostRuntimes(dataDir, "now-44444444", { fs, ...win });
+    expect(r.kept.sort()).toEqual([busy, locked].sort());
     expect(r.removed).toEqual([gone]);
     expect(existsSync(busy)).toBe(true);
+    expect(existsSync(locked)).toBe(true);
   });
 
-  test("with no host-runtime folder it does nothing, and off Windows it removes nothing", () => {
+  test("a copy that is only partly removed (its exe is held open) is reported as kept", async () => {
     const { dataDir } = setup();
-    expect(pruneHostRuntimes(dataDir, "now", win)).toEqual({ removed: [], kept: [] });
-    const old = makeBuild(dataDir, "old");
-    expect(pruneHostRuntimes(dataDir, "now", { platform: "darwin" })).toEqual({ removed: [], kept: [] });
+    const partial = makeCopy(dataDir, "partial-55555555", ["other.dll"]);
+    const fs = fsWith({
+      rm: async (file, opts) => {
+        if (file === partial) rmSync(path.join(partial, "other.dll")); // the exe stays: it is open
+        else await rm(file, opts);
+      },
+    });
+    const r = await pruneHostRuntimes(dataDir, "now-44444444", { fs, ...win });
+    expect(r.kept).toEqual([partial]);
+    expect(r.removed).toEqual([]);
+  });
+
+  test("with no host-runtime folder it does nothing, and off Windows it removes nothing", async () => {
+    const { dataDir } = setup();
+    expect(await pruneHostRuntimes(dataDir, "now-44444444", win)).toEqual({ removed: [], kept: [] });
+    const old = makeCopy(dataDir, "old-66666666");
+    expect(await pruneHostRuntimes(dataDir, "now-44444444", { platform: "darwin" })).toEqual({ removed: [], kept: [] });
     expect(existsSync(old)).toBe(true);
   });
 });
