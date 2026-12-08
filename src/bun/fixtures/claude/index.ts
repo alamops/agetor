@@ -36,6 +36,14 @@ export interface ClaudeStubEnvOptions {
   /** CLAUDE_STUB_STEP_MS: how long a plain tool call takes. */
   stepMs?: number;
   model?: string;
+  /** CLAUDE_STUB_VERSION: `unknown` leaves the version out. */
+  version?: string;
+  /** CLAUDE_STUB_CAPS: the capabilities init advertises; without interrupt_receipt_v1 `cancel_queued` is ignored. */
+  caps?: string[];
+  /** CLAUDE_STUB_NEWFILE_DELAY_MS: how late `/clear` creates the new session file. */
+  newFileDelayMs?: number;
+  /** CLAUDE_STUB_STRICT_ARGV=1: an unknown flag exits 2. */
+  strictArgv?: boolean;
 }
 
 /** The environment variables the stub reads, from an options object. */
@@ -46,6 +54,10 @@ export function claudeStubEnv(o: ClaudeStubEnvOptions): Record<string, string> {
   if (o.readDelayMs !== undefined) env.CLAUDE_STUB_READ_DELAY_MS = String(o.readDelayMs);
   if (o.stepMs !== undefined) env.CLAUDE_STUB_STEP_MS = String(o.stepMs);
   if (o.model !== undefined) env.CLAUDE_STUB_MODEL = o.model;
+  if (o.version !== undefined) env.CLAUDE_STUB_VERSION = o.version;
+  if (o.caps !== undefined) env.CLAUDE_STUB_CAPS = o.caps.join(",");
+  if (o.newFileDelayMs !== undefined) env.CLAUDE_STUB_NEWFILE_DELAY_MS = String(o.newFileDelayMs);
+  if (o.strictArgv) env.CLAUDE_STUB_STRICT_ARGV = "1";
   return env;
 }
 

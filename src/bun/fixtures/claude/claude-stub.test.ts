@@ -14,7 +14,7 @@ process.env.CODEX_HOME = path.join(root, "codex-home");
 process.env.AGETOR_DATA_DIR = path.join(root, "data");
 
 import type { ParsedJsonlEvent } from "../../claude-transcript.ts";
-import { claudeStubPath, readTranscript, STUB_MARKERS, STUB_PLAN_TEXT, STUB_QUESTION, stubIn, transcriptPath } from "./index.ts";
+import { claudeStubEnv, claudeStubPath, readTranscript, STUB_MARKERS, STUB_PLAN_TEXT, STUB_QUESTION, stubIn, transcriptPath } from "./index.ts";
 import { makeStubDirs, quiet, StubProc, STREAM_ARGS, type Msg } from "./claude-stub-test-util.ts";
 import { coreSpawnSync } from "../../core-spawn.ts";
 
@@ -405,7 +405,11 @@ describe("F8: /clear moves to a new session id and a new file", () => {
     const newFile = jsonlPathFor(d.cwd, newId, d.configDir);
     expect(newFile).not.toBe(oldFile);
     expect(existsSync(newFile)).toBe(true);
-    expect(readTranscript(oldFile)).toHaveLength(oldLines);
+    // Real claude writes the /clear command lines to the session it leaves: two more lines in the old file, none after.
+    expect(readTranscript(oldFile)).toHaveLength(oldLines + 2);
+    expect(readTranscript(oldFile).at(-1)).toMatchObject({ type: "user" });
+    expect(JSON.stringify(readTranscript(oldFile).slice(-2))).toContain("<command-name>/clear</command-name>");
+    expect(JSON.stringify(readTranscript(oldFile))).not.toContain("after the clear");
     expect(readTranscript(newFile).some((l) => l.type === "assistant" && msgText(l as Msg) === "stub reply: after the clear")).toBe(true);
     expect(stub.results()[2]?.session_id).toBe(newId);
     await stub.finish();
@@ -424,6 +428,20 @@ describe("F9: slash commands", () => {
     const lines = transcriptOf(d, String(result.session_id));
     expect(lines.some((l) => l.type === "assistant")).toBe(false);
     expect(lines.some((l) => msgText(l as Msg).includes("<local-command-stdout>stub local output: /config"))).toBe(true);
+    await stub.finish();
+  });
+
+  t("only /config is local: /cost, /status and /help go to the model as text and cost a turn", async () => {
+    const d = dirs();
+    const stub = new StubProc(d);
+    for (const [i, name] of ["/cost", "/status", "/help"].entries()) {
+      stub.user(name);
+      const result = await stub.result(i + 1);
+      expect(result.result).toBe(`stub reply: ${name}`);
+      expect(result.num_turns).toBeGreaterThan(0);
+      expect(result.local_command).toBeUndefined();
+    }
+    expect(stub.of("system", "local_command_output")).toEqual([]);
     await stub.finish();
   });
 
@@ -512,14 +530,33 @@ describe("F31: the stub ends when its parent goes away", () => {
     expect(stub.log().at(-1)).toMatchObject({ dir: "exit", code: 0, reason: "stdin-eof" });
   });
 
-  t("stdin closing mid-turn lets the turn finish, then ends with exit code 0", async () => {
+  t("stdin closing mid-turn ends the running command at once (inside 2 s), with exit code 0 and an aborted result", async () => {
     const d = dirs();
     const stub = new StubProc(d);
-    stub.user("work __stub_sleep_250__");
+    stub.user("work __stub_sleep_20000__");
     await stub.until((o) => o.find((m) => m.type === "assistant"));
+    const closedAt = Date.now();
     stub.closeStdin();
     expect(await stub.exited).toBe(0);
+    expect(Date.now() - closedAt).toBeLessThan(2000);
     expect(stub.results()).toHaveLength(1);
+    expect(stub.results()[0]).toMatchObject({ subtype: "error_during_execution" });
+  });
+
+  t("F13: closing with no interrupt drops a message that is queued or still unread; neither ever runs", async () => {
+    for (const readDelayMs of [0, 500]) {
+      const d = dirs();
+      const stub = new StubProc(d, { env: { readDelayMs } });
+      stub.user("running __stub_sleep_20000__");
+      await stub.until((o) => o.find((m) => m.type === "assistant"));
+      stub.user("never runs", { priority: "later" });
+      stub.closeStdin();
+      expect(await stub.exited).toBe(0);
+      expect(stub.results()).toHaveLength(1);
+      const sid = String(stub.results()[0]!.session_id);
+      expect(JSON.stringify(transcriptOf(d, sid))).not.toContain("never runs");
+      expect(await quiet(stub, 700)).toBe(true);
+    }
   });
 
   t("stdin closing while a question is open ends the turn (nobody can answer) and exits 0", async () => {
@@ -675,6 +712,213 @@ describe("F33: session_state_changed", () => {
     await stub.until((o) => o.filter((m) => m.subtype === "session_state_changed").length >= 4);
     expect(stub.of("system", "session_state_changed").map((m) => m.state)).toEqual(["running", "requires_action", "running", "idle"]);
     await stub.finish();
+  });
+});
+
+describe("P19: the CLI's version and capabilities", () => {
+  t("by default init and initialize report 2.1.339 with interrupt_receipt_v1, and --version agrees", async () => {
+    const v = coreSpawnSync(process.execPath, [claudeStubPath(), "--version"], { encoding: "utf8" });
+    expect(String(v.stdout)).toBe("2.1.339 (Claude Code)\n");
+    const stub = new StubProc(dirs());
+    expect((await stub.request("initialize")).response?.claude_code_version).toBe("2.1.339");
+    stub.user("hi");
+    await stub.result();
+    expect(stub.of("system", "init")[0]).toMatchObject({ claude_code_version: "2.1.339", capabilities: ["interrupt_receipt_v1"] });
+    await stub.finish();
+  });
+
+  t("without interrupt_receipt_v1 the version is the old one, interrupt answers empty and cancel_queued is IGNORED", async () => {
+    const env = { CLAUDE_STUB_CAPS: "" };
+    const v = coreSpawnSync(process.execPath, [claudeStubPath(), "--version"], { encoding: "utf8", env: { ...process.env, ...env } });
+    expect(String(v.stdout)).toBe("2.1.300 (Claude Code)\n");
+    const stub = new StubProc(dirs(), { env: { readDelayMs: 300 }, extraEnv: env });
+    expect((await stub.request("initialize")).response?.claude_code_version).toBe("2.1.300");
+    stub.user("slow __stub_hang__");
+    await stub.until((o) => o.find((m) => m.type === "assistant"));
+    expect(stub.of("system", "init")[0]!.capabilities).toBeUndefined();
+    const b = stub.user("survivor");
+    const reply = await stub.request("interrupt", { cancel_queued: true });
+    expect(reply.subtype).toBe("success");
+    expect(reply.response).toEqual({});
+    // The field was ignored: nothing was cancelled, so the message still runs.
+    await stub.result(2);
+    expect(stub.results()[1]).toMatchObject({ subtype: "success", user_message_uuids: [b] });
+    await stub.finish();
+  });
+
+  t("CLAUDE_STUB_VERSION overrides the version, and `unknown` leaves it out of init and initialize and fails --version", async () => {
+    const stub = new StubProc(dirs(), { extraEnv: { CLAUDE_STUB_VERSION: "2.1.400" } });
+    expect((await stub.request("initialize")).response?.claude_code_version).toBe("2.1.400");
+    stub.user("hi");
+    await stub.result();
+    expect(stub.of("system", "init")[0]!.claude_code_version).toBe("2.1.400");
+    await stub.finish();
+
+    const unknown = new StubProc(dirs(), { extraEnv: { CLAUDE_STUB_VERSION: "unknown" } });
+    const init = await unknown.request("initialize");
+    expect(init.response && "claude_code_version" in init.response).toBe(false);
+    unknown.user("hi");
+    await unknown.result();
+    expect(unknown.of("system", "init")[0] && "claude_code_version" in unknown.of("system", "init")[0]!).toBe(false);
+    expect(unknown.of("system", "init")[0]!.capabilities).toBeUndefined();
+    await unknown.finish();
+    const v = coreSpawnSync(process.execPath, [claudeStubPath(), "--version"], { encoding: "utf8", env: { ...process.env, CLAUDE_STUB_VERSION: "unknown" } });
+    expect(v.status).toBe(1);
+  });
+});
+
+describe("F14: foreground commands, background_tasks and stop_task", () => {
+  t("a foreground Bash command starts a local_bash task that is not backgrounded, with the real tool_use_id; tool_progress names another", async () => {
+    const stub = new StubProc(dirs());
+    stub.user(STUB_MARKERS.fg(300));
+    const started = await stub.until((o) => o.find((m) => m.subtype === "task_started"));
+    expect(started).toMatchObject({ task_type: "local_bash", is_backgrounded: false });
+    const toolUse = stub.of("assistant")[0]!;
+    const block = ((toolUse.message as Msg).content as Msg[])[0]!;
+    expect(started.tool_use_id).toBe(block.id);
+    const progress = await stub.until((o) => o.find((m) => m.type === "tool_progress"));
+    expect(progress.tool_use_id).not.toBe(started.tool_use_id);
+    expect(progress.task_id).toBe(started.task_id);
+    const result = await stub.result();
+    expect(result.result).toBe("stub reply: " + STUB_MARKERS.fg(300));
+    expect(stub.of("system", "background_tasks_changed")).toEqual([]);
+    await stub.finish();
+  });
+
+  t("background_tasks with the real tool_use_id moves it to the background: the turn finishes while the command runs, then a notification and a follow-up turn", async () => {
+    const stub = new StubProc(dirs());
+    stub.user(STUB_MARKERS.fg(1500));
+    const started = await stub.until((o) => o.find((m) => m.subtype === "task_started"));
+    const t0 = Date.now();
+    const reply = await stub.request("background_tasks", { tool_use_id: started.tool_use_id });
+    expect(reply.response).toEqual({ backgrounded: true });
+    const first = await stub.result();
+    expect(Date.now() - t0).toBeLessThan(1000); // far less than the command's 1500 ms
+    expect(first.is_error).toBe(false);
+    const changed = stub.of("system", "background_tasks_changed")[0]!;
+    expect((changed.tasks as Msg[]).map((x) => x.task_id)).toEqual([started.task_id]);
+    const toolResult = stub.of("user")[0]!;
+    expect(msgText(toolResult)).toContain(`running in background with ID: ${String(started.task_id)}`);
+    expect(stub.of("system", "task_notification")).toEqual([]);
+    const followUp = await stub.result(2);
+    expect(followUp.origin).toEqual({ kind: "task-notification" });
+    expect(stub.of("system", "task_notification")[0]).toMatchObject({ task_id: started.task_id, status: "completed" });
+    await stub.finish();
+  });
+
+  t("the id in tool_progress finds nothing: backgrounded false, the command stays in the foreground", async () => {
+    const stub = new StubProc(dirs());
+    stub.user(STUB_MARKERS.fg(700));
+    await stub.until((o) => o.find((m) => m.subtype === "task_started"));
+    const progress = await stub.until((o) => o.find((m) => m.type === "tool_progress"));
+    const reply = await stub.request("background_tasks", { tool_use_id: progress.tool_use_id });
+    expect(reply.response).toEqual({ backgrounded: false });
+    expect(stub.results()).toEqual([]);
+    await stub.result();
+    expect(stub.of("system", "background_tasks_changed")).toEqual([]);
+    expect(stub.of("system", "task_notification")).toEqual([]);
+    await stub.finish();
+  });
+
+  t("stop_task ends a background task: a stopped notification, an empty level signal, and no completion afterwards", async () => {
+    const stub = new StubProc(dirs(), { env: { sessionStateEvents: true } });
+    stub.user(STUB_MARKERS.bg(600));
+    const started = await stub.until((o) => o.find((m) => m.subtype === "task_started"));
+    await stub.result();
+    const reply = await stub.request("stop_task", { task_id: started.task_id });
+    expect(reply.subtype).toBe("success");
+    const stopped = await stub.until((o) => o.find((m) => m.subtype === "task_notification"));
+    expect(stopped).toMatchObject({ task_id: started.task_id, status: "stopped" });
+    const changed = stub.of("system", "background_tasks_changed");
+    expect((changed.at(-1)!.tasks as Msg[])).toEqual([]);
+    await new Promise((r) => setTimeout(r, 900)); // well past the original end time
+    expect(stub.of("system", "task_notification").map((m) => m.status)).toEqual(["stopped"]);
+    expect(stub.results()).toHaveLength(1); // no follow-up turn
+    const unknown = await stub.request("stop_task", { task_id: "nope" });
+    expect(unknown.subtype).toBe("error");
+    await stub.finish();
+  });
+
+  t("stop_task on a foreground command ends it at once with a stopped notification", async () => {
+    const stub = new StubProc(dirs());
+    stub.user(STUB_MARKERS.fg(20000));
+    const started = await stub.until((o) => o.find((m) => m.subtype === "task_started"));
+    expect((await stub.request("stop_task", { task_id: started.task_id })).subtype).toBe("success");
+    const result = await stub.result();
+    expect(result.is_error).toBe(false);
+    expect(stub.of("system", "task_notification")[0]).toMatchObject({ task_id: started.task_id, status: "stopped" });
+    await stub.finish();
+  });
+});
+
+describe("/clear and the new session file", () => {
+  t("CLAUDE_STUB_NEWFILE_DELAY_MS: the new file does not exist yet when the result arrives, and appears later; the command lines are in the old file", async () => {
+    const d = dirs();
+    const stub = new StubProc(d, { extraEnv: { CLAUDE_STUB_NEWFILE_DELAY_MS: "600" } });
+    stub.user("before");
+    const oldId = await sessionOf(stub);
+    await stub.result();
+    stub.user("/clear");
+    const reset = await stub.until((o) => o.find((m) => m.type === "conversation_reset"));
+    const newFile = jsonlPathFor(d.cwd, String(reset.new_conversation_id), d.configDir);
+    await stub.result(2);
+    expect(existsSync(newFile)).toBe(false);
+    expect(JSON.stringify(transcriptOf(d, oldId).slice(-2))).toContain("<command-name>/clear</command-name>");
+    for (let i = 0; i < 100 && !existsSync(newFile); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(existsSync(newFile)).toBe(true);
+    await stub.finish();
+  });
+
+  t("without the delay the new file exists when the result arrives", async () => {
+    const d = dirs();
+    const stub = new StubProc(d);
+    stub.user("/clear");
+    const reset = await stub.until((o) => o.find((m) => m.type === "conversation_reset"));
+    await stub.result();
+    expect(existsSync(jsonlPathFor(d.cwd, String(reset.new_conversation_id), d.configDir))).toBe(true);
+    await stub.finish();
+  });
+});
+
+describe("start-up guards", () => {
+  t("exits 2 with a message when CLAUDE_CONFIG_DIR is unset, and writes nothing", () => {
+    const d = dirs();
+    const r = coreSpawnSync(process.execPath, [claudeStubPath(), ...STREAM_ARGS], { encoding: "utf8", cwd: d.cwd, env: { ...process.env, CLAUDE_CONFIG_DIR: "" } });
+    expect(r.status).toBe(2);
+    expect(String(r.stderr)).toContain("CLAUDE_CONFIG_DIR is not set");
+    expect(String(r.stdout)).toBe("");
+  });
+
+  t("claudeStubEnv always sets CLAUDE_CONFIG_DIR", () => {
+    for (const o of [{ configDir: "/c" }, { configDir: "/c", log: "/l", sessionStateEvents: true, readDelayMs: 1, stepMs: 2, model: "m" }]) {
+      expect(claudeStubEnv(o).CLAUDE_CONFIG_DIR).toBe("/c");
+    }
+    expect(claudeStubEnv({ configDir: "/c", version: "2.1.1", caps: ["a", "b"], newFileDelayMs: 5, strictArgv: true })).toMatchObject({
+      CLAUDE_STUB_VERSION: "2.1.1",
+      CLAUDE_STUB_CAPS: "a,b",
+      CLAUDE_STUB_NEWFILE_DELAY_MS: "5",
+      CLAUDE_STUB_STRICT_ARGV: "1",
+    });
+  });
+
+  t("CLAUDE_STUB_STRICT_ARGV=1 rejects an unknown flag and accepts what the SDK sends", async () => {
+    const d = dirs();
+    const bad = coreSpawnSync(process.execPath, [claudeStubPath(), ...STREAM_ARGS, "--frobnicate"], {
+      encoding: "utf8",
+      cwd: d.cwd,
+      env: { ...process.env, CLAUDE_CONFIG_DIR: d.configDir, CLAUDE_STUB_STRICT_ARGV: "1" },
+    });
+    expect(bad.status).toBe(2);
+    expect(String(bad.stderr)).toContain("unknown option '--frobnicate'");
+    // Without the switch the same flag is ignored, like the stub always did.
+    const lenient = new StubProc(d, { args: [...STREAM_ARGS, "--frobnicate"] });
+    lenient.user("hi");
+    await lenient.result();
+    await lenient.finish();
+    const strict = new StubProc(dirs(), { args: [...STREAM_ARGS, "--permission-mode=default", "--setting-sources", "user,project", "--model", "m"], extraEnv: { CLAUDE_STUB_STRICT_ARGV: "1" } });
+    strict.user("hi");
+    expect((await strict.result()).subtype).toBe("success");
+    await strict.finish();
   });
 });
 

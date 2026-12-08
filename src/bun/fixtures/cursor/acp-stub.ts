@@ -1,13 +1,14 @@
 // A stand-in for `cursor-agent acp`: newline-delimited JSON-RPC 2.0 over stdio, a REAL child process
 // (`bun acp-stub.ts`), scenario-controlled. Extracted unchanged from cursor-acp.test.ts (T24); the
-// only additions are `session/resume`, `session/cancel` and the `hold` scenario.
+// only additions are the `session/resume` refusal, `session/cancel` and the `hold` scenario.
 //
 // What it does, in order of the real agent's handshake (live-checked shape; F34: the driver's
 // handshake is an `await` chain, so the order the stub RECEIVES the requests in is observable):
 //   initialize          -> { protocolVersion: 1 }
 //   session/new         -> { sessionId: "sess-new" }
 //   session/load        -> { sessionId: <the id sent> }     (`replay` scenario: replays first)
-//   session/resume      -> the same as session/load
+//   session/resume      -> JSON-RPC error -32601 (methodNotFound), as the real cursor-agent answers
+//                          (docs/architecture/harness-cursor.md); a driver resumes with session/load
 //   session/set_config_option, session/set_mode -> {}
 //   session/prompt      -> per scenario; the reply carries the request's own id
 //   session/cancel      -> a notification, no reply; only `hold` reacts (see below)
@@ -391,7 +392,11 @@ function runCursorAcpStub(): void {
       send({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "sess-new" } });
       return;
     }
-    if (msg.method === "session/load" || msg.method === "session/resume") {
+    if (msg.method === "session/resume") {
+      send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Method not found" } });
+      return;
+    }
+    if (msg.method === "session/load") {
       if (scenario === "replay") {
         replayBeforeSessionResult(msg.id, msg.params.sessionId);
         return;

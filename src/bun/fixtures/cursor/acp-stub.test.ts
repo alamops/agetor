@@ -107,7 +107,10 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("each reply carries the id of its request, numb
     expect((await stub.reply(7)).result).toEqual({ protocolVersion: 1 });
     expect((await stub.reply("abc")).result).toEqual({ sessionId: "sess-new" });
     expect((await stub.reply(9)).result).toEqual({ sessionId: "sess-old" });
-    expect((await stub.reply(10)).result).toEqual({ sessionId: "sess-old2" });
+    // The real cursor-agent has no session/resume: methodNotFound, with the request's own id.
+    const resumed = await stub.reply(10);
+    expect(resumed.result).toBeUndefined();
+    expect(resumed.error).toEqual({ code: -32601, message: "Method not found" });
     expect((await stub.reply(11)).result).toEqual({});
     expect((await stub.reply(12)).result).toEqual({});
     // Replies come in the order the requests arrived, one per request, nothing else.
@@ -220,8 +223,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("F34: the stub is silent until spoken to, answe
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("replay: history is written before the session result, and session/resume replays like session/load", async () => {
-  for (const method of ["session/load", "session/resume"]) {
+test.skipIf(AGETOR_WINDOWS_SKIP)("replay: history is written before the session result of session/load", async () => {
+  for (const method of ["session/load"]) {
     const stub = startStub("replay");
     try {
       stub.send({ jsonrpc: "2.0", id: 51, method, params: { sessionId: "sess-r", cwd: "/x", mcpServers: [] } });

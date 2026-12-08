@@ -32,16 +32,27 @@
  *   F8   `/clear` moves to a NEW session id and a NEW file, announced by
  *        `conversation_reset` and followed by a fresh `system init`.
  *   F9   an unknown `/command` goes to the model as plain text and costs a
- *        turn; `/config`, `/cost`, `/status`, `/help` answer locally.
+ *        turn; only `/config` (live-checked) answers locally. `/cost`,
+ *        `/status` and `/help` are NOT known to be local, so they cost a turn.
  *   F13  after `interrupt`, messages still queued (or read but not yet
  *        queued, `CLAUDE_STUB_READ_DELAY_MS`) still run, and are listed in
  *        `still_queued`; `interrupt` with `cancel_queued: true` cancels them
- *        and lists them in `cancelled`.
+ *        and lists them in `cancelled`. Closing stdin with no interrupt
+ *        drops every unread and queued message and ends the running command
+ *        at once (the real one within 2 s), then exits 0.
+ *   F14  a foreground Bash command (`__stub_fg_<ms>__`) emits `task_started`
+ *        with `task_type: "local_bash"`, `is_backgrounded: false` and the
+ *        real `tool_use_id`; its `tool_progress` carries a DIFFERENT id.
+ *        `background_tasks {tool_use_id}` moves the command to the
+ *        background when the id is the real one (`{backgrounded: true}`, a
+ *        `background_tasks_changed`, the tool result returns at once, the turn
+ *        goes on) and finds nothing otherwise (`{backgrounded: false}`).
+ *        `stop_task {task_id}` ends a task: a `task_notification` of status
+ *        `stopped`, no completion notification afterwards, no follow-up turn.
  *   F15  a scheduled wake-up (`__stub_wakeup_<ms>__`) starts a turn with no
  *        `origin` and none of our ids.
- *   F31  stdin closing ends the stub once its turn has finished (exit 0);
- *        SIGTERM ends it at once (143); `__stub_exit0__` exits 0 mid-turn
- *        with no `result`.
+ *   F31  stdin closing ends the stub (exit 0, see F13); SIGTERM ends it at
+ *        once (143); `__stub_exit0__` exits 0 mid-turn with no `result`.
  *   F32  `result` can be `subtype: "success"` with `is_error: true`; the
  *        follow-up turn of a finished background task carries
  *        `origin.kind: "task-notification"`.
@@ -57,6 +68,7 @@
  *   __stub_ask__         AskUserQuestion through can_use_tool
  *   __stub_plan__        ExitPlanMode through can_use_tool
  *   __stub_perm__        a Bash call that asks permission (not in bypass/auto)
+ *   __stub_fg_<ms>__     a foreground Bash command of <ms> (F14, see above)
  *   __stub_bg_<ms>__     a background command that ends <ms> after the turn:
  *                        task_started, background_tasks_changed, then
  *                        task_notification and a follow-up turn (origin
@@ -81,6 +93,21 @@
  *                          queued" (default 0): the window of F13
  *   CLAUDE_STUB_STEP_MS    how long a plain tool call takes (default 40)
  *   CLAUDE_STUB_MODEL      the model named in init (default claude-haiku-stub)
+ *   CLAUDE_STUB_VERSION    the version `--version`, `init` and `initialize` report
+ *                          (default 2.1.339; 2.1.300 when CLAUDE_STUB_CAPS lacks
+ *                          interrupt_receipt_v1; `unknown`: no version field at all
+ *                          and `--version` fails). P19's three cases.
+ *   CLAUDE_STUB_CAPS       comma list of the capabilities init advertises (default
+ *                          `interrupt_receipt_v1`). Without that one, `interrupt`
+ *                          answers an empty success and IGNORES `cancel_queued`,
+ *                          as an older claude does.
+ *   CLAUDE_STUB_NEWFILE_DELAY_MS  how long after `/clear` the NEW session file
+ *                          appears (default 0). The `/clear` command lines are
+ *                          written to the OLD file either way.
+ *   CLAUDE_STUB_STRICT_ARGV=1  an unknown flag exits 2, as claude does
+ *
+ * CLAUDE_CONFIG_DIR must be set: the stub never writes a transcript into the
+ * real ~/.claude, so it exits 2 with a message when it is not.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -89,8 +116,17 @@ import * as P from "./protocol.ts";
 
 const argv = process.argv.slice(2);
 
+const capsEnv = process.env.CLAUDE_STUB_CAPS;
+const caps: string[] = capsEnv === undefined ? [P.CAP_INTERRUPT_RECEIPT] : capsEnv.split(",").map((c) => c.trim()).filter(Boolean);
+const interruptReceipts = caps.includes(P.CAP_INTERRUPT_RECEIPT);
+const stubVersion = process.env.CLAUDE_STUB_VERSION ?? (interruptReceipts ? P.STUB_CLAUDE_VERSION : P.STUB_OLD_CLAUDE_VERSION);
+
 if (argv.includes("--version") || argv.includes("-v")) {
-  process.stdout.write(`${P.STUB_CLAUDE_VERSION} (Claude Code)\n`);
+  if (stubVersion === P.STUB_UNKNOWN_VERSION) {
+    process.stderr.write("claude stub: version unavailable\n");
+    process.exit(1);
+  }
+  process.stdout.write(`${stubVersion} (Claude Code)\n`);
   process.exit(0);
 }
 
@@ -124,8 +160,36 @@ if (opt("--input-format") !== "stream-json" || opt("--output-format") !== "strea
   exitNow(2, "bad-args");
 }
 
+if (!process.env.CLAUDE_CONFIG_DIR) {
+  process.stderr.write("claude stub: CLAUDE_CONFIG_DIR is not set; refusing to write a transcript into the real ~/.claude\n");
+  exitNow(2, "no-config-dir");
+}
+
+/** Every flag the Agent SDK passes (sdk.mjs 0.3.337), plus the ones the stub's own tests use. */
+const KNOWN_FLAGS = new Set([
+  "--output-format", "--input-format", "--verbose", "--thinking", "--thinking-display", "--max-thinking-tokens", "--effort",
+  "--max-turns", "--max-budget-usd", "--task-budget", "--model", "--agent", "--betas", "--json-schema", "--debug", "--debug-file",
+  "--permission-prompt-tool", "--permission-prompts", "--continue", "--resume", "--channels", "--allowedTools", "--disallowedTools",
+  "--tools", "--mcp-config", "--setting-sources", "--strict-mcp-config", "--permission-mode", "--allow-dangerously-skip-permissions",
+  "--fallback-model", "--include-hook-events", "--include-partial-messages", "--session-mirror", "--project-config-root", "--add-dir",
+  "--plugin-dir", "--plugin-dir-no-mcp", "--fork-session", "--resume-session-at", "--resume-drops-turn", "--session-id",
+  "--no-session-persistence", "--await-initialize", "--initialize-fields", "--managed-settings", "--managed-settings-in-initialize",
+  "--sdk-url", "--settings", "--system-prompt", "--append-system-prompt", "--version", "-v",
+]);
+if (process.env.CLAUDE_STUB_STRICT_ARGV === "1") {
+  for (const a of argv) {
+    if (!a.startsWith("-")) continue;
+    const flag = a.split("=")[0]!;
+    if (!KNOWN_FLAGS.has(flag)) {
+      process.stderr.write(`error: unknown option '${a}'\n`);
+      exitNow(2, "unknown-option");
+    }
+  }
+}
+
 const emitStates = process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS === "1";
 const readDelayMs = Number(process.env.CLAUDE_STUB_READ_DELAY_MS ?? 0);
+const newFileDelayMs = Number(process.env.CLAUDE_STUB_NEWFILE_DELAY_MS ?? 0);
 const stepMs = Number(process.env.CLAUDE_STUB_STEP_MS ?? 40);
 const stdioPermissions = argv.includes("--permission-prompt-tool=stdio") || opt("--permission-prompt-tool") === "stdio";
 
@@ -164,7 +228,14 @@ if (resumeId !== undefined) {
 }
 
 const sctx = (): P.SessionCtx => ({ sessionId, cwd });
-const tctx = (): P.TranscriptCtx => ({ sessionId, cwd, parentUuid, permissionMode: mode });
+const tctx = (): P.TranscriptCtx => ({ sessionId, cwd, parentUuid, permissionMode: mode, version: stubVersion === P.STUB_UNKNOWN_VERSION ? undefined : stubVersion });
+const initOpts = (): { uuid: string; model: string; permissionMode: string; version: string; capabilities: string[] } => ({
+  uuid: randomUUID(),
+  model,
+  permissionMode: mode,
+  version: stubVersion,
+  capabilities: caps,
+});
 
 function writeT(line: Record<string, unknown>): void {
   mkdirSync(path.dirname(transcriptFile), { recursive: true });
@@ -419,6 +490,7 @@ async function script(t: Turn): Promise<Outcome> {
   const text = t.first.text;
   const sleepMs = markerNumber(text, /__stub_sleep_(\d+)__/);
   const bgMs = markerNumber(text, /__stub_bg_(\d+)__/);
+  const fgMs = markerNumber(text, /__stub_fg_(\d+)__/);
   const crashCode = text.includes(P.STUB_MARKERS.crash) ? 1 : markerNumber(text, /__stub_crash_(\d+)__/);
   const wakeMs = markerNumber(text, /__stub_wakeup_(\d+)__/);
   const reply = (extra = ""): string => `stub reply: ${t.texts.join(" | ")}${extra}`;
@@ -504,11 +576,48 @@ async function script(t: Turn): Promise<Outcome> {
     const input = { command: `sleep ${bgMs / 1000}`, description: "stub background command", run_in_background: true };
     toolText = await toolCall(t, "Bash", input, async (toolUseId) => {
       await sleep(stepMs, t.abort.signal);
-      const task: P.BgTask = { task_id: `b${randomUUID().replaceAll("-", "").slice(0, 8)}`, run_id: `r${Date.now()}`, task_type: "local_bash", description: input.description };
+      const task = newTask(input.description);
       send(P.taskStarted(sctx(), { uuid: randomUUID(), task, toolUseId, backgrounded: true }));
-      send(P.backgroundTasksChanged(sctx(), randomUUID(), [task]));
       scheduleBackgroundEnd(task, toolUseId, bgMs);
-      return { text: `Command running in background with ID: ${task.task_id}. Output is being written to: /tmp/${task.task_id}.output` };
+      return { text: backgroundText(task) };
+    });
+  } else if (fgMs !== null) {
+    // F14: a foreground command is a task the host can move to the background by its real tool_use_id.
+    const input = { command: `sleep ${fgMs / 1000}`, description: "stub foreground command" };
+    toolText = await toolCall(t, "Bash", input, async (toolUseId) => {
+      const task = newTask(input.description);
+      send(P.taskStarted(sctx(), { uuid: randomUUID(), task, toolUseId, backgrounded: false }));
+      send(P.toolProgress(sctx(), { uuid: randomUUID(), progressToolUseId: `toolu_progress_${randomUUID().replaceAll("-", "").slice(0, 12)}`, toolName: "Bash", taskId: task.task_id, elapsedSeconds: 0 }));
+      const live: LiveTask = { task, toolUseId, endsAt: Date.now() + fgMs };
+      fgTasks.set(toolUseId, live);
+      const outcome = await new Promise<"done" | "background" | "stopped">((resolve, reject) => {
+        const timer = setTimeout(() => resolve("done"), fgMs);
+        live.toBackground = () => {
+          clearTimeout(timer);
+          resolve("background");
+        };
+        live.stop = () => {
+          clearTimeout(timer);
+          resolve("stopped");
+        };
+        t.abort.signal.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            reject(new TurnAborted());
+          },
+          { once: true },
+        );
+      }).finally(() => fgTasks.delete(toolUseId));
+      if (outcome === "background") {
+        scheduleBackgroundEnd(task, toolUseId, Math.max(0, live.endsAt - Date.now()));
+        return { text: backgroundText(task) };
+      }
+      if (outcome === "stopped") {
+        send(P.taskNotification(sctx(), { uuid: randomUUID(), task, toolUseId, summary: `Command "${task.description}" was stopped`, outputFile: outputFileOf(task), status: "stopped" }));
+        return { text: "Command was stopped.", isError: true };
+      }
+      return { text: "done\n", toolUseResult: { stdout: "done\n", stderr: "", interrupted: false } };
     });
   } else {
     const ms = sleepMs ?? stepMs;
@@ -535,16 +644,46 @@ async function script(t: Turn): Promise<Outcome> {
   return { text: final };
 }
 
+interface LiveTask {
+  task: P.BgTask;
+  toolUseId: string;
+  endsAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+  /** Foreground only: end the wait and run the command in the background. */
+  toBackground?: () => void;
+  /** Foreground only: end the command. */
+  stop?: () => void;
+}
+
+/** Background tasks by task id (they outlive the turn), foreground commands by tool_use_id. */
+const bgTasks = new Map<string, LiveTask>();
+const fgTasks = new Map<string, LiveTask>();
+
+function newTask(description: string): P.BgTask {
+  return { task_id: `b${randomUUID().replaceAll("-", "").slice(0, 8)}`, run_id: `r${Date.now()}`, task_type: "local_bash", description };
+}
+
+const outputFileOf = (task: P.BgTask): string => `/tmp/${task.task_id}.output`;
+const backgroundText = (task: P.BgTask): string => `Command running in background with ID: ${task.task_id}. Output is being written to: ${outputFileOf(task)}`;
+
+/** A level signal: the whole live set, replacing the reader's. */
+function emitBgChanged(): void {
+  send(P.backgroundTasksChanged(sctx(), randomUUID(), [...bgTasks.values()].map((l) => l.task)));
+}
+
 function scheduleBackgroundEnd(task: P.BgTask, toolUseId: string, ms: number): void {
-  bgTimers.push(
-    setTimeout(() => {
-      const summary = `Background command "${task.description}" completed (exit code 0)`;
-      const outputFile = `/tmp/${task.task_id}.output`;
-      send(P.taskNotification(sctx(), { uuid: randomUUID(), task, toolUseId, summary, outputFile }));
-      send(P.backgroundTasksChanged(sctx(), randomUUID(), []));
-      enqueue({ uuid: randomUUID(), text: P.taskNotificationXml(task, toolUseId, summary, outputFile), priority: "later", origin: { kind: "task-notification" }, ours: false });
-    }, ms),
-  );
+  const live: LiveTask = { task, toolUseId, endsAt: Date.now() + ms };
+  live.timer = setTimeout(() => {
+    bgTasks.delete(task.task_id);
+    const summary = `Background command "${task.description}" completed (exit code 0)`;
+    const outputFile = outputFileOf(task);
+    send(P.taskNotification(sctx(), { uuid: randomUUID(), task, toolUseId, summary, outputFile }));
+    emitBgChanged();
+    enqueue({ uuid: randomUUID(), text: P.taskNotificationXml(task, toolUseId, summary, outputFile), priority: "later", origin: { kind: "task-notification" }, ours: false });
+  }, ms);
+  bgTimers.push(live.timer);
+  bgTasks.set(task.task_id, live);
+  emitBgChanged();
 }
 
 /** F15: a scheduled wake-up starts a turn with no origin and none of our ids. */
@@ -552,7 +691,7 @@ function scheduleWakeup(ms: number): void {
   bgTimers.push(setTimeout(() => enqueue({ uuid: randomUUID(), text: "Scheduled wake-up fired", priority: "later", ours: false }), ms));
 }
 
-const LOCAL_COMMANDS = new Set(["/config", "/cost", "/status", "/help"]);
+const LOCAL_COMMANDS = new Set(["/config"]); // the only one live-checked (F9)
 
 function runSlash(first: QMsg): boolean {
   const name = first.text.trim().split(/\s+/)[0] ?? "";
@@ -586,12 +725,23 @@ function runSlash(first: QMsg): boolean {
 /** F8: a new session id, a new file, announced by `conversation_reset` and the next `init`. */
 function doClear(first: QMsg): void {
   const newId = randomUUID();
+  // Real claude writes the command lines to the session it is leaving.
+  for (const l of P.tLocalCommand(tctx(), { uuid: first.uuid, outUuid: randomUUID(), name: "/clear", stdout: "" })) writeT(l);
   send(P.conversationReset(sctx(), { uuid: randomUUID(), newConversationId: newId, userMessageUuid: first.ours ? first.uuid : undefined }));
   sessionId = newId;
   transcriptFile = P.transcriptPath(cwd, sessionId);
   parentUuid = null;
-  send(P.systemInit(sctx(), { uuid: randomUUID(), model, permissionMode: mode }));
-  for (const l of P.tLocalCommand(tctx(), { uuid: first.uuid, outUuid: randomUUID(), name: "/clear", stdout: "" })) writeT(l);
+  // The new file appears at once, or CLAUDE_STUB_NEWFILE_DELAY_MS later; a message written before then creates it.
+  const file = transcriptFile;
+  const line = P.tPermissionMode(tctx(), mode);
+  const create = (): void => {
+    if (existsSync(file)) return;
+    mkdirSync(path.dirname(file), { recursive: true });
+    appendFileSync(file, `${JSON.stringify(line)}\n`);
+  };
+  if (newFileDelayMs > 0) bgTimers.push(setTimeout(create, newFileDelayMs));
+  else create();
+  send(P.systemInit(sctx(), initOpts()));
   send(
     P.resultOut(sctx(), {
       uuid: randomUUID(),
@@ -621,7 +771,7 @@ async function runTurn(first: QMsg): Promise<void> {
   try {
     setState("running");
     if (first.origin === undefined && first.text.trim().startsWith("/") && runSlash(first)) return;
-    send(P.systemInit(sctx(), { uuid: randomUUID(), model, permissionMode: mode }));
+    send(P.systemInit(sctx(), initOpts()));
     if (first.origin?.kind === "task-notification") {
       writeT(P.tQueueEnqueue(tctx(), first.text));
       writeT(P.tQueueDequeue(tctx()));
@@ -680,8 +830,6 @@ const NOOP_SUBTYPES = new Set([
   "set_has_subscribers",
   "update_settings",
   "list_permission_rules",
-  "background_tasks",
-  "stop_task",
   "register_repo_root",
   "reload_plugins",
   "reload_skills",
@@ -693,10 +841,11 @@ function handleControl(msg: P.StdinControlRequest): void {
   const req = msg.request;
   switch (req.subtype) {
     case "initialize":
-      send(P.controlSuccess(id, P.initializeResponse([...pendingAsks.values()].map((a) => a.msg))));
+      send(P.controlSuccess(id, P.initializeResponse([...pendingAsks.values()].map((a) => a.msg), stubVersion)));
       return;
     case "interrupt": {
-      const cancel = req.cancel_queued === true;
+      // Without interrupt_receipt_v1 the field is unknown: ignored, and the answer is empty.
+      const cancel = interruptReceipts && req.cancel_queued === true;
       const waiting = [...inbox, ...queue].filter((m) => m.ours);
       if (cancel) {
         // The cancelled ones never reached the transcript: a re-send of the same id must run.
@@ -704,7 +853,7 @@ function handleControl(msg: P.StdinControlRequest): void {
         inbox = inbox.filter((m) => !waiting.includes(m));
         queue = queue.filter((m) => !waiting.includes(m));
       }
-      send(P.controlSuccess(id, P.interruptResponse(cancel ? [] : waiting.map((m) => m.uuid), cancel ? waiting.map((m) => m.uuid) : null)));
+      send(P.controlSuccess(id, interruptReceipts ? P.interruptResponse(cancel ? [] : waiting.map((m) => m.uuid), cancel ? waiting.map((m) => m.uuid) : null) : {}));
       turn?.abort.abort();
       return;
     }
@@ -722,6 +871,31 @@ function handleControl(msg: P.StdinControlRequest): void {
       model = typeof req.model === "string" && req.model !== "default" ? req.model : (process.env.CLAUDE_STUB_MODEL ?? P.STUB_MODEL);
       send(P.controlSuccess(id));
       return;
+    case "background_tasks": {
+      const target = typeof req.tool_use_id === "string" ? req.tool_use_id : undefined;
+      const hits = target === undefined ? [...fgTasks.values()] : [fgTasks.get(target)].filter((l): l is LiveTask => l !== undefined);
+      send(P.controlSuccess(id, { backgrounded: hits.length > 0 }));
+      for (const h of hits) h.toBackground?.();
+      return;
+    }
+    case "stop_task": {
+      const taskId = String(req.task_id ?? "");
+      const bg = bgTasks.get(taskId);
+      const fg = [...fgTasks.values()].find((l) => l.task.task_id === taskId);
+      if (!bg && !fg) {
+        send(P.controlError(id, `No task found with ID: ${taskId}`));
+        return;
+      }
+      send(P.controlSuccess(id));
+      if (bg) {
+        // The completion notification must never arrive for a stopped task.
+        if (bg.timer) clearTimeout(bg.timer);
+        bgTasks.delete(taskId);
+        send(P.taskNotification(sctx(), { uuid: randomUUID(), task: bg.task, toolUseId: bg.toolUseId, summary: `Background command "${bg.task.description}" was stopped`, outputFile: outputFileOf(bg.task), status: "stopped" }));
+        emitBgChanged();
+      } else fg?.stop?.();
+      return;
+    }
     case "cancel_async_message": {
       const target = String(req.message_uuid ?? "");
       const hit = queue.find((m) => m.uuid === target) ?? inbox.find((m) => m.uuid === target);
@@ -786,14 +960,17 @@ process.stdin.on("data", (chunk: Buffer) => {
   }
 });
 
-// F31: the parent closing stdin ends the stub once the running turn is over.
+// F31: the parent closing stdin ends the stub: unread and queued messages are dropped, the running command ends.
 process.stdin.on("end", () => {
   if (buf.trim()) onLine(buf);
   buf = "";
   closing = true;
   for (const timer of bgTimers) clearTimeout(timer);
   bgTimers = [];
-  if (turn?.blocked) turn.abort.abort(); // a question nobody can answer any more
+  // F13: closing with no interrupt drops what was never run and ends the running command.
+  inbox = [];
+  queue = [];
+  turn?.abort.abort();
   pump();
 });
 

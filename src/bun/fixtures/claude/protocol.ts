@@ -21,18 +21,33 @@
  * what claude 2.1.339 writes (docs/plans/agent-host-claude-sdk.md section 2.1).
  *
  * Assumptions a real run should re-check (the plan has no live capture of
- * them): the stub sends `system init` at the start of EVERY turn; the first
- * user line of a transcript carries the client's own `uuid`; an interrupted
+ * them): the stub sends `system init` at the start of EVERY turn; an interrupted
  * turn ends with a `result` of `subtype: "error_during_execution"` and
  * `terminal_reason: "aborted_tools"`; a background notification is written as
  * a `queue-operation` enqueue plus a `user` line with `origin.kind:
- * "task-notification"`.
+ * "task-notification"`; a stopped background task ends with a `task_notification`
+ * of status `stopped` and starts no follow-up turn; `/clear` writes its command
+ * lines to the session it leaves.
+ *
+ * UNVERIFIED AND LOAD-BEARING FOR P10: the stub writes the first user line of a
+ * transcript with the client's own `uuid` (the id the SDK was sent). Nothing in
+ * the plan's live checks shows that real claude does this (F5 only shows our id
+ * in `source_uuid` of a folded message). P10 matches a run's message in the
+ * transcript by that id, so T33 MUST check it against a live claude before
+ * relying on it; if real claude stamps its own uuid, `tUser` and the stub's
+ * `runTurn` change here and nowhere else.
  */
 
 import { homedir } from "node:os";
 import path from "node:path";
 
 export const STUB_CLAUDE_VERSION = "2.1.339";
+/** What the stub reports when CLAUDE_STUB_CAPS names no `interrupt_receipt_v1`: a claude older than P19's floor. */
+export const STUB_OLD_CLAUDE_VERSION = "2.1.300";
+/** The one capability the stub has: `interrupt` answers with `still_queued` and honours `cancel_queued`. */
+export const CAP_INTERRUPT_RECEIPT = "interrupt_receipt_v1";
+/** CLAUDE_STUB_VERSION=unknown: init and initialize carry no version, `--version` fails. */
+export const STUB_UNKNOWN_VERSION = "unknown";
 export const STUB_MODEL = "claude-haiku-stub";
 
 /** Markers in a user message that steer the stub (documented in claude-stub.ts). */
@@ -48,6 +63,7 @@ export const STUB_MARKERS = {
   hang: "__stub_hang__",
   sleep: (ms: number): string => `__stub_sleep_${ms}__`,
   bg: (ms: number): string => `__stub_bg_${ms}__`,
+  fg: (ms: number): string => `__stub_fg_${ms}__`,
   wakeup: (ms: number): string => `__stub_wakeup_${ms}__`,
   crashWith: (code: number): string => `__stub_crash_${code}__`,
 } as const;
@@ -161,8 +177,8 @@ export function controlError(requestId: string, error: string): Record<string, u
   return { type: "control_response", response: { subtype: "error", request_id: requestId, error } };
 }
 
-export function initializeResponse(pending: unknown[]): Record<string, unknown> {
-  return {
+export function initializeResponse(pending: unknown[], version: string = STUB_CLAUDE_VERSION): Record<string, unknown> {
+  const out: Record<string, unknown> = {
     commands: [
       { name: "clear", description: "Clear conversation history", argumentHint: "" },
       { name: "config", description: "Open config", argumentHint: "" },
@@ -175,11 +191,12 @@ export function initializeResponse(pending: unknown[]): Record<string, unknown> 
       { value: STUB_MODEL, displayName: "Haiku (stub)", description: "Stub model" },
     ],
     account: {},
-    claude_code_version: STUB_CLAUDE_VERSION,
     pending_permission_requests: pending,
     pending_user_dialog_requests: [],
     pending_elicitation_requests: [],
   };
+  if (version !== STUB_UNKNOWN_VERSION) out.claude_code_version = version;
+  return out;
 }
 
 export function interruptResponse(stillQueued: string[], cancelled: string[] | null): Record<string, unknown> {
@@ -207,8 +224,9 @@ export function controlCancel(requestId: string): Record<string, unknown> {
   return { type: "control_cancel_request", request_id: requestId };
 }
 
-export function systemInit(ctx: SessionCtx, o: { uuid: string; model: string; permissionMode: string }): Record<string, unknown> {
-  return {
+export function systemInit(ctx: SessionCtx, o: { uuid: string; model: string; permissionMode: string; version?: string; capabilities?: string[] }): Record<string, unknown> {
+  const version = o.version ?? STUB_CLAUDE_VERSION;
+  const out: Record<string, unknown> = {
     type: "system",
     subtype: "init",
     cwd: ctx.cwd,
@@ -217,15 +235,30 @@ export function systemInit(ctx: SessionCtx, o: { uuid: string; model: string; pe
     mcp_servers: [],
     model: o.model,
     permissionMode: o.permissionMode,
-    slash_commands: ["clear", "config", "cost", "status", "help"],
+    slash_commands: ["clear", "config"],
     apiKeySource: "none",
-    claude_code_version: STUB_CLAUDE_VERSION,
     output_style: "default",
     skills: [],
     plugins: [],
     agents: [],
-    capabilities: ["interrupt_receipt_v1"],
     uuid: o.uuid,
+  };
+  if (version !== STUB_UNKNOWN_VERSION) out.claude_code_version = version;
+  if (o.capabilities && o.capabilities.length > 0 && version !== STUB_UNKNOWN_VERSION) out.capabilities = o.capabilities;
+  return out;
+}
+
+/** `tool_progress`: its `tool_use_id` is NOT the one `task_started` names (F14), so `backgroundTasks` with it finds nothing. */
+export function toolProgress(ctx: SessionCtx, o: { uuid: string; progressToolUseId: string; toolName: string; taskId: string; elapsedSeconds: number }): Record<string, unknown> {
+  return {
+    type: "tool_progress",
+    tool_use_id: o.progressToolUseId,
+    tool_name: o.toolName,
+    parent_tool_use_id: null,
+    elapsed_time_seconds: o.elapsedSeconds,
+    task_id: o.taskId,
+    uuid: o.uuid,
+    session_id: ctx.sessionId,
   };
 }
 
@@ -378,14 +411,17 @@ export function backgroundTasksChanged(ctx: SessionCtx, uuid: string, tasks: BgT
   return { type: "system", subtype: "background_tasks_changed", tasks, uuid, session_id: ctx.sessionId };
 }
 
-export function taskNotification(ctx: SessionCtx, o: { uuid: string; task: BgTask; toolUseId: string; summary: string; outputFile: string }): Record<string, unknown> {
+export function taskNotification(
+  ctx: SessionCtx,
+  o: { uuid: string; task: BgTask; toolUseId: string; summary: string; outputFile: string; status?: "completed" | "stopped" },
+): Record<string, unknown> {
   return {
     type: "system",
     subtype: "task_notification",
     task_id: o.task.task_id,
     run_id: o.task.run_id,
     tool_use_id: o.toolUseId,
-    status: "completed",
+    status: o.status ?? "completed",
     output_file: o.outputFile,
     summary: o.summary,
     uuid: o.uuid,
@@ -417,6 +453,8 @@ export function transcriptPath(cwd: string, sessionId: string, env: Record<strin
 export interface TranscriptCtx extends SessionCtx {
   parentUuid: string | null;
   permissionMode: string;
+  /** The `version` field of each line; the stub's own version unless it is unknown. */
+  version?: string;
 }
 
 function base(ctx: TranscriptCtx, type: string, uuid: string): Record<string, unknown> {
@@ -426,7 +464,7 @@ function base(ctx: TranscriptCtx, type: string, uuid: string): Record<string, un
     userType: "external",
     cwd: ctx.cwd,
     sessionId: ctx.sessionId,
-    version: STUB_CLAUDE_VERSION,
+    version: ctx.version ?? STUB_CLAUDE_VERSION,
     gitBranch: "stub",
     type,
     uuid,
