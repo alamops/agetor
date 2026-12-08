@@ -2,6 +2,10 @@
 #
 #   Actions → Release Windows → Run workflow
 #
+# or, when only git-push credentials are available, push a throwaway tag:
+#
+#   git tag windows-build-1.2.4 && git push origin windows-build-1.2.4
+#
 # The release tag is `v<package.json version>`; the job builds the installer,
 # updater bundle/manifest and the standalone CLI, verifies the CLI checksum and
 # adds the Windows assets to that release. upload-release.ts replaces only the
@@ -20,6 +24,9 @@ on:
         required: true
         default: main
         type: string
+  push:
+    tags:
+      - "windows-build-*"
 
 permissions:
   contents: write
@@ -30,10 +37,11 @@ jobs:
     timeout-minutes: 60
     env:
       GITHUB_TOKEN: ${{ github.token }}
+      REF: ${{ github.event_name == 'workflow_dispatch' && inputs.ref || github.ref_name }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ inputs.ref }}
+          ref: ${{ env.REF }}
           fetch-depth: 0
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
