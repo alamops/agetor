@@ -258,7 +258,10 @@ describe("the socket", () => {
     const c = await connectAndHello(host, launch.key, 1);
     await c.waitRecord((r) => r.k === "launched");
     expect(c.messages[0]).toMatchObject({ t: "ready", v: 1 });
-    expect(c.records().map((r) => r.seq)).toEqual([2]); // starting (seq 1) was skipped
+    // starting (seq 1) was skipped; a live record (an out line) may already follow under load
+    const seqs = c.records().map((r) => r.seq);
+    expect(seqs[0]).toBe(2);
+    expect(seqs).not.toContain(1);
     // a live record arrives without asking again
     c.cmd("c1", "stdin-line", { line: "x" });
     await c.waitRecord((r) => r.k === "cmd");
