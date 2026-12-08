@@ -112,6 +112,19 @@ describe("buildClaudeLaunch, row by row of plan §3.6", () => {
     expect(buildClaudeLaunch({ ...base, claudeArgs: "--mcp-config /x" }).extraArgs).toEqual({ "mcp-config": "/x" });
   });
 
+  test("flags the launch owns are refused in AGETOR_CLAUDE_ARGS with a message that says so", () => {
+    for (const flag of ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions", "--permission-mode plan", "--settings {}", "--resume abc", "--session-id abc", "--add-dir /x", "--add-dir=/x"]) {
+      expect(() => buildClaudeLaunch({ ...base, claudeArgs: flag }), flag).toThrow(/Agetor sets that itself/);
+    }
+    // a flag that is not owned still passes
+    expect(buildClaudeLaunch({ ...base, claudeArgs: "--max-turns 2" }).extraArgs).toEqual({ "max-turns": "2" });
+  });
+
+  test("an inherited CLAUDE_CODE_ENTRYPOINT is always deleted from claude's environment (the SDK sets it only when absent)", () => {
+    expect(buildClaudeLaunch(base).unsetEnv).toContain("CLAUDE_CODE_ENTRYPOINT");
+    expect(buildClaudeLaunch({ ...base, configDir: null, effort: null }).unsetEnv).toContain("CLAUDE_CODE_ENTRYPOINT");
+  });
+
   test("the claude binary and version travel with the launch", () => {
     expect(buildClaudeLaunch(base)).toMatchObject({ claudeBin: "/usr/local/bin/claude", claudeVersion: "2.1.339" });
   });
@@ -136,6 +149,7 @@ describe("no time limits (P21, §7.8)", () => {
   test("both command limits are 2147483647 in settings.env", () => {
     expect(buildClaudeLaunch(base).settings.env).toEqual({ BASH_DEFAULT_TIMEOUT_MS: "2147483647", BASH_MAX_TIMEOUT_MS: "2147483647" });
     expect(claudeLimits.commandLimitMs).toBe(2147483647);
+    expect(claudeLimits.maxImageBytes).toBe(3_750_000); // raw bytes: 5 MB of base64
   });
 
   test("not set for a claude known to be older than 2.1.285, nor when background tasks are disabled; set when the version is unknown", () => {

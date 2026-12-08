@@ -29,7 +29,7 @@ import { SCRUBBED_ENV_KEYS, childEnv, coreSpawn } from "../core-spawn.ts";
 import { disclaimEnabled, resolveDisclaimBin } from "../disclaim.ts";
 import { HostCommandNotFoundError, resolveHostCommand, type ResolveHostCommandOptions } from "./entry.ts";
 import { forEachHostRecord } from "./log.ts";
-import { scrubHostEnv } from "./main.ts";
+import { scrubHostEnv } from "./host-env.ts";
 import { ensureHostsDir, hostPaths, hostsDir, newHostId } from "./paths.ts";
 import { type ProcessTable } from "./process-tree.ts";
 import type { AcpAutoReply, ClaudeLaunch, HostLaunch, HostMode, ProcId } from "./protocol.ts";

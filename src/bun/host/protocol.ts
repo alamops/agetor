@@ -155,6 +155,8 @@ export type ClaudeControlEvent =
       tasksStopped: string[];
       unread: string[];
     }
+  /** A `prompt` that was not sent to Claude because the session was ending or over: the core sends it again, to a new session. */
+  | { ev: "dropped"; msg: string; reason: "stopping" | "ended" }
   | { ev: "mode"; mode: string }
   | { ev: "model"; model: string }
   | { ev: "effort"; effort: string }

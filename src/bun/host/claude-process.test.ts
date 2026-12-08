@@ -84,6 +84,15 @@ describe("claudeAgentEnv", () => {
   });
 });
 
+describe("claudeAgentEnv and the entrypoint", () => {
+  test("an inherited CLAUDE_CODE_ENTRYPOINT is dropped, even when unsetEnv does not list it", () => {
+    const launch = makeLaunch("0123456789ab", { env: { PATH: "/bin", CLAUDE_CODE_ENTRYPOINT: "cli" } });
+    launch.claude = { unsetEnv: [] } as never;
+    expect(claudeAgentEnv(launch)).not.toHaveProperty("CLAUDE_CODE_ENTRYPOINT");
+    expect(claudeAgentEnv(launch).PATH).toBe("/bin");
+  });
+});
+
 describe("the spawn hook", () => {
   t("starts claude with exactly the options' env (unsetEnv applied), not the host's; `starting` precedes `launched {agent}` with the real pid", async () => {
     const { launch, proc, recs, ac } = setup();

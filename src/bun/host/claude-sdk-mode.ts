@@ -15,7 +15,7 @@
 // a question waits for ever, and the only timers are the 2-minute foreground-to-background move (P21), the
 // short wait for an interrupted turn's `result` when Stop is pressed, and the drain of a dead process's pipes.
 
-import { closeSync, readFileSync } from "node:fs";
+import { closeSync, readSync } from "node:fs";
 import {
   query as sdkQuery,
   type CanUseTool,
@@ -61,7 +61,12 @@ export interface ClaudeSdkDeps {
   clock?: ModeClock;
   /** How long Stop waits for an interrupted turn's `result`; default `claudeLimits.interruptSettleMs`. */
   interruptSettleMs?: number;
+  /** How long Stop waits for each control call to `claude`; default `claudeLimits.stopCallDeadlineMs`. */
+  stopCallDeadlineMs?: number;
 }
+
+/** What `bounded` resolves to when its deadline passes first. */
+const LATE = Symbol("late");
 
 const REAL_CLOCK: ModeClock = {
   setTimeout: (fn, ms) => setTimeout(fn, ms),
@@ -145,13 +150,27 @@ function imageType(b: Buffer): ImageBlock["source"]["media_type"] | null {
   return null;
 }
 
-/** Read a pasted image without following a link (an agent can plant one), at most `maxImageBytes`. Null when it
- *  cannot be attached; the path stays in the text, so nothing else changes. */
-export function readImageBlock(file: string): ImageBlock | null {
+/**
+ * Read a pasted image without following a link (an agent can plant one), at most `maxImageBytes` raw bytes (the
+ * API's limit is on the base64 text, 4/3 of that). The file is agent-writable, so the size check at open is not
+ * enough: at most `max + 1` bytes are read from the descriptor, and one more than `max` refuses the image. Null
+ * when it cannot be attached; the path stays in the text, so nothing else changes. `afterOpen` is a test seam.
+ */
+export function readImageBlock(file: string, afterOpen?: () => void): ImageBlock | null {
+  const max = claudeLimits.maxImageBytes;
   let fd: number | null = null;
   try {
-    fd = openReadNoFollow(file, { maxBytes: claudeLimits.maxImageBytes });
-    const bytes = readFileSync(fd);
+    fd = openReadNoFollow(file, { maxBytes: max });
+    afterOpen?.();
+    const buf = Buffer.allocUnsafe(max + 1);
+    let n = 0;
+    while (n < buf.length) {
+      const got = readSync(fd, buf, n, buf.length - n, null);
+      if (got === 0) break;
+      n += got;
+    }
+    if (n > max) return null;
+    const bytes = buf.subarray(0, n);
     const media = imageType(bytes);
     return media ? { type: "image", source: { type: "base64", media_type: media, data: bytes.toString("base64") } } : null;
   } catch {
@@ -262,7 +281,7 @@ class ClaudeSdkSession {
   constructor(
     private readonly ctx: HostModeContext,
     claude: ClaudeLaunch,
-    private readonly deps: Required<Pick<ClaudeSdkDeps, "query" | "clock">> & { interruptSettleMs: number },
+    private readonly deps: Required<Pick<ClaudeSdkDeps, "query" | "clock">> & { interruptSettleMs: number; stopCallDeadlineMs: number },
   ) {
     this.claude = claude;
     this.proc = createClaudeProcess({ launch: ctx.launch, log: ctx.log, config: ctx.config });
@@ -689,6 +708,9 @@ class ClaudeSdkSession {
       this.err(`an answer to ${req} has no value`);
       return;
     }
+    // A plan approved "into bypass" is a switch into bypass like set-mode: the same guard.
+    const answerMode = (v as Rec).mode;
+    if (ask.kind === "plan" && typeof answerMode === "string" && !this.bypassAllowed(toSdkPermissionMode(answerMode) ?? "")) return;
     const resolved = this.resolveAnswer(ask, v as Rec);
     if (!resolved) {
       this.err(`an answer to ${req} does not fit a ${ask.kind} request`);
@@ -748,7 +770,13 @@ class ClaudeSdkSession {
 
   // -- commands -----------------------------------------------------------------------------------------------
 
-  command(cmd: HostCommand): Promise<void> | void {
+  /**
+   * A command from the core. None of them waits for Claude: the host's command chain is serial, so a control call
+   * that Claude answers slowly (or never) must not hold up a `stop`, an `answer` or an `interrupt` queued behind it.
+   * A control call is started here, in order, and its outcome is recorded when it comes (an `sdk` event, or an
+   * `err` record for a failure).
+   */
+  command(cmd: HostCommand): void {
     switch (cmd.type) {
       case "prompt": {
         const msg = str(cmd.msg);
@@ -765,27 +793,31 @@ class ClaudeSdkSession {
         this.answer(cmd);
         return;
       case "interrupt":
-        return this.endSession("interrupt");
+        void this.endSession("interrupt");
+        return;
       case "stop-task": {
         const id = str(cmd.taskId) ?? str(cmd.req);
         if (!id) {
           this.err("stop-task needs a task id");
           return;
         }
-        return this.control("stop-task", (q) => q.stopTask(id));
+        this.control("stop-task", (q) => q.stopTask(id));
+        return;
       }
       case "set-mode":
-        return this.setMode(cmd.value);
+        this.setMode(cmd.value);
+        return;
       case "set-model": {
         const model = str(cmd.value);
         if (!model) {
           this.err("set-model needs a model");
           return;
         }
-        return this.control("set-model", async (q) => {
+        this.control("set-model", async (q) => {
           await q.setModel(model);
           this.sdkEvent({ ev: "model", model });
         });
+        return;
       }
       case "set-effort": {
         const effort = str(cmd.value);
@@ -793,40 +825,49 @@ class ClaudeSdkSession {
           this.err("set-effort needs an effort");
           return;
         }
-        return this.control("set-effort", async (q) => {
+        this.control("set-effort", async (q) => {
           await q.applyFlagSettings({ effortLevel: effort as "low" | "medium" | "high" | "xhigh" | "max" });
           this.sdkEvent({ ev: "effort", effort });
         });
+        return;
       }
       default:
         this.err(`claude-sdk mode ignores the command ${cmd.type}`);
     }
   }
 
-  private async control(what: string, run: (q: Query) => Promise<void>): Promise<void> {
-    if (!this.q || this.finished || this.stopRequested) {
+  private control(what: string, run: (q: Query) => Promise<void>): void {
+    const q = this.q;
+    if (!q || this.finished || this.stopRequested) {
       this.err(`${what} arrived with no session to apply it to`);
       return;
     }
-    try {
-      await run(this.q);
-    } catch (e) {
-      this.err(`${what} failed: ${errText(e)}`);
-    }
+    // `run` starts now (the request is written to claude in command order); only its outcome is waited for, off the chain.
+    void (async () => {
+      try {
+        await run(q);
+      } catch (e) {
+        this.err(`${what} failed: ${errText(e)}`);
+      }
+    })();
   }
 
-  private async setMode(value: unknown): Promise<void> {
+  /** Switching into bypass later applies from the next session, as today: only a task launched in it may use it. */
+  private bypassAllowed(mode: string): boolean {
+    if (mode !== "bypassPermissions") return true;
+    if (this.claude.permissionMode === "bypassPermissions" && this.claude.allowDangerouslySkipPermissions) return true;
+    this.err("bypass applies from the next session: this one was not launched in it");
+    return false;
+  }
+
+  private setMode(value: unknown): void {
     const mode = typeof value === "string" ? toSdkPermissionMode(value) : null;
     if (!mode) {
       this.err(`set-mode needs a permission mode, got ${JSON.stringify(value)}`);
       return;
     }
-    // Switching into bypass later applies from the next session, as today: only a task launched in it may use it.
-    if (mode === "bypassPermissions" && !(this.claude.permissionMode === "bypassPermissions" && this.claude.allowDangerouslySkipPermissions)) {
-      this.err("bypass applies from the next session: this one was not launched in it");
-      return;
-    }
-    await this.control("set-mode", async (q) => {
+    if (!this.bypassAllowed(mode)) return;
+    this.control("set-mode", async (q) => {
       const res = await q.setPermissionMode(mode);
       this.lastMode = res?.mode ?? mode;
       this.sdkEvent({ ev: "mode", mode: this.lastMode });
@@ -836,6 +877,8 @@ class ClaudeSdkSession {
   private sendPrompt(msg: string, text: string, priority: "now" | "next" | "later" | undefined, images: readonly string[] | undefined): void {
     if (this.finished || this.stopRequested) {
       this.err("a prompt arrived after the session ended");
+      // Not sent, and said so in a record the core reads: it sends this message again, to a new session.
+      this.sdkEvent({ ev: "dropped", msg, reason: this.finished ? "ended" : "stopping" });
       return;
     }
     const blocks: ImageBlock[] = [];
@@ -874,6 +917,25 @@ class ClaudeSdkSession {
     return this.ending;
   }
 
+  /** A control call to `claude` during Stop, with a deadline: a wedged `claude` must not hold the host for ever. */
+  private async bounded<T>(what: string, call: Promise<T>): Promise<T | undefined> {
+    void call.catch(() => {}); // a late rejection after the deadline is not an unhandled one
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<typeof LATE>((r) => {
+      timer = setTimeout(() => r(LATE), this.deps.stopCallDeadlineMs);
+    });
+    try {
+      const r = await Promise.race([call, late]);
+      if (r === LATE) {
+        this.err(`${what} did not answer in ${this.deps.stopCallDeadlineMs} ms; ending the session anyway`);
+        return undefined;
+      }
+      return r;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   private async doEnd(reason: "stop" | "interrupt"): Promise<void> {
     this.stopRequested = true;
     for (const t of this.foreground.values()) this.deps.clock.clearTimeout(t);
@@ -883,46 +945,51 @@ class ClaudeSdkSession {
       this.settleAsks(true);
       return;
     }
-    if (!this.ready) {
-      // Still starting: nothing is running to stop. The launch ends, and the first message goes back unread.
-      this.sdkEvent({ ev: "stop", reason, interrupt: "none", tasksStopped: [], unread: [...this.outstanding.keys()] });
-      this.inputs.end();
-      q.close();
-      return;
-    }
     const tasksStopped: string[] = [];
-    for (const t of this.tasks) {
-      if (t.ambient || !t.taskId) continue;
-      try {
-        await q.stopTask(t.taskId);
-        tasksStopped.push(t.taskId);
-      } catch (e) {
-        this.err(`could not stop task ${t.taskId}: ${errText(e)}`);
-      }
-    }
     const unread = new Set(this.outstanding.keys());
-    const wasRunning = this.running();
-    this.settleAsks(true); // the cards go before the turn is interrupted
     let how: "cancel-queued" | "plain" | "none" = "none";
-    const interrupt = q.interrupt as unknown as (o?: { cancelQueued?: boolean }) => Promise<{ cancelled?: string[] } | undefined>;
     try {
-      if (claudeVersionAtLeast(this.claude.claudeVersion, claudeLimits.cancelQueuedMinVersion)) {
-        if (wasRunning || unread.size > 0) {
-          how = "cancel-queued";
-          const res = await interrupt.call(q, { cancelQueued: true });
-          for (const id of res?.cancelled ?? []) unread.add(id);
+      // Still starting: nothing is running to stop. The launch ends, and the first message goes back unread.
+      if (this.ready) {
+        for (const t of this.tasks) {
+          if (t.ambient || !t.taskId) continue;
+          try {
+            await this.bounded(`stopping task ${t.taskId}`, q.stopTask(t.taskId));
+            tasksStopped.push(t.taskId);
+          } catch (e) {
+            this.err(`could not stop task ${t.taskId}: ${errText(e)}`);
+          }
         }
-      } else if (unread.size === 0 && wasRunning) {
-        how = "plain";
-        await interrupt.call(q);
+        const wasRunning = this.running();
+        this.settleAsks(true); // the cards go before the turn is interrupted
+        const interrupt = q.interrupt as unknown as (o?: { cancelQueued?: boolean }) => Promise<{ cancelled?: string[] } | undefined>;
+        try {
+          if (claudeVersionAtLeast(this.claude.claudeVersion, claudeLimits.cancelQueuedMinVersion)) {
+            if (wasRunning || unread.size > 0) {
+              how = "cancel-queued";
+              const res = await this.bounded("the interrupt", interrupt.call(q, { cancelQueued: true }));
+              for (const id of res?.cancelled ?? []) unread.add(id);
+            }
+          } else if (unread.size === 0 && wasRunning) {
+            how = "plain";
+            await this.bounded("the interrupt", interrupt.call(q));
+          }
+        } catch (e) {
+          this.err(`interrupt failed: ${errText(e)}`);
+        }
+        if (how !== "none") await this.waitForTurnEnd();
       }
-    } catch (e) {
-      this.err(`interrupt failed: ${errText(e)}`);
+    } finally {
+      // Whatever happened above, the session is closed: the record says what was done, and `close()` ends `claude`.
+      this.settleAsks(true);
+      this.sdkEvent({ ev: "stop", reason, interrupt: how, tasksStopped, unread: [...unread].filter((id) => this.sent.has(id)) });
+      this.inputs.end();
+      try {
+        q.close();
+      } catch (e) {
+        this.err(`close failed: ${errText(e)}`);
+      }
     }
-    if (how !== "none") await this.waitForTurnEnd();
-    this.sdkEvent({ ev: "stop", reason, interrupt: how, tasksStopped, unread: [...unread].filter((id) => this.sent.has(id)) });
-    this.inputs.end();
-    q.close();
   }
 
   /** The interrupted turn's `result` is recorded when it comes, but Stop does not wait for ever for it. */
@@ -967,6 +1034,7 @@ export function createClaudeSdkMode(deps: ClaudeSdkDeps = {}): HostModeFactory {
       query: deps.query ?? ((p) => sdkQuery(p)),
       clock: deps.clock ?? REAL_CLOCK,
       interruptSettleMs: deps.interruptSettleMs ?? claudeLimits.interruptSettleMs,
+      stopCallDeadlineMs: deps.stopCallDeadlineMs ?? claudeLimits.stopCallDeadlineMs,
     });
     return {
       command: (cmd) => session.command(cmd),

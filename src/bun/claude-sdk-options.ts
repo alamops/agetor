@@ -29,8 +29,12 @@ export const claudeLimits = {
   cancelQueuedMinVersion: "2.1.339",
   /** How many of the agent's last stderr lines go into an `exit` or `fail` record. */
   stderrTailLines: 40,
-  /** A pasted image bigger than this is not attached (the path stays in the text). */
-  maxImageBytes: 5 * 1024 * 1024,
+  /** A pasted image with more raw bytes than this is not attached (the path stays in the text). The API limit of
+   *  5 MB applies to the base64 text, which is 4/3 of the raw size: 3.75 MB of file is 5 MB of base64. */
+  maxImageBytes: 3_750_000,
+  /** How long Stop waits for each control call to a wedged `claude` (`stopTask`, `interrupt`) before it goes on to
+   *  close the session. A clock on a request the user made is allowed (§7.8). */
+  stopCallDeadlineMs: 4_000,
   /** `HostLaunch.idleMs` for a `claude-sdk` host (§3.1 rule 5). */
   idleMs: 30_000,
   /** After Stop's interrupt, how long the host waits for the interrupted turn's `result` before it closes the session. */
@@ -102,7 +106,28 @@ export function resolveClaudeConfigDir(a: {
 }
 
 /** Flags the host sets itself or that would change how the SDK talks to `claude`. `AGETOR_CLAUDE_ARGS` may not name them. */
-const RESERVED_FLAGS = new Set(["bare", "print", "output-format", "input-format", "permission-prompt-tool"]);
+const RESERVED_FLAGS = new Set([
+  "bare",
+  "print",
+  "output-format",
+  "input-format",
+  "permission-prompt-tool",
+  // each of these is an SDK option the launch sets itself (a second copy would fight it or change the safety mode)
+  "dangerously-skip-permissions",
+  "allow-dangerously-skip-permissions",
+  "permission-mode",
+  "settings",
+  "resume",
+  "session-id",
+  "add-dir",
+]);
+
+/** Whether an `AGETOR_CLAUDE_ARGS` word is a flag the launch owns. */
+export function isReservedClaudeFlag(word: string): boolean {
+  if (!word.startsWith("--")) return false;
+  const eq = word.indexOf("=");
+  return RESERVED_FLAGS.has(eq < 0 ? word.slice(2) : word.slice(2, eq));
+}
 /** Flags whose value is a list that may be written as several words. */
 const LIST_FLAGS = new Set(["allowedTools", "disallowedTools", "tools"]);
 
@@ -189,6 +214,8 @@ export interface BuildClaudeLaunchInput {
 
 /** Every environment key `buildClaudeLaunch` asks the host to delete from `HostLaunch.env`. */
 const EFFORT_ENV_KEY = "CLAUDE_CODE_EFFORT_LEVEL";
+/** The variable the SDK sets itself to `sdk-ts`; never Agetor. */
+export const ENTRYPOINT_ENV_KEY = "CLAUDE_CODE_ENTRYPOINT";
 
 /**
  * The `ClaudeLaunch` of a task (plan §3.6, row by row). It throws `ClaudeLaunchError` for an input that cannot
@@ -203,7 +230,11 @@ export function buildClaudeLaunch(input: BuildClaudeLaunchInput): ClaudeLaunch {
 
   const parsed = parseClaudeExtraArgs(input.claudeArgs);
   if (parsed.rejected.length > 0) {
-    throw new ClaudeLaunchError(`AGETOR_CLAUDE_ARGS has words the SDK launch cannot pass: ${parsed.rejected.join(" ")}`);
+    const owned = parsed.rejected.filter(isReservedClaudeFlag);
+    throw new ClaudeLaunchError(
+      `AGETOR_CLAUDE_ARGS has words the SDK launch cannot pass: ${parsed.rejected.join(" ")}` +
+        (owned.length > 0 ? ` (${owned.join(" ")}: Agetor sets that itself from the task's own settings)` : ""),
+    );
   }
   const extraArgs: Record<string, string | null> = { ...parsed.args };
   if (input.pipelineMcp) {
@@ -226,7 +257,9 @@ export function buildClaudeLaunch(input: BuildClaudeLaunchInput): ClaudeLaunch {
       ? Math.min(user, claudeLimits.commandLimitMs)
       : claudeLimits.foregroundToBackgroundMs;
 
-  const unsetEnv: string[] = [];
+  // Agetor never sets CLAUDE_CODE_ENTRYPOINT, and the SDK sets "sdk-ts" only when the key is absent, so a value this
+  // process inherited would reach `claude` as it is: it is always deleted.
+  const unsetEnv: string[] = [ENTRYPOINT_ENV_KEY];
   if (input.configDir === null) unsetEnv.push("CLAUDE_CONFIG_DIR");
   // The effort is the SDK's `effort` option, so `applyFlagSettings` can change it live; an environment variable would pin it.
   if (input.effort) unsetEnv.push(EFFORT_ENV_KEY);

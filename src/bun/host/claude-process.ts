@@ -14,7 +14,7 @@ import { EventEmitter } from "node:events";
 import { PassThrough, Readable, Writable } from "node:stream";
 import type { ReadableStream as NodeWebReadable } from "node:stream/web";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
-import { claudeLimits } from "../claude-sdk-options.ts";
+import { ENTRYPOINT_ENV_KEY, claudeLimits } from "../claude-sdk-options.ts";
 import { coreSpawn } from "../core-spawn.ts";
 import type { HostConfig } from "./host-config.ts";
 import type { HostLog } from "./log.ts";
@@ -36,6 +36,8 @@ export const EMIT_SESSION_STATE_ENV = "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS";
 export function claudeAgentEnv(launch: HostLaunch): Record<string, string> {
   const env: Record<string, string> = { ...launch.env };
   for (const k of launch.claude?.unsetEnv ?? []) delete env[k];
+  // The SDK sets "sdk-ts" only when the key is absent, so an inherited value would pass through: always dropped.
+  delete env[ENTRYPOINT_ENV_KEY];
   env[EMIT_SESSION_STATE_ENV] = "1";
   return env;
 }

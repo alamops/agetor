@@ -3,7 +3,7 @@
 // and the stop cases without a real process. The real SDK plus the Claude stub is claude-sdk-mode.stub.test.ts.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
@@ -14,7 +14,7 @@ process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
 process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 
-const { buildSdkOptions, capPayload, createClaudeSdkMode } = await import("./claude-sdk-mode.ts");
+const { buildSdkOptions, capPayload, createClaudeSdkMode, readImageBlock } = await import("./claude-sdk-mode.ts");
 const { buildClaudeLaunch } = await import("../claude-sdk-options.ts");
 const { openHostLog } = await import("./log.ts");
 const { resolveHostConfig } = await import("./host-config.ts");
@@ -35,6 +35,8 @@ class FakeQuery {
   private done = false;
   interruptResult: { cancelled?: string[] } | undefined;
   backgroundFails = false;
+  /** Control calls that never answer (a wedged claude). */
+  wedged = new Set<string>();
 
   constructor(readonly options: Options, prompt: AsyncIterable<SDKUserMessage>) {
     void (async () => {
@@ -74,10 +76,12 @@ class FakeQuery {
   }
   async interrupt(...a: unknown[]): Promise<{ cancelled?: string[] } | undefined> {
     this.rec("interrupt", a);
+    if (this.wedged.has("interrupt")) await new Promise(() => {});
     return this.interruptResult;
   }
   async stopTask(id: string): Promise<void> {
     this.rec("stopTask", [id]);
+    if (this.wedged.has("stopTask")) await new Promise(() => {});
   }
   async backgroundTasks(id: string): Promise<void> {
     this.rec("backgroundTasks", [id]);
@@ -89,6 +93,7 @@ class FakeQuery {
   }
   async setModel(m: string): Promise<void> {
     this.rec("setModel", [m]);
+    if (this.wedged.has("setModel")) await new Promise(() => {});
   }
   async applyFlagSettings(s: unknown): Promise<void> {
     this.rec("applyFlagSettings", [s]);
@@ -124,7 +129,7 @@ class FakeClock {
 }
 
 let n = 0;
-function setup(over: { claude?: Parameters<typeof buildClaudeLaunch>[0] extends infer I ? Partial<I> : never; claudeOverride?: Rec; idleMs?: number | null; first?: { msg: string; text: string }; interruptSettleMs?: number } = {}) {
+function setup(over: { claude?: Parameters<typeof buildClaudeLaunch>[0] extends infer I ? Partial<I> : never; claudeOverride?: Rec; idleMs?: number | null; first?: { msg: string; text: string }; interruptSettleMs?: number; stopCallDeadlineMs?: number } = {}) {
   const logPath = path.join(ROOT, `m${(n += 1)}.log`);
   const log = openHostLog(logPath);
   const claude = {
@@ -150,6 +155,7 @@ function setup(over: { claude?: Parameters<typeof buildClaudeLaunch>[0] extends 
     },
     clock,
     interruptSettleMs: over.interruptSettleMs ?? 50,
+    stopCallDeadlineMs: over.stopCallDeadlineMs ?? 5000,
   })({ launch, log, config: resolveHostConfig({}, { pipeDrainMs: 100, termWaitMs: 100, stdinCloseGraceMs: 100 }), connected: () => true, onConnectionChange: () => {} });
   const h = handle as Awaited<typeof handle>;
   const records = () => {
@@ -757,5 +763,128 @@ describe("commands", () => {
     expect(text).toContain('"k":"fail"');
     expect(text).toContain("sdk refused");
     expect(text).not.toContain('"k":"exit"');
+  });
+});
+
+describe("Stop and commands never wait for a wedged claude", () => {
+  test("every control call during Stop has a deadline; the session is closed and the stop recorded anyway", async () => {
+    const s = setup({ stopCallDeadlineMs: 120 });
+    s.q.feed(init());
+    s.q.feed(state("running"));
+    s.q.feed({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "t1", task_type: "local_bash", description: "d" }, { task_id: "t2", task_type: "local_bash", description: "d" }] });
+    await waitUntil(() => s.sdk("tasks").length === 1);
+    s.q.wedged.add("stopTask");
+    s.q.wedged.add("interrupt");
+    const started = Date.now();
+    await s.h.stop();
+    // two stopTask calls and one interrupt, each cut at 120 ms
+    expect(Date.now() - started).toBeLessThan(2500);
+    expect(s.q.callsOf("stopTask")).toEqual([["t1"], ["t2"]]);
+    expect(s.q.callsOf("interrupt")).toHaveLength(1);
+    expect(s.q.callsOf("close").length).toBeGreaterThan(0);
+    expect(s.sdk("stop")).toHaveLength(1);
+    expect(s.records().filter((r) => r.k === "err" && String(r.line).includes("did not answer")).length).toBe(3);
+  });
+
+  test("a control command returns at once, and a stop or answer behind a stuck one is not held up", async () => {
+    const s = setup({ stopCallDeadlineMs: 100 });
+    s.q.feed(init());
+    await tick();
+    s.q.wedged.add("setModel");
+    const r = s.h.command({ type: "set-model", id: "a", value: "m2" } as never);
+    expect(r).toBeUndefined(); // not a promise the host's serial chain would wait on
+    expect(s.q.callsOf("setModel")).toEqual([["m2"]]); // but it was started, in order
+    // an ask answered while the set-model is still stuck
+    const p = s.q.options.canUseTool!("Bash", { command: "x" }, { signal: new AbortController().signal, toolUseID: "t", requestId: "r" } as never);
+    await waitUntil(() => s.records().some((r2) => r2.k === "ask"));
+    expect(s.h.command({ type: "answer", id: "b", req: "r", value: { decision: "allow" } } as never)).toBeUndefined();
+    expect(await p).toMatchObject({ behavior: "allow" });
+    expect(s.h.command({ type: "stop-task", id: "c", taskId: "t9" } as never)).toBeUndefined();
+    expect(s.h.command({ type: "set-mode", id: "d", value: "plan" } as never)).toBeUndefined();
+    expect(s.h.command({ type: "set-effort", id: "e", value: "high" } as never)).toBeUndefined();
+    expect(s.h.command({ type: "interrupt", id: "f" } as never)).toBeUndefined();
+    await s.h.stop();
+  });
+
+  test("a failed control call is recorded as an err, off the command", async () => {
+    const s = setup();
+    s.q.feed(init());
+    await tick();
+    s.q.setModel = async () => {
+      throw new Error("nope");
+    };
+    expect(s.h.command({ type: "set-model", id: "a", value: "m2" } as never)).toBeUndefined();
+    await waitUntil(() => s.records().some((r) => r.k === "err" && String(r.line).includes("set-model failed: nope")));
+    await s.h.stop();
+  });
+});
+
+describe("a prompt that cannot be sent is reported, not only logged", () => {
+  test("after Stop began: an sdk `dropped` event names the message; after the end it says so", async () => {
+    const s = setup();
+    s.q.feed(init());
+    await tick();
+    await s.h.stop();
+    await s.h.command({ type: "prompt", id: "c1", msg: "late-1", text: "x" } as never);
+    expect(s.sdk("dropped")).toEqual([{ ev: "dropped", msg: "late-1", reason: "ended" }]);
+    const t = setup({ stopCallDeadlineMs: 150 });
+    t.q.feed(init());
+    t.q.feed(state("running"));
+    await tick();
+    t.q.wedged.add("interrupt");
+    const stopping = t.h.stop(); // in progress: stopRequested is set
+    await t.h.command({ type: "prompt", id: "c1", msg: "late-2", text: "x" } as never);
+    expect(t.sdk("dropped")).toEqual([{ ev: "dropped", msg: "late-2", reason: "stopping" }]);
+    await stopping;
+  });
+});
+
+describe("a plan approved into bypass follows the set-mode guard", () => {
+  test("refused in a session not launched in bypass (the card stays open); allowed in one that was", async () => {
+    const s = setup({ claude: { mode: "plan" } });
+    s.q.feed(init());
+    await tick();
+    const p = s.q.options.canUseTool!("ExitPlanMode", { plan: "p" }, { signal: new AbortController().signal, toolUseID: "t", requestId: "r" } as never);
+    await waitUntil(() => s.records().some((r) => r.k === "ask"));
+    await s.h.command({ type: "answer", id: "a", req: "r", value: { decision: "approve", mode: "bypass" } } as never);
+    expect(s.records().some((r) => r.k === "err" && String(r.line).includes("bypass applies from the next session"))).toBe(true);
+    expect(s.records().some((r) => r.k === "answered")).toBe(false);
+    await s.h.command({ type: "answer", id: "b", req: "r", value: { decision: "approve", mode: "acceptEdits" } } as never); // still open
+    expect(await p).toMatchObject({ behavior: "allow" });
+    await s.h.stop();
+
+    const b = setup({ claude: { mode: "bypass" } });
+    b.q.feed(init());
+    await tick();
+    const p2 = b.q.options.canUseTool!("ExitPlanMode", { plan: "p" }, { signal: new AbortController().signal, toolUseID: "t", requestId: "r" } as never);
+    await waitUntil(() => b.records().some((r) => r.k === "ask"));
+    await b.h.command({ type: "answer", id: "a", req: "r", value: { decision: "approve", mode: "bypass" } } as never);
+    expect(await p2).toMatchObject({ behavior: "allow", updatedPermissions: [{ type: "setMode", mode: "bypassPermissions" }] });
+    await b.h.stop();
+  });
+});
+
+describe("pasted image size (the API's 5 MB is on the base64 text)", () => {
+  const png = (bytes: number): Buffer => Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(bytes - 8)]);
+
+  test("the raw cap is 3.75 MB: a 3.8 MB file is refused, a 3.7 MB one attached", () => {
+    const big = path.join(ROOT, "big.png");
+    const ok = path.join(ROOT, "ok.png");
+    writeFileSync(big, png(3_800_000));
+    writeFileSync(ok, png(3_700_000));
+    expect(readImageBlock(big)).toBeNull();
+    const block = readImageBlock(ok);
+    expect(block?.source.media_type).toBe("image/png");
+    expect(block!.source.data.length).toBeLessThan(5_000_000); // the base64 text is under the API limit
+  });
+
+  test("a file that grows after the size check is bounded: at most the cap plus one byte is read", () => {
+    const f = path.join(ROOT, "grows.png");
+    writeFileSync(f, png(3_000_000));
+    // it passes the size check at open, then an agent appends 2 MB before the bytes are read
+    expect(readImageBlock(f, () => appendFileSync(f, Buffer.alloc(2_000_000)))).toBeNull();
+    const small = path.join(ROOT, "stays.png");
+    writeFileSync(small, png(1000));
+    expect(readImageBlock(small, () => {})).not.toBeNull();
   });
 });
