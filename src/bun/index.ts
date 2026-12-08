@@ -42,6 +42,7 @@ import {
 } from "./orchestrator.ts";
 import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
+import { disposeSdkSessions } from "./claude-sdk-driver.ts";
 import { createQuitLaunchGate, decideBeforeQuit } from "./quit-launch-gate.ts";
 import { adoptOpencodeServers } from "./opencode-server.ts";
 import { startClaudeSessionLaunchScan } from "./claude-session-launch.ts";
@@ -902,6 +903,8 @@ process.on("exit", () => {
 // Detach the OpenCode turns and close the hub's streams (the servers and their
 // turns keep running; the next core adopts and reattaches them).
 process.on("exit", stopOpencodeServerDriver);
+// An agent host keeps running past the core (quit with "keep"): only the connections to it close.
+process.on("exit", disposeSdkSessions);
 // Same for the retention timers (a running pass is told to stop between
 // chunks; trimmed rows stay trimmed and the next boot resumes) and the lag
 // sampler.

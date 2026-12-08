@@ -1,3 +1,4 @@
+import { answerHostPrompt, answerHostQuestions, hostCardOf } from "./claude-sdk-driver.ts";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, writeSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
@@ -8410,6 +8411,14 @@ export function startApiServer(
             custom: typeof a?.custom === "string" ? a.custom : undefined,
           }));
           const pending = getAskQuestionsById(req.params.id);
+          if (pending && pending.source === "claude-host") {
+            // A question an agent host holds open (T60 removes the switch that reaches it): the host gets an
+            // `answer` command and writes the `answered` record itself, which withdraws the card.
+            const sent = await answerHostQuestions(req.params.id, { answers: sanitised, skip: body.skip === true });
+            if (!sent) return json({ ok: false }, { headers: corsHeaders(req) });
+            if (!sent.ok) return json({ error: sent.error }, { status: sent.status, headers: corsHeaders(req) });
+            return json({ ok: true }, { headers: corsHeaders(req) });
+          }
           if (pending && pending.source === "antigravity") {
             // An ACP elicitation form: the answer body is the OpenCode one, and
             // answering releases the driver's awaiter. No in-flight claim: there
@@ -8747,6 +8756,21 @@ export function startApiServer(
           }
           tmuxAnswersInFlight.add(pending.id);
           try {
+            if (hostCardOf(pending.id)) {
+              // A card an agent host holds open (T60 removes the switch that reaches it): an `answer` command with
+              // a fixed id, so a second click is the same command. No pane is driven; the host's `answered` record
+              // withdraws the card.
+              if (body.enter !== undefined || body.code !== undefined) {
+                return json({ error: "this prompt takes a choice or a refusal" }, { status: 400, headers: corsHeaders(req) });
+              }
+              const sent = await answerHostPrompt(pending.id, {
+                ...(typeof body.key === "string" ? { key: body.key } : {}),
+                ...(body.reject === true ? { reject: true } : {}),
+              });
+              if (!sent) return json({ ok: false }, { headers: corsHeaders(req) });
+              if (!sent.ok) return json({ ok: false, error: sent.error }, { status: sent.status, headers: corsHeaders(req) });
+              return json({ ok: true }, { headers: corsHeaders(req) });
+            }
             const cardKind = pending.answerKind ?? "choice";
             // Reject: the user wants none of the options. Esc the modal and drop
             // the card. Once no card is pending the message box re-enables, so

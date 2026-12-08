@@ -29,7 +29,12 @@ import {
   registerFakeAskQuestions,
   registerFakePromptPane,
   spawnClaudeViaTmux,
+  buildClaudeSessionEnv,
+  claudeReadRootsForLaunch,
+  pinClaudeConfigDir,
 } from "./claude-tmux.ts";
+import { sdkDriverEnabled, spawnClaudeSdk } from "./claude-sdk-driver.ts";
+import { childEnv } from "./core-spawn.ts";
 import { CLAUDE_API_ERROR_STATUS_PREFIX, CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } from "./claude-transcript.ts";
 import { encodeProjectPath, jsonlPathFor } from "./claude-session-path.ts";
 import { toClaudeModeString } from "./claude-modes.ts";
@@ -4481,6 +4486,11 @@ export interface SpawnAgentArgs {
   cwd: string;
   onChunk: ChunkHandler;
   /**
+   * claude-code on an agent host only (`AGETOR_CLAUDE_DRIVER=sdk`; T60 removes this switch): the
+   * `queued_inputs` id of `prompt`, which is also the SDK message `uuid` (P10). Every other path ignores it.
+   */
+  messageId?: string;
+  /**
    * Fires with the agent's session uuid. For claude-code and gemini, both of
    * which take a self-issued `--session-id`, this fires synchronously before
    * the CLI has even written its first event — useful for persisting the id
@@ -4700,6 +4710,57 @@ export function resolveClaudeResume(a: {
 }
 
 /**
+ * Launch a claude-code run on an agent host (`claude-sdk-driver.ts`). The environment is the terminal driver's, built
+ * by the same functions, without the pipeline step token or Agetor's API tokens (`childEnv` scrubs the tokens; the step
+ * token only ever rides in the 0600 MCP file). T60 removes this switch.
+ */
+async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand; sessionId: string; resume: boolean }): Promise<LaunchedAgent> {
+  const { args, built, sessionId, resume } = a;
+  const { taskId, runId, harness, prompt, cwd, onChunk, onSessionId, opts = {} } = args;
+  const launch = pinClaudeConfigDir(built.cmd, buildClaudeSessionEnv(built.env ?? {}), claudeConfigDirOverrideFor(harness));
+  const unsetConfigDir = launch.argv[0] === "/usr/bin/env" && launch.argv[1] === "-u" && launch.argv[2] === "CLAUDE_CONFIG_DIR";
+  const effort = launch.env.CLAUDE_CODE_EFFORT_LEVEL ?? null;
+  const agentEnv = childEnv({ ...launch.env, ...(unsetConfigDir ? { CLAUDE_CONFIG_DIR: undefined } : {}) });
+  delete agentEnv.CLAUDE_CODE_EFFORT_LEVEL;
+  const bin = resolveBin(harness);
+  const claudeBin = path.isAbsolute(bin) ? bin : (Bun.which(bin, { PATH: agentEnv.PATH ?? process.env.PATH ?? "" }) ?? bin);
+  let claudeVersion: string | null = null;
+  try {
+    claudeVersion = (await import("./agent-status.ts")).peekCachedCliVersion(harness);
+  } catch {
+    claudeVersion = null;
+  }
+  const model = opts.model;
+  if (!model) throw new Error("model is required for claude-code");
+  const fast = opts.speed === "fast"
+    && DISCOVERED_SPEED_KINDS.has("claude-code")
+    && getDiscoveredModels("claude-code").some((m) => m.id === opts.model && m.fast === true);
+  return await spawnClaudeSdk({
+    taskId,
+    runId,
+    messageId: args.messageId ?? crypto.randomUUID(),
+    prompt,
+    cwd,
+    claudeBin,
+    env: agentEnv,
+    envConfigDir: unsetConfigDir ? null : (launch.env.CLAUDE_CONFIG_DIR ?? null),
+    readConfigDir: claudeReadRootsForLaunch(launch).configDir,
+    session: { id: sessionId, resume },
+    mode: opts.mode ?? defaultModeFor(harness.kind),
+    model: toClaudeModelArg(model),
+    effort,
+    extraDirectories: opts.extraDirectories,
+    pipelineMcp: opts.pipelineMcp?.claudeConfigPath
+      ? { configPath: opts.pipelineMcp.claudeConfigPath, allowedTools: claudeMcpArgs(opts.pipelineMcp.claudeConfigPath).slice(3) }
+      : null,
+    fast,
+    claudeVersion,
+    onChunk,
+    onSessionId,
+  });
+}
+
+/**
  * Start a new agent run. For claude-code this creates the per-task tmux
  * session (or reuses one that survived a previous run). For codex this is
  * a fresh `Bun.spawn`.
@@ -4768,6 +4829,10 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       resumeSessionId: resume.resume ? sessionId : null,
       sessionId: resume.resume ? null : sessionId,
     });
+    if (sdkDriverEnabled()) {
+      // T60 removes this switch. An agent host, not a terminal, runs this task: no tmux, no preflight for it.
+      return await spawnClaudeOnHost({ args, built, sessionId, resume: resume.resume });
+    }
     // NOT stamped here: the id is recorded only once claude's session file
     // exists (`onSessionFileReady`), so a boot that never gets that far leaves
     // no id behind for the next turn to `--resume`.

@@ -1,6 +1,7 @@
 import pkg from "../../package.json" with { type: "json" };
 import { API_TOKEN, CLI_TOKEN, formatHostForUrl, getApiPort, resolveApiHost } from "./api-config.ts";
 import { dataDir } from "./db-path.ts";
+import { disposeSdkSessions } from "./claude-sdk-driver.ts";
 import {
   freezeLaunches,
   launchesInFlight,
@@ -214,6 +215,8 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   // OpenCode: detach the turns and close the hub streams. The servers and their
   // turns live on in their own tmux sessions for the next core (a handoff is not a quit).
   stopOpencodeServerDriver();
+  // An agent host keeps running past the core: only the connections to it close.
+  disposeSdkSessions();
   const closingTmuxControl = closeTmuxControlClient({
     killControlIfSole: Boolean(opts.realStop),
   }).catch(() => undefined);

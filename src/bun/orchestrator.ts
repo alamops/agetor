@@ -15,6 +15,7 @@ import {
   agentProfiles,
   pipelines,
   harnessSessionHandoffs,
+  queuedInputs,
   IMPORTED_CLAUDE_HELD_ELSEWHERE,
   IMPORTED_OPENCODE_HELD_ELSEWHERE,
   type SessionIdColumn,
@@ -187,7 +188,7 @@ import {
 import {
   cycleToMode,
   type CycleResult,
-  dropSession,
+  dropSession as dropTmuxSession,
   killSessionByName,
   reattachSession,
   pasteFollowUp,
@@ -370,7 +371,24 @@ import type {
   WorktreeTeardownResult,
   ArchiveUncommittedChanges,
 } from "../shared/types.ts";
-import { ARCHIVE_UNCOMMITTED_CHANGES_CODE, CONTINUATION_STATUS_TEXT, WORKTREE_STALE_AFTER_MS } from "../shared/types.ts";
+import { ARCHIVE_UNCOMMITTED_CHANGES_CODE, CONTINUATION_STATUS_TEXT, TMUX_MISSING_REASON, WORKTREE_STALE_AFTER_MS } from "../shared/types.ts";
+import {
+  attachIdleSdkHost,
+  attachSdkRun,
+  beginSdkAgent,
+  foldIntoSdkRun,
+  hasSdkSession,
+  liveSdkSession,
+  openSdkRunOf,
+  sdkDriverEnabled,
+  sdkHostIdOfTask,
+  setSdkDriverHooks,
+  startRunOnLiveHost,
+  stopSdkTask,
+} from "./claude-sdk-driver.ts";
+import { endHostLeftovers, listHosts, readHostState, stopHost, cleanupHostFiles, hostLiveness } from "./host/registry.ts";
+import { claimForRun, enqueueMessage, listForTask, moveToTray, requeue, startRunForMessage } from "./queued-inputs.ts";
+import type { RunStartWrite } from "./db-core/ops/orchestrator-ops.ts";
 import { CLAUDE_AUTO_TRUST_PREF, isClaudeAutoTrustOn } from "../shared/claude-auto-trust.ts";
 import type { AutoTrustDirectory } from "./claude-prompt-screens.ts";
 import {
@@ -1635,6 +1653,10 @@ export async function reconcileOrphans(): Promise<number> {
   // have; the loop below and the held-task pass read the answers.
   const opencodeServer = await reconcileOpencodeServerRuns(stale);
 
+  // Runs an agent host serves (§3.3): the rows that name one, and the hosts they claim for the second pass below.
+  const hostRows = new Map((await runs.listRunningWithHost()).map((r) => [r.id, r]));
+  const claimedHosts = new Set<string>([...hostRows.values()].flatMap((r) => (r.hostId ? [r.hostId] : [])));
+
   // Every row's task and harness in two hops, not two per row.
   const staleTasks = await op("orchestrator.getTasks", [stale.map((row) => row.task_id)]);
   const staleHarnesses = await op("orchestrator.resolveHarnesses", [stale.map((row) => row.agent)]);
@@ -1646,6 +1668,25 @@ export async function reconcileOrphans(): Promise<number> {
     const interruptedSwap = task?.harnessState?.pendingSwap;
     if (task && interruptedSwap && !interruptedSwap.manual && interruptedSwap.runId === row.id) {
       swapInterrupted.push({ id: row.id, task_id: row.task_id });
+      continue;
+    }
+    // A run an agent host serves, or a Claude run of this switch that never got to name its host (T60 removes the
+    // switch): replayed from the host's log, or started again, or orphaned (§3.3 rows 2 and 4 to 8).
+    const hostRow = hostRows.get(row.id);
+    if (kind === "claude-code" && (hostRow !== undefined || (sdkDriverEnabled() && row.tmux_session === null))) {
+      let handled = false;
+      try {
+        handled = await bootSdkRun(row, hostRow?.hostId ?? null, hostRow?.awaitingTrust === true, task, (r) => orphanSdkRun(r, prevColumn));
+      } catch (err) {
+        console.warn(`[agetor] reconnecting run ${row.id} to its agent host failed:`, err);
+      }
+      if (handled) {
+        reattachedTaskIds.add(row.task_id);
+        const id = sdkHostIdOfTask(row.task_id);
+        if (id) claimedHosts.add(id);
+        continue;
+      }
+      orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
       continue;
     }
     // claude-code, codex, gemini, opencode and copilot runs can be reattached
@@ -1860,6 +1901,9 @@ export async function reconcileOrphans(): Promise<number> {
       }
     }
   }
+
+  // §3.3 second pass: the host files no running run claimed.
+  if (sdkDriverEnabled() || hostRows.size > 0) await reconcileSdkHostFiles(claimedHosts);
 
   // Deliberately NO straggler sweep here. Sessions live on the shared default
   // tmux socket, so enumerating + killing every un-reattached `agetor-*`
@@ -3035,7 +3079,9 @@ async function startTaskInner(
     // header status dots is the only caller that tolerates the cached value.
     status = await checkHarness(harness, { freshAuth: true });
     let failure: string | null = null;
-    if (!status.available) {
+    // An agent host runs a Claude task with no terminal (T60 removes this switch): a missing tmux is not a failure.
+    const tmuxOnlyMissing = harness.kind === "claude-code" && sdkDriverEnabled() && status.reason === TMUX_MISSING_REASON;
+    if (!status.available && !tmuxOnlyMissing) {
       const hint = status.installHint ? ` Install it with: ${status.installHint}` : "";
       failure = `${harness.label} is not available — ${status.reason}.${hint}`;
     } else if (status.loggedIn === false) {
@@ -3263,7 +3309,11 @@ async function startTaskInner(
   // Isolation "none", or a reuse whose branch read failed, has nothing to
   // record — keep whatever was recorded rather than erasing it
   // (`recordableCheckout`).
-  const persistedPrev = await op("orchestrator.persistRunStart", [{
+  // T60 removes this switch: a Claude run on an agent host starts through its first message (P20).
+  const sdkRun = harness.kind === "claude-code" && sdkDriverEnabled();
+  const promptWithRefs = appendReferences(composeForRun(expandedPrompt), task.references);
+  let launchMessageId: string | null = null;
+  const runStartWrite: RunStartWrite = {
     taskId,
     taskPatch: {
       column: "running",
@@ -3292,6 +3342,7 @@ async function startTaskInner(
       // OpenCode 2.x runs on its own server and Antigravity is `agy acp` over stdio:
       // neither has a per-task tmux session to name.
       tmuxSession:
+        sdkRun ||
         harness.kind === "antigravity" || (harness.kind === "opencode" && opencodeTransportOfTurn(status.version) === "server")
           ? null
           : sessionNameFor(taskId),
@@ -3308,7 +3359,15 @@ async function startTaskInner(
       antigravitySessionId: null,
       copilotSessionId: null,
     },
-  }]);
+  };
+  let persistedPrev: ColumnId | null;
+  if (sdkRun) {
+    const started = await sdkStartRunForPrompt(task, harness.id, promptWithRefs, runStartWrite);
+    persistedPrev = started.prev;
+    launchMessageId = started.messageId;
+  } else {
+    persistedPrev = await op("orchestrator.persistRunStart", [runStartWrite]);
+  }
   adoptPendingTaskCancel(taskId, runId);
   // The column the row had when the start wrote it (read in that transaction);
   // the snapshot's is the fallback for a row that vanished meanwhile.
@@ -3324,7 +3383,6 @@ async function startTaskInner(
   // D3/D11). `composeLaunchPrompt` is a no-op passthrough when `effective` is
   // null, so an unbound task's launch prompt is byte-identical to before this
   // feature.
-  const promptWithRefs = appendReferences(composeForRun(expandedPrompt), task.references);
 
   const onChunk = makeChunkHandler(runId, taskId, harness.kind, task.mode);
   // Echo the initial prompt as a "user" event so the panel renders a
@@ -3342,6 +3400,7 @@ async function startTaskInner(
     prompt: promptWithRefs,
     cwd: prepared.cwd,
     onChunk,
+    ...(launchMessageId ? { messageId: launchMessageId } : {}),
     onSessionId: (sessionId) => recordRunSessionId(runId, harness.kind, sessionId),
     // copilot: the driver reports subagents inline in its JSON stream; the
     // sink turns each into a `subagents` row (a tab) + tagged events.
@@ -6992,6 +7051,8 @@ function attachDoneHandler(
   // agent handle, never the promise `spawnAgent` itself returns.
   agent: SpawnedAgent,
 ): void {
+  // A run on an agent host reads nothing from its log until it is registered (so every record finds its run).
+  beginSdkAgent(agent);
   // The settle chain is per run (one `done` per agent) and ordered; its own
   // failures are logged at the end of the chain, never left unhandled.
   void agent.done
@@ -13119,6 +13180,9 @@ async function sendClaudeTurnAdmitted(
 ): Promise<ClaudeTurnResult | null> {
   if (!await tasks.get(taskId)) return null;
 
+  // A task an agent host serves (T60 removes this switch): the host takes the message, not a pasted pane.
+  if (sdkDriverEnabled() && await isHostTask(taskId)) return sendSdkTurn(taskId, line, rawLine, onlyIfIdle, verbatim);
+
   // Route to the live-session paste path unless we're SURE the session is
   // dead. `sessionLiveness` (not the raw `sessionExists` boolean it replaces
   // here) distinguishes an unambiguous `gone` from an `unreachable` probe —
@@ -13642,6 +13706,8 @@ function startContinuationRun(
 
   const newRunId = randomUUID();
   const now = Date.now();
+  // A continuation of a task an agent host serves belongs to that host (T60 removes this switch).
+  const sdkHostId = sdkDriverEnabled() ? sdkHostIdOfTask(taskId) : null;
   openingContinuationRuns.set(taskId, newRunId);
   const onChunk = makeChunkHandler(newRunId, taskId, "claude-code", known.mode);
   // The run row and the column flip are the first entry on the run's queue,
@@ -13668,7 +13734,7 @@ function startContinuationRun(
         startedAt: now,
         endedAt: null,
         exitCode: null,
-        tmuxSession: sessionNameFor(taskId),
+        tmuxSession: sdkHostId ? null : sessionNameFor(taskId),
         // Keeps its pre-stamp (T7/P-3): see the sibling insert above (a real, recorded
         // session id; a legacy one heals in `spawnAgent`).
         claudeSessionId: inheritedSessionId,
@@ -13679,6 +13745,7 @@ function startContinuationRun(
         antigravitySessionId: null,
         origin: "continuation",
       }]);
+      if (sdkHostId) await runs.setHostId(newRunId, sdkHostId);
       return { prevColumn };
     },
     (outcome) => {
@@ -13743,9 +13810,10 @@ async function spawnResumedSession(
   task: Task,
   taskId: string,
   line: string,
+  messageId?: string,
 ): Promise<{ runId: string; pending?: true }> {
   try {
-    return await spawnResumedSessionInner(task, taskId, line);
+    return await spawnResumedSessionInner(task, taskId, line, messageId);
   } catch (err) {
     // A synchronous throw anywhere before the continuation was created
     // (below) means no continuation exists to release the claim in its own
@@ -13765,13 +13833,15 @@ async function spawnResumedSessionInner(
   task: Task,
   taskId: string,
   line: string,
+  messageId?: string,
 ): Promise<{ runId: string; pending?: true }> {
   const priorSessionId = await lastSessionIdForTask(task, "claude_session_id");
   const cwd = task.worktreePath ?? task.workdir;
 
   const newRunId = randomUUID();
   const now = Date.now();
-  await runs.insert({
+  const prevColumn: ColumnId = task.column;
+  const resumedRun: Run = {
     id: newRunId,
     taskId,
     agent: task.agent,
@@ -13779,7 +13849,7 @@ async function spawnResumedSessionInner(
     startedAt: now,
     endedAt: null,
     exitCode: null,
-    tmuxSession: sessionNameFor(taskId),
+    tmuxSession: messageId ? null : sessionNameFor(taskId),
     // Keeps its pre-stamp (T7/P-3): `priorSessionId` was recorded only once its file
     // existed. If it names none (a row an older build stamped before the file),
     // `spawnAgent` starts fresh under the same id and `onSessionFileReady` re-stamps.
@@ -13789,9 +13859,18 @@ async function spawnResumedSessionInner(
     geminiSessionId: null,
     fxSessionId: null,
     antigravitySessionId: null,
-  });
-  const prevColumn: ColumnId = task.column;
-  await tasks.update(taskId, { column: "running", runId: newRunId });
+  };
+  if (messageId) {
+    // An agent host (T60 removes this switch): the run row and the message's move to `sending` are one write (P20).
+    const started = await startRunForMessage(messageId, { taskId, taskPatch: { column: "running", runId: newRunId }, run: resumedRun });
+    if (!started.started) {
+      await releaseStartingClaim(taskId);
+      return { runId: task.runId ?? "" };
+    }
+  } else {
+    await runs.insert(resumedRun);
+    await tasks.update(taskId, { column: "running", runId: newRunId });
+  }
   adoptPendingTaskCancel(taskId, newRunId);
   if (prevColumn !== "running") {
     await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
@@ -13828,6 +13907,7 @@ async function spawnResumedSessionInner(
         runId: newRunId,
         harness,
         prompt: line,
+        ...(messageId ? { messageId } : {}),
         cwd,
         onChunk,
         onSessionId: (sessionId) => queueRunPatch(newRunId, { claudeSessionId: sessionId }),
@@ -15609,6 +15689,8 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     // block `git worktree remove`, so both kills must land before it.
     await killTerminalsForTask(taskId);
     cancelPostTurnHibernate(taskId);
+    // An agent host (T60 removes this switch): ended and confirmed before the worktree goes; its files go with the task (P18).
+    if (sdkDriverEnabled()) await stopSdkTask(taskId, { withTask: true });
     if (deleteKind === "claude-code") await dropSession(taskId);
     else if (deleteKind === "codex") await dropCodexSession(taskId);
     else if (deleteKind === "cursor") await dropCursorSession(taskId);
@@ -16613,3 +16695,325 @@ export const __testing = {
    *  `sendClaudeTurn` (and, if a teardown is registered, is waiting on it). */
   claudeSendAdmittedForTest: (taskId: string): boolean => claudeSendsInFlight.has(taskId),
 };
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Claude on an agent host (docs/plans/agent-host-claude-sdk.md; T60 removes the switch that reaches this)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Ends a task's host before anything else of the session is torn down, then the terminal's own drop (a task with
+ * no terminal session has nothing for it to do). T60 removes this switch.
+ */
+async function dropSession(taskId: string, opts?: { skipIfAttached?: boolean }): Promise<boolean> {
+  if (!opts?.skipIfAttached && sdkDriverEnabled()) await stopSdkTask(taskId, { withTask: false });
+  return dropTmuxSession(taskId, opts);
+}
+
+/** Hooks a later task wires: the folder-trust card for a run whose host waits for the user's answer (§3.3 row 2). */
+export const sdkBootHooks: { onAwaitingTrust: (info: { taskId: string; runId: string; hostId: string }) => void } = {
+  onAwaitingTrust: () => {},
+};
+
+setSdkDriverHooks({
+  openingContinuationRunId: (taskId) => openingContinuationRuns.get(taskId) ?? null,
+  resendUnread: async (taskId, runId, messageId) => {
+    const task = await tasks.get(taskId);
+    const message = await queuedInputs.get(messageId);
+    if (!task || !message) return false;
+    return relaunchSdkRun(task, runId, message.id, message.expanded);
+  },
+});
+
+/** Whether an agent host serves this task: the one a session names, or the one its latest run was started on. */
+async function isHostTask(taskId: string): Promise<boolean> {
+  if (hasSdkSession(taskId)) return true;
+  const latest = (await runs.latestForTask(taskId)) as (Run & { hostId?: string | null }) | null;
+  return latest != null && (latest.hostId ?? null) !== null;
+}
+
+/**
+ * The first prompt of a Claude task on a host (P20): it is saved before anything is launched, and the run row and the
+ * message's move to `sending` are one write. A launch message a crash left `queued` (saved, run never written) is
+ * the one that starts: the same id, once.
+ */
+async function sdkStartRunForPrompt(
+  task: Task,
+  harnessId: string,
+  expanded: string,
+  write: RunStartWrite,
+): Promise<{ prev: ColumnId | null; messageId: string }> {
+  const waiting = (await listForTask(task.id)).find((m) => m.source === "launch" && m.state === "queued" && m.raw === task.prompt);
+  const row = waiting ?? await enqueueMessage({ taskId: task.id, harnessId, source: "launch", raw: task.prompt, expanded });
+  if (!row) throw new Error("the task no longer exists");
+  const started = await startRunForMessage(row.id, write);
+  if (!started.started) throw new Error(`the first message could not start a run (${started.reason})`);
+  return { prev: started.prev, messageId: row.id };
+}
+
+/**
+ * Start a run that already has its row (boot row 6, rule 7, a run whose host vanished) through a new host with the
+ * same message id. The message's launch count is stored before the launch; a second failure is not retried.
+ */
+async function relaunchSdkRun(task: Task, runId: string, messageId: string, text: string): Promise<boolean> {
+  const taskId = task.id;
+  const harness = await resolveHarness(task.agent);
+  if (!harness) return false;
+  const sent = await queuedInputs.markSending(messageId, runId);
+  if (!sent || sent.attempts > 2) return false;
+  const onChunk = makeChunkHandler(runId, taskId, harness.kind, task.mode);
+  onChunk("status", "the agent host ended before it read the message — starting it again");
+  const priorSessionId = await lastSessionIdForTask(task, "claude_session_id");
+  const { agent } = await spawnAgentOrFail({
+    taskId,
+    runId,
+    harness,
+    prompt: text,
+    messageId,
+    cwd: task.worktreePath ?? task.workdir,
+    onChunk,
+    onSessionId: (sessionId) => queueRunPatch(runId, { claudeSessionId: sessionId }),
+    opts: {
+      mode: task.mode,
+      model: task.model ?? DEFAULT_MODEL[harness.kind],
+      effort: task.effort,
+      speed: task.speed,
+      maxMode: task.maxMode,
+      resumeSessionId: priorSessionId,
+    },
+  });
+  if (!agent) return true; // spawnAgentOrFail already failed the run
+  registerActiveRun(runId, taskId, task, agent);
+  attachDoneHandler(runId, taskId, agent);
+  return true;
+}
+
+/**
+ * A follow-up on a task an agent host serves (§3.2, §3.4). The message is saved first. Working: it folds into the
+ * run (the host passes it to Claude, which reads it at its next step). Idle with the host alive: a new run on the
+ * same host. Host ended (idle, stopped): a new host resumes the conversation.
+ */
+async function sendSdkTurn(
+  taskId: string,
+  line: string,
+  rawLine: string | undefined,
+  onlyIfIdle: boolean,
+  verbatim: boolean,
+): Promise<ClaudeTurnResult | null> {
+  void verbatim;
+  const snap = await readTaskSnapshot(taskId);
+  const task = snap.task;
+  if (!task) return null;
+  const refusal = claudeSendRefusal(task, onlyIfIdle);
+  if (refusal) return refusal;
+  const workingRunId = openSdkRunOf(taskId);
+  if (onlyIfIdle && (workingRunId !== null || anyRunOfTaskLiveFrom(taskId, snap))) {
+    return { runId: task.runId ?? "", delivered: false, busy: true };
+  }
+  const harness = await resolveHarness(task.agent);
+  const row = await enqueueMessage({ taskId, harnessId: harness?.id ?? null, source: "turn", raw: rawLine ?? line, expanded: line });
+  if (!row) return { runId: task.runId ?? "", delivered: false, withheld: false, reason: "the task no longer exists" };
+
+  // Working: fold. The messages waiting go to the host in queue order, ours last.
+  const foldRunId = openSdkRunOf(taskId);
+  if (foldRunId !== null) {
+    for (;;) {
+      const next = await claimForRun(taskId, foldRunId, { sources: ["turn"] });
+      if (!next) break;
+      try {
+        const folded = await foldIntoSdkRun(taskId, { msg: next.id, text: next.expanded });
+        if (!folded) throw new Error("the run ended");
+      } catch (err) {
+        await requeue(next.id, { front: true }).catch(() => undefined);
+        return { runId: foldRunId, delivered: false, withheld: false, reason: `the agent host did not take the message: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      if (next.id === row.id) break;
+    }
+    await saveAndEmit({ runId: foldRunId, taskId, stream: "user", data: normalizeUserText(line) });
+    return { runId: foldRunId, delivered: true };
+  }
+
+  if (startingTaskIds.has(taskId)) {
+    await requeue(row.id).catch(() => undefined);
+    return { runId: task.runId ?? "", delivered: false, withheld: false, reason: "another message is already starting a new turn for this task — try again in a moment" };
+  }
+  startingTaskIds.add(taskId);
+
+  // Idle, host alive: a new run on the same host.
+  if (liveSdkSession(taskId)) {
+    try {
+      const newRunId = randomUUID();
+      const now = Date.now();
+      const inherited = await lastSessionIdForTask(task, "claude_session_id");
+      const started = await startRunForMessage(row.id, {
+        taskId,
+        taskPatch: { column: "running", runId: newRunId },
+        run: {
+          id: newRunId,
+          taskId,
+          agent: task.agent,
+          status: "running",
+          startedAt: now,
+          endedAt: null,
+          exitCode: null,
+          tmuxSession: null,
+          claudeSessionId: inherited,
+          codexSessionId: null,
+          cursorSessionId: null,
+          geminiSessionId: null,
+          fxSessionId: null,
+          antigravitySessionId: null,
+        },
+      });
+      if (!started.started) return { runId: task.runId ?? "", delivered: false, withheld: false, reason: `the message could not start a run (${started.reason})` };
+      adoptPendingTaskCancel(taskId, newRunId);
+      if (task.column !== "running") {
+        await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: task.column, ts: now });
+      }
+      const kind: AgentKind = harness?.kind ?? "claude-code";
+      const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
+      onChunk("user", normalizeUserText(line));
+      const live = startRunOnLiveHost(taskId, { runId: newRunId, msg: row.id, text: line, onChunk });
+      if (!live) {
+        // The host went away in between: the same run starts through a new host.
+        await relaunchSdkRun(task, newRunId, row.id, line);
+        return { runId: newRunId, delivered: true };
+      }
+      await runs.setHostId(newRunId, live.hostId);
+      registerActiveRun(newRunId, taskId, task, live.agent);
+      attachDoneHandler(newRunId, taskId, live.agent);
+      try {
+        await live.deliver();
+      } catch (err) {
+        console.warn(`[agetor] the agent host did not take the message of run ${newRunId}:`, err);
+      }
+      return { runId: newRunId, delivered: true };
+    } finally {
+      await releaseStartingClaim(taskId);
+    }
+  }
+
+  // The host ended: a new host resumes the conversation. `spawnResumedSession` releases the claim.
+  const { runId, pending } = await spawnResumedSession(task, taskId, line, row.id);
+  return { runId, delivered: true, ...(pending ? { pending: true as const } : {}) };
+}
+
+/** §3.3 row 8: the host is dead and its log has no end for the run: orphaned, the card to Ready. */
+function orphanSdkRun(row: { id: string; task_id: string }, prevColumn: ColumnId | null): void {
+  active.delete(row.id);
+  void (async () => {
+    const now = Date.now();
+    await op("orchestrator.orphanRuns", [[{ id: row.id, task_id: row.task_id, copilot: false }], now]);
+    await emitGlobal({ kind: "run-status", taskId: row.task_id, runId: row.id, status: "orphaned", ts: now });
+    if (prevColumn === "running") await emitGlobal({ kind: "column", taskId: row.task_id, runId: null, column: "ready", prev: prevColumn, ts: now });
+    await moveToTray(row.task_id, { hostMayRead: false });
+  })().catch((err: unknown) => console.warn(`[agetor] orphaning run ${row.id} failed:`, err));
+}
+
+type StaleRunRow = Awaited<ReturnType<typeof runningRunRows>>[number];
+function runningRunRows(): Promise<Array<{ id: string; task_id: string; tmux_session: string | null; claude_session_id: string | null; agent: string; started_at: number }>> {
+  return op("orchestrator.runningRuns", []);
+}
+
+/**
+ * §3.3, first pass, for a `running` run whose row names a host (or, with the switch on, a run with neither a host nor
+ * a terminal session). Returns whether the run is handled (registered, or restarted); false means orphan it.
+ */
+async function bootSdkRun(
+  row: StaleRunRow,
+  hostId: string | null,
+  awaitingTrust: boolean,
+  task: Task | null,
+  orphan: (row: StaleRunRow) => void,
+): Promise<boolean> {
+  if (!task) return false;
+  const harness = await resolveHarness(task.agent);
+  if (!harness || harness.kind !== "claude-code") return false;
+  const sent = (await queuedInputs.listByState(["sending"])).filter((m) => m.taskId === row.task_id && m.echoedRunId === row.id);
+  const first = sent.find((m) => m.source === "launch") ?? sent[0] ?? null;
+  const restart = async (): Promise<boolean> => {
+    // Row 6: nothing logged for the message. Start the same run once with the same message.
+    if (!first || first.attempts >= 2) return false;
+    return relaunchSdkRun(task, row.id, first.id, first.expanded);
+  };
+  if (hostId === null) {
+    // The core ended between the run's write and the host's id being recorded: a host this run started, if any, is
+    // adopted by its state file; otherwise the run starts again.
+    for (const h of await listHosts(dataDir)) {
+      const st = readHostState(dataDir, h.id);
+      if (st.kind === "ok" && st.state.mode === "claude-sdk" && st.state.runId === row.id) {
+        hostId = h.id;
+        await runs.setHostId(row.id, h.id);
+        break;
+      }
+    }
+    if (hostId === null) return sdkDriverEnabled() ? await restart() : false;
+  }
+  const cwd = task.worktreePath ?? task.workdir;
+  const onChunk = makeChunkHandler(row.id, row.task_id, "claude-code", task.mode);
+  const attached = await attachSdkRun({
+    taskId: row.task_id,
+    runId: row.id,
+    hostId,
+    cwd,
+    sessionId: row.claude_session_id ?? "",
+    readConfigDir: claudeConfigDirFor(harness),
+    onChunk,
+    onSessionId: (sessionId) => queueRunPatch(row.id, { claudeSessionId: sessionId }),
+    msgIds: sent.map((m) => m.id),
+    onOrphan: () => orphan(row),
+  });
+  if (attached.kind === "never-started") {
+    await endHostLeftovers(dataDir, hostId).catch(() => undefined);
+    await cleanupHostFiles(dataDir, hostId, { allRunsSettled: true }).catch(() => undefined);
+    return await restart();
+  }
+  if (awaitingTrust) sdkBootHooks.onAwaitingTrust({ taskId: row.task_id, runId: row.id, hostId });
+  // Registered in `active` BEFORE the replay starts (attachDoneHandler begins it), so a settle finds its run.
+  registerActiveRun(row.id, row.task_id, task, attached.agent);
+  attachDoneHandler(row.id, row.task_id, attached.agent);
+  onChunk("status", attached.liveness.kind === "dead" ? "reading what the agent host logged while agetor was away" : "reconnected to the agent host after agetor restart");
+  return true;
+}
+
+/**
+ * §3.3, second pass: every host file no `running` run claimed. A Claude task's host is replayed (the turns after the
+ * last settled run open continuation runs, settled in order) and, when alive, stays connected; a stray file, or a
+ * host whose task is gone, is ended and deleted. Other host kinds are theirs to reconcile.
+ */
+async function reconcileSdkHostFiles(claimed: ReadonlySet<string>): Promise<void> {
+  for (const h of await listHosts(dataDir).catch(() => [])) {
+    if (claimed.has(h.id)) continue;
+    try {
+      const st = readHostState(dataDir, h.id);
+      if (st.kind !== "ok") {
+        // A log with no state file and no launch file, of a host that is dead: a stray (F25).
+        if (!h.hasState && !h.hasLaunch && h.hasLog && (await hostLiveness(dataDir, h.id)).kind === "dead") {
+          await cleanupHostFiles(dataDir, h.id, { allRunsSettled: true, withTask: true });
+        }
+        continue;
+      }
+      if (st.state.mode !== "claude-sdk") continue;
+      const task = st.state.taskId ? await tasks.get(st.state.taskId) : null;
+      if (!task || task.archivedAt != null) {
+        await stopHost(dataDir, h.id, { force: true }).catch(() => undefined);
+        await cleanupHostFiles(dataDir, h.id, { allRunsSettled: true, withTask: true });
+        continue;
+      }
+      const harness = await resolveHarness(task.agent);
+      if (!harness || harness.kind !== "claude-code") continue;
+      const last = (await runs.latestForTask(task.id)) as (Run & { hostId?: string | null }) | null;
+      registeredRunTasks.set(task.id, { agent: task.agent, mode: task.mode });
+      const idle = await attachIdleSdkHost({
+        taskId: task.id,
+        hostId: h.id,
+        cwd: task.worktreePath ?? task.workdir,
+        sessionId: last?.claudeSessionId ?? "",
+        readConfigDir: claudeConfigDirFor(harness),
+      });
+      idle.begin();
+    } catch (err) {
+      console.warn(`[agetor] reconciling agent host ${h.id} failed:`, err);
+    }
+  }
+}

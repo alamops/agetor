@@ -116,9 +116,11 @@ export interface AskQuestionsRequest {
    * instead of sending keys. `"opencode"` is an OpenCode v2 form: the answer
    * route resolves the driver's awaiter and the driver replies to the server.
    * `"antigravity"` is an `agy` ACP elicitation form: the same shape, answered
-   * back to the driver's awaiter as the elicitation reply.
+   * back to the driver's awaiter as the elicitation reply. `"claude-host"` is an
+   * `AskUserQuestion` an agent host holds open (`claude-sdk-driver.ts`): the answer
+   * route sends an `answer` command to the host.
    */
-  source?: "scraper" | "cursor" | "opencode" | "antigravity";
+  source?: "scraper" | "cursor" | "opencode" | "antigravity" | "claude-host";
   /** Cursor tool title (`args.title`). Omitted when the call set none. */
   title?: string;
   /** Raw Cursor tool-call id. Stored for the row key; never a URL segment. */
@@ -691,8 +693,16 @@ export function registerScrapedAskQuestions(args: {
   runId: string;
   questions: AskQuestion[];
   fingerprint: string;
+  /** A card an agent host holds open (`claude-sdk-driver.ts`): its id comes from
+   *  the host's request id, so a restart re-creates the same card, and a second
+   *  register of a card that is already here returns it. */
+  hostCard?: { id: string };
 }): AskQuestionsRequest {
-  const id = randomUUID();
+  if (args.hostCard) {
+    const existing = askQuestions.get(args.hostCard.id);
+    if (existing) return existing.req;
+  }
+  const id = args.hostCard?.id ?? randomUUID();
   const req: AskQuestionsRequest = {
     kind: "ask_questions",
     id,
@@ -701,7 +711,7 @@ export function registerScrapedAskQuestions(args: {
     ...pipelineParentFor(args.taskId, id),
     questions: args.questions,
     createdAt: Date.now(),
-    source: "scraper",
+    source: args.hostCard ? "claude-host" : "scraper",
     fingerprint: args.fingerprint,
   };
   // No awaiter — the answer is driven via send-keys, not a promise resolve.
@@ -933,7 +943,15 @@ export function registerTmuxPrompt(args: {
   held?: boolean;
   /** See `TmuxPromptRequest.identity`. */
   identity?: string;
+  /** A card an agent host holds open (`claude-sdk-driver.ts`): `id` comes from the
+   *  host's request id, so a restart re-creates the same card; a second register
+   *  of a card that is already here returns it. */
+  hostCard?: { id: string };
 }): { id: string; req: TmuxPromptRequest; answer: Promise<TmuxPromptAnswer> } {
+  if (args.hostCard) {
+    const existing = tmuxPrompts.get(args.hostCard.id);
+    if (existing) return { id: existing.req.id, req: existing.req, answer: new Promise<TmuxPromptAnswer>(() => {}) };
+  }
   // A non-choice card has nothing to pick from and nothing to hand to the
   // unparsable "answer it in the terminal" branch; mixing them would let the
   // route's closed allow-list disagree with what the card renders.
@@ -965,7 +983,7 @@ export function registerTmuxPrompt(args: {
       `registerTmuxPrompt: confirmKey '${args.confirmKey}' must be a single printable ASCII letter`,
     );
   }
-  const id = randomUUID();
+  const id = args.hostCard?.id ?? randomUUID();
   const req: TmuxPromptRequest = {
     kind: "tmux_prompt",
     id,
