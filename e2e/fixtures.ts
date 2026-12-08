@@ -6,6 +6,7 @@ import {
   createWriteStream,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   writeFileSync,
 } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -13,6 +14,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { test as base } from "@playwright/test";
+import { describeLeaks, sweepHostsUnder, type SweepResult } from "../src/test-host-sweep.ts";
 import { E2E_BASE_URL, E2E_VITE_PORT, assertBrowserSafePort, e2eIntEnv } from "../playwright.config";
 
 export { expect } from "@playwright/test";
@@ -58,6 +60,24 @@ export interface E2EBackend {
    *  import-export.md). Not created up front — the server creates it on the
    *  first save, exactly like a missing `~/Downloads`. */
   downloadsDir: string;
+  /**
+   * Ends this backend's core process and waits until it is gone. `SIGTERM` (the default) is a clean quit with a
+   * SIGKILL fallback; `SIGKILL` is exactly that signal and nothing else: the core dies mid-flight, the agent
+   * hosts and the agents they hold keep running (docs/plans/agent-host-claude-sdk.md T31). The data dir, port and
+   * token stay reserved for `start()`.
+   */
+  stop: (signal?: "SIGTERM" | "SIGKILL") => Promise<void>;
+  /** Starts a new core on the SAME data dir, port and token and waits for `/health`. Throws when one is running. */
+  start: () => Promise<void>;
+  /** The pid of the running core, or undefined when it is stopped. */
+  corePid: () => number | undefined;
+  /**
+   * Ends every agent host and agent process of this data dir and returns what was still running (`leaked`: after a
+   * 2 s grace for processes that were already leaving). The teardown does the same after the test and FAILS the run
+   * when it finds anything, so a spec that starts a host stops it (delete the task) before it ends; a spec that
+   * leaks one on purpose calls this to prove the check and to clean up what it started.
+   */
+  endHosts: () => Promise<SweepResult>;
 }
 
 const REPO_ROOT = path.resolve(fileURLToPath(new URL(".", import.meta.url)), "..");
@@ -435,6 +455,59 @@ async function formatLogTails(logFile: string, daemonLogFile: string): Promise<s
   );
 }
 
+/**
+ * The environment of a backend whose Claude tasks run through a REAL agent host on the T24 `claude` stub
+ * (`backendEnv: { AGETOR_E2E_AGENT_HOST: "1" }`, docs/plans/agent-host-claude-sdk.md T30/T31): the SDK driver
+ * (`AGETOR_CLAUDE_DRIVER=sdk`, refused for ~/.agetor), the stub as `claude`, and account folders inside the data
+ * dir so HOME, CLAUDE_CONFIG_DIR and CODEX_HOME never reach the machine's own. The host's short clocks (its own
+ * test seams, honoured because the backend sets AGETOR_E2E_HARNESS_SEAMS) keep a stop quick. The sockets live in
+ * a short folder of their own (a unix socket path is at most ~100 bytes and the data dir is long); the caller
+ * removes it at teardown.
+ */
+function writeAgentHostEnv(dataDir: string): { env: Record<string, string>; socketBase: string } {
+  const home = path.join(dataDir, "home");
+  const claudeConfig = path.join(dataDir, "claude-config");
+  const codexHome = path.join(dataDir, "codex-home");
+  for (const d of [home, claudeConfig, codexHome]) mkdirSync(d, { recursive: true });
+  // An account that has been used: the login pre-flight reads `.claude.json`.
+  writeFileSync(path.join(claudeConfig, ".claude.json"), "{}");
+  const stub = path.join(REPO_ROOT, "src", "bun", "fixtures", "claude", "claude-stub.ts");
+  chmodSync(stub, 0o755);
+  const socketBase = mkdtempSync(path.join("/tmp", "ahe-"));
+  return {
+    socketBase,
+    env: {
+      AGETOR_CLAUDE_DRIVER: "sdk",
+      AGETOR_CLAUDE_BIN: stub,
+      AGETOR_CLAUDE_ARGS: "",
+      HOME: home,
+      CLAUDE_CONFIG_DIR: claudeConfig,
+      CODEX_HOME: codexHome,
+      CLAUDE_STUB_LOG: path.join(dataDir, "claude-stub.log"),
+      CLAUDE_STUB_STEP_MS: "60",
+      AGETOR_HOST_TMP_BASE: socketBase,
+      AGETOR_HOST_STATE_CHECK_MS: "600000",
+      AGETOR_HOST_TERM_WAIT_MS: "500",
+      AGETOR_HOST_PIPE_DRAIN_MS: "500",
+      AGETOR_HOST_EXIT_FLUSH_MS: "500",
+    },
+  };
+}
+
+/** Resolves once nothing answers on this backend's port (a killed core's socket is released), or after 10 s. */
+async function waitPortFree(apiBase: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      await fetch(`${apiBase}/health`, { signal: AbortSignal.timeout(PREFLIGHT_TIMEOUT_MS) });
+    } catch {
+      return;
+    }
+    if (Date.now() > deadline) return;
+    await new Promise((resolve) => setTimeout(resolve, HEALTH_POLL_INTERVAL_MS));
+  }
+}
+
 /** Pre-flight guard against adopting a stale/foreign backend: `/health` is
  *  unauthenticated, so if anything is already listening on this worker's
  *  port (an orphaned headless.ts from a prior interrupted run, most likely)
@@ -562,222 +635,268 @@ async function provisionBackend(
   // Save to Downloads target for the bundle export (see `downloadsDir`).
   const downloadsDir = path.join(dataDir, "fake-downloads");
 
-  const logStream: WriteStream = createWriteStream(logFile);
+  // Host mode (`AGETOR_E2E_AGENT_HOST=1` in `backendEnv`): Claude runs through a real agent host on the T24
+  // `claude` stub (docs/plans/agent-host-claude-sdk.md T30/T31) instead of the in-process fake driver. The
+  // account folders live inside the data dir so nothing reaches the machine's real ~/.claude or ~/.codex.
+  const hostMode = extraEnv.AGETOR_E2E_AGENT_HOST === "1";
+  const hostSetup = hostMode ? writeAgentHostEnv(dataDir) : null;
+  const hostModeEnv = hostSetup?.env ?? {};
+  const socketBase = hostSetup?.socketBase ?? null;
+
+  const coreEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    AGETOR_DATA_DIR: dataDir,
+    AGETOR_API_PORT: String(apiPort),
+    AGETOR_API_TOKEN: apiToken,
+    // Lets the webview served from an overridden Vite port
+    // (`AGETOR_E2E_VITE_PORT`) through the backend's CORS allow-list.
+    AGETOR_DEV_ORIGIN_PORT: String(E2E_VITE_PORT),
+    // 10 min, not disabled (0): the idle-shutdown loop in headless.ts
+    // only fires once there's been no running run AND no attached
+    // client for the whole timeout, so it can't trip during an active
+    // suite. What it buys us: if this fixture's own teardown ever
+    // fails to kill the child (crash, bug), the backend self-reaps
+    // instead of squatting on its port forever.
+    AGETOR_DAEMON_IDLE_MS: "600000",
+    // The headless core would otherwise post real macOS notifications
+    // through the installed app's helper for every fake-driver event.
+    AGETOR_HEADLESS_NOTIFICATIONS: "0",
+    // Same fake-driver combo orchestrator.test.ts uses: with
+    // AGETOR_CLAUDE_DRIVER=fake, spawnAgent's claude-code branch
+    // returns an in-process fake agent instead of shelling out to
+    // tmux. checkHarness (the start-task pre-flight) is a separate
+    // code path that doesn't know about the driver override — it
+    // still resolves a claude-shaped binary AND a tmux binary
+    // regardless — so AGETOR_CLAUDE_BIN/AGETOR_TMUX_BIN point both at
+    // `/bin/echo` (always present) purely to satisfy that probe;
+    // AGETOR_CLAUDE_ARGS is cleared so buildCommand's argv (recorded
+    // by the fake but never executed) isn't polluted by an inherited
+    // shell override. Required by quote.spec.ts; inert for the other
+    // specs, which never start a run.
+    AGETOR_CLAUDE_DRIVER: "fake",
+    AGETOR_CLAUDE_BIN: extraEnv.AGETOR_E2E_CLAUDE_STUB === "1" ? claudeStubBinPath : "/bin/echo",
+    AGETOR_TMUX_BIN: "/bin/echo",
+    AGETOR_CLAUDE_ARGS: "",
+    // fx routes through the in-process fake driver (spawnAgent's fx
+    // branch) exactly like claude-code above, and e2e/fx-interactions
+    // .spec.ts exercises it — this is not inert. Unlike claude, whose
+    // start-task pre-flight is satisfied by a binary-shaped `/bin/echo`,
+    // fx's `checkHarness` (agent-status.ts) dual-probes `--version` AND
+    // `--help`, requiring "coding agent" in the `--help` output to
+    // disambiguate Vercel's fx from an unrelated npm JSON-viewer CLI of
+    // the same name — that probe runs regardless of the driver override,
+    // so `AGETOR_FX_BIN` points at the stub script written into this
+    // backend's own `dataDir` above (mirrors
+    // `src/bun/orchestrator-fx.test.ts`'s) instead of `/bin/echo`. Note:
+    // codex/gemini have no equivalent fake-driver wiring in this fixture —
+    // no spec here starts a run on either of them.
+    AGETOR_FX_DRIVER: "fake",
+    AGETOR_FX_BIN: fxStubBinPath,
+    // cursor routes through its in-process fake driver too
+    // (e2e/cursor-stream.spec.ts starts cursor runs). Its start-task
+    // pre-flight only needs a binary that answers `--version`, so
+    // `/bin/echo` works like claude's above — and it also makes model
+    // discovery (`cursor-agent --list-models`) deterministic: echo prints
+    // the flag back, which `parseCursorModels` rejects, so the picker shows
+    // the curated list whether or not a real cursor-agent is installed on
+    // the machine running the suite.
+    AGETOR_CURSOR_DRIVER: "fake",
+    AGETOR_CURSOR_BIN: "/bin/echo",
+    AGETOR_CURSOR_ARGS: "",
+    // OpenCode turns run through its in-process fake driver (canned v2
+    // NDJSON fed through the real mapper, src/bun/agents.ts D-18); the
+    // stub answers every CLI call the backend still makes itself — see
+    // writeOpencodeStubBin. The built-in row ships disabled; specs that
+    // need it enable it over the API.
+    AGETOR_OPENCODE_DRIVER: "fake",
+    AGETOR_OPENCODE_BIN: opencodeStubBinPath,
+    AGETOR_OPENCODE_ARGS: "",
+    // Auto-enable (src/bun/harness-auto-enable.ts, D-14) would turn on
+    // every built-in harness whose binary answers `--version` — cursor,
+    // fx and opencode through the stubs above, plus a codex or gemini the
+    // machine happens to have installed — the moment a backend boots,
+    // under every spec. Off by default; e2e/harness-auto-enable.spec.ts turns it on
+    // through `backendEnv`.
+    AGETOR_HARNESS_AUTO_ENABLE: "0",
+    // Harness-stack e2e seams. `AGETOR_E2E_HARNESS_SEAMS=1` is the explicit
+    // opt-in that lets the backend honor `AGETOR_HARNESS_RETRY_MIN_MS`
+    // (src/bun/harness-failover.ts `retryMinMs`), which shortens the
+    // all-exhausted retry floor from 10 s so the countdown, Run now and
+    // retry-running specs finish in about a second. Neither is set in any
+    // production launch.
+    AGETOR_E2E_HARNESS_SEAMS: "1",
+    AGETOR_HARNESS_RETRY_MIN_MS: "500",
+    // Codex turns run through the in-process fake driver. The driver is
+    // inert until a codex harness runs a turn. The BIN is opt-in (a spec
+    // passes `AGETOR_E2E_CODEX_STUB=1` in `backendEnv`) because pointing it
+    // at a real binary makes the seeded Codex row "installed" and would
+    // change what every other spec sees in its pickers.
+    AGETOR_CODEX_DRIVER: "fake",
+    AGETOR_CODEX_ARGS: "",
+    ...(extraEnv.AGETOR_E2E_CODEX_STUB === "1" ? { AGETOR_CODEX_BIN: "/bin/echo" } : {}),
+    // GitHub Copilot routes through its in-process fake driver for every
+    // worker (`src/bun/copilot-fake.ts`, e2e/copilot-harness.spec.ts). Copilot
+    // is seeded enabled, so unlike fx the BIN is opt-in: it points at the
+    // stub script written into this backend's own `dataDir` (see
+    // `writeCopilotStubBin`) ONLY when the backend's `backendEnv` carries
+    // `AGETOR_E2E_COPILOT_STUB=1`; otherwise it points at a path inside this
+    // backend's `dataDir` that never exists, so every other spec sees Copilot
+    // as not installed (and runs no model discovery) whether or not a real
+    // GitHub Copilot CLI is on the machine's PATH. Antigravity, also seeded
+    // enabled, gets the same pin.
+    AGETOR_COPILOT_DRIVER: "fake",
+    AGETOR_COPILOT_BIN: extraEnv.AGETOR_E2E_COPILOT_STUB === "1" ? copilotStubBinPath : missingCopilotBinPath,
+    AGETOR_ANTIGRAVITY_BIN:
+      extraEnv.AGETOR_E2E_ANTIGRAVITY_STUB === "1" ? antigravityStubBinPath : missingAntigravityBinPath,
+    // Test seam for the fx auto-resume engine (`docs/plans/fx-recovery-
+    // follow-ups.md` §3, `orchestrator.ts`'s `fxAutoResumePrefs`) — shrinks
+    // the auto-resume delay from the 120s default down to 2s so
+    // `e2e/fx-recovery.spec.ts` can observe a scheduled/cancelled/fired
+    // auto-resume within a normal test timeout instead of waiting out the
+    // production default. Read once per schedule/re-arm, so it applies to
+    // every fx task this worker's backend ever runs, not just one spec's
+    // tasks — no other spec file in this fixture starts an fx run.
+    // 6s rather than the 2s it once was: the spec has to see the countdown
+    // and click Cancel inside this window, and a loaded machine (load ~40)
+    // spent most of 2s on the panel's poll round-trips alone.
+    AGETOR_FX_AUTO_RESUME_DELAY_MS: String(E2E_FX_AUTO_RESUME_DELAY_MS),
+    // Test seam for the fake fx storm (`src/bun/agents.ts`,
+    // `fakeFxRecoveryPauseMs`): pause at 6s instead of 1.5s, so the live
+    // "retrying" notice `e2e/fx-recovery.spec.ts` asserts stays up long
+    // enough to be seen under load. Only that spec runs the storm.
+    AGETOR_FAKE_FX_RECOVERY_PAUSE_MS: String(E2E_FX_STORM_PAUSE_MS),
+    // Test seam for the fake fx driver's recovery scenario (`src/bun/
+    // agents.ts`'s `FAKE_FX_RECOVERY_URL_PROMPT_MARKER` doc comment) —
+    // process-wide equivalent of the per-task prompt marker, so every
+    // `active`/`paused` recovery message this worker's fake fx driver
+    // emits carries a fake Gateway URL suffix
+    // (" · upgrade at https://example.invalid/upgrade"), letting
+    // `e2e/fx-recovery.spec.ts` exercise the notice's clickable-link
+    // rendering without a real Gateway URL. Off (unset) would leave every
+    // such message byte-identical to before this constant existed — on
+    // is what this spec's tests are written against.
+    AGETOR_FAKE_FX_RECOVERY_URL: "1",
+    // Points every GitHub REST/GraphQL call this backend makes at a local
+    // stub server instead of the real api.github.com (see
+    // src/bun/github.ts's `GITHUB_API_BASE` seam and e2e/github-stub.ts).
+    // Specs that never open the Git dialog never hit this — it's inert
+    // until something calls startGitHubStub(backend.githubStubPort, ...).
+    AGETOR_GITHUB_API_BASE: `http://127.0.0.1:${githubStubPort}`,
+    // Test seam for `/refs/pick` (src/bun/server.ts) — see fakePickDir
+    // above. Never set in production launches.
+    AGETOR_FAKE_PICK_REFS_DIR: fakePickDir,
+    // Test seam for the bundle export's Save to Downloads — see
+    // downloadsDir above. Never set in production launches.
+    AGETOR_DOWNLOADS_DIR: downloadsDir,
+    // So `githubToken()` resolves this literal token from env and never
+    // shells out to `gh auth token` on the dev machine (which could hang,
+    // fail, or leak a real token into a test run).
+    GITHUB_TOKEN: "e2e-github-token",
+    // Spec-supplied overrides/additions (see `extraEnv`'s doc above) —
+    // spread last so they can override any of the defaults above too.
+    ...extraEnv,
+    ...hostModeEnv,
+    // Spec-supplied overrides/additions (see `extraEnv`'s doc above) — spread last so they can override any of
+    // the defaults above too.
+    ...extraEnv,
+  };
+
+  const logStream: WriteStream = createWriteStream(logFile, { flags: "a" });
   await new Promise<void>((resolve, reject) => {
     logStream.once("open", () => resolve());
     logStream.once("error", reject);
   });
 
-  const child = spawn("bun", ["src/bun/headless.ts"], {
-    cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      AGETOR_DATA_DIR: dataDir,
-      AGETOR_API_PORT: String(apiPort),
-      AGETOR_API_TOKEN: apiToken,
-      // Lets the webview served from an overridden Vite port
-      // (`AGETOR_E2E_VITE_PORT`) through the backend's CORS allow-list.
-      AGETOR_DEV_ORIGIN_PORT: String(E2E_VITE_PORT),
-      // 10 min, not disabled (0): the idle-shutdown loop in headless.ts
-      // only fires once there's been no running run AND no attached
-      // client for the whole timeout, so it can't trip during an active
-      // suite. What it buys us: if this fixture's own teardown ever
-      // fails to kill the child (crash, bug), the backend self-reaps
-      // instead of squatting on its port forever.
-      AGETOR_DAEMON_IDLE_MS: "600000",
-      // The headless core would otherwise post real macOS notifications
-      // through the installed app's helper for every fake-driver event.
-      AGETOR_HEADLESS_NOTIFICATIONS: "0",
-      // Same fake-driver combo orchestrator.test.ts uses: with
-      // AGETOR_CLAUDE_DRIVER=fake, spawnAgent's claude-code branch
-      // returns an in-process fake agent instead of shelling out to
-      // tmux. checkHarness (the start-task pre-flight) is a separate
-      // code path that doesn't know about the driver override — it
-      // still resolves a claude-shaped binary AND a tmux binary
-      // regardless — so AGETOR_CLAUDE_BIN/AGETOR_TMUX_BIN point both at
-      // `/bin/echo` (always present) purely to satisfy that probe;
-      // AGETOR_CLAUDE_ARGS is cleared so buildCommand's argv (recorded
-      // by the fake but never executed) isn't polluted by an inherited
-      // shell override. Required by quote.spec.ts; inert for the other
-      // specs, which never start a run.
-      AGETOR_CLAUDE_DRIVER: "fake",
-      AGETOR_CLAUDE_BIN: extraEnv.AGETOR_E2E_CLAUDE_STUB === "1" ? claudeStubBinPath : "/bin/echo",
-      AGETOR_TMUX_BIN: "/bin/echo",
-      AGETOR_CLAUDE_ARGS: "",
-      // fx routes through the in-process fake driver (spawnAgent's fx
-      // branch) exactly like claude-code above, and e2e/fx-interactions
-      // .spec.ts exercises it — this is not inert. Unlike claude, whose
-      // start-task pre-flight is satisfied by a binary-shaped `/bin/echo`,
-      // fx's `checkHarness` (agent-status.ts) dual-probes `--version` AND
-      // `--help`, requiring "coding agent" in the `--help` output to
-      // disambiguate Vercel's fx from an unrelated npm JSON-viewer CLI of
-      // the same name — that probe runs regardless of the driver override,
-      // so `AGETOR_FX_BIN` points at the stub script written into this
-      // backend's own `dataDir` above (mirrors
-      // `src/bun/orchestrator-fx.test.ts`'s) instead of `/bin/echo`. Note:
-      // codex/gemini have no equivalent fake-driver wiring in this fixture —
-      // no spec here starts a run on either of them.
-      AGETOR_FX_DRIVER: "fake",
-      AGETOR_FX_BIN: fxStubBinPath,
-      // cursor routes through its in-process fake driver too
-      // (e2e/cursor-stream.spec.ts starts cursor runs). Its start-task
-      // pre-flight only needs a binary that answers `--version`, so
-      // `/bin/echo` works like claude's above — and it also makes model
-      // discovery (`cursor-agent --list-models`) deterministic: echo prints
-      // the flag back, which `parseCursorModels` rejects, so the picker shows
-      // the curated list whether or not a real cursor-agent is installed on
-      // the machine running the suite.
-      AGETOR_CURSOR_DRIVER: "fake",
-      AGETOR_CURSOR_BIN: "/bin/echo",
-      AGETOR_CURSOR_ARGS: "",
-      // OpenCode turns run through its in-process fake driver (canned v2
-      // NDJSON fed through the real mapper, src/bun/agents.ts D-18); the
-      // stub answers every CLI call the backend still makes itself — see
-      // writeOpencodeStubBin. The built-in row ships disabled; specs that
-      // need it enable it over the API.
-      AGETOR_OPENCODE_DRIVER: "fake",
-      AGETOR_OPENCODE_BIN: opencodeStubBinPath,
-      AGETOR_OPENCODE_ARGS: "",
-      // Auto-enable (src/bun/harness-auto-enable.ts, D-14) would turn on
-      // every built-in harness whose binary answers `--version` — cursor,
-      // fx and opencode through the stubs above, plus a codex or gemini the
-      // machine happens to have installed — the moment a backend boots,
-      // under every spec. Off by default; e2e/harness-auto-enable.spec.ts turns it on
-      // through `backendEnv`.
-      AGETOR_HARNESS_AUTO_ENABLE: "0",
-      // Harness-stack e2e seams. `AGETOR_E2E_HARNESS_SEAMS=1` is the explicit
-      // opt-in that lets the backend honor `AGETOR_HARNESS_RETRY_MIN_MS`
-      // (src/bun/harness-failover.ts `retryMinMs`), which shortens the
-      // all-exhausted retry floor from 10 s so the countdown, Run now and
-      // retry-running specs finish in about a second. Neither is set in any
-      // production launch.
-      AGETOR_E2E_HARNESS_SEAMS: "1",
-      AGETOR_HARNESS_RETRY_MIN_MS: "500",
-      // Codex turns run through the in-process fake driver. The driver is
-      // inert until a codex harness runs a turn. The BIN is opt-in (a spec
-      // passes `AGETOR_E2E_CODEX_STUB=1` in `backendEnv`) because pointing it
-      // at a real binary makes the seeded Codex row "installed" and would
-      // change what every other spec sees in its pickers.
-      AGETOR_CODEX_DRIVER: "fake",
-      AGETOR_CODEX_ARGS: "",
-      ...(extraEnv.AGETOR_E2E_CODEX_STUB === "1" ? { AGETOR_CODEX_BIN: "/bin/echo" } : {}),
-      // GitHub Copilot routes through its in-process fake driver for every
-      // worker (`src/bun/copilot-fake.ts`, e2e/copilot-harness.spec.ts). Copilot
-      // is seeded enabled, so unlike fx the BIN is opt-in: it points at the
-      // stub script written into this backend's own `dataDir` (see
-      // `writeCopilotStubBin`) ONLY when the backend's `backendEnv` carries
-      // `AGETOR_E2E_COPILOT_STUB=1`; otherwise it points at a path inside this
-      // backend's `dataDir` that never exists, so every other spec sees Copilot
-      // as not installed (and runs no model discovery) whether or not a real
-      // GitHub Copilot CLI is on the machine's PATH. Antigravity, also seeded
-      // enabled, gets the same pin.
-      AGETOR_COPILOT_DRIVER: "fake",
-      AGETOR_COPILOT_BIN: extraEnv.AGETOR_E2E_COPILOT_STUB === "1" ? copilotStubBinPath : missingCopilotBinPath,
-      AGETOR_ANTIGRAVITY_BIN:
-        extraEnv.AGETOR_E2E_ANTIGRAVITY_STUB === "1" ? antigravityStubBinPath : missingAntigravityBinPath,
-      // Test seam for the fx auto-resume engine (`docs/plans/fx-recovery-
-      // follow-ups.md` §3, `orchestrator.ts`'s `fxAutoResumePrefs`) — shrinks
-      // the auto-resume delay from the 120s default down to 2s so
-      // `e2e/fx-recovery.spec.ts` can observe a scheduled/cancelled/fired
-      // auto-resume within a normal test timeout instead of waiting out the
-      // production default. Read once per schedule/re-arm, so it applies to
-      // every fx task this worker's backend ever runs, not just one spec's
-      // tasks — no other spec file in this fixture starts an fx run.
-      // 6s rather than the 2s it once was: the spec has to see the countdown
-      // and click Cancel inside this window, and a loaded machine (load ~40)
-      // spent most of 2s on the panel's poll round-trips alone.
-      AGETOR_FX_AUTO_RESUME_DELAY_MS: String(E2E_FX_AUTO_RESUME_DELAY_MS),
-      // Test seam for the fake fx storm (`src/bun/agents.ts`,
-      // `fakeFxRecoveryPauseMs`): pause at 6s instead of 1.5s, so the live
-      // "retrying" notice `e2e/fx-recovery.spec.ts` asserts stays up long
-      // enough to be seen under load. Only that spec runs the storm.
-      AGETOR_FAKE_FX_RECOVERY_PAUSE_MS: String(E2E_FX_STORM_PAUSE_MS),
-      // Test seam for the fake fx driver's recovery scenario (`src/bun/
-      // agents.ts`'s `FAKE_FX_RECOVERY_URL_PROMPT_MARKER` doc comment) —
-      // process-wide equivalent of the per-task prompt marker, so every
-      // `active`/`paused` recovery message this worker's fake fx driver
-      // emits carries a fake Gateway URL suffix
-      // (" · upgrade at https://example.invalid/upgrade"), letting
-      // `e2e/fx-recovery.spec.ts` exercise the notice's clickable-link
-      // rendering without a real Gateway URL. Off (unset) would leave every
-      // such message byte-identical to before this constant existed — on
-      // is what this spec's tests are written against.
-      AGETOR_FAKE_FX_RECOVERY_URL: "1",
-      // Points every GitHub REST/GraphQL call this backend makes at a local
-      // stub server instead of the real api.github.com (see
-      // src/bun/github.ts's `GITHUB_API_BASE` seam and e2e/github-stub.ts).
-      // Specs that never open the Git dialog never hit this — it's inert
-      // until something calls startGitHubStub(backend.githubStubPort, ...).
-      AGETOR_GITHUB_API_BASE: `http://127.0.0.1:${githubStubPort}`,
-      // Test seam for `/refs/pick` (src/bun/server.ts) — see fakePickDir
-      // above. Never set in production launches.
-      AGETOR_FAKE_PICK_REFS_DIR: fakePickDir,
-      // Test seam for the bundle export's Save to Downloads — see
-      // downloadsDir above. Never set in production launches.
-      AGETOR_DOWNLOADS_DIR: downloadsDir,
-      // So `githubToken()` resolves this literal token from env and never
-      // shells out to `gh auth token` on the dev machine (which could hang,
-      // fail, or leak a real token into a test run).
-      GITHUB_TOKEN: "e2e-github-token",
-      // Spec-supplied overrides/additions (see `extraEnv`'s doc above) —
-      // spread last so they can override any of the defaults above too.
-      ...extraEnv,
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  child.stdout?.pipe(logStream);
-  child.stderr?.pipe(logStream);
+  // One core process at a time: `startCore` spawns it and waits for /health, `stopCore` ends it (SIGTERM with a
+  // SIGKILL fallback, or the given signal and nothing else). Both run again on the SAME data dir, port and token,
+  // which is how a spec kills a core with SIGKILL (hosts and agents keep running) and boots another on its state.
+  let child: ChildProcess | null = null;
+  // A stop the fixture asked for (a spec's `backend.stop`, the teardown) is not a death worth reporting.
+  let expectedExit = true;
+  // Boxed in an object so TS doesn't narrow the read below back to `null` across the intervening `await use(backend)`.
+  const deathReport: { info: { code: number | null; signal: NodeJS.Signals | null } | null } = { info: null };
 
-  // Surfaces a backend that dies mid-suite (crash, OOM, someone `kill`s
-  // it by hand) instead of leaving it silent — later tests would just
-  // see ECONNREFUSED and point at the wrong thing. Guarded by
-  // `tearingDown` so our own intentional kill in the teardown path below
-  // isn't misreported as a mid-suite death.
-  let tearingDown = false;
-  // Boxed in an object (rather than a bare reassigned `let`) so TS
-  // doesn't narrow the read below back to `null` across the intervening
-  // `await use(backend)` — a plain closure-mutated `let` loses that
-  // narrowing.
-  const deathReport: { info: { code: number | null; signal: NodeJS.Signals | null } | null } = {
-    info: null,
-  };
-  child.on("exit", (code, signal) => {
-    if (!tearingDown) deathReport.info = { code, signal };
-  });
-
-  // Race the health poll against an early exit/spawn failure (e.g. `bun`
-  // not on PATH, or headless.ts throwing before it binds) so a
-  // misconfigured child fails fast with a useful error instead of
-  // burning the full health-poll timeout. `.catch(() => {})` on the
-  // standalone reference keeps a late rejection (the child exiting
-  // normally during teardown, well after the race has already resolved)
-  // from surfacing as an unhandled rejection.
-  const spawnError = new Promise<never>((_, reject) => {
-    child.once("error", reject);
-    child.once("exit", (code, signal) => {
-      reject(new Error(`headless backend exited early (code=${code}, signal=${signal})`));
+  async function startCore(): Promise<void> {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      throw new Error(`the core of ${logLabel} is already running (pid ${child.pid}): stop() it first`);
+    }
+    await assertPortFree(apiBase, apiPort);
+    expectedExit = false;
+    const proc = spawn("bun", ["src/bun/headless.ts"], {
+      cwd: REPO_ROOT,
+      env: coreEnv,
+      stdio: ["ignore", "pipe", "pipe"],
     });
-  });
-  spawnError.catch(() => {});
+    child = proc;
+    proc.stdout?.pipe(logStream, { end: false });
+    proc.stderr?.pipe(logStream, { end: false });
 
-  try {
+    // Surfaces a backend that dies mid-suite (crash, OOM, someone `kill`s it by hand) instead of leaving it
+    // silent — later tests would just see ECONNREFUSED and point at the wrong thing. `expectedExit` keeps our
+    // own intentional stops from being misreported as a mid-suite death.
+    proc.on("exit", (code, signal) => {
+      if (!expectedExit && child === proc) deathReport.info = { code, signal };
+    });
+
+    // Race the health poll against an early exit/spawn failure (e.g. `bun` not on PATH, or headless.ts throwing
+    // before it binds) so a misconfigured child fails fast with a useful error instead of burning the full
+    // health-poll timeout. `.catch(() => {})` on the standalone reference keeps a late rejection (the child
+    // exiting normally during teardown, well after the race has already resolved) from surfacing as an
+    // unhandled rejection.
+    const spawnError = new Promise<never>((_, reject) => {
+      proc.once("error", reject);
+      proc.once("exit", (code, signal) => {
+        reject(new Error(`headless backend exited early (code=${code}, signal=${signal})`));
+      });
+    });
+    spawnError.catch(() => {});
+
     await Promise.race([waitForHealth(apiBase), spawnError]);
-    // `/health` answered, but confirm it was actually *our* child that
-    // answered it and not some other process that raced in and bound
-    // the port after assertPortFree's pre-flight check but before (or
-    // during) our own spawn — e.g. our child crashed immediately after
-    // binding and something else grabbed the now-free port before this
-    // check ran.
-    if (child.exitCode !== null || child.signalCode !== null) {
+    // `/health` answered, but confirm it was actually *our* child that answered it and not some other process
+    // that raced in and bound the port after assertPortFree's pre-flight check but before (or during) our own
+    // spawn — e.g. our child crashed immediately after binding and something else grabbed the now-free port
+    // before this check ran.
+    if (proc.exitCode !== null || proc.signalCode !== null) {
       throw new Error(
-        `${apiBase}/health answered but our child (pid ${child.pid}) had already exited ` +
-          `(code=${child.exitCode}, signal=${child.signalCode}) — another process owns that port.`,
+        `${apiBase}/health answered but our child (pid ${proc.pid}) had already exited ` +
+          `(code=${proc.exitCode}, signal=${proc.signalCode}) — another process owns that port.`,
       );
     }
+  }
+
+  /** SIGTERM (default: with a SIGKILL fallback after the grace) or exactly `signal`; resolves once the core is gone. */
+  async function stopCore(signal: "SIGTERM" | "SIGKILL" = "SIGTERM"): Promise<void> {
+    const proc = child;
+    if (!proc) return;
+    expectedExit = true;
+    if (signal === "SIGKILL") {
+      if (proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null) {
+        const exited = new Promise<void>((resolve) => {
+          proc.once("exit", () => resolve());
+          proc.once("close", () => resolve());
+        });
+        proc.kill("SIGKILL");
+        await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, FINAL_KILL_WAIT_MS))]);
+      }
+    } else {
+      await killGracefully(proc);
+    }
+    if (proc.exitCode === null && proc.signalCode === null && proc.pid !== undefined) {
+      throw new Error(`the core of ${logLabel} (pid ${proc.pid}) did not exit after ${signal}`);
+    }
+    // The port is free only once the kernel has let go of it: wait for it, so a start() right after is not refused.
+    await waitPortFree(apiBase);
+  }
+
+  // Ends every agent host and agent process of this data dir. A host that is still there at teardown is a leak.
+  const hostLeaks = (): SweepResult => sweepHostsUnder(dataDir);
+
+  try {
+    await startCore();
   } catch (err) {
     const tails = await formatLogTails(logFile, daemonLogFile);
-    tearingDown = true;
-    await killGracefully(child);
+    await stopCore().catch(() => {});
+    sweepHostsUnder(dataDir, { graceMs: 0 });
     logStream.end();
     await rm(dataDir, { recursive: true, force: true }).catch(() => {});
     throw new Error(`${(err as Error).message}\n${tails}`);
@@ -807,28 +926,44 @@ async function provisionBackend(
     fakePickDir,
     plantPicks,
     downloadsDir,
+    stop: async (signal = "SIGTERM") => stopCore(signal),
+    start: async () => {
+      try {
+        await startCore();
+      } catch (err) {
+        throw new Error(`${(err as Error).message}\n${await formatLogTails(logFile, daemonLogFile)}`);
+      }
+    },
+    corePid: () => (child && child.exitCode === null && child.signalCode === null ? child.pid : undefined),
+    endHosts: async () => hostLeaks(),
   };
 
   await use(backend);
 
   if (deathReport.info) {
     const tails = await formatLogTails(logFile, daemonLogFile);
-    // eslint-disable-next-line no-console -- deliberate loud stderr so the
-    // report points at infrastructure, not a flaky test.
+    // eslint-disable-next-line no-console -- deliberate loud stderr so the report points at infrastructure, not a flaky test.
     console.error(
       `[e2e] backend for ${logLabel} died mid-suite: ` +
         `code=${deathReport.info.code} signal=${deathReport.info.signal}\n${tails}`,
     );
   }
 
-  tearingDown = true;
-  await killGracefully(child);
+  await stopCore().catch((err) => {
+    console.error(`[e2e] ${(err as Error).message}`);
+  });
+  // A host or agent of this data dir that is still running is a leak: end it, then fail the run (a leaked host
+  // outlives the run and every temp-dir cleanup). `endHosts` of a spec that ended them on purpose leaves nothing.
+  const leaks = hostLeaks();
   logStream.end();
   if (process.env.E2E_KEEP_DATA_DIR) {
     console.log(`[e2e] E2E_KEEP_DATA_DIR set — keeping ${dataDir}`);
-  } else {
+  } else if (leaks.stillAlive.length === 0) {
     await rm(dataDir, { recursive: true, force: true }).catch(() => {});
   }
+  if (socketBase) await rm(socketBase, { recursive: true, force: true }).catch(() => {});
+  if (leaks.lookupFailed) throw new Error(`could not read the process table to check ${dataDir} for leaked agent hosts`);
+  if (leaks.leaked.length > 0) throw new Error(`[e2e] ${logLabel}: ${describeLeaks(dataDir, leaks)}`);
 }
 
 // Disjoint from BASE_API_PORT's worker range (4600 + up to ~workers) with a

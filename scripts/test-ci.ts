@@ -102,6 +102,9 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/host/launcher.test.ts": 11,
   "src/bun/host/host-runtimes.test.ts": 8,
   "src/bun/host/client.test.ts": 2,
+  // T31: a real second core killed with SIGKILL (five cases, each boots two cores), and real leaked hosts.
+  "src/bun/host/kill.it.test.ts": 34,
+  "src/test-host-sweep.test.ts": 13,
 };
 
 /** Timing/event-loop-gap tests that should run with no sibling workers active
@@ -124,6 +127,10 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/host/host-runtimes.test.ts",
   "src/bun/host/process-tree.test.ts",
   "src/bun/host/acp-mode.test.ts",
+  // Real cores started and SIGKILLed on a fixed port, with real hosts and agents behind them; the sweep test leaks
+  // real hosts and ends them by scanning the process table, so no sibling worker may be starting hosts meanwhile.
+  "src/bun/host/kill.it.test.ts",
+  "src/test-host-sweep.test.ts",
 ]);
 
 export const DEFAULT_FILE_WEIGHT_S = 0.4;
