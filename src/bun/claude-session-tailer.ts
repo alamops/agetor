@@ -651,6 +651,14 @@ export interface TailerState {
   awaitingFile: boolean;
   /** The session-id stamp `switchFile` owes: called once the new file exists. */
   pendingStamp: (() => void) | null;
+  /** The files this conversation was read from before the current one, oldest
+   *  first, most recent `MAX_PRIOR_FILES`. `hasRead` looks in them too: a
+   *  message Claude read before `/clear` is still read. */
+  priorJsonlPaths: string[];
+  /** Bumped when the subagent watcher is (re-)armed and when the state is
+   *  disposed: an arm that was waiting on the task row checks it afterwards and
+   *  attaches nothing for a state that moved on. */
+  subagentArmSeq: number;
 }
 
 export interface TurnSlot {
@@ -746,6 +754,8 @@ export function makeTailerState(o: MakeTailerStateOpts): TailerState {
     fileEpoch: 0,
     awaitingFile: false,
     pendingStamp: null,
+    priorJsonlPaths: [],
+    subagentArmSeq: 0,
   };
 }
 
@@ -1730,6 +1740,11 @@ export interface DrainResult {
   stoppedAtTimestamp: boolean;
   /** `maxMs` ran out before the file was caught up. */
   timedOut: boolean;
+  /** The transcript could not be read: a symlink or other non-file where the
+   *  file should be, or an I/O or permission error. What was dispatched is all
+   *  there is, so a replay must not take this for the end of the transcript. A
+   *  file that does not exist (yet) is not this: it has nothing to read. */
+  unreadable: boolean;
 }
 
 /** Bytes read per step of a drain. A line longer than this doubles the step. */
@@ -1748,12 +1763,12 @@ async function readChunkAt(
   filePath: string,
   offset: number,
   len: number,
-): Promise<{ bytes: Buffer; size: number }> {
+): Promise<{ bytes: Buffer; size: number; notFile?: true }> {
   const handle = await open(filePath, READ_NOFOLLOW);
   try {
     const st = await handle.stat();
     // A FIFO or other special file swapped in for the transcript: nothing to read.
-    if (!st.isFile()) return { bytes: Buffer.alloc(0), size: offset };
+    if (!st.isFile()) return { bytes: Buffer.alloc(0), size: offset, notFile: true };
     if (st.size <= offset) return { bytes: Buffer.alloc(0), size: st.size };
     const want = Math.min(len, st.size - offset);
     const buf = Buffer.alloc(want);
@@ -1798,26 +1813,32 @@ export async function drainTranscript(
   let chunkLen = DRAIN_CHUNK_BYTES;
   let sliceStart = Date.now();
   for (;;) {
-    if (Date.now() >= deadline) return { dispatched, atEnd: false, stoppedAtTimestamp: false, timedOut: true };
+    if (Date.now() >= deadline) return { dispatched, atEnd: false, stoppedAtTimestamp: false, timedOut: true, unreadable: false };
     const epoch = state.fileEpoch;
     const start = state.offset;
-    let chunk: { bytes: Buffer; size: number };
+    let chunk: { bytes: Buffer; size: number; notFile?: true };
     try {
       chunk = await readChunkAt(state.jsonlPath, start, chunkLen);
-    } catch {
-      // A file that is missing or unreadable has nothing more to give.
-      return { dispatched, atEnd: true, stoppedAtTimestamp: false, timedOut: false };
+    } catch (e) {
+      // A file that is not there has nothing to give; one that is there and
+      // cannot be read (a symlink, a permission error) is reported as such.
+      const missing = (e as NodeJS.ErrnoException).code === "ENOENT";
+      return { dispatched, atEnd: missing, stoppedAtTimestamp: false, timedOut: false, unreadable: !missing };
     }
     // The poll, a sync drain or a file switch moved the cursor while we
     // awaited: what we read is a duplicate or from the old file.
     if (state.offset !== start || state.fileEpoch !== epoch) continue;
-    if (chunk.bytes.length === 0) return { dispatched, atEnd: true, stoppedAtTimestamp: false, timedOut: false };
+    if (chunk.notFile) return { dispatched, atEnd: false, stoppedAtTimestamp: false, timedOut: false, unreadable: true };
+    // The file was opened and read: a file `switchFile` moved to has appeared
+    // (stamp its session id; a replay with no poll never goes through `flush`).
+    if (state.awaitingFile) onSwitchedFileSeen(state);
+    if (chunk.bytes.length === 0) return { dispatched, atEnd: true, stoppedAtTimestamp: false, timedOut: false, unreadable: false };
     const lastNewline = chunk.bytes.lastIndexOf(0x0a);
     if (lastNewline < 0) {
       // One line bigger than the step: read a bigger step.
       if (chunk.bytes.length >= chunkLen) { chunkLen *= 2; continue; }
       // The rest of the file is one unfinished line.
-      if (deadline === Number.POSITIVE_INFINITY) return { dispatched, atEnd: true, stoppedAtTimestamp: false, timedOut: false };
+      if (deadline === Number.POSITIVE_INFINITY) return { dispatched, atEnd: true, stoppedAtTimestamp: false, timedOut: false, unreadable: false };
       await new Promise((r) => setTimeout(r, DRAIN_TAIL_WAIT_MS));
       continue;
     }
@@ -1860,7 +1881,7 @@ export async function drainTranscript(
     } finally {
       state.dispatchDepth--;
     }
-    if (stopped) return { dispatched, atEnd: false, stoppedAtTimestamp: true, timedOut: false };
+    if (stopped) return { dispatched, atEnd: false, stoppedAtTimestamp: true, timedOut: false, unreadable: false };
     if (Date.now() - sliceStart >= DRAIN_SLICE_MS) {
       await new Promise((r) => setImmediate(r));
       sliceStart = Date.now();
@@ -1903,6 +1924,11 @@ function armFileWatcher(state: TailerState): void {
   }
 }
 
+/** What a session id looks like (Claude names its session files `<uuid>.jsonl`). */
+const SESSION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** How many earlier transcript files `hasRead` keeps looking in. */
+const MAX_PRIOR_FILES = 8;
+
 /** The new file has been read once: stamp its session id, and start watching
  *  it if the session is still attached. */
 function onSwitchedFileSeen(state: TailerState): void {
@@ -1939,6 +1965,9 @@ export async function switchFile(
     onSessionFileReady?: (sessionId: string) => void;
   } = {},
 ): Promise<{ jsonlPath: string; drained: DrainResult | null }> {
+  // The id becomes a file name beside the current transcript: only a session
+  // id (a UUID) is accepted, never a path.
+  if (!SESSION_ID_RE.test(sessionId)) throw new Error(`switchFile: not a session id: ${JSON.stringify(sessionId)}`);
   if (state.sessionId === sessionId) return { jsonlPath: state.jsonlPath, drained: null };
   const drained = await drainTranscript(state, { maxMs: opts.drainMaxMs ?? DRAIN_TURN_END_MAX_MS });
   // Another switch won while we drained.
@@ -1947,6 +1976,10 @@ export async function switchFile(
   state.watcher?.close();
   state.watcher = null;
   state.fileEpoch++;
+  if (next !== state.jsonlPath) {
+    state.priorJsonlPaths.push(state.jsonlPath);
+    if (state.priorJsonlPaths.length > MAX_PRIOR_FILES) state.priorJsonlPaths.splice(0, state.priorJsonlPaths.length - MAX_PRIOR_FILES);
+  }
   state.jsonlPath = next;
   state.offset = 0;
   state.sessionId = sessionId;
@@ -2058,9 +2091,14 @@ export async function transcriptHasRead(jsonlPath: string, messageUuid: string):
   }
 }
 
-/** `transcriptHasRead` for the file a state is tailing. */
-export function hasRead(state: TailerState, messageUuid: string): Promise<boolean> {
-  return transcriptHasRead(state.jsonlPath, messageUuid);
+/** `transcriptHasRead` for the file a state is tailing, and the files it was
+ *  tailing before a `switchFile` (a message read before `/clear` was read). */
+export async function hasRead(state: TailerState, messageUuid: string): Promise<boolean> {
+  if (await transcriptHasRead(state.jsonlPath, messageUuid)) return true;
+  for (const prior of [...state.priorJsonlPaths].reverse()) {
+    if (await transcriptHasRead(prior, messageUuid)) return true;
+  }
+  return false;
 }
 
 /** True when `path` was written within `windowMs` — used as a death-watch veto:
@@ -2608,7 +2646,11 @@ export async function attachTailer(state: TailerState): Promise<{ watcherMs: num
  */
 async function armSubagentWatcher(state: TailerState): Promise<{ watcherMs: number }> {
   state.subagentWatcher?.detach();
+  const seq = ++state.subagentArmSeq;
   const attachRunId = (await tasks.get(state.taskId))?.runId;
+  // Disposed, or armed again (a `switchFile`), while the task row was being
+  // read: attaching now would leak a watcher nothing will ever detach.
+  if (state.subagentArmSeq !== seq) return { watcherMs: 0 };
   const watcher = attachSubagentWatcher({
     taskId: state.taskId,
     jsonlPath: state.jsonlPath,
@@ -2658,6 +2700,7 @@ export function disposeTailerState(state: TailerState | undefined, orphanSubagen
   clearContinuationWatchdog(state);
   // Release the subagent watcher's fs.watch + poll timer. Read-only teardown:
   // this stops us TAILING the subagent files, never the agent itself.
+  state.subagentArmSeq++;
   state.subagentWatcher?.detach();
   state.subagentWatcher = null;
   // Sync context (session teardown): detached, nothing after it depends on the flip.

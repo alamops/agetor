@@ -13,7 +13,7 @@
  * ────────────────────────────────────────────────────────────────────────── */
 
 import { afterAll, afterEach, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -92,6 +92,9 @@ function newState(jsonlPath: string, extra: Partial<import("./claude-session-tai
   return { state, rec };
 }
 
+const SID_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const SID_B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const SID_C = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const T0 = Date.parse("2026-12-01T10:00:00.000Z");
 const iso = (offsetMs: number) => new Date(T0 + offsetMs).toISOString();
 
@@ -243,10 +246,10 @@ test("drainForTurnEnd on a caught-up file returns at once and a missing file is 
 
 test("switchFile drains the old file, starts the new one at its first byte and keeps the turn slot", async () => {
   const dir = tmpDir();
-  const a = path.join(dir, "aaa.jsonl");
-  const b = path.join(dir, "bbb.jsonl");
+  const a = path.join(dir, `${SID_A}.jsonl`);
+  const b = path.join(dir, `${SID_B}.jsonl`);
   writeFileSync(a, userLine("ua", "hello", iso(0)) + "\n");
-  const { state, rec } = newState(a, { sessionId: "aaa" });
+  const { state, rec } = newState(a, { sessionId: SID_A });
   let resolved = false;
   const slot = { onChunk: rec.onChunk, resolve: () => { resolved = true; }, reject: () => {}, slashCommand: null };
   state.turnQueue.push(slot);
@@ -254,7 +257,7 @@ test("switchFile drains the old file, starts the new one at its first byte and k
   appendFileSync(a, assistantLine("aa1", "old tail", iso(10)) + "\n");
 
   writeFileSync(b, userLine("ub", "after clear", iso(100)) + "\n" + assistantLine("ab1", "new", iso(110)) + "\n");
-  const r = await tailer.switchFile(state, "bbb");
+  const r = await tailer.switchFile(state, SID_B);
   expect(r.jsonlPath).toBe(b);
   expect(r.drained?.atEnd).toBe(true);
   // Old tail was read before the switch (nothing is lost), then the new file from byte 0.
@@ -262,7 +265,7 @@ test("switchFile drains the old file, starts the new one at its first byte and k
   await tailer.flush(state);
   expect(rec.out.filter((c) => c.stream === "assistant").map((c) => c.data)).toEqual(["old tail", "new"]);
   expect(state.jsonlPath).toBe(b);
-  expect(state.sessionId).toBe("bbb");
+  expect(state.sessionId).toBe(SID_B);
   expect(state.offset).toBe(Buffer.byteLength(readFileSync(b, "utf8")));
   // The slot and the turn in flight survive the move.
   expect(state.turnQueue[0]).toBe(slot);
@@ -272,22 +275,22 @@ test("switchFile drains the old file, starts the new one at its first byte and k
 
 test("a line the new file shares with the old one is a new event: ids carry the file", async () => {
   const dir = tmpDir();
-  const a = path.join(dir, "aaa.jsonl");
-  const b = path.join(dir, "bbb.jsonl");
+  const a = path.join(dir, `${SID_A}.jsonl`);
+  const b = path.join(dir, `${SID_B}.jsonl`);
   const shared = assistantLine("shared-uuid", "same words", iso(0), "msg-shared");
   writeFileSync(a, shared + "\n");
   writeFileSync(b, shared + "\n");
-  const { state, rec } = newState(a, { sessionId: "aaa" });
+  const { state, rec } = newState(a, { sessionId: SID_A });
   await tailer.flush(state);
   expect(rec.out.map((c) => c.uuid)).toEqual(["shared-uuid"]);
 
-  await tailer.switchFile(state, "bbb");
+  await tailer.switchFile(state, SID_B);
   await tailer.flush(state);
   // Without the file in the id, the dedupe set would drop the second line.
   expect(rec.out.filter((c) => c.stream === "assistant").map((c) => c.data)).toEqual(["same words", "same words"]);
-  expect(rec.out.map((c) => c.uuid)).toEqual(["shared-uuid", "shared-uuid@bbb"]);
+  expect(rec.out.map((c) => c.uuid)).toEqual(["shared-uuid", `shared-uuid@${SID_B}`]);
   expect(state.seenLineUuids.has("shared-uuid")).toBe(true);
-  expect(state.seenLineUuids.has("shared-uuid@bbb")).toBe(true);
+  expect(state.seenLineUuids.has(`shared-uuid@${SID_B}`)).toBe(true);
 
   // Replaying the new file again is still deduped: the tag is stable.
   state.offset = 0;
@@ -298,10 +301,10 @@ test("a line the new file shares with the old one is a new event: ids carry the 
 
 test("switchFile keeps a staged end_turn and the slot: the new file's first line decides it", async () => {
   const dir = tmpDir();
-  const a = path.join(dir, "aaa.jsonl");
-  const b = path.join(dir, "bbb.jsonl");
+  const a = path.join(dir, `${SID_A}.jsonl`);
+  const b = path.join(dir, `${SID_B}.jsonl`);
   writeFileSync(a, endTurnLine("a-end", "done", iso(0)) + "\n");
-  const { state, rec } = newState(a, { sessionId: "aaa" });
+  const { state, rec } = newState(a, { sessionId: SID_A });
   let code = null as number | null;
   state.turnQueue.push({ onChunk: rec.onChunk, resolve: (c) => { code = c; }, reject: () => {}, slashCommand: null });
   await tailer.flush(state);
@@ -309,7 +312,7 @@ test("switchFile keeps a staged end_turn and the slot: the new file's first line
   expect(code).toBeNull();
 
   writeFileSync(b, userLine("b-user", "next", iso(50)) + "\n");
-  await tailer.switchFile(state, "bbb");
+  await tailer.switchFile(state, SID_B);
   await tailer.flush(state);
   // Something unrelated started in the new file: the staged end_turn fired.
   expect(code).toBe(0);
@@ -318,12 +321,12 @@ test("switchFile keeps a staged end_turn and the slot: the new file's first line
 
 test("switching to a file that is not there yet is not an error; the stamp waits for the file", async () => {
   const dir = tmpDir();
-  const a = path.join(dir, "aaa.jsonl");
-  const b = path.join(dir, "bbb.jsonl");
+  const a = path.join(dir, `${SID_A}.jsonl`);
+  const b = path.join(dir, `${SID_B}.jsonl`);
   writeFileSync(a, userLine("ua", "hi", iso(0)) + "\n");
-  const { state, rec } = newState(a, { sessionId: "aaa" });
+  const { state, rec } = newState(a, { sessionId: SID_A });
   const stamped: string[] = [];
-  const r = await tailer.switchFile(state, "bbb", { onSessionFileReady: (id) => stamped.push(id) });
+  const r = await tailer.switchFile(state, SID_B, { onSessionFileReady: (id) => stamped.push(id) });
   expect(r.jsonlPath).toBe(b);
   await tailer.flush(state);
   await tailer.flush(state);
@@ -334,26 +337,26 @@ test("switching to a file that is not there yet is not an error; the stamp waits
   writeFileSync(b, assistantLine("ab", "late file", iso(5)) + "\n");
   await tailer.flush(state);
   expect(rec.out.filter((c) => c.stream === "assistant").map((c) => c.data)).toEqual(["late file"]);
-  expect(stamped).toEqual(["bbb"]);
+  expect(stamped).toEqual([SID_B]);
   expect(state.awaitingFile).toBe(false);
   // Stamped once, not on every read.
   appendFileSync(b, assistantLine("ab2", "more", iso(6)) + "\n");
   await tailer.flush(state);
-  expect(stamped).toEqual(["bbb"]);
+  expect(stamped).toEqual([SID_B]);
 });
 
 test("a read that was in flight when the file switched does not dispatch the old file's bytes into the new one", async () => {
   const dir = tmpDir();
-  const a = path.join(dir, "aaa.jsonl");
-  const b = path.join(dir, "bbb.jsonl");
+  const a = path.join(dir, `${SID_A}.jsonl`);
+  const b = path.join(dir, `${SID_B}.jsonl`);
   writeFileSync(a, assistantLine("a1", "old-file line", iso(0)) + "\n");
   writeFileSync(b, "");
-  const { state, rec } = newState(a, { sessionId: "aaa" });
+  const { state, rec } = newState(a, { sessionId: SID_A });
   // A poll's `flush` has started reading `a` from offset 0…
   const pending = tailer.flush(state);
   // …and the switch lands before that read returns (no drain: it ends at once),
   // leaving the cursor at 0 of the new file: the same number the read started from.
-  await tailer.switchFile(state, "bbb", { drainMaxMs: 0 });
+  await tailer.switchFile(state, SID_B, { drainMaxMs: 0 });
   expect(state.jsonlPath).toBe(b);
   expect(state.offset).toBe(0);
   await pending;
@@ -368,16 +371,184 @@ test("a read that was in flight when the file switched does not dispatch the old
 
 test("switching to the file already followed does nothing", async () => {
   const dir = tmpDir();
-  const a = path.join(dir, "aaa.jsonl");
+  const a = path.join(dir, `${SID_A}.jsonl`);
   writeFileSync(a, assistantLine("a1", "x", iso(0)) + "\n");
-  const { state } = newState(a, { sessionId: "aaa" });
+  const { state } = newState(a, { sessionId: SID_A });
   await tailer.flush(state);
   const offset = state.offset;
-  const r = await tailer.switchFile(state, "aaa");
+  const r = await tailer.switchFile(state, SID_A);
   expect(r.drained).toBeNull();
   expect(state.offset).toBe(offset);
   expect(state.fileEpoch).toBe(0);
   expect(state.fileTag).toBeNull();
+});
+
+test("a replay that switched files and drains with no poll attached still stamps the new session id", async () => {
+  const dir = tmpDir();
+  const a = path.join(dir, `${SID_A}.jsonl`);
+  const b = path.join(dir, `${SID_B}.jsonl`);
+  writeFileSync(a, userLine("ua", "hi", iso(0)) + "\n");
+  writeFileSync(b, userLine("ub", "after clear", iso(10)) + "\n" + assistantLine("ab", "new file", iso(20)) + "\n");
+  const { state, rec } = newState(a, { sessionId: SID_A });
+  const stamped: string[] = [];
+  // Not attached: no poll timer, no watcher, nothing calls `flush`.
+  expect(state.pollTimer).toBeNull();
+  await tailer.switchFile(state, SID_B, { onSessionFileReady: (id) => stamped.push(id) });
+  expect(state.awaitingFile).toBe(true);
+  expect(stamped).toEqual([]);
+  const r = await tailer.drainUntil(state, T0 + 60_000);
+  expect(r.dispatched).toBe(2);
+  expect(rec.out.some((c) => c.data === "new file")).toBe(true);
+  expect(stamped).toEqual([SID_B]);
+  expect(state.awaitingFile).toBe(false);
+  // Once.
+  await tailer.drainUntil(state, T0 + 60_000);
+  expect(stamped).toEqual([SID_B]);
+});
+
+test("a replay drain of a new file claude has not written yet stamps nothing until the file is read", async () => {
+  const dir = tmpDir();
+  const a = path.join(dir, `${SID_A}.jsonl`);
+  const b = path.join(dir, `${SID_B}.jsonl`);
+  writeFileSync(a, "");
+  const { state } = newState(a, { sessionId: SID_A });
+  const stamped: string[] = [];
+  await tailer.switchFile(state, SID_B, { onSessionFileReady: (id) => stamped.push(id) });
+  const early = await tailer.drainUntil(state, T0 + 60_000);
+  expect(early.atEnd).toBe(true);
+  expect(early.unreadable).toBe(false);
+  expect(stamped).toEqual([]);
+  expect(state.awaitingFile).toBe(true);
+  writeFileSync(b, assistantLine("ab", "late", iso(1)) + "\n");
+  await tailer.drainUntil(state, T0 + 60_000);
+  expect(stamped).toEqual([SID_B]);
+});
+
+test("switchFile accepts only a session id: a path, an empty string or a non-UUID is refused and nothing moves", async () => {
+  const dir = tmpDir();
+  const a = path.join(dir, `${SID_A}.jsonl`);
+  writeFileSync(a, "");
+  const { state } = newState(a, { sessionId: SID_A });
+  for (const bad of ["", "bbb", "../" + SID_B, `${SID_B}/../x`, `${SID_B}.jsonl`, "/etc/passwd", `${SID_B}\n`, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbbX"]) {
+    await expect(tailer.switchFile(state, bad)).rejects.toThrow(/not a session id/);
+  }
+  expect(state.jsonlPath).toBe(a);
+  expect(state.sessionId).toBe(SID_A);
+  expect(state.fileEpoch).toBe(0);
+  expect(state.awaitingFile).toBe(false);
+  // A real id is still fine.
+  await tailer.switchFile(state, SID_B);
+  expect(state.jsonlPath).toBe(path.join(dir, `${SID_B}.jsonl`));
+});
+
+test("disposing the state while the subagent watcher waits for the task row leaves no watcher behind", async () => {
+  const dir = tmpDir();
+  const file = path.join(dir, `${SID_A}.jsonl`);
+  writeFileSync(file, "");
+  const { state } = newState(file, { sessionId: SID_A });
+  state.backend = fakeBackend().backend;
+  try {
+    const attached = tailer.attachTailer(state);
+    // Disposed in the gap between arming and the task lookup coming back.
+    tailer.disposeTailerState(state);
+    const r = await attached;
+    expect(r.watcherMs).toBe(0);
+    expect(state.subagentWatcher).toBeNull();
+    expect(state.pollTimer).toBeNull();
+    expect(state.deathTimer).toBeNull();
+  } finally {
+    state.subagentWatcher?.detach();
+    state.subagentWatcher = null;
+  }
+});
+
+test("a second arm supersedes one still waiting: one watcher, the later one", async () => {
+  const dir = tmpDir();
+  const file = path.join(dir, `${SID_A}.jsonl`);
+  writeFileSync(file, "");
+  const { state } = newState(file, { sessionId: SID_A });
+  state.backend = fakeBackend().backend;
+  try {
+    const first = tailer.attachTailer(state);
+    const second = tailer.attachTailer(state);
+    const [r1, r2] = await Promise.all([first, second]);
+    expect(r1.watcherMs).toBe(0);
+    expect(state.subagentWatcher).not.toBeNull();
+    expect(typeof r2.watcherMs).toBe("number");
+  } finally {
+    tailer.disposeTailerState(state);
+  }
+});
+
+test("drain says unreadable for a symlinked, special or unreadable transcript, not end of file", async () => {
+  const dir = tmpDir();
+  const real = path.join(dir, "real.jsonl");
+  writeFileSync(real, assistantLine("a1", "secret tail", iso(0)) + "\n");
+  const link = path.join(dir, "link.jsonl");
+  symlinkSync(real, link);
+  const { state: viaLink, rec } = newState(link);
+  const r = await tailer.drainUntil(viaLink, T0 + 60_000);
+  expect(r.unreadable).toBe(true);
+  expect(r.atEnd).toBe(false);
+  expect(r.dispatched).toBe(0);
+  expect(rec.out.length).toBe(0);
+
+  const { state: viaDir } = newState(dir);
+  const d = await tailer.drainForTurnEnd(viaDir, 200);
+  expect(d.unreadable).toBe(true);
+  expect(d.atEnd).toBe(false);
+
+  // A file that is not there is not unreadable: it has nothing to read yet.
+  const { state: missing } = newState(path.join(dir, "absent.jsonl"));
+  const m = await tailer.drainUntil(missing, T0);
+  expect(m.unreadable).toBe(false);
+  expect(m.atEnd).toBe(true);
+
+  // A readable file after dispatching some lines is not unreadable either.
+  const { state: ok } = newState(real);
+  const k = await tailer.drainUntil(ok, T0 + 60_000);
+  expect(k.unreadable).toBe(false);
+  expect(k.atEnd).toBe(true);
+  expect(k.dispatched).toBe(1);
+
+  if (process.platform !== "win32" && process.getuid?.() !== 0) {
+    const locked = path.join(dir, "locked.jsonl");
+    writeFileSync(locked, assistantLine("a2", "x", iso(0)) + "\n");
+    chmodSync(locked, 0o000);
+    try {
+      const { state: lockedState } = newState(locked);
+      const l = await tailer.drainUntil(lockedState, T0 + 60_000);
+      expect(l.unreadable).toBe(true);
+      expect(l.atEnd).toBe(false);
+    } finally {
+      chmodSync(locked, 0o600);
+    }
+  }
+});
+
+test("a drain that dispatched lines and then lost the file reports what it read and unreadable", async () => {
+  const dir = tmpDir();
+  const file = path.join(dir, "s.jsonl");
+  // Bigger than one step, so the file can be swapped for a symlink between steps.
+  const filler = "x".repeat(1_000);
+  const lines: string[] = [];
+  for (let i = 0; i < 400; i++) lines.push(assistantLine(`a${i}`, filler, iso(i)));
+  writeFileSync(file, lines.join("\n") + "\n");
+  const { state } = newState(file);
+  let swapped = false;
+  state.lastChunk = (stream: string) => {
+    if (swapped || stream !== "assistant") return;
+    swapped = true;
+    const other = path.join(dir, "other.jsonl");
+    writeFileSync(other, "");
+    rmSync(file);
+    symlinkSync(other, file);
+  };
+  const r = await tailer.drainUntil(state, T0 + 60_000);
+  expect(r.dispatched).toBeGreaterThan(0);
+  expect(r.dispatched).toBeLessThan(400);
+  expect(r.unreadable).toBe(true);
+  expect(r.atEnd).toBe(false);
 });
 
 /* ── 5. hasRead ─────────────────────────────────────────────────────────── */
@@ -456,6 +627,41 @@ test("transcriptHasRead answers false for a missing file, a directory and a syml
   expect(await tailer.transcriptHasRead(dir, id)).toBe(false);
   expect(await tailer.transcriptHasRead(real, "")).toBe(false);
 });
+
+test("hasRead still finds a message Claude read before the /clear that moved the conversation to a new file", async () => {
+  const dir = tmpDir();
+  const a = path.join(dir, `${SID_A}.jsonl`);
+  const b = path.join(dir, `${SID_B}.jsonl`);
+  const beforeClear = randomUUID();
+  const folded = randomUUID();
+  const afterClear = randomUUID();
+  const never = randomUUID();
+  writeFileSync(a, userLine(beforeClear, "old", iso(0)) + "\n" + queuedCommandLine("att", folded, iso(1)) + "\n");
+  writeFileSync(b, userLine(afterClear, "new", iso(10)) + "\n");
+  const { state } = newState(a, { sessionId: SID_A });
+  expect(await tailer.hasRead(state, beforeClear)).toBe(true);
+  expect(await tailer.hasRead(state, afterClear)).toBe(false);
+  await tailer.switchFile(state, SID_B);
+  expect(await tailer.hasRead(state, afterClear)).toBe(true);
+  expect(await tailer.hasRead(state, beforeClear)).toBe(true);
+  expect(await tailer.hasRead(state, folded)).toBe(true);
+  expect(await tailer.hasRead(state, never)).toBe(false);
+});
+
+test("hasRead keeps looking in a bounded number of earlier files, the most recent ones", async () => {
+  const dir = tmpDir();
+  const ids = Array.from({ length: 11 }, () => randomUUID());
+  const msgs = ids.map(() => randomUUID());
+  ids.forEach((id, i) => writeFileSync(path.join(dir, `${id}.jsonl`), userLine(msgs[i]!, `m${i}`, iso(i)) + "\n"));
+  const { state } = newState(path.join(dir, `${ids[0]}.jsonl`), { sessionId: ids[0]! });
+  for (let i = 1; i < ids.length; i++) await tailer.switchFile(state, ids[i]!);
+  expect(state.sessionId).toBe(ids[10]!);
+  // The current file and the eight before it; the oldest two have dropped out.
+  expect(await tailer.hasRead(state, msgs[10]!)).toBe(true);
+  expect(await tailer.hasRead(state, msgs[2]!)).toBe(true);
+  expect(await tailer.hasRead(state, msgs[1]!)).toBe(false);
+  expect(await tailer.hasRead(state, msgs[0]!)).toBe(false);
+}, 30_000);
 
 /* ── 6. the backend ─────────────────────────────────────────────────────── */
 
