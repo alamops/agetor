@@ -328,9 +328,9 @@ export async function createTerminal(
       exitCode: null,
     };
 
-    // spawn-exempt(terminal-tab): the user's own interactive shell stays on Agetor's TCC identity (owner decision D8); it still gets a scrubbed env.
     // Windows has no login shell: defaultTerminalShellArgv() names cmd.exe (or
     // COMSPEC) with no `-l`; macOS/Linux keep the login shell.
+    // spawn-exempt(terminal-tab): the user's own interactive shell stays on Agetor's TCC identity (owner decision D8); it still gets a scrubbed env.
     const proc = Bun.spawn(shellArgv, {
       cwd: spawnCwd,
       // Inherit the user's env (minus the master API token); force a sane TERM

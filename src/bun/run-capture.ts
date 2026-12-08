@@ -132,6 +132,7 @@ async function main(): Promise<void> {
 
   let code = 1;
   try {
+    // spawn-exempt(capture-helper): this file runs as psmux's child, not in the core; the driver already built argv/env and this only redirects stdio to files.
     const proc = Bun.spawn(opts.argv, {
       env,
       stdin: stdinFd,
