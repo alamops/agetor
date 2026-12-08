@@ -1,0 +1,268 @@
+// The host as a real process (detached, through coreSpawn): its memory with output nobody reads, a
+// 32 MB line, a reader that is slow or late, and survival of its launcher being killed
+// (docs/plans/agent-host-claude-sdk.md §3.1 rules 1 and 5, F1, T11 acceptance).
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const ROOT = mkdtempSync(path.join(tmpdir(), "ahp-"));
+process.env.HOME = path.join(ROOT, "home");
+process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
+process.env.CODEX_HOME = path.join(ROOT, "codex");
+process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
+
+const { coreSpawn, childEnv } = await import("../core-spawn.ts");
+const { forEachHostRecord, readHostLog } = await import("./log.ts");
+const { hostPaths } = await import("./paths.ts");
+const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, rssMb, startHostProcess, waitUntil, writeLaunchFile, HOST_MAIN } =
+  await import("./host-test-util.ts");
+
+const dirs: string[] = [ROOT];
+const pids: number[] = []; // processes this file started, ended in afterAll by pid only
+afterAll(() => {
+  for (const pid of pids) {
+    try {
+      process.kill(pid, "SIGKILL");
+    } catch {
+      /* gone */
+    }
+  }
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+const FAST_ENV = { AGETOR_HOST_STATE_CHECK_MS: "600000", AGETOR_HOST_TERM_WAIT_MS: "500", AGETOR_HOST_PIPE_DRAIN_MS: "500", AGETOR_HOST_EXIT_FLUSH_MS: "500" };
+
+function logSize(dd: string, id: string): number {
+  try {
+    return statSync(hostPaths(dd, id).log).size;
+  } catch {
+    return 0;
+  }
+}
+
+describe("a host as a real process", () => {
+  test("20 MB of output with no reader keeps the host under 100 MB, and every line is in the log", async () => {
+    const dd = makeDataDir("ahm-");
+    dirs.push(dd);
+    const id = newId();
+    const TOTAL = 20 * 1024 * 1024;
+    writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("spam", String(TOTAL), "100") }));
+    const host = startHostProcess(dd, id, FAST_ENV);
+    pids.push(host.pid);
+    let peak = 0;
+    let samples = 0;
+    const sampler = (async () => {
+      while (!existsSync(hostPaths(dd, id).state) || !pidAlive(host.pid)) await new Promise((r) => setTimeout(r, 20));
+      while (pidAlive(host.pid)) {
+        peak = Math.max(peak, await rssMb(host.pid));
+        samples += 1;
+        await new Promise((r) => setTimeout(r, 40));
+      }
+    })();
+    await host.exited;
+    await sampler;
+    expect(samples).toBeGreaterThan(5); // the loop really sampled while output was flowing
+    expect(peak).toBeGreaterThan(10);
+    expect(peak).toBeLessThan(100);
+    // nothing was lost: 20 MB of 'x' lines (99 x + newline each) is in the log, ending with the exit record
+    let bytes = 0;
+    let lines = 0;
+    let last = "";
+    const r = forEachHostRecord(hostPaths(dd, id).log, (rec) => {
+      last = rec.k;
+      if (rec.k === "out") {
+        bytes += rec.line.length + 1;
+        lines += 1;
+      }
+    });
+    expect(r.torn).toBe(false);
+    expect(r.corrupt).toBe(0);
+    expect(last).toBe("exit");
+    expect(bytes).toBe(TOTAL);
+    expect(lines).toBe(Math.ceil(TOTAL / 100));
+  }, 120_000);
+
+  test("a reader that connects late is fed the whole log from the file, in order, with no gaps", async () => {
+    const dd = makeDataDir("ahl-");
+    dirs.push(dd);
+    const id = newId();
+    const launch = makeLaunch(id, { mode: "server", argv: fakeAgentArgv("spam", String(3 * 1024 * 1024), "200") });
+    writeLaunchFile(dd, launch);
+    const host = startHostProcess(dd, id, { ...FAST_ENV, AGETOR_HOST_EXIT_FLUSH_MS: "20000" });
+    pids.push(host.pid);
+    await waitUntil(() => existsSync(hostPaths(dd, id).state), 20_000, "state file");
+    const state = readState(dd, id);
+    const c = await TestClient.connect(state.endpoint);
+    c.hello(launch.key, 0);
+    await c.waitRecord((r) => r.k === "exit", 60_000, "exit record over the socket");
+    const seqs = c.records().map((r) => r.seq);
+    expect(seqs.length).toBeGreaterThan(10_000);
+    expect(seqs).toEqual(seqs.map((_, i) => i + 1));
+    await host.exited;
+    expect(seqs.length).toBe(readHostLog(hostPaths(dd, id).log).records.length);
+    c.close();
+  }, 120_000);
+
+  test("a connected reader that has stopped reading never stalls the log or the agent", async () => {
+    const dd = makeDataDir("ahs-");
+    dirs.push(dd);
+    const id = newId();
+    const launch = makeLaunch(id, { mode: "server", argv: fakeAgentArgv("spam", String(8 * 1024 * 1024), "100") });
+    writeLaunchFile(dd, launch);
+    const host = startHostProcess(dd, id, FAST_ENV);
+    pids.push(host.pid);
+    await waitUntil(() => existsSync(hostPaths(dd, id).state), 20_000, "state file");
+    const state = readState(dd, id);
+    // a raw client that says hello and then never reads (its receive buffer fills up)
+    let stuck: Bun.Socket<undefined> | null = null;
+    stuck = await Bun.connect({ unix: state.endpoint.slice(5), socket: { data() {}, open() {} } });
+    stuck.pause?.();
+    stuck.write(`${JSON.stringify({ t: "hello", v: 1, key: launch.key, afterSeq: 0 })}\n`);
+    await host.exited; // the host finished: it did not wait for the reader
+    const recs = readHostLog(hostPaths(dd, id).log).records;
+    expect(recs.at(-1)).toMatchObject({ k: "exit", code: 0 });
+    expect(recs.filter((r) => r.k === "out")).toHaveLength(Math.ceil((8 * 1024 * 1024) / 100));
+    stuck.end();
+  }, 120_000);
+
+  test("a 32 MB single line is accepted, recorded whole, and delivered whole to a reader", async () => {
+    const dd = makeDataDir("ahb-");
+    dirs.push(dd);
+    const id = newId();
+    const launch = makeLaunch(id, { mode: "server", argv: fakeAgentArgv("bigline", String(32 * 1024 * 1024)) });
+    writeLaunchFile(dd, launch);
+    const host = startHostProcess(dd, id, { ...FAST_ENV, AGETOR_HOST_EXIT_FLUSH_MS: "20000" });
+    pids.push(host.pid);
+    await waitUntil(() => existsSync(hostPaths(dd, id).state), 20_000, "state file");
+    const c = await TestClient.connect(readState(dd, id).endpoint);
+    c.hello(launch.key, 0);
+    const big = await c.waitRecord((r) => r.k === "out", 60_000, "the 32 MB record over the socket");
+    expect((big as { line: string }).line.length).toBe(32 * 1024 * 1024);
+    await c.waitRecord((r) => r.k === "exit", 20_000);
+    await host.exited;
+    const recs = readHostLog(hostPaths(dd, id).log).records.filter((r) => r.k === "out");
+    expect(recs).toHaveLength(1);
+    expect((recs[0] as { line: string }).line.length).toBe(32 * 1024 * 1024);
+    c.close();
+  }, 120_000);
+
+  test("a 70M-character line of quotes (140 MB once escaped) is cut into records that fit, and a reader gets all of it and the records after it", async () => {
+    const dd = makeDataDir("ahq-");
+    dirs.push(dd);
+    const id = newId();
+    const N = 70 * 1024 * 1024;
+    const launch = makeLaunch(id, { mode: "server", argv: fakeAgentArgv("bigline", String(N), '"', "tail") });
+    writeLaunchFile(dd, launch);
+    const host = startHostProcess(dd, id, { ...FAST_ENV, AGETOR_HOST_EXIT_FLUSH_MS: "60000" });
+    pids.push(host.pid);
+    await waitUntil(() => existsSync(hostPaths(dd, id).state), 20_000, "state file");
+    const c = await TestClient.connect(readState(dd, id).endpoint);
+    c.hello(launch.key, 0);
+    await c.waitRecord((r) => r.k === "exit", 100_000, "the exit record, after the big line, over the socket");
+    const outs = c.records().filter((r) => r.k === "out") as Array<{ line: string }>;
+    const quotes = outs.filter((r) => r.line !== "after");
+    expect(quotes.length).toBeGreaterThanOrEqual(6); // 70M chars in pieces of at most 12M
+    expect(Math.max(...quotes.map((r) => r.line.length))).toBeLessThanOrEqual(12 * 1024 * 1024);
+    expect(quotes.reduce((n, r) => n + r.line.length, 0)).toBe(N);
+    expect(quotes.every((r) => /^"+$/.test(r.line))).toBe(true);
+    expect(outs.at(-1)!.line).toBe("after"); // the record after the long line was not held back
+    // and the seq numbers are whole: nothing was skipped while feeding from the file
+    const seqs = c.records().map((r) => r.seq);
+    expect(seqs).toEqual(seqs.map((_, i) => i + 1));
+    await host.exited;
+    c.close();
+  }, 170_000);
+
+  test("a 32 MB command line to the agent is accepted too (acp)", async () => {
+    const dd = makeDataDir("ahc-");
+    dirs.push(dd);
+    const id = newId();
+    const launch = makeLaunch(id, { mode: "acp", argv: ["/bin/cat"], acp: { autoReply: { kind: "none" }, redact: [] } });
+    writeLaunchFile(dd, launch);
+    const host = startHostProcess(dd, id, { ...FAST_ENV, AGETOR_HOST_EXIT_FLUSH_MS: "20000" });
+    pids.push(host.pid);
+    await waitUntil(() => existsSync(hostPaths(dd, id).state), 20_000, "state file");
+    const c = await TestClient.connect(readState(dd, id).endpoint);
+    c.hello(launch.key, 0);
+    await c.waitRecord((r) => r.k === "launched", 20_000);
+    const line = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "session/prompt", params: { sessionId: "s", text: "z".repeat(32 * 1024 * 1024) } });
+    c.cmd("big", "stdin-line", { line });
+    const echoed = await c.waitRecord((r) => r.k === "out", 60_000, "cat's echo of the 32 MB line");
+    expect((echoed as { line: string }).line.length).toBe(line.length);
+    const sent = await c.waitRecord((r) => r.k === "sent", 20_000);
+    expect(sent).toMatchObject({ rpc: 1, method: "session/prompt", session: "s" });
+    expect(JSON.stringify(sent).length).toBeLessThan(300); // no body
+    c.cmd("stop", "stop");
+    await host.exited;
+    c.close();
+  }, 120_000);
+});
+
+describe("the host outlives its launcher", () => {
+  test("SIGKILL of the launcher leaves the host and its agent running; a new connection continues and the agent's exit is recorded", async () => {
+    if (process.platform === "win32") return;
+    const dd = makeDataDir("ahk-");
+    dirs.push(dd);
+    const id = newId();
+    const launch = makeLaunch(id, {
+      mode: "server",
+      argv: ["/bin/bash", "-c", 'echo up; sleep 2; echo down; exit 5'],
+    });
+    writeLaunchFile(dd, launch);
+    // A throwaway launcher: a bun process that starts the host detached and then idles, like the
+    // core that launched it. The test records its pid and kills it by that pid.
+    const helper = path.join(dd, "launcher.ts");
+    writeFileSync(
+      helper,
+      `import { childEnv, coreSpawn } from ${JSON.stringify(path.resolve(import.meta.dir, "../core-spawn.ts"))};
+const host = coreSpawn([process.execPath, ${JSON.stringify(HOST_MAIN)}, "--data-dir", ${JSON.stringify(dd)}, "--id", ${JSON.stringify(id)}], {
+  stdin: "ignore", stdout: "ignore", stderr: "ignore", detached: true, cwd: ${JSON.stringify(dd)},
+  env: childEnv({ AGETOR_HOST_TMP_BASE: ${JSON.stringify(dd)}, AGETOR_HOST_STATE_CHECK_MS: "600000", AGETOR_HOST_TERM_WAIT_MS: "500", AGETOR_HOST_PIPE_DRAIN_MS: "500", AGETOR_HOST_EXIT_FLUSH_MS: "500" }),
+});
+host.unref();
+console.log("host:" + host.pid);
+setInterval(() => {}, 1000);
+`,
+    );
+    const launcher = coreSpawn([process.execPath, helper], { stdin: "ignore", stdout: "pipe", stderr: "inherit", env: childEnv() });
+    pids.push(launcher.pid);
+    const reader = (launcher.stdout as ReadableStream<Uint8Array>).getReader();
+    let text = "";
+    while (!/host:\d+/.test(text)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      text += new TextDecoder().decode(value);
+    }
+    const hostPid = Number(/host:(\d+)/.exec(text)![1]);
+    pids.push(hostPid);
+    await waitUntil(() => existsSync(hostPaths(dd, id).state), 20_000, "state file");
+    const state = readState(dd, id);
+    expect(state.host.pid).toBe(hostPid);
+    await waitUntil(() => readState(dd, id).agent, 10_000, "agent in the state file");
+    const agentPid = readState(dd, id).agent!.pid;
+    expect(pidAlive(agentPid)).toBe(true);
+
+    // kill the launcher (our own helper, by its recorded pid)
+    process.kill(launcher.pid, "SIGKILL");
+    await launcher.exited;
+    expect(pidAlive(launcher.pid)).toBe(false);
+
+    // the host and its agent are still there, and the host takes a new connection
+    expect(pidAlive(hostPid)).toBe(true);
+    expect(pidAlive(agentPid)).toBe(true);
+    const c = await TestClient.connect(state.endpoint);
+    c.hello(launch.key, 0);
+    await c.waitRecord((r) => r.k === "launched", 10_000);
+    c.cmd("after-kill", "stdin-line", { line: "x" });
+    await waitUntil(() => c.acks().includes("after-kill"), 10_000, "ack after the launcher died");
+    const exit = await c.waitRecord((r) => r.k === "exit", 20_000, "the agent's exit record");
+    expect(exit).toMatchObject({ code: 5, signal: null });
+    const outs = c.records().filter((r) => r.k === "out").map((r) => (r as { line: string }).line);
+    expect(outs).toEqual(["up", "down"]);
+    // and the host goes after the exit record is written
+    await waitUntil(() => !pidAlive(hostPid), 10_000, "host to exit");
+    c.close();
+  }, 120_000);
+});

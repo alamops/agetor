@@ -1,0 +1,428 @@
+// Process identity and ending a process tree safely (docs/plans/agent-host-claude-sdk.md
+// §3.5, §7.1). A process id read from a file is only ever signalled after its pid, start
+// time and command line all match what was recorded; `endVerified` is the one place that
+// does it. Everything platform-specific sits behind `ProcessTable`, so tests inject a fake
+// table of processes.
+//
+//   macOS, Linux   `ps -axww -o pid=,ppid=,lstart=,command=`, signals through process.kill
+//   Windows        PowerShell `Get-CimInstance Win32_Process`, `taskkill /T /F` on a checked pid
+//
+// `start` is the start time as UTC `YYYY-MM-DDTHH:MM:SSZ` (ps runs with TZ=UTC), so a
+// daylight-saving change can't make a running process look like a different one.
+
+import { childEnv, coreSpawn, coreSpawnSync } from "../core-spawn.ts";
+import type { ProcId } from "./protocol.ts";
+
+export interface ProcInfo {
+  pid: number;
+  ppid: number;
+  start: string;
+  cmd: string;
+}
+
+export interface ProcessTable {
+  /** One process: its facts, null when there is none with that pid, or "lookup-failed". */
+  read(pid: number): Promise<ProcInfo | null | "lookup-failed">;
+  /** Every process, or "lookup-failed". */
+  list(): Promise<ProcInfo[] | "lookup-failed">;
+  /** `list` with no await, where the platform can: the snapshot `endVerified` checks and signals
+   *  from, so a pid can't be reused between the check and the signal. Absent on Windows. */
+  listSync?(): ProcInfo[] | "lookup-failed";
+  /** Send `signal` to the process with this pid. The caller has checked it. */
+  signal(pid: number, signal: "SIGTERM" | "SIGKILL"): void;
+  /** Windows: end this pid and its tree at once (`taskkill /T /F`). Other platforms: not used. */
+  killTree(pid: number): Promise<void>;
+}
+
+/** What a recorded `ProcId` is, compared with what the table says now (plan §3.2, §3.5). */
+export type ProcClass =
+  | "match" // pid, start time and command line all agree
+  | "gone" // no such process
+  | "reused" // the pid is there, with another start time: a different process
+  | "cmd-differs" // same pid and start time, another command line: can't be sure it is ours
+  | "lookup-failed"; // the lookup itself failed
+
+/** Pure: compare an expected `ProcId` with what was read. */
+export function classifyProcess(expected: ProcId, actual: ProcId | null | "lookup-failed"): ProcClass {
+  if (actual === "lookup-failed") return "lookup-failed";
+  if (actual === null) return "gone";
+  if (actual.pid !== expected.pid || actual.start !== expected.start) return "reused";
+  return actual.cmd === expected.cmd ? "match" : "cmd-differs";
+}
+
+/** Pure: the descendants of `root` (children, their children, ...), nearest first, from a process list. */
+export function descendantsOf(root: number, procs: readonly ProcInfo[]): ProcInfo[] {
+  const byParent = new Map<number, ProcInfo[]>();
+  for (const p of procs) {
+    const list = byParent.get(p.ppid);
+    if (list) list.push(p);
+    else byParent.set(p.ppid, [p]);
+  }
+  const out: ProcInfo[] = [];
+  const seen = new Set<number>([root]);
+  let frontier = [root];
+  while (frontier.length > 0) {
+    const next: number[] = [];
+    for (const parent of frontier) {
+      for (const child of byParent.get(parent) ?? []) {
+        if (seen.has(child.pid)) continue;
+        seen.add(child.pid);
+        out.push(child);
+        next.push(child.pid);
+      }
+    }
+    frontier = next;
+  }
+  return out;
+}
+
+// -- parsing ----------------------------------------------------------------------
+
+const MONTHS: Record<string, number> = {
+  Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
+};
+
+/** `Tue Dec  8 09:28:16 2026` (ps `lstart` with TZ=UTC, C locale) to UTC ISO seconds; null if it isn't that. */
+export function lstartToIso(lstart: string): string | null {
+  const m = /^\w{3}\s+(\w{3})\s+(\d{1,2})\s+(\d{2}):(\d{2}):(\d{2})\s+(\d{4})$/.exec(lstart.trim());
+  if (!m) return null;
+  const month = MONTHS[m[1]!];
+  if (month === undefined) return null;
+  const d = new Date(Date.UTC(Number(m[6]), month, Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])));
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.toISOString().slice(0, 19)}Z`;
+}
+
+const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s?(.*)$/;
+
+/**
+ * Parse the output of `ps -axww -o pid=,ppid=,lstart=,command=`. A line that doesn't start a
+ * process is the continuation of the previous command line (a command may hold a newline).
+ */
+export function parsePsOutput(text: string): ProcInfo[] {
+  const out: ProcInfo[] = [];
+  for (const raw of text.split("\n")) {
+    const m = PS_LINE.exec(raw);
+    const start = m ? lstartToIso(m[3]!) : null;
+    if (m && start) {
+      out.push({ pid: Number(m[1]), ppid: Number(m[2]), start, cmd: m[4]!.trimStart().trimEnd() });
+    } else if (out.length > 0 && raw !== "") {
+      out[out.length - 1]!.cmd += `\n${raw}`;
+    }
+  }
+  return out;
+}
+
+/** Parse the JSON of the PowerShell query (`ProcessId, ParentProcessId, Start, CommandLine`). */
+export function parseCimOutput(text: string): ProcInfo[] {
+  const trimmed = text.trim();
+  if (trimmed === "") return [];
+  const parsed: unknown = JSON.parse(trimmed);
+  const rows = Array.isArray(parsed) ? parsed : [parsed];
+  const out: ProcInfo[] = [];
+  for (const r of rows) {
+    if (typeof r !== "object" || r === null) continue;
+    const row = r as Record<string, unknown>;
+    if (typeof row.ProcessId !== "number" || typeof row.ParentProcessId !== "number" || typeof row.Start !== "string") continue;
+    out.push({
+      pid: row.ProcessId,
+      ppid: row.ParentProcessId,
+      start: row.Start,
+      cmd: typeof row.CommandLine === "string" ? row.CommandLine : "",
+    });
+  }
+  return out;
+}
+
+// -- the real tables ----------------------------------------------------------------
+
+const PS_BIN = "/bin/ps";
+/** A process listing that takes longer than this is a failed lookup, not an answer. */
+const LOOKUP_TIMEOUT_MS = 10_000;
+
+async function runCapture(argv: string[]): Promise<{ code: number | null; out: string } | "lookup-failed"> {
+  try {
+    const proc = coreSpawn(argv, {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      env: childEnv({ LC_ALL: "C", LANG: "C", TZ: "UTC" }), // ps prints the start time in this zone: no DST or zone surprises
+    });
+    const timer = setTimeout(() => proc.kill(), LOOKUP_TIMEOUT_MS);
+    try {
+      const out = await new Response(proc.stdout as ReadableStream<Uint8Array>).text();
+      const code = await proc.exited;
+      return { code, out };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch {
+    return "lookup-failed";
+  }
+}
+
+function posixTable(): ProcessTable {
+  return {
+    async read(pid) {
+      const r = await runCapture([PS_BIN, "-ww", "-p", String(pid), "-o", "pid=,ppid=,lstart=,command="]);
+      if (r === "lookup-failed") return "lookup-failed";
+      const procs = parsePsOutput(r.out);
+      const hit = procs.find((p) => p.pid === pid);
+      if (hit) return hit;
+      // ps exits 1 with no output when the pid does not exist; anything else is a failure.
+      return r.code === 1 && r.out.trim() === "" ? null : "lookup-failed";
+    },
+    async list() {
+      const r = await runCapture([PS_BIN, "-axww", "-o", "pid=,ppid=,lstart=,command="]);
+      if (r === "lookup-failed" || r.code !== 0) return "lookup-failed";
+      const procs = parsePsOutput(r.out);
+      return procs.length > 0 ? procs : "lookup-failed";
+    },
+    listSync() {
+      try {
+        const r = coreSpawnSync(PS_BIN, ["-axww", "-o", "pid=,ppid=,lstart=,command="], {
+          env: childEnv({ LC_ALL: "C", LANG: "C", TZ: "UTC" }),
+          timeout: LOOKUP_TIMEOUT_MS,
+          encoding: "utf8",
+          maxBuffer: 256 * 1024 * 1024,
+        });
+        if (r.error || r.status !== 0) return "lookup-failed";
+        const procs = parsePsOutput(String(r.stdout));
+        return procs.length > 0 ? procs : "lookup-failed";
+      } catch {
+        return "lookup-failed";
+      }
+    },
+    signal(pid, signal) {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        /* gone already */
+      }
+    },
+    async killTree() {
+      /* not used off Windows */
+    },
+  };
+}
+
+const CIM_SCRIPT =
+  "Get-CimInstance Win32_Process | ForEach-Object { [pscustomobject]@{ ProcessId = [int]$_.ProcessId; " +
+  "ParentProcessId = [int]$_.ParentProcessId; " +
+  "Start = $_.CreationDate.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'); CommandLine = $_.CommandLine } } " +
+  "| ConvertTo-Json -Compress";
+
+function windowsTable(): ProcessTable {
+  const query = async (filter: string): Promise<ProcInfo[] | "lookup-failed"> => {
+    const script = filter ? CIM_SCRIPT.replace("Get-CimInstance Win32_Process", `Get-CimInstance Win32_Process -Filter '${filter}'`) : CIM_SCRIPT;
+    const r = await runCapture(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script]);
+    if (r === "lookup-failed" || r.code !== 0) return "lookup-failed";
+    try {
+      return parseCimOutput(r.out);
+    } catch {
+      return "lookup-failed";
+    }
+  };
+  return {
+    async read(pid) {
+      const procs = await query(`ProcessId=${Math.trunc(pid)}`);
+      if (procs === "lookup-failed") return "lookup-failed";
+      return procs.find((p) => p.pid === pid) ?? null;
+    },
+    list: () => query(""),
+    signal(pid, signal) {
+      try {
+        process.kill(pid, signal);
+      } catch {
+        /* gone already */
+      }
+    },
+    async killTree(pid) {
+      await runCapture(["taskkill", "/T", "/F", "/PID", String(Math.trunc(pid))]);
+    },
+  };
+}
+
+let defaultTable: ProcessTable | null = null;
+
+/** The process table of this platform. */
+export function systemProcessTable(): ProcessTable {
+  defaultTable ??= process.platform === "win32" ? windowsTable() : posixTable();
+  return defaultTable;
+}
+
+/** End a child this process started and still holds the handle of (never a pid from a file): used
+ *  when the child's identity could not be read, so `endVerified` has nothing to check it against. */
+export function killOwnChild(child: { kill(signal?: number | NodeJS.Signals): void }): void {
+  try {
+    child.kill("SIGKILL");
+  } catch {
+    /* already gone */
+  }
+}
+
+// -- reading and ending -------------------------------------------------------------
+
+const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+/** Read the identity of a pid; null when it isn't there, "lookup-failed" when the table couldn't say. */
+export async function readProcId(
+  pid: number,
+  table: ProcessTable = systemProcessTable(),
+): Promise<ProcId | null | "lookup-failed"> {
+  const p = await table.read(pid);
+  if (p === null || p === "lookup-failed") return p;
+  return { pid: p.pid, start: p.start, cmd: p.cmd };
+}
+
+/** `readProcId`, trying again while the lookup fails or the process has no command line yet. */
+export async function readProcIdRetry(
+  pid: number,
+  table: ProcessTable = systemProcessTable(),
+  tries = 5,
+  delayMs = 40,
+): Promise<ProcId | null | "lookup-failed"> {
+  let last: ProcId | null | "lookup-failed" = "lookup-failed";
+  for (let i = 0; i < tries; i += 1) {
+    last = await readProcId(pid, table);
+    if (last !== "lookup-failed" && !(last !== null && last.cmd === "")) return last;
+    if (i < tries - 1) await sleepMs(delayMs);
+  }
+  return last;
+}
+
+export interface EndVerifiedOptions {
+  table?: ProcessTable;
+  /** After SIGTERM, how long to wait before SIGKILL. Default 5 s. */
+  termWaitMs?: number;
+  /** When a check fails or can't be read, how long to wait for the pid to go. Default 90 s. */
+  unverifiedWaitMs?: number;
+  pollMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+export type EndVerifiedResult =
+  /** It was not there (or the pid is now another process): nothing to do. */
+  | { kind: "gone" }
+  /** All three checks matched and the tree was ended; `killed` is how many needed SIGKILL. */
+  | { kind: "ended"; descendants: number; killed: number }
+  /** A check failed or couldn't be read, nothing was signalled, and the process went by itself. */
+  | { kind: "went-by-itself" }
+  /** A check failed or couldn't be read, nothing was signalled, and it was still there after the wait. */
+  | { kind: "still-there"; reason: "cmd-differs" | "lookup-failed" }
+  /** The pid can never be signalled: not a real process id, pid 1 or this process itself. */
+  | { kind: "refused"; reason: "unsafe-pid" };
+
+export const TERM_WAIT_MS = 5_000;
+export const UNVERIFIED_WAIT_MS = 90_000;
+const END_POLL_MS = 100;
+
+function classifyIn(expected: ProcId, snap: readonly ProcInfo[]): ProcClass {
+  const p = snap.find((x) => x.pid === expected.pid);
+  return classifyProcess(expected, p ? { pid: p.pid, start: p.start, cmd: p.cmd } : null);
+}
+
+/**
+ * End a recorded process and everything under it (plan §3.5):
+ *
+ *  - gone: nothing to do.
+ *  - pid, start time and command line all match: list its descendants with their start times,
+ *    send SIGTERM, wait up to 5 seconds, then SIGKILL whatever still matches its own pid and
+ *    start time. On Windows `taskkill /T /F` on the verified pid.
+ *  - any check fails or can't be read: signal nothing; wait up to 90 seconds for the pid to go.
+ *
+ * The check and the signals use one snapshot of the process table and no await sits between them
+ * (where the platform has `listSync`), so a pid that was reused after an earlier read is never
+ * signalled. A pid that is not above 1 or is this process is refused.
+ *
+ * This is the only place a process id taken from a file is signalled.
+ */
+export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {}): Promise<EndVerifiedResult> {
+  if (!Number.isInteger(expected.pid) || expected.pid <= 1 || expected.pid === process.pid) {
+    return { kind: "refused", reason: "unsafe-pid" };
+  }
+  const table = opts.table ?? systemProcessTable();
+  const termWait = opts.termWaitMs ?? TERM_WAIT_MS;
+  const unverifiedWait = opts.unverifiedWaitMs ?? UNVERIFIED_WAIT_MS;
+  const poll = opts.pollMs ?? END_POLL_MS;
+  const sleep = opts.sleep ?? sleepMs;
+  const now = opts.now ?? Date.now;
+
+  const check = async (): Promise<ProcClass> => classifyProcess(expected, await readProcId(expected.pid, table));
+
+  /** A check failed or couldn't be read: signal nothing, wait for the pid to go. */
+  const waitUnverified = async (from: ProcClass): Promise<EndVerifiedResult> => {
+    const deadline = now() + unverifiedWait;
+    let last = from;
+    for (;;) {
+      if (last === "gone" || last === "reused") return { kind: "went-by-itself" };
+      if (now() >= deadline) return { kind: "still-there", reason: last === "lookup-failed" ? "lookup-failed" : "cmd-differs" };
+      await sleep(poll);
+      last = await check();
+    }
+  };
+
+  const first = await check();
+  if (first === "gone" || first === "reused") return { kind: "gone" };
+  if (first !== "match") return waitUnverified(first);
+
+  // The checks above were reads; what is signalled is decided from this one snapshot, and the
+  // SIGTERMs follow it with no await in between.
+  // (`listSync` is called inline: an async helper would put microtask turns between check and signal.)
+  const snap = table.listSync ? table.listSync() : await table.list();
+  if (snap === "lookup-failed") return waitUnverified("lookup-failed");
+  const verdict = classifyIn(expected, snap);
+  if (verdict === "gone" || verdict === "reused") return { kind: "gone" };
+  if (verdict !== "match") return waitUnverified(verdict);
+  const tree = descendantsOf(expected.pid, snap);
+  if (process.platform === "win32") {
+    await table.killTree(expected.pid); // taskkill takes the pid only; the snapshot above is the check
+  } else {
+    for (const p of [...tree].reverse()) table.signal(p.pid, "SIGTERM"); // leaves first
+    table.signal(expected.pid, "SIGTERM");
+  }
+
+  const alive = async (p: ProcInfo): Promise<boolean> => {
+    const cur = await table.read(p.pid);
+    return cur !== null && cur !== "lookup-failed" && cur.start === p.start;
+  };
+  const rootInfo: ProcInfo = { pid: expected.pid, ppid: 0, start: expected.start, cmd: expected.cmd };
+  let survivors: ProcInfo[] = [rootInfo, ...tree];
+  const deadline = now() + termWait;
+  while (survivors.length > 0 && now() < deadline) {
+    await sleep(Math.min(poll, 50));
+    const next: ProcInfo[] = [];
+    for (const p of survivors) if (await alive(p)) next.push(p);
+    survivors = next;
+  }
+  let killed = 0;
+  if (survivors.length > 0) {
+    // SIGKILL: from a fresh snapshot, only what still has its own pid and start time, plus anything
+    // that started under it meanwhile; signalled with no await after the check.
+    const snap2 = table.listSync ? table.listSync() : await table.list();
+    if (snap2 === "lookup-failed") return { kind: "still-there", reason: "lookup-failed" };
+    const targets = new Map<number, ProcInfo>();
+    for (const s of survivors) {
+      const cur = snap2.find((x) => x.pid === s.pid);
+      if (!cur || cur.start !== s.start) continue;
+      targets.set(cur.pid, cur);
+      for (const d of descendantsOf(cur.pid, snap2)) targets.set(d.pid, d);
+    }
+    if (process.platform === "win32") {
+      for (const p of targets.values()) await table.killTree(p.pid);
+    } else {
+      for (const p of [...targets.values()].reverse()) table.signal(p.pid, "SIGKILL");
+    }
+    killed = targets.size;
+    survivors = [...targets.values()];
+    const killDeadline = now() + termWait;
+    while (now() < killDeadline) {
+      let any = false;
+      for (const p of survivors) if (await alive(p)) any = true;
+      if (!any) break;
+      await sleep(Math.min(poll, 50));
+    }
+  }
+  return { kind: "ended", descendants: tree.length, killed };
+}

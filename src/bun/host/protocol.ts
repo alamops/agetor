@@ -1,0 +1,254 @@
+// The agent host's pinned interfaces (docs/plans/agent-host-claude-sdk.md §3.1)
+// and the wire format of its local socket. One small process per agent owns the
+// agent; its append-only log is the truth and the core is a reader that can come
+// and go. This file is types, constants and pure codecs only: it imports nothing
+// from the core (no db, no API) because the host must never reach either.
+
+export const HOST_PROTOCOL = 1;
+
+/** Protocol numbers the host accepts in `hello`: the current one and, once there
+ *  is one, the previous. Today only 1. */
+export const SUPPORTED_HOST_PROTOCOLS: readonly number[] = [HOST_PROTOCOL];
+
+export type HostMode = "claude-sdk" | "acp" | "oneshot" | "server";
+
+/** `<id>.launch`, 0600. The host deletes it as soon as it has read it. */
+export interface HostLaunch {
+  v: 1;
+  id: string;
+  key: string;
+  mode: HostMode;
+  taskId: string | null;
+  runId: string | null;
+  argv: string[];
+  cwd: string;
+  env: Record<string, string>;
+  disclaim: { on: boolean; bin: string | null }; // absolute, resolved by the core
+  first?: { msg: string; text: string }; // first prompt and its queued_inputs id
+  driver: unknown; // frozen launch options, with a version; no secrets
+  acp?: { autoReply: AcpAutoReply; redact: string[] };
+  claude?: ClaudeLaunch; // SDK options; no environment
+  idleMs: number | null;
+}
+
+/** `<id>.json`, 0600. Written with an atomic rename. */
+export interface HostState {
+  v: 1;
+  id: string;
+  key: string;
+  mode: HostMode;
+  endpoint: string;
+  taskId: string | null;
+  runId: string | null;
+  host: ProcId;
+  agent: ProcId | null;
+  driver: unknown;
+}
+
+export interface ProcId {
+  pid: number;
+  start: string;
+  cmd: string;
+}
+
+export type HostRecord = { seq: number; at: number } & (
+  | { k: "starting" } // written just before the agent is spawned
+  | { k: "launched"; agent: ProcId }
+  | { k: "out" | "err"; line: string }
+  | { k: "sent"; rpc?: number | string; method?: string; session?: string; outcome?: string; msg?: string }
+  | { k: "cmd"; id: string; type: string; msg?: string }
+  | { k: "ask"; req: string; kind: "permission" | "question" | "plan" | "elicitation"; payload: unknown }
+  | { k: "answered"; req: string; outcome: string }
+  | { k: "ask-gone"; req: string }
+  | { k: "sdk"; ev: ClaudeControlEvent } // limits, retries, background tasks, state, mode, auth
+  | { k: "turn"; uuids: string[]; ok: boolean; error?: string; origin?: string }
+  | { k: "session"; id: string }
+  | { k: "exit"; code: number | null; signal: string | null }
+  | { k: "fail"; message: string } // the agent never started
+);
+
+/** A record before the log stamps its `seq` and `at`. */
+export type HostRecordInput = HostRecord extends infer R
+  ? R extends HostRecord
+    ? Omit<R, "seq" | "at">
+    : never
+  : never;
+
+/**
+ * The automatic permission policy a driver selects at launch and only the host
+ * applies (plan P7, `host/acp-auto-reply.ts`). Serialisable: it travels in the
+ * launch file. `none` leaves every request for the core, which turns it into a
+ * card.
+ */
+export type AcpAutoReply =
+  | { kind: "none" }
+  /** First offered option whose `kind` is the earliest match of `prefer`;
+   *  `fallbackToFirst` takes the first option when none matches, otherwise the
+   *  request is answered "cancelled". fx answers like this. */
+  | { kind: "by-kind"; prefer: string[]; fallbackToFirst: boolean }
+  /** Always selects this option id, whatever is offered; with `cancelWhenStopped`
+   *  a request that arrives after a recorded `session/cancel` is answered
+   *  "cancelled". Cursor answers like this. */
+  | { kind: "fixed-option"; optionId: string; cancelWhenStopped: boolean };
+
+/** How the SDK is launched, plan §3.6. No environment: the agent's environment
+ *  is `HostLaunch.env`, and SDK `env` replaces the whole environment. */
+export interface ClaudeLaunch {
+  v: 1;
+  /** `--session-id` of a new conversation; `resume` is the id to continue. One of them. */
+  sessionId?: string;
+  resume?: string;
+  model?: string;
+  effort?: string;
+  /** `ask` is always passed as `default`. `bypassPermissions` only when launched in bypass. */
+  permissionMode: "default" | "acceptEdits" | "plan" | "auto" | "bypassPermissions";
+  allowDangerouslySkipPermissions: boolean;
+  /** One per repository (`--add-dir`). */
+  additionalDirectories: string[];
+  /** SDK `extraArgs`: flag name without dashes to its value, or null for a bare flag.
+   *  Holds the pipeline `mcp-config` file and whatever `AGETOR_CLAUDE_ARGS` parsed to. */
+  extraArgs: Record<string, string | null>;
+  allowedTools: string[];
+  /** SDK `settings` object. Its `env` layer carries the two command limits. */
+  settings: { fastMode?: boolean; env?: Record<string, string> };
+  settingSources: Array<"user" | "project" | "local">;
+  /** Absolute path of the `claude` the host starts, or null for the SDK's own. */
+  claudeBin: string | null;
+  /** The installed `claude`'s version, when known; gates the options that need 2.1.285 or 2.1.326. */
+  claudeVersion: string | null;
+  /** The user's own `BASH_DEFAULT_TIMEOUT_MS` if set, else 2 minutes; null when no move is wanted. */
+  foregroundToBackgroundMs: number | null;
+  /** `CLAUDE_CONFIG_DIR` rule: keys to delete from `env` before the SDK sees it. */
+  unsetEnv: string[];
+}
+
+/** What the SDK mode reports in an `sdk` record: everything about the session that
+ *  is not message content. */
+export type ClaudeControlEvent =
+  | { ev: "state"; state: "idle" | "running" | "requires_action" }
+  | { ev: "limit"; status: string; rateLimitType?: string; resetsAt?: number; utilization?: number }
+  | { ev: "retry"; attempt: number; maxRetries: number; delayMs: number; error?: string }
+  | {
+      ev: "task";
+      taskId: string;
+      status: "started" | "updated" | "notification" | "ended";
+      toolUseId?: string;
+      taskType?: string;
+      description?: string;
+      backgrounded?: boolean;
+      outcome?: string;
+    }
+  | { ev: "wakeups"; count: number; crons: string[] }
+  | { ev: "mode"; mode: string }
+  | { ev: "model"; model: string }
+  | { ev: "effort"; effort: string }
+  | { ev: "auth"; status: "ok" | "required" | "error"; message?: string }
+  | { ev: "stderr"; lines: string[] };
+
+// -- the socket ---------------------------------------------------------------
+
+/** Where a host listens. Unix socket on macOS and Linux; loopback TCP on Windows
+ *  (plan P4: the key in `hello` makes it equally safe). */
+export type Endpoint =
+  | { kind: "unix"; path: string }
+  | { kind: "tcp"; host: "127.0.0.1"; port: number };
+
+/** The form stored in `HostState.endpoint`: `unix:<path>` or `tcp:127.0.0.1:<port>`. */
+export function endpointToString(e: Endpoint): string {
+  return e.kind === "unix" ? `unix:${e.path}` : `tcp:${e.host}:${e.port}`;
+}
+
+/** Inverse of `endpointToString`; null for anything that isn't one of the two forms. */
+export function parseEndpoint(s: unknown): Endpoint | null {
+  if (typeof s !== "string") return null;
+  if (s.startsWith("unix:") && s.length > 5) return { kind: "unix", path: s.slice(5) };
+  const m = /^tcp:127\.0\.0\.1:(\d{1,5})$/.exec(s);
+  if (!m) return null;
+  const port = Number(m[1]);
+  return port >= 1 && port <= 65535 ? { kind: "tcp", host: "127.0.0.1", port } : null;
+}
+
+export const HOST_COMMAND_TYPES = [
+  "prompt",
+  "answer",
+  "interrupt",
+  "stop-task",
+  "set-mode",
+  "set-model",
+  "set-effort",
+  "stdin-line",
+  "stop",
+] as const;
+export type HostCommandType = (typeof HOST_COMMAND_TYPES)[number];
+
+/** `cmd {id, type, ...}`. The fields beyond `id` and `type` belong to the mode that runs
+ *  the command; `msg` (the `queued_inputs` id) is the one the host itself copies to the
+ *  `cmd` record. Commands carry bodies; the log never does. */
+export interface HostCommand {
+  id: string;
+  type: HostCommandType;
+  msg?: string;
+  /** `prompt`: the message text. */
+  text?: string;
+  /** `stdin-line`: one line for the agent, with no trailing newline. */
+  line?: string;
+  /** `answer`: the `ask` request id it answers; `stop-task`: the task id. */
+  req?: string;
+  /** `set-mode`, `set-model`, `set-effort`: the new value; `answer`: the answer. */
+  value?: unknown;
+  [extra: string]: unknown;
+}
+
+/** core -> host */
+export type CoreMessage =
+  | { t: "hello"; v: number; key: string; afterSeq: number }
+  | ({ t: "cmd" } & HostCommand);
+
+/** host -> core. `ready` answers a good `hello`, so the client knows the key was accepted;
+ *  `rec` is one log line, byte for byte. */
+export type HostMessage =
+  | { t: "ready"; v: number; lastSeq: number }
+  | { t: "ack"; id: string }
+  | { t: "record"; rec: HostRecord }
+  | { t: "error"; id?: string; message: string };
+
+/** Before `hello` a connection may send no more than this per line. */
+export const MAX_PRE_AUTH_LINE_BYTES = 8 * 1024;
+/** After `hello`, one line may be this large: a 32 MB agent line plus its JSON wrapper fits. */
+export const MAX_FRAME_BYTES = 96 * 1024 * 1024;
+
+export const HOST_ID_PATTERN = /^[0-9a-f]{12}$/;
+
+export function isHostId(id: unknown): id is string {
+  return typeof id === "string" && HOST_ID_PATTERN.test(id);
+}
+
+/** Serialise one core -> host message as a wire line (with its newline). */
+export function encodeCoreMessage(m: CoreMessage): string {
+  return `${JSON.stringify(m)}\n`;
+}
+
+/** The wire line of a record whose log line is already serialised: `{"t":"record","rec":<line>}`. */
+export function recordFrame(logLine: string): string {
+  return `{"t":"record","rec":${logLine}}\n`;
+}
+
+export function encodeHostMessage(m: Exclude<HostMessage, { t: "record" }>): string {
+  return `${JSON.stringify(m)}\n`;
+}
+
+/** Parse one wire line; null when it isn't a JSON object with a string `t`. */
+export function parseMessage(line: string): Record<string, unknown> | null {
+  let v: unknown;
+  try {
+    v = JSON.parse(line);
+  } catch {
+    return null;
+  }
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return null;
+  return typeof (v as { t?: unknown }).t === "string" ? (v as Record<string, unknown>) : null;
+}
+
+export function isHostCommandType(t: unknown): t is HostCommandType {
+  return typeof t === "string" && (HOST_COMMAND_TYPES as readonly string[]).includes(t);
+}

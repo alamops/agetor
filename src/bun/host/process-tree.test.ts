@@ -1,0 +1,340 @@
+// plan §3.2 (classify), §3.5 (end leftovers), §7.1 (only endVerified signals a pid from a file).
+
+import { describe, expect, test } from "bun:test";
+import { childEnv, coreSpawn } from "../core-spawn.ts";
+import {
+  classifyProcess,
+  descendantsOf,
+  endVerified,
+  lstartToIso,
+  parseCimOutput,
+  parsePsOutput,
+  readProcId,
+  systemProcessTable,
+  type ProcInfo,
+  type ProcessTable,
+} from "./process-tree.ts";
+import type { ProcId } from "./protocol.ts";
+
+const id = (pid: number, start = "2026-12-08T09:00:00Z", cmd = "agent --x"): ProcId => ({ pid, start, cmd });
+
+describe("classifyProcess (§3.2 and §3.5 rows)", () => {
+  const exp = id(10);
+  test("every row", () => {
+    expect(classifyProcess(exp, id(10))).toBe("match");
+    expect(classifyProcess(exp, null)).toBe("gone");
+    expect(classifyProcess(exp, id(10, "2026-12-08T09:00:01Z"))).toBe("reused"); // another start time
+    expect(classifyProcess(exp, id(11))).toBe("reused"); // another pid
+    expect(classifyProcess(exp, id(10, exp.start, "other"))).toBe("cmd-differs");
+    expect(classifyProcess(exp, "lookup-failed")).toBe("lookup-failed");
+  });
+});
+
+describe("parsing", () => {
+  test("ps output: pid, ppid, start time as UTC, command with spaces, and a command with a newline", () => {
+    const text = [
+      "    1     0 Thu Oct 29 17:01:52 2026     /sbin/launchd",
+      "  206     1 Tue Dec  8 09:28:16 2026     /usr/bin/bash -c echo   spaced",
+      "  207   206 Tue Dec  8 09:28:17 2026     sh -c line1",
+      "line2 continues",
+      "",
+    ].join("\n");
+    const procs = parsePsOutput(text);
+    expect(procs.map((p) => [p.pid, p.ppid])).toEqual([[1, 0], [206, 1], [207, 206]]);
+    expect(procs[1]!.cmd).toBe("/usr/bin/bash -c echo   spaced");
+    expect(procs[2]!.cmd).toBe("sh -c line1\nline2 continues");
+    expect(procs[0]!.start).toBe("2026-10-29T17:01:52Z"); // ps is asked for UTC, so the text is the time
+    expect(lstartToIso("garbage")).toBeNull();
+    expect(lstartToIso("Tue Foo  8 09:28:16 2026")).toBeNull();
+  });
+
+  test("Windows query output, one object or many", () => {
+    const one = '{"ProcessId":4,"ParentProcessId":0,"Start":"2026-12-08T09:00:00Z","CommandLine":"C:\\\\a.exe"}';
+    expect(parseCimOutput(one)).toEqual([{ pid: 4, ppid: 0, start: "2026-12-08T09:00:00Z", cmd: "C:\\a.exe" }]);
+    expect(parseCimOutput(`[${one},{"ProcessId":5,"ParentProcessId":4,"Start":"s","CommandLine":null}]`)).toHaveLength(2);
+    expect(parseCimOutput("")).toEqual([]);
+    expect(parseCimOutput('[{"ProcessId":"x"}]')).toEqual([]);
+  });
+
+  test("descendants: children, grandchildren, nearest first, never the root or a cycle", () => {
+    const p = (pid: number, ppid: number): ProcInfo => ({ pid, ppid, start: "s", cmd: "c" });
+    const all = [p(1, 0), p(10, 1), p(11, 10), p(12, 10), p(13, 11), p(20, 1), p(10, 13)];
+    expect(descendantsOf(10, all).map((x) => x.pid)).toEqual([11, 12, 13]);
+    expect(descendantsOf(99, all)).toEqual([]);
+  });
+});
+
+type FakeProc = ProcInfo & { ignoresTerm?: boolean };
+
+/** A table of fake processes and a fake clock that `sleep` advances. `onTick` runs after each sleep. */
+function fake(
+  procs: FakeProc[],
+  onTick?: (clock: number, table: Map<number, FakeProc>) => void,
+  extra: {
+    syncList?: boolean;
+    syncHook?: (table: Map<number, FakeProc>) => void;
+    afterRead?: (pid: number, table: Map<number, FakeProc>) => void;
+  } = {},
+) {
+  const { syncList = true, syncHook, afterRead } = extra;
+  const table = new Map(procs.map((p) => [p.pid, { ...p }]));
+  const signals: Array<[number, string]> = [];
+  const killedTrees: number[] = [];
+  let clock = 0;
+  let failReads = false;
+  const view = (p: FakeProc): ProcInfo => ({ pid: p.pid, ppid: p.ppid, start: p.start, cmd: p.cmd });
+  const t: ProcessTable = {
+    async read(pid) {
+      if (failReads) return "lookup-failed";
+      const p = table.get(pid);
+      const answer = p ? view(p) : null;
+      afterRead?.(pid, table);
+      return answer;
+    },
+    async list() {
+      if (failReads) return "lookup-failed";
+      const snap = [...table.values()].map(view);
+      syncHook?.(table);
+      return snap;
+    },
+    ...(syncList
+      ? {
+          listSync() {
+            if (failReads) return "lookup-failed" as const;
+            const snap = [...table.values()].map(view);
+            syncHook?.(table);
+            return snap;
+          },
+        }
+      : {}),
+    signal(pid, sig) {
+      signals.push([pid, sig]);
+      const p = table.get(pid);
+      if (p && (sig === "SIGKILL" || !p.ignoresTerm)) table.delete(pid);
+    },
+    async killTree(pid) {
+      killedTrees.push(pid);
+      for (const d of [pid, ...descendantsOf(pid, [...table.values()]).map((x) => x.pid)]) table.delete(d);
+    },
+  };
+  const opts = {
+    table: t,
+    sleep: async (ms: number) => {
+      clock += ms;
+      onTick?.(clock, table);
+    },
+    now: () => clock,
+    pollMs: 100,
+  };
+  return { table, signals, killedTrees, opts, setFail: (v: boolean) => (failReads = v), clock: () => clock };
+}
+const P = (pid: number, ppid: number, extra: Partial<FakeProc> = {}): FakeProc => ({
+  pid,
+  ppid,
+  start: "2026-12-08T09:00:00Z",
+  cmd: `cmd-${pid}`,
+  ...extra,
+});
+const AGENT = id(100, "2026-12-08T09:00:00Z", "cmd-100");
+
+describe("endVerified (§3.5)", () => {
+  test("gone: nothing to do and nothing signalled", async () => {
+    const f = fake([]);
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "gone" });
+    expect(f.signals).toEqual([]);
+  });
+
+  test("the pid now belongs to a different process (other start time): not ours, never signalled", async () => {
+    const f = fake([P(100, 1, { start: "2026-12-09T00:00:00Z" })]);
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "gone" });
+    expect(f.signals).toEqual([]);
+    expect(f.table.has(100)).toBe(true);
+  });
+
+  test("all three match: SIGTERM to the agent and every descendant, no SIGKILL when they leave", async () => {
+    const f = fake([P(100, 1), P(101, 100), P(102, 101), P(200, 1)]);
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "ended", descendants: 2, killed: 0 });
+    expect(f.signals.every(([, s]) => s === "SIGTERM")).toBe(true);
+    expect(f.signals.map(([p]) => p).sort()).toEqual([100, 101, 102]);
+    expect(f.table.has(200)).toBe(true); // an unrelated process is never touched
+  });
+
+  test("what ignores SIGTERM is SIGKILLed after 5 seconds, and only that", async () => {
+    const f = fake([P(100, 1, { ignoresTerm: true }), P(101, 100), P(102, 100, { ignoresTerm: true })]);
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "ended", descendants: 2, killed: 2 });
+    expect(f.signals.filter(([, s]) => s === "SIGKILL").map(([p]) => p).sort()).toEqual([100, 102]);
+    expect(f.clock()).toBeGreaterThanOrEqual(5000);
+  });
+
+  test("SIGKILL goes only to what still has its own pid AND start time: a pid reused meanwhile is spared", async () => {
+    // after 1 second the stubborn child 101 is replaced by an unrelated process with the same pid
+    const f = fake([P(100, 1, { ignoresTerm: true }), P(101, 100, { ignoresTerm: true })], (clock, table) => {
+      if (clock >= 1000 && table.get(101)?.cmd !== "innocent") {
+        table.set(101, P(101, 1, { start: "2026-12-08T09:10:00Z", cmd: "innocent", ignoresTerm: true }));
+      }
+    });
+    await endVerified(AGENT, f.opts);
+    expect(f.signals).toContainEqual([100, "SIGKILL"]);
+    expect(f.signals).not.toContainEqual([101, "SIGKILL"]);
+    expect(f.table.get(101)?.cmd).toBe("innocent");
+  });
+
+  test("same pid and start time but another command line: can't be sure it is ours, so nothing is signalled; it waits and sees it go", async () => {
+    const f = fake([P(100, 1, { cmd: "something-else" })], (clock, table) => {
+      if (clock >= 30_000) table.delete(100);
+    });
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "went-by-itself" });
+    expect(f.signals).toEqual([]);
+    expect(f.clock()).toBeGreaterThanOrEqual(30_000);
+    expect(f.clock()).toBeLessThan(31_000);
+  });
+
+  test("a check that can't be read: waits up to 90 seconds, signals nothing, and reports it is still there", async () => {
+    const f = fake([P(100, 1)]);
+    f.setFail(true);
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "still-there", reason: "lookup-failed" });
+    expect(f.signals).toEqual([]);
+    expect(f.killedTrees).toEqual([]);
+    expect(f.clock()).toBeGreaterThanOrEqual(90_000);
+    expect(f.clock()).toBeLessThan(91_000);
+  });
+
+  test("a lookup that fails and then works with the process gone ends as went-by-itself", async () => {
+    const f = fake([]);
+    f.setFail(true);
+    const g = fake([], (clock) => {
+      if (clock >= 1000) g.setFail(false);
+    });
+    g.setFail(true);
+    expect(await endVerified(AGENT, g.opts)).toEqual({ kind: "went-by-itself" });
+    expect(g.signals).toEqual([]);
+  });
+
+  test("a pid reused after the first read and before the snapshot is never signalled", async () => {
+    let reused = false;
+    const f = fake([P(100, 1), P(101, 100)], undefined, {
+      afterRead: (pid, table) => {
+        if (pid === 100 && !reused) {
+          reused = true;
+          table.set(100, P(100, 1, { start: "2026-12-08T10:00:00Z", cmd: "innocent" }));
+        }
+      },
+    });
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "gone" });
+    expect(f.signals).toEqual([]);
+  });
+
+  test("the SIGTERMs follow the snapshot with no await between: a reuse that lands right after it is not an issue and nothing is signalled late", async () => {
+    let reusedNow = false;
+    const f = fake([P(100, 1), P(101, 100)], undefined, {
+      syncHook: (table) => {
+        // runs inside listSync: a microtask queued here runs at the first await after it
+        queueMicrotask(() => {
+          reusedNow = true;
+          table.set(100, P(100, 1, { start: "2026-12-08T10:00:00Z", cmd: "innocent", ignoresTerm: true }));
+          table.set(101, P(101, 1, { start: "2026-12-08T10:00:00Z", cmd: "innocent2", ignoresTerm: true }));
+        });
+      },
+    });
+    const late: Array<[number, string]> = [];
+    const realSignal = f.opts.table.signal;
+    f.opts.table.signal = (pid, sig) => {
+      if (reusedNow && sig === "SIGTERM") late.push([pid, sig]);
+      realSignal(pid, sig);
+    };
+    await endVerified(AGENT, f.opts);
+    expect(f.signals.filter(([, s]) => s === "SIGTERM").map(([p]) => p).sort()).toEqual([100, 101]); // sent from the snapshot
+    expect(late).toEqual([]); // and every one of them before the reuse could happen
+  });
+
+  test("a table with no synchronous listing (Windows) still ends the tree from one listing", async () => {
+    const f = fake([P(100, 1), P(101, 100)], undefined, { syncList: false });
+    expect(f.opts.table.listSync).toBeUndefined();
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "ended", descendants: 1, killed: 0 });
+  });
+
+  test("a pid that is not above 1, not an integer, or is this process is refused and never signalled", async () => {
+    const f = fake([P(0, 0), P(1, 0), P(process.pid, 1)]);
+    for (const pid of [0, 1, -4, 1.5, Number.NaN, process.pid]) {
+      expect(await endVerified(id(pid, "2026-12-08T09:00:00Z", `cmd-${pid}`), f.opts)).toEqual({ kind: "refused", reason: "unsafe-pid" });
+    }
+    expect(f.signals).toEqual([]);
+  });
+
+  test("a wrong command line that never goes: still-there after 90 seconds, nothing signalled", async () => {
+    const f = fake([P(100, 1, { cmd: "other" })]);
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "still-there", reason: "cmd-differs" });
+    expect(f.signals).toEqual([]);
+  });
+});
+
+describe("the real table", () => {
+  test("this process reads back with its own pid, a UTC start and its command line", async () => {
+    const me = await readProcId(process.pid);
+    expect(me).not.toBeNull();
+    expect(me).not.toBe("lookup-failed");
+    const mine = me as ProcId;
+    expect(mine.pid).toBe(process.pid);
+    expect(mine.start).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+    expect(mine.cmd.length).toBeGreaterThan(0);
+    expect(Math.abs(Date.parse(mine.start) - (Date.now() - process.uptime() * 1000))).toBeLessThan(5000);
+    expect(classifyProcess(mine, await readProcId(process.pid))).toBe("match");
+  });
+
+  test("a pid that does not exist reads as null, not as a failed lookup", async () => {
+    if (process.platform === "win32") return;
+    expect(await readProcId(2 ** 22 - 3)).toBeNull();
+  });
+
+  test("the process list holds this process, and a child shows below it", async () => {
+    const child = coreSpawn(["/bin/sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv() });
+    try {
+      const all = await systemProcessTable().list();
+      expect(all).not.toBe("lookup-failed");
+      expect(descendantsOf(process.pid, all as ProcInfo[]).some((p) => p.pid === child.pid)).toBe(true);
+    } finally {
+      child.kill();
+      await child.exited;
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("endVerified ends a real tree: the agent, its children and a grandchild", async () => {
+    const agent = coreSpawn(["/bin/bash", "-c", "sleep 300 & (sleep 300 & wait) & echo ready; wait"], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      env: childEnv(),
+    });
+    const reader = (agent.stdout as ReadableStream<Uint8Array>).getReader();
+    await reader.read();
+    await new Promise((r) => setTimeout(r, 300));
+    const expected = (await readProcId(agent.pid)) as ProcId;
+    const before = descendantsOf(agent.pid, (await systemProcessTable().list()) as ProcInfo[]);
+    expect(before.length).toBeGreaterThanOrEqual(3);
+    const r = await endVerified(expected, { termWaitMs: 2000 });
+    expect(r.kind).toBe("ended");
+    await agent.exited;
+    await new Promise((r2) => setTimeout(r2, 200));
+    for (const p of before) {
+      const now = await readProcId(p.pid);
+      expect(now === null || (now !== "lookup-failed" && now.start !== p.start)).toBe(true);
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("endVerified does not touch a real process whose recorded command line or start time doesn't match", async () => {
+    const bystander = coreSpawn(["/bin/sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv() });
+    try {
+      const real = (await readProcId(bystander.pid)) as ProcId;
+      expect(await endVerified({ ...real, cmd: "not what it is" }, { unverifiedWaitMs: 400, pollMs: 50 })).toEqual({
+        kind: "still-there",
+        reason: "cmd-differs",
+      });
+      expect(bystander.exitCode).toBeNull();
+      expect(await endVerified({ ...real, start: "2000-01-01T00:00:00Z" })).toEqual({ kind: "gone" });
+      expect(bystander.exitCode).toBeNull();
+    } finally {
+      bystander.kill();
+      await bystander.exited;
+    }
+  });
+});

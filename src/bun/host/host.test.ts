@@ -1,0 +1,581 @@
+// The host process, driven in process with real sockets in a throwaway data dir and a tiny fake agent
+// (docs/plans/agent-host-claude-sdk.md §3.1 rules 1-8).
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+// Pinned before anything else loads (CLAUDE.md): nothing here may touch the real home or data dir.
+const ROOT = mkdtempSync(path.join(tmpdir(), "ahost-"));
+process.env.HOME = path.join(ROOT, "home");
+process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
+process.env.CODEX_HOME = path.join(ROOT, "codex");
+process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
+
+const { HOST_MODES, installCrashHandlers, scrubHostEnv, startHost, stateFileGone } = await import("./main.ts");
+const { ensureHostsDir, hostPaths } = await import("./paths.ts");
+const { forEachHostRecord, readHostLog } = await import("./log.ts");
+const { FAKE_AGENT, TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, readRecords, readState, waitUntil, writeLaunchFile } =
+  await import("./host-test-util.ts");
+
+const dirs: string[] = [ROOT];
+function dataDir(): string {
+  const d = makeDataDir();
+  dirs.push(d);
+  return d;
+}
+afterAll(() => {
+  for (const d of dirs) rmSync(d, { recursive: true, force: true });
+});
+
+const FAST = { stateCheckMs: 60_000, idlePollMs: 20, termWaitMs: 300, stdinCloseGraceMs: 300, pipeDrainMs: 300, exitFlushMs: 300 };
+
+async function connectAndHello(host: { endpoint: string | null }, key: string, afterSeq = 0) {
+  const c = await TestClient.connect(host.endpoint!);
+  c.hello(key, afterSeq);
+  return c;
+}
+
+describe("oneshot mode", () => {
+  test("feeds the first prompt on stdin, records output, exit code, and the first prompt as a cmd record", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const launch = makeLaunch(id, { argv: fakeAgentArgv("oneshot", "3"), first: { msg: "m1", text: "hello\nworld" } });
+    writeLaunchFile(dd, launch);
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    const code = await host.done;
+    expect(code).toBe(0);
+    const recs = readRecords(dd, id);
+    const kinds = recs.map((r) => r.k);
+    expect(kinds[0]).toBe("cmd");
+    expect(recs[0]).toMatchObject({ k: "cmd", id: "m1", type: "prompt", msg: "m1" });
+    expect(kinds[1]).toBe("starting");
+    expect(kinds[2]).toBe("launched");
+    const outs = recs.filter((r) => r.k === "out").map((r) => (r as { line: string }).line);
+    expect(outs).toEqual(["got:hello", "world"]);
+    expect(recs.filter((r) => r.k === "err").map((r) => (r as { line: string }).line)).toEqual(["warn-line"]);
+    expect(recs.at(-1)).toMatchObject({ k: "exit", code: 3, signal: null });
+    // seq counts from 1 with no gaps, and every record has a time
+    expect(recs.map((r) => r.seq)).toEqual(recs.map((_, i) => i + 1));
+    expect(recs.every((r) => r.at > 0)).toBe(true);
+  });
+
+  test("the launch file is read and deleted at once; state and log are 0600, and the state holds the agent", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const launch = makeLaunch(id, { mode: "server", argv: fakeAgentArgv("sleep") });
+    const file = writeLaunchFile(dd, launch);
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    expect(existsSync(file)).toBe(false);
+    const p = hostPaths(dd, id);
+    if (process.platform !== "win32") {
+      expect(statSync(p.state).mode & 0o777).toBe(0o600);
+      expect(statSync(p.log).mode & 0o777).toBe(0o600);
+      expect(statSync(p.dir).mode & 0o777).toBe(0o700);
+    }
+    const state = readState(dd, id);
+    expect(state).toMatchObject({ v: 1, id, key: launch.key, mode: "server", taskId: "task-1", runId: "run-1" });
+    expect(state.host.pid).toBe(process.pid);
+    expect(state.endpoint).toBe(host.endpoint!);
+    const launched = readRecords(dd, id).find((r) => r.k === "launched") as { agent: { pid: number; start: string; cmd: string } };
+    expect(state.agent).toEqual(launched.agent);
+    await host.requestStop();
+    await host.done;
+  });
+
+  test("starts exactly one agent once: a second host for the same id refuses", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await host.done;
+    const before = readRecords(dd, id).length;
+    const stray = writeLaunchFile(dd, makeLaunch(id));
+    await expect(startHost({ dataDir: dd, id, config: FAST })).rejects.toThrow(/will not start again/);
+    expect(readRecords(dd, id).length).toBe(before);
+    expect(existsSync(stray)).toBe(false); // the launch file it refused is not left lying around
+  });
+});
+
+describe("launch refusals", () => {
+  test("a planted symlink where <id>.launch should be is refused and never read", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const secret = path.join(dd, "secret.json");
+    writeFileSync(secret, JSON.stringify(makeLaunch(id)), { mode: 0o600 });
+    symlinkSync(secret, hostPaths(dd, id).launch);
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    expect(host.endpoint).toBeNull();
+    await host.done;
+    const recs = readRecords(dd, id);
+    expect(recs.map((r) => r.k)).toEqual(["fail"]);
+    expect((recs[0] as { message: string }).message).toMatch(/launch file/);
+    expect(existsSync(hostPaths(dd, id).launch)).toBe(false); // the link is gone
+    expect(existsSync(secret)).toBe(true); // its target was untouched
+  });
+
+  test.skipIf(process.platform === "win32")("a launch file others can read is refused", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id), 0o644);
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await host.done;
+    expect(readRecords(dd, id)[0]).toMatchObject({ k: "fail" });
+    expect(readRecords(dd, id).some((r) => r.k === "starting")).toBe(false);
+  });
+
+  test("a missing launch file, a bad launch and an unknown mode each fail the launch with a fail record and start nothing", async () => {
+    for (const [name, prep, expected] of [
+      ["missing", (_dd: string, _id: string) => {}, /launch file/],
+      ["bad json", (dd: string, id: string) => writeFileSync(hostPaths(dd, id).launch, "{nope", { mode: 0o600 }), /not JSON/],
+      ["wrong id", (dd: string, id: string) => writeFileSync(hostPaths(dd, id).launch, JSON.stringify(makeLaunch(newId())), { mode: 0o600 }), /another host id/],
+      ["unknown mode", (dd: string, id: string) => writeLaunchFile(dd, makeLaunch(id, { mode: "claude-sdk" })), /no claude-sdk mode/],
+    ] as const) {
+      const dd = dataDir();
+      const id = newId();
+      prep(dd, id);
+      const host = await startHost({ dataDir: dd, id, config: FAST });
+      await host.done;
+      const recs = readRecords(dd, id);
+      expect(recs.map((r) => r.k)).toEqual(["fail"]);
+      expect((recs[0] as { message: string }).message, name).toMatch(expected);
+    }
+  });
+
+  test("the mode table holds acp, oneshot and server today; a later task adds claude-sdk", () => {
+    expect(Object.keys(HOST_MODES).sort()).toEqual(["acp", "oneshot", "server"]);
+  });
+
+  test("an agent that can't be started records a fail record, after starting", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { argv: ["/nonexistent/agent-binary"] }));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await host.done;
+    const recs = readRecords(dd, id);
+    expect(recs.map((r) => r.k)).toEqual(["starting", "fail"]);
+    expect((recs[1] as { message: string }).message).toMatch(/could not start the agent/);
+  });
+});
+
+describe("environment", () => {
+  test("the agent's environment is exactly launch.env, and the host's own is the core's minus Agetor's variables", async () => {
+    const SCRUBBED = ["AGETOR_API_TOKEN", "AGETOR_LAUNCHED_BY", "AGETOR_LOGIN_ITEM_BUNDLE", "AGETOR_LOGIN_DAEMON_CORE", "AGETOR_HEADLESS", "AGETOR_DAEMON_IDLE_MS"];
+    for (const k of SCRUBBED) process.env[k] = "x";
+    process.env.AGETOR_KEEP_ME = "kept";
+    const out = scrubHostEnv(process.env);
+    for (const k of SCRUBBED) expect(out[k]).toBeUndefined();
+    expect(out.AGETOR_KEEP_ME).toBe("kept");
+    expect(out.PATH).toBe(process.env.PATH);
+
+    const dd = dataDir();
+    const id = newId();
+    const env = { PATH: process.env.PATH ?? "", ONLY_THIS: "1" };
+    writeLaunchFile(dd, makeLaunch(id, { mode: "acp", argv: fakeAgentArgv("acp"), env, cwd: dd, acp: { autoReply: { kind: "none" }, redact: [] } }));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    for (const k of SCRUBBED) expect(process.env[k]).toBeUndefined(); // the host scrubbed its own
+    const state = readState(dd, id);
+    const c = await connectAndHello(host, state.key);
+    await c.waitRecord((r) => r.k === "launched");
+    c.cmd("c1", "stdin-line", { line: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "debug/env" }) });
+    const rec = await c.waitRecord((r) => r.k === "out" && (r as { line: string }).line.includes('"env"'));
+    const got = JSON.parse((rec as { line: string }).line).result as { env: Record<string, string>; cwd: string };
+    expect(got.env.ONLY_THIS).toBe("1");
+    expect(got.env.AGETOR_KEEP_ME).toBeUndefined();
+    for (const k of SCRUBBED) expect(got.env[k]).toBeUndefined();
+    expect(realpathSync(got.cwd)).toBe(realpathSync(dd));
+    c.close();
+    await host.requestStop();
+    await host.done;
+    delete process.env.AGETOR_KEEP_ME;
+  });
+
+  test("the disclaim helper is used when asked for, with the agent's argv behind it (macOS)", async () => {
+    if (process.platform !== "darwin") return;
+    const dd = dataDir();
+    const id = newId();
+    const bin = path.join(dd, "fake-disclaim");
+    writeFileSync(bin, '#!/bin/sh\necho "disclaimed:$*" >&2\nexec "$@"\n', { mode: 0o700 });
+    writeLaunchFile(dd, makeLaunch(id, { argv: fakeAgentArgv("oneshot", "0"), disclaim: { on: true, bin }, first: { msg: "m", text: "x" } }));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await host.done;
+    const errs = readRecords(dd, id).filter((r) => r.k === "err").map((r) => (r as { line: string }).line);
+    expect(errs.some((l) => l.startsWith("disclaimed:") && l.includes("fake-agent.ts"))).toBe(true);
+  });
+
+  test("disclaim asked for but the helper is missing: the agent is not started undisclaimed", async () => {
+    if (process.platform !== "darwin") return;
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { disclaim: { on: true, bin: path.join(dd, "nope") } }));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await host.done;
+    const recs = readRecords(dd, id);
+    expect(recs.map((r) => r.k)).toEqual(["fail"]);
+    expect((recs[0] as { message: string }).message).toMatch(/disclaim helper/);
+  });
+});
+
+describe("the socket", () => {
+  async function serverHost(over: Partial<ReturnType<typeof makeLaunch>> = {}, cfg: Record<string, unknown> = {}) {
+    const dd = dataDir();
+    const id = newId();
+    const launch = makeLaunch(id, { mode: "server", argv: fakeAgentArgv("sleep"), ...over });
+    writeLaunchFile(dd, launch);
+    const host = await startHost({ dataDir: dd, id, config: { ...FAST, ...cfg } });
+    return { dd, id, launch, host };
+  }
+
+  test("a wrong key closes the connection and gets no records; a wrong protocol too", async () => {
+    const { host, launch } = await serverHost();
+    const bad = await TestClient.connect(host.endpoint!);
+    bad.hello("not-the-key-at-all-not-the-key");
+    await waitUntil(() => bad.closed, 5000, "wrong key to be closed");
+    expect(bad.messages).toEqual([]);
+    const badV = await TestClient.connect(host.endpoint!);
+    badV.hello(launch.key, 0, 99);
+    await waitUntil(() => badV.closed, 5000, "wrong protocol to be closed");
+    expect(badV.messages).toEqual([]);
+    const garbage = await TestClient.connect(host.endpoint!);
+    garbage.sendRaw("not json\n");
+    await waitUntil(() => garbage.closed, 5000, "garbage to be closed");
+    const noHello = await TestClient.connect(host.endpoint!);
+    noHello.cmd("c0", "stdin-line", { line: "x" });
+    await waitUntil(() => noHello.closed, 5000, "cmd before hello to be closed");
+    await host.requestStop();
+    await host.done;
+  });
+
+  test("a good hello is answered with ready and the records after afterSeq, then live ones", async () => {
+    const { dd, id, host, launch } = await serverHost();
+    await waitUntil(() => readRecords(dd, id).some((r) => r.k === "launched"), 10_000, "launched");
+    const c = await connectAndHello(host, launch.key, 1);
+    await c.waitRecord((r) => r.k === "launched");
+    expect(c.messages[0]).toMatchObject({ t: "ready", v: 1 });
+    expect(c.records().map((r) => r.seq)).toEqual([2]); // starting (seq 1) was skipped
+    // a live record arrives without asking again
+    c.cmd("c1", "stdin-line", { line: "x" });
+    await c.waitRecord((r) => r.k === "cmd");
+    c.close();
+    await host.requestStop();
+    await host.done;
+  });
+
+  test("the newest valid connection replaces the older one", async () => {
+    const { host, launch } = await serverHost();
+    const a = await connectAndHello(host, launch.key);
+    await waitUntil(() => a.messages.some((m) => m.t === "ready"), 5000, "a ready");
+    const b = await connectAndHello(host, launch.key);
+    await waitUntil(() => b.messages.some((m) => m.t === "ready"), 5000, "b ready");
+    await waitUntil(() => a.closed, 5000, "older connection to be closed");
+    expect(b.closed).toBe(false);
+    b.cmd("cb", "stdin-line", { line: "x" });
+    await waitUntil(() => b.acks().includes("cb"), 5000, "b ack");
+    await host.requestStop();
+    await host.done;
+  });
+
+  test("a cmd is logged, then acked, then run; a repeated id is acked again and not run", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const launch = makeLaunch(id, { mode: "acp", argv: fakeAgentArgv("acp"), acp: { autoReply: { kind: "none" }, redact: [] } });
+    writeLaunchFile(dd, launch);
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    const c = await connectAndHello(host, launch.key);
+    await c.waitRecord((r) => r.k === "launched");
+    const line = JSON.stringify({ jsonrpc: "2.0", id: 7, method: "initialize" });
+    c.cmd("same", "stdin-line", { line, msg: "q1" });
+    await waitUntil(() => c.acks().includes("same"), 5000, "first ack");
+    // the cmd record is in the log before the ack could have been sent
+    const cmdRec = readRecords(dd, id).find((r) => r.k === "cmd") as { id: string; type: string; msg?: string };
+    expect(cmdRec).toMatchObject({ id: "same", type: "stdin-line", msg: "q1" });
+    await c.waitRecord((r) => r.k === "out" && (r as { line: string }).line.includes('"id":7'));
+    c.cmd("same", "stdin-line", { line, msg: "q1" });
+    c.cmd("after", "stdin-line", { line: JSON.stringify({ jsonrpc: "2.0", id: 8, method: "initialize" }) });
+    await waitUntil(() => c.acks().filter((a) => a === "same").length === 2 && c.acks().includes("after"), 5000, "second ack");
+    await c.waitRecord((r) => r.k === "out" && (r as { line: string }).line.includes('"id":8'));
+    const recs = readRecords(dd, id);
+    expect(recs.filter((r) => r.k === "cmd" && (r as { id: string }).id === "same")).toHaveLength(1);
+    expect(recs.filter((r) => r.k === "sent" && (r as { rpc?: number }).rpc === 7)).toHaveLength(1);
+    expect(recs.filter((r) => r.k === "out" && (r as { line: string }).line.includes('"id":7'))).toHaveLength(1);
+    c.close();
+    await host.requestStop();
+    await host.done;
+  });
+
+  test("the first prompt's id is already seen: a core that sends it again is acked and nothing runs", async () => {
+    const { dd, id, host, launch } = await serverHost({ first: { msg: "first-1", text: "hi" } });
+    const c = await connectAndHello(host, launch.key);
+    c.cmd("first-1", "prompt", { msg: "first-1", text: "hi" });
+    await waitUntil(() => c.acks().includes("first-1"), 5000, "ack");
+    const cmds = readRecords(dd, id).filter((r) => r.k === "cmd");
+    expect(cmds).toHaveLength(1);
+    expect(readRecords(dd, id).some((r) => r.k === "err")).toBe(false); // the server mode never saw it
+    await host.requestStop();
+    await host.done;
+  });
+
+  test("an unknown command type or a missing id is answered with an error, not logged or run", async () => {
+    const { dd, id, host, launch } = await serverHost();
+    const c = await connectAndHello(host, launch.key);
+    await waitUntil(() => c.messages.some((m) => m.t === "ready"), 5000, "ready");
+    c.cmd("bad1", "do-something-else");
+    c.send({ t: "cmd", type: "stop" });
+    await waitUntil(() => c.messages.filter((m) => m.t === "error").length === 2, 5000, "two errors");
+    expect(readRecords(dd, id).some((r) => r.k === "cmd")).toBe(false);
+    expect(c.acks()).toEqual([]);
+    await host.requestStop();
+    await host.done;
+  });
+
+  test("a connection that never says hello is closed after the handshake time", async () => {
+    const { host } = await serverHost({}, { handshakeMs: 150 });
+    const c = await TestClient.connect(host.endpoint!);
+    await waitUntil(() => c.closed, 5000, "silent connection to be closed");
+    await host.requestStop();
+    await host.done;
+  });
+
+  test("an over-long line before hello closes the connection", async () => {
+    const { host } = await serverHost();
+    const c = await TestClient.connect(host.endpoint!);
+    c.sendRaw("x".repeat(20_000));
+    await waitUntil(() => c.closed, 5000, "oversize pre-auth line to be closed");
+    await host.requestStop();
+    await host.done;
+  });
+
+  test("loopback TCP carries the same protocol, with the endpoint in the state file", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const launch = makeLaunch(id, { mode: "server", argv: fakeAgentArgv("sleep") });
+    writeLaunchFile(dd, launch);
+    const host = await startHost({ dataDir: dd, id, config: { ...FAST, transport: "tcp" } });
+    expect(host.endpoint).toMatch(/^tcp:127\.0\.0\.1:\d+$/);
+    expect(readState(dd, id).endpoint).toBe(host.endpoint!);
+    const c = await connectAndHello(host, launch.key);
+    await c.waitRecord((r) => r.k === "launched");
+    c.cmd("t1", "stdin-line", { line: "x" });
+    await waitUntil(() => c.acks().includes("t1"), 5000, "ack over tcp");
+    await host.requestStop();
+    await host.done;
+  });
+
+  test("a long data dir puts the socket in /tmp/agetor-<uid>-style fallback folder, a real directory with mode 0700", async () => {
+    if (process.platform === "win32") return;
+    const base = mkdtempSync(path.join(tmpdir(), "ahl-"));
+    dirs.push(base);
+    const deep = path.join(base, "x".repeat(60), "y".repeat(40));
+    mkdirSync(deep, { recursive: true });
+    ensureHostsDir(deep);
+    const id = newId();
+    writeLaunchFile(deep, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("sleep") }));
+    const tmpBase = mkdtempSync(path.join(tmpdir(), "ahtmp-"));
+    dirs.push(tmpBase);
+    const host = await startHost({ dataDir: deep, id, config: { ...FAST, tmpBase } });
+    const ep = readState(deep, id).endpoint;
+    expect(ep.startsWith(`unix:${tmpBase}/agetor-${process.getuid!()}/`)).toBe(true);
+    const sockDir = path.dirname(ep.slice(5));
+    expect(statSync(sockDir).mode & 0o777).toBe(0o700);
+    const c = await TestClient.connect(host.endpoint!);
+    c.hello(`key-${"k".repeat(24)}`);
+    await waitUntil(() => c.messages.some((m) => m.t === "ready"), 5000, "ready over fallback socket");
+    await host.requestStop();
+    await host.done;
+    expect(existsSync(ep.slice(5))).toBe(false); // the socket file is removed at exit
+  });
+});
+
+describe("state file", () => {
+  function errno(code: string): NodeJS.ErrnoException {
+    return Object.assign(new Error(code), { code });
+  }
+
+  test("only ENOENT means the state file is gone: EMFILE, EIO, EACCES and a successful look all mean keep going", () => {
+    expect(stateFileGone("/x", () => ({}))).toBe(false);
+    for (const code of ["EMFILE", "ENFILE", "EIO", "EACCES", "EPERM", "ENOMEM", "ELOOP"]) {
+      expect(stateFileGone("/x", () => { throw errno(code); }), code).toBe(false);
+    }
+    expect(stateFileGone("/x", () => { throw errno("ENOENT"); })).toBe(true);
+    expect(stateFileGone("/x", () => { throw new Error("no code"); })).toBe(false);
+  });
+
+  test("a failing look at <id>.json doesn't end a working agent; the file really going does", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("sleep") }));
+    let failure: string | null = "EMFILE";
+    const host = await startHost({
+      dataDir: dd,
+      id,
+      config: { ...FAST, stateCheckMs: 40 },
+      lstat: () => {
+        if (failure) throw errno(failure);
+        return {};
+      },
+    });
+    await waitUntil(() => readRecords(dd, id).some((r) => r.k === "launched"), 10_000, "launched");
+    const agent = (readRecords(dd, id).find((r) => r.k === "launched") as { agent: { pid: number } }).agent;
+    let exited = false;
+    void host.done.then(() => (exited = true));
+    await new Promise((r) => setTimeout(r, 1800)); // dozens of checks, every one failing; longer than a stop would take
+    expect(exited).toBe(false);
+    expect(() => process.kill(agent.pid, 0)).not.toThrow();
+    expect(readRecords(dd, id).some((r) => r.k === "exit")).toBe(false);
+    failure = "ENOENT";
+    await waitUntil(() => exited, 10_000, "the host to end when the file is really gone");
+    expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit" });
+  });
+
+  test("the temp file for the atomic write is created exclusively: a link planted at its name is replaced, its target untouched", async () => {
+    if (process.platform === "win32") return;
+    const dd = dataDir();
+    const id = newId();
+    const victim = path.join(dd, "victim.txt");
+    writeFileSync(victim, "precious");
+    symlinkSync(victim, `${hostPaths(dd, id).state}.${process.pid}.tmp`);
+    writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("sleep") }));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    expect(readFileSync(victim, "utf8")).toBe("precious");
+    expect(readState(dd, id).id).toBe(id);
+    expect(statSync(hostPaths(dd, id).state).mode & 0o777).toBe(0o600);
+    await host.requestStop();
+    await host.done;
+    expect(readFileSync(victim, "utf8")).toBe("precious");
+  });
+});
+
+describe("unexpected errors", () => {
+  test("reportError records an err record and ends the agent and the host", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("sleep") }));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await waitUntil(() => readRecords(dd, id).some((r) => r.k === "launched"), 10_000, "launched");
+    await host.reportError(new Error("boom"));
+    await host.done;
+    const recs = readRecords(dd, id);
+    expect(recs.some((r) => r.k === "err" && (r as { line: string }).line === "[host] unexpected error: boom")).toBe(true);
+    expect(recs.at(-1)).toMatchObject({ k: "exit" });
+  });
+
+  test("installCrashHandlers routes uncaughtException and unhandledRejection to the running host, or exits 1 before there is one", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("sleep") }));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await waitUntil(() => readRecords(dd, id).some((r) => r.k === "launched"), 10_000, "launched");
+    const events = new EventEmitter();
+    const exits: number[] = [];
+    let current: typeof host | null = null;
+    installCrashHandlers(events, () => current, (code) => void exits.push(code));
+    events.emit("unhandledRejection", new Error("early"));
+    expect(exits).toEqual([1]); // no host yet
+    current = host;
+    events.emit("uncaughtException", new Error("late"));
+    await host.done;
+    const lines = readRecords(dd, id).filter((r) => r.k === "err").map((r) => (r as { line: string }).line);
+    expect(lines).toContain("[host] unexpected error: late");
+    expect(exits).toEqual([1]);
+  });
+});
+
+describe("host exit rules", () => {
+  test("rule 5: exits after the agent's exit record is written, and the core can read it from the file", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { argv: fakeAgentArgv("oneshot", "0"), first: { msg: "m", text: "t" } }));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await host.done;
+    expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit", code: 0 });
+  });
+
+  test("rule 5: a stop command ends the agent and the host exits; the exit record shows the signal", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const launch = makeLaunch(id, { mode: "server", argv: fakeAgentArgv("sleep") });
+    writeLaunchFile(dd, launch);
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    const c = await connectAndHello(host, launch.key);
+    await c.waitRecord((r) => r.k === "launched");
+    c.cmd("s1", "stop");
+    await waitUntil(() => c.acks().includes("s1"), 5000, "stop ack");
+    await host.done;
+    const last = readRecords(dd, id).at(-1);
+    expect(last).toMatchObject({ k: "exit" });
+    expect((last as { signal: string | null; code: number | null }).signal === "SIGTERM" || (last as { code: number | null }).code === 143).toBe(true);
+    const agent = (readRecords(dd, id).find((r) => r.k === "launched") as { agent: { pid: number } }).agent;
+    expect(() => process.kill(agent.pid, 0)).toThrow();
+  });
+
+  test("rule 5: an agent that ignores SIGTERM is killed after the wait", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("stubborn") }));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await waitUntil(() => readRecords(dd, id).some((r) => r.k === "out"), 10_000, "stubborn agent ready");
+    await host.requestStop();
+    await host.done;
+    expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit", signal: "SIGKILL" });
+  });
+
+  test("rule 5: <id>.json gone (checked on a timer) ends the agent first, then the host exits", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { mode: "server", argv: fakeAgentArgv("sleep") }));
+    const host = await startHost({ dataDir: dd, id, config: { ...FAST, stateCheckMs: 100 } });
+    await waitUntil(() => readRecords(dd, id).some((r) => r.k === "launched"), 10_000, "launched");
+    rmSync(hostPaths(dd, id).state);
+    await host.done;
+    expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit" });
+  });
+
+  test("rule 5: idle for idleMs with nothing busy exits; a busy mode keeps the host alive", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { mode: "oneshot", idleMs: 200 }));
+    let busy = true;
+    const modes = {
+      oneshot: async (ctx: Parameters<typeof HOST_MODES.oneshot & Function>[0]) => {
+        const base = await HOST_MODES.oneshot!(ctx);
+        return { ...base, isBusy: () => busy };
+      },
+    };
+    // an agent that waits for stdin (no `first`, stdin closed immediately would end it), so use the sleeping server argv
+    const launchPath = hostPaths(dd, id).launch;
+    rmSync(launchPath);
+    writeLaunchFile(dd, makeLaunch(id, { mode: "oneshot", argv: fakeAgentArgv("sleep"), idleMs: 200 }));
+    const host = await startHost({ dataDir: dd, id, config: FAST, modes });
+    await new Promise((r) => setTimeout(r, 700));
+    let exited = false;
+    void host.done.then(() => {
+      exited = true;
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(exited).toBe(false); // busy for 700ms > idleMs 200
+    busy = false;
+    await waitUntil(() => exited, 10_000, "host to exit when idle");
+    expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit" });
+  });
+});
+
+describe("log files", () => {
+  test("a torn last line is dropped on read, and a host log reader checks owner and mode", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { first: { msg: "m", text: "t" } }));
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await host.done;
+    const p = hostPaths(dd, id).log;
+    const before = readHostLog(p);
+    appendFileSync(p, '{"seq":99,"at":1,"k":"out","line":"half');
+    const after = readHostLog(p);
+    expect(after.torn).toBe(true);
+    expect(after.records).toEqual(before.records);
+    let n = 0;
+    forEachHostRecord(p, () => (n += 1));
+    expect(n).toBe(before.records.length);
+  });
+});
