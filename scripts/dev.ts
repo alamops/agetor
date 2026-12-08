@@ -10,11 +10,12 @@
 
 import { homedir } from "node:os";
 import path from "node:path";
+import { DEV_API_PORT } from "../src/bun/dev-defaults.ts";
 
 const HMR = process.argv.includes("--hmr");
 
 process.env.AGETOR_DATA_DIR ??= path.join(homedir(), ".agetor-dev");
-process.env.AGETOR_API_PORT ??= "4318";
+process.env.AGETOR_API_PORT ??= String(DEV_API_PORT);
 
 function run(argv: string[], opts: { env?: Record<string, string | undefined> } = {}) {
   return Bun.spawn(argv, {
