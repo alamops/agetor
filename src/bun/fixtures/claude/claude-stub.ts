@@ -1,0 +1,802 @@
+#!/usr/bin/env bun
+/**
+ * A stand-in for `claude` as the Agent SDK drives it: `--output-format
+ * stream-json --input-format stream-json` over stdio. It is a REAL child
+ * process (the SDK's `pathToClaudeCodeExecutable` points at this file, see
+ * `claudeStubPath()` in ./index.ts), so host and driver tests exercise spawn,
+ * pipes, exit handling and the session transcript, not mocks. Every message
+ * shape lives in ./protocol.ts.
+ *
+ * Besides the stream it writes a session JSONL under
+ * `$CLAUDE_CONFIG_DIR/projects/<encoded cwd>/<session id>.jsonl` (the path of
+ * `jsonlPathFor`, see `transcriptPath` in protocol.ts), in the formats `claude-transcript.ts` parses: the core
+ * reads the transcript, not the stream.
+ *
+ * Facts it obeys (docs/plans/agent-host-claude-sdk.md section 2.1, each with a
+ * test in claude-stub.test.ts):
+ *   F3   `--resume <id>` keeps the id and appends to the same file; an id
+ *        with no file exits 1 with claude's "No conversation found" error.
+ *   F4   a user message whose `uuid` was already seen (this process, or the
+ *        transcript of a resumed session) is ignored: no turn, no `result`;
+ *        the session only reports `idle`.
+ *   F5   a message with default priority (`next`) sent during a turn folds
+ *        into it at the next tool boundary: ONE `result` for both, and the
+ *        transcript records an `attachment` of type `queued_command` whose
+ *        `source_uuid` is our id. `priority: "later"` waits for its own turn,
+ *        `"now"` interrupts the running one.
+ *   F6   `ExitPlanMode` reaches `can_use_tool` with the plan; an allow with
+ *        `updatedPermissions: [{type:"setMode"}]` changes the mode and the
+ *        tool result starts with "User has approved your plan".
+ *   F7   `AskUserQuestion` reaches `can_use_tool`; an answer with
+ *        `annotations[question].notes` puts the note in the tool result.
+ *   F8   `/clear` moves to a NEW session id and a NEW file, announced by
+ *        `conversation_reset` and followed by a fresh `system init`.
+ *   F9   an unknown `/command` goes to the model as plain text and costs a
+ *        turn; `/config`, `/cost`, `/status`, `/help` answer locally.
+ *   F13  after `interrupt`, messages still queued (or read but not yet
+ *        queued, `CLAUDE_STUB_READ_DELAY_MS`) still run, and are listed in
+ *        `still_queued`; `interrupt` with `cancel_queued: true` cancels them
+ *        and lists them in `cancelled`.
+ *   F15  a scheduled wake-up (`__stub_wakeup_<ms>__`) starts a turn with no
+ *        `origin` and none of our ids.
+ *   F31  stdin closing ends the stub once its turn has finished (exit 0);
+ *        SIGTERM ends it at once (143); `__stub_exit0__` exits 0 mid-turn
+ *        with no `result`.
+ *   F32  `result` can be `subtype: "success"` with `is_error: true`; the
+ *        follow-up turn of a finished background task carries
+ *        `origin.kind: "task-notification"`.
+ *   F33  `session_state_changed` is emitted only with
+ *        `CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1`, and a live background
+ *        task does not hold `running`.
+ *
+ * Prompt markers (anywhere in a user message; the first message of a turn
+ * chooses the scenario):
+ *   (none)               one Read tool call, then `stub reply: <text>`
+ *   __stub_sleep_<ms>__  the tool call takes <ms> (a fold window)
+ *   __stub_hang__        the tool call never returns (an interrupt ends it)
+ *   __stub_ask__         AskUserQuestion through can_use_tool
+ *   __stub_plan__        ExitPlanMode through can_use_tool
+ *   __stub_perm__        a Bash call that asks permission (not in bypass/auto)
+ *   __stub_bg_<ms>__     a background command that ends <ms> after the turn:
+ *                        task_started, background_tasks_changed, then
+ *                        task_notification and a follow-up turn (origin
+ *                        task-notification)
+ *   __stub_wakeup_<ms>__ a wake-up turn <ms> after this turn ends
+ *   __stub_error__       an API error: `result` success with is_error true
+ *   __stub_limit__       a usage limit: rate_limit_event rejected, the limit
+ *                        text as an API-error assistant line, is_error result
+ *   __stub_ratewarn__    a rate_limit_event allowed_warning before the turn
+ *   __stub_crash__ / __stub_crash_<n>__
+ *                        stderr line, exit code 1 / <n> mid-turn
+ *   __stub_exit0__       exit code 0 mid-turn
+ *
+ * Environment:
+ *   CLAUDE_CONFIG_DIR                       where the transcript goes (else ~/.claude)
+ *   CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS   `1`: emit session_state_changed
+ *   CLAUDE_STUB_LOG        file that receives one JSON line per event:
+ *                          {dir:"argv"} first, {dir:"in", line} for every
+ *                          line received (raw), {dir:"out", msg} for every
+ *                          line sent, {dir:"exit", code, reason} last
+ *   CLAUDE_STUB_READ_DELAY_MS  how long a user message stays "read, not yet
+ *                          queued" (default 0): the window of F13
+ *   CLAUDE_STUB_STEP_MS    how long a plain tool call takes (default 40)
+ *   CLAUDE_STUB_MODEL      the model named in init (default claude-haiku-stub)
+ */
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import * as P from "./protocol.ts";
+
+const argv = process.argv.slice(2);
+
+if (argv.includes("--version") || argv.includes("-v")) {
+  process.stdout.write(`${P.STUB_CLAUDE_VERSION} (Claude Code)\n`);
+  process.exit(0);
+}
+
+function opt(name: string): string | undefined {
+  const i = argv.indexOf(name);
+  if (i >= 0) return argv[i + 1];
+  const eq = argv.find((a) => a.startsWith(`${name}=`));
+  return eq === undefined ? undefined : eq.slice(name.length + 1);
+}
+
+const logPath = process.env.CLAUDE_STUB_LOG;
+function log(entry: Record<string, unknown>): void {
+  if (!logPath) return;
+  try {
+    appendFileSync(logPath, `${JSON.stringify({ t: Date.now(), ...entry })}\n`);
+  } catch {
+    /* the log is best effort */
+  }
+}
+
+function exitNow(code: number, reason: string): never {
+  log({ dir: "exit", code, reason });
+  process.exit(code);
+}
+
+const cwd = process.cwd();
+log({ dir: "argv", argv, cwd, pid: process.pid, configDir: process.env.CLAUDE_CONFIG_DIR ?? null });
+
+if (opt("--input-format") !== "stream-json" || opt("--output-format") !== "stream-json") {
+  process.stderr.write("claude stub: only `--input-format stream-json --output-format stream-json` is supported\n");
+  exitNow(2, "bad-args");
+}
+
+const emitStates = process.env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS === "1";
+const readDelayMs = Number(process.env.CLAUDE_STUB_READ_DELAY_MS ?? 0);
+const stepMs = Number(process.env.CLAUDE_STUB_STEP_MS ?? 40);
+const stdioPermissions = argv.includes("--permission-prompt-tool=stdio") || opt("--permission-prompt-tool") === "stdio";
+
+let mode: string = opt("--permission-mode") ?? "default";
+let model: string = opt("--model") ?? process.env.CLAUDE_STUB_MODEL ?? P.STUB_MODEL;
+
+// ---------------------------------------------------------------------------
+// Session and transcript
+// ---------------------------------------------------------------------------
+
+const resumeId = opt("--resume");
+let sessionId = resumeId ?? opt("--session-id") ?? randomUUID();
+let transcriptFile = P.transcriptPath(cwd, sessionId);
+let parentUuid: string | null = null;
+/** Every client message id ever accepted: this process plus a resumed transcript (F4). */
+const seen = new Set<string>();
+
+if (resumeId !== undefined) {
+  if (!existsSync(transcriptFile)) {
+    process.stderr.write(`No conversation found with session ID: ${resumeId}\n`);
+    exitNow(1, "no-conversation");
+  }
+  for (const line of readFileSync(transcriptFile, "utf8").split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const evt = JSON.parse(line) as { uuid?: unknown; type?: string; attachment?: { source_uuid?: unknown } };
+      if (typeof evt.uuid === "string") {
+        seen.add(evt.uuid);
+        parentUuid = evt.uuid;
+      }
+      if (evt.type === "attachment" && typeof evt.attachment?.source_uuid === "string") seen.add(evt.attachment.source_uuid);
+    } catch {
+      /* a half-written last line */
+    }
+  }
+}
+
+const sctx = (): P.SessionCtx => ({ sessionId, cwd });
+const tctx = (): P.TranscriptCtx => ({ sessionId, cwd, parentUuid, permissionMode: mode });
+
+function writeT(line: Record<string, unknown>): void {
+  mkdirSync(path.dirname(transcriptFile), { recursive: true });
+  appendFileSync(transcriptFile, `${JSON.stringify(line)}\n`);
+  if (typeof line.uuid === "string") parentUuid = line.uuid;
+}
+
+// ---------------------------------------------------------------------------
+// stdout
+// ---------------------------------------------------------------------------
+
+process.stdout.on("error", () => {
+  /* the reader is gone; stdin closing ends us */
+});
+
+function send(msg: Record<string, unknown>): void {
+  log({ dir: "out", msg });
+  process.stdout.write(`${JSON.stringify(msg)}\n`);
+}
+
+function setState(state: "idle" | "running" | "requires_action"): void {
+  if (emitStates) send(P.sessionState(sctx(), state, randomUUID()));
+}
+
+// ---------------------------------------------------------------------------
+// Queue, turns
+// ---------------------------------------------------------------------------
+
+interface QMsg {
+  uuid: string;
+  text: string;
+  priority: P.MessagePriority;
+  origin?: { kind: string };
+  /** The id came from the client (`uuid` on the stdin line); wake-ups and notifications are not ours. */
+  ours: boolean;
+}
+
+interface Turn {
+  abort: AbortController;
+  first: QMsg;
+  uuids: string[];
+  texts: string[];
+  blocked: "permission" | "hang" | null;
+  messages: number;
+}
+
+class TurnAborted extends Error {}
+
+/** Read, not yet queued (the F13 window). */
+let inbox: QMsg[] = [];
+/** Queued: waits for a turn, or for the running turn's next tool boundary. */
+let queue: QMsg[] = [];
+let turn: Turn | null = null;
+let closing = false;
+let bgTimers: Array<ReturnType<typeof setTimeout>> = [];
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new TurnAborted());
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(new TurnAborted());
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function never(signal: AbortSignal): Promise<never> {
+  return new Promise((_, reject) => {
+    if (signal.aborted) reject(new TurnAborted());
+    else signal.addEventListener("abort", () => reject(new TurnAborted()), { once: true });
+  });
+}
+
+function textOf(content: P.StdinUserMessage["message"]["content"]): string {
+  if (typeof content === "string") return content;
+  return content.filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n");
+}
+
+function enqueue(msg: QMsg): void {
+  queue.push(msg);
+  if (msg.priority === "now" && turn) {
+    // Jump the line and end the running turn; the message starts the next one.
+    queue = [msg, ...queue.filter((m) => m !== msg)];
+    turn.abort.abort();
+    return;
+  }
+  pump();
+}
+
+function handleUser(msg: P.StdinUserMessage): void {
+  const uuid = msg.uuid ?? randomUUID();
+  if (msg.uuid !== undefined && seen.has(msg.uuid)) {
+    // F4: no turn, no result; the session only reports idle.
+    setState("idle");
+    return;
+  }
+  seen.add(uuid);
+  const entry: QMsg = {
+    uuid,
+    text: textOf(msg.message.content),
+    priority: msg.priority ?? "next",
+    origin: msg.origin ? { kind: msg.origin.kind } : undefined,
+    ours: msg.uuid !== undefined,
+  };
+  if (readDelayMs > 0) {
+    inbox.push(entry);
+    setTimeout(() => {
+      if (!inbox.includes(entry)) return; // cancelled while unread
+      inbox = inbox.filter((m) => m !== entry);
+      enqueue(entry);
+    }, readDelayMs);
+  } else {
+    enqueue(entry);
+  }
+}
+
+function pump(): void {
+  if (turn) return;
+  const next = queue.shift();
+  if (!next) {
+    if (closing && inbox.length === 0) exitNow(0, "stdin-eof");
+    return;
+  }
+  void runTurn(next);
+}
+
+/** The tool boundary: every foldable queued message joins the running turn (F5). */
+function foldPending(t: Turn): void {
+  const fold = queue.filter((m) => m.priority !== "later");
+  if (fold.length === 0) return;
+  queue = queue.filter((m) => !fold.includes(m));
+  for (const m of fold) {
+    writeT(P.tQueuedCommand(tctx(), { uuid: randomUUID(), prompt: m.text, sourceUuid: m.uuid }));
+    if (m.ours) t.uuids.push(m.uuid);
+    t.texts.push(m.text);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Permissions (can_use_tool)
+// ---------------------------------------------------------------------------
+
+const pendingAsks = new Map<string, { resolve: (d: P.PermissionDecision) => void; msg: Record<string, unknown> }>();
+
+function applyUpdatedPermissions(updates: P.PermissionUpdate[] | undefined): void {
+  for (const u of updates ?? []) {
+    if (u.type === "setMode" && typeof u.mode === "string") setMode(u.mode);
+  }
+}
+
+function setMode(next: string): void {
+  mode = next;
+  if (existsSync(transcriptFile)) writeT(P.tPermissionMode(tctx(), mode));
+}
+
+async function askHost(t: Turn, name: string, input: Record<string, unknown>, toolUseId: string): Promise<P.PermissionDecision> {
+  if (!stdioPermissions) return { behavior: "deny", message: `Permission to use ${name} has been denied.` };
+  const requestId = randomUUID();
+  const msg = P.canUseToolRequest(requestId, { name, input, toolUseId });
+  const decision = new Promise<P.PermissionDecision>((resolve, reject) => {
+    pendingAsks.set(requestId, { resolve, msg });
+    t.abort.signal.addEventListener(
+      "abort",
+      () => {
+        if (!pendingAsks.delete(requestId)) return;
+        send(P.controlCancel(requestId));
+        reject(new TurnAborted());
+      },
+      { once: true },
+    );
+  });
+  t.blocked = "permission";
+  setState("requires_action");
+  send(msg);
+  try {
+    return await decision;
+  } finally {
+    t.blocked = null;
+    if (!t.abort.signal.aborted) setState("running");
+  }
+}
+
+function handleControlResponse(msg: P.StdinControlResponse): void {
+  const requestId = msg.response.request_id;
+  const ask = pendingAsks.get(requestId);
+  if (!ask) return;
+  pendingAsks.delete(requestId);
+  if (msg.response.subtype === "success") ask.resolve((msg.response.response ?? { behavior: "deny", message: "empty answer" }) as P.PermissionDecision);
+  else ask.resolve({ behavior: "deny", message: msg.response.error });
+}
+
+// ---------------------------------------------------------------------------
+// One turn
+// ---------------------------------------------------------------------------
+
+interface Outcome {
+  text: string;
+  isError?: boolean;
+  apiStatus?: number;
+  terminal?: string;
+}
+
+function emitAssistant(t: Turn, content: P.ContentBlock[], stopReason: "end_turn" | "tool_use" | "stop_sequence", extra: { apiError?: { status: number }; error?: string } = {}): void {
+  const uuid = randomUUID();
+  const messageId = `msg_${randomUUID().replaceAll("-", "").slice(0, 20)}`;
+  t.messages += 1;
+  const ours = t.uuids.length > 0 ? { userMessageUuid: t.uuids[0], userMessageUuids: [...t.uuids] } : {};
+  send(P.assistantOut(sctx(), { uuid, messageId, model, content, stopReason, error: extra.error, ...ours }));
+  writeT(P.tAssistant(tctx(), { uuid, messageId, model, content, stopReason, apiError: extra.apiError }));
+}
+
+async function toolCall(
+  t: Turn,
+  name: string,
+  input: Record<string, unknown>,
+  exec: (toolUseId: string) => Promise<{ text: string; isError?: boolean; toolUseResult?: unknown }>,
+): Promise<string> {
+  const id = `toolu_${randomUUID().replaceAll("-", "").slice(0, 20)}`;
+  emitAssistant(t, [{ type: "tool_use", id, name, input }], "tool_use");
+  const r = await exec(id);
+  const uuid = randomUUID();
+  send(P.toolResultOut(sctx(), { uuid, toolUseId: id, content: r.text, isError: r.isError, toolUseResult: r.toolUseResult }));
+  writeT(
+    P.tUser(tctx(), {
+      uuid,
+      content: [r.isError ? { type: "tool_result", tool_use_id: id, content: r.text, is_error: true } : { type: "tool_result", tool_use_id: id, content: r.text }],
+      toolUseResult: r.toolUseResult,
+    }),
+  );
+  foldPending(t);
+  return r.text;
+}
+
+function markerNumber(text: string, re: RegExp): number | null {
+  const m = re.exec(text);
+  return m ? Number(m[1]) : null;
+}
+
+function bashAsks(): boolean {
+  return mode !== "bypassPermissions" && mode !== "auto" && mode !== "dontAsk";
+}
+
+async function script(t: Turn): Promise<Outcome> {
+  const text = t.first.text;
+  const sleepMs = markerNumber(text, /__stub_sleep_(\d+)__/);
+  const bgMs = markerNumber(text, /__stub_bg_(\d+)__/);
+  const crashCode = text.includes(P.STUB_MARKERS.crash) ? 1 : markerNumber(text, /__stub_crash_(\d+)__/);
+  const wakeMs = markerNumber(text, /__stub_wakeup_(\d+)__/);
+  const reply = (extra = ""): string => `stub reply: ${t.texts.join(" | ")}${extra}`;
+
+  if (text.includes(P.STUB_MARKERS.rateWarn)) send(P.rateLimitEvent(sctx(), randomUUID(), "allowed_warning"));
+
+  if (text.includes(P.STUB_MARKERS.limit)) {
+    const limitText = "You've hit your limit · resets 3pm";
+    send(P.rateLimitEvent(sctx(), randomUUID(), "rejected"));
+    emitAssistant(t, [{ type: "text", text: limitText }], "stop_sequence", { apiError: { status: 429 }, error: "rate_limit" });
+    return { text: limitText, isError: true, apiStatus: 429, terminal: "blocking_limit" };
+  }
+  if (text.includes(P.STUB_MARKERS.error)) {
+    const errorText = "API Error: 500 stub failure";
+    emitAssistant(t, [{ type: "text", text: errorText }], "stop_sequence", { apiError: { status: 500 }, error: "server_error" });
+    return { text: errorText, isError: true, apiStatus: 500, terminal: "api_error" };
+  }
+
+  let toolText = "";
+  if (text.includes(P.STUB_MARKERS.ask)) {
+    const input = {
+      questions: [
+        {
+          question: P.STUB_QUESTION,
+          header: "Color",
+          options: [
+            { label: "Red", description: "warm" },
+            { label: "Blue", description: "cool" },
+          ],
+          multiSelect: false,
+        },
+      ],
+    };
+    toolText = await toolCall(t, "AskUserQuestion", input, async (id) => {
+      const d = await askHost(t, "AskUserQuestion", input, id);
+      if (d.behavior === "deny") return { text: d.message ?? "The user declined to answer questions", isError: true };
+      applyUpdatedPermissions(d.updatedPermissions);
+      const answers = (d.updatedInput?.answers ?? {}) as Record<string, string>;
+      const annotations = (d.updatedInput?.annotations ?? {}) as Record<string, { notes?: string }>;
+      const parts = Object.entries(answers).map(([q, a]) => {
+        const notes = annotations[q]?.notes;
+        return `"${q}"="${a}"${notes ? ` user notes: ${notes}` : ""}`;
+      });
+      return {
+        text: `User has answered your questions: ${parts.join(", ")}. You can now continue with the user's answers in mind.`,
+        toolUseResult: { questions: input.questions, answers, annotations },
+      };
+    });
+  } else if (text.includes(P.STUB_MARKERS.plan)) {
+    const input = { plan: P.STUB_PLAN_TEXT };
+    toolText = await toolCall(t, "ExitPlanMode", input, async (id) => {
+      const d = await askHost(t, "ExitPlanMode", input, id);
+      if (d.behavior === "deny") {
+        const said = d.message ? `\nthe user said:\n${d.message}` : "";
+        return {
+          text: `The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). STOP what you are doing and wait for the user to tell you how to proceed.${said}`,
+          isError: true,
+        };
+      }
+      applyUpdatedPermissions(d.updatedPermissions);
+      const plan = typeof d.updatedInput?.plan === "string" ? d.updatedInput.plan : P.STUB_PLAN_TEXT;
+      return {
+        text: `User has approved your plan. You can now start coding. Start with updating your todo list if applicable\n\n## Approved Plan:\n${plan}`,
+        toolUseResult: { plan, isAgent: false },
+      };
+    });
+  } else if (text.includes(P.STUB_MARKERS.perm)) {
+    const input = { command: "echo stub", description: "stub command" };
+    toolText = await toolCall(t, "Bash", input, async (id) => {
+      if (mode === "dontAsk") return { text: "Permission to use Bash has been denied.", isError: true };
+      if (bashAsks()) {
+        const d = await askHost(t, "Bash", input, id);
+        if (d.behavior === "deny") {
+          if (d.interrupt) throw new TurnAborted();
+          return { text: d.message ?? "The user doesn't want to proceed with this tool use.", isError: true };
+        }
+        applyUpdatedPermissions(d.updatedPermissions);
+      }
+      await sleep(stepMs, t.abort.signal);
+      return { text: "stub\n", toolUseResult: { stdout: "stub\n", stderr: "", interrupted: false } };
+    });
+  } else if (bgMs !== null) {
+    const input = { command: `sleep ${bgMs / 1000}`, description: "stub background command", run_in_background: true };
+    toolText = await toolCall(t, "Bash", input, async (toolUseId) => {
+      await sleep(stepMs, t.abort.signal);
+      const task: P.BgTask = { task_id: `b${randomUUID().replaceAll("-", "").slice(0, 8)}`, run_id: `r${Date.now()}`, task_type: "local_bash", description: input.description };
+      send(P.taskStarted(sctx(), { uuid: randomUUID(), task, toolUseId, backgrounded: true }));
+      send(P.backgroundTasksChanged(sctx(), randomUUID(), [task]));
+      scheduleBackgroundEnd(task, toolUseId, bgMs);
+      return { text: `Command running in background with ID: ${task.task_id}. Output is being written to: /tmp/${task.task_id}.output` };
+    });
+  } else {
+    const ms = sleepMs ?? stepMs;
+    const input = sleepMs === null ? { file_path: "/stub/file.txt" } : { command: `sleep ${ms / 1000}`, description: "stub sleep" };
+    toolText = await toolCall(t, sleepMs === null ? "Read" : "Bash", input, async () => {
+      if (crashCode !== null) {
+        process.stderr.write("claude stub: crashed on purpose\n");
+        exitNow(crashCode, "marker-crash");
+      }
+      if (text.includes(P.STUB_MARKERS.exit0)) exitNow(0, "marker-exit0");
+      if (text.includes(P.STUB_MARKERS.hang)) {
+        t.blocked = "hang";
+        return never(t.abort.signal);
+      }
+      await sleep(ms, t.abort.signal);
+      return { text: sleepMs === null ? "stub file contents" : "", toolUseResult: { stdout: "", stderr: "", interrupted: false } };
+    });
+  }
+
+  if (wakeMs !== null) scheduleWakeup(wakeMs);
+  const interactive = toolText !== "" && (text.includes(P.STUB_MARKERS.ask) || text.includes(P.STUB_MARKERS.plan) || text.includes(P.STUB_MARKERS.perm));
+  const final = reply(interactive ? `\n${toolText}` : "");
+  emitAssistant(t, [{ type: "text", text: final }], "end_turn");
+  return { text: final };
+}
+
+function scheduleBackgroundEnd(task: P.BgTask, toolUseId: string, ms: number): void {
+  bgTimers.push(
+    setTimeout(() => {
+      const summary = `Background command "${task.description}" completed (exit code 0)`;
+      const outputFile = `/tmp/${task.task_id}.output`;
+      send(P.taskNotification(sctx(), { uuid: randomUUID(), task, toolUseId, summary, outputFile }));
+      send(P.backgroundTasksChanged(sctx(), randomUUID(), []));
+      enqueue({ uuid: randomUUID(), text: P.taskNotificationXml(task, toolUseId, summary, outputFile), priority: "later", origin: { kind: "task-notification" }, ours: false });
+    }, ms),
+  );
+}
+
+/** F15: a scheduled wake-up starts a turn with no origin and none of our ids. */
+function scheduleWakeup(ms: number): void {
+  bgTimers.push(setTimeout(() => enqueue({ uuid: randomUUID(), text: "Scheduled wake-up fired", priority: "later", ours: false }), ms));
+}
+
+const LOCAL_COMMANDS = new Set(["/config", "/cost", "/status", "/help"]);
+
+function runSlash(first: QMsg): boolean {
+  const name = first.text.trim().split(/\s+/)[0] ?? "";
+  if (name === "/clear") {
+    doClear(first);
+    return true;
+  }
+  if (LOCAL_COMMANDS.has(name)) {
+    const stdout = `stub local output: ${name}`;
+    const lines = P.tLocalCommand(tctx(), { uuid: first.uuid, outUuid: randomUUID(), name, stdout });
+    for (const l of lines) writeT(l);
+    send(P.localCommandOutput(sctx(), randomUUID(), stdout));
+    send(
+      P.resultOut(sctx(), {
+        uuid: randomUUID(),
+        subtype: "success",
+        isError: false,
+        text: stdout,
+        durationMs: 1,
+        numTurns: 0,
+        userMessageUuids: first.ours ? [first.uuid] : undefined,
+        queuedTurnCount: queue.length,
+        localCommand: name,
+      }),
+    );
+    return true;
+  }
+  return false; // F9: anything else is plain text for the model
+}
+
+/** F8: a new session id, a new file, announced by `conversation_reset` and the next `init`. */
+function doClear(first: QMsg): void {
+  const newId = randomUUID();
+  send(P.conversationReset(sctx(), { uuid: randomUUID(), newConversationId: newId, userMessageUuid: first.ours ? first.uuid : undefined }));
+  sessionId = newId;
+  transcriptFile = P.transcriptPath(cwd, sessionId);
+  parentUuid = null;
+  send(P.systemInit(sctx(), { uuid: randomUUID(), model, permissionMode: mode }));
+  for (const l of P.tLocalCommand(tctx(), { uuid: first.uuid, outUuid: randomUUID(), name: "/clear", stdout: "" })) writeT(l);
+  send(
+    P.resultOut(sctx(), {
+      uuid: randomUUID(),
+      subtype: "success",
+      isError: false,
+      text: "",
+      durationMs: 1,
+      numTurns: 0,
+      userMessageUuids: first.ours ? [first.uuid] : undefined,
+      queuedTurnCount: queue.length,
+      localCommand: "/clear",
+    }),
+  );
+}
+
+async function runTurn(first: QMsg): Promise<void> {
+  const t: Turn = {
+    abort: new AbortController(),
+    first,
+    uuids: first.ours ? [first.uuid] : [],
+    texts: [first.text],
+    blocked: null,
+    messages: 0,
+  };
+  turn = t;
+  const startedAt = Date.now();
+  try {
+    setState("running");
+    if (first.origin === undefined && first.text.trim().startsWith("/") && runSlash(first)) return;
+    send(P.systemInit(sctx(), { uuid: randomUUID(), model, permissionMode: mode }));
+    if (first.origin?.kind === "task-notification") {
+      writeT(P.tQueueEnqueue(tctx(), first.text));
+      writeT(P.tQueueDequeue(tctx()));
+    }
+    writeT(P.tUser(tctx(), { uuid: first.uuid, content: first.text, origin: first.origin }));
+    let outcome: Outcome;
+    let aborted = false;
+    try {
+      outcome = await script(t);
+    } catch (e) {
+      if (!(e instanceof TurnAborted)) throw e;
+      aborted = true;
+      outcome = { text: "[Request interrupted by user]", isError: true, terminal: "aborted_tools" };
+      writeT(P.tUser(tctx(), { uuid: randomUUID(), content: [{ type: "text", text: "[Request interrupted by user]" }] }));
+    }
+    const durationMs = Date.now() - startedAt;
+    if (!aborted) writeT(P.tTurnDuration(tctx(), { uuid: randomUUID(), durationMs, messageCount: t.messages }));
+    send(
+      P.resultOut(sctx(), {
+        uuid: randomUUID(),
+        subtype: aborted ? "error_during_execution" : "success",
+        isError: outcome.isError === true,
+        text: outcome.text,
+        durationMs,
+        numTurns: t.messages,
+        userMessageUuids: t.uuids,
+        origin: first.origin,
+        queuedTurnCount: queue.length,
+        terminalReason: outcome.terminal ?? "completed",
+        apiErrorStatus: outcome.apiStatus,
+      }),
+    );
+  } finally {
+    turn = null;
+    setState("idle");
+    pump();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Control requests
+// ---------------------------------------------------------------------------
+
+const NOOP_SUBTYPES = new Set([
+  "set_max_thinking_tokens",
+  "rename_session",
+  "set_color",
+  "mcp_status",
+  "get_context_usage",
+  "get_session_cost",
+  "list_models",
+  "get_usage",
+  "get_binary_version",
+  "apply_flag_settings",
+  "get_settings",
+  "set_has_subscribers",
+  "update_settings",
+  "list_permission_rules",
+  "background_tasks",
+  "stop_task",
+  "register_repo_root",
+  "reload_plugins",
+  "reload_skills",
+  "reload_output_styles",
+]);
+
+function handleControl(msg: P.StdinControlRequest): void {
+  const id = msg.request_id;
+  const req = msg.request;
+  switch (req.subtype) {
+    case "initialize":
+      send(P.controlSuccess(id, P.initializeResponse([...pendingAsks.values()].map((a) => a.msg))));
+      return;
+    case "interrupt": {
+      const cancel = req.cancel_queued === true;
+      const waiting = [...inbox, ...queue].filter((m) => m.ours);
+      if (cancel) {
+        // The cancelled ones never reached the transcript: a re-send of the same id must run.
+        for (const m of waiting) seen.delete(m.uuid);
+        inbox = inbox.filter((m) => !waiting.includes(m));
+        queue = queue.filter((m) => !waiting.includes(m));
+      }
+      send(P.controlSuccess(id, P.interruptResponse(cancel ? [] : waiting.map((m) => m.uuid), cancel ? waiting.map((m) => m.uuid) : null)));
+      turn?.abort.abort();
+      return;
+    }
+    case "set_permission_mode": {
+      const next = String(req.mode ?? "");
+      if (!(P.PERMISSION_MODES as readonly string[]).includes(next)) {
+        send(P.controlError(id, `Invalid permission mode: ${next}`));
+        return;
+      }
+      setMode(next);
+      send(P.controlSuccess(id));
+      return;
+    }
+    case "set_model":
+      model = typeof req.model === "string" && req.model !== "default" ? req.model : (process.env.CLAUDE_STUB_MODEL ?? P.STUB_MODEL);
+      send(P.controlSuccess(id));
+      return;
+    case "cancel_async_message": {
+      const target = String(req.message_uuid ?? "");
+      const hit = queue.find((m) => m.uuid === target) ?? inbox.find((m) => m.uuid === target);
+      if (hit) {
+        queue = queue.filter((m) => m !== hit);
+        inbox = inbox.filter((m) => m !== hit);
+        seen.delete(target);
+      }
+      send(P.controlSuccess(id, { cancelled: hit !== undefined }));
+      return;
+    }
+    default:
+      if (NOOP_SUBTYPES.has(String(req.subtype))) send(P.controlSuccess(id));
+      else send(P.controlError(id, `Unsupported control request subtype: ${String(req.subtype)}`));
+  }
+}
+
+// ---------------------------------------------------------------------------
+// stdin
+// ---------------------------------------------------------------------------
+
+function onLine(line: string): void {
+  log({ dir: "in", line });
+  let msg: P.StdinMessage;
+  try {
+    msg = JSON.parse(line) as P.StdinMessage;
+  } catch {
+    process.stderr.write("claude stub: ignoring a line that is not JSON\n");
+    return;
+  }
+  switch (msg.type) {
+    case "user":
+      handleUser(msg as P.StdinUserMessage);
+      return;
+    case "control_request":
+      handleControl(msg as P.StdinControlRequest);
+      return;
+    case "control_response":
+      handleControlResponse(msg as P.StdinControlResponse);
+      return;
+    case "control_cancel_request": {
+      const ask = pendingAsks.get((msg as P.StdinControlCancel).request_id);
+      if (ask) {
+        pendingAsks.delete((msg as P.StdinControlCancel).request_id);
+        ask.resolve({ behavior: "deny", message: "cancelled" });
+      }
+      return;
+    }
+    default:
+      return; // keep_alive and anything newer
+  }
+}
+
+let buf = "";
+process.stdin.on("data", (chunk: Buffer) => {
+  buf += chunk.toString("utf8");
+  let nl: number;
+  while ((nl = buf.indexOf("\n")) >= 0) {
+    const line = buf.slice(0, nl);
+    buf = buf.slice(nl + 1);
+    if (line.trim()) onLine(line);
+  }
+});
+
+// F31: the parent closing stdin ends the stub once the running turn is over.
+process.stdin.on("end", () => {
+  if (buf.trim()) onLine(buf);
+  buf = "";
+  closing = true;
+  for (const timer of bgTimers) clearTimeout(timer);
+  bgTimers = [];
+  if (turn?.blocked) turn.abort.abort(); // a question nobody can answer any more
+  pump();
+});
+
+process.on("SIGTERM", () => exitNow(143, "SIGTERM"));
+process.on("SIGINT", () => exitNow(130, "SIGINT"));
+process.on("SIGHUP", () => exitNow(129, "SIGHUP"));
