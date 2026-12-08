@@ -46,11 +46,12 @@ describe("host sources", () => {
     const forbidden = /from\s+"\.\.\/(db[\w-]*|server|api-config|route-policy|core-creds|agetor-client|orchestrator|interactions)(\.ts)?"|\bfetch\(|AGETOR_API_PORT|API_TOKEN|CLI_TOKEN/;
     for (const s of sources) {
       const hit = forbidden.exec(s.code);
-      // main.ts names AGETOR_API_TOKEN once: the list of variables it removes
-      if (s.name === "main.ts" && hit?.[0] === "API_TOKEN") continue;
+      // host-env.ts names AGETOR_API_TOKEN once: the list of variables the host removes
+      if (s.name === "host-env.ts" && hit?.[0] === "API_TOKEN") continue;
       expect(hit?.[0], `${s.name} reaches Agetor`).toBeUndefined();
     }
-    expect(named("main.ts").code.match(/API_TOKEN/g)).toHaveLength(1);
+    expect(named("host-env.ts").code.match(/API_TOKEN/g)).toHaveLength(1);
+    expect(named("main.ts").code.match(/API_TOKEN/g)).toBeNull();
   });
 
   test("rule 7: nothing is imported late and no worker starts", () => {

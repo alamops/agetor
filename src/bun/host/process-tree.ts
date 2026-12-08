@@ -261,6 +261,22 @@ export function killOwnChild(child: { kill(signal?: number | NodeJS.Signals): vo
   }
 }
 
+/**
+ * Signal the process group of a child this process started as a group leader (`detached`) and still holds
+ * the handle of. The caller checks, with no await in between, that the child has not exited: a group id is
+ * never reused while any member lives, and the leader's pid is ours until it is reaped. Never a pid from a
+ * file; those go through `endVerified`. Returns false when there was no such group.
+ */
+export function signalOwnGroup(leaderPid: number, signal: NodeJS.Signals): boolean {
+  if (!Number.isInteger(leaderPid) || leaderPid <= 1 || leaderPid === process.pid) return false;
+  try {
+    process.kill(-leaderPid, signal);
+    return true;
+  } catch {
+    return false; // the group is gone
+  }
+}
+
 // -- reading and ending -------------------------------------------------------------
 
 const sleepMs = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));

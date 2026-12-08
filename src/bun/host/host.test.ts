@@ -17,8 +17,9 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 const { HOST_MODES, installCrashHandlers, scrubHostEnv, startHost, stateFileGone } = await import("./main.ts");
 const { ensureHostsDir, hostPaths } = await import("./paths.ts");
 const { forEachHostRecord, readHostLog } = await import("./log.ts");
-const { FAKE_AGENT, TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, readRecords, readState, waitUntil, writeLaunchFile } =
+const { FAKE_AGENT, TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readRecords, readState, waitUntil, writeLaunchFile } =
   await import("./host-test-util.ts");
+const { coreSpawn } = await import("../core-spawn.ts");
 
 const dirs: string[] = [ROOT];
 function dataDir(): string {
@@ -578,5 +579,167 @@ describe("log files", () => {
     let n = 0;
     forEachHostRecord(p, () => (n += 1));
     expect(n).toBe(before.records.length);
+  });
+});
+
+// The stop of a `oneshot` agent (T41): SIGINT to the agent's own process group, SIGTERM after `termWaitMs`,
+// SIGKILL after another `termWaitMs`, the `exit` record written by the same path as for any exit.
+describe.skipIf(process.platform === "win32")("oneshot stop: the agent's process group", () => {
+  const STOP_WAIT_MS = 400;
+  const STOP_CONFIG = { ...FAST, termWaitMs: STOP_WAIT_MS };
+
+  /** An agent that records every signal it gets, with the time, to `<file>`, and ignores SIGINT and SIGTERM. */
+  function writeStubbornScript(dir: string): string {
+    const script = path.join(dir, "ignores-int-and-term.ts");
+    writeFileSync(
+      script,
+      [
+        'import { appendFileSync } from "node:fs";',
+        "const file = process.argv[2]!;",
+        'for (const s of ["SIGINT", "SIGTERM"] as const) process.on(s, () => appendFileSync(file, `${s} ${Date.now()}\\n`));',
+        'console.log("ready");',
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"),
+    );
+    return script;
+  }
+
+  /** A parent that starts a child in the SAME group and ends only when the child has: each notes the SIGINT it got. */
+  function writeGroupScripts(dir: string): { parent: string; markers: string; pidFile: string } {
+    const markers = path.join(dir, "markers.txt");
+    const pidFile = path.join(dir, "child.pid");
+    const child = path.join(dir, "group-child.ts");
+    writeFileSync(
+      child,
+      [
+        'import { appendFileSync, writeFileSync } from "node:fs";',
+        "writeFileSync(process.argv[3]!, String(process.pid));",
+        'process.on("SIGINT", () => { appendFileSync(process.argv[2]!, "child-int\\n"); process.exit(0); });',
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"),
+    );
+    const parent = path.join(dir, "group-parent.ts");
+    writeFileSync(
+      parent,
+      [
+        'import { appendFileSync } from "node:fs";',
+        `const kid = Bun.spawn([process.execPath, ${JSON.stringify(child)}, ${JSON.stringify(markers)}, ${JSON.stringify(pidFile)}], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });`,
+        'process.on("SIGINT", () => { appendFileSync(' + JSON.stringify(markers) + ', "parent-int\\n"); void kid.exited.then(() => process.exit(0)); });',
+        'console.log("ready");',
+        "setInterval(() => {}, 1000);",
+        "",
+      ].join("\n"),
+    );
+    return { parent, markers, pidFile };
+  }
+
+  async function psPgid(pid: number): Promise<number> {
+    const p = coreSpawn(["/bin/ps", "-o", "pgid=", "-p", String(pid)], { stdout: "pipe", stderr: "ignore", stdin: "ignore" });
+    const text = await new Response(p.stdout as ReadableStream<Uint8Array>).text();
+    await p.exited;
+    return Number(text.trim());
+  }
+
+  test("the agent is the leader of its own process group, and a stop with SIGINT ends it with that signal", async () => {
+    const dd = dataDir();
+    const id = newId();
+    writeLaunchFile(dd, makeLaunch(id, { argv: fakeAgentArgv("sleep") }));
+    const host = await startHost({ dataDir: dd, id, config: STOP_CONFIG });
+    const agent = (await waitUntil(() => readRecords(dd, id).find((r) => r.k === "launched"), 10_000, "launched")) as { agent: { pid: number } };
+    await waitUntil(() => readRecords(dd, id).some((r) => r.k === "out"), 10_000, "agent ready");
+    expect(await psPgid(agent.agent.pid)).toBe(agent.agent.pid); // its own group: a stop reaches all it started
+    expect(await psPgid(agent.agent.pid)).not.toBe(await psPgid(process.pid));
+    const t0 = Date.now();
+    await host.requestStop();
+    await host.done;
+    expect(Date.now() - t0).toBeLessThan(STOP_WAIT_MS); // SIGINT ended it: no escalation was needed
+    expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit", signal: "SIGINT" });
+    expect(pidAlive(agent.agent.pid)).toBe(false);
+  });
+
+  test("an agent that ignores SIGINT gets SIGTERM after termWaitMs and SIGKILL after another termWaitMs", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const log = path.join(dd, "signals.txt");
+    const script = writeStubbornScript(dd);
+    writeLaunchFile(dd, makeLaunch(id, { argv: [process.execPath, script, log] }));
+    const host = await startHost({ dataDir: dd, id, config: STOP_CONFIG });
+    await waitUntil(() => readRecords(dd, id).some((r) => r.k === "out"), 10_000, "agent ready");
+    const t0 = Date.now();
+    await host.requestStop();
+    await host.done;
+    const total = Date.now() - t0;
+    const got = readFileSync(log, "utf8").trim().split("\n").map((l) => {
+      const [sig, at] = l.split(" ");
+      return { sig, at: Number(at) };
+    });
+    expect(got.map((g) => g.sig)).toEqual(["SIGINT", "SIGTERM"]); // SIGKILL cannot be caught
+    const gap = got[1]!.at - got[0]!.at;
+    expect(gap).toBeGreaterThanOrEqual(STOP_WAIT_MS - 60);
+    expect(gap).toBeLessThan(STOP_WAIT_MS * 3);
+    expect(total).toBeGreaterThanOrEqual(2 * STOP_WAIT_MS - 60); // SIGKILL came after the second wait, not before
+    expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit", signal: "SIGKILL" });
+  });
+
+  test("SIGINT reaches a child of the agent that the agent itself never signals (a real process group)", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const { parent, markers, pidFile } = writeGroupScripts(dd);
+    writeLaunchFile(dd, makeLaunch(id, { argv: [process.execPath, parent] }));
+    const host = await startHost({ dataDir: dd, id, config: STOP_CONFIG });
+    await waitUntil(() => readRecords(dd, id).some((r) => r.k === "out"), 10_000, "agent ready");
+    const childPid = Number(await waitUntil(() => (existsSync(pidFile) ? readFileSync(pidFile, "utf8") : null), 10_000, "child pid"));
+    expect(pidAlive(childPid)).toBe(true);
+    await host.requestStop();
+    await host.done;
+    const seen = readFileSync(markers, "utf8").trim().split("\n").sort();
+    expect(seen).toEqual(["child-int", "parent-int"]); // the child got SIGINT from the group signal, not from its parent
+    expect(pidAlive(childPid)).toBe(false);
+    expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit", code: 0 });
+  });
+
+  test("what the agent leaves behind in its group is ended once the agent has gone", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const pidFile = path.join(dd, "straggler.pid");
+    const straggler = path.join(dd, "straggler.ts");
+    writeFileSync(
+      straggler,
+      `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nprocess.on("SIGINT", () => {});\nprocess.on("SIGTERM", () => {});\nsetInterval(() => {}, 1000);\n`,
+    );
+    const leader = path.join(dd, "leaves.ts");
+    writeFileSync(
+      leader,
+      `Bun.spawn([process.execPath, ${JSON.stringify(straggler)}], { stdin: "ignore", stdout: "inherit", stderr: "inherit" });\nprocess.on("SIGINT", () => process.exit(0));\nconsole.log("ready");\nsetInterval(() => {}, 1000);\n`,
+    );
+    writeLaunchFile(dd, makeLaunch(id, { argv: [process.execPath, leader] }));
+    const host = await startHost({ dataDir: dd, id, config: STOP_CONFIG });
+    await waitUntil(() => readRecords(dd, id).some((r) => r.k === "out"), 10_000, "agent ready");
+    const pid = Number(await waitUntil(() => (existsSync(pidFile) ? readFileSync(pidFile, "utf8") : null), 10_000, "straggler pid"));
+    expect(pidAlive(pid)).toBe(true);
+    await host.requestStop();
+    await host.done;
+    await waitUntil(() => !pidAlive(pid), 5000, "the straggler to be gone");
+    expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit", code: 0 });
+  });
+
+  test("a stop command over the socket does the same, and an agent that already left is never signalled", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const launch = makeLaunch(id, { argv: fakeAgentArgv("sleep") });
+    writeLaunchFile(dd, launch);
+    const host = await startHost({ dataDir: dd, id, config: STOP_CONFIG });
+    const c = await connectAndHello(host, launch.key);
+    await c.waitRecord((r) => r.k === "launched");
+    c.cmd("s1", "stop");
+    await waitUntil(() => c.acks().includes("s1"), 5000, "stop ack");
+    await host.done;
+    expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit", signal: "SIGINT" });
+    expect(readRecords(dd, id).filter((r) => r.k === "cmd").map((r) => (r as { type: string }).type)).toEqual(["stop"]);
+    // a second stop, after the agent has gone, changes nothing and does not throw
+    await host.requestStop();
+    expect(readRecords(dd, id).filter((r) => r.k === "exit")).toHaveLength(1);
   });
 });

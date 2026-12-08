@@ -10,12 +10,19 @@
 // writes `starting` just before the spawn, `launched` after it (with the identity
 // `process-tree.ts` reads), then `out`/`err` for each line and `exit` when the agent has gone.
 // The agent's environment is exactly `launch.env`.
+//
+// Stop of a `oneshot` agent (`escalateStop`, `PipeAgent.stopGroup`): on POSIX the host starts the agent as
+// the leader of its own process group, so a stop reaches everything the agent started. SIGINT goes to the
+// group at once; if the agent has not gone after `config.termWaitMs` (5 s) SIGTERM follows, and after
+// another `termWaitMs` (10 s from the start) SIGKILL. Only the agent this host itself spawned is signalled
+// (the group is its own, and a group id is never reused while a member lives); the `exit` record is
+// written by the same path as for an agent that left by itself.
 
 import { existsSync } from "node:fs";
 import { coreSpawn } from "../core-spawn.ts";
 import { setDisclaimSwitch } from "../disclaim.ts";
 import type { HostModeContext, HostModeFactory, HostModeHandle } from "./mode.ts";
-import { endVerified, killOwnChild, readProcId, readProcIdRetry } from "./process-tree.ts";
+import { endVerified, killOwnChild, readProcId, readProcIdRetry, signalOwnGroup } from "./process-tree.ts";
 import { MAX_RECORD_BYTES, type HostLog } from "./log.ts";
 import type { HostCommand, HostLaunch, ProcId } from "./protocol.ts";
 
@@ -165,6 +172,9 @@ export function makeRedactor(strings: readonly string[]): (line: string) => stri
 export interface PipeAgentOptions {
   /** `pipe`: the host writes to the agent; `ignore`: it doesn't. */
   stdin: "pipe" | "ignore";
+  /** Start the agent as the leader of its own process group (POSIX only; ignored on Windows), so
+   *  `stopGroup` can signal everything it started. */
+  ownGroup?: boolean;
   onOut(line: string): void;
   onErr(line: string): void;
 }
@@ -182,6 +192,58 @@ export interface PipeAgent {
   readonly exited: Promise<void>;
   /** Close stdin, give the agent a moment to leave, then end it and everything under it. */
   stop(): Promise<void>;
+  /** SIGINT to the agent's process group, SIGTERM after `termWaitMs`, SIGKILL after another `termWaitMs`;
+   *  resolves after the `exit` record is written. Without `ownGroup` (or on Windows) it is `stop()`. */
+  stopGroup(): Promise<void>;
+}
+
+export type StopSignal = "SIGINT" | "SIGTERM" | "SIGKILL";
+
+export interface StopEscalationSteps {
+  /** True once the agent's own process has exited. */
+  leaderGone(): boolean;
+  /** Resolves when the agent's own process has exited. */
+  readonly leaderExited: Promise<unknown>;
+  /** Signal the agent's process group; the caller makes this a no-op once the agent is gone. */
+  signalGroup(signal: StopSignal): void;
+  /** What is left of the group once the agent is gone (stragglers it started): ended at once. */
+  sweepGroup(): void;
+}
+
+/** Wait up to `ms` for `exited`; true when it resolved first. The timer is cleared either way. */
+function waitOrExit(ms: number, exited: Promise<unknown>): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(false), ms);
+    void exited.then(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+}
+
+/**
+ * The stop sequence of a `oneshot` agent: SIGINT, then SIGTERM after `waitMs`, then SIGKILL after another
+ * `waitMs`. Each step is skipped once the agent has gone, and whatever the group still holds then is ended
+ * (`sweepGroup`). `wait` is injectable so a test can drive the sequence without real time.
+ */
+export async function escalateStop(
+  steps: StopEscalationSteps,
+  waitMs: number,
+  wait: (ms: number, exited: Promise<unknown>) => Promise<boolean> = waitOrExit,
+): Promise<void> {
+  const order: StopSignal[] = ["SIGINT", "SIGTERM", "SIGKILL"];
+  let signalled = false;
+  for (const signal of order) {
+    if (steps.leaderGone()) break;
+    steps.signalGroup(signal);
+    signalled = true;
+    if (signal === "SIGKILL") {
+      await steps.leaderExited; // SIGKILL cannot be ignored
+      break;
+    }
+    if (await wait(waitMs, steps.leaderExited)) break;
+  }
+  if (signalled) steps.sweepGroup(); // an agent that was gone before the first signal is not ours to sweep after
 }
 
 /**
@@ -194,6 +256,7 @@ export async function startPipeAgent(ctx: HostModeContext, opts: PipeAgentOption
     log.append({ k: "fail", message: problem });
     return null;
   }
+  const ownGroup = opts.ownGroup === true && process.platform !== "win32";
   log.append({ k: "starting" });
   let proc: ReturnType<typeof coreSpawn>;
   try {
@@ -203,6 +266,7 @@ export async function startPipeAgent(ctx: HostModeContext, opts: PipeAgentOption
       stdin: opts.stdin,
       stdout: "pipe",
       stderr: "pipe",
+      ...(ownGroup ? { detached: true } : {}),
     });
   } catch (e) {
     log.append({ k: "fail", message: `could not start the agent: ${errText(e)}` });
@@ -240,6 +304,19 @@ export async function startPipeAgent(ctx: HostModeContext, opts: PipeAgentOption
     log.append({ k: "exit", code: proc.exitCode, signal: proc.signalCode ?? null });
   })();
 
+  const stop = async (): Promise<void> => {
+    closeStdin();
+    await Promise.race([exited, sleep(config.stdinCloseGraceMs)]);
+    if (!exitedFlag) {
+      // Our own unreaped child cannot have had its pid reused, so refresh the command line
+      // (a program may rewrite its title) and end it through the one verified path.
+      const fresh = await readProcId(procId.pid);
+      const expected = fresh && fresh !== "lookup-failed" && fresh.start === procId.start ? fresh : procId;
+      await endVerified(expected, { termWaitMs: config.termWaitMs, unverifiedWaitMs: config.unverifiedWaitMs });
+    }
+    await exited;
+  };
+
   const closeStdin = (): void => {
     if (stdinClosed || !sink) return;
     stdinClosed = true;
@@ -267,16 +344,35 @@ export async function startPipeAgent(ctx: HostModeContext, opts: PipeAgentOption
     stdinOpen: () => !stdinClosed,
     hasExited: () => exitedFlag,
     exited,
-    async stop() {
+    stop,
+    async stopGroup() {
+      if (!ownGroup) return stop();
       closeStdin();
-      await Promise.race([exited, sleep(config.stdinCloseGraceMs)]);
-      if (!exitedFlag) {
-        // Our own unreaped child cannot have had its pid reused, so refresh the command line
-        // (a program may rewrite its title) and end it through the one verified path.
-        const fresh = await readProcId(procId.pid);
-        const expected = fresh && fresh !== "lookup-failed" && fresh.start === procId.start ? fresh : procId;
-        await endVerified(expected, { termWaitMs: config.termWaitMs, unverifiedWaitMs: config.unverifiedWaitMs });
+      // The agent is our own child and its group is its own: a group id is never reused while a member
+      // lives, so signalling it needs no identity check. Once the agent has been reaped its pid is no
+      // longer ours, hence the check right before each signal (no await between check and signal).
+      const leaderGone = (): boolean => proc.exitCode !== null || proc.signalCode !== null;
+      if (leaderGone()) {
+        // It left by itself before this stop: its pid may be anyone's now, so nothing is signalled.
+        await exited;
+        return;
       }
+      const groupSignal = (signal: NodeJS.Signals): void => {
+        signalOwnGroup(proc.pid, signal);
+      };
+      await escalateStop(
+        {
+          leaderGone,
+          leaderExited: proc.exited,
+          signalGroup: (signal) => {
+            if (!leaderGone()) groupSignal(signal);
+          },
+          // Members the agent left behind are signalled through the same group id, which is still ours
+          // while any of them lives.
+          sweepGroup: () => groupSignal("SIGKILL"),
+        },
+        config.termWaitMs,
+      );
       await exited;
     },
   };
@@ -291,6 +387,7 @@ export const oneshotMode: HostModeFactory = async (ctx) => {
   const redact = makeRedactor(ctx.launch.acp?.redact ?? []);
   const agent = await startPipeAgent(ctx, {
     stdin: "pipe",
+    ownGroup: true,
     onOut: (line) => appendOutput(ctx.log, "out", redact(line)),
     onErr: (line) => appendOutput(ctx.log, "err", redact(line)),
   });
@@ -312,7 +409,7 @@ export const oneshotMode: HostModeFactory = async (ctx) => {
       unsupported(ctx, "oneshot", cmd);
     },
     isBusy: () => !agent.hasExited(),
-    stop: () => agent.stop(),
+    stop: () => agent.stopGroup(),
     done: agent.exited,
   };
   return handle;

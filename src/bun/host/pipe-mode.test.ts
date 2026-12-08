@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MAX_RECORD_BYTES, RecordTooLargeError, openHostLog } from "./log.ts";
-import { MAX_RECORD_LINE_CHARS, appendOutput, makeRedactor, readLines } from "./pipe-mode.ts";
+import { MAX_RECORD_LINE_CHARS, appendOutput, escalateStop, makeRedactor, readLines, type StopSignal } from "./pipe-mode.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "apm-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -83,5 +83,75 @@ describe("readLines and makeRedactor", () => {
     expect(r("abcdef abc abc")).toBe("[redacted] [redacted] [redacted]");
     expect(r(JSON.stringify({ k: 'q"x' }))).toBe('{"k":"[redacted]"}');
     expect(makeRedactor([])("same")).toBe("same");
+  });
+});
+
+describe("escalateStop: SIGINT, SIGTERM after one wait, SIGKILL after another", () => {
+  /** A scripted agent: it leaves at the `exitsAfter`th signal (1 for SIGINT, 2 for SIGTERM, 3 for SIGKILL), or never. */
+  function scripted(exitsAfter: number | null, alreadyGone = false) {
+    const events: string[] = [];
+    let gone = alreadyGone;
+    let signals = 0;
+    let exit!: () => void;
+    const leaderExited = new Promise<void>((r) => {
+      exit = r;
+      if (alreadyGone) r();
+    });
+    const steps = {
+      leaderGone: () => gone,
+      leaderExited,
+      signalGroup: (signal: StopSignal) => {
+        events.push(signal);
+        signals += 1;
+        if (exitsAfter !== null && signals >= exitsAfter) {
+          gone = true;
+          exit();
+        }
+      },
+      sweepGroup: () => events.push("sweep"),
+    };
+    // A fake clock: a wait is recorded and ends at once with "the agent has gone" or "the time ran out".
+    const waits: number[] = [];
+    const wait = async (ms: number): Promise<boolean> => {
+      waits.push(ms);
+      await Promise.resolve();
+      return gone;
+    };
+    return { steps, events, waits, wait };
+  }
+
+  test("an agent that ignores everything gets SIGINT, then SIGTERM after the wait, then SIGKILL after another", async () => {
+    const s = scripted(3);
+    await escalateStop(s.steps, 5000, s.wait);
+    expect(s.events).toEqual(["SIGINT", "SIGTERM", "SIGKILL", "sweep"]);
+    expect(s.waits).toEqual([5000, 5000]); // 5 s to SIGTERM, 10 s in all to SIGKILL
+  });
+
+  test("an agent that leaves at SIGINT is not signalled again, and its group is swept", async () => {
+    const s = scripted(1);
+    await escalateStop(s.steps, 5000, s.wait);
+    expect(s.events).toEqual(["SIGINT", "sweep"]);
+    expect(s.waits).toEqual([5000]);
+  });
+
+  test("an agent that leaves at SIGTERM is never sent SIGKILL", async () => {
+    const s = scripted(2);
+    await escalateStop(s.steps, 5000, s.wait);
+    expect(s.events).toEqual(["SIGINT", "SIGTERM", "sweep"]);
+  });
+
+  test("an agent that had already gone gets no signal and no sweep", async () => {
+    const s = scripted(null, true);
+    await escalateStop(s.steps, 5000, s.wait);
+    expect(s.events).toEqual([]);
+    expect(s.waits).toEqual([]);
+  });
+
+  test("the default wait is real time and ends early when the agent leaves", async () => {
+    const s = scripted(1);
+    const t0 = Date.now();
+    await escalateStop(s.steps, 60_000);
+    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(s.events).toEqual(["SIGINT", "sweep"]);
   });
 });
