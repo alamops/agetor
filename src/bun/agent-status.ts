@@ -1095,11 +1095,6 @@ export async function checkHarness(
   // OpenCode informational notices. Neutral on purpose: keyless Zen models
   // exist, so a missing credential never blocks a run (`loggedIn` stays null).
   const notices: string[] = [];
-  // Cursor's quota meter reads macOS browser cookies; runs are unaffected, but
-  // say why the meter is empty instead of leaving a silent blank.
-  if (process.platform === "win32" && harness.kind === "cursor" && version !== null) {
-    notices.push("Cursor usage metering isn't available on Windows.");
-  }
   const noCredentials = authProbe ? await authProbe : null;
   if (harness.kind === "opencode" && version !== null) {
     if (noCredentials === OPENCODE_V1_DB_CONFLICT) notices.push(OPENCODE_V1_DB_CONFLICT_NOTICE);

@@ -100,9 +100,12 @@ with a real tmux on PATH can still run the POSIX flow.
 - **Harness stacks.** Login evidence falls back to credential files instead of
   the macOS Keychain; the config mirror, backup and swap paths are
   cross-platform.
-- **Cursor usage.** The cookie-based quota import reads macOS Safari/Chrome
-  paths, so Cursor's usage meter shows a "not available on Windows" notice.
-  Runs are unaffected.
+- **Cursor usage.** The quota meter reads the signed-in Cursor IDE's
+  `state.vscdb` on every OS: `%APPDATA%\Cursor\User\globalStorage\state.vscdb`
+  on Windows, `~/Library/Application Support/Cursor/...` on macOS and
+  `~/.config/Cursor/...` on Linux. Browser-cookie import remains unimplemented
+  on every platform; if the IDE is not signed in the meter reports
+  `unavailable` with a reason. Runs are unaffected.
 - **Antigravity, fx, Cursor, OpenCode** run as ACP/HTTP children over stdio and
   are not tmux-based; their Windows paths are covered by the core suites and
   the packaged-app smoke test.
@@ -113,7 +116,8 @@ macOS keeps the full suite. Windows has two layers:
 
 - `bun run test:win` is the Windows gate: platform/command resolution, capture,
   core spawn, worktrees, agents, notifier, background derivation, route policy
-  and the app bar. It must stay green.
+  and the app bar. It must stay green. CI runs it on `windows-latest` in the
+  `windows (test:win)` job; `Release Windows` builds the installer there.
 - Plain `bun test` runs every cross-platform suite. Suites that depend on
   POSIX-only fixtures (`/bin/sh` script stubs, tmux sockets, ssh stubs, POSIX
   permissions/symlink assumptions, `/tmp` paths) skip explicitly on win32 with
@@ -125,7 +129,7 @@ macOS keeps the full suite. Windows has two layers:
   leaves a directory variable empty can turn a later `rmSync("")` into a
   recursive delete of the current directory on Windows. `rmTestDataDir` also
   refuses an empty path or the cwd/volume root.
-- Current result on Windows 11 x64: `bun test` → 10,653 pass, 5,898 skip,
+- Current result on Windows 11 x64: `bun test` → 10,657 pass, 5,898 skip,
   0 fail across 734 files; `bun run test:win` → 694 pass, 25 skip, 0 fail.
   The skips are the POSIX-only suites listed by the markers above, not silent
   failures.
