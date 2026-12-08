@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -25,14 +30,14 @@ function restoreEnv(key: string) {
   else process.env[key] = saved[key];
 }
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const k of ["AGETOR_TMUX_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN"]) {
     saved[k] = process.env[k];
   }
   await import("./db.ts");
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   restoreEnv("AGETOR_TMUX_BIN");
   restoreEnv("AGETOR_CLAUDE_DRIVER");
   restoreEnv("AGETOR_CLAUDE_BIN");
@@ -228,7 +233,7 @@ function fakeDeferredPasteTmuxBin(): { bin: string; logPath: string; panePath: s
   return { bin, logPath, panePath };
 }
 
-test("a transient/unreachable tmux probe routes a follow-up through the existing-session path, never the resume pre-kill", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a transient/unreachable tmux probe routes a follow-up through the existing-session path, never the resume pre-kill", async () => {
   // Fake bin: has-session fails with the ambiguous "resource temporarily
   // unavailable" connect error the incident report couldn't rule out —
   // `sessionLiveness` must classify this as `unreachable`, never `gone`.
@@ -320,7 +325,7 @@ test("a transient/unreachable tmux probe routes a follow-up through the existing
   }
 });
 
-test("an unambiguous 'gone' probe routes a follow-up through the resume path (kill-session then new-session, in order)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an unambiguous 'gone' probe routes a follow-up through the resume path (kill-session then new-session, in order)", async () => {
   // Fake bin: has-session fails with tmux's unambiguous "session not found"
   // string — sessionLiveness must classify this as `gone`, which is the ONLY
   // outcome (short of missing SessionState entirely) allowed to reach
@@ -447,7 +452,7 @@ test("an unambiguous 'gone' probe routes a follow-up through the resume path (ki
 // composer is confirmed idle via the same load-buffer/paste-buffer machinery
 // live-session follow-ups use.
 
-test("a large (>4KB) follow-up resume never embeds the prompt in new-session argv — it's delivered via load-buffer/paste-buffer instead", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a large (>4KB) follow-up resume never embeds the prompt in new-session argv — it's delivered via load-buffer/paste-buffer instead", async () => {
   const { bin, logPath } = fakeDeferredPasteTmuxBin();
   process.env.AGETOR_TMUX_BIN = bin;
   delete process.env.AGETOR_CLAUDE_DRIVER; // force the real spawnClaudeViaTmux path
@@ -609,7 +614,7 @@ test("a large (>4KB) follow-up resume never embeds the prompt in new-session arg
 // boot is counted in `claudeBootsInFlight` (what a core handing the port off
 // waits on before it exits) until BOTH have finished; it used to be released
 // with the boot wait alone, so a handoff could exit with the prompt undelivered.
-test("a resume spawn with a deferred large prompt stays counted in flight until the paste settles, even though its JSONL already exists", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a resume spawn with a deferred large prompt stays counted in flight until the paste settles, even though its JSONL already exists", async () => {
   const { bin, logPath, panePath } = fakeDeferredPasteTmuxBin();
   process.env.AGETOR_TMUX_BIN = bin;
   delete process.env.AGETOR_CLAUDE_DRIVER; // force the real spawnClaudeViaTmux path
@@ -723,7 +728,7 @@ test("a resume spawn with a deferred large prompt stays counted in flight until 
 // deferred paste instead of pasting a prompt the user already cancelled, and
 // a failed paste must settle the run instead of leaving it `running` forever.
 
-test("cancelling a run while its large prompt is deferred (composer never confirmed idle) never pastes it — the run settles cancelled", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cancelling a run while its large prompt is deferred (composer never confirmed idle) never pastes it — the run settles cancelled", async () => {
   const { bin, logPath } = fakeDeferredPasteTmuxBin();
   process.env.AGETOR_TMUX_BIN = bin;
   delete process.env.AGETOR_CLAUDE_DRIVER; // force the real spawnClaudeViaTmux path
@@ -846,7 +851,7 @@ test("cancelling a run while its large prompt is deferred (composer never confir
   }
 });
 
-test("a failed deferred paste (load-buffer errors) settles the run instead of leaving it running forever", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a failed deferred paste (load-buffer errors) settles the run instead of leaving it running forever", async () => {
   // Same fake tmux as the happy-path deferred test, except `load-buffer`
   // always fails — simulates a dead socket / vanished pane mid-paste.
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-deferred-fail-tmux-"));
@@ -1010,7 +1015,7 @@ test("a failed deferred paste (load-buffer errors) settles the run instead of le
   }
 });
 
-test("a small (<=4KB) follow-up resume still embeds the prompt in new-session argv — deferral doesn't fire for the common case", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a small (<=4KB) follow-up resume still embeds the prompt in new-session argv — deferral doesn't fire for the common case", async () => {
   // Reuse the fixed-verdict stub (uniform "gone" so the routing gate always
   // takes the respawn path) — this test only cares about the argv shape of
   // the resulting `new-session`, not post-launch readiness polling, so the
@@ -1122,7 +1127,7 @@ test("a small (<=4KB) follow-up resume still embeds the prompt in new-session ar
 // leaving a ~30s BOOT_TIMEOUT_MS poller dangling past this test's lifetime —
 // getSessionLaunchEffort's own value doesn't depend on that at all. ───
 
-test("spawnClaudeViaTmux pins state.launchEffort from CLAUDE_CODE_EFFORT_LEVEL in the launch env; getSessionLaunchEffort mirrors it and clears on dispose", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnClaudeViaTmux pins state.launchEffort from CLAUDE_CODE_EFFORT_LEVEL in the launch env; getSessionLaunchEffort mirrors it and clears on dispose", async () => {
   const { bin } = fakeRoutingTmuxBin(1, "can't find session: =agetor-launch-effort");
   process.env.AGETOR_TMUX_BIN = bin;
 
@@ -1170,7 +1175,7 @@ test("spawnClaudeViaTmux pins state.launchEffort from CLAUDE_CODE_EFFORT_LEVEL i
   }
 });
 
-test("spawnClaudeViaTmux with no CLAUDE_CODE_EFFORT_LEVEL in the launch env leaves getSessionLaunchEffort null (a model that declines effort)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnClaudeViaTmux with no CLAUDE_CODE_EFFORT_LEVEL in the launch env leaves getSessionLaunchEffort null (a model that declines effort)", async () => {
   const { bin } = fakeRoutingTmuxBin(1, "can't find session: =agetor-launch-effort-none");
   process.env.AGETOR_TMUX_BIN = bin;
 
@@ -1331,7 +1336,7 @@ async function cleanupRc2(f: Awaited<ReturnType<typeof seedIdleClaudeTask>>): Pr
   db.run(`DELETE FROM tasks WHERE id = ?`, [f.taskId]);
 }
 
-test("RC2(a): a task-notification already on disk but untailed is adopted by sendInput's drain — the message folds into the continuation, no second run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("RC2(a): a task-notification already on disk but untailed is adopted by sendInput's drain — the message folds into the continuation, no second run", async () => {
   const { bin } = fakeAliveTmuxBin(0);
   process.env.AGETOR_TMUX_BIN = bin;
   delete process.env.AGETOR_CLAUDE_DRIVER;
@@ -1372,7 +1377,7 @@ test("RC2(a): a task-notification already on disk but untailed is adopted by sen
   }
 });
 
-test("RC2(b): a continuation adopted DURING sendClaudeTurn's has-session await is seen — the send re-reads the task and folds instead of minting", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("RC2(b): a continuation adopted DURING sendClaudeTurn's has-session await is seen — the send re-reads the task and folds instead of minting", async () => {
   // has-session takes ~600 ms, so the tailer tick below lands inside the await.
   const { bin, logPath } = fakeAliveTmuxBin(600);
   process.env.AGETOR_TMUX_BIN = bin;
@@ -1424,7 +1429,7 @@ test("RC2(b): a continuation adopted DURING sendClaudeTurn's has-session await i
 // that await; either can land during it, and neither may reach the pane or mint
 // a run afterwards.
 
-test("a freeze that lands during sendClaudeTurn's has-session await refuses the send — nothing is pasted, no run is minted", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a freeze that lands during sendClaudeTurn's has-session await refuses the send — nothing is pasted, no run is minted", async () => {
   const { bin, logPath } = fakeAliveTmuxBin(600);
   process.env.AGETOR_TMUX_BIN = bin;
   delete process.env.AGETOR_CLAUDE_DRIVER;
@@ -1455,7 +1460,7 @@ test("a freeze that lands during sendClaudeTurn's has-session await refuses the 
   }
 });
 
-test("an idle-only claude send frozen during the has-session await reads busy, like sendInput's entry check", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an idle-only claude send frozen during the has-session await reads busy, like sendInput's entry check", async () => {
   const { bin, logPath } = fakeAliveTmuxBin(600);
   process.env.AGETOR_TMUX_BIN = bin;
   delete process.env.AGETOR_CLAUDE_DRIVER;
@@ -1480,7 +1485,7 @@ test("an idle-only claude send frozen during the has-session await reads busy, l
   }
 });
 
-test("a task archived during sendClaudeTurn's has-session await gets no paste and no new run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a task archived during sendClaudeTurn's has-session await gets no paste and no new run", async () => {
   const { bin, logPath } = fakeAliveTmuxBin(600);
   process.env.AGETOR_TMUX_BIN = bin;
   delete process.env.AGETOR_CLAUDE_DRIVER;
@@ -1512,7 +1517,7 @@ test("a task archived during sendClaudeTurn's has-session await gets no paste an
   }
 });
 
-test("D12: a notification landing in the mint window (sendTurn's flushSync) does not displace the freshly minted run — it stays task.runId, one in-flight run, no continuation row", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("D12: a notification landing in the mint window (sendTurn's flushSync) does not displace the freshly minted run — it stays task.runId, one in-flight run, no continuation row", async () => {
   const { bin } = fakeAliveTmuxBin(0);
   process.env.AGETOR_TMUX_BIN = bin;
   delete process.env.AGETOR_CLAUDE_DRIVER;

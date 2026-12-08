@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Network-level tests for gitlab.ts (TT2, docs/plans/multi-provider-git-modal.md),
 // exercising the real request/response path (URL, headers, body, pagination,
 // error mapping) via the fetch-mock harness reused from github-test-util.ts.
@@ -65,13 +70,13 @@ const REPO = sampleRepo();
 // same cross-file reason.
 const ORIGINAL_SSH_BIN = process.env.AGETOR_SSH_BIN;
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   __gitlabInternals.resetGitLabPullBlobCaches();
   __clearApiHostCacheForTest();
   process.env.AGETOR_SSH_BIN = writeSshStub('#!/bin/sh\necho "hostname $3"\n');
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   __clearApiHostCacheForTest();
   cleanupSshStubs();
   if (ORIGINAL_SSH_BIN === undefined) delete process.env.AGETOR_SSH_BIN;
@@ -87,13 +92,13 @@ const ORIGINAL_DATA_DIR = process.env.AGETOR_DATA_DIR;
 const ORIGINAL_GITLAB_TOKEN = process.env.GITLAB_TOKEN;
 let dataDir: string;
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   dataDir = mkdtempSync(path.join(tmpdir(), "agetor-gitlab-net-"));
   process.env.AGETOR_DATA_DIR = dataDir;
   process.env.GITLAB_TOKEN = "test-token";
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(dataDir);
   if (ORIGINAL_DATA_DIR === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = ORIGINAL_DATA_DIR;
@@ -105,7 +110,7 @@ afterAll(() => {
 // listGitLabItems
 // ---------------------------------------------------------------------------
 
-test("listGitLabItems hits /api/v4/projects/acme%2Fapp/merge_requests with per_page/page/order_by/sort and the PRIVATE-TOKEN header", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabItems hits /api/v4/projects/acme%2Fapp/merge_requests with per_page/page/order_by/sort and the PRIVATE-TOKEN header", async () => {
   const mock = mockGitLabFetch([
     { match: "/api/v4/projects/acme%2Fapp/merge_requests", json: [] },
   ]);
@@ -127,7 +132,7 @@ test("listGitLabItems hits /api/v4/projects/acme%2Fapp/merge_requests with per_p
   }
 });
 
-test("listGitLabItems sets `state` for open and closed(issues), but omits it entirely for state:\"all\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabItems sets `state` for open and closed(issues), but omits it entirely for state:\"all\"", async () => {
   const openMock = mockGitLabFetch([{ match: "merge_requests", json: [] }]);
   try {
     await listGitLabItems(REPO, { kind: "pulls", state: "open" });
@@ -156,7 +161,7 @@ test("listGitLabItems sets `state` for open and closed(issues), but omits it ent
   }
 });
 
-test("listGitLabItems joins labels with a comma and sets assignee_username", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabItems joins labels with a comma and sets assignee_username", async () => {
   const mock = mockGitLabFetch([{ match: "merge_requests", json: [] }]);
   try {
     await listGitLabItems(REPO, { kind: "pulls", state: "open", labels: ["bug", "p1"], assignee: "bob" });
@@ -168,7 +173,7 @@ test("listGitLabItems joins labels with a comma and sets assignee_username", asy
   }
 });
 
-test("listGitLabItems scope precedence: createdByMe beats assignedToMe beats reviewRequested", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabItems scope precedence: createdByMe beats assignedToMe beats reviewRequested", async () => {
   const mock = mockGitLabFetch([{ match: "merge_requests", json: [] }]);
   try {
     await listGitLabItems(REPO, { kind: "pulls", state: "open", createdByMe: true, assignedToMe: true, reviewRequested: true });
@@ -194,7 +199,7 @@ test("listGitLabItems scope precedence: createdByMe beats assignedToMe beats rev
   }
 });
 
-test("listGitLabItems ignores reviewRequested for issues (no reviewer concept there)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabItems ignores reviewRequested for issues (no reviewer concept there)", async () => {
   const mock = mockGitLabFetch([{ match: "issues", json: [] }]);
   try {
     await listGitLabItems(REPO, { kind: "issues", state: "open", reviewRequested: true });
@@ -204,7 +209,7 @@ test("listGitLabItems ignores reviewRequested for issues (no reviewer concept th
   }
 });
 
-test("listGitLabItems closed pulls fan out to two requests (closed, then merged), merged + sorted, hasMore false", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabItems closed pulls fan out to two requests (closed, then merged), merged + sorted, hasMore false", async () => {
   const mock = mockGitLabFetch([
     {
       match: /state=closed/,
@@ -227,7 +232,7 @@ test("listGitLabItems closed pulls fan out to two requests (closed, then merged)
   }
 });
 
-test("listGitLabItems closed issues is a single direct state=closed request (no fan-out)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabItems closed issues is a single direct state=closed request (no fan-out)", async () => {
   const mock = mockGitLabFetch([
     { match: /state=closed/, json: [{ iid: 1, title: "t", state: "closed", web_url: "https://x/1" }] },
   ]);
@@ -240,7 +245,7 @@ test("listGitLabItems closed issues is a single direct state=closed request (no 
   }
 });
 
-test("listGitLabItems (single-state) hasMore is true when x-next-page/Link indicate another page", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabItems (single-state) hasMore is true when x-next-page/Link indicate another page", async () => {
   const mock = mockGitLabFetch([
     {
       match: "merge_requests",
@@ -258,7 +263,7 @@ test("listGitLabItems (single-state) hasMore is true when x-next-page/Link indic
   }
 });
 
-test("listGitLabItems (single-state) hasMore is false with no next-page signal", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabItems (single-state) hasMore is false with no next-page signal", async () => {
   const mock = mockGitLabFetch([
     { match: "merge_requests", json: [{ iid: 1, title: "t", state: "opened", web_url: "https://x/1" }] },
   ]);
@@ -276,7 +281,7 @@ test("listGitLabItems (single-state) hasMore is false with no next-page signal",
 // getGitLabPullDefaults / createGitLabPull
 // ---------------------------------------------------------------------------
 
-test("getGitLabPullDefaults reads default_branch from the project GET, head is empty (facade fills it in)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullDefaults reads default_branch from the project GET, head is empty (facade fills it in)", async () => {
   const mock = mockGitLabFetch([
     { match: "/api/v4/projects/acme%2Fapp", json: { default_branch: "main" } },
   ]);
@@ -288,7 +293,7 @@ test("getGitLabPullDefaults reads default_branch from the project GET, head is e
   }
 });
 
-test("createGitLabPull POSTs source_branch/target_branch and prefixes the title on draft", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createGitLabPull POSTs source_branch/target_branch and prefixes the title on draft", async () => {
   const mock = mockGitLabFetch([
     { method: "GET", match: "/api/v4/projects/acme%2Fapp", json: { id: 77, default_branch: "main" } },
     {
@@ -312,7 +317,7 @@ test("createGitLabPull POSTs source_branch/target_branch and prefixes the title 
 // getGitLabPullDiff
 // ---------------------------------------------------------------------------
 
-test("getGitLabPullDiff hits raw_diffs and parses the plain-text unified diff into files", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullDiff hits raw_diffs and parses the plain-text unified diff into files", async () => {
   const diff = [
     "diff --git a/foo.ts b/foo.ts",
     "index 111..222 100644",
@@ -338,7 +343,7 @@ test("getGitLabPullDiff hits raw_diffs and parses the plain-text unified diff in
 // getGitLabPullBlob
 // ---------------------------------------------------------------------------
 
-test("getGitLabPullBlob old side: reads diff_refs.base_sha from the target project, encoding a subdir+space path as %2F/%20", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullBlob old side: reads diff_refs.base_sha from the target project, encoding a subdir+space path as %2F/%20", async () => {
   const mock = mockGitLabFetch([
     {
       match: /\/merge_requests\/21$/,
@@ -363,7 +368,7 @@ test("getGitLabPullBlob old side: reads diff_refs.base_sha from the target proje
   }
 });
 
-test("getGitLabPullBlob new side: reads diff_refs.head_sha", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullBlob new side: reads diff_refs.head_sha", async () => {
   const mock = mockGitLabFetch([
     {
       match: /\/merge_requests\/21$/,
@@ -385,7 +390,7 @@ test("getGitLabPullBlob new side: reads diff_refs.head_sha", async () => {
   }
 });
 
-test("getGitLabPullBlob falls back to /versions when diff_refs is missing, using the latest version's shas", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullBlob falls back to /versions when diff_refs is missing, using the latest version's shas", async () => {
   const mock = mockGitLabFetch([
     { match: /\/merge_requests\/22$/, json: { iid: 22, source_project_id: 9, target_project_id: 9 } },
     {
@@ -408,7 +413,7 @@ test("getGitLabPullBlob falls back to /versions when diff_refs is missing, using
   }
 });
 
-test("getGitLabPullBlob fork MR: new side fetches the numeric source_project_id, old side still fetches the target project", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullBlob fork MR: new side fetches the numeric source_project_id, old side still fetches the target project", async () => {
   const mock = mockGitLabFetch([
     {
       match: /\/merge_requests\/23$/,
@@ -438,7 +443,7 @@ test("getGitLabPullBlob fork MR: new side fetches the numeric source_project_id,
   }
 });
 
-test("getGitLabPullBlob fork 404 retry: a 404 on the fork's raw file is retried once against the target project", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullBlob fork 404 retry: a 404 on the fork's raw file is retried once against the target project", async () => {
   const mock = mockGitLabFetch([
     {
       match: /\/merge_requests\/24$/,
@@ -460,7 +465,7 @@ test("getGitLabPullBlob fork 404 retry: a 404 on the fork's raw file is retried 
   }
 });
 
-test("getGitLabPullBlob detail-cache: two blob calls for the same MR only issue ONE detail fetch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullBlob detail-cache: two blob calls for the same MR only issue ONE detail fetch", async () => {
   const mock = mockGitLabFetch([
     {
       match: /\/merge_requests\/25$/,
@@ -480,7 +485,7 @@ test("getGitLabPullBlob detail-cache: two blob calls for the same MR only issue 
   }
 });
 
-test("getGitLabPullBlob returns {ok:false, status:404} when the raw file is not present (non-fork)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullBlob returns {ok:false, status:404} when the raw file is not present (non-fork)", async () => {
   const mock = mockGitLabFetch([
     {
       match: /\/merge_requests\/26$/,
@@ -496,7 +501,7 @@ test("getGitLabPullBlob returns {ok:false, status:404} when the raw file is not 
   }
 });
 
-test("getGitLabPullBlob returns 413 from content-length alone, without needing to read a large body", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullBlob returns 413 from content-length alone, without needing to read a large body", async () => {
   const mock = mockGitLabFetch([
     {
       match: /\/merge_requests\/27$/,
@@ -522,7 +527,7 @@ test("getGitLabPullBlob returns 413 from content-length alone, without needing t
 // listGitLabComments — system note exclusion
 // ---------------------------------------------------------------------------
 
-test("listGitLabComments excludes system notes (label/assignee automation) from the result", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabComments excludes system notes (label/assignee automation) from the result", async () => {
   const mock = mockGitLabFetch([
     {
       match: "/merge_requests/1/notes",
@@ -542,7 +547,7 @@ test("listGitLabComments excludes system notes (label/assignee automation) from 
   }
 });
 
-test("createGitLabComment POSTs {body} to the notes endpoint", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createGitLabComment POSTs {body} to the notes endpoint", async () => {
   const mock = mockGitLabFetch([
     { method: "POST", match: "/issues/7/notes", json: { id: 9, body: "hi", author: null } },
   ]);
@@ -559,7 +564,7 @@ test("createGitLabComment POSTs {body} to the notes endpoint", async () => {
 // createGitLabPullLineComment
 // ---------------------------------------------------------------------------
 
-test("createGitLabPullLineComment fetches versions first, then POSTs discussions with a full position for RIGHT (new_line)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createGitLabPullLineComment fetches versions first, then POSTs discussions with a full position for RIGHT (new_line)", async () => {
   const mock = mockGitLabFetch([
     {
       match: "/merge_requests/5/versions",
@@ -589,7 +594,7 @@ test("createGitLabPullLineComment fetches versions first, then POSTs discussions
   }
 });
 
-test("createGitLabPullLineComment posts old_line (not new_line) for side:LEFT", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createGitLabPullLineComment posts old_line (not new_line) for side:LEFT", async () => {
   const mock = mockGitLabFetch([
     {
       match: "/versions",
@@ -616,7 +621,7 @@ test("createGitLabPullLineComment posts old_line (not new_line) for side:LEFT", 
 // replyGitLabLineComment
 // ---------------------------------------------------------------------------
 
-test("replyGitLabLineComment resolves the discussion id via GET discussions, then POSTs to /discussions/:id/notes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("replyGitLabLineComment resolves the discussion id via GET discussions, then POSTs to /discussions/:id/notes", async () => {
   const mock = mockGitLabFetch([
     {
       method: "GET",
@@ -644,7 +649,7 @@ test("replyGitLabLineComment resolves the discussion id via GET discussions, the
 // getGitLabPullChecks
 // ---------------------------------------------------------------------------
 
-test("getGitLabPullChecks GETs the MR for sha/head_pipeline, then commit statuses, mapped to GitHubCheckRun[]", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullChecks GETs the MR for sha/head_pipeline, then commit statuses, mapped to GitHubCheckRun[]", async () => {
   const mock = mockGitLabFetch([
     {
       match: "/merge_requests/9",
@@ -668,7 +673,7 @@ test("getGitLabPullChecks GETs the MR for sha/head_pipeline, then commit statuse
   }
 });
 
-test("getGitLabPullChecks falls back to a synthetic pipeline entry when there are no per-job statuses", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullChecks falls back to a synthetic pipeline entry when there are no per-job statuses", async () => {
   const mock = mockGitLabFetch([
     {
       match: "/merge_requests/9",
@@ -692,7 +697,7 @@ test("getGitLabPullChecks falls back to a synthetic pipeline entry when there ar
 // mergeGitLabPull
 // ---------------------------------------------------------------------------
 
-test("mergeGitLabPull PUTs /merge with squash:true for method:squash", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mergeGitLabPull PUTs /merge with squash:true for method:squash", async () => {
   const mock = mockGitLabFetch([
     { method: "PUT", match: "/merge_requests/5/merge", json: { state: "merged", merge_commit_sha: "abc" } },
   ]);
@@ -708,7 +713,7 @@ test("mergeGitLabPull PUTs /merge with squash:true for method:squash", async () 
   }
 });
 
-test("mergeGitLabPull PUTs /merge with squash:false for method:merge", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mergeGitLabPull PUTs /merge with squash:false for method:merge", async () => {
   const mock = mockGitLabFetch([
     { method: "PUT", match: "/merge_requests/5/merge", json: { state: "merged" } },
   ]);
@@ -720,7 +725,7 @@ test("mergeGitLabPull PUTs /merge with squash:false for method:merge", async () 
   }
 });
 
-test("mergeGitLabPull returns a friendly error on 405 (not mergeable)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mergeGitLabPull returns a friendly error on 405 (not mergeable)", async () => {
   const mock = mockGitLabFetch([
     { method: "PUT", match: "/merge", status: 405, json: { message: "405 Method Not Allowed" } },
   ]);
@@ -734,7 +739,7 @@ test("mergeGitLabPull returns a friendly error on 405 (not mergeable)", async ()
   }
 });
 
-test("mergeGitLabPull rejects the \"rebase\" method defensively (GitLab has no rebase merge strategy)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mergeGitLabPull rejects the \"rebase\" method defensively (GitLab has no rebase merge strategy)", async () => {
   const res = await mergeGitLabPull(REPO, 5, "rebase");
   expect(res.ok).toBe(false);
 });
@@ -743,7 +748,7 @@ test("mergeGitLabPull rejects the \"rebase\" method defensively (GitLab has no r
 // close / reopen
 // ---------------------------------------------------------------------------
 
-test("closeGitLabPull PUTs state_event:close", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("closeGitLabPull PUTs state_event:close", async () => {
   const mock = mockGitLabFetch([
     { method: "PUT", match: "/merge_requests/5", json: { iid: 5, title: "t", state: "closed", web_url: "https://x/5" } },
   ]);
@@ -756,7 +761,7 @@ test("closeGitLabPull PUTs state_event:close", async () => {
   }
 });
 
-test("reopenGitLabPull PUTs state_event:reopen", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reopenGitLabPull PUTs state_event:reopen", async () => {
   const mock = mockGitLabFetch([
     { method: "PUT", match: "/merge_requests/5", json: { iid: 5, title: "t", state: "opened", web_url: "https://x/5" } },
   ]);
@@ -773,7 +778,7 @@ test("reopenGitLabPull PUTs state_event:reopen", async () => {
 // reviewGitLabPull
 // ---------------------------------------------------------------------------
 
-test("reviewGitLabPull APPROVE POSTs /approve, and posts a note when a body is given", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reviewGitLabPull APPROVE POSTs /approve, and posts a note when a body is given", async () => {
   const mock = mockGitLabFetch([
     { method: "POST", match: "/merge_requests/5/approve", json: {} },
     { method: "POST", match: "/merge_requests/5/notes", json: { id: 1, body: "lgtm" } },
@@ -790,7 +795,7 @@ test("reviewGitLabPull APPROVE POSTs /approve, and posts a note when a body is g
   }
 });
 
-test("reviewGitLabPull APPROVE with no body only hits /approve", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reviewGitLabPull APPROVE with no body only hits /approve", async () => {
   const mock = mockGitLabFetch([{ method: "POST", match: "/approve", json: {} }]);
   try {
     const res = await reviewGitLabPull(REPO, 5, "APPROVE");
@@ -801,7 +806,7 @@ test("reviewGitLabPull APPROVE with no body only hits /approve", async () => {
   }
 });
 
-test("reviewGitLabPull REQUEST_CHANGES fails fast with no network call — not supported on GitLab", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reviewGitLabPull REQUEST_CHANGES fails fast with no network call — not supported on GitLab", async () => {
   const mock = mockGitLabFetch([]); // any fetch call would throw (unmatched route)
   try {
     const res = await reviewGitLabPull(REPO, 5, "REQUEST_CHANGES", "please fix");
@@ -817,7 +822,7 @@ test("reviewGitLabPull REQUEST_CHANGES fails fast with no network call — not s
 // create / update issue
 // ---------------------------------------------------------------------------
 
-test("createGitLabIssue POSTs title/description and joins labels with a comma", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createGitLabIssue POSTs title/description and joins labels with a comma", async () => {
   const mock = mockGitLabFetch([
     { method: "POST", match: "/issues", json: { iid: 1, title: "Bug", state: "opened", web_url: "https://x/1" } },
   ]);
@@ -831,7 +836,7 @@ test("createGitLabIssue POSTs title/description and joins labels with a comma", 
   }
 });
 
-test("updateGitLabIssue PUTs state_event:close for state:closed and joins labels", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("updateGitLabIssue PUTs state_event:close for state:closed and joins labels", async () => {
   const mock = mockGitLabFetch([
     { method: "PUT", match: "/issues/3", json: { iid: 3, title: "Bug", state: "closed", web_url: "https://x/3" } },
   ]);
@@ -845,7 +850,7 @@ test("updateGitLabIssue PUTs state_event:close for state:closed and joins labels
   }
 });
 
-test("updateGitLabIssue PUTs state_event:reopen for state:open, targeting merge_requests when kind:pulls", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("updateGitLabIssue PUTs state_event:reopen for state:open, targeting merge_requests when kind:pulls", async () => {
   const mock = mockGitLabFetch([
     { method: "PUT", match: "/merge_requests/3", json: { iid: 3, title: "t", state: "opened", web_url: "https://x/3" } },
   ]);
@@ -863,7 +868,7 @@ test("updateGitLabIssue PUTs state_event:reopen for state:open, targeting merge_
 // getGitLabViewer / listGitLabLabels
 // ---------------------------------------------------------------------------
 
-test("getGitLabViewer hits /user and maps username to login", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabViewer hits /user and maps username to login", async () => {
   const mock = mockGitLabFetch([{ match: "/api/v4/user", json: { username: "octocat" } }]);
   try {
     const res = await getGitLabViewer(REPO);
@@ -874,7 +879,7 @@ test("getGitLabViewer hits /user and maps username to login", async () => {
   }
 });
 
-test("listGitLabLabels follows pagination and sorts alphabetically", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabLabels follows pagination and sorts alphabetically", async () => {
   const mock = mockGitLabFetch([
     {
       match: /labels\?per_page=100$/,
@@ -900,7 +905,7 @@ test("listGitLabLabels follows pagination and sorts alphabetically", async () =>
 // 401 auth hint
 // ---------------------------------------------------------------------------
 
-test("a 401 response surfaces the authHint wording pointing at Settings", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a 401 response surfaces the authHint wording pointing at Settings", async () => {
   const mock = mockGitLabFetch([
     { match: "/user", status: 401, json: { message: "401 Unauthorized" } },
   ]);
@@ -928,7 +933,7 @@ test("a 401 response surfaces the authHint wording pointing at Settings", async 
 // a failure on the issue fetch itself still fails the thread as before.
 // ---------------------------------------------------------------------------
 
-test("getGitLabIssueThread degrades on a 401 from /notes with no token — commentsError explains why", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabIssueThread degrades on a 401 from /notes with no token — commentsError explains why", async () => {
   const repo = sampleRepo();
   const savedToken = process.env.GITLAB_TOKEN;
   delete process.env.GITLAB_TOKEN;
@@ -953,7 +958,7 @@ test("getGitLabIssueThread degrades on a 401 from /notes with no token — comme
   }
 });
 
-test("getGitLabIssueThread's commentsError says the token was rejected when one was configured", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabIssueThread's commentsError says the token was rejected when one was configured", async () => {
   const repo = sampleRepo();
   const mock = mockGitLabFetch([
     { match: /\/projects\/acme%2Fapp\/issues\/45$/, json: gitlabIssue({ iid: 45 }) },
@@ -972,7 +977,7 @@ test("getGitLabIssueThread's commentsError says the token was rejected when one 
   }
 });
 
-test("getGitLabIssueThread also degrades (not fails) on a 403 from /notes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabIssueThread also degrades (not fails) on a 403 from /notes", async () => {
   const repo = sampleRepo();
   const mock = mockGitLabFetch([
     { match: /\/projects\/acme%2Fapp\/issues\/46$/, json: gitlabIssue({ iid: 46 }) },
@@ -989,7 +994,7 @@ test("getGitLabIssueThread also degrades (not fails) on a 403 from /notes", asyn
   }
 });
 
-test("getGitLabIssueThread still fails the whole thread on a non-401/403 notes failure (500)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabIssueThread still fails the whole thread on a non-401/403 notes failure (500)", async () => {
   const repo = sampleRepo();
   const mock = mockGitLabFetch([
     { match: /\/projects\/acme%2Fapp\/issues\/47$/, json: gitlabIssue({ iid: 47 }) },
@@ -1003,7 +1008,7 @@ test("getGitLabIssueThread still fails the whole thread on a non-401/403 notes f
   }
 });
 
-test("getGitLabIssueThread still fails outright when the issue itself 404s — unchanged 'not found' wording", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabIssueThread still fails outright when the issue itself 404s — unchanged 'not found' wording", async () => {
   const repo = sampleRepo();
   const mock = mockGitLabFetch([
     { match: /\/projects\/acme%2Fapp\/issues\/48$/, status: 404, json: { message: "404 Project Not Found" } },
@@ -1018,7 +1023,7 @@ test("getGitLabIssueThread still fails outright when the issue itself 404s — u
   }
 });
 
-test("listGitLabComments surfaces the new 401 wording too (requires authentication)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabComments surfaces the new 401 wording too (requires authentication)", async () => {
   const repo = sampleRepo();
   const savedToken = process.env.GITLAB_TOKEN;
   delete process.env.GITLAB_TOKEN;
@@ -1038,7 +1043,7 @@ test("listGitLabComments surfaces the new 401 wording too (requires authenticati
   }
 });
 
-test("a /-/work_items/N web_url on the issue fixture flows through normalizeItem untouched — normalization is a shared-layer (issue-task.ts) concern, not the adapter's", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a /-/work_items/N web_url on the issue fixture flows through normalizeItem untouched — normalization is a shared-layer (issue-task.ts) concern, not the adapter's", async () => {
   const repo = sampleRepo();
   const workItemsUrl = "https://gitlab.com/gitlab-com/gl-infra/production/-/work_items/44";
   const mock = mockGitLabFetch([
@@ -1059,7 +1064,7 @@ test("a /-/work_items/N web_url on the issue fixture flows through normalizeItem
 // getGitLabPullMergeability / normalizeGitLabMergeability
 // ---------------------------------------------------------------------------
 
-test("getGitLabPullMergeability: detailed_merge_status:conflict -> dirty/mergeable:false, headRef/baseRef from branches, state:open", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullMergeability: detailed_merge_status:conflict -> dirty/mergeable:false, headRef/baseRef from branches, state:open", async () => {
   const mock = mockGitLabFetch([
     {
       match: "/merge_requests/5",
@@ -1088,7 +1093,7 @@ test("getGitLabPullMergeability: detailed_merge_status:conflict -> dirty/mergeab
   }
 });
 
-test("getGitLabPullMergeability: detailed_merge_status:mergeable -> clean/mergeable:true", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullMergeability: detailed_merge_status:mergeable -> clean/mergeable:true", async () => {
   const mock = mockGitLabFetch([
     { match: "/merge_requests/5", json: gitlabMergeRequest({ detailed_merge_status: "mergeable" }) },
   ]);
@@ -1103,7 +1108,7 @@ test("getGitLabPullMergeability: detailed_merge_status:mergeable -> clean/mergea
   }
 });
 
-test("getGitLabPullMergeability: detailed_merge_status:unchecked retries (1.2s apart) until the verdict settles", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullMergeability: detailed_merge_status:unchecked retries (1.2s apart) until the verdict settles", async () => {
   // mockGitLabFetch's route table always returns the first matching route's
   // fixed response, so it can't express "different body on the 2nd call" —
   // stub globalThis.fetch directly here instead, call-count keyed.
@@ -1128,7 +1133,7 @@ test("getGitLabPullMergeability: detailed_merge_status:unchecked retries (1.2s a
   }
 }, 10_000);
 
-test("getGitLabPullMergeability: falls back to has_conflicts:true -> dirty when detailed_merge_status is absent", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullMergeability: falls back to has_conflicts:true -> dirty when detailed_merge_status is absent", async () => {
   const mock = mockGitLabFetch([
     { match: "/merge_requests/5", json: gitlabMergeRequest({ has_conflicts: true }) },
   ]);
@@ -1143,7 +1148,7 @@ test("getGitLabPullMergeability: falls back to has_conflicts:true -> dirty when 
   }
 });
 
-test("getGitLabPullMergeability: falls back to merge_status:can_be_merged -> clean when neither detailed_merge_status nor has_conflicts is present", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullMergeability: falls back to merge_status:can_be_merged -> clean when neither detailed_merge_status nor has_conflicts is present", async () => {
   const mock = mockGitLabFetch([
     { match: "/merge_requests/5", json: gitlabMergeRequest({ merge_status: "can_be_merged" }) },
   ]);
@@ -1158,7 +1163,7 @@ test("getGitLabPullMergeability: falls back to merge_status:can_be_merged -> cle
   }
 });
 
-test("getGitLabPullMergeability: ci_must_pass (an explicit blocking reason) maps to blocked", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullMergeability: ci_must_pass (an explicit blocking reason) maps to blocked", async () => {
   const mock = mockGitLabFetch([
     { match: "/merge_requests/5", json: gitlabMergeRequest({ detailed_merge_status: "ci_must_pass", merge_status: "can_be_merged" }) },
   ]);
@@ -1172,7 +1177,7 @@ test("getGitLabPullMergeability: ci_must_pass (an explicit blocking reason) maps
   }
 });
 
-test("getGitLabPullMergeability: a genuinely unrecognized detailed_merge_status fails safe to blocked, NOT falling back to merge_status", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullMergeability: a genuinely unrecognized detailed_merge_status fails safe to blocked, NOT falling back to merge_status", async () => {
   const mock = mockGitLabFetch([
     {
       match: "/merge_requests/5",
@@ -1189,7 +1194,7 @@ test("getGitLabPullMergeability: a genuinely unrecognized detailed_merge_status 
   }
 });
 
-test("getGitLabPullMergeability: source_project_id !== target_project_id -> crossRepo:true, headRepo:null", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullMergeability: source_project_id !== target_project_id -> crossRepo:true, headRepo:null", async () => {
   const mock = mockGitLabFetch([
     {
       match: "/merge_requests/5",
@@ -1207,7 +1212,7 @@ test("getGitLabPullMergeability: source_project_id !== target_project_id -> cros
   }
 });
 
-test("getGitLabPullMergeability: missing source_project_id/target_project_id fails closed to crossRepo:true", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullMergeability: missing source_project_id/target_project_id fails closed to crossRepo:true", async () => {
   const mock = mockGitLabFetch([
     { match: "/merge_requests/5", json: gitlabMergeRequest({ detailed_merge_status: "mergeable" }) },
   ]);
@@ -1222,7 +1227,7 @@ test("getGitLabPullMergeability: missing source_project_id/target_project_id fai
   }
 });
 
-test("getGitLabPullMergeability: state:merged -> merged:true, state:'merged'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullMergeability: state:merged -> merged:true, state:'merged'", async () => {
   const mock = mockGitLabFetch([
     { match: "/merge_requests/5", json: gitlabMergeRequest({ state: "merged", detailed_merge_status: "mergeable" }) },
   ]);
@@ -1237,7 +1242,7 @@ test("getGitLabPullMergeability: state:merged -> merged:true, state:'merged'", a
   }
 });
 
-test("getGitLabPullMergeability: a malformed (non-object) response body fails with the unexpected-response error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getGitLabPullMergeability: a malformed (non-object) response body fails with the unexpected-response error", async () => {
   const mock = mockGitLabFetch([
     { match: "/merge_requests/5", json: null },
   ]);
@@ -1251,12 +1256,12 @@ test("getGitLabPullMergeability: a malformed (non-object) response body fails wi
   }
 });
 
-test("normalizeGitLabMergeability: draft:true via the `draft` field", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("normalizeGitLabMergeability: draft:true via the `draft` field", () => {
   const result = normalizeGitLabMergeability(REPO, 5, gitlabMergeRequest({ draft: true, detailed_merge_status: "mergeable" }));
   expect(result?.draft).toBe(true);
 });
 
-test("normalizeGitLabMergeability: draft:true via `work_in_progress` when `draft` is false", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("normalizeGitLabMergeability: draft:true via `work_in_progress` when `draft` is false", () => {
   const result = normalizeGitLabMergeability(
     REPO,
     5,
@@ -1265,7 +1270,7 @@ test("normalizeGitLabMergeability: draft:true via `work_in_progress` when `draft
   expect(result?.draft).toBe(true);
 });
 
-test("normalizeGitLabMergeability: headSha prefers diff_refs.head_sha over the top-level sha", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("normalizeGitLabMergeability: headSha prefers diff_refs.head_sha over the top-level sha", () => {
   const result = normalizeGitLabMergeability(
     REPO,
     5,
@@ -1274,12 +1279,12 @@ test("normalizeGitLabMergeability: headSha prefers diff_refs.head_sha over the t
   expect(result?.headSha).toBe("diff-refs-head");
 });
 
-test("normalizeGitLabMergeability: headSha falls back to the top-level sha when diff_refs is absent", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("normalizeGitLabMergeability: headSha falls back to the top-level sha when diff_refs is absent", () => {
   const result = normalizeGitLabMergeability(REPO, 5, gitlabMergeRequest({ sha: "sha-fallback" }));
   expect(result?.headSha).toBe("sha-fallback");
 });
 
-test("normalizeGitLabMergeability: autoMerge:true from merge_when_pipeline_succeeds", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("normalizeGitLabMergeability: autoMerge:true from merge_when_pipeline_succeeds", () => {
   const result = normalizeGitLabMergeability(REPO, 5, gitlabMergeRequest({ merge_when_pipeline_succeeds: true }));
   expect(result?.autoMerge).toBe(true);
 });
@@ -1288,7 +1293,7 @@ test("normalizeGitLabMergeability: autoMerge:true from merge_when_pipeline_succe
 // gitlabApiBase — per-host routing (docs/plans/per-host-git-api-bases.md)
 // ---------------------------------------------------------------------------
 
-test("self-hosted GitLab: getGitLabPullDiff, getGitLabPullBlob, and getGitLabPullDefaults all hit https://gitlab.mycompany.com/api/v4/...", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("self-hosted GitLab: getGitLabPullDiff, getGitLabPullBlob, and getGitLabPullDefaults all hit https://gitlab.mycompany.com/api/v4/...", async () => {
   const repo = sampleSelfHostedRepo();
   // The file-wide beforeEach installs an identity AGETOR_SSH_BIN stub (echoes
   // its input), so this self-hosted domain — no ssh alias involved — resolves
@@ -1335,7 +1340,7 @@ test("self-hosted GitLab: getGitLabPullDiff, getGitLabPullBlob, and getGitLabPul
   }
 });
 
-test("alias-to-cloud regression guard: an ssh alias whose HostName resolves to gitlab.com keeps hitting https://gitlab.com/api/v4/... (byte-identical to today)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("alias-to-cloud regression guard: an ssh alias whose HostName resolves to gitlab.com keeps hitting https://gitlab.com/api/v4/... (byte-identical to today)", async () => {
   // Overrides the file-wide identity stub with one that always resolves to
   // gitlab.com, regardless of the input host — modeling a `~/.ssh/config`
   // multi-identity alias (`Host gitlab-work.io` / `HostName gitlab.com`).
@@ -1353,7 +1358,7 @@ test("alias-to-cloud regression guard: an ssh alias whose HostName resolves to g
   }
 });
 
-test("self-hosted GitLab: listGitLabItems' synthesized webUrl uses the self-hosted host, not gitlab.com", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("self-hosted GitLab: listGitLabItems' synthesized webUrl uses the self-hosted host, not gitlab.com", async () => {
   const repo = sampleSelfHostedRepo();
   const mock = mockGitLabFetch([{ match: "merge_requests", json: [] }]);
   try {
@@ -1370,7 +1375,7 @@ test("self-hosted GitLab: listGitLabItems' synthesized webUrl uses the self-host
 // Unmatched-route guard
 // ---------------------------------------------------------------------------
 
-test("mockGitLabFetch's unmatched-route guard surfaces as a fetch error — guards every test above against a silently-passing unexpected request", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mockGitLabFetch's unmatched-route guard surfaces as a fetch error — guards every test above against a silently-passing unexpected request", async () => {
   // fetchGitLab (gitlab.ts) wraps every `fetch` call in a try/catch that turns
   // a thrown error into `{ok:false,error:...}` rather than letting it reject —
   // so an unmatched route in any test above would show up as a failed

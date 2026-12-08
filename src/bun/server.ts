@@ -128,7 +128,8 @@ import {
   type TmuxSource,
 } from "./tmux-resolution.ts";
 import { buildTmuxAttachCommand } from "./tmux-attach.ts";
-import { awaitTerminalLaunch, terminalLaunchErrorMessage } from "./terminal-launch.ts";
+import { awaitTerminalLaunch, spawnWindowsTerminal, terminalLaunchErrorMessage, usesWindowsTerminalLauncher } from "./terminal-launch.ts";
+import { IS_WINDOWS } from "./platform.ts";
 import {
   answerTmuxPromptInPane,
   dismissAskModalForMessage,
@@ -4788,6 +4789,26 @@ export function startApiServer(
           }
           if (win.isMaximized()) win.unmaximize();
           else win.maximize();
+          return json({ ok: true, maximized: win.isMaximized() }, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Windows/Linux draw their own window controls in the app bar because
+      // `titleBarStyle: "hidden"` removes the native caption buttons.
+      "/window/minimize": {
+        POST: authed((req) => {
+          const win = getMainWindow();
+          if (!win) return json({ error: "no main window" }, { status: 503, headers: corsHeaders(req) });
+          win.minimize();
+          return json({ ok: true }, { headers: corsHeaders(req) });
+        }),
+      },
+
+      "/window/close": {
+        POST: authed((req) => {
+          const win = getMainWindow();
+          if (!win) return json({ error: "no main window" }, { status: 503, headers: corsHeaders(req) });
+          win.close();
           return json({ ok: true }, { headers: corsHeaders(req) });
         }),
       },
@@ -6316,13 +6337,31 @@ export function startApiServer(
           if (!harness) {
             return json({ error: "harness not found" }, { status: 404, headers: corsHeaders(req) });
           }
-          const script = toTerminalAppleScript(buildHarnessTerminalCommand(harness));
-          // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.
-          const proc = Bun.spawn(["/usr/bin/osascript", "-e", script], {
-            stdout: "ignore",
-            stderr: "pipe",
-            env: childEnv(),
-          });
+          let proc: ReturnType<typeof Bun.spawn>;
+          if (usesWindowsTerminalLauncher()) {
+            // Windows: a new cmd.exe window with the harness env already in
+            // the process environment, running the agent's own interactive
+            // command (no POSIX `VAR=val cmd` prefix to parse).
+            const env: Record<string, string | undefined> = {
+              ...childEnv(),
+              ...harnessEnv(harness),
+            };
+            if (harness.bin && path.isAbsolute(harness.bin)) {
+              env.PATH = `${path.dirname(harness.bin)};${process.env.PATH ?? ""}`;
+            }
+            proc = spawnWindowsTerminal(
+              [process.env.COMSPEC || "cmd.exe", "/d", "/k", resolveBin(harness)],
+              { env },
+            );
+          } else {
+            const script = toTerminalAppleScript(buildHarnessTerminalCommand(harness));
+            // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.
+            proc = Bun.spawn(["/usr/bin/osascript", "-e", script], {
+              stdout: "ignore",
+              stderr: "pipe",
+              env: childEnv(),
+            });
+          }
           // Await the launch so the UI gets real feedback. `do script` returns
           // as soon as Terminal accepts the command (it does NOT wait for the
           // shell command to finish), so this resolves in well under a second
@@ -7752,7 +7791,9 @@ export function startApiServer(
           if (!tmuxPath) {
             return json(
               {
-                error: "tmux binary not found — install tmux (brew install tmux) or enable the bundled tmux in Settings",
+                error: IS_WINDOWS
+                  ? "tmux binary not found — install psmux (winget install psmux) or enable the bundled tmux in Settings"
+                  : "tmux binary not found — install tmux (brew install tmux) or enable the bundled tmux in Settings",
                 sessionName,
                 reason: "tmux-missing",
               },
@@ -7784,20 +7825,25 @@ export function startApiServer(
           // for every interpolated value, an optional TERMINFO_DIRS prefix for
           // the BUNDLED binary only, and a stay-open fallback instead of
           // `exec` — a failed attach must not close the window (issue #298).
-          const terminfoDirs = isBundledTmuxBin(tmuxPath) ? terminfoDirsFor(tmuxPath) : null;
-          const command = buildTmuxAttachCommand({
-            tmuxPath,
-            socketArgs: tmuxSocketArgs(),
-            sessionName,
-            terminfoDirs,
-          });
-          const script = toTerminalAppleScript(command);
-          // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.
-          const proc = Bun.spawn(["/usr/bin/osascript", "-e", script], {
-            stdout: "ignore",
-            stderr: "pipe",
-            env: childEnv(),
-          });
+          let proc: ReturnType<typeof Bun.spawn>;
+          if (IS_WINDOWS) {
+            proc = spawnWindowsTerminal([tmuxPath, ...tmuxSocketArgs(), "attach", "-t", sessionName]);
+          } else {
+            const terminfoDirs = isBundledTmuxBin(tmuxPath) ? terminfoDirsFor(tmuxPath) : null;
+            const command = buildTmuxAttachCommand({
+              tmuxPath,
+              socketArgs: tmuxSocketArgs(),
+              sessionName,
+              terminfoDirs,
+            });
+            const script = toTerminalAppleScript(command);
+            // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.
+            proc = Bun.spawn(["/usr/bin/osascript", "-e", script], {
+              stdout: "ignore",
+              stderr: "pipe",
+              env: childEnv(),
+            });
+          }
           // Await the launch so the UI gets real feedback (same contract as
           // `/harnesses/:id/open-terminal` above, shared through
           // `awaitTerminalLaunch`). `do script` returns as soon as Terminal

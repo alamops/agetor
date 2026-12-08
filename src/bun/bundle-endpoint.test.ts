@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Route-level tests for the Agents/Pipelines bundle (docs/plans/
 // agents-pipelines-import-export.md K4, TT-B): `/bundle/export`,
 // `/bundle/export/save`, `/bundle/pick-file`, `/bundle/import/preview` and
@@ -53,7 +58,7 @@ let token: string;
 let db: typeof import("./db.ts").db;
 let harnesses: typeof import("./db.ts").harnesses;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ db, harnesses } = await import("./db.ts"));
   const { startApiServer, API_TOKEN } = await import("./server.ts");
   process.env.AGETOR_API_PORT = "4594";
@@ -75,12 +80,12 @@ beforeAll(async () => {
   token = API_TOKEN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const s of servers) s.stop();
   rmTestDataDir(DATA_DIR);
 });
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   db.run(`DROP TRIGGER IF EXISTS bundle_test_fail_insert`);
   db.run(`DELETE FROM tasks`);
   db.run(`DELETE FROM pipelines`);
@@ -155,15 +160,15 @@ async function exportedSecondaryBundle(): Promise<string> {
   return text;
 }
 
-test("every bundle route requires the bearer token", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("every bundle route requires the bearer token", async () => {
   for (const route of ["/bundle/export", "/bundle/export/save", "/bundle/pick-file", "/bundle/import/preview", "/bundle/import"]) {
     const res = await fetch(`${HEADLESS}${route}`, { method: "POST", body: "{}" });
     expect(res.status).toBe(401);
   }
 });
 
-describe("POST /bundle/export", () => {
-  test("exports by ids and embeds the referenced Agents once", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/export", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("exports by ids and embeds the referenced Agents once", async () => {
     addSecondaryHarness();
     const planner = await createProfile({ name: "Planner", harness: "secondary-claude-code" });
     const solo = await createProfile({ name: "Solo" });
@@ -201,7 +206,7 @@ describe("POST /bundle/export", () => {
     expect(((await one.json()) as { filename: string }).filename).toBe("solo.agetor.json");
   });
 
-  test("all exports everything; unknown ids and empty selections are 400", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("all exports everything; unknown ids and empty selections are 400", async () => {
     await createProfile({ name: "A" });
     await createPipeline("P", [{ id: "s1", name: "One", profileId: null }]);
     const all = (await (await call("/bundle/export", { all: true })).json()) as { counts: unknown; filename: string };
@@ -216,7 +221,7 @@ describe("POST /bundle/export", () => {
     expect((await call("/bundle/export", { all: true, agentIds: ["x"] })).status).toBe(400);
   });
 
-  test("data the app stores with control characters exports as a file import accepts", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("data the app stores with control characters exports as a file import accepts", async () => {
     const esc = "\u001b[31m";
     const agent = await createProfile({ name: "Colorful", instructions: `pasted${esc}output\n\tindented` });
     expect(agent.instructions).toContain("\u001b");
@@ -245,7 +250,7 @@ describe("POST /bundle/export", () => {
     expect(result.pipelines[0]!.description).toBe("aboutcolors");
   });
 
-  test("an export over the import size limit is 400 and writes nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an export over the import size limit is 400 and writes nothing", async () => {
     const big = "x".repeat(20_000);
     const count = Math.ceil(BUNDLE_MAX_BYTES / big.length) + 1;
     for (let i = 0; i < count; i++) await createProfile({ name: `Big ${i}`, instructions: big });
@@ -258,8 +263,8 @@ describe("POST /bundle/export", () => {
   });
 });
 
-describe("POST /bundle/export/save", () => {
-  test("Save to Downloads writes the export text, numbers a second save, and reports revealed:false headless", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/export/save", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Save to Downloads writes the export text, numbers a second save, and reports revealed:false headless", async () => {
     const p = await createProfile({ name: "Worker" });
     const exported = (await (await call("/bundle/export", { agentIds: [p.id] })).json()) as { text: string };
 
@@ -281,7 +286,7 @@ describe("POST /bundle/export/save", () => {
     expect(readdirSync(DOWNLOADS).sort()).toEqual(["worker (2).agetor.json", "worker.agetor.json"]);
   });
 
-  test("with a native bridge, Save to Downloads reveals the file", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with a native bridge, Save to Downloads reveals the file", async () => {
     const p = await createProfile({ name: "Worker" });
     const res = await call("/bundle/export/save", { agentIds: [p.id], target: "downloads" }, NATIVE);
     const body = (await res.json()) as { path: string; revealed: boolean };
@@ -289,7 +294,7 @@ describe("POST /bundle/export/save", () => {
     expect(revealed).toEqual([body.path]);
   });
 
-  test("Choose folder uses the fake-pick seam directory", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Choose folder uses the fake-pick seam directory", async () => {
     const p = await createProfile({ name: "Worker" });
     mkdirSync(PICKS, { recursive: true });
     process.env.AGETOR_FAKE_PICK_REFS_DIR = PICKS;
@@ -301,7 +306,7 @@ describe("POST /bundle/export/save", () => {
     expect(existsSync(body.path)).toBe(true);
   });
 
-  test("Choose folder is 501 headless without the seam, and cancelled when the panel returns nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Choose folder is 501 headless without the seam, and cancelled when the panel returns nothing", async () => {
     const p = await createProfile({ name: "Worker" });
     expect((await call("/bundle/export/save", { agentIds: [p.id], target: "folder" })).status).toBe(501);
 
@@ -319,7 +324,7 @@ describe("POST /bundle/export/save", () => {
     expect(saved.path).toBe(path.join(dir, "worker.agetor.json"));
   });
 
-  test("a picked folder with a comma in its path is saved there, and a missing folder is never created", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a picked folder with a comma in its path is saved there, and a missing folder is never created", async () => {
     const p = await createProfile({ name: "Worker" });
     const dir = path.join(DATA_DIR, "Backups, 2026");
     mkdirSync(dir, { recursive: true });
@@ -352,7 +357,7 @@ describe("POST /bundle/export/save", () => {
     expect(existsSync(gone)).toBe(false);
   });
 
-  test("a symlink at the export's name counts as taken and is never followed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a symlink at the export's name counts as taken and is never followed", async () => {
     const p = await createProfile({ name: "Worker" });
     mkdirSync(DOWNLOADS, { recursive: true });
     const outside = path.join(DATA_DIR, "outside.txt");
@@ -363,7 +368,7 @@ describe("POST /bundle/export/save", () => {
     expect(existsSync(outside)).toBe(false);
   });
 
-  test("a folder Agetor may not write to answers 500 with a privacy-settings hint, not a bare errno", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a folder Agetor may not write to answers 500 with a privacy-settings hint, not a bare errno", async () => {
     const p = await createProfile({ name: "Worker" });
     const locked = path.join(DATA_DIR, "locked-downloads");
     mkdirSync(locked, { recursive: true });
@@ -381,7 +386,7 @@ describe("POST /bundle/export/save", () => {
     }
   });
 
-  test("a Downloads path that is a file or a dangling symlink says so, not a bare EEXIST", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Downloads path that is a file or a dangling symlink says so, not a bare EEXIST", async () => {
     const p = await createProfile({ name: "Worker" });
     const asFile = path.join(DATA_DIR, "downloads-file");
     writeFileSync(asFile, "not a folder");
@@ -408,7 +413,7 @@ describe("POST /bundle/export/save", () => {
     }
   });
 
-  test("bundleSaveErrorMessage: EPERM/EACCES get the privacy hint, anything else its own message", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("bundleSaveErrorMessage: EPERM/EACCES get the privacy hint, anything else its own message", async () => {
     const { bundleSaveErrorMessage } = await import("./bundle.ts");
     const errno = (code: string) => Object.assign(new Error(`${code}: operation not permitted`), { code });
     expect(bundleSaveErrorMessage(errno("EPERM"), "folder", "/Volumes/X")).toBe(
@@ -420,15 +425,15 @@ describe("POST /bundle/export/save", () => {
     );
   });
 
-  test("a bad target or selection is 400", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a bad target or selection is 400", async () => {
     const p = await createProfile({ name: "Worker" });
     expect((await call("/bundle/export/save", { agentIds: [p.id], target: "desktop" })).status).toBe(400);
     expect((await call("/bundle/export/save", { agentIds: ["nope"], target: "downloads" })).status).toBe(400);
   });
 });
 
-describe("POST /bundle/pick-file", () => {
-  test("the seam returns the first .json file in name order", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/pick-file", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the seam returns the first .json file in name order", async () => {
     mkdirSync(PICKS, { recursive: true });
     writeFileSync(path.join(PICKS, "b.json"), '{"b":1}');
     writeFileSync(path.join(PICKS, "a.agetor.json"), '{"a":1}');
@@ -438,7 +443,7 @@ describe("POST /bundle/pick-file", () => {
     expect(await res.json()).toEqual({ text: '{"a":1}', filename: "a.agetor.json" });
   });
 
-  test("an over-size file is 400; an empty seam directory is a cancelled pick", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an over-size file is 400; an empty seam directory is a cancelled pick", async () => {
     mkdirSync(PICKS, { recursive: true });
     process.env.AGETOR_FAKE_PICK_REFS_DIR = PICKS;
     expect(await (await call("/bundle/pick-file", {})).json()).toEqual({ cancelled: true });
@@ -448,7 +453,7 @@ describe("POST /bundle/pick-file", () => {
     expect(((await res.json()) as { error: string }).error).toContain("too large");
   });
 
-  test("headless without the seam is 501; the native panel is filtered to json", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("headless without the seam is 501; the native panel is filtered to json", async () => {
     expect((await call("/bundle/pick-file", {})).status).toBe(501);
     const file = path.join(DATA_DIR, "chosen.json");
     writeFileSync(file, "{}");
@@ -468,8 +473,8 @@ describe("POST /bundle/pick-file", () => {
   });
 });
 
-describe("POST /bundle/import/preview", () => {
-  test("a missing additional-account harness falls back to the built-in with a warning", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/import/preview", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing additional-account harness falls back to the built-in with a warning", async () => {
     const text = await exportedSecondaryBundle();
     const res = await call("/bundle/import/preview", { text });
     expect(res.status).toBe(200);
@@ -484,7 +489,7 @@ describe("POST /bundle/import/preview", () => {
     expect(await get<AgentProfile[]>("/agent-profiles")).toEqual([]);
   });
 
-  test("a local harness with the same id and kind binds exactly; same id with another kind falls back", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a local harness with the same id and kind binds exactly; same id with another kind falls back", async () => {
     const text = await exportedSecondaryBundle();
     addSecondaryHarness("claude-code");
     const exact = (await (await call("/bundle/import/preview", { text })).json()) as BundleImportPlan;
@@ -498,7 +503,7 @@ describe("POST /bundle/import/preview", () => {
     expect(planner.harnessId).toBe("claude-code");
   });
 
-  test("a logged-out harness knows only the models its pickers offer: catalog-gated rows warn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a logged-out harness knows only the models its pickers offer: catalog-gated rows warn", async () => {
     const fxAgent = (key: string, name: string, model: string) => ({
       key,
       name,
@@ -523,7 +528,7 @@ describe("POST /bundle/import/preview", () => {
   // docs/plans/add-gpt-6-1-terra.md §7: codex GPT-5.5 is retired, so a codex
   // Agent exported before the retirement previews an honest unknown-model
   // warning (it still imports); GPT-6.1 Terra is a known codex model.
-  test("a codex Agent on retired gpt-5.5 warns unknown-model; one on gpt-6.1-terra doesn't", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a codex Agent on retired gpt-5.5 warns unknown-model; one on gpt-6.1-terra doesn't", async () => {
     const codexAgent = (key: string, name: string, model: string) => ({
       key,
       name,
@@ -543,7 +548,7 @@ describe("POST /bundle/import/preview", () => {
     expect(plan.canImport).toBe(true);
   });
 
-  test("on a logged-out fx harness the new standard rows are known and the new catalog-gated rows warn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("on a logged-out fx harness the new standard rows are known and the new catalog-gated rows warn", async () => {
     const fxAgent = (key: string, name: string, model: string) => ({
       key,
       name,
@@ -572,7 +577,7 @@ describe("POST /bundle/import/preview", () => {
     expect(plan.canImport).toBe(true);
   });
 
-  test("unparseable files are 400 with a code", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unparseable files are 400 with a code", async () => {
     const bad = await call("/bundle/import/preview", { text: "{nope" });
     expect(bad.status).toBe(400);
     expect(((await bad.json()) as { code: string }).code).toBe("invalid-json");
@@ -587,7 +592,7 @@ describe("POST /bundle/import/preview", () => {
     expect((await call("/bundle/import/preview", { text: "{}", options: { harnessMap: [1] } })).status).toBe(400);
   });
 
-  test("an oversized request body is refused before it is parsed, and the connection stays usable", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an oversized request body is refused before it is parsed, and the connection stays usable", async () => {
     // No `connection: close`: the server drains the refused upload, so the
     // next request on the reused keep-alive socket isn't wedged behind it.
     const res = await call("/bundle/import/preview", { text: "x".repeat(2 * BUNDLE_MAX_BYTES + 70 * 1024) });
@@ -599,7 +604,7 @@ describe("POST /bundle/import/preview", () => {
     expect(next.status).toBe(400);
   });
 
-  test("a chunked body with no Content-Length is capped while it is read", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a chunked body with no Content-Length is capped while it is read", async () => {
     const chunk = new TextEncoder().encode("x".repeat(256 * 1024));
     let sent = 0;
     const body = new ReadableStream<Uint8Array>({
@@ -621,7 +626,7 @@ describe("POST /bundle/import/preview", () => {
     expect((await call("/bundle/import/preview", { text: "{" })).status).toBe(400);
   });
 
-  test("a Content-Length body past the drain cap is refused by the server itself, and the connection stays usable", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Content-Length body past the drain cap is refused by the server itself, and the connection stays usable", async () => {
     const { REFUSED_BODY_DRAIN_MAX_BYTES } = await import("./server.ts");
     const started = Date.now();
     const res = await fetch(`${HEADLESS}/bundle/import/preview`, {
@@ -639,8 +644,8 @@ describe("POST /bundle/import/preview", () => {
   });
 });
 
-describe("drainRefusedBody", () => {
-  test("gives up on a body that stalls mid-upload, and cancels it", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("drainRefusedBody", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("gives up on a body that stalls mid-upload, and cancels it", async () => {
     const { drainRefusedBody } = await import("./server.ts");
     let cancelled = false;
     let reads = 0;
@@ -660,7 +665,7 @@ describe("drainRefusedBody", () => {
     expect(cancelled).toBe(true);
   });
 
-  test("returns as soon as a short body ends, without cancelling", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns as soon as a short body ends, without cancelling", async () => {
     const { drainRefusedBody } = await import("./server.ts");
     let cancelled = false;
     const short = new ReadableStream<Uint8Array>({
@@ -677,8 +682,8 @@ describe("drainRefusedBody", () => {
   });
 });
 
-describe("POST /bundle/import", () => {
-  test("creates the Agents and the Pipeline with step references rewritten to the new ids", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("POST /bundle/import", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("creates the Agents and the Pipeline with step references rewritten to the new ids", async () => {
     const text = await exportedSecondaryBundle();
     const res = await call("/bundle/import", { text });
     expect(res.status).toBe(201);
@@ -710,7 +715,7 @@ describe("POST /bundle/import", () => {
     expect(again.pipelines[0]!.graph.steps[0]!.agentProfileId).toBe(again.agents[1]!.id);
   });
 
-  test("an unknown harness kind is 409 with the plan, then imports with a harness map and reset settings", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown harness kind is 409 with the plan, then imports with a harness map and reset settings", async () => {
     const text = JSON.stringify({
       format: "agetor-bundle",
       version: 1,
@@ -745,7 +750,7 @@ describe("POST /bundle/import", () => {
     ]);
   });
 
-  test("enableHarnesses enables a disabled fallback harness inside the import", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("enableHarnesses enables a disabled fallback harness inside the import", async () => {
     const text = JSON.stringify({
       format: "agetor-bundle",
       version: 1,
@@ -761,7 +766,7 @@ describe("POST /bundle/import", () => {
     expect(harnesses.get("codex")!.enabled).toBe(true);
   });
 
-  test("is atomic: a failing last Pipeline leaves no Agents behind and the harness still disabled", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is atomic: a failing last Pipeline leaves no Agents behind and the harness still disabled", async () => {
     db.run(
       `CREATE TRIGGER bundle_test_fail_insert BEFORE INSERT ON pipelines WHEN NEW.name = 'Boom'
        BEGIN SELECT RAISE(ABORT, 'boom'); END`,
@@ -788,7 +793,7 @@ describe("POST /bundle/import", () => {
   // import rolls back and the route answers 409 with a fresh plan instead of
   // a 500. Stubbed, since the plan itself never hands a taken name over.
   for (const which of ["agent", "pipeline"] as const) {
-    test(`a ${which} name error from the insert is 409 with a plan, and nothing is imported`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`a ${which} name error from the insert is 409 with a plan, and nothing is imported`, async () => {
       const { agentProfiles, pipelines, AgentProfileNameError, PipelineNameError } = await import("./db.ts");
       const spy =
         which === "agent"
@@ -820,7 +825,7 @@ describe("POST /bundle/import", () => {
     });
   }
 
-  test("a legacy pipeline file imports, remapping Agents by name", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a legacy pipeline file imports, remapping Agents by name", async () => {
     const local = await createProfile({ name: "Planner" });
     const legacy = {
       name: "Old",
@@ -849,7 +854,7 @@ describe("POST /bundle/import", () => {
     expect(pipelines[0]!.graph.steps[0]!.agentProfileId).toBe(local.id);
   });
 
-  test("an explicit name that clashes is 409; a free one is used", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an explicit name that clashes is 409; a free one is used", async () => {
     await createProfile({ name: "Taken" });
     const text = JSON.stringify({
       format: "agetor-bundle",
@@ -862,7 +867,7 @@ describe("POST /bundle/import", () => {
     expect(((await ok.json()) as { agents: AgentProfile[] }).agents[0]!.name).toBe("Mine");
   });
 
-  test("a commit whose re-plan differs from the previewed fingerprint is 409 with the new plan", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a commit whose re-plan differs from the previewed fingerprint is 409 with the new plan", async () => {
     const text = JSON.stringify({
       format: "agetor-bundle",
       version: 1,
@@ -888,7 +893,7 @@ describe("POST /bundle/import", () => {
     expect((await call("/bundle/import", { text, planFingerprint: 7 })).status).toBe(400);
   });
 
-  test("option maps keep a __proto__ key", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("option maps keep a __proto__ key", async () => {
     const text = JSON.stringify({
       format: "agetor-bundle",
       version: 1,
@@ -899,7 +904,7 @@ describe("POST /bundle/import", () => {
     expect(((await res.json()) as { agents: AgentProfile[] }).agents[0]!.name).toBe("Proto Renamed");
   });
 
-  test("names that differ only by an invisible character export distinct and import onto a fresh machine unrenamed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("names that differ only by an invisible character export distinct and import onto a fresh machine unrenamed", async () => {
     // The app stores both: `name_key` is lower(trim(name)), which keeps U+200B.
     const plain = await createProfile({ name: "Reviewer" });
     const hidden = await createProfile({ name: "Reviewer\u200b" });
@@ -944,7 +949,7 @@ describe("POST /bundle/import", () => {
     }
   });
 
-  test("skills are normalized the same way by the routes, the preview and the import", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("skills are normalized the same way by the routes, the preview and the import", async () => {
     // The route strips every leading slash, so `//foo` is stored as `foo`.
     const stored = await createProfile({ name: "Skilled", skills: ["//foo", " / /foo", "/bar/baz", "foo"] });
     expect(stored.skills).toEqual(["foo", "bar/baz"]);
@@ -970,7 +975,7 @@ describe("POST /bundle/import", () => {
     expect(((await res.json()) as { agents: AgentProfile[] }).agents[0]!.skills).toEqual(["foo", "plugin:a/b"]);
   });
 
-  test("a repeated edge is refused as a repeat; a broken repeated edge is refused for its real problem", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a repeated edge is refused as a repeat; a broken repeated edge is refused for its real problem", async () => {
     const agent = { key: "a", name: "A", harness: { id: "claude-code", kind: "claude-code", label: "Claude Code" }, model: "opus-5.5" };
     const steps = [
       { id: "s1", name: "One", agent: "a" },
@@ -1009,8 +1014,8 @@ describe("POST /bundle/import", () => {
   });
 });
 
-describe("speed (D15)", () => {
-  test("an Ultrafast Agent exports speed plus fast and imports back as Ultrafast", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("speed (D15)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an Ultrafast Agent exports speed plus fast and imports back as Ultrafast", async () => {
     const ultra = await createProfile({ name: "Ultra", speed: "ultrafast" });
     expect(ultra.speed).toBe("ultrafast");
     const res = await call("/bundle/export", { agentIds: [ultra.id] });
@@ -1028,7 +1033,7 @@ describe("speed (D15)", () => {
     expect(stored.map((p) => [p.name, p.speed])).toEqual([["Ultra", "ultrafast"]]);
   });
 
-  test("a fast-only file imports as Fast; speed wins over a conflicting fast; a bad speed is 400", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a fast-only file imports as Fast; speed wins over a conflicting fast; a bad speed is 400", async () => {
     const file = (agent: Record<string, unknown>) =>
       JSON.stringify({
         format: "agetor-bundle",
@@ -1052,8 +1057,8 @@ describe("speed (D15)", () => {
   });
 });
 
-describe("opencodeServer (D-4)", () => {
-  test("an imported Agent with opencodeServer standalone creates a profile that keeps it", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("opencodeServer (D-4)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an imported Agent with opencodeServer standalone creates a profile that keeps it", async () => {
     // Point the OpenCode probe at a missing binary so no real CLI is spawned:
     // a not-installed harness only adds a warning, it never blocks the import.
     const prevBin = process.env.AGETOR_OPENCODE_BIN;
@@ -1084,8 +1089,8 @@ describe("opencodeServer (D-4)", () => {
   });
 });
 
-describe("known model ids for the bundle planner (dynamic model catalog)", () => {
-  test("opencode is per-harness, a discovered claude model is known, and cursor knows its flat variant ids", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("known model ids for the bundle planner (dynamic model catalog)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("opencode is per-harness, a discovered claude model is known, and cursor knows its flat variant ids", async () => {
     const discovery = await import("./agent-discovery.ts");
     const { localStateFrom } = await import("./bundle.ts");
     discovery.__testing.resetForTests();
@@ -1112,7 +1117,7 @@ describe("known model ids for the bundle planner (dynamic model catalog)", () =>
     }
   });
 
-  test("codex and copilot: a model their trusted catalog lacks warns on preview (a start would refuse it); with no catalog it doesn't; copilot's Auto never does", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("codex and copilot: a model their trusted catalog lacks warns on preview (a start would refuse it); with no catalog it doesn't; copilot's Auto never does", async () => {
     const discovery = await import("./agent-discovery.ts");
     const agent = (key: string, name: string, kind: "codex" | "copilot", model: string) => ({
       key,

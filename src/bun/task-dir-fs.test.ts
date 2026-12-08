@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Parity tests for the task-directory helpers (D25): every operation runs in
 // both modes — in-process, and through a recording `AGETOR_DISCLAIM_BIN` stub
 // (logs its argv, then `exec "$@"`) with the disclaim switch on — and must give
@@ -31,7 +36,7 @@ let stubLog: string;
 const savedBin = process.env.AGETOR_DISCLAIM_BIN;
 const savedSwitch = getDisclaimSwitch();
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   // realpath: macOS tmpdir is a /var -> /private/var symlink; keep expectations literal.
   root = realpathSync(mkdtempSync(path.join(tmpdir(), "task-dir-fs-")));
   stubBin = path.join(root, "disclaim-stub.sh");
@@ -44,7 +49,7 @@ beforeAll(() => {
   chmodSync(stubBin, 0o755);
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (savedBin === undefined) delete process.env.AGETOR_DISCLAIM_BIN;
   else process.env.AGETOR_DISCLAIM_BIN = savedBin;
   setDisclaimSwitch(savedSwitch);
@@ -52,7 +57,7 @@ afterAll(() => {
   Bun.spawnSync(["/bin/rm", "-rf", root]);
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   if (savedBin === undefined) delete process.env.AGETOR_DISCLAIM_BIN;
   else process.env.AGETOR_DISCLAIM_BIN = savedBin;
   setDisclaimSwitch(savedSwitch);
@@ -85,8 +90,8 @@ function freshDir(name: string): string {
 }
 
 for (const mode of ["in-process", "disclaimed"] as const) {
-  describe(`task-dir-fs (${mode})`, () => {
-    test("path is only reached through the stub when disclaimed", async () => {
+  describe.skipIf(AGETOR_WINDOWS_SKIP)(`task-dir-fs (${mode})`, () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("path is only reached through the stub when disclaimed", async () => {
       useMode(mode);
       const d = freshDir("probe");
       expect(await taskDirExists(d)).toBe(true);
@@ -99,8 +104,8 @@ for (const mode of ["in-process", "disclaimed"] as const) {
       }
     });
 
-    describe("resolveAtPathsInTaskDir", () => {
-      test("files, dirs, trailing slash, bare dir mention", async () => {
+    describe.skipIf(AGETOR_WINDOWS_SKIP)("resolveAtPathsInTaskDir", () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("files, dirs, trailing slash, bare dir mention", async () => {
         useMode(mode);
         const cwd = freshDir("res");
         mkdirSync(path.join(cwd, "src/bun"), { recursive: true });
@@ -122,7 +127,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         if (mode === "disclaimed") expect(stubLines().length).toBe(1); // one child for the whole list
       });
 
-      test("empty, .., absolute, NUL and missing are null", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("empty, .., absolute, NUL and missing are null", async () => {
         useMode(mode);
         const cwd = freshDir("res");
         writeFileSync(path.join(cwd, "ok.txt"), "x");
@@ -140,7 +145,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(await resolveAtPathsInTaskDir(cwd, [])).toEqual([]);
       });
 
-      test("symlinks: escaping cwd is null, inside cwd resolves (to the unresolved path)", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("symlinks: escaping cwd is null, inside cwd resolves (to the unresolved path)", async () => {
         useMode(mode);
         const cwd = freshDir("res");
         const outside = freshDir("outside");
@@ -172,7 +177,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         ]);
       });
 
-      test("names with spaces, newlines, leading dash, quotes and glob characters", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("names with spaces, newlines, leading dash, quotes and glob characters", async () => {
         useMode(mode);
         const cwd = freshDir("res");
         const names = ["with space.txt", "two\nlines.txt", "-dash.txt", "q'uote\".txt", "star*[x]?.txt", "$(echo hi).txt", "end\n"];
@@ -191,7 +196,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         ]);
       });
 
-      test("missing cwd gives all null", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("missing cwd gives all null", async () => {
         useMode(mode);
         const cwd = path.join(root, "does-not-exist");
         const out = await resolveAtPathsInTaskDir(cwd, [
@@ -201,7 +206,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(out).toEqual([null, null]);
       });
 
-      test("large lists are chunked and keep order", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("large lists are chunked and keep order", async () => {
         useMode(mode);
         const cwd = freshDir("res");
         const items: { rel: string; isDir: boolean }[] = [];
@@ -220,8 +225,8 @@ for (const mode of ["in-process", "disclaimed"] as const) {
       });
     });
 
-    describe("taskDirExists", () => {
-      test("dir, file, symlink, missing", async () => {
+    describe.skipIf(AGETOR_WINDOWS_SKIP)("taskDirExists", () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("dir, file, symlink, missing", async () => {
         useMode(mode);
         const d = freshDir("ex");
         writeFileSync(path.join(d, "f"), "x");
@@ -235,7 +240,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(await taskDirExists("")).toBe(false);
       });
 
-      test("odd names", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("odd names", async () => {
         useMode(mode);
         const d = freshDir("ex");
         const odd = path.join(d, "-odd\nname $x");
@@ -245,8 +250,8 @@ for (const mode of ["in-process", "disclaimed"] as const) {
       });
     });
 
-    describe("readTaskDirFile", () => {
-      test("ok with unicode and newlines, empty file", async () => {
+    describe.skipIf(AGETOR_WINDOWS_SKIP)("readTaskDirFile", () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("ok with unicode and newlines, empty file", async () => {
         useMode(mode);
         const d = freshDir("rd");
         const text = 'line1\nline2 "q" \\ $x `y` ünï — 日本\n\n';
@@ -256,7 +261,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(await readTaskDirFile(path.join(d, "empty"), 0)).toEqual({ kind: "ok", text: "" });
       });
 
-      test("missing", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("missing", async () => {
         useMode(mode);
         const d = freshDir("rd");
         expect(await readTaskDirFile(path.join(d, "nope.json"), 1024)).toEqual({ kind: "missing" });
@@ -264,7 +269,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(await readTaskDirFile(path.join(d, "f", "below"), 1024)).toEqual({ kind: "missing" });
       });
 
-      test("exactly at the limit is ok, one byte over is an error", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("exactly at the limit is ok, one byte over is an error", async () => {
         useMode(mode);
         const d = freshDir("rd");
         writeFileSync(path.join(d, "ten"), "0123456789");
@@ -274,14 +279,14 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         if (over.kind === "error") expect(over.message).toContain("9");
       });
 
-      test("a directory is an error, not missing", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("a directory is an error, not missing", async () => {
         useMode(mode);
         const d = freshDir("rd");
         const r = await readTaskDirFile(d, 1024);
         expect(r.kind).toBe("error");
       });
 
-      test("unreadable file is an error", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("unreadable file is an error", async () => {
         useMode(mode);
         if (process.getuid?.() === 0) return; // root ignores modes
         const d = freshDir("rd");
@@ -292,7 +297,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(r.kind).toBe("error");
       });
 
-      test("bad arguments are errors", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("bad arguments are errors", async () => {
         useMode(mode);
         const d = freshDir("rd");
         expect((await readTaskDirFile(path.join(d, "x"), -1)).kind).toBe("error");
@@ -301,8 +306,8 @@ for (const mode of ["in-process", "disclaimed"] as const) {
       });
     });
 
-    describe("writeTaskDirFileAtomic", () => {
-      test("creates, overwrites, leaves no temp file", async () => {
+    describe.skipIf(AGETOR_WINDOWS_SKIP)("writeTaskDirFileAtomic", () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("creates, overwrites, leaves no temp file", async () => {
         useMode(mode);
         const d = freshDir("wr");
         const f = path.join(d, "settings.local.json");
@@ -315,7 +320,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(readdirSync(d)).toEqual(["settings.local.json"]);
       });
 
-      test("mkdirParent creates the parent chain; without it a missing parent throws", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("mkdirParent creates the parent chain; without it a missing parent throws", async () => {
         useMode(mode);
         const d = freshDir("wr");
         const f = path.join(d, ".cursor/plans/p_1.plan.md");
@@ -326,7 +331,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(readdirSync(path.dirname(f))).toEqual(["p_1.plan.md"]);
       });
 
-      test("arbitrary text round-trips: newlines, quotes, unicode, shell metacharacters, no trailing newline", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("arbitrary text round-trips: newlines, quotes, unicode, shell metacharacters, no trailing newline", async () => {
         useMode(mode);
         const d = freshDir("wr");
         const f = path.join(d, "odd $name\n'x'.md");
@@ -336,7 +341,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(readdirSync(d)).toHaveLength(1);
       });
 
-      test("large content round-trips", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("large content round-trips", async () => {
         useMode(mode);
         const d = freshDir("wr");
         const f = path.join(d, "big.txt");
@@ -345,7 +350,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(readFileSync(f, "utf8").length).toBe(content.length);
       });
 
-      test("failure throws a useful message and leaves no temp file", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("failure throws a useful message and leaves no temp file", async () => {
         useMode(mode);
         const d = freshDir("wr");
         const target = path.join(d, "is-a-dir");
@@ -363,7 +368,7 @@ for (const mode of ["in-process", "disclaimed"] as const) {
         expect(readdirSync(d)).toEqual(["is-a-dir"]);
       });
 
-      test("write then read agree", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("write then read agree", async () => {
         useMode(mode);
         const d = freshDir("wr");
         const f = path.join(d, "rt.json");
@@ -374,8 +379,8 @@ for (const mode of ["in-process", "disclaimed"] as const) {
   });
 }
 
-describe("task-dir-fs (disclaimed, helper failure)", () => {
-  test("a missing helper fails safe: resolve null, exists false, read error, write throws", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("task-dir-fs (disclaimed, helper failure)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing helper fails safe: resolve null, exists false, read error, write throws", async () => {
     process.env.AGETOR_DISCLAIM_BIN = path.join(root, "no-such-helper");
     setDisclaimSwitch(true);
     // The helper is absent, so disclaim reports unavailable and the in-process path runs;
@@ -386,7 +391,7 @@ describe("task-dir-fs (disclaimed, helper failure)", () => {
     expect(await resolveAtPathsInTaskDir(d, [{ rel: "f", isDir: false }])).toEqual([path.join(d, "f")]);
   });
 
-  test("a hanging child times out and fails closed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a hanging child times out and fails closed", async () => {
     const hang = path.join(root, "hang.sh");
     writeFileSync(hang, "#!/bin/sh\nexec /bin/sleep 60\n", { mode: 0o755 });
     process.env.AGETOR_DISCLAIM_BIN = hang;

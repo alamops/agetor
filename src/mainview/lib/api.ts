@@ -669,7 +669,10 @@ export const api = {
    *  the app bar (components/app-bar/AppBar.tsx) because Electrobun's drag region doesn't
    *  implement the native title-bar double-click gesture. */
   toggleWindowZoom: () =>
-    j<{ ok: boolean; skipped?: string }>("/window/toggle-zoom", { method: "POST" }),
+    j<{ ok: boolean; skipped?: string; maximized?: boolean }>("/window/toggle-zoom", { method: "POST" }),
+  /** Windows/Linux app-bar caption buttons (the title bar is hidden). */
+  minimizeWindow: () => j<{ ok: boolean }>("/window/minimize", { method: "POST" }),
+  closeWindow: () => j<{ ok: boolean }>("/window/close", { method: "POST" }),
   /** Ask the main process to raise + focus the app window. A WKWebView's own
    *  `window.focus()` can't activate the host NSApplication, so every "bring
    *  agetor to front" affordance (toast clicks, etc.) has to round-trip

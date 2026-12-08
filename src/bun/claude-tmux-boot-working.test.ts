@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { setupBootDialogsHarness, until } from "./claude-tmux-boot-dialogs-test-util.ts";
@@ -87,25 +92,25 @@ const IDLE_PANE = [
   "",
 ].join("\n");
 
-describe("bootPaneProgress", () => {
-  test("a running hook is working and named", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("bootPaneProgress", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a running hook is working and named", () => {
     expect(__forTest.bootPaneProgress(USER_PROMPT_SUBMIT_PANE)).toEqual({ working: true, hook: "UserPromptSubmit" });
     expect(__forTest.bootPaneProgress(SESSION_START_PANE)).toEqual({ working: true, hook: "SessionStart" });
   });
 
-  test("a bare spinner is working with no hook", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a bare spinner is working with no hook", () => {
     expect(__forTest.bootPaneProgress(PLAIN_SPINNER_PANE)).toEqual({ working: true, hook: null });
   });
 
-  test("an idle pane is not working, even when its transcript quotes a hook spinner", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an idle pane is not working, even when its transcript quotes a hook spinner", () => {
     expect(__forTest.bootPaneProgress(BLOCKED_PANE)).toEqual({ working: false, hook: null });
     expect(__forTest.bootPaneProgress(IDLE_PANE)).toEqual({ working: false, hook: null });
     expect(__forTest.bootPaneProgress("")).toEqual({ working: false, hook: null });
   });
 });
 
-describe("boot JSONL wait — claude working with no session file yet", () => {
-  test("a UserPromptSubmit hook running past the boot window keeps the session, which attaches once the file appears", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot JSONL wait — claude working with no session file yet", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a UserPromptSubmit hook running past the boot window keeps the session, which attaches once the file appears", async () => {
     setBootTimeoutMs(1_000);
     const b = await boot({ dialogs: [{ kind: "raw", text: USER_PROMPT_SUBMIT_PANE }] });
     let settled = false;
@@ -131,7 +136,7 @@ describe("boot JSONL wait — claude working with no session file yet", () => {
     }
   }, 30_000);
 
-  test("a pane that stays busy fails at the working cap, with the pane in the error", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pane that stays busy fails at the working cap, with the pane in the error", async () => {
     setBootTimeoutMs(800);
     const prevCap = setBootWorkingMaxMs(1_500);
     const startedAt = Date.now();
@@ -151,7 +156,7 @@ describe("boot JSONL wait — claude working with no session file yet", () => {
     }
   }, 30_000);
 
-  test("an idle pane with no session file still fails at the first window", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an idle pane with no session file still fails at the first window", async () => {
     setBootTimeoutMs(1_000);
     const b = await boot({ dialogs: [{ kind: "raw", text: IDLE_PANE }] });
     try {

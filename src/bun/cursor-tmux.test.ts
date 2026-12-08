@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +23,7 @@ function collect() {
   return { chunks, onChunk };
 }
 
-test("system/init carries the session_id and emits no visible chunk", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("system/init carries the session_id and emits no visible chunk", () => {
   const { chunks, onChunk } = collect();
   const r = mapCursorEvent({ type: "system", subtype: "init", session_id: "sess-1" }, onChunk, 0);
   expect(r.sessionId).toBe("sess-1");
@@ -26,7 +31,7 @@ test("system/init carries the session_id and emits no visible chunk", () => {
   expect(chunks).toHaveLength(0);
 });
 
-test("assistant event with multiple text content blocks concatenates into one assistant chunk", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("assistant event with multiple text content blocks concatenates into one assistant chunk", () => {
   const { chunks, onChunk } = collect();
   mapCursorEvent(
     {
@@ -46,20 +51,20 @@ test("assistant event with multiple text content blocks concatenates into one as
   expect(chunks).toEqual([{ stream: "assistant", data: "Hello, world", lineUuid: "cursor:3" }]);
 });
 
-test("assistant event with no text blocks emits nothing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("assistant event with no text blocks emits nothing", () => {
   const { chunks, onChunk } = collect();
   mapCursorEvent({ type: "assistant", message: { content: [] } }, onChunk, 1);
   expect(chunks).toHaveLength(0);
 });
 
-test("user event is skipped — no chunk — but still reports session id when present", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("user event is skipped — no chunk — but still reports session id when present", () => {
   const { chunks, onChunk } = collect();
   const r = mapCursorEvent({ type: "user", session_id: "sess-1", message: { content: [{ type: "text", text: "hi" }] } }, onChunk, 2);
   expect(chunks).toHaveLength(0);
   expect(r.sessionId).toBe("sess-1");
 });
 
-test("tool_call started emits a tool_use chunk keyed tool_call:<call_id>:started", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tool_call started emits a tool_use chunk keyed tool_call:<call_id>:started", () => {
   const { chunks, onChunk } = collect();
   mapCursorEvent(
     { type: "tool_call", call_id: "call-7", subtype: "started", tool_call: { command: "ls -la" } },
@@ -77,7 +82,7 @@ test("tool_call started emits a tool_use chunk keyed tool_call:<call_id>:started
   });
 });
 
-test("tool_call completed emits a tool_result chunk keyed tool_call:<call_id>:completed, distinct from started", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tool_call completed emits a tool_result chunk keyed tool_call:<call_id>:completed, distinct from started", () => {
   const started = collect();
   mapCursorEvent({ type: "tool_call", call_id: "call-7", subtype: "started", tool_call: { command: "ls" } }, started.onChunk, 4);
 
@@ -100,13 +105,13 @@ test("tool_call completed emits a tool_result chunk keyed tool_call:<call_id>:co
   expect(started.chunks[0]?.lineUuid).not.toBe(completed.chunks[0]?.lineUuid);
 });
 
-test("tool_call with a missing call_id falls back to a line-indexed key", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tool_call with a missing call_id falls back to a line-indexed key", () => {
   const { chunks, onChunk } = collect();
   mapCursorEvent({ type: "tool_call", subtype: "started", tool_call: { foo: "bar" } }, onChunk, 9);
   expect(chunks[0]?.lineUuid).toBe("tool_call:line9:started");
 });
 
-test("tool_call name prefers a string-valued name field over the first object key (Fix 3)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tool_call name prefers a string-valued name field over the first object key (Fix 3)", () => {
   const { chunks, onChunk } = collect();
   mapCursorEvent(
     { type: "tool_call", call_id: "call-9", subtype: "started", tool_call: { name: "shellToolCall", args: {} } },
@@ -116,7 +121,7 @@ test("tool_call name prefers a string-valued name field over the first object ke
   expect(JSON.parse(chunks[0]!.data)).toMatchObject({ name: "shellToolCall" });
 });
 
-test("tool_call name falls back to the first object key when no name/tool/tool_name field is present", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tool_call name falls back to the first object key when no name/tool/tool_name field is present", () => {
   const { chunks, onChunk } = collect();
   mapCursorEvent(
     { type: "tool_call", call_id: "call-10", subtype: "started", tool_call: { shellToolCall: { command: "ls" } } },
@@ -126,7 +131,7 @@ test("tool_call name falls back to the first object key when no name/tool/tool_n
   expect(JSON.parse(chunks[0]!.data)).toMatchObject({ name: "shellToolCall" });
 });
 
-test("tool_call with an unknown subtype still renders generically (forward-compat) rather than dropping it", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tool_call with an unknown subtype still renders generically (forward-compat) rather than dropping it", () => {
   const { chunks, onChunk } = collect();
   mapCursorEvent({ type: "tool_call", call_id: "call-8", subtype: "queued", tool_call: { x: 1 } }, onChunk, 6);
   expect(chunks).toHaveLength(1);
@@ -134,14 +139,14 @@ test("tool_call with an unknown subtype still renders generically (forward-compa
   expect(chunks[0]?.lineUuid).toBe("tool_call:call-8:queued");
 });
 
-test("result success (is_error false) resolves done=0, and the result text becomes an assistant chunk when no assistant text preceded it", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("result success (is_error false) resolves done=0, and the result text becomes an assistant chunk when no assistant text preceded it", () => {
   const { chunks, onChunk } = collect();
   const r = mapCursorEvent({ type: "result", subtype: "success", is_error: false, result: "final answer" }, onChunk, 10);
   expect(r.done).toBe(0);
   expect(chunks).toEqual([{ stream: "assistant", data: "final answer", lineUuid: "cursor:10" }]);
 });
 
-test("result text is suppressed when assistant text already streamed in the same turn (Fix 1)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("result text is suppressed when assistant text already streamed in the same turn (Fix 1)", () => {
   // `mapCursorEvent` is a pure per-line mapper with no memory of its own, so
   // callers thread "did assistant text already stream this turn" in via the
   // `priorAssistantText` param (and read it back out via
@@ -169,7 +174,7 @@ test("result text is suppressed when assistant text already streamed in the same
   expect(assistantChunks[0]?.data).toBe("already narrated this");
 });
 
-test("result with is_error true resolves done=1", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("result with is_error true resolves done=1", () => {
   const { chunks, onChunk } = collect();
   // No `priorAssistantText` passed (defaults to false) — no assistant text
   // preceded this result in the turn, so it's still the sole source of the
@@ -179,14 +184,14 @@ test("result with is_error true resolves done=1", () => {
   expect(chunks).toEqual([{ stream: "assistant", data: "it broke", lineUuid: "cursor:12" }]);
 });
 
-test("result with an empty/missing result string still resolves done without emitting a chunk", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("result with an empty/missing result string still resolves done without emitting a chunk", () => {
   const { chunks, onChunk } = collect();
   const r = mapCursorEvent({ type: "result", is_error: false, result: "" }, onChunk, 13);
   expect(r.done).toBe(0);
   expect(chunks).toHaveLength(0);
 });
 
-test("unknown top-level event type is silently ignored — no crash, no chunk, mirrors codex's default case", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("unknown top-level event type is silently ignored — no crash, no chunk, mirrors codex's default case", () => {
   const { chunks, onChunk } = collect();
   expect(() => mapCursorEvent({ type: "some_future_event", session_id: "sess-9", weird: { a: 1 } }, onChunk, 14)).not.toThrow();
   const r = mapCursorEvent({ type: "some_future_event", session_id: "sess-9" }, onChunk, 14);
@@ -195,13 +200,13 @@ test("unknown top-level event type is silently ignored — no crash, no chunk, m
   expect(chunks).toHaveLength(0);
 });
 
-test("event with no type field at all is treated as unknown and does not throw", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("event with no type field at all is treated as unknown and does not throw", () => {
   const { chunks, onChunk } = collect();
   expect(() => mapCursorEvent({}, onChunk, 0)).not.toThrow();
   expect(chunks).toHaveLength(0);
 });
 
-test("non-tool_call events get cursor:<lineIndex> line_uuids that are stable across a replay from index 0 (idempotent reattach)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("non-tool_call events get cursor:<lineIndex> line_uuids that are stable across a replay from index 0 (idempotent reattach)", () => {
   // Build a synthetic NDJSON-equivalent stream: one of each event kind that
   // produces a visible chunk, at fixed line indices.
   const events: Array<{ evt: Parameters<typeof mapCursorEvent>[0]; lineIndex: number }> = [
@@ -234,7 +239,7 @@ test("non-tool_call events get cursor:<lineIndex> line_uuids that are stable acr
   ]);
 });
 
-test("cursorLogPath(runId) is derivable from runId alone and lives under dataDir/cursor-logs/", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cursorLogPath(runId) is derivable from runId alone and lives under dataDir/cursor-logs/", () => {
   const p = cursorLogPath("run-abc");
   expect(p.endsWith(path.join("cursor-logs", "run-abc.jsonl"))).toBe(true);
 });
@@ -250,11 +255,11 @@ function cursorExitPathForTest(runId: string): string {
   return path.join(path.dirname(cursorLogPath(runId)), `${runId}.exit`);
 }
 
-test("readCursorExitCode returns null when no exitfile exists yet (turn still in flight)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("readCursorExitCode returns null when no exitfile exists yet (turn still in flight)", () => {
   expect(readCursorExitCode("run-no-exitfile")).toBeNull();
 });
 
-test("readCursorExitCode parses a plain integer exit code written by `echo $? > <exitfile>`", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("readCursorExitCode parses a plain integer exit code written by `echo $? > <exitfile>`", () => {
   const dir = path.dirname(cursorLogPath("run-exit-0"));
   mkdirSync(dir, { recursive: true });
   writeFileSync(cursorExitPathForTest("run-exit-0"), "0\n");
@@ -267,7 +272,7 @@ test("readCursorExitCode parses a plain integer exit code written by `echo $? > 
   expect(readCursorExitCode("run-exit-137")).toBe(137);
 });
 
-test("readCursorExitCode returns null for non-numeric or empty sidecar contents", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("readCursorExitCode returns null for non-numeric or empty sidecar contents", () => {
   const dir = path.dirname(cursorLogPath("run-exit-garbage"));
   mkdirSync(dir, { recursive: true });
   writeFileSync(cursorExitPathForTest("run-exit-garbage"), "not-a-number\n");
@@ -367,7 +372,7 @@ function replay(events: Array<Parameters<typeof mapCursorEvent>[0]>, ctx = creat
   return { chunks, done, ctx };
 }
 
-test("2026.10 stream: thinking deltas coalesce into one chunk per block, keyed by the block's first line", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("2026.10 stream: thinking deltas coalesce into one chunk per block, keyed by the block's first line", () => {
   const { chunks } = replay(P3_FIXTURE);
   const thinking = chunks.filter((c) => c.stream === "thinking");
   expect(thinking).toEqual([
@@ -377,7 +382,7 @@ test("2026.10 stream: thinking deltas coalesce into one chunk per block, keyed b
   ]);
 });
 
-test("2026.10 stream: full chunk order, one usage sentinel, tool names from the *ToolCall key", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("2026.10 stream: full chunk order, one usage sentinel, tool names from the *ToolCall key", () => {
   const { chunks, done } = replay(P3_FIXTURE);
   expect(done).toBe(0);
   expect(chunks.map((c) => `${c.stream} ${c.lineUuid}`)).toEqual([
@@ -402,13 +407,13 @@ test("2026.10 stream: full chunk order, one usage sentinel, tool names from the 
   });
 });
 
-test("2026.10 stream: a reattach replay from offset 0 with a fresh ctx yields identical chunks and keys", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("2026.10 stream: a reattach replay from offset 0 with a fresh ctx yields identical chunks and keys", () => {
   const first = replay(P3_FIXTURE).chunks;
   const second = replay(P3_FIXTURE).chunks;
   expect(second).toEqual(first);
 });
 
-test("a thinking block is flushed by the next non-thinking event, before that event's own chunk", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a thinking block is flushed by the next non-thinking event, before that event's own chunk", () => {
   const ctx = createCursorMapCtx();
   const { chunks, onChunk } = collect();
   mapCursorEvent(think("delta", "plan"), onChunk, 3, false, ctx);
@@ -422,7 +427,7 @@ test("a thinking block is flushed by the next non-thinking event, before that ev
   expect(ctx.thinking).toBeNull();
 });
 
-test("an open thinking block is kept by flushCursorThinking at settle; a whitespace-only block emits nothing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an open thinking block is kept by flushCursorThinking at settle; a whitespace-only block emits nothing", () => {
   const ctx = createCursorMapCtx();
   const { chunks, onChunk } = collect();
   mapCursorEvent(think("delta", "unfinished"), onChunk, 7, false, ctx);
@@ -436,7 +441,7 @@ test("an open thinking block is kept by flushCursorThinking at settle; a whitesp
   expect(blank.chunks).toHaveLength(0);
 });
 
-test("without a ctx each thinking delta is its own block and thinking/completed emits nothing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("without a ctx each thinking delta is its own block and thinking/completed emits nothing", () => {
   const { chunks, onChunk } = collect();
   mapCursorEvent(think("delta", "one"), onChunk, 2);
   mapCursorEvent(think("delta", "two"), onChunk, 3);
@@ -447,7 +452,7 @@ test("without a ctx each thinking delta is its own block and thinking/completed 
   ]);
 });
 
-test("the no-ctx path maps the whole 2026.10 stream (usage and tool names included)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the no-ctx path maps the whole 2026.10 stream (usage and tool names included)", () => {
   const { chunks, onChunk } = collect();
   let prior = false;
   P3_FIXTURE.forEach((evt, i) => {
@@ -459,7 +464,7 @@ test("the no-ctx path maps the whole 2026.10 stream (usage and tool names includ
   expect(chunks.filter((c) => c.stream === "assistant").map((c) => c.data)).toEqual(["I'll read the file.", "alpha"]);
 });
 
-test("result.usage keeps finite numbers only and emits nothing when none survive", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("result.usage keeps finite numbers only and emits nothing when none survive", () => {
   const partial = collect();
   mapCursorEvent(
     { type: "result", is_error: false, usage: { inputTokens: 10, outputTokens: "20", cacheReadTokens: Number.NaN, cacheWriteTokens: 4, extra: 9 } },
@@ -477,7 +482,7 @@ test("result.usage keeps finite numbers only and emits nothing when none survive
   }
 });
 
-test("tool name: the *ToolCall key wins regardless of key order; bookkeeping siblings never become the name", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tool name: the *ToolCall key wins regardless of key order; bookkeeping siblings never become the name", () => {
   const name = (toolCall: unknown) => {
     const { chunks, onChunk } = collect();
     mapCursorEvent({ type: "tool_call", call_id: "c", subtype: "started", tool_call: toolCall }, onChunk, 0);

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Harness-stack fix round (review M1, M3, M5, M6, M8, S1, S7, S8, S16, S27,
 // Q4): the orchestrator side of the failover engine, driven through the fake
 // Claude driver. Nothing here touches a real CLI or the user's accounts.
@@ -48,7 +53,7 @@ let restore: () => void;
 let seq = 0;
 const taskIds: string[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   restore = (await import("./test-harness-state.ts")).snapshotHarnessState();
   orch = await import("./orchestrator.ts");
@@ -58,7 +63,7 @@ beforeAll(async () => {
   shared = await import("../shared/harness-stack.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   for (const id of taskIds) {
     const state = db.tasks.get(id)?.harnessState;
     if (state) db.tasks.setHarnessState(id, { ...state, allExhausted: null, pendingSwap: null });
@@ -142,8 +147,8 @@ const statusLines = (runId: string) => db.runs.events(runId).filter((e) => e.str
 const transcriptOn = (h: string, task: Task, sid: string) =>
   path.join(h, "projects", claude.encodeProjectPath(task.worktreePath ?? task.workdir), `${sid}.jsonl`);
 
-describe("codex limits (M1)", () => {
-  test("a Codex turn that exited 0 is never settled as a limit; Claude keeps its signal", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("codex limits (M1)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Codex turn that exited 0 is never settled as a limit; Claude keeps its signal", () => {
     const signal = { reason: "rate_limit" as const, resetAtMs: null, message: "429", source: "codex-error" as const };
     expect(orch.limitSignalForSettle("codex", 0, signal)).toBeNull();
     expect(orch.limitSignalForSettle("codex", 1, signal)).toEqual(signal);
@@ -153,8 +158,8 @@ describe("codex limits (M1)", () => {
   });
 });
 
-describe("agent switches keep copied conversations (M3, S27)", () => {
-  test("switching out of the stack and back resumes the backup's transcript; the outside account starts fresh", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("agent switches keep copied conversations (M3, S27)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("switching out of the stack and back resumes the backup's transcript; the outside account starts fresh", async () => {
     const [a, b, c] = ids("out", 3);
     alias(a);
     const homeB = alias(b);
@@ -189,7 +194,7 @@ describe("agent switches keep copied conversations (M3, S27)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a failed same-stack transfer never touches the source account's files", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed same-stack transfer never touches the source account's files", async () => {
     const [a, b] = ids("failsame", 2);
     const homeA = alias(a);
     alias(b);
@@ -220,8 +225,8 @@ describe("agent switches keep copied conversations (M3, S27)", () => {
   }, 20_000);
 });
 
-describe("an armed retry respects the user (M5)", () => {
-  test("the timer bails and clears the countdown when the card is no longer blocked", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("an armed retry respects the user (M5)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the timer bails and clears the countdown when the card is no longer blocked", async () => {
     const [a, b] = ids("bail", 2);
     alias(a);
     alias(b);
@@ -242,7 +247,7 @@ describe("an armed retry respects the user (M5)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("Stop on a blocked card cancels its armed retry", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a blocked card cancels its armed retry", async () => {
     const [a, b] = ids("stopretry", 2);
     alias(a);
     alias(b);
@@ -263,7 +268,7 @@ describe("an armed retry respects the user (M5)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 15_000);
 
-  test("boot puts a re-armed retry's orphan-flipped card back in blocked", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot puts a re-armed retry's orphan-flipped card back in blocked", async () => {
     const [a, b] = ids("bootcol", 2);
     alias(a);
     alias(b);
@@ -285,8 +290,8 @@ describe("an armed retry respects the user (M5)", () => {
   }, 15_000);
 });
 
-describe("held follow-ups and the launch freeze (M6, S7)", () => {
-  test("a block with a retry timer stashes messages typed during the swap right away", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("held follow-ups and the launch freeze (M6, S7)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a block with a retry timer stashes messages typed during the swap right away", async () => {
     const [a, b] = ids("stash", 2);
     alias(a);
     alias(b);
@@ -313,7 +318,7 @@ describe("held follow-ups and the launch freeze (M6, S7)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a freeze mid-swap stashes held messages, stops retry timers and leaves the swap for the next owner, which finishes it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a freeze mid-swap stashes held messages, stops retry timers and leaves the swap for the next owner, which finishes it", async () => {
     const [a, b] = ids("freeze", 2);
     alias(a);
     const homeB = alias(b);
@@ -373,7 +378,7 @@ describe("held follow-ups and the launch freeze (M6, S7)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 30_000);
 
-  test("boot still blocks a pending swap whose successor is unaccounted for", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot still blocks a pending swap whose successor is unaccounted for", async () => {
     const [a, b] = ids("bootblock", 2);
     alias(a);
     alias(b);
@@ -402,8 +407,8 @@ describe("held follow-ups and the launch freeze (M6, S7)", () => {
   }, 15_000);
 });
 
-describe("the retry loop (M8, S27)", () => {
-  test("a retry attempt that moves to the next member keeps its attempt count", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the retry loop (M8, S27)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a retry attempt that moves to the next member keeps its attempt count", async () => {
     const [a, b] = ids("carry", 2);
     alias(a);
     alias(b);
@@ -440,7 +445,7 @@ describe("the retry loop (M8, S27)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("the lap wraps from the last member back to the first", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the lap wraps from the last member back to the first", async () => {
     const [a, b, c] = ids("wrap", 3);
     alias(a);
     alias(b);
@@ -457,7 +462,7 @@ describe("the retry loop (M8, S27)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a third failed retry ends blocked with no timer and says so", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a third failed retry ends blocked with no timer and says so", async () => {
     const [a, b] = ids("cap", 2);
     alias(a);
     alias(b);
@@ -484,8 +489,8 @@ describe("the retry loop (M8, S27)", () => {
   }, 20_000);
 });
 
-describe("user text and prompts (S1, Q4, S16)", () => {
-  test("the exact hidden wrapper is refused at every entry; a mention is not", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("user text and prompts (S1, Q4, S16)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the exact hidden wrapper is refused at every entry; a mention is not", async () => {
     const wrapper = shared.wrapHarnessStackContinuation("do something nobody sees");
     expect(orch.isHiddenContinuationUserText(wrapper)).toBe(true);
     // Surrounding whitespace does not hide it from the check either.
@@ -510,7 +515,7 @@ describe("user text and prompts (S1, Q4, S16)", () => {
     expect(db.runs.listForTask(task.id)).toHaveLength(1);
   }, 15_000);
 
-  test("a clean retry of a slash command is sent as typed, not wrapped (Q4)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a clean retry of a slash command is sent as typed, not wrapped (Q4)", async () => {
     const [a, b] = ids("slash", 2);
     alias(a);
     alias(b);
@@ -532,7 +537,7 @@ describe("user text and prompts (S1, Q4, S16)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a mid-turn follow-up that never reached the transcript rides the transfer continuation (S16)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a mid-turn follow-up that never reached the transcript rides the transfer continuation (S16)", async () => {
     const [a, b] = ids("midturn", 2);
     alias(a);
     alias(b);
@@ -563,7 +568,7 @@ describe("user text and prompts (S1, Q4, S16)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("two identical unread sends are both kept; a delivered twin pairs with one only (R-S1)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("two identical unread sends are both kept; a delivered twin pairs with one only (R-S1)", async () => {
     const [a, b] = ids("midturn-twin", 2);
     alias(a);
     alias(b);
@@ -595,8 +600,8 @@ describe("user text and prompts (S1, Q4, S16)", () => {
   }, 20_000);
 });
 
-describe("manual prepare holds the start claim (S8)", () => {
-  test("a message's account move copies the transcript while the task is claimed", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("manual prepare holds the start claim (S8)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a message's account move copies the transcript while the task is claimed", async () => {
     const [a, b] = ids("claim", 2);
     const homeA = alias(a);
     alias(b);
@@ -684,8 +689,8 @@ function plantRollout(root: string, threadId: string): string {
 const userRows = (runId: string) => db.runs.events(runId).filter((e) => e.stream === "user").map((e) => e.data);
 const backlogTexts = (taskId: string) => db.tasks.get(taskId)!.backlog.map((i) => i.text);
 
-describe("unread mid-turn follow-ups are never dropped (R-S12)", () => {
-  test("an all-exhausted block puts them in the tray", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("unread mid-turn follow-ups are never dropped (R-S12)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an all-exhausted block puts them in the tray", async () => {
     const [a, b] = ids("midblock", 2);
     alias(a);
     alias(b);
@@ -713,7 +718,7 @@ describe("unread mid-turn follow-ups are never dropped (R-S12)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("an all-exhausted clean retry carries them itself, so they are not also stashed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an all-exhausted clean retry carries them itself, so they are not also stashed", async () => {
     const [a, b] = ids("midclean", 2);
     alias(a);
     alias(b);
@@ -739,7 +744,7 @@ describe("unread mid-turn follow-ups are never dropped (R-S12)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a failed transfer block puts them in the tray", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed transfer block puts them in the tray", async () => {
     const [a, b] = ids("midxfer", 2);
     const homeA = alias(a);
     alias(b);
@@ -767,8 +772,8 @@ describe("unread mid-turn follow-ups are never dropped (R-S12)", () => {
   }, 20_000);
 });
 
-describe("unread mid-turn follow-ups on the other settlement endings (R-S12)", () => {
-  test("a launch freeze that leaves the swap to the next owner stashes them before exit", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("unread mid-turn follow-ups on the other settlement endings (R-S12)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a launch freeze that leaves the swap to the next owner stashes them before exit", async () => {
     const [a, b] = ids("midfreeze", 2);
     alias(a);
     alias(b);
@@ -800,7 +805,7 @@ describe("unread mid-turn follow-ups on the other settlement endings (R-S12)", (
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a pane limit on a lone account drops the paused REPL and stashes them", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pane limit on a lone account drops the paused REPL and stashes them", async () => {
     const FAKE_CLAUDE_LIMIT_PANE_PROMPT_MARKER = "__agetor_fake_claude_limit_pane__";
     const [a] = ids("midpane", 1);
     alias(a);
@@ -822,8 +827,8 @@ describe("unread mid-turn follow-ups on the other settlement endings (R-S12)", (
   }, 20_000);
 });
 
-describe("held swap messages reach the live successor (R-S13)", () => {
-  test("a message typed during the window lands on the successor while it is still running", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("held swap messages reach the live successor (R-S13)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a message typed during the window lands on the successor while it is still running", async () => {
     const [a, b] = ids("heldlive", 2);
     const rootA = codexAccount(a);
     codexAccount(b);
@@ -871,8 +876,8 @@ describe("held swap messages reach the live successor (R-S13)", () => {
   }, 30_000);
 });
 
-describe("a Stop during an all-exhausted retry (R-S14)", () => {
-  test("a plain Stop during the retry's move aborts the move itself", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a Stop during an all-exhausted retry (R-S14)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a plain Stop during the retry's move aborts the move itself", async () => {
     const [a, b] = ids("retrystop", 2);
     alias(a);
     alias(b);
@@ -912,7 +917,7 @@ describe("a Stop during an all-exhausted retry (R-S14)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a plain Stop during the retry's login warm-up ends the retry instead of re-arming its countdown", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a plain Stop during the retry's login warm-up ends the retry instead of re-arming its countdown", async () => {
     const [a, b] = ids("warmstop", 2);
     alias(a);
     alias(b);
@@ -955,7 +960,7 @@ describe("a Stop during an all-exhausted retry (R-S14)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a Stop the retry never consumed does not cancel a later, unrelated failover", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop the retry never consumed does not cancel a later, unrelated failover", async () => {
     const [a, b] = ids("stalestop", 2);
     alias(a);
     alias(b);
@@ -1006,8 +1011,8 @@ describe("a Stop during an all-exhausted retry (R-S14)", () => {
 // a path that never reads it, the Stop must still do what it does outside the
 // window: end the countdown, and stop the background agents it would have
 // stopped. It must not be dropped while the retry re-arms.
-describe("a Stop the firing retry records but never reads (R-S28)", () => {
-  test("a Stop while the retry waits on background agents stops them and ends the countdown", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a Stop the firing retry records but never reads (R-S28)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop while the retry waits on background agents stops them and ends the countdown", async () => {
     const [a, b] = ids("deferstop", 2);
     alias(a);
     alias(b);
@@ -1079,7 +1084,7 @@ describe("a Stop the firing retry records but never reads (R-S28)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a Stop while the retry's successor fails to launch ends the countdown instead of re-arming it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop while the retry's successor fails to launch ends the countdown instead of re-arming it", async () => {
     const [a, b] = ids("spawnstop", 2);
     alias(a);
     alias(b);
@@ -1132,8 +1137,8 @@ describe("a Stop the firing retry records but never reads (R-S28)", () => {
   }, 20_000);
 });
 
-describe("a leftover window Stop is replayed, and only on what it stopped (R-S1, R-S2, R-S3)", () => {
-  test("a Stop pressed as the limit settlement blocks the card ends the countdown it arms (R-S3)", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a leftover window Stop is replayed, and only on what it stopped (R-S1, R-S2, R-S3)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop pressed as the limit settlement blocks the card ends the countdown it arms (R-S3)", async () => {
     const [a, b] = ids("limitstop", 2);
     alias(a);
     alias(b);
@@ -1169,7 +1174,7 @@ describe("a leftover window Stop is replayed, and only on what it stopped (R-S1,
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a Stop the firing retry leaves behind drops a scheduled account switch instead of performing it (R-S2)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop the firing retry leaves behind drops a scheduled account switch instead of performing it (R-S2)", async () => {
     const [a, b] = ids("switchstop", 2);
     alias(a);
     alias(b);
@@ -1212,7 +1217,7 @@ describe("a leftover window Stop is replayed, and only on what it stopped (R-S1,
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("the replay never stops a run that replaced the one the Stop was pressed on (R-S1)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the replay never stops a run that replaced the one the Stop was pressed on (R-S1)", async () => {
     const [a, b] = ids("replaytarget", 2);
     alias(a);
     alias(b);
@@ -1253,8 +1258,8 @@ describe("a leftover window Stop is replayed, and only on what it stopped (R-S1,
   });
 });
 
-describe("Codex limit settle and the retry timer at the orchestrator (R-S16)", () => {
-  test("a recovered 429 on a turn that completes settles succeeded: no swap, no cooldown", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("Codex limit settle and the retry timer at the orchestrator (R-S16)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a recovered 429 on a turn that completes settles succeeded: no swap, no cooldown", async () => {
     const [a, b] = ids("recovered", 2);
     codexAccount(a);
     codexAccount(b);
@@ -1306,7 +1311,7 @@ describe("Codex limit settle and the retry timer at the orchestrator (R-S16)", (
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("the self-clear of a recovered 429 keeps a newer cooldown another task wrote", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the self-clear of a recovered 429 keeps a newer cooldown another task wrote", async () => {
     const [a, b] = ids("recovered-newer", 2);
     codexAccount(a);
     codexAccount(b);
@@ -1345,7 +1350,7 @@ describe("Codex limit settle and the retry timer at the orchestrator (R-S16)", (
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a retry timer that fires while a run is live is re-armed, not consumed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a retry timer that fires while a run is live is re-armed, not consumed", async () => {
     const [a, b] = ids("liveretry", 2);
     alias(a);
     alias(b);
@@ -1385,8 +1390,8 @@ describe("Codex limit settle and the retry timer at the orchestrator (R-S16)", (
   }, 20_000);
 });
 
-describe("Stop while a frozen process left the swap for the next owner (N1)", () => {
-  test("the Stop clears the persisted swap so the next owner does not finish it", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("Stop while a frozen process left the swap for the next owner (N1)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the Stop clears the persisted swap so the next owner does not finish it", async () => {
     const [a, b] = ids("frozenstop", 2);
     alias(a);
     alias(b);
@@ -1423,8 +1428,8 @@ describe("Stop while a frozen process left the swap for the next owner (N1)", ()
   }, 20_000);
 });
 
-describe("clean-retry prompts (N2, N5)", () => {
-  test("a slash command goes out alone; the folded follow-ups follow it, never as its arguments", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("clean-retry prompts (N2, N5)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a slash command goes out alone; the folded follow-ups follow it, never as its arguments", async () => {
     const [a, b] = ids("slashrest", 2);
     alias(a);
     alias(b);
@@ -1459,7 +1464,7 @@ describe("clean-retry prompts (N2, N5)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a clean retry of text that quotes the tag is still exactly one hidden wrapper", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a clean retry of text that quotes the tag is still exactly one hidden wrapper", async () => {
     const [a, b] = ids("quoted", 2);
     alias(a);
     alias(b);
@@ -1485,8 +1490,8 @@ describe("clean-retry prompts (N2, N5)", () => {
   }, 20_000);
 });
 
-describe("a same-stack switch on a held task (N3)", () => {
-  test("is refused: the claim fails and a direct reconcile puts the account back without touching the session", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a same-stack switch on a held task (N3)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is refused: the claim fails and a direct reconcile puts the account back without touching the session", async () => {
     const [a, b] = ids("heldswitch", 2);
     alias(a);
     alias(b);
@@ -1525,7 +1530,7 @@ describe("a same-stack switch on a held task (N3)", () => {
 // Phase 5 fix round, group F-A
 // ---------------------------------------------------------------------------
 
-describe("clean-retry chain (review M1, S6)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("clean-retry chain (review M1, S6)", () => {
   /** A blocked task whose clean retry replays `original` (rows P, F), with an
    *  empty failed successor as its latest run (a retry spawn that failed). */
   async function chainTask(prefix: string, rows: string[], prompt: string) {
@@ -1543,7 +1548,7 @@ describe("clean-retry chain (review M1, S6)", () => {
     return { a, b, stack, task, original, successor };
   }
 
-  test("M1: a retry after a failed retry spawn still sends the follow-ups", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("M1: a retry after a failed retry spawn still sends the follow-ups", async () => {
     const { a, stack, task, original } = await chainTask("chain", ["first ask", "also the docs"], "first ask");
     const at = Date.now();
     db.tasks.setHarnessState(task.id, {
@@ -1568,7 +1573,7 @@ describe("clean-retry chain (review M1, S6)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("S6: a cancelled clean retry whose first row is not the task prompt stashes every part", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S6: a cancelled clean retry whose first row is not the task prompt stashes every part", async () => {
     const { a, stack, task, original } = await chainTask("nofirst", ["fresh start message", "and a follow-up"], "the task prompt");
     const at = Date.now();
     db.tasks.setHarnessState(task.id, {
@@ -1581,8 +1586,8 @@ describe("clean-retry chain (review M1, S6)", () => {
   });
 });
 
-describe("blocked history after a failed move (review S5)", () => {
-  test("a limit whose transfer failed is recorded with the limit's reason and why", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("blocked history after a failed move (review S5)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a limit whose transfer failed is recorded with the limit's reason and why", async () => {
     const [a, b] = ids("blockhist", 2);
     const homeA = alias(a);
     alias(b);
@@ -1612,8 +1617,8 @@ describe("blocked history after a failed move (review S5)", () => {
   }, 20_000);
 });
 
-describe("held messages go behind the turn's queued follow-ups (review S2)", () => {
-  test("Codex: the queued follow-up runs before the message held during the move", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("held messages go behind the turn's queued follow-ups (review S2)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Codex: the queued follow-up runs before the message held during the move", async () => {
     const [a, b] = ids("heldorder", 2);
     const rootA = codexAccount(a);
     codexAccount(b);
@@ -1656,8 +1661,8 @@ describe("held messages go behind the turn's queued follow-ups (review S2)", () 
   }, 40_000);
 });
 
-describe("rearmRetriesAfterCooldownClear and the one-member cut", () => {
-  test("re-arms a blocked task waiting on the account, refreshes reasons, writes one status line", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("rearmRetriesAfterCooldownClear and the one-member cut", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("re-arms a blocked task waiting on the account, refreshes reasons, writes one status line", async () => {
     const [a, b] = ids("rearm", 2);
     alias(a);
     alias(b);
@@ -1688,7 +1693,7 @@ describe("rearmRetriesAfterCooldownClear and the one-member cut", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("cutting the stack to one account drops a scheduled switch and says so", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cutting the stack to one account drops a scheduled switch and says so", async () => {
     const [a, b] = ids("cut", 2);
     alias(a);
     alias(b);

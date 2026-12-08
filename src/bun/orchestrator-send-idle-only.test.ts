@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,7 +66,7 @@ const savedEnv: Record<string, string | undefined> = {};
 
 let realFactory: ((taskId: string, trigger?: ContinuationTrigger) => ContinuationHooks | null) | null = null;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const [k, v] of Object.entries(ENV_OVERRIDES)) {
     savedEnv[k] = process.env[k];
     process.env[k] = v;
@@ -73,7 +78,7 @@ beforeAll(async () => {
   if (!realFactory) throw new Error("orchestrator.ts did not register a continuation-run factory");
 });
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { stopFxAutoResumeTimers } = await import("./orchestrator.ts");
   stopFxAutoResumeTimers();
   const { db } = await import("./db.ts");
@@ -82,7 +87,7 @@ afterEach(async () => {
   }
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const k of Object.keys(ENV_OVERRIDES)) {
     const prev = savedEnv[k];
     if (prev === undefined) delete process.env[k];
@@ -188,7 +193,7 @@ function userBubbles(
 
 // ── claude ───────────────────────────────────────────────────────────────────
 
-test("claude: onlyIfIdle while a continuation run is live is refused busy with no side effects; the plain send still folds", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle while a continuation run is live is refused busy with no side effects; the plain send still folds", async () => {
   const taskId = await createTaskOf("claude-code", "idle-only-claude-busy");
   const priorRunId = await seedPriorClaudeRun(taskId);
   const { runs, tasks } = await import("./db.ts");
@@ -228,7 +233,7 @@ test("claude: onlyIfIdle while a continuation run is live is refused busy with n
   }
 });
 
-test("claude: onlyIfIdle is refused when the SESSION still has turn state (a queued slot) even with no active run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle is refused when the SESSION still has turn state (a queued slot) even with no active run", async () => {
   const taskId = await createTaskOf("claude-code", "idle-only-claude-session-turn");
   const priorRunId = await seedPriorClaudeRun(taskId);
   const { runs } = await import("./db.ts");
@@ -251,7 +256,7 @@ test("claude: onlyIfIdle is refused when the SESSION still has turn state (a que
   }
 });
 
-test("claude: onlyIfIdle on the no-session (mint) branch is refused while a fake-driver run is live — no second run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle on the no-session (mint) branch is refused while a fake-driver run is live — no second run", async () => {
   const prevResolve = process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS;
   process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "600";
   try {
@@ -275,7 +280,7 @@ test("claude: onlyIfIdle on the no-session (mint) branch is refused while a fake
   }
 });
 
-test("claude: onlyIfIdle on an idle task with a live session is delivered as a new turn", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle on an idle task with a live session is delivered as a new turn", async () => {
   const taskId = await createTaskOf("claude-code", "idle-only-claude-idle");
   const priorRunId = await seedPriorClaudeRun(taskId);
   const { runs, tasks } = await import("./db.ts");
@@ -309,7 +314,7 @@ test("claude: onlyIfIdle on an idle task with a live session is delivered as a n
 // `task.runId && active.has(task.runId)` case feeds, and it is exactly what a
 // busy one-shot task looks like to the idle-only gate.
 
-test.each(["codex", "cursor", "gemini", "antigravity"] as const)(
+if (!AGETOR_WINDOWS_SKIP) test.each(["codex", "cursor", "gemini", "antigravity"] as const)(
   "%s: onlyIfIdle on a live task is refused busy with no side effects (no run row, user event, queue entry or un-archive); once idle the same send delivers",
   async (kind) => {
     const taskId = await createTaskOf(kind as "codex", `idle-only-${kind}`);
@@ -381,7 +386,7 @@ test.each(["codex", "cursor", "gemini", "antigravity"] as const)(
 
 // ── fx ───────────────────────────────────────────────────────────────────────
 
-test("fx: onlyIfIdle while a steerable turn is live is refused busy — it neither steers nor queues; the plain send still steers", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fx: onlyIfIdle while a steerable turn is live is refused busy — it neither steers nor queues; the plain send still steers", async () => {
   const prevHold = process.env.AGETOR_FAKE_FX_STEER_HOLD_MS;
   process.env.AGETOR_FAKE_FX_STEER_HOLD_MS = "500";
   try {
@@ -429,7 +434,7 @@ test("fx: onlyIfIdle while a steerable turn is live is refused busy — it neith
   }
 });
 
-test("isAnyRunOfTaskLive counts a run displaced as task.runId, which isTaskRunLive does not", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("isAnyRunOfTaskLive counts a run displaced as task.runId, which isTaskRunLive does not", async () => {
   const taskId = await createTaskOf("claude-code", "any-run-live");
   await seedPriorClaudeRun(taskId);
   const { isAnyRunOfTaskLive, isTaskRunLive, cancelRun } = await import("./orchestrator.ts");

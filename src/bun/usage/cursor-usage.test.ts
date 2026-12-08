@@ -5,6 +5,7 @@ import path from "node:path";
 import type { Harness } from "../../shared/types.ts";
 import {
   CURSOR_LOGIN_EXPIRED_REASON,
+  cursorStateDbPathFor,
   discoverCursorCookie,
   fetchCursorQuota,
   parseCursorUsage,
@@ -545,5 +546,31 @@ describe("fetchCursorQuota — 401 recovery", () => {
     expect(quota.reason).not.toContain(REFRESH_FIXTURE);
     expect(f.count(OAUTH_URL)).toBe(1);
     expect(f.count(SUMMARY_URL)).toBe(0);
+  });
+});
+
+describe("cursorStateDbPathFor — the IDE state DB location on every OS", () => {
+  test("Windows uses %APPDATA%\\Cursor (Roaming), where the Cursor IDE writes it", () => {
+    expect(cursorStateDbPathFor("win32", "C:\\Users\\me", "C:\\Users\\me\\AppData\\Roaming")).toBe(
+      path.join("C:\\Users\\me\\AppData\\Roaming", "Cursor", "User", "globalStorage", "state.vscdb"),
+    );
+  });
+
+  test("Windows falls back to <home>\\AppData\\Roaming when APPDATA is unset", () => {
+    expect(cursorStateDbPathFor("win32", "C:\\Users\\me", undefined)).toBe(
+      path.join("C:\\Users\\me", "AppData", "Roaming", "Cursor", "User", "globalStorage", "state.vscdb"),
+    );
+  });
+
+  test("macOS keeps the Application Support path", () => {
+    expect(cursorStateDbPathFor("darwin", "/Users/me", undefined)).toBe(
+      path.join("/Users/me", "Library", "Application Support", "Cursor", "User", "globalStorage", "state.vscdb"),
+    );
+  });
+
+  test("Linux uses ~/.config/Cursor", () => {
+    expect(cursorStateDbPathFor("linux", "/home/me", undefined)).toBe(
+      path.join("/home/me", ".config", "Cursor", "User", "globalStorage", "state.vscdb"),
+    );
   });
 });

@@ -26,12 +26,19 @@ async function revParse(cwd: string, ref: string): Promise<string> {
 async function makeRepo(): Promise<string> {
   const repo = mkdtempSync(path.join(tmpdir(), "agetor-wt-repo-"));
   await git(["init", "-b", "main"], repo);
-  await git(["config", "user.email", "test@example.com"], repo);
-  await git(["config", "user.name", "test"], repo);
+  await setGitIdentity(repo);
   writeFileSync(path.join(repo, "README"), "hi\n");
   await git(["add", "."], repo);
   await git(["commit", "-m", "init"], repo);
   return repo;
+}
+
+/** A clone does not inherit the source repo's local identity, and CI runners
+ *  have no global user.name/user.email. Without this, a test that commits in
+ *  a clone silently no-ops (the `git` helper ignores exit codes). */
+async function setGitIdentity(dir: string): Promise<void> {
+  await git(["config", "user.email", "test@example.com"], dir);
+  await git(["config", "user.name", "test"], dir);
 }
 
 // Run git and capture stdout — used where we need the actual output (branch
@@ -358,8 +365,8 @@ test("gitWritableRoots finds every linked worktree's common dir from a multi-rep
   const roots = await gitWritableRoots(prepared.cwd, workspaceRepos);
   expect(roots).toHaveLength(2);
   expect(new Set(roots)).toEqual(new Set([
-    realpathSync(path.join(a, ".git")),
-    realpathSync(path.join(b, ".git")),
+    realpathSync.native(path.join(a, ".git")),
+    realpathSync.native(path.join(b, ".git")),
   ]));
   for (const root of roots) {
     expect(root.startsWith(prepared.cwd + path.sep)).toBe(false);
@@ -977,35 +984,43 @@ test("getTaskDiffBlob: unreadable 403s, a FIFO 404s, an over-cap file 413s (both
   const task = fakeTask({ workdir: repo, baseRef: base });
   const prepared = await prepareWorkdir(task);
   if ("error" in prepared) throw new Error(prepared.error);
+  // Windows has no POSIX permission bits (chmod 0 does not deny a read) and
+  // no mkfifo; the in-process size cap and symlink refusal are covered by
+  // their own tests there.
+  const posix = process.platform !== "win32";
   const locked = path.join(prepared.cwd, "locked.png");
-  writeFileSync(locked, BLOB_V1);
-  chmodSync(locked, 0o000);
-  expect(Bun.spawnSync(["/usr/bin/mkfifo", path.join(prepared.cwd, "fifo.png")]).exitCode).toBe(0);
+  if (posix) {
+    writeFileSync(locked, BLOB_V1);
+    chmodSync(locked, 0o000);
+    expect(Bun.spawnSync(["/usr/bin/mkfifo", path.join(prepared.cwd, "fifo.png")]).exitCode).toBe(0);
+  }
   await Bun.write(path.join(prepared.cwd, "huge.png"), new Uint8Array(MAX_BLOB_PREVIEW_BYTES + 1));
   const live = { ...task, worktreePath: prepared.worktreePath, branch: prepared.branch };
 
   const stubDir = mkdtempSync(path.join(tmpdir(), "agetor-blob-stub-"));
   const stub = path.join(stubDir, "disclaim-stub.sh");
-  writeFileSync(stub, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
+  if (posix) writeFileSync(stub, '#!/bin/sh\nexec "$@"\n', { mode: 0o755 });
   const savedBin = process.env.AGETOR_DISCLAIM_BIN;
   const savedSwitch = getDisclaimSwitch();
   try {
     for (const on of [false, true]) {
       if (on) process.env.AGETOR_DISCLAIM_BIN = stub;
       setDisclaimSwitch(on);
-      if (process.getuid?.() !== 0) {
+      if (posix && process.getuid?.() !== 0) {
         expect(await getTaskDiffBlob(live, "locked.png", "new")).toMatchObject({ ok: false, status: 403 });
       }
-      const started = Date.now();
-      expect(await getTaskDiffBlob(live, "fifo.png", "new")).toMatchObject({ ok: false, status: 404 });
-      expect(Date.now() - started).toBeLessThan(5_000);
+      if (posix) {
+        const started = Date.now();
+        expect(await getTaskDiffBlob(live, "fifo.png", "new")).toMatchObject({ ok: false, status: 404 });
+        expect(Date.now() - started).toBeLessThan(5_000);
+      }
       expect(await getTaskDiffBlob(live, "huge.png", "new")).toMatchObject({ ok: false, status: 413 });
     }
   } finally {
     if (savedBin === undefined) delete process.env.AGETOR_DISCLAIM_BIN;
     else process.env.AGETOR_DISCLAIM_BIN = savedBin;
     setDisclaimSwitch(savedSwitch);
-    chmodSync(locked, 0o600);
+    if (posix) chmodSync(locked, 0o600);
     rmSync(stubDir, { recursive: true, force: true });
   }
 }, 30_000);
@@ -1239,6 +1254,7 @@ test("gitPull refuses to fast-forward a diverged branch", async () => {
   const origin = await makeRepo();
   const clone = mkdtempSync(path.join(tmpdir(), "agetor-wt-pull-diverged-"));
   await git(["clone", origin, clone], path.dirname(clone));
+  await setGitIdentity(clone);
 
   // A local commit on the clone…
   writeFileSync(path.join(clone, "local.txt"), "L\n");
@@ -1268,6 +1284,7 @@ test("gitPull refuses a non-checked-out branch that has diverged from its upstre
 
   const clone = mkdtempSync(path.join(tmpdir(), "agetor-wt-pull-other-diverged-"));
   await git(["clone", origin, clone], path.dirname(clone));
+  await setGitIdentity(clone);
   // Materialize a local `feature`, give it a local-only commit, then switch back
   // to main so `feature` is the non-checked-out branch we pull.
   await git(["checkout", "feature"], clone);

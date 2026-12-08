@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterEach, afterAll } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,7 +25,7 @@ process.env.AGETOR_TMUX_BIN = "/bin/echo"; // tmux -V probe in agent-status pass
 // real app `index.ts`/`headless.ts` call this at boot; tests must call it
 // themselves exactly once before the first `startTask` on a pipeline task,
 // or every run silently wedges in `running` forever (nothing is listening).
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const { initPipelineRunner } = await import("./pipeline-runner.ts");
   initPipelineRunner();
 });
@@ -65,7 +70,7 @@ async function waitUntilIdle(parentId: string, timeoutMs = 5000): Promise<void> 
 // (including a fake driver's pending timers) synchronously as part of its
 // own cascade, so it doubles as a forceful "make sure nothing is still
 // ticking" — safe to call on a task that's already idle or already deleted.
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const ids = liveParentIds;
   liveParentIds = [];
   const { tasks } = await import("./db.ts");
@@ -82,7 +87,7 @@ afterEach(async () => {
 // still-in-flight fake-driver timer/continuation one more beat to drain
 // before attempting to remove the data dir (a no-op when `agetor.sqlite` is
 // still open under another file's AGETOR_DATA_DIR — see `rmTestDataDir`).
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { tasks, pipelines, agentProfiles } = await import("./db.ts");
   const { deleteTask } = await import("./orchestrator.ts");
   for (const t of tasks.list()) {
@@ -150,7 +155,7 @@ async function makeProfile(label: string) {
   });
 }
 
-test("linear A→B→C reaches review with 3 succeeded history records, handoff files, and B's prompt carrying A's handoff + the goal", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("linear A→B→C reaches review with 3 succeeded history records, handoff files, and B's prompt carrying A's handoff + the goal", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -211,7 +216,7 @@ test("linear A→B→C reaches review with 3 succeeded history records, handoff 
   await waitUntilIdle(parentId);
 });
 
-test("a step row copies its profile's speed tier from the frozen snapshot, and the parent mirrors the start step's speed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a step row copies its profile's speed tier from the frozen snapshot, and the parent mirrors the start step's speed", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, agentProfiles } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -257,7 +262,7 @@ test("a step row copies its profile's speed tier from the frozen snapshot, and t
   await waitUntilIdle(parentId);
 });
 
-test("branching by name: A picks C over B via handoff.next", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("branching by name: A picks C over B via handoff.next", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -297,7 +302,7 @@ test("branching by name: A picks C over B via handoff.next", async () => {
   await waitUntilIdle(parentId);
 });
 
-test(":missing → blocked handoff-missing; advancePipeline(nextStepIds:[B]) continues to done", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)(":missing → blocked handoff-missing; advancePipeline(nextStepIds:[B]) continues to done", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -338,7 +343,7 @@ test(":missing → blocked handoff-missing; advancePipeline(nextStepIds:[B]) con
   await waitUntilIdle(parentId);
 });
 
-test(":invalid → blocked handoff-invalid", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)(":invalid → blocked handoff-invalid", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -364,7 +369,7 @@ test(":invalid → blocked handoff-invalid", async () => {
   await waitUntilIdle(parentId);
 });
 
-test("fan-out transition:\"all\" (A→B,C) then join:\"all\" (D) — both branches run in parallel, D starts once with two previous handoffs", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fan-out transition:\"all\" (A→B,C) then join:\"all\" (D) — both branches run in parallel, D starts once with two previous handoffs", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -425,7 +430,7 @@ test("fan-out transition:\"all\" (A→B,C) then join:\"all\" (D) — both branch
   await waitUntilIdle(parentId);
 });
 
-test("join:\"any\" (D, default) starts twice — once per arrival", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("join:\"any\" (D, default) starts twice — once per arrival", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -467,7 +472,7 @@ test("join:\"any\" (D, default) starts twice — once per arrival", async () => 
   await waitUntilIdle(parentId);
 });
 
-test("join-incomplete when the other incoming path never arrives; manual advance launches the join with the partial arrival", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("join-incomplete when the other incoming path never arrives; manual advance launches the join with the partial arrival", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -526,7 +531,7 @@ test("join-incomplete when the other incoming path never arrives; manual advance
   await waitUntilIdle(parentId);
 });
 
-test("step cap: A↔B cycle with maxSteps 3 blocks with step-cap after 3 executions", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("step cap: A↔B cycle with maxSteps 3 blocks with step-cap after 3 executions", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -562,7 +567,7 @@ test("step cap: A↔B cycle with maxSteps 3 blocks with step-cap after 3 executi
   await waitUntilIdle(parentId);
 });
 
-test("cancel mid-step then retry restarts the same step task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cancel mid-step then retry restarts the same step task", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -631,7 +636,7 @@ test("cancel mid-step then retry restarts the same step task", async () => {
   }
 });
 
-test("delete cascade removes step tasks + run dir; archive cascade archives steps; a direct step delete/archive is refused", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("delete cascade removes step tasks + run dir; archive cascade archives steps; a direct step delete/archive is refused", async () => {
   const { createTask, startTask, deleteTask, archiveTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -692,7 +697,7 @@ test("delete cascade removes step tasks + run dir; archive cascade archives step
   await waitUntilIdle(parentId); // no-op here (parent already gone) — kept for consistency
 });
 
-test("createTask rejects pipelineId+agentProfileId together, an unknown pipeline, and a pipeline with a step that has no agent", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask rejects pipelineId+agentProfileId together, an unknown pipeline, and a pipeline with a step that has no agent", async () => {
   const { createTask } = await import("./orchestrator.ts");
   const { pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -731,7 +736,7 @@ test("createTask rejects pipelineId+agentProfileId together, an unknown pipeline
   }
 });
 
-test("effectiveAgentProfile returns the frozen snapshot (never \"live\") for a step task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("effectiveAgentProfile returns the frozen snapshot (never \"live\") for a step task", async () => {
   const { createTask, startTask, effectiveAgentProfile } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -765,7 +770,7 @@ test("effectiveAgentProfile returns the frozen snapshot (never \"live\") for a s
 // Review-fix regression coverage (M1-M16, m8-m13)
 // ---------------------------------------------------------------------------
 
-test("M1: handoff status:\"blocked\" records a step-blocked entry without advancing; advancePipeline resolves it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M1: handoff status:\"blocked\" records a step-blocked entry without advancing; advancePipeline resolves it", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_TAG } = await import("../shared/pipeline.ts");
@@ -842,7 +847,7 @@ test("M1: handoff status:\"blocked\" records a step-blocked entry without advanc
   await waitUntilIdle(parentId);
 });
 
-test("M2: a step-cap block carries a pending launch; retryPipelineStep extends the cap and continues", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M2: a step-cap block carries a pending launch; retryPipelineStep extends the cap and continues", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -910,7 +915,7 @@ test("M2: a step-cap block carries a pending launch; retryPipelineStep extends t
   await waitUntilIdle(parentId);
 });
 
-test("M2: a finished pipeline refuses a plain Run (\"restart it explicitly\"); startPipelineRun({restart:true}) starts fresh", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M2: a finished pipeline refuses a plain Run (\"restart it explicitly\"); startPipelineRun({restart:true}) starts fresh", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -955,7 +960,7 @@ test("M2: a finished pipeline refuses a plain Run (\"restart it explicitly\"); s
   await waitUntilIdle(parentId);
 });
 
-test("a pipeline parked in Done survives a same-status persist, and Restart pulls the card back", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a pipeline parked in Done survives a same-status persist, and Restart pulls the card back", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -1010,7 +1015,7 @@ test("a pipeline parked in Done survives a same-status persist, and Restart pull
   }
 });
 
-test("M4: advancePipeline refuses (409) while the target step is still genuinely live", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M4: advancePipeline refuses (409) while the target step is still genuinely live", async () => {
   process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "700";
   try {
     const { createTask, startTask } = await import("./orchestrator.ts");
@@ -1048,7 +1053,7 @@ test("M4: advancePipeline refuses (409) while the target step is still genuinely
   }
 });
 
-test("M5: stopping one step directly (not the whole pipeline) doesn't cancel a still-live sibling", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M5: stopping one step directly (not the whole pipeline) doesn't cancel a still-live sibling", async () => {
   process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "700";
   try {
     const { createTask, startTask, cancelRun } = await import("./orchestrator.ts");
@@ -1122,7 +1127,7 @@ test("M5: stopping one step directly (not the whole pipeline) doesn't cancel a s
   }
 });
 
-test("M3: join-incomplete advance with nextStepIds:null drops the partial join and finishes without launching it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M3: join-incomplete advance with nextStepIds:null drops the partial join and finishes without launching it", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -1175,7 +1180,7 @@ test("M3: join-incomplete advance with nextStepIds:null drops the partial join a
   await waitUntilIdle(parentId);
 });
 
-test("M10: step tasks carry the parent's own references plus the handoff file reference", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M10: step tasks carry the parent's own references plus the handoff file reference", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -1227,7 +1232,7 @@ test("M10: step tasks carry the parent's own references plus the handoff file re
   await waitUntilIdle(parentId);
 });
 
-test("M16: reconcilePipelineRuns catches a step settle the listener never saw", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M16: reconcilePipelineRuns catches a step settle the listener never saw", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -1277,7 +1282,7 @@ test("M16: reconcilePipelineRuns catches a step settle the listener never saw", 
   await waitUntilIdle(parentId);
 });
 
-test("archived pipeline parent refuses start/advance/retry with archived-guard errors", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archived pipeline parent refuses start/advance/retry with archived-guard errors", async () => {
   const { createTask, startTask, archiveTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -1334,7 +1339,7 @@ test("archived pipeline parent refuses start/advance/retry with archived-guard e
 // Round-2 review-fix regression coverage (Major 1/2/3/5, Minor 6/10/14/15)
 // ---------------------------------------------------------------------------
 
-test("Major 1: a step stopped while a fan-out sibling is still live reads as blocked (not stuck running), then retry brings it home to done", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Major 1: a step stopped while a fan-out sibling is still live reads as blocked (not stuck running), then retry brings it home to done", async () => {
   process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "700";
   try {
     const { createTask, startTask, cancelRun } = await import("./orchestrator.ts");
@@ -1412,7 +1417,7 @@ test("Major 1: a step stopped while a fan-out sibling is still live reads as blo
   }
 });
 
-test("Major 2: a step settling after its parent was archived records a pending hold and never launches the next step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Major 2: a step settling after its parent was archived records a pending hold and never launches the next step", async () => {
   const { createTask, startTask, deleteTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -1470,7 +1475,7 @@ test("Major 2: a step settling after its parent was archived records a pending h
   await deleteTask(parentId);
 });
 
-test("Major 3: startPipelineRun({restart:true}) on a BLOCKED run starts fresh instead of retrying in place", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Major 3: startPipelineRun({restart:true}) on a BLOCKED run starts fresh instead of retrying in place", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -1530,7 +1535,7 @@ test("Major 3: startPipelineRun({restart:true}) on a BLOCKED run starts fresh in
   await waitUntilIdle(parentId);
 });
 
-test("Major 5: an invalid stored pipeline graph is rejected at run start, never reaching the runner", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Major 5: an invalid stored pipeline graph is rejected at run start, never reaching the runner", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, db } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -1567,7 +1572,7 @@ test("Major 5: an invalid stored pipeline graph is rejected at run start, never 
 
 // Round-3 review-fix regression coverage (Major 1, Minor 3/5/6/7/8/9)
 
-test("Major 1 (round 3): a WHOLE-pipeline Stop on a fan-out ends cancelled — not blocked — with no \"was stopped\" entries; retry then finishes it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Major 1 (round 3): a WHOLE-pipeline Stop on a fan-out ends cancelled — not blocked — with no \"was stopped\" entries; retry then finishes it", async () => {
   process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "700";
   try {
     const { createTask, startTask } = await import("./orchestrator.ts");
@@ -1659,7 +1664,7 @@ test("Major 1 (round 3): a WHOLE-pipeline Stop on a fan-out ends cancelled — n
 // One-shot handoff reminder (owner request, docs/plans/pipelines.md)
 // ---------------------------------------------------------------------------
 
-test(":missing-then-done — one automatic reminder, then advances to done with responseKind \"handoff\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)(":missing-then-done — one automatic reminder, then advances to done with responseKind \"handoff\"", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_REMINDER_MARKER } = await import("../shared/pipeline.ts");
@@ -1714,7 +1719,7 @@ test(":missing-then-done — one automatic reminder, then advances to done with 
   await waitUntilIdle(parentId);
 });
 
-test("continue-then-done: the continuation's handoff advances the step and no reminder is sent", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("continue-then-done: the continuation's handoff advances the step and no reminder is sent", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_REMINDER_MARKER } = await import("../shared/pipeline.ts");
@@ -1766,7 +1771,7 @@ test("continue-then-done: the continuation's handoff advances the step and no re
   await waitUntilIdle(parentId);
 });
 
-test(":missing (never fixed) — exactly one reminder, then blocks with the after-one-reminder message; execution stays active", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)(":missing (never fixed) — exactly one reminder, then blocks with the after-one-reminder message; execution stays active", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_REMINDER_MARKER } = await import("../shared/pipeline.ts");
@@ -1824,7 +1829,7 @@ test(":missing (never fixed) — exactly one reminder, then blocks with the afte
   await waitUntilIdle(parentId);
 });
 
-test("a reminder send that fails AFTER the send budget is not recorded as delivered — the step blocks with the real reason", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a reminder send that fails AFTER the send budget is not recorded as delivered — the step blocks with the real reason", async () => {
   // Regression for the bounded `sendInput`: the reminder used to await the
   // HTTP-only 1.5 s budget, so a send that was refused (or withheld — the
   // claude modal grace is the same 1.5 s) after it came back
@@ -1899,7 +1904,7 @@ test("a reminder send that fails AFTER the send budget is not recorded as delive
   await waitUntilIdle(parentId);
 });
 
-test(":invalid-then-done — one automatic reminder, then advances to done", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)(":invalid-then-done — one automatic reminder, then advances to done", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_REMINDER_MARKER } = await import("../shared/pipeline.ts");
@@ -1952,7 +1957,7 @@ test(":invalid-then-done — one automatic reminder, then advances to done", asy
   await waitUntilIdle(parentId);
 });
 
-test(":missing-then-B — after the reminder, the step picks B by name; C is never started", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)(":missing-then-B — after the reminder, the step picks B by name; C is never started", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -2008,7 +2013,7 @@ test(":missing-then-B — after the reminder, the step picks B by name; C is nev
   await waitUntilIdle(parentId);
 });
 
-test("M1 + reminder: handoff.status:\"blocked\" on the first reply records step-blocked without ever sending a reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M1 + reminder: handoff.status:\"blocked\" on the first reply records step-blocked without ever sending a reminder", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_TAG } = await import("../shared/pipeline.ts");
@@ -2070,7 +2075,7 @@ test("M1 + reminder: handoff.status:\"blocked\" on the first reply records step-
   await waitUntilIdle(parentId);
 });
 
-test("a running successor suppresses the handoff reminder; its own handoff advances the step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a running successor suppresses the handoff reminder; its own handoff advances the step", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_TAG, HANDOFF_REMINDER_MARKER } = await import("../shared/pipeline.ts");
@@ -2160,7 +2165,7 @@ test("a running successor suppresses the handoff reminder; its own handoff advan
   await waitUntilIdle(parentId);
 });
 
-test("a finished successor does not suppress the handoff reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a finished successor does not suppress the handoff reminder", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_REMINDER_MARKER } = await import("../shared/pipeline.ts");
@@ -2232,7 +2237,7 @@ test("a finished successor does not suppress the handoff reminder", async () => 
   await waitUntilIdle(parentId);
 });
 
-test("a finished successor that already has a handoff is classified instead of reminded", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a finished successor that already has a handoff is classified instead of reminded", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_TAG, HANDOFF_REMINDER_MARKER } = await import("../shared/pipeline.ts");
@@ -2319,7 +2324,7 @@ test("a finished successor that already has a handoff is classified instead of r
   await waitUntilIdle(parentId);
 });
 
-test("a successor settle is classified while the handoff reminder is still queued", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a successor settle is classified while the handoff reminder is still queued", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_TAG, HANDOFF_REMINDER_MARKER } = await import("../shared/pipeline.ts");
@@ -2411,7 +2416,7 @@ test("a successor settle is classified while the handoff reminder is still queue
   await waitUntilIdle(parentId);
 });
 
-test("a running successor that appears before the reminder is stamped is not recorded", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a running successor that appears before the reminder is stamped is not recorded", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_TAG } = await import("../shared/pipeline.ts");
@@ -2517,7 +2522,7 @@ test("a running successor that appears before the reminder is stamped is not rec
   await waitUntilIdle(parentId);
 });
 
-test("a failed run records step-failed with no reminder and responseKind \"error\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a failed run records step-failed with no reminder and responseKind \"error\"", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -2578,7 +2583,7 @@ test("a failed run records step-failed with no reminder and responseKind \"error
   await waitUntilIdle(parentId);
 });
 
-test("Retry of a reminded execution that again omits the handoff blocks immediately — no second reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Retry of a reminded execution that again omits the handoff blocks immediately — no second reminder", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_REMINDER_MARKER } = await import("../shared/pipeline.ts");
@@ -2656,7 +2661,7 @@ test("Retry of a reminded execution that again omits the handoff blocks immediat
 });
 
 
-test("a stale pending interaction registered under a DIFFERENT runId does not turn a valid handoff into user-ask", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a stale pending interaction registered under a DIFFERENT runId does not turn a valid handoff into user-ask", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -2730,7 +2735,7 @@ test("a stale pending interaction registered under a DIFFERENT runId does not tu
 // Round-4 review-fix regression coverage (handoff-reminder flow)
 // ---------------------------------------------------------------------------
 
-test("Major 1: a handoff-missing settle is blocked (never reminded) once the parent — and, via the archive cascade, the step task itself — is archived", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Major 1: a handoff-missing settle is blocked (never reminded) once the parent — and, via the archive cascade, the step task itself — is archived", async () => {
   const { createTask, startTask, archiveTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -2801,7 +2806,7 @@ test("Major 1: a handoff-missing settle is blocked (never reminded) once the par
   await waitUntilIdle(parentId);
 });
 
-test("Major 2: a step that finished with a bad handoff while the whole run is being deliberately stopped is blocked without ever sending a reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Major 2: a step that finished with a bad handoff while the whole run is being deliberately stopped is blocked without ever sending a reminder", async () => {
   process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "2000";
   try {
     const { createTask, startTask } = await import("./orchestrator.ts");
@@ -2921,7 +2926,7 @@ test("Major 2: a step that finished with a bad handoff while the whole run is be
   }
 }, 15000);
 
-test("Medium 3: a reminder that fails to deliver records nothing on `reminder` (so the next settle may try again) and folds the failure into the block message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Medium 3: a reminder that fails to deliver records nothing on `reminder` (so the next settle may try again) and folds the failure into the block message", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs, db } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -2985,7 +2990,7 @@ test("Medium 3: a reminder that fails to deliver records nothing on `reminder` (
   await waitUntilIdle(parentId);
 });
 
-test("Medium 4: a response with no valid handoff but a pending interaction blocks the run as step-blocked (not silently active), and the block clears once the step genuinely runs again", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Medium 4: a response with no valid handoff but a pending interaction blocks the run as step-blocked (not silently active), and the block clears once the step genuinely runs again", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -3074,7 +3079,7 @@ test("Medium 4: a response with no valid handoff but a pending interaction block
   await waitUntilIdle(parentId);
 });
 
-test("Low: a handoff whose `next` doesn't resolve to a real step gets the one reminder (reason handoff-next-unknown), then blocks with responseKind overridden to \"handoff-invalid\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Low: a handoff whose `next` doesn't resolve to a real step gets the one reminder (reason handoff-next-unknown), then blocks with responseKind overridden to \"handoff-invalid\"", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep, HANDOFF_REMINDER_MARKER } = await import("../shared/pipeline.ts");
@@ -3147,7 +3152,7 @@ test("Low: a handoff whose `next` doesn't resolve to a real step gets the one re
 // Review round 5 fixes (H1, M-R2..M-R8, L-R9)
 // ---------------------------------------------------------------------------
 
-test("H1: a step stopped during the bounded-spawn pending window settles the pipeline cancelled — never stranded running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("H1: a step stopped during the bounded-spawn pending window settles the pipeline cancelled — never stranded running", async () => {
   process.env.AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS = "2200";
   try {
     const { createTask, startTask, cancelRun, isTaskRunLive } = await import("./orchestrator.ts");
@@ -3197,7 +3202,7 @@ test("H1: a step stopped during the bounded-spawn pending window settles the pip
   }
 });
 
-test("M-R2: a step that succeeds after the whole run was stopped records its outcome and HOLDS its successors instead of launching them; Retry continues", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M-R2: a step that succeeds after the whole run was stopped records its outcome and HOLDS its successors instead of launching them; Retry continues", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, runs, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -3267,7 +3272,7 @@ test("M-R2: a step that succeeds after the whole run was stopped records its out
   await waitUntilIdle(parentId);
 });
 
-test("M-R3: a step held by background subagents stays active (not advanced) until the last helper settles; Stop/Advance stay honest meanwhile", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M-R3: a step held by background subagents stays active (not advanced) until the last helper settles; Stop/Advance stay honest meanwhile", async () => {
   process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "700";
   try {
     const { createTask, startTask, isTaskRunLive } = await import("./orchestrator.ts");
@@ -3349,7 +3354,7 @@ test("M-R3: a step held by background subagents stays active (not advanced) unti
   }
 });
 
-test("M-R4 / L-R9: a start-step launch that throws BEFORE the insert records a retryable pending block with stepCount rolled back and a consistent column; Retry then starts it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M-R4 / L-R9: a start-step launch that throws BEFORE the insert records a retryable pending block with stepCount rolled back and a consistent column; Retry then starts it", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -3400,7 +3405,7 @@ test("M-R4 / L-R9: a start-step launch that throws BEFORE the insert records a r
   await waitUntilIdle(parentId);
 });
 
-test("L-R9: a launch that throws AFTER the step insert records the block against the inserted task (no pending, stepCount kept); Retry re-runs it in place", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("L-R9: a launch that throws AFTER the step insert records the block against the inserted task (no pending, stepCount kept); Retry re-runs it in place", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -3462,7 +3467,7 @@ test("L-R9: a launch that throws AFTER the step insert records the block against
   await waitUntilIdle(parentId);
 });
 
-test("M-R6 / M-R5: worktree-isolated pipeline — the shared worktree is only VERIFIED under a live step, re-materialized and propagated onto active steps on Retry, and a step row refuses start/send while it's missing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M-R6 / M-R5: worktree-isolated pipeline — the shared worktree is only VERIFIED under a live step, re-materialized and propagated onto active steps on Retry, and a step row refuses start/send while it's missing", async () => {
   process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "700";
   try {
     const { createTask, startTask, sendInput } = await import("./orchestrator.ts");
@@ -3555,7 +3560,7 @@ test("M-R6 / M-R5: worktree-isolated pipeline — the shared worktree is only VE
   }
 });
 
-test("a multi-repository pipeline runs its step in the parent's workspace and sees every repository", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a multi-repository pipeline runs its step in the parent's workspace and sees every repository", async () => {
   // Regression (review M2): `prepareTaskWorkdir` used to derive the workspace
   // from the STEP row's own id, so a step spawned into a brand-new empty
   // `<WORKTREES>/<step-id>` instead of reusing the parent's workspace. The
@@ -3633,7 +3638,7 @@ test("a multi-repository pipeline runs its step in the parent's workspace and se
   await waitUntilIdle(parentId);
 });
 
-test("a single-repository pipeline step copies the parent's base branch and starts with no PRs", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a single-repository pipeline step copies the parent's base branch and starts with no PRs", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -3667,7 +3672,7 @@ test("a single-repository pipeline step copies the parent's base branch and star
   await waitUntilIdle(parentId);
 });
 
-test("M-R7: a delete cascade that throws un-tombstones the parent, which stays runnable; a later delete succeeds", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M-R7: a delete cascade that throws un-tombstones the parent, which stays runnable; a later delete succeeds", async () => {
   const { createTask, startTask, deleteTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -3876,7 +3881,7 @@ async function waitForStepRunsIdle(stepTaskId: string): Promise<void> {
   await waitFor(() => (runs.listForTask(stepTaskId).some((r) => r.status === "running") ? undefined : true), 8000);
 }
 
-test("U7(1) incident shape: A has no handoff, B (displaced) has one, C (current) has none — the step advances on B once both end, with no reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(1) incident shape: A has no handoff, B (displaced) has one, C (current) has none — the step advances on B once both end, with no reminder", async () => {
   const { HANDOFF_FROM_NEWER_RUN_STATUS } = await import("../shared/pipeline.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -3925,7 +3930,7 @@ test("U7(1) incident shape: A has no handoff, B (displaced) has one, C (current)
   await waitUntilIdle(s.parentId);
 });
 
-test("U7(2) the current run C ends first while the displaced B is still live — nothing is reminded or blocked until B's displaced settle advances the step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(2) the current run C ends first while the displaced B is still live — nothing is reminded or blocked until B's displaced settle advances the step", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
 
   const s = await startOverlapStep("u7-c-first");
@@ -3974,7 +3979,7 @@ async function setupNewerBlockedHandoff(label: string) {
   return { s, B, C };
 }
 
-test("U7(3) D10: an older done handoff and a newer blocked one — the newest settled wins, so the step blocks with the newer handoff", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(3) D10: an older done handoff and a newer blocked one — the newest settled wins, so the step blocks with the newer handoff", async () => {
   const { HANDOFF_FROM_OTHER_RUN_STATUS } = await import("../shared/pipeline.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
@@ -4004,7 +4009,7 @@ test("U7(3) D10: an older done handoff and a newer blocked one — the newest se
   await waitUntilIdle(s.parentId).catch(() => {});
 });
 
-test("U7(3b) a manual Advance clears the supplying-run fields", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(3b) a manual Advance clears the supplying-run fields", async () => {
   const { __forTest, advancePipeline } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4022,7 +4027,7 @@ test("U7(3b) a manual Advance clears the supplying-run fields", async () => {
   await waitUntilIdle(s.parentId);
 });
 
-test("U7(3c) m11: the step genuinely running again resets the supplying-run fields", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(3c) m11: the step genuinely running again resets the supplying-run fields", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4042,7 +4047,7 @@ test("U7(3c) m11: the step genuinely running again resets the supplying-run fiel
   await waitForStepRunsIdle(s.stepTaskId);
 });
 
-test("U7(4a) D11: a handoff from before the last Retry cannot satisfy the new attempt — the new run's settle reminds instead", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(4a) D11: a handoff from before the last Retry cannot satisfy the new attempt — the new run's settle reminds instead", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4079,7 +4084,7 @@ test("U7(4a) D11: a handoff from before the last Retry cannot satisfy the new at
   }
 });
 
-test("U7(4b) D11: a user's own follow-up run does not move the window — the handoff written before it still advances the step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(4b) D11: a user's own follow-up run does not move the window — the handoff written before it still advances the step", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4107,7 +4112,7 @@ test("U7(4b) D11: a user's own follow-up run does not move the window — the ha
   await waitUntilIdle(s.parentId);
 });
 
-test("U7(4c) a successful Retry stamps attemptStartedAt on the execution", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(4c) a successful Retry stamps attemptStartedAt on the execution", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -4145,7 +4150,7 @@ test("U7(4c) a successful Retry stamps attemptStartedAt on the execution", async
   await waitForStepRunsIdle(tasks.stepsForParent(parentId)[0]!.id);
 });
 
-test("U7(5) D14: an already-reminded, blocked execution advances once a displaced run carrying a handoff settles", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(5) D14: an already-reminded, blocked execution advances once a displaced run carrying a handoff settles", async () => {
   const { tasks } = await import("./db.ts");
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { pipelines } = await import("./db.ts");
@@ -4196,7 +4201,7 @@ test("U7(5) D14: an already-reminded, blocked execution advances once a displace
   await waitUntilIdle(parentId);
 });
 
-test("U7(6) D15: with the runner deaf to every settle, reconcilePipelineRuns advances on the look-back", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(6) D15: with the runner deaf to every settle, reconcilePipelineRuns advances on the look-back", async () => {
   const { __forTest, reconcilePipelineRuns } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4245,7 +4250,7 @@ async function insertReleasedSubagent(s: OverlapStep): Promise<void> {
   });
 }
 
-test("U7(7a) grace: a released held run with no handoff and no continuation waits out the grace, then gets the one reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(7a) grace: a released held run with no handoff and no continuation waits out the grace, then gets the one reminder", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4275,7 +4280,7 @@ test("U7(7a) grace: a released held run with no handoff and no continuation wait
   }
 });
 
-test("U7(7b) grace: a continuation adopted inside the grace is advanced on — no reminder, now or when the grace ends", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(7b) grace: a continuation adopted inside the grace is advanced on — no reminder, now or when the grace ends", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
 
   const s = await startOverlapStep("u7-grace-cont");
@@ -4304,7 +4309,7 @@ test("U7(7b) grace: a continuation adopted inside the grace is advanced on — n
   await waitUntilIdle(s.parentId);
 });
 
-test("U7(8) D6: a run turns live between the reminder decision and the send — the idle-only send is refused, nothing is recorded or blocked, and the run's own handoff advances the step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(8) D6: a run turns live between the reminder decision and the send — the idle-only send is refused, nothing is recorded or blocked, and the run's own handoff advances the step", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4341,7 +4346,7 @@ test("U7(8) D6: a run turns live between the reminder decision and the send — 
   await waitUntilIdle(s.parentId);
 });
 
-test("U7(9) a pending question on the settling run wins over an older run's handoff", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(9) a pending question on the settling run wins over an older run's handoff", async () => {
   const { registerTmuxPrompt, cancelPendingForTask } = await import("./interactions.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
@@ -4391,7 +4396,7 @@ async function setupHandoffThenSilentRun(label: string) {
   return { s, B, C };
 }
 
-test("U7(10a) an orphaned settle looks back and advances on an earlier run's handoff", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(10a) an orphaned settle looks back and advances on an earlier run's handoff", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -4412,7 +4417,7 @@ test("U7(10a) an orphaned settle looks back and advances on an earlier run's han
   await waitUntilIdle(s.parentId);
 });
 
-test("U7(10b) an orphaned settle during a whole-run stop does NOT look back", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(10b) an orphaned settle during a whole-run stop does NOT look back", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -4439,7 +4444,7 @@ test("U7(10b) an orphaned settle during a whole-run stop does NOT look back", as
   }
 });
 
-test("U7(10c) a cancelled settle (a deliberate Stop) never looks back", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(10c) a cancelled settle (a deliberate Stop) never looks back", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -4459,7 +4464,7 @@ test("U7(10c) a cancelled settle (a deliberate Stop) never looks back", async ()
   }
 });
 
-test("U7(10d) a failed settle looks back and advances on an earlier run's handoff", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(10d) a failed settle looks back and advances on an earlier run's handoff", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -4481,7 +4486,7 @@ test("U7(10d) a failed settle looks back and advances on an earlier run's handof
   await waitUntilIdle(s.parentId);
 });
 
-test("U7(11) a column-event settle uses the step's current run, not the newest-started one — a displaced run that started in the same millisecond is not mistaken for it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(11) a column-event settle uses the step's current run, not the newest-started one — a displaced run that started in the same millisecond is not mistaken for it", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, db } = await import("./db.ts");
 
@@ -4532,7 +4537,7 @@ async function setupBlockedOnOwnHandoff(label: string) {
   return { s, B };
 }
 
-test("M1: a reply to a step blocked on its own handoff that lacks a handoff gets the reminder — the stale blocked handoff no longer supplies it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M1: a reply to a step blocked on its own handoff that lacks a handoff gets the reminder — the stale blocked handoff no longer supplies it", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4561,7 +4566,7 @@ test("M1: a reply to a step blocked on its own handoff that lacks a handoff gets
   }
 });
 
-test("M1: a FAILED reply to a step blocked on its own handoff blocks step-failed, not with the old blocked reason", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M1: a FAILED reply to a step blocked on its own handoff blocks step-failed, not with the old blocked reason", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -4585,7 +4590,7 @@ test("M1: a FAILED reply to a step blocked on its own handoff blocks step-failed
   }
 });
 
-test("M1: a blocked handoff on a run that overlapped the settling one still blocks (it was not superseded)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M1: a blocked handoff on a run that overlapped the settling one still blocks (it was not superseded)", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4610,7 +4615,7 @@ test("M1: a blocked handoff on a run that overlapped the settling one still bloc
   }
 });
 
-test("M2: the release grace covers a continuation held by a background agent tagged with an EARLIER run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M2: the release grace covers a continuation held by a background agent tagged with an EARLIER run", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, subagents, runs } = await import("./db.ts");
 
@@ -4649,7 +4654,7 @@ test("M2: the release grace covers a continuation held by a background agent tag
   }
 });
 
-test("L1: a reminder turn that settles before the reminder is stamped is re-settled afterwards — the step blocks instead of sitting active forever", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("L1: a reminder turn that settles before the reminder is stamped is re-settled afterwards — the step blocks instead of sitting active forever", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -4677,7 +4682,7 @@ test("L1: a reminder turn that settles before the reminder is stamped is re-sett
   }
 });
 
-test("L2: Stop on a pipeline whose step is only live through a DISPLACED run stops it (no 409)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("L2: Stop on a pipeline whose step is only live through a DISPLACED run stops it (no 409)", async () => {
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { isAnyRunOfTaskLive, isTaskRunLive } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -4703,7 +4708,7 @@ test("L2: Stop on a pipeline whose step is only live through a DISPLACED run sto
   }
 });
 
-test("L3: an idle-only refusal with no live run is re-settled a bounded number of times, then blocks with the reason", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("L3: an idle-only refusal with no live run is re-settled a bounded number of times, then blocks with the reason", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4736,7 +4741,7 @@ test("L3: an idle-only refusal with no live run is re-settled a bounded number o
   }
 });
 
-test("L4: a finished run's parse is cached, and parsed again once the run gains events", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("L4: a finished run's parse is cached, and parsed again once the run gains events", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { runs } = await import("./db.ts");
 
@@ -4753,7 +4758,7 @@ test("L4: a finished run's parse is cached, and parsed again once the run gains 
   }
 });
 
-test("U7(12) the supplier's status line is worded against the step's newest run — the oldest run settling last still reads \"newer run had none\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(12) the supplier's status line is worded against the step's newest run — the oldest run settling last still reads \"newer run had none\"", async () => {
   const { HANDOFF_FROM_NEWER_RUN_STATUS, HANDOFF_FROM_OTHER_RUN_STATUS } = await import("../shared/pipeline.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
@@ -4783,7 +4788,7 @@ test("U7(12) the supplier's status line is worded against the step's newest run 
   await waitUntilIdle(s.parentId);
 });
 
-test("U7(12b) a same-millisecond tie between the supplier and the current run still counts the current run as newer", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("U7(12b) a same-millisecond tie between the supplier and the current run still counts the current run as newer", async () => {
   const { HANDOFF_FROM_NEWER_RUN_STATUS } = await import("../shared/pipeline.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, db } = await import("./db.ts");
@@ -4833,7 +4838,7 @@ async function expectStoppedCleanly(s: { parentId: string; stepTaskId: string })
   expect(await reminderEventsOf(s.stepTaskId)).toEqual([]);
 }
 
-test("Stop on a step held by a background agent stays cancelled — the release grace never reminds after it (listener on)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a step held by a background agent stays cancelled — the release grace never reminds after it (listener on)", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, runs, pipelines, subagents } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -4887,7 +4892,7 @@ test("Stop on a step held by a background agent stays cancelled — the release 
   }
 });
 
-test("Stop on a step live only through a DISPLACED run stays cancelled — the displaced report and the wait recheck never remind (listener on)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a step live only through a DISPLACED run stays cancelled — the displaced report and the wait recheck never remind (listener on)", async () => {
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { isAnyRunOfTaskLive, isTaskRunLive } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
@@ -4917,7 +4922,7 @@ test("Stop on a step live only through a DISPLACED run stays cancelled — the d
   }
 });
 
-test("Stop while a step waits out the release grace stops it (no 409), records it cancelled, and Retry resumes the run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop while a step waits out the release grace stops it (no 409), records it cancelled, and Retry resumes the run", async () => {
   const { __forTest, cancelPipelineRun, retryPipelineStep } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4952,7 +4957,7 @@ test("Stop while a step waits out the release grace stops it (no 409), records i
   }
 });
 
-test("Stop while the busy backstop waits stops it (no 409): no further send, no block", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop while the busy backstop waits stops it (no 409): no further send, no block", async () => {
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -4984,7 +4989,7 @@ test("Stop while the busy backstop waits stops it (no 409): no further send, no 
   }
 });
 
-test("Stop while a reminder is queued outside the lock abandons the send — nothing is pasted, the run stays stopped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop while a reminder is queued outside the lock abandons the send — nothing is pasted, the run stays stopped", async () => {
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5012,7 +5017,7 @@ test("Stop while a reminder is queued outside the lock abandons the send — not
   }
 });
 
-test("a re-settle of a stopped step that succeeded without a handoff keeps the run stopped (idempotent)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a re-settle of a stopped step that succeeded without a handoff keeps the run stopped (idempotent)", async () => {
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5037,7 +5042,7 @@ test("a re-settle of a stopped step that succeeded without a handoff keeps the r
   }
 });
 
-test("Advance on a stopped run resumes it: the marker clears and the run finishes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Advance on a stopped run resumes it: the marker clears and the run finishes", async () => {
   const { __forTest, cancelPipelineRun, advancePipeline } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5121,7 +5126,7 @@ async function waitForOutcome(parentId: string, stepTaskId: string, outcome: str
   );
 }
 
-test("R3-3: Stop on the only live step from its own panel, then the user's redirect turn with a handoff, continues the pipeline", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R3-3: Stop on the only live step from its own panel, then the user's redirect turn with a handoff, continues the pipeline", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5158,7 +5163,7 @@ test("R3-3: Stop on the only live step from its own panel, then the user's redir
   await waitUntilIdle(s.parentId);
 });
 
-test("R3-2: after the pipeline's Stop, a turn the user types on a step resumes the run, and its handoff continues the pipeline", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R3-2: after the pipeline's Stop, a turn the user types on a step resumes the run, and its handoff continues the pipeline", async () => {
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5187,7 +5192,7 @@ test("R3-2: after the pipeline's Stop, a turn the user types on a step resumes t
   await waitUntilIdle(s.parentId);
 });
 
-test("R3-4: an orphaned settle (agetor restarted mid-turn) is not a user Stop — no marker, no stoppedAt", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R3-4: an orphaned settle (agetor restarted mid-turn) is not a user Stop — no marker, no stoppedAt", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -5206,7 +5211,7 @@ test("R3-4: an orphaned settle (agetor restarted mid-turn) is not a user Stop �
   }
 });
 
-test("R3-1: a Stop on one fan-out branch's own panel while a sibling waits out its release grace blocks the stopped branch only — the sibling still gets its reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R3-1: a Stop on one fan-out branch's own panel while a sibling waits out its release grace blocks the stopped branch only — the sibling still gets its reminder", async () => {
   const { createTask, startTask, cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs, pipelines, subagents } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -5306,7 +5311,7 @@ test("R3-1: a Stop on one fan-out branch's own panel while a sibling waits out i
   await waitUntilIdle(parentId, 8000);
 });
 
-test("R3-5: a Stop on a HELD step's own panel — the release never gets the grace or a reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R3-5: a Stop on a HELD step's own panel — the release never gets the grace or a reminder", async () => {
   const { createTask, startTask, cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs, pipelines, subagents } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -5359,7 +5364,7 @@ test("R3-5: a Stop on a HELD step's own panel — the release never gets the gra
   }
 });
 
-test("an automatic continuation that starts on a step stopped from its own panel is cancelled — the step stays stopped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an automatic continuation that starts on a step stopped from its own panel is cancelled — the step stays stopped", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -5385,7 +5390,7 @@ test("an automatic continuation that starts on a step stopped from its own panel
   }
 });
 
-test("Stop during the release grace, then Claude's automatic continuation: the continuation is cancelled and the run stays stopped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Stop during the release grace, then Claude's automatic continuation: the continuation is cancelled and the run stays stopped", async () => {
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -5411,7 +5416,7 @@ test("Stop during the release grace, then Claude's automatic continuation: the c
   }
 });
 
-test("a Stop queued behind the lock while the release grace fires still stops the step (no 409) — the timer's re-settle then does nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop queued behind the lock while the release grace fires still stops the step (no 409) — the timer's re-settle then does nothing", async () => {
   const { __forTest, cancelPipelineRun, withPipelineLock } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5441,7 +5446,7 @@ test("a Stop queued behind the lock while the release grace fires still stops th
   }
 });
 
-test("a handoff whose next is unknown on a step stopped from its own panel gets no reminder", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a handoff whose next is unknown on a step stopped from its own panel gets no reminder", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines, runs } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -5494,7 +5499,7 @@ test("a handoff whose next is unknown on a step stopped from its own panel gets 
   }
 });
 
-test("Retry on a stopped run that finds nothing to retry keeps the run stopped (the marker is restored)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Retry on a stopped run that finds nothing to retry keeps the run stopped (the marker is restored)", async () => {
   const { __forTest, cancelPipelineRun, retryPipelineStep } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5526,7 +5531,7 @@ test("Retry on a stopped run that finds nothing to retry keeps the run stopped (
   }
 });
 
-test("Restart from a stopped run starts fresh: no marker, new history", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Restart from a stopped run starts fresh: no marker, new history", async () => {
   const { __forTest, cancelPipelineRun, startPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5554,7 +5559,7 @@ test("Restart from a stopped run starts fresh: no marker, new history", async ()
   await waitUntilIdle(s.parentId, 8000);
 });
 
-test("a reminder delivered just as the run is stopped: the post-send recheck cancels the reminder turn and stamps nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a reminder delivered just as the run is stopped: the post-send recheck cancels the reminder turn and stamps nothing", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -5588,7 +5593,7 @@ test("a reminder delivered just as the run is stopped: the post-send recheck can
 // automatic fx resumes never revive a stopped run.
 // ---------------------------------------------------------------------------
 
-test("R4-1: a held step stopped from its own panel stays stopped when a background agent pulls its card back — no grace, no reminder on release", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R4-1: a held step stopped from its own panel stays stopped when a background agent pulls its card back — no grace, no reminder on release", async () => {
   const { createTask, startTask, cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs, pipelines, subagents } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -5652,7 +5657,7 @@ test("R4-1: a held step stopped from its own panel stays stopped when a backgrou
   }
 });
 
-test("a held step's Stop records the run current when Stop was pressed, not a continuation adopted while the record waited for the lock", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a held step's Stop records the run current when Stop was pressed, not a continuation adopted while the record waited for the lock", async () => {
   const { createTask, startTask, cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs, pipelines, subagents } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -5729,7 +5734,7 @@ async function stopDuringReleaseGrace(label: string): Promise<OverlapStep> {
   return s;
 }
 
-test("R4-1b: a whole-run Stop survives a parked card being pulled back to running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R4-1b: a whole-run Stop survives a parked card being pulled back to running", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -5759,7 +5764,7 @@ test("R4-1b: a whole-run Stop survives a parked card being pulled back to runnin
   if (s) await waitUntilIdle(s.parentId);
 });
 
-test("R4-2: an fx auto-resume run starting on a stopped run is not a user turn — the run stays stopped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R4-2: an fx auto-resume run starting on a stopped run is not a user turn — the run stays stopped", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -5808,7 +5813,7 @@ async function runningEventForFailedRun(s: OverlapStep, current: boolean): Promi
   return failedRunId;
 }
 
-test("R4-2c: a failed run the stopped step's task no longer points at does not resume the stop", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R4-2c: a failed run the stopped step's task no longer points at does not resume the stop", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5830,7 +5835,7 @@ test("R4-2c: a failed run the stopped step's task no longer points at does not r
   if (s) await waitUntilIdle(s.parentId);
 });
 
-test("R4-2d: a failed run that is still the stopped step's current run resumes the stop", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R4-2d: a failed run that is still the stopped step's current run resumes the stop", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5851,7 +5856,7 @@ test("R4-2d: a failed run that is still the stopped step's current run resumes t
   // wait for; the afterEach sweep deletes the pipeline.
 });
 
-test("R4-2b: the pipeline's Stop cancels a pending fx auto-resume on any of its steps", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R4-2b: the pipeline's Stop cancels a pending fx auto-resume on any of its steps", async () => {
   const { __forTest, cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5882,7 +5887,7 @@ test("R4-2b: the pipeline's Stop cancels a pending fx auto-resume on any of its 
   if (s) await waitUntilIdle(s.parentId);
 });
 
-test("R4-3: a terminal-typed continuation's opening status line exists before its running column event goes out", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R4-3: a terminal-typed continuation's opening status line exists before its running column event goes out", async () => {
   const { subscribeGlobal } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
   const { CONTINUATION_STATUS_TEXT } = await import("../shared/types.ts");
@@ -5926,7 +5931,7 @@ async function insertUserRun(s: OverlapStep, status: "running" | "failed"): Prom
   return runId;
 }
 
-test("R5-1: the pipeline's Stop records the run it applied to on each active execution", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R5-1: the pipeline's Stop records the run it applied to on each active execution", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5943,7 +5948,7 @@ test("R5-1: the pipeline's Stop records the run it applied to on each active exe
   if (s) await waitUntilIdle(s.parentId);
 });
 
-test("R5-2: a user turn that already ended before its running event got the lock still resumes the stopped run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R5-2: a user turn that already ended before its running event got the lock still resumes the stopped run", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks } = await import("./db.ts");
 
@@ -5977,7 +5982,7 @@ test("R5-2: a user turn that already ended before its running event got the lock
   if (s) await waitUntilIdle(s.parentId);
 });
 
-test("R5-3: a running event for the run the Stop applied to never resumes the step, even while its row still reads running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R5-3: a running event for the run the Stop applied to never resumes the step, even while its row still reads running", async () => {
   const { __forTest } = await import("./pipeline-runner.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -6075,7 +6080,7 @@ async function startHumanRun(label: string, opts: { withB?: boolean; aNext?: str
   return { ...made, parentId, gated };
 }
 
-test("human gate entry: A→H pauses in review with a gate, no task row and no step-cap increment", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("human gate entry: A→H pauses in review with a gate, no task row and no step-cap increment", async () => {
   const { tasks } = await import("./db.ts");
   const { parentId, A, H } = await startHumanRun("gate-entry");
   const run = tasks.get(parentId)!.pipelineRun!;
@@ -6095,7 +6100,7 @@ test("human gate entry: A→H pauses in review with a gate, no task row and no s
   await waitUntilIdle(parentId);
 });
 
-test("accept on a terminal gate finishes the run; the comment is stored, not sent anywhere", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("accept on a terminal gate finishes the run; the comment is stored, not sent anywhere", async () => {
   const { tasks } = await import("./db.ts");
   const { reviewHumanStep } = await import("./pipeline-runner.ts");
   const { parentId, H } = await startHumanRun("accept-terminal");
@@ -6113,7 +6118,7 @@ test("accept on a terminal gate finishes the run; the comment is stored, not sen
   await waitUntilIdle(parentId);
 });
 
-test("accept continues to the next step and carries the comment as trusted feedback", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("accept continues to the next step and carries the comment as trusted feedback", async () => {
   const { tasks } = await import("./db.ts");
   const { reviewHumanStep } = await import("./pipeline-runner.ts");
   const { parentId, H, B } = await startHumanRun("accept-next", { withB: true });
@@ -6132,7 +6137,7 @@ test("accept continues to the next step and carries the comment as trusted feedb
   await waitUntilIdle(parentId);
 });
 
-test("return (fresh) re-runs the previous step, re-enters the gate, and can then be accepted", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("return (fresh) re-runs the previous step, re-enters the gate, and can then be accepted", async () => {
   const { tasks } = await import("./db.ts");
   const { reviewHumanStep } = await import("./pipeline-runner.ts");
   const { parentId, A, H } = await startHumanRun("return-fresh");
@@ -6163,7 +6168,7 @@ test("return (fresh) re-runs the previous step, re-enters the gate, and can then
   await waitUntilIdle(parentId);
 });
 
-test("a return without a comment is a 400; a double submit is a 409", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a return without a comment is a 400; a double submit is a 409", async () => {
   const { tasks } = await import("./db.ts");
   const { reviewHumanStep } = await import("./pipeline-runner.ts");
   const { parentId, H } = await startHumanRun("return-validation");
@@ -6177,7 +6182,7 @@ test("a return without a comment is a 400; a double submit is a 409", async () =
   await waitUntilIdle(parentId);
 });
 
-test("stop works with only a gate pending: cancelled, Ready, gate dismissed, history kept", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("stop works with only a gate pending: cancelled, Ready, gate dismissed, history kept", async () => {
   const { tasks } = await import("./db.ts");
   const { cancelPipelineRun } = await import("./pipeline-runner.ts");
   const { parentId, H } = await startHumanRun("stop-gate");
@@ -6193,7 +6198,7 @@ test("stop works with only a gate pending: cancelled, Ready, gate dismissed, his
   await waitUntilIdle(parentId);
 });
 
-test("restart clears the human state and starts a fresh run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("restart clears the human state and starts a fresh run", async () => {
   const { tasks } = await import("./db.ts");
   const { startPipelineRun } = await import("./pipeline-runner.ts");
   const { parentId } = await startHumanRun("restart-gate");
@@ -6207,7 +6212,7 @@ test("restart clears the human state and starts a fresh run", async () => {
   await waitUntilIdle(parentId);
 });
 
-test("a returned execution is forced back to its gate even when its handoff names another step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a returned execution is forced back to its gate even when its handoff names another step", async () => {
   const { tasks } = await import("./db.ts");
   const { reviewHumanStep } = await import("./pipeline-runner.ts");
   // A's handoff says "B", but the forced return edge must win.
@@ -6231,7 +6236,7 @@ test("a returned execution is forced back to its gate even when its handoff name
   await waitUntilIdle(parentId);
 });
 
-test("M1/R6: an Accept held by the step cap carries its comment into the retried launch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M1/R6: an Accept held by the step cap carries its comment into the retried launch", async () => {
   const { tasks } = await import("./db.ts");
   const { retryPipelineStep, reviewHumanStep } = await import("./pipeline-runner.ts");
   const { parentId, A, H, B } = await startHumanRun("accept-cap-comment", { withB: true, maxSteps: 1 });
@@ -6260,7 +6265,7 @@ test("M1/R6: an Accept held by the step cap carries its comment into the retried
   await waitUntilIdle(parentId);
 });
 
-test("M2/R6: a fresh Return held by the step cap keeps its forced gate + comment through Retry", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M2/R6: a fresh Return held by the step cap keeps its forced gate + comment through Retry", async () => {
   const { tasks } = await import("./db.ts");
   const { retryPipelineStep, reviewHumanStep } = await import("./pipeline-runner.ts");
   const { parentId, A, H } = await startHumanRun("return-cap-forced", { maxSteps: 1 });
@@ -6293,7 +6298,7 @@ test("M2/R6: a fresh Return held by the step cap keeps its forced gate + comment
   await waitUntilIdle(parentId);
 });
 
-test("M1/R6: an Accept into an incomplete join carries its comment when a sibling completes it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("M1/R6: an Accept into an incomplete join carries its comment when a sibling completes it", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -6353,7 +6358,7 @@ test("M1/R6: an Accept into an incomplete join carries its comment when a siblin
   await waitUntilIdle(parentId);
 });
 
-test("a pending human gate keeps a partial join open: C arrives first, A's gate completes it, Accept launches the join once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a pending human gate keeps a partial join open: C arrives first, A's gate completes it, Accept launches the join once", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -6421,7 +6426,7 @@ test("a pending human gate keeps a partial join open: C arrives first, A's gate 
   await waitUntilIdle(parentId);
 });
 
-test("R7: Accept target rules — choose requires a valid pick; single-edge/all reject nextStepIds", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R7: Accept target rules — choose requires a valid pick; single-edge/all reject nextStepIds", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -6521,7 +6526,7 @@ test("R7: Accept target rules — choose requires a valid pick; single-edge/all 
   await waitUntilIdle(allParentId);
 });
 
-test("R17: a human gate never consumes the step cap; the agent launch after it does", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R17: a human gate never consumes the step cap; the agent launch after it does", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -6567,7 +6572,7 @@ test("R17: a human gate never consumes the step cap; the agent launch after it d
   await waitUntilIdle(parentId);
 });
 
-test("R2/R3: a gate with a live or blocked sibling stays Review (review outranks blocked)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R2/R3: a gate with a live or blocked sibling stays Review (review outranks blocked)", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -6624,7 +6629,7 @@ test("R2/R3: a gate with a live or blocked sibling stays Review (review outranks
   await waitUntilIdle(parentId);
 });
 
-test("R11: a refused resume send rolls the re-arm back and leaves the gate pending", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R11: a refused resume send rolls the re-arm back and leaves the gate pending", async () => {
   const { tasks } = await import("./db.ts");
   const { reviewHumanStep } = await import("./pipeline-runner.ts");
   const { parentId, A, H } = await startHumanRun("resume-rollback", { withB: true });
@@ -6656,7 +6661,7 @@ test("R11: a refused resume send rolls the re-arm back and leaves the gate pendi
   await waitUntilIdle(parentId);
 });
 
-test("S6/S7: a Stop during a resume Return's out-of-lock send wins (no 409) and the lock stays free", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("S6/S7: a Stop during a resume Return's out-of-lock send wins (no 409) and the lock stays free", async () => {
   const { tasks, runs } = await import("./db.ts");
   const { reviewHumanStep, cancelPipelineRun, __forTest } = await import("./pipeline-runner.ts");
   const { parentId, A, H } = await startHumanRun("resume-stop", { withB: true });
@@ -6744,7 +6749,7 @@ test("S6/S7: a Stop during a resume Return's out-of-lock send wins (no 409) and 
   await waitUntilIdle(parentId);
 });
 
-test("S7: a second gate cannot re-arm the same source step while its resume send is in flight", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("S7: a second gate cannot re-arm the same source step while its resume send is in flight", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, pipelines } = await import("./db.ts");
   const { newStep } = await import("../shared/pipeline.ts");
@@ -6813,7 +6818,7 @@ test("S7: a second gate cannot re-arm the same source step while its resume send
   await waitUntilIdle(parentId);
 });
 
-test("S7: a refused resume send that raced a Stop leaves the Stop's state alone (no rollback)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("S7: a refused resume send that raced a Stop leaves the Stop's state alone (no rollback)", async () => {
   const { tasks } = await import("./db.ts");
   const { reviewHumanStep, cancelPipelineRun, __forTest } = await import("./pipeline-runner.ts");
   const { parentId, A, H } = await startHumanRun("resume-refused", { withB: true });
@@ -6863,7 +6868,7 @@ test("S7: a refused resume send that raced a Stop leaves the Stop's state alone 
   await waitUntilIdle(parentId);
 });
 
-test("R20: a review run with no active executions survives reconcile and reloads as review", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R20: a review run with no active executions survives reconcile and reloads as review", async () => {
   const { tasks } = await import("./db.ts");
   const { reconcilePipelineRuns } = await import("./pipeline-runner.ts");
   const { parentId } = await startHumanRun("reconcile-review");
@@ -6879,7 +6884,7 @@ test("R20: a review run with no active executions survives reconcile and reloads
   await waitUntilIdle(parentId);
 });
 
-test("unarchive keeps a parked Done pipeline card in Done (only a pending gate forces Review)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("unarchive keeps a parked Done pipeline card in Done (only a pending gate forces Review)", async () => {
   const { tasks } = await import("./db.ts");
   const { archiveTask, unarchiveTask } = await import("./orchestrator.ts");
   const { reviewHumanStep } = await import("./pipeline-runner.ts");
@@ -6902,7 +6907,7 @@ test("unarchive keeps a parked Done pipeline card in Done (only a pending gate f
   await waitUntilIdle(parentId);
 });
 
-test("R21: a gate reached while the parent is archived is recorded, refused until unarchive, and unarchive restores Review", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("R21: a gate reached while the parent is archived is recorded, refused until unarchive, and unarchive restores Review", async () => {
   const { createTask, startTask, unarchiveTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { reviewHumanStep } = await import("./pipeline-runner.ts");
@@ -7065,7 +7070,7 @@ async function antigravityKeyHarness(id: string) {
   return id;
 }
 
-test("a pipeline whose steps run on Google-account Antigravity starts, spawns each step and finishes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a pipeline whose steps run on Google-account Antigravity starts, spawns each step and finishes", async () => {
   await withAntigravityFake(async () => {
     const { pipeline } = await antigravityPipeline("agy-google", "antigravity", { twoSteps: true });
     const parentId = await startAntigravityRun(pipeline.id, "agy google");
@@ -7079,7 +7084,7 @@ test("a pipeline whose steps run on Google-account Antigravity starts, spawns ea
   });
 });
 
-test("a Google-account Antigravity agent saved with Full access and a non-Gemini model runs as a step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a Google-account Antigravity agent saved with Full access and a non-Gemini model runs as a step", async () => {
   await withAntigravityFake(async () => {
     const { pipeline } = await antigravityPipeline("agy-yolo", "antigravity", {
       profile: { mode: "yolo", model: "claude-opus-5-5" },
@@ -7090,7 +7095,7 @@ test("a Google-account Antigravity agent saved with Full access and a non-Gemini
   });
 });
 
-test("a Google-account Antigravity agent in a step's delegation list doesn't stop the run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a Google-account Antigravity agent in a step's delegation list doesn't stop the run", async () => {
   await withAntigravityFake(async () => {
     const { pipeline } = await antigravityPipeline("agy-sub", "antigravity", { subagentOnly: true });
     const parentId = await startAntigravityRun(pipeline.id, "agy sub");
@@ -7100,7 +7105,7 @@ test("a Google-account Antigravity agent in a step's delegation list doesn't sto
   });
 });
 
-test("on a Google-account step the handoff reminder is delivered, and Retry runs the step again", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("on a Google-account step the handoff reminder is delivered, and Retry runs the step again", async () => {
   await withAntigravityFake(async () => {
     const { runs } = await import("./db.ts");
     const { retryPipelineStep } = await import("./pipeline-runner.ts");
@@ -7134,7 +7139,7 @@ test("on a Google-account step the handoff reminder is delivered, and Retry runs
   });
 });
 
-test("Advance past a blocked Google-account step spawns the next one", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Advance past a blocked Google-account step spawns the next one", async () => {
   await withAntigravityFake(async () => {
     const { advancePipeline } = await import("./pipeline-runner.ts");
     const { pipeline, B } = await antigravityPipeline("agy-advance", "antigravity", {
@@ -7151,7 +7156,7 @@ test("Advance past a blocked Google-account step spawns the next one", async () 
   });
 });
 
-test("Restart of a finished Google-account pipeline takes a new snapshot and spawns the step again", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Restart of a finished Google-account pipeline takes a new snapshot and spawns the step again", async () => {
   await withAntigravityFake(async () => {
     const { tasks } = await import("./db.ts");
     const { startPipelineRun } = await import("./pipeline-runner.ts");
@@ -7174,7 +7179,7 @@ test("Restart of a finished Google-account pipeline takes a new snapshot and spa
   });
 });
 
-test("a harness whose class flips from API key to Google account mid-run still runs the next step", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a harness whose class flips from API key to Google account mid-run still runs the next step", async () => {
   await withAntigravityFake(async () => {
     process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = "400";
     const { harnesses } = await import("./db.ts");

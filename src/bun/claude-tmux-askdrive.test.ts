@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -30,8 +35,8 @@ const {
 // doc comment on decideAskDriveStep for the full semantics this pins.
 // ────────────────────────────────────────────────────────────────────────────
 
-describe("decideAskDriveStep — kind=null (modal left the pane)", () => {
-  test("→ 'done' regardless of confirmSent/resends — the only success case", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("decideAskDriveStep — kind=null (modal left the pane)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("→ 'done' regardless of confirmSent/resends — the only success case", () => {
     for (const confirmSent of [false, true]) {
       for (const resends of [0, 1, ASK_VERIFY_MAX_RESENDS, ASK_VERIFY_MAX_RESENDS + 1]) {
         expect(decideAskDriveStep(null, confirmSent, resends)).toBe("done");
@@ -40,8 +45,8 @@ describe("decideAskDriveStep — kind=null (modal left the pane)", () => {
   });
 });
 
-describe("decideAskDriveStep — kind='review'", () => {
-  test("confirmSent=false → 'send-enter' (first confirm, not bounded by resends)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("decideAskDriveStep — kind='review'", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("confirmSent=false → 'send-enter' (first confirm, not bounded by resends)", () => {
     // This is the initial confirm sent as soon as the review screen renders
     // during the confirm-wait phase — not a resend, so the resend cap does
     // not apply even if `resends` happens to already be at/above the cap.
@@ -49,27 +54,27 @@ describe("decideAskDriveStep — kind='review'", () => {
     expect(decideAskDriveStep("review", false, ASK_VERIFY_MAX_RESENDS)).toBe("send-enter");
   });
 
-  test("confirmSent=true, resends below the cap → 'send-enter' (resend the swallowed confirm)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("confirmSent=true, resends below the cap → 'send-enter' (resend the swallowed confirm)", () => {
     for (let resends = 0; resends < ASK_VERIFY_MAX_RESENDS; resends++) {
       expect(decideAskDriveStep("review", true, resends)).toBe("send-enter");
     }
   });
 
-  test("confirmSent=true, resends === ASK_VERIFY_MAX_RESENDS → 'fail' (cap reached)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("confirmSent=true, resends === ASK_VERIFY_MAX_RESENDS → 'fail' (cap reached)", () => {
     expect(decideAskDriveStep("review", true, ASK_VERIFY_MAX_RESENDS)).toBe("fail");
   });
 
-  test("confirmSent=true, resends beyond the cap → 'fail' (stays failed, not re-armed)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("confirmSent=true, resends beyond the cap → 'fail' (stays failed, not re-armed)", () => {
     expect(decideAskDriveStep("review", true, ASK_VERIFY_MAX_RESENDS + 1)).toBe("fail");
   });
 });
 
-describe("decideAskDriveStep — kind='question'", () => {
-  test("confirmSent=false (mid-drive, still navigating the tab bar) → 'wait'", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("decideAskDriveStep — kind='question'", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("confirmSent=false (mid-drive, still navigating the tab bar) → 'wait'", () => {
     expect(decideAskDriveStep("question", false, 0)).toBe("wait");
   });
 
-  test("confirmSent=true (verify phase — treated as a teardown transient) → 'wait', even past the resend cap", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("confirmSent=true (verify phase — treated as a teardown transient) → 'wait', even past the resend cap", () => {
     // A "question" sighting never fails on its own, unlike "review" — the
     // caller's own attempt budget is what eventually times a genuine
     // mis-drive out, not this function.
@@ -79,7 +84,7 @@ describe("decideAskDriveStep — kind='question'", () => {
   });
 });
 
-test("decideAskDriveStep — exhaustive table over kind × confirmSent × resends", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("decideAskDriveStep — exhaustive table over kind × confirmSent × resends", () => {
   // Belt-and-suspenders: walk the full grid so a regression in any single
   // combination names itself instead of hiding behind the grouped cases
   // above. Mirrors the table in the plan doc (docs/plans/fix-ask-submit-
@@ -110,16 +115,16 @@ test("decideAskDriveStep — exhaustive table over kind × confirmSent × resend
 // paneShowsTypedAnswer — pure echo check for a typed custom answer.
 // ────────────────────────────────────────────────────────────────────────────
 
-describe("paneShowsTypedAnswer", () => {
-  test("true for a single-select echo on the cursor row", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("paneShowsTypedAnswer", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("true for a single-select echo on the cursor row", () => {
     expect(paneShowsTypedAnswer("Question?\n  1. red\n❯ 4. purple\n", "purple")).toBe(true);
   });
 
-  test("true for a multi-select echo (auto-checked row)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("true for a multi-select echo (auto-checked row)", () => {
     expect(paneShowsTypedAnswer("  4. Other\n❯ 5. [✔] extra topping\n", "extra topping")).toBe(true);
   });
 
-  test("true when only the first 40 chars of a long answer are on the cursor row (soft wrap)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("true when only the first 40 chars of a long answer are on the cursor row (soft wrap)", () => {
     const text = "abcdefghij".repeat(12); // 120 chars
     expect(text.length).toBe(120);
     const pane = `❯ 4. ${text.slice(0, 40)}\n     ${text.slice(40, 80)}\n`;
@@ -128,11 +133,11 @@ describe("paneShowsTypedAnswer", () => {
     expect(paneShowsTypedAnswer(`❯ 4. ${text.slice(0, 30)}\n`, text)).toBe(false);
   });
 
-  test("false when the row is not the cursor row", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("false when the row is not the cursor row", () => {
     expect(paneShowsTypedAnswer("  4. purple\n", "purple")).toBe(false);
   });
 
-  test("the untouched placeholder row never echoes a prefix of `Type something` (T / Type / Types)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the untouched placeholder row never echoes a prefix of `Type something` (T / Type / Types)", () => {
     const untouched = "  3. green\n❯ 4. Type something.\n  5. Chat about this\n";
     for (const text of ["T", "Ty", "Type", "Types", "Type something", "Type something."]) {
       expect(paneShowsTypedAnswer(untouched, text)).toBe(false);
@@ -144,16 +149,16 @@ describe("paneShowsTypedAnswer", () => {
     expect(paneShowsTypedAnswer("  3. green\n❯ 4. Types\n  5. Chat about this\n", "Types")).toBe(true);
   });
 
-  test("false for an unrelated pane", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("false for an unrelated pane", () => {
     expect(paneShowsTypedAnswer("❯ 4. Type something.\n  5. Chat about this\n", "purple")).toBe(false);
     expect(paneShowsTypedAnswer("", "purple")).toBe(false);
   });
 
-  test("false for empty text", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("false for empty text", () => {
     expect(paneShowsTypedAnswer("❯ 4. \n", "")).toBe(false);
   });
 
-  test("joins the ❯ row with its indented continuation rows (a wrap inside the first 40 chars)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("joins the ❯ row with its indented continuation rows (a wrap inside the first 40 chars)", () => {
     const text = "the quick brown fox jumps over the lazy dog again and again";
     // Wrapped mid-phrase at ~20 chars: the first row alone is NOT a 40-char prefix.
     const pane = `  3. other\n❯ 4. the quick brown fox\n     jumps over the lazy dog again\n     and again\n  5. Chat about this\n`;
@@ -165,7 +170,7 @@ describe("paneShowsTypedAnswer", () => {
     expect(paneShowsTypedAnswer(`❯ 4. ${cjk.slice(0, 12)}\n     ${cjk.slice(12)}\n`, cjk)).toBe(true);
   });
 
-  test("continuation stops at an option row, Next, a rule or a blank line", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("continuation stops at an option row, Next, a rule or a blank line", () => {
     // The text continues on the NEXT option row's label only by coincidence — must not join.
     expect(paneShowsTypedAnswer("❯ 4. hello\n  5. world\n", "hello world")).toBe(false);
     expect(paneShowsTypedAnswer("❯ 4. hello\n     Next\n", "hello Next")).toBe(false);
@@ -173,11 +178,11 @@ describe("paneShowsTypedAnswer", () => {
     expect(paneShowsTypedAnswer("❯ 4. hello\n\n     world\n", "hello world")).toBe(false);
   });
 
-  test("collapses whitespace runs in the text and the row", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("collapses whitespace runs in the text and the row", () => {
     expect(paneShowsTypedAnswer("❯ 4. a b   c\n", "a  b c")).toBe(true);
   });
 
-  test("regex metacharacters in the text match literally, not as a pattern", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("regex metacharacters in the text match literally, not as a pattern", () => {
     const text = "a (b) [c] $d ^e .*";
     expect(paneShowsTypedAnswer(`❯ 4. ${text}\n`, text)).toBe(true);
     // If `.*` were live regex, this pane (different literal text) would match.
@@ -186,14 +191,14 @@ describe("paneShowsTypedAnswer", () => {
   });
 });
 
-describe("paneFocusedRowIsEmptyType", () => {
-  test("true for an empty Type row focused (single-select, multi-select, either cursor glyph)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("paneFocusedRowIsEmptyType", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("true for an empty Type row focused (single-select, multi-select, either cursor glyph)", () => {
     expect(paneFocusedRowIsEmptyType("  3. green\n❯ 4. Type something.\n  5. Chat about this\n")).toBe(true);
     expect(paneFocusedRowIsEmptyType("  3. [ ] green\n❯ 4. [ ] Type something\n     Next\n")).toBe(true);
     expect(paneFocusedRowIsEmptyType(" › 4. Type something.  \n")).toBe(true);
   });
 
-  test("false for a row already holding text, a checked row, a cursor elsewhere, or no Type row at all", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("false for a row already holding text, a checked row, a cursor elsewhere, or no Type row at all", () => {
     expect(paneFocusedRowIsEmptyType("❯ 4. half typed\n  5. Chat about this\n")).toBe(false);
     expect(paneFocusedRowIsEmptyType("❯ 4. [✔] Type something and more\n")).toBe(false);
     expect(paneFocusedRowIsEmptyType("❯ 1. red\n  4. Type something.\n")).toBe(false);
@@ -203,8 +208,8 @@ describe("paneFocusedRowIsEmptyType", () => {
   });
 });
 
-describe("escapeTypedTrailingSemicolon", () => {
-  test("escapes only a trailing `;` as `\\;`", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("escapeTypedTrailingSemicolon", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("escapes only a trailing `;` as `\\;`", () => {
     expect(escapeTypedTrailingSemicolon("done;")).toBe("done\\;");
     expect(escapeTypedTrailingSemicolon(";")).toBe("\\;");
     expect(escapeTypedTrailingSemicolon("a;b")).toBe("a;b");
@@ -212,7 +217,7 @@ describe("escapeTypedTrailingSemicolon", () => {
     expect(escapeTypedTrailingSemicolon("")).toBe("");
   });
 
-  test("a text already ending in backslashes gets exactly ONE more before the `;` (tmux 3.6a eats one)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a text already ending in backslashes gets exactly ONE more before the `;` (tmux 3.6a eats one)", () => {
     // Verified on tmux 3.6a via `send-keys -l --` into a `cat` pane: N backslashes
     // + `;` arrive as max(N - 1, 0) backslashes + `;`; N = 0 truncates.
     const BS = String.fromCharCode(92);
@@ -233,7 +238,7 @@ describe("escapeTypedTrailingSemicolon", () => {
 // ────────────────────────────────────────────────────────────────────────────
 
 const scratchDirs: string[] = [];
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   // These dirs hold only the recorder script / log / pane file — never
   // agetor.sqlite — so a plain rm is safe.
   for (const d of scratchDirs) rmSync(d, { recursive: true, force: true });
@@ -320,8 +325,8 @@ const TYPED_STEPS: DriveStep[] = ["Down", "Down", "Down", { type: "text", text: 
 
 const TYPE_ROW_PANE = "Pick a colour\n  1. red\n  2. blue\n  3. green\n❯ 4. Type something.\n  5. Chat about this\n\nEnter to select · Esc to cancel\n";
 
-describe("driveAskAnswers — typed text step over a recorded fake tmux", () => {
-  test("sends the text as ONE `send-keys -l -- <text>` argv, in order, and returns true", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("driveAskAnswers — typed text step over a recorded fake tmux", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("sends the text as ONE `send-keys -l -- <text>` argv, in order, and returns true", async () => {
     const fake = makeFakeTmux({
       emptyPaneOnEnter: true,
       paneAfterText: `Pick a colour\n  1. red\n  2. blue\n  3. green\n❯ 4. ${TEXT}\n  5. Chat about this\n\nEnter to select · Esc to cancel\n`,
@@ -353,7 +358,7 @@ describe("driveAskAnswers — typed text step over a recorded fake tmux", () => 
     });
   });
 
-  test("a trailing `;` is sent as `\\;` (tmux 3.6a swallows a bare trailing `;`); the echo check still uses the original text", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a trailing `;` is sent as `\\;` (tmux 3.6a swallows a bare trailing `;`); the echo check still uses the original text", async () => {
     const fake = makeFakeTmux({
       emptyPaneOnEnter: true,
       paneAfterText: "Pick a colour\n  3. green\n❯ 4. all done;\n  5. Chat about this\n\nEnter to select · Esc to cancel\n",
@@ -371,7 +376,7 @@ describe("driveAskAnswers — typed text step over a recorded fake tmux", () => 
     });
   });
 
-  test("echo never appears → 'typed-abort', sends NO Enter or further key, emits a status chunk", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("echo never appears → 'typed-abort', sends NO Enter or further key, emits a status chunk", async () => {
     const fake = makeFakeTmux({ emptyPaneOnEnter: true });
     fake.setPane(TYPE_ROW_PANE);
     await withDrive(fake, async ({ taskId, chunks }) => {
@@ -406,7 +411,7 @@ describe("driveAskAnswers — typed text step over a recorded fake tmux", () => 
     ],
   ];
   for (const [name, pane] of REFUSED) {
-    test(`typed-step guard refuses (${name}) → 'typed-abort' and types NOTHING`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`typed-step guard refuses (${name}) → 'typed-abort' and types NOTHING`, async () => {
       const fake = makeFakeTmux({ emptyPaneOnEnter: true });
       fake.setPane(pane);
       await withDrive(fake, async ({ taskId, chunks }) => {
@@ -421,7 +426,7 @@ describe("driveAskAnswers — typed text step over a recorded fake tmux", () => 
     });
   }
 
-  test("a plan with no text steps sends keys only and returns true once the modal closes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a plan with no text steps sends keys only and returns true once the modal closes", async () => {
     const fake = makeFakeTmux({ emptyPaneOnEnter: true });
     fake.setPane("Pick a colour\n❯ 1. red\n  2. blue\n\nEnter to select · Esc to cancel\n");
     await withDrive(fake, async ({ taskId, sessionName }) => {
@@ -441,7 +446,7 @@ describe("driveAskAnswers — typed text step over a recorded fake tmux", () => 
 // finding: a 30 ms Down+Enter pair was accepted by tmux but ignored by claude).
 // ────────────────────────────────────────────────────────────────────────────
 
-describe("confirmStartupDialog — live-read key drive over a recorded fake tmux", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("confirmStartupDialog — live-read key drive over a recorded fake tmux", () => {
   // The unnumbered 2.1.284+ workspace-trust dialog: cursor starts on "No, exit".
   const trustPane = (cursorOnYes: boolean) =>
     "Quick safety check: Is this a project you created or one you trust?\n\n"
@@ -456,7 +461,7 @@ describe("confirmStartupDialog — live-read key drive over a recorded fake tmux
     fingerprint: `fp-${cursorIndex}`,
   });
 
-  test("a boot whose session was replaced (a respawn reuses the tmux name) sends no key", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a boot whose session was replaced (a respawn reuses the tmux name) sends no key", async () => {
     const fake = makeFakeTmux({ emptyPaneOnEnter: false });
     fake.setPane(trustPane(false));
     await withDrive(fake, async ({ taskId, sessionName, state }) => {
@@ -465,7 +470,7 @@ describe("confirmStartupDialog — live-read key drive over a recorded fake tmux
     });
   });
 
-  test("Down then Enter, at least STARTUP_CONFIRM_KEY_GAP_MS apart", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Down then Enter, at least STARTUP_CONFIRM_KEY_GAP_MS apart", async () => {
     expect(STARTUP_CONFIRM_KEY_GAP_MS).toBe(150);
     const fake = makeFakeTmux({ emptyPaneOnEnter: false });
     fake.setPane(trustPane(false));
@@ -478,7 +483,7 @@ describe("confirmStartupDialog — live-read key drive over a recorded fake tmux
     });
   });
 
-  test("cursor already on the accept row → Enter alone (the retry case where only Enter was lost)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cursor already on the accept row → Enter alone (the retry case where only Enter was lost)", async () => {
     const fake = makeFakeTmux({ emptyPaneOnEnter: false });
     fake.setPane(trustPane(true));
     await withDrive(fake, async ({ taskId, sessionName, state }) => {
@@ -487,7 +492,7 @@ describe("confirmStartupDialog — live-read key drive over a recorded fake tmux
     });
   });
 
-  test("the cursor is read LIVE: a stale registered cursor on 0 with the pane already on Yes sends no Down", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the cursor is read LIVE: a stale registered cursor on 0 with the pane already on Yes sends no Down", async () => {
     const fake = makeFakeTmux({ emptyPaneOnEnter: false });
     fake.setPane(trustPane(true));
     await withDrive(fake, async ({ taskId, sessionName, state }) => {
@@ -496,7 +501,7 @@ describe("confirmStartupDialog — live-read key drive over a recorded fake tmux
     });
   });
 
-  test("the dialog is gone from the pane → no key at all", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the dialog is gone from the pane → no key at all", async () => {
     const fake = makeFakeTmux({ emptyPaneOnEnter: false });
     fake.setPane("❯ \n");
     await withDrive(fake, async ({ taskId, sessionName, state }) => {
@@ -505,7 +510,7 @@ describe("confirmStartupDialog — live-read key drive over a recorded fake tmux
     });
   });
 
-  test("a DIFFERENT dialog on the pane → no key at all", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a DIFFERENT dialog on the pane → no key at all", async () => {
     const fake = makeFakeTmux({ emptyPaneOnEnter: false });
     fake.setPane("Quick safety check: Is this a project you created or one you trust?\n❯ No, exit\n  Yes, I trust this folder\n  Something else\n\nEnter to confirm · Esc to cancel\n");
     await withDrive(fake, async ({ taskId, sessionName, state }) => {
@@ -514,7 +519,7 @@ describe("confirmStartupDialog — live-read key drive over a recorded fake tmux
     });
   });
 
-  test("an unreadable cursor never sends a Down (the select wraps onto No, exit)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unreadable cursor never sends a Down (the select wraps onto No, exit)", async () => {
     const fake = makeFakeTmux({ emptyPaneOnEnter: false });
     fake.setPane(trustPane(false));
     await withDrive(fake, async ({ taskId, sessionName, state }) => {
@@ -526,7 +531,7 @@ describe("confirmStartupDialog — live-read key drive over a recorded fake tmux
 
   });
 
-  test("a dialog a card already owns (the user is answering it) is left to the card: no key", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a dialog a card already owns (the user is answering it) is left to the card: no key", async () => {
     const { registerTmuxPrompt } = await import("./interactions.ts");
     const fake = makeFakeTmux({ emptyPaneOnEnter: false });
     fake.setPane(trustPane(false));
@@ -546,7 +551,7 @@ describe("confirmStartupDialog — live-read key drive over a recorded fake tmux
     });
   });
 
-  test("waits out the 500 ms arm window after the dialog first appeared", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("waits out the 500 ms arm window after the dialog first appeared", async () => {
     const fake = makeFakeTmux({ emptyPaneOnEnter: false });
     fake.setPane(trustPane(true));
     await withDrive(fake, async ({ taskId, sessionName, state }) => {
@@ -630,28 +635,28 @@ const CLEAN_REPL = `\n${RULE}\n❯ \n${RULE}\n${IDLE_STATUS_BAR}\n`;
 const DIRTY_REPL = readFileSync(path.join(import.meta.dir, "fixtures/askuserquestion/v284_typed_single.txt"), "utf8");
 const MODAL_PANE = TYPE_ROW_PANE;
 
-describe("dismissAskModalForMessage — over a scripted fake tmux", () => {
-  test("fixture sanity: the recorded declined-modal pane has draft text in the composer; the clean one does not", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("dismissAskModalForMessage — over a scripted fake tmux", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fixture sanity: the recorded declined-modal pane has draft text in the composer; the clean one does not", () => {
     expect(__forTest.paneShowsComposerText(DIRTY_REPL)).toBe(true);
     expect(__forTest.paneShowsComposerText(CLEAN_REPL)).toBe(false);
     expect(__forTest.paneShowsIdleInputBox(CLEAN_REPL)).toBe(true);
   });
 
-  test("modal gone after one Escape + clean composer → true, exactly one Escape", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("modal gone after one Escape + clean composer → true, exactly one Escape", async () => {
     const fake = makeScriptedTmux([{ minEsc: 0, pane: MODAL_PANE }, { minEsc: 1, pane: CLEAN_REPL }]);
     const res = await withScripted(fake, (taskId) => dismissAskModalForMessage(taskId));
     expect(res).toBe(true);
     expect(fake.sendKeys()).toEqual([["Escape"]]);
   });
 
-  test("modal persisting through the first window → ONE more Escape, then true", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("modal persisting through the first window → ONE more Escape, then true", async () => {
     const fake = makeScriptedTmux([{ minEsc: 0, pane: MODAL_PANE }, { minEsc: 2, pane: CLEAN_REPL }]);
     const res = await withScripted(fake, (taskId) => dismissAskModalForMessage(taskId));
     expect(res).toBe(true);
     expect(fake.sendKeys()).toEqual([["Escape"], ["Escape"]]);
   });
 
-  test("leftover draft text in the composer → COMPOSER_CLEAR_KEYS sent (one send-keys) and re-verified", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("leftover draft text in the composer → COMPOSER_CLEAR_KEYS sent (one send-keys) and re-verified", async () => {
     // 1 Escape closes the modal but leaves `❯ purple`; the clear pair (esc count 3) empties it.
     const fake = makeScriptedTmux([
       { minEsc: 0, pane: MODAL_PANE },
@@ -663,14 +668,14 @@ describe("dismissAskModalForMessage — over a scripted fake tmux", () => {
     expect(fake.sendKeys()).toEqual([["Escape"], [...__forTest.COMPOSER_CLEAR_KEYS]]);
   });
 
-  test("a composer that will not clear → false (after the clear keys were tried once)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a composer that will not clear → false (after the clear keys were tried once)", async () => {
     const fake = makeScriptedTmux([{ minEsc: 0, pane: MODAL_PANE }, { minEsc: 1, pane: DIRTY_REPL }]);
     const res = await withScripted(fake, (taskId) => dismissAskModalForMessage(taskId));
     expect(res).toBe(false);
     expect(fake.sendKeys()).toEqual([["Escape"], [...__forTest.COMPOSER_CLEAR_KEYS]]);
   });
 
-  test("a bare composer never gets the clear keys (a double Escape there opens the rewind picker)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a bare composer never gets the clear keys (a double Escape there opens the rewind picker)", async () => {
     const fake = makeScriptedTmux([{ minEsc: 0, pane: MODAL_PANE }, { minEsc: 1, pane: CLEAN_REPL }]);
     await withScripted(fake, (taskId) => dismissAskModalForMessage(taskId));
     expect(fake.sendKeys().some((k) => k.length === 2)).toBe(false);
@@ -686,7 +691,7 @@ describe("dismissAskModalForMessage — over a scripted fake tmux", () => {
   const PLACEHOLDER_PLAIN = composerPane('\u276F\u00A0Try "fix lint errors"');
   const PLACEHOLDER_STYLED = composerPane('\x1b[39m\u276F\u00A0\x1b[2mTry "fix lint errors"\x1b[0m').trim();
 
-  test("a dim placeholder row after the modal closes reads as an EMPTY composer → no clear keys, true", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a dim placeholder row after the modal closes reads as an EMPTY composer → no clear keys, true", async () => {
     // Plain capture alone reads `❯ Try "…"` as a typed draft and would send the
     // double Escape (which on an empty box opens claude's rewind picker).
     const fake = makeScriptedTmux([{ minEsc: 0, pane: MODAL_PANE }, { minEsc: 1, pane: PLACEHOLDER_PLAIN }]);
@@ -706,7 +711,7 @@ describe("dismissAskModalForMessage — over a scripted fake tmux", () => {
     }
   });
 
-  test("a real typed draft (styled twin carries no dim) still gets COMPOSER_CLEAR_KEYS", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a real typed draft (styled twin carries no dim) still gets COMPOSER_CLEAR_KEYS", async () => {
     const fake = makeScriptedTmux([
       { minEsc: 0, pane: MODAL_PANE },
       { minEsc: 1, pane: composerPane("\u276F\u00A0purple") },
@@ -722,7 +727,7 @@ describe("dismissAskModalForMessage — over a scripted fake tmux", () => {
     }
   });
 
-  test("modal never goes away → false after exactly ASK_DISMISS_MAX_ESCAPES Escapes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("modal never goes away → false after exactly ASK_DISMISS_MAX_ESCAPES Escapes", async () => {
     const fake = makeScriptedTmux([{ minEsc: 0, pane: MODAL_PANE }]);
     const res = await withScripted(fake, (taskId) => dismissAskModalForMessage(taskId));
     expect(res).toBe(false);
@@ -730,7 +735,7 @@ describe("dismissAskModalForMessage — over a scripted fake tmux", () => {
     expect(fake.sendKeys()).toEqual([["Escape"], ["Escape"]]);
   });
 
-  test("an unknown task → false without touching tmux", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown task → false without touching tmux", async () => {
     expect(await dismissAskModalForMessage("no-such-task-" + Math.random())).toBe(false);
   });
 });

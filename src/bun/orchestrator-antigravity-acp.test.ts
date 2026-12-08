@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -32,7 +37,7 @@ const ENV: Record<string, string | undefined> = {
 };
 const saved: Record<string, string | undefined> = {};
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const [k, v] of Object.entries(ENV)) {
     saved[k] = process.env[k];
     if (v === undefined) delete process.env[k];
@@ -44,7 +49,7 @@ beforeAll(async () => {
   harnesses.setEnabled("antigravity", true);
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   for (const [k, v] of Object.entries(saved)) {
     if (v === undefined) delete process.env[k];
     else process.env[k] = v;
@@ -54,7 +59,7 @@ afterAll(async () => {
 });
 
 const created: string[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { db } = await import("./db.ts");
   const { harnesses } = await import("./db.ts");
   for (const id of created.splice(0)) db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
@@ -144,8 +149,8 @@ async function settled(taskId: string, runId: string, status = "succeeded") {
   });
 }
 
-describe("start → follow-up → queue (C1)", () => {
-  test("a Google-account task runs a real ACP turn, persists its events, stamps the session id and lands in review; a follow-up resumes it", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("start → follow-up → queue (C1)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Google-account task runs a real ACP turn, persists its events, stamps the session id and lands in review; a follow-up resumes it", async () => {
     const log = stubLog();
     const taskId = await newTask({ prompt: "__stub_tool__ __stub_plan__" });
     const { startTask, sendInput } = await import("./orchestrator.ts");
@@ -182,7 +187,7 @@ describe("start → follow-up → queue (C1)", () => {
     void runs;
   });
 
-  test("Stop with a permission card open cancels the card and tells agy (C3)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop with a permission card open cancels the card and tells agy (C3)", async () => {
     const log = stubLog();
     const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
     const { startTask, cancelRun } = await import("./orchestrator.ts");
@@ -198,11 +203,11 @@ describe("start → follow-up → queue (C1)", () => {
 
 // The built-in row is a Google-account harness (no home, no key). Nothing about
 // who sent a turn, its mode or its model family stops it at the spawn points.
-describe("a Google-account harness runs every turn it is given", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a Google-account harness runs every turn it is given", () => {
   const modesSet = (log: ReturnType<typeof stubLog>): string[] =>
     log.calls().filter((c) => c.method === "session/set_mode").map((c) => c.params.modeId);
 
-  test("a pipeline step task starts, and a person's send and an idle-only reminder into it spawn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pipeline step task starts, and a person's send and an idle-only reminder into it spawn", async () => {
     const log = stubLog();
     const { startTask, sendInput } = await import("./orchestrator.ts");
     const { db, runs } = await import("./db.ts");
@@ -226,7 +231,7 @@ describe("a Google-account harness runs every turn it is given", () => {
     expect(promptsOf(log)).toEqual(["a step", "from a person", "please emit the handoff"]);
   });
 
-  test("a task is created and run in `auto` on a non-Gemini model, and a send after it drifts onto `yolo` spawns too", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task is created and run in `auto` on a non-Gemini model, and a send after it drifts onto `yolo` spawns too", async () => {
     const log = stubLog();
     // The session offers the picked model by its own id.
     process.env.AGY_STUB_SCENARIO = "base-models";
@@ -253,7 +258,7 @@ describe("a Google-account harness runs every turn it is given", () => {
     expect(tasks.get(full)!.mode).toBe("yolo");
   });
 
-  test("a line queued mid-turn runs even when the task's mode changed before it drained", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a line queued mid-turn runs even when the task's mode changed before it drained", async () => {
     const log = stubLog();
     process.env.AGY_STUB_SCENARIO = "steer-error";
     const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
@@ -278,7 +283,7 @@ describe("a Google-account harness runs every turn it is given", () => {
   });
 });
 
-describe("a task with no stored mode takes its harness's default", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a task with no stored mode takes its harness's default", () => {
   /** The `started —` breadcrumb of a task's first run. */
   async function openingLine(taskId: string): Promise<string> {
     const { startTask } = await import("./orchestrator.ts");
@@ -292,14 +297,14 @@ describe("a task with no stored mode takes its harness's default", () => {
     return line.data;
   }
 
-  test("the opening status line names the sign-in class default: `auto` on a Google account, `yolo` on a key account", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the opening status line names the sign-in class default: `auto` on a Google account, `yolo` on a key account", async () => {
     stubLog();
     await addKeyHarness();
     expect(await openingLine(await newTask())).toEndWith("mode=auto");
     expect(await openingLine(await newTask({ agent: "agy-key" }))).toEndWith("mode=yolo");
   });
 
-  test("switching a task onto an Antigravity account stores that account's default", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("switching a task onto an Antigravity account stores that account's default", async () => {
     await addKeyHarness();
     const { createTask, reconcileTaskSession } = await import("./orchestrator.ts");
     const { tasks } = await import("./db.ts");
@@ -320,8 +325,8 @@ describe("a task with no stored mode takes its harness's default", () => {
   });
 });
 
-describe("reconcile and the boot sweep (C9)", () => {
-  test("a leftover `agy -p` tmux session is killed by task id and its run orphaned; the logs directory is swept", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("reconcile and the boot sweep (C9)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a leftover `agy -p` tmux session is killed by task id and its run orphaned; the logs directory is swept", async () => {
     const taskId = await newTask();
     const { db, tasks, runs } = await import("./db.ts");
     const { reconcileOrphans } = await import("./orchestrator.ts");
@@ -367,11 +372,11 @@ describe("reconcile and the boot sweep (C9)", () => {
 // session named after it. Every teardown that leaves Antigravity (delete,
 // archive, a switch to another harness) kills it by the task's own name, on
 // this instance's socket, and never by enumeration.
-describe("teardown kills the leftover session by task id (C9)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown kills the leftover session by task id (C9)", () => {
   const killedFor = (taskId: string): boolean =>
     readFileSync(TMUX_LOG, "utf8").split("\n").some((l) => l.includes("kill-session") && l.includes(`=agetor-${taskId.slice(0, 12)}`));
 
-  test("deleteTask", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("deleteTask", async () => {
     const taskId = await newTask();
     writeFileSync(TMUX_LOG, "");
     const { deleteTask } = await import("./orchestrator.ts");
@@ -380,7 +385,7 @@ describe("teardown kills the leftover session by task id (C9)", () => {
     expect(readFileSync(TMUX_LOG, "utf8")).not.toContain("list-sessions");
   });
 
-  test("archiveTask", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask", async () => {
     const taskId = await newTask();
     const { tasks } = await import("./db.ts");
     tasks.update(taskId, { column: "done" });
@@ -392,7 +397,7 @@ describe("teardown kills the leftover session by task id (C9)", () => {
     expect(readFileSync(TMUX_LOG, "utf8")).not.toContain("list-sessions");
   });
 
-  test("a switch from Antigravity to another harness (reconcileTaskSession)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a switch from Antigravity to another harness (reconcileTaskSession)", async () => {
     const taskId = await newTask();
     const { tasks } = await import("./db.ts");
     const { reconcileTaskSession } = await import("./orchestrator.ts");
@@ -406,8 +411,8 @@ describe("teardown kills the leftover session by task id (C9)", () => {
   });
 });
 
-describe("a follow-up sent mid-turn", () => {
-  test("steers the running turn: one run, both texts on the wire", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up sent mid-turn", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("steers the running turn: one run, both texts on the wire", async () => {
     const log = stubLog();
     const taskId = await newTask({ prompt: "__stub_steerable__" });
     const { sendInput } = await import("./orchestrator.ts");
@@ -424,7 +429,7 @@ describe("a follow-up sent mid-turn", () => {
     expect(events.some((e) => e.data === STEER_DROPPED)).toBe(false);
   });
 
-  test("a refused steer is queued with a status line and sent as the next turn, with no second bubble", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a refused steer is queued with a status line and sent as the next turn, with no second bubble", async () => {
     const log = stubLog();
     process.env.AGY_STUB_SCENARIO = "steer-error";
     const taskId = await newTask({ prompt: "__stub_steerable__" });
@@ -443,7 +448,7 @@ describe("a follow-up sent mid-turn", () => {
     expect(await userLines(second.id)).toEqual([]);
   });
 
-  test("a later message never steers past one already waiting; both run in send order", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a later message never steers past one already waiting; both run in send order", async () => {
     const log = stubLog();
     const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
     const { sendInput } = await import("./orchestrator.ts");
@@ -503,7 +508,7 @@ describe("a follow-up sent mid-turn", () => {
   }
 
   for (const [name, scenario] of [["the child exits", "steer-exit"], ["agy fails the turn", "steer-late-error"]] as const) {
-    test(`a taken steer is saved to the backlog, not sent again, when ${name}`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`a taken steer is saved to the backlog, not sent again, when ${name}`, async () => {
       const log = stubLog();
       process.env.AGY_STUB_SCENARIO = scenario;
       const taskId = await newTask({ prompt: "__stub_steerable__" });
@@ -515,7 +520,7 @@ describe("a follow-up sent mid-turn", () => {
     });
   }
 
-  test("Stop saves a taken steer to the backlog, on an ordinary task and on a pipeline step", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop saves a taken steer to the backlog, on an ordinary task and on a pipeline step", async () => {
     const log = stubLog();
     const { cancelRun } = await import("./orchestrator.ts");
     const { db } = await import("./db.ts");
@@ -535,7 +540,7 @@ describe("a follow-up sent mid-turn", () => {
 
   // agy acknowledges the steer only as the Stop's `session/cancel` arrives: it
   // took the text, so part of it may have run. It is never sent again.
-  test("a Stop that crosses agy's acknowledgement of a steer saves it to the backlog on an ordinary task", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop that crosses agy's acknowledgement of a steer saves it to the backlog on an ordinary task", async () => {
     const log = stubLog();
     process.env.AGY_STUB_SCENARIO = "steer-ack-at-cancel";
     const { sendInput, cancelRun } = await import("./orchestrator.ts");
@@ -549,7 +554,7 @@ describe("a follow-up sent mid-turn", () => {
 
   // The turn ends on its own with the steer unanswered: agy is told to drop it,
   // so it can't run as a turn of its own while agetor sends it as the next one.
-  test("a steer agy never answered is cancelled when the turn ends, then runs once as the next turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a steer agy never answered is cancelled when the turn ends, then runs once as the next turn", async () => {
     const log = stubLog();
     process.env.AGY_STUB_SCENARIO = "steer-ignore";
     const { sendInput } = await import("./orchestrator.ts");
@@ -570,7 +575,7 @@ describe("a follow-up sent mid-turn", () => {
     expect(tasks.get(taskId)!.backlog).toEqual([]);
   });
 
-  test("an archived task keeps nothing of a taken steer, and nothing brings it back", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an archived task keeps nothing of a taken steer, and nothing brings it back", async () => {
     const log = stubLog();
     const { cancelRun } = await import("./orchestrator.ts");
     const { db, runs, tasks } = await import("./db.ts");
@@ -585,7 +590,7 @@ describe("a follow-up sent mid-turn", () => {
     expect(runs.listForTask(taskId)).toHaveLength(1);
   });
 
-  test("a task being torn down keeps nothing of a taken steer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task being torn down keeps nothing of a taken steer", async () => {
     const log = stubLog();
     const { cancelRun, __enqueueTeardownForTest } = await import("./orchestrator.ts");
     const { runs, tasks } = await import("./db.ts");
@@ -605,7 +610,7 @@ describe("a follow-up sent mid-turn", () => {
     }
   });
 
-  test("deleting a task with a taken steer in flight drops it without error", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("deleting a task with a taken steer in flight drops it without error", async () => {
     const log = stubLog();
     const { deleteTask } = await import("./orchestrator.ts");
     const { runs, tasks } = await import("./db.ts");
@@ -624,7 +629,7 @@ describe("a follow-up sent mid-turn", () => {
     expect(warnings.filter((w) => w.includes("unfinished antigravity steers"))).toEqual([]);
   });
 
-  test("a queued line survives a drain that finds the start already claimed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a queued line survives a drain that finds the start already claimed", async () => {
     const log = stubLog();
     process.env.AGY_STUB_SCENARIO = "steer-error";
     const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
@@ -662,7 +667,7 @@ describe("a follow-up sent mid-turn", () => {
     expect(promptsOf(log)).toEqual(["__stub_permission__", "waiting", "the claimer", "waiting"]);
   });
 
-  test("Stop on a pipeline step keeps a pending steer in the backlog instead of sending it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a pipeline step keeps a pending steer in the backlog instead of sending it", async () => {
     const log = stubLog();
     process.env.AGY_STUB_SCENARIO = "steer-ignore";
     const parent = await newTask({ prompt: "parent" });
@@ -681,7 +686,7 @@ describe("a follow-up sent mid-turn", () => {
   });
 });
 
-describe("an agy question form", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("an agy question form", () => {
   const replies = (log: ReturnType<typeof stubLog>): any[] =>
     log.calls().filter((c) => c.method === "client-reply:elicitation/create").map((c) => (c.params as any).result);
   const askCard = async (taskId: string) => {
@@ -689,7 +694,7 @@ describe("an agy question form", () => {
     return await waitFor(() => listPendingForTask(taskId).find((r) => r.kind === "ask_questions"));
   };
 
-  test("becomes a card whose answer reaches agy, on the first turn and on a follow-up", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("becomes a card whose answer reaches agy, on the first turn and on a follow-up", async () => {
     const log = stubLog();
     const taskId = await newTask({ prompt: "__stub_elicit__" });
     const { startTask, sendInput } = await import("./orchestrator.ts");
@@ -712,7 +717,7 @@ describe("an agy question form", () => {
     expect(listPendingForTask(taskId)).toHaveLength(0);
   });
 
-  test("Stop clears the card and tells agy it was cancelled", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop clears the card and tells agy it was cancelled", async () => {
     const log = stubLog();
     const taskId = await newTask({ prompt: "__stub_elicit__" });
     const { startTask, cancelRun } = await import("./orchestrator.ts");
@@ -727,7 +732,7 @@ describe("an agy question form", () => {
   });
 });
 
-describe("agy's own subagents", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("agy's own subagents", () => {
   async function insertRunningRow(id: string, taskId: string, runId: string): Promise<void> {
     const { subagents } = await import("./db.ts");
     subagents.insertIfAbsent({
@@ -736,7 +741,7 @@ describe("agy's own subagents", () => {
     });
   }
 
-  test("each launch is a subagent tab holding its prompt, settled with the turn, on every turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("each launch is a subagent tab holding its prompt, settled with the turn, on every turn", async () => {
     stubLog();
     const taskId = await newTask({ prompt: "__stub_subagent__" });
     const { startTask, sendInput } = await import("./orchestrator.ts");
@@ -759,7 +764,7 @@ describe("agy's own subagents", () => {
     await waitFor(() => subagents.get(`ag-${sent.runId}-tc-sub`)?.status === "failed");
   });
 
-  test("a row the turn left open is orphaned at its end, so the card is not held", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a row the turn left open is orphaned at its end, so the card is not held", async () => {
     const log = stubLog();
     const taskId = await newTask({ prompt: "__stub_permission__", mode: "askAll" });
     const { listPendingForTask, answerFxPermission } = await import("./interactions.ts");
@@ -773,7 +778,7 @@ describe("agy's own subagents", () => {
     await waitFor(() => tasks.get(taskId)?.column === "review");
   });
 
-  test("boot orphans a row left running and releases the held card; a switch away does too", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot orphans a row left running and releases the held card; a switch away does too", async () => {
     const { reconcileOrphans, reconcileTaskSession } = await import("./orchestrator.ts");
     const { subagents, tasks, runs } = await import("./db.ts");
     const held = await newTask();
@@ -798,8 +803,8 @@ describe("agy's own subagents", () => {
   });
 });
 
-describe("the default model, the tier and the usage read", () => {
-  test("only a model the task did not store falls back to the session's own, on both spawn paths", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the default model, the tier and the usage read", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only a model the task did not store falls back to the session's own, on both spawn paths", async () => {
     const log = stubLog();
     process.env.AGY_STUB_SCENARIO = "models=claude-opus-5-5";
     const { startTask, sendInput } = await import("./orchestrator.ts");
@@ -826,7 +831,7 @@ describe("the default model, the tier and the usage read", () => {
     expect(promptsOf(log)).toHaveLength(before);
   });
 
-  test("the session's tier name becomes the plan on the usage read after the turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the session's tier name becomes the plan on the usage read after the turn", async () => {
     stubLog();
     process.env.AGY_STUB_SCENARIO = "tier=Google AI Pro";
     const { startTask } = await import("./orchestrator.ts");
@@ -844,7 +849,7 @@ describe("the default model, the tier and the usage read", () => {
     expect(quota.meters.length).toBeGreaterThan(0);
   });
 
-  test("each settled turn asks for usage once, within the freshness floor", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("each settled turn asks for usage once, within the freshness floor", async () => {
     stubLog();
     const { __setUsageProviderForTest, refreshOne } = await import("./usage/poller.ts");
     const { startTask, sendInput } = await import("./orchestrator.ts");

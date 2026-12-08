@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { mkdtempSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,7 +44,7 @@ async function waitUp(port: number): Promise<boolean> {
 // port when asked, so a new owner (the app, in production) can bind. This proves
 // that release-and-rebind protocol end-to-end with subprocess daemons, using the
 // same shared helpers (probeLiveCore, waitForPortFree) that index.ts uses.
-test("cli-daemon releases its port on /daemon/shutdown so a new owner can bind", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cli-daemon releases its port on /daemon/shutdown so a new owner can bind", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-handoff-"));
   const port = 4473;
   const credsPath = path.join(dir, "agetor-core.json");
@@ -187,14 +192,14 @@ async function loserExitCode(
   }
 }
 
-test("a login-item core that loses the bind to a live core exits 76 (park)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a login-item core that loses the bind to a live core exits 76 (park)", async () => {
   const { code, winnerStillOwnsPort } = await loserExitCode(4479, "login-item");
   expect(code).toBe(CORE_EXIT_PARK);
   expect(code).toBe(76);
   expect(winnerStillOwnsPort).toBe(true);
 }, 150_000);
 
-test("a CLI core that loses the bind to a live core exits 0", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a CLI core that loses the bind to a live core exits 0", async () => {
   const { code, winnerStillOwnsPort } = await loserExitCode(4480);
   expect(code).toBe(0);
   expect(winnerStillOwnsPort).toBe(true);
@@ -204,7 +209,7 @@ test("a CLI core that loses the bind to a live core exits 0", async () => {
 // must exit BEFORE its boot restore, or it would act on runs the live owner is
 // driving — this is the app-opens-while-the-background-core-runs race, seen
 // from the loser's side. Port 4615.
-test("a core that loses the bind never runs its boot restore (a live owner's running run stays running)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a core that loses the bind never runs its boot restore (a live owner's running run stays running)", async () => {
   const { code, winnerStillOwnsPort, dir } = await loserExitCode(4615, "login-item", { seedRunningRun: true });
   expect(code).toBe(CORE_EXIT_PARK);
   expect(winnerStillOwnsPort).toBe(true);

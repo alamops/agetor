@@ -85,6 +85,7 @@ Each doc below is the reference for its subsystem. A code comment cites the doc 
 | [run-panel.md](docs/architecture/run-panel.md) | the single RunPanel instance, its per-task reset, key namespacing, the connection budget, resuming a dropped task stream | `RunPanel.tsx` |
 | [app-bar.md](docs/architecture/app-bar.md) | the window app bar: the Harnesses button and panel, the collapse ladder and measured fit, drag regions, zoom pinning, native menu actions | `components/app-bar/`, `lib/harness-bar.ts`, `lib/app-bar-fit.ts`, `lib/app-menu.ts`, `src/bun/app-menu.ts` |
 | [testing-seams.md](docs/architecture/testing-seams.md) | the native-picker and Downloads seams for e2e, the fake OpenCode server, the database-worker seams (`AGETOR_DB_MODE`, `AGETOR_CORE_WORKER_ENTRY`) and the harness-stack retry floor | `/refs/pick`, `/bundle/*`, `src/bun/fixtures/opencode/` |
+| [windows.md](docs/architecture/windows.md) | Windows support: the platform/command layer and `.cmd` shim resolution, psmux as `tmux.exe`, the capture helper, ConPTY terminals, window chrome, WinRT notifications, the Startup-folder background host, the Windows release build, feature scope and the explicit POSIX-test skips | `src/bun/platform.ts`, `windows-command.ts`, `capture-command.ts`, `run-capture.ts`, `notifier.ts`, `login-*`, `scripts/build-windows.ts`, `scripts/artifacts-dir.ts` |
 
 ## Rules that apply everywhere
 

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { mkdtempSync, existsSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +11,7 @@ import path from "node:path";
 // Boots the real headless daemon as a subprocess and exercises the full
 // lifecycle: it writes a cli-daemon creds file, serves the API, enforces auth,
 // 501s native routes, and exits cleanly (removing creds) on POST /daemon/shutdown.
-test("cli-daemon boots, writes creds, serves, and shuts down cleanly", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cli-daemon boots, writes creds, serves, and shuts down cleanly", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-daemon-boot-"));
   const port = 4471;
   const credsPath = path.join(dir, "agetor-core.json");
@@ -96,7 +101,7 @@ test("cli-daemon boots, writes creds, serves, and shuts down cleanly", async () 
 // A headless core ignores a stored `disclaimSpawnedAgents = "false"` (D6): there
 // is no dialog to ask, and the SQLite file is writable by an agent, so "off" is
 // only ever a request. The boot logs that it did so.
-test("headless boot ignores a stored disclaimSpawnedAgents=false and logs it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("headless boot ignores a stored disclaimSpawnedAgents=false and logs it", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-daemon-disclaim-"));
   const port = 4474;
   const env = {
@@ -223,7 +228,7 @@ async function bootAndReadIdle(opts: {
   }
 }
 
-test("a CLI-launched core keeps the 5-minute idle timeout", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a CLI-launched core keeps the 5-minute idle timeout", async () => {
   const { bootLine, creds, exitCode } = await bootAndReadIdle({
     port: 4481,
     prefix: "agetor-daemon-idle-cli-",
@@ -237,7 +242,7 @@ test("a CLI-launched core keeps the 5-minute idle timeout", async () => {
   expect(exitCode).toBe(0);
 }, 120_000);
 
-test("a login-item core never idles out and says so in its creds and boot line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a login-item core never idles out and says so in its creds and boot line", async () => {
   const { bootLine, creds, exitCode } = await bootAndReadIdle({
     port: 4482,
     prefix: "agetor-daemon-idle-login-item-",

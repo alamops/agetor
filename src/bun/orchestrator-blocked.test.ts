@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +24,7 @@ process.env.AGETOR_TMUX_BIN = "/bin/echo";
 // The `blocked` column is now exclusively the claude API-error signal, covered
 // by the tests below.
 
-test("orchestrator leaves claude task in 'blocked' column when the run hits an API error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator leaves claude task in 'blocked' column when the run hits an API error", async () => {
   const { createTask, startTask, subscribeGlobal } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -83,7 +88,7 @@ test("orchestrator leaves claude task in 'blocked' column when the run hits an A
   }
 });
 
-test("orchestrator: cancellation wins over api-error in column resolution (cancelled task → 'ready', not 'blocked')", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator: cancellation wins over api-error in column resolution (cancelled task → 'ready', not 'blocked')", async () => {
   const { createTask, startTask, cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -137,7 +142,7 @@ test("orchestrator: cancellation wins over api-error in column resolution (cance
   }
 });
 
-test("orchestrator moves task to 'blocked' when a running tmux session dies mid-run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator moves task to 'blocked' when a running tmux session dies mid-run", async () => {
   const { createTask, startTask, subscribeGlobal } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -192,7 +197,7 @@ test("orchestrator moves task to 'blocked' when a running tmux session dies mid-
   }
 });
 
-test("orchestrator moves task to 'blocked' when claude's TUI rejects the message as an unknown slash command", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator moves task to 'blocked' when claude's TUI rejects the message as an unknown slash command", async () => {
   const { createTask, startTask, subscribeGlobal } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
   const { CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } = await import("./claude-tmux.ts");
@@ -259,7 +264,7 @@ test("orchestrator moves task to 'blocked' when claude's TUI rejects the message
   }
 });
 
-test("orchestrator: cancellation wins over unknown-command (cancelled task → 'ready', not 'blocked')", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator: cancellation wins over unknown-command (cancelled task → 'ready', not 'blocked')", async () => {
   const { createTask, startTask, cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -305,7 +310,7 @@ test("orchestrator: cancellation wins over unknown-command (cancelled task → '
   }
 });
 
-test("orchestrator: cancellation wins over session-death (cancelled task → 'ready', not 'blocked')", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator: cancellation wins over session-death (cancelled task → 'ready', not 'blocked')", async () => {
   const { createTask, startTask, cancelRun } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +17,7 @@ let usage: typeof import("./antigravity-usage.ts");
 let dataDir: string;
 let prevApiToken: string | undefined;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   usage = await import("./antigravity-usage.ts");
   ({ dataDir } = await import("../db-path.ts"));
   // So the "never reaches a child" assertion below has something to leak.
@@ -20,9 +25,9 @@ beforeAll(async () => {
   process.env.AGETOR_API_TOKEN = "synthetic-master-token";
 });
 
-afterEach(() => usage.__testing.reset());
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => usage.__testing.reset());
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (prevApiToken === undefined) delete process.env.AGETOR_API_TOKEN;
   else process.env.AGETOR_API_TOKEN = prevApiToken;
 });
@@ -110,7 +115,7 @@ function plantStub(opts: { version?: string; body?: string; reply?: unknown } = 
   };
 }
 
-test("1.5.22: `usage --json` runs with the harness HOME from the data dir, without the API token, and each bucket is a meter", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("1.5.22: `usage --json` runs with the harness HOME from the data dir, without the API token, and each bucket is a meter", async () => {
   const stub = plantStub();
   const quota = await usage.fetchAntigravityQuota(stub.harness);
 
@@ -137,7 +142,7 @@ test("1.5.22: `usage --json` runs with the harness HOME from the data dir, witho
   ]);
 });
 
-test("below 1.5.22: unavailable with the update reason, and `usage` is never spawned", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("below 1.5.22: unavailable with the update reason, and `usage` is never spawned", async () => {
   const stub = plantStub({ version: "echo 1.5.21" });
   const quota = await usage.fetchAntigravityQuota(stub.harness);
   expect(quota.status).toBe("unavailable");
@@ -146,7 +151,7 @@ test("below 1.5.22: unavailable with the update reason, and `usage` is never spa
   expect(stub.calls()).toEqual(["--version"]);
 });
 
-test("an unknown version is probed once through the status cache and never guessed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown version is probed once through the status cache and never guessed", async () => {
   for (const version of ["exit 1", "echo not-a-version"]) {
     const stub = plantStub({ version });
     const quota = await usage.fetchAntigravityQuota(stub.harness);
@@ -161,7 +166,7 @@ test("an unknown version is probed once through the status cache and never guess
   expect(stub.calls()).toEqual(["--version", "usage --json", "usage --json"]);
 });
 
-test("a binary that cannot be found or run resolves to an error, never a throw", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a binary that cannot be found or run resolves to an error, never a throw", async () => {
   const missing = plantStub();
   const gone = await usage.fetchAntigravityQuota({ ...missing.harness, id: "agy-usage-gone", bin: path.join(missing.dir, "nope") });
   expect(gone.status).toBe("error");
@@ -173,7 +178,7 @@ test("a binary that cannot be found or run resolves to an error, never a throw",
   expect(refused.status).toBe("error");
 });
 
-test("a non-zero exit is an error with a fixed reason: no stderr, and no partial stdout", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a non-zero exit is an error with a fixed reason: no stderr, and no partial stdout", async () => {
   const stub = plantStub({
     body: `echo '${JSON.stringify(REPLY)}'; echo 'Error: someone@example.invalid is signed out' >&2; exit 1`,
   });
@@ -184,7 +189,7 @@ test("a non-zero exit is an error with a fixed reason: no stderr, and no partial
   expect(JSON.stringify(quota)).not.toContain("example.invalid");
 });
 
-test("a reply of any other shape is an error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a reply of any other shape is an error", async () => {
   const replies: unknown[] = [
     "Please visit https://example.invalid to continue",
     "",
@@ -207,7 +212,7 @@ test("a reply of any other shape is an error", async () => {
   // Seven child processes in one test: longer than the default under load.
 }, 30_000);
 
-test("no buckets at all is unavailable; one unreadable bucket among good ones is left out", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("no buckets at all is unavailable; one unreadable bucket among good ones is left out", async () => {
   const none = plantStub({ reply: { status: "SUCCESS", command: { data: { groups: [] } } } });
   const empty = await usage.fetchAntigravityQuota(none.harness);
   expect(empty.status).toBe("unavailable");
@@ -224,7 +229,7 @@ test("no buckets at all is unavailable; one unreadable bucket among good ones is
   expect(quota.meters).toEqual([{ id: "ok", label: "ok", usedPercent: 50, resetsAtMs: null }]);
 });
 
-test("a hung `usage` is killed at the budget and reported as an error", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a hung `usage` is killed at the budget and reported as an error", async () => {
   // `exec`, so the recorded pid is the process that hangs.
   const stub = plantStub({ body: `echo $$ > "$(dirname "$0")/pid"; exec sleep 30` });
   usage.__testing.setTimeoutMs(1_000);
@@ -238,7 +243,7 @@ test("a hung `usage` is killed at the budget and reported as an error", async ()
   expect(() => process.kill(pid, 0)).toThrow();
 }, 20_000);
 
-test("a grandchild holding stdout open does not outlast the budget", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a grandchild holding stdout open does not outlast the budget", async () => {
   const stub = plantStub({ body: `sleep 30 & echo $! > "$(dirname "$0")/grandchild"; exit 0` });
   usage.__testing.setTimeoutMs(1_000);
   try {
@@ -260,14 +265,14 @@ test("a grandchild holding stdout open does not outlast the budget", async () =>
   }
 }, 20_000);
 
-test("a reply past 256 KB is an error even when it parses", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a reply past 256 KB is an error even when it parses", async () => {
   const stub = plantStub({ reply: { ...REPLY, response: "x".repeat(300 * 1024) } });
   const quota = await usage.fetchAntigravityQuota(stub.harness);
   expect(quota.status).toBe("error");
   expect(quota.meters).toEqual([]);
 });
 
-test("reads that overlap share one child", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reads that overlap share one child", async () => {
   const stub = plantStub({ body: `sleep 0.3; cat "$(dirname "$0")/reply"` });
   const [a, b] = await Promise.all([
     usage.fetchAntigravityQuota(stub.harness),
@@ -281,7 +286,7 @@ test("reads that overlap share one child", async () => {
   expect(stub.calls().filter((c) => c === "usage --json")).toHaveLength(2);
 });
 
-test("noteAntigravityTier: the plan name reaches that harness's snapshots, including failed reads", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("noteAntigravityTier: the plan name reaches that harness's snapshots, including failed reads", async () => {
   const stub = plantStub();
   const other = plantStub();
   usage.noteAntigravityTier(stub.harness.id, "Google AI\u0007 Pro");
@@ -297,7 +302,7 @@ test("noteAntigravityTier: the plan name reaches that harness's snapshots, inclu
   expect(await usage.fetchAntigravityQuota(old.harness)).toMatchObject({ status: "unavailable", planType: "Free" });
 });
 
-test("a plan name noted while a read is running is in that read's snapshot", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a plan name noted while a read is running is in that read's snapshot", async () => {
   const stub = plantStub({ body: `sleep 0.5; cat "$(dirname "$0")/reply"` });
   const read = usage.fetchAntigravityQuota(stub.harness);
   usage.noteAntigravityTier(stub.harness.id, "Free");

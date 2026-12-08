@@ -9,12 +9,13 @@
 
 import { readdir, rename } from "node:fs/promises";
 import { join } from "node:path";
+import { ARTIFACTS_DIR } from "./artifacts-dir.ts";
 
 const APP_NAME = "Agetor";
 
 let entries;
 try {
-  entries = await readdir("artifacts");
+  entries = await readdir(ARTIFACTS_DIR);
 } catch {
   process.exit(0);
 }
@@ -26,8 +27,8 @@ for (const name of entries) {
   const m = name.match(re);
   if (!m) continue;
   const arch = m[1];
-  const from = join("artifacts", name);
-  const to = join("artifacts", `${APP_NAME}-${arch}.dmg`);
+  const from = join(ARTIFACTS_DIR, name);
+  const to = join(ARTIFACTS_DIR, `${APP_NAME}-${arch}.dmg`);
   if (from === to) continue;
   await rename(from, to);
   console.log(`[rename-dmg] ${name} → ${APP_NAME}-${arch}.dmg`);

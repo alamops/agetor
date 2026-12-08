@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,7 +59,7 @@ function runCount(dir: string, taskId: string): number {
   }
 }
 
-test("a handoff with a launch in flight freezes new work, waits for the launch, then parks (exit 76)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a handoff with a launch in flight freezes new work, waits for the launch, then parks (exit 76)", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-handoff-settle-"));
   const workdir = mkdtempSync(path.join(tmpdir(), "agetor-handoff-settle-wd-"));
   const env: Record<string, string | undefined> = {

@@ -5,7 +5,9 @@ node_modules
 out
 dist
 build
+build-win
 artifacts
+artifacts-win
 *.tgz
 
 # agetor runtime state (sqlite db, agent worktrees, logs)
