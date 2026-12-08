@@ -5,6 +5,9 @@ import { dataDir, pidFilePath, credsFilePath, resolveDbPath } from "./db-path.ts
 import { applyConnectionPragmas, SHORT_BUSY_TIMEOUT_MS } from "./db-core/connection.ts";
 import { buildDbModules } from "./db-core/modules.ts";
 import type { TaskDecorationDeps } from "./db-core/tasks.ts";
+import { findOp, runOp } from "./db-core/ops/index.ts";
+import { makeQueuedInputsApi } from "./db-core/ops/queued-inputs.ts";
+import { makeTrustApi } from "./db-core/ops/trust.ts";
 // Interactions live in-memory in `interactions.ts`. The import creates a
 // cycle: db.ts → interactions.ts → db.ts (for `tasks`). It is safe ONLY
 // because both modules access each other's exports exclusively from
@@ -95,6 +98,19 @@ export const listOpenCursorAsks = modules.cursorAsks.listOpenCursorAsks;
 export const remoteDevices = modules.remoteDevices;
 export const remoteAudit = modules.remoteAudit;
 export const remoteIdempotency = modules.remoteIdempotency;
+
+// The agent-host ops (docs/plans/agent-host-claude-sdk.md, 3.7), run
+// synchronously on this connection: each is one transaction, exactly as the
+// worker runs it for `db-async.ts`, whose `queuedInputs` and `trust` have the
+// same methods with Promise results.
+function runNamedOp(name: string, args: unknown[]): unknown {
+  const def = findOp(name);
+  if (!def) throw new Error(`db: unknown op ${name}`);
+  return runOp(def, { conn: db, modules }, args);
+}
+const callNamedOp = ((name: string, args: unknown[]) => runNamedOp(name, args)) as never;
+export const queuedInputs = makeQueuedInputsApi<"sync">(callNamedOp);
+export const trust = makeTrustApi<"sync">(callNamedOp);
 
 export const hiddenClaudeSessionIds = modules.hiddenSessionIds.hiddenClaudeSessionIds;
 export const hiddenOpencodeSessionIds = modules.hiddenSessionIds.hiddenOpencodeSessionIds;

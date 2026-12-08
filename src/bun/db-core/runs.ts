@@ -19,7 +19,21 @@ export type RunRow = {
   opencode_session_id: string | null;
   copilot_session_id: string | null;
   origin: string | null;
+  // Migration 100: the host process that serves the run, and whether the run
+  // waits for a folder-trust answer. Absent on a row read from a database that
+  // predates it only in tests that build the table by hand.
+  host_id?: string | null;
+  awaiting_trust?: number;
 };
+
+/** The agent-host columns of a run (migration 100). Optional on the shared `Run`
+ *  type until `src/shared/types.ts` carries them; `toRun` always sets both. */
+export interface RunHostFields {
+  /** The host process serving the run; null: no host owns it. */
+  hostId?: string | null;
+  /** True while the run waits for the user's answer to a folder-trust card. */
+  awaitingTrust?: boolean;
+}
 
 /** Every per-kind session-id column on `runs` — the closed whitelist
  *  `runs.sessionIdsForTask` interpolates into its SQL. */
@@ -157,7 +171,7 @@ export function resolveAnchoredMinId(args: {
   return anchorId;
 }
 
-export const toRun = (r: RunRow): Run => ({
+export const toRun = (r: RunRow): Run & RunHostFields => ({
   id: r.id,
   taskId: r.task_id,
   agent: r.agent as Run["agent"],
@@ -175,6 +189,8 @@ export const toRun = (r: RunRow): Run => ({
   opencodeSessionId: r.opencode_session_id,
   copilotSessionId: r.copilot_session_id,
   origin: (r.origin as Run["origin"]) ?? null,
+  hostId: r.host_id ?? null,
+  awaitingTrust: (r.awaiting_trust ?? 0) === 1,
 });
 
 /**
@@ -225,13 +241,34 @@ export function makeRuns(conn: Database) {
      *  only the continuation-run factory does) so `?? null` keeps a
      *  user-initiated run's row explicitly NULL rather than the JS `undefined`
      *  bun:sqlite would otherwise bind. */
-    insert(r: Run): Run {
+    insert(r: Run & RunHostFields): Run & RunHostFields {
+      const hostId = r.hostId ?? null;
+      const awaitingTrust = r.awaitingTrust === true;
       conn.run(
-        `INSERT INTO runs (id, task_id, agent, status, started_at, ended_at, exit_code, tmux_session, claude_session_id, codex_session_id, cursor_session_id, gemini_session_id, fx_session_id, antigravity_session_id, opencode_session_id, copilot_session_id, origin)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [r.id, r.taskId, r.agent, r.status, r.startedAt, r.endedAt, r.exitCode, r.tmuxSession, r.claudeSessionId, r.codexSessionId, r.cursorSessionId, r.geminiSessionId, r.fxSessionId ?? null, r.antigravitySessionId ?? null, r.opencodeSessionId ?? null, r.copilotSessionId ?? null, r.origin ?? null],
+        `INSERT INTO runs (id, task_id, agent, status, started_at, ended_at, exit_code, tmux_session, claude_session_id, codex_session_id, cursor_session_id, gemini_session_id, fx_session_id, antigravity_session_id, opencode_session_id, copilot_session_id, origin, host_id, awaiting_trust)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [r.id, r.taskId, r.agent, r.status, r.startedAt, r.endedAt, r.exitCode, r.tmuxSession, r.claudeSessionId, r.codexSessionId, r.cursorSessionId, r.geminiSessionId, r.fxSessionId ?? null, r.antigravitySessionId ?? null, r.opencodeSessionId ?? null, r.copilotSessionId ?? null, r.origin ?? null, hostId, awaitingTrust ? 1 : 0],
       );
-      return { ...r, origin: r.origin ?? null };
+      return { ...r, origin: r.origin ?? null, hostId, awaitingTrust };
+    },
+    /** Record (or clear, with null) the host process that serves a run. The
+     *  only writer of `runs.host_id` after the insert. A missing run changes
+     *  nothing; the return says whether a row was updated. */
+    setHostId(runId: string, hostId: string | null): boolean {
+      return conn.run(`UPDATE runs SET host_id = ? WHERE id = ?`, [hostId, runId]).changes > 0;
+    },
+    /** Mark a run as waiting (or no longer waiting) for the user's answer to a
+     *  folder-trust card. The only writer of `runs.awaiting_trust` after the
+     *  insert. Returns whether a row was updated. */
+    setAwaitingTrust(runId: string, awaiting: boolean): boolean {
+      return conn.run(`UPDATE runs SET awaiting_trust = ? WHERE id = ?`, [awaiting ? 1 : 0, runId]).changes > 0;
+    },
+    /** Every `running` run that a host serves (`host_id` set), oldest first:
+     *  what boot walks to reconnect to each host (section 3.3). */
+    listRunningWithHost(): Array<Run & RunHostFields> {
+      return conn.query<RunRow, []>(
+        `SELECT * FROM runs WHERE status = 'running' AND host_id IS NOT NULL ORDER BY started_at, rowid`,
+      ).all().map(toRun);
     },
     /**
      * The last run (any status) of every non-archived task that ever recorded
