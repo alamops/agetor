@@ -13,6 +13,8 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
@@ -37,13 +39,21 @@ internal static class Installer
         string metaPath = Path.Combine(here, ".installer", "Agetor-Setup.metadata.json");
         string inner = Path.Combine(here, ".installer", "Agetor-Setup-console.exe");
         string archive = Path.Combine(here, ".installer", "Agetor-Setup.tar.zst");
-        if (!File.Exists(metaPath) || !File.Exists(inner) || !File.Exists(archive))
+
+        // The single-file `Agetor.exe` embeds the inner extractor, archive and
+        // metadata. The zip's `Agetor-Setup.exe` wrapper has them beside it.
+        byte[] embeddedInner = ReadResource("InstallerInner");
+        byte[] embeddedArchive = ReadResource("InstallerArchive");
+        byte[] embeddedMeta = ReadResource("InstallerMetadata");
+        bool portable = embeddedInner != null && embeddedArchive != null;
+
+        if (!portable && (!File.Exists(metaPath) || !File.Exists(inner) || !File.Exists(archive)))
         {
             Fail("The installer is incomplete: missing .installer/Agetor-Setup-console.exe or the archive.");
             return;
         }
 
-        string json = File.ReadAllText(metaPath);
+        string json = embeddedMeta != null ? Encoding.UTF8.GetString(embeddedMeta) : File.ReadAllText(metaPath);
         string identifier = Match(json, "identifier");
         string channel = Match(json, "channel");
         if (identifier.Length == 0 || channel.Length == 0)
@@ -56,9 +66,20 @@ internal static class Installer
         try
         {
             Directory.CreateDirectory(Path.Combine(work, ".installer"));
-            File.Copy(inner, Path.Combine(work, "Agetor-Setup.exe"));
-            File.Copy(archive, Path.Combine(work, ".installer", "Agetor-Setup.tar.zst"));
-            File.Copy(metaPath, Path.Combine(work, ".installer", "Agetor-Setup.metadata.json"));
+            if (portable)
+            {
+                File.WriteAllBytes(Path.Combine(work, "Agetor-Setup.exe"), embeddedInner);
+                File.WriteAllBytes(Path.Combine(work, ".installer", "Agetor-Setup.tar.zst"), embeddedArchive);
+                File.WriteAllBytes(
+                    Path.Combine(work, ".installer", "Agetor-Setup.metadata.json"),
+                    embeddedMeta ?? Encoding.UTF8.GetBytes(json));
+            }
+            else
+            {
+                File.Copy(inner, Path.Combine(work, "Agetor-Setup.exe"));
+                File.Copy(archive, Path.Combine(work, ".installer", "Agetor-Setup.tar.zst"));
+                File.Copy(metaPath, Path.Combine(work, ".installer", "Agetor-Setup.metadata.json"));
+            }
 
             var start = new ProcessStartInfo(Path.Combine(work, "Agetor-Setup.exe"));
             start.WorkingDirectory = work;
@@ -101,10 +122,25 @@ internal static class Installer
             Fail("Agetor installed, but the launcher was not found at:\n" + launcher);
             return;
         }
+        // Test seam: lets CI verify the install without opening a window.
+        if (Environment.GetEnvironmentVariable("AGETOR_SETUP_NO_LAUNCH") == "1") return;
         var run = new ProcessStartInfo(launcher);
         run.WorkingDirectory = Path.GetDirectoryName(launcher);
         run.UseShellExecute = true;
         Process.Start(run);
+    }
+
+    private static byte[] ReadResource(string name)
+    {
+        using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+        {
+            if (stream == null) return null;
+            using (var memory = new MemoryStream())
+            {
+                stream.CopyTo(memory);
+                return memory.ToArray();
+            }
+        }
     }
 
     private static string Match(string json, string key)
@@ -125,3 +161,4 @@ internal static class Installer
         Environment.Exit(1);
     }
 }
+

@@ -34,9 +34,15 @@ if (!TARGET) {
   console.error(`[build:cli] no default target for host ${hostKey} — set AGETOR_CLI_TARGET explicitly.`);
   process.exit(1);
 }
-// Asset name mirrors the bun target, e.g. "agetor-arm64" (mac, unchanged —
-// existing release tooling hardcodes this name) or "agetor-linux-x64".
-const ASSET_STEM = TARGET === "bun-darwin-arm64" ? "agetor-arm64" : `agetor-${TARGET.replace(/^bun-/, "")}`;
+// Asset names mirror the bun target, e.g. "agetor-arm64" (mac, unchanged —
+// existing release tooling hardcodes this name) or "agetor-linux-x64". The
+// Windows CLI is "agetor-cli-windows-x64" so it can't be mistaken for the
+// desktop app (`Agetor.exe`, built by `build:win`).
+const ASSET_STEM = TARGET === "bun-darwin-arm64"
+  ? "agetor-arm64"
+  : TARGET === "bun-windows-x64"
+    ? "agetor-cli-windows-x64"
+    : `agetor-${TARGET.replace(/^bun-/, "")}`;
 const ASSET_NAME = TARGET === "bun-windows-x64" ? `${ASSET_STEM}.exe` : ASSET_STEM;
 const OUT = `${ARTIFACTS_DIR}/${ASSET_NAME}`;
 const IS_DARWIN = TARGET.startsWith("bun-darwin");

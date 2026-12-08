@@ -168,13 +168,14 @@ async function main() {
     update: files.find((f) => f === "stable-macos-arm64-update.json"),
   };
   const win = {
+    exe: files.find((f) => f === "Agetor.exe"),
     zip: files.find((f) => /^stable-win-x64-Agetor-Setup.*\.zip$/.test(f))
       ?? files.find((f) => f === "Agetor-win-x64.zip"),
     tar: files.find((f) => f === "stable-win-x64-Agetor.tar.zst"),
     update: files.find((f) => f === "stable-win-x64-update.json"),
   };
   const hasMac = !!(mac.dmg || mac.tar || mac.update);
-  const hasWin = !!(win.zip || win.tar || win.update);
+  const hasWin = !!(win.exe || win.zip || win.tar || win.update);
   if (!hasMac && !hasWin) fail(`no macOS or Windows bundle in ${artifactsDir}/ — run a build first.`);
   const missing: string[] = [];
   if (hasMac) {
@@ -183,6 +184,7 @@ async function main() {
     if (!mac.update) missing.push("macOS update.json");
   }
   if (hasWin) {
+    if (!win.exe) missing.push("Windows GUI app (Agetor.exe)");
     if (!win.zip) missing.push("Windows installer (.zip)");
     if (!win.tar) missing.push("Windows update bundle (Agetor.tar.zst)");
     if (!win.update) missing.push("Windows update.json");
@@ -197,8 +199,8 @@ async function main() {
     "agetor-arm64",
     "agetor-arm64.sha256",
     "install.sh",
-    "agetor-windows-x64.exe",
-    "agetor-windows-x64.exe.sha256",
+    "agetor-cli-windows-x64.exe",
+    "agetor-cli-windows-x64.exe.sha256",
     "core-worker.js",
     "core-worker.js.sha256",
     "install.ps1",
@@ -209,7 +211,7 @@ async function main() {
     );
   }
 
-  const platformAssets = [mac.dmg, mac.tar, mac.update, win.zip, win.tar, win.update].filter(
+  const platformAssets = [mac.dmg, mac.tar, mac.update, win.exe, win.zip, win.tar, win.update].filter(
     (n): n is string => !!n,
   );
   const toUpload = [...platformAssets, ...cliAssets].map((n) => join(artifactsDir, n));
@@ -250,6 +252,17 @@ async function main() {
   } else {
     console.log(`[upload-release] creating release ${TAG}`);
     release = await createRelease(TAG, notes);
+  }
+
+  // The old CLI asset name looked like the desktop app. Remove it when the
+  // renamed CLI is being published so users aren't offered a console binary
+  // where they expect the GUI.
+  if (hasWin) {
+    for (const asset of release.assets) {
+      if (asset.name === "agetor-windows-x64.exe" || asset.name === "agetor-windows-x64.exe.sha256") {
+        await deleteAsset(asset.id);
+      }
+    }
   }
 
   for (const f of toUpload) await uploadAsset(release, f);

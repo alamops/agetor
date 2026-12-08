@@ -20,9 +20,10 @@ import { mkdir, writeFile, readFile, copyFile, rm } from "node:fs/promises";
 import path from "node:path";
 
 if (process.platform === "win32") {
-  // Windows' WinRT-toast helper is bundled as text inside the Bun main bundle
-  // (src/bun/windows-notifier.ps1) and run with `powershell -EncodedCommand`;
-  // there is no `.ps1` file to vendor or sign. See notifier.ts.
+  // Windows' WinRT-toast helper is bundled as a TS string inside the Bun main
+  // bundle (src/bun/windows-notifier-script.ts) and run with
+  // `powershell -EncodedCommand`; there is no `.ps1` file to vendor or sign.
+  // See notifier.ts.
   console.log("[build-notifier] Windows notifier is inlined in the Bun bundle — nothing to vendor");
   process.exit(0);
 }

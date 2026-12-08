@@ -106,8 +106,31 @@ async function wrapWindowsInstaller(channel: string): Promise<void> {
 
   mkdirSync(ARTIFACTS_DIR, { recursive: true });
   copyFileSync(zipPath, nodePath.join(ARTIFACTS_DIR, `${channel}-win-x64-Agetor-Setup.zip`));
+
+  // Single-file GUI download: embed the inner extractor, archive and metadata
+  // into one WinExe. This is the primary Windows asset (`Agetor.exe`); running
+  // it installs and launches the app with no console and no adjacent files.
+  const portable = nodePath.join(buildDir, "Agetor.exe");
+  code = await run([
+    csc,
+    "/nologo",
+    "/target:winexe",
+    "/platform:x64",
+    "/optimize+",
+    `/win32icon:${icon}`,
+    `/out:${portable}`,
+    "/r:System.Windows.Forms.dll",
+    `/resource:${nodePath.resolve(innerExe)},InstallerInner`,
+    `/resource:${nodePath.resolve(archive)},InstallerArchive`,
+    `/resource:${nodePath.resolve(metadata)},InstallerMetadata`,
+    nodePath.resolve("scripts/windows-installer-gui.cs"),
+  ]);
+  if (code !== 0) process.exit(code);
+  copyFileSync(portable, nodePath.join(ARTIFACTS_DIR, "Agetor.exe"));
+
   rmSync(stage, { recursive: true, force: true });
   console.log(`[build:win] wrapped installer → ${zipPath}`);
+  console.log(`[build:win] single-file GUI → ${portable}`);
 }
 
 for (const step of [
