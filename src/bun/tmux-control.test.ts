@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,8 +26,8 @@ import {
 } from "./tmux-control.ts";
 import { parseAllSessionActivities } from "./claude-tmux.ts";
 
-describe("quoteTmuxArg & formatTmuxControlCommand", () => {
-  test("quotes tricky characters safely and rejects newlines / NUL", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("quoteTmuxArg & formatTmuxControlCommand", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("quotes tricky characters safely and rejects newlines / NUL", () => {
     expect(quoteTmuxArg("has-session")).toBe("has-session");
     expect(quoteTmuxArg("=agetor-1234")).toBe("=agetor-1234");
     expect(quoteTmuxArg("")).toBe('""');
@@ -38,7 +43,7 @@ describe("quoteTmuxArg & formatTmuxControlCommand", () => {
     expect(quoteTmuxArg("has\0nul")).toBeNull();
   });
 
-  test("rejects disallowed subcommands, command-chain separators, trailing escaped semicolons, and oversized lines", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rejects disallowed subcommands, command-chain separators, trailing escaped semicolons, and oversized lines", () => {
     expect(formatTmuxControlCommand([])).toBeNull();
     expect(formatTmuxControlCommand(["new-session", "-d", "-s", "x"])).toBeNull();
     expect(formatTmuxControlCommand(["load-buffer", "-b", "b1", "-"])).toBeNull();
@@ -55,8 +60,8 @@ describe("quoteTmuxArg & formatTmuxControlCommand", () => {
   });
 });
 
-describe("TmuxControlParser", () => {
-  test("parses chunked %begin/%end/%error, preserves flags, ignores fake %end inside body, and emits push events", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("TmuxControlParser", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("parses chunked %begin/%end/%error, preserves flags, ignores fake %end inside body, and emits push events", () => {
     const events: TmuxControlEvent[] = [];
     const parser = new TmuxControlParser((ev) => events.push(ev));
 
@@ -112,7 +117,7 @@ describe("TmuxControlParser", () => {
   });
 });
 
-describe("isControlModeEligible", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("isControlModeEligible", () => {
   const prevFlag = process.env.AGETOR_TMUX_CONTROL_MODE;
   const tmpDirs: string[] = [];
 
@@ -122,7 +127,7 @@ describe("isControlModeEligible", () => {
     for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true });
   });
 
-  test("rejects fake shebang scripts and non-tmux binaries, and honors env override", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rejects fake shebang scripts and non-tmux binaries, and honors env override", () => {
     delete process.env.AGETOR_TMUX_CONTROL_MODE;
     expect(isControlModeEligible("/bin/echo")).toBe(false);
 
@@ -139,7 +144,7 @@ describe("isControlModeEligible", () => {
     process.env.AGETOR_TMUX_CONTROL_MODE = "0";
     expect(isControlModeEligible(fakeTmux)).toBe(false);
   });
-  test("records backoff on failed handshake even after teardown clears activeConn, and notifyTmuxServerLive does not reset backoff", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("records backoff on failed handshake even after teardown clears activeConn, and notifyTmuxServerLive does not reset backoff", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-tmux-backoff-"));
     tmpDirs.push(dir);
     const badTmux = path.join(dir, "tmux");
@@ -179,8 +184,8 @@ describe("isControlModeEligible", () => {
   });
 });
 
-describe("parseAllSessionActivities filters internal control session", () => {
-  test("excludes _agetor-ctl from activity map", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseAllSessionActivities filters internal control session", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("excludes _agetor-ctl from activity map", () => {
     const out = `${CONTROL_SESSION_NAME}\t1:1700000100\nagetor-abc\t0:1700000200\n`;
     const map = parseAllSessionActivities(out);
     expect(map.has(CONTROL_SESSION_NAME)).toBe(false);
@@ -191,7 +196,7 @@ describe("parseAllSessionActivities filters internal control session", () => {
 // Real-tmux integration test on an isolated private socket (skipped if tmux is absent).
 const REAL_TMUX = Bun.which("tmux");
 
-describe("real tmux -C integration", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("real tmux -C integration", () => {
   const prevSock = process.env.AGETOR_TMUX_SOCKET;
   const prevBin = process.env.AGETOR_TMUX_BIN;
   const prevFlag = process.env.AGETOR_TMUX_CONTROL_MODE;
@@ -214,7 +219,7 @@ describe("real tmux -C integration", () => {
     else process.env.AGETOR_TMUX_CONTROL_MODE = prevFlag;
   });
 
-  test("executes commands over a single persistent -C pipe, tracks window_activity, pushes session-gone, and cleans up _agetor-ctl", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("executes commands over a single persistent -C pipe, tracks window_activity, pushes session-gone, and cleans up _agetor-ctl", async () => {
     if (!REAL_TMUX) return;
     // Verify we can actually connect to a tmux socket in this environment
     // (the macOS sandbox denies unix socket connect under /tmp/tmux-<uid>).

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS1: a core that dies mid-session and a new one that takes over the same data dir (docs/architecture/remote-gateway.md "Handoff"): the phone
 // re-handshakes on its own and resumes each task stream from its cursor with no duplicate events. `kill -9`, not a clean stop: nothing runs.
 import { Database } from "bun:sqlite";
@@ -6,7 +11,7 @@ import path from "node:path";
 import { connectDevice, coreOnRelay, startCore, until, type CoreHandle } from "./harness.ts";
 
 const cores: CoreHandle[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const c of cores.splice(0)) {
     for (const d of c.devices) d.phone.close();
     await c.stop();
@@ -30,8 +35,8 @@ function addEvents(core: CoreHandle, taskId: string, runId: string, from: number
   }
 }
 
-describe("handoff", () => {
-  test("kill -9 core A mid-session, start core B on the same data dir: the phone re-handshakes and resumes from its cursor with no duplicates", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("handoff", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("kill -9 core A mid-session, start core B on the same data dir: the phone re-handshakes and resumes from its cursor with no duplicates", async () => {
     const a = await startCore({ devices: [{ name: "Ana", level: "observe" }] });
     cores.push(a);
     const taskId = await makeTask(a);
@@ -66,7 +71,7 @@ describe("handoff", () => {
     expect(new Set(all).size).toBe(all.length);
   }, 120_000);
 
-  test("a phone that connects to the new core with a cursor from the old one gets a snapshot request, not garbage, when the cursor is ahead of the log", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a phone that connects to the new core with a cursor from the old one gets a snapshot request, not garbage, when the cursor is ahead of the log", async () => {
     const core = await startCore({ devices: [{ name: "Ana", level: "observe" }] });
     cores.push(core);
     const taskId = await makeTask(core);

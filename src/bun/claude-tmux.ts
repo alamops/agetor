@@ -5,11 +5,15 @@ import {
   readSync as fsReadSync,
   closeSync as fsCloseSync,
   statSync as fsStatSync,
+  unlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { open } from "node:fs/promises";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { IS_WINDOWS } from "./platform.ts";
+import { directWindowsArgv } from "./windows-command.ts";
 import { runs, tasks } from "./db-async.ts";
 import { effectiveClaudeConfigDir } from "./harness-discovery.ts";
 import { beginLagLabel } from "./event-loop-lag.ts";
@@ -665,6 +669,10 @@ export function pinClaudeConfigDir(
   const own = processEnv.CLAUDE_CONFIG_DIR;
   const { CLAUDE_CONFIG_DIR: _blank, ...rest } = env;
   if (nonBlankRootValue(own)) return { argv: [...argv], env: { ...rest, CLAUDE_CONFIG_DIR: own } };
+  // Windows has no `/usr/bin/env`; pass an explicit empty value, which the
+  // CLI treats as unset (all of agetor's own resolvers do too). The tmux
+  // server may otherwise hand the pane a stale config dir captured at boot.
+  if (IS_WINDOWS) return { argv: [...argv], env: { ...rest, CLAUDE_CONFIG_DIR: "" } };
   // `env` execs claude in place, so the pane's pid is still claude's.
   return { argv: ["/usr/bin/env", "-u", "CLAUDE_CONFIG_DIR", ...argv], env: rest };
 }
@@ -1738,10 +1746,25 @@ async function tmux(args: string[], opts: { stdinText?: string } = {}): Promise<
   // which case we fall through transparently to one-shot `coreSpawn`.
   const viaControl = await runViaTmuxControlClient(args, opts);
   if (viaControl !== null) return viaControl;
+  // psmux's `load-buffer -` prepends a UTF-8 BOM to stdin (it reads the pipe
+  // through a text layer), which would become part of the agent prompt. A
+  // buffer loaded from a file is byte-clean, so Windows writes the text to a
+  // short-lived file and passes that path instead. POSIX keeps the stdin path.
+  let spawnArgs = args;
+  let tempBufferPath: string | undefined;
+  if (IS_WINDOWS && opts.stdinText !== undefined && args[0] === "load-buffer") {
+    const dash = args.indexOf("-");
+    if (dash >= 0) {
+      tempBufferPath = path.join(tmpdir(), `agetor-tmux-buffer-${randomUUID()}.txt`);
+      writeFileSync(tempBufferPath, opts.stdinText, "utf8");
+      spawnArgs = [...args];
+      spawnArgs[dash] = tempBufferPath;
+    }
+  }
   try {
     const bin = resolveTmuxBin();
-    const proc = coreSpawn([bin, ...tmuxSocketArgs(), ...args], {
-      stdin: opts.stdinText !== undefined
+    const proc = coreSpawn([bin, ...tmuxSocketArgs(), ...spawnArgs], {
+      stdin: opts.stdinText !== undefined && tempBufferPath === undefined
         ? new TextEncoder().encode(opts.stdinText)
         : "ignore",
       stdout: "pipe",
@@ -1770,6 +1793,10 @@ async function tmux(args: string[], opts: { stdinText?: string } = {}): Promise<
     };
   } catch (e) {
     return { ok: false, stdout: "", stderr: (e as Error).message };
+  } finally {
+    if (tempBufferPath) {
+      try { unlinkSync(tempBufferPath); } catch { /* best-effort */ }
+    }
   }
 }
 
@@ -10174,7 +10201,10 @@ async function spawnClaudeViaTmuxInner(opts: ClaudeLaunchOptions): Promise<Spawn
   const fullEnv = launchCommand.env;
   const tmuxArgs: string[] = ["new-session", "-d", "-s", sessionName, "-c", opts.cwd];
   for (const [k, v] of Object.entries(fullEnv)) tmuxArgs.push("-e", `${k}=${v}`);
-  tmuxArgs.push("--", ...launchCommand.argv);
+  // Windows: run the executable behind an npm `.cmd` shim (see
+  // windows-command.ts), so a path with spaces is not mis-quoted by psmux and
+  // an argument never goes through cmd.exe parsing.
+  tmuxArgs.push("--", ...directWindowsArgv(launchCommand.argv));
 
   // Must run before the `new-session` below (the first tmux command that
   // can auto-start the server on this socket) — a server that boots

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // S4, the production wiring: a task's `agent` is a harness id, and every live read the phone side makes resolves it to its KIND before the
 // kind-keyed rules run. The router's task lookup (autonomy, the unlock window), the terminal's task lookup and the content behind a terminal
 // challenge all go through the real task store here; harness-kind.test.ts covers the resolver itself.
@@ -22,14 +27,14 @@ const SECOND_CLAUDE = "claude-live-second";
 const SECOND_CURSOR = "cursor-live-second";
 let restoreHarnesses: () => void = () => undefined;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const dbm = await import("../db.ts");
   const { snapshotHarnessState } = await import("../test-harness-state.ts");
   restoreHarnesses = snapshotHarnessState();
   dbm.harnesses.insert({ id: SECOND_CLAUDE, kind: "claude-code", label: "Claude (second account)" });
   dbm.harnesses.insert({ id: SECOND_CURSOR, kind: "cursor", label: "Cursor (second account)" });
 });
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   restoreHarnesses();
   for (const k of ENV_KEYS) {
     if (savedEnv[k] === undefined) delete process.env[k];
@@ -50,8 +55,8 @@ async function taskOn(harnessId: string, mode: string | null = null): Promise<st
   return created.task.id;
 }
 
-describe("the live reads resolve a second account to its kind", () => {
-  test("the router's task lookup: a second Claude account in Plan mode reads as claude-code, so content sent into it asks first", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the live reads resolve a second account to its kind", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the router's task lookup: a second Claude account in Plan mode reads as claude-code, so content sent into it asks first", async () => {
     const { createLiveLookups } = await import("./router.ts");
     const { runsWithoutAsking } = await import("./autonomy.ts");
     const lookups = createLiveLookups();
@@ -65,7 +70,7 @@ describe("the live reads resolve a second account to its kind", () => {
     expect(await lookups.task("no-such-task")).toBeNull();
   });
 
-  test("the terminal's task lookup answers the kind, and nothing for an unknown task", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the terminal's task lookup answers the kind, and nothing for an unknown task", async () => {
     const { createLiveTerminalDeps } = await import("./terminal.ts");
     const deps = createLiveTerminalDeps();
     expect(await deps.task(await taskOn(SECOND_CLAUDE))).toEqual({ agent: "claude-code" });
@@ -73,7 +78,7 @@ describe("the live reads resolve a second account to its kind", () => {
     expect(await deps.task("no-such-task")).toBeNull();
   });
 
-  test("the content behind a terminal challenge: a second Claude account's own session is offered; a Cursor account (no tmux) and another task's session are not", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the content behind a terminal challenge: a second Claude account's own session is offered; a Cursor account (no tmux) and another task's session are not", async () => {
     const { createLiveContentSources } = await import("./content-hash.ts");
     const { sessionNameFor } = await import("../claude-tmux.ts");
     const sources = createLiveContentSources();

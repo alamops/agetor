@@ -7,6 +7,7 @@
  */
 import { mkdirSync } from "node:fs";
 import { buildFlagDefines } from "../src/shared/build-flags.ts";
+import { ARTIFACTS_DIR } from "./artifacts-dir.ts";
 
 /**
  * Target resolution: `AGETOR_CLI_TARGET` (a bun `--target` value, e.g.
@@ -21,18 +22,35 @@ const HOST_TARGETS: Record<string, string> = {
   "darwin-x64": "bun-darwin-x64",
   "linux-x64": "bun-linux-x64",
   "linux-arm64": "bun-linux-arm64",
+  "win32-x64": "bun-windows-x64",
 };
 const hostKey = `${process.platform}-${process.arch}`;
-const TARGET = process.env.AGETOR_CLI_TARGET ?? HOST_TARGETS[hostKey];
+// `--target=<bun-target>` is the cross-build seam (e.g. from macOS:
+// `--target=bun-windows-x64`, wired as `bun run build:cli:win`). Bun compiles
+// every target from every host.
+const targetFlag = process.argv.find((a) => a.startsWith("--target="))?.slice("--target=".length);
+const TARGET = targetFlag ?? process.env.AGETOR_CLI_TARGET ?? HOST_TARGETS[hostKey];
 if (!TARGET) {
   console.error(`[build:cli] no default target for host ${hostKey} — set AGETOR_CLI_TARGET explicitly.`);
   process.exit(1);
 }
-// Asset name mirrors the bun target, e.g. "agetor-arm64" (mac, unchanged —
-// existing release tooling hardcodes this name) or "agetor-linux-x64".
-const ASSET_NAME = TARGET === "bun-darwin-arm64" ? "agetor-arm64" : `agetor-${TARGET.replace(/^bun-/, "")}`;
-const OUT = `artifacts/${ASSET_NAME}`;
+// Asset names mirror the bun target, e.g. "agetor-arm64" (mac, unchanged —
+// existing release tooling hardcodes this name) or "agetor-linux-x64". The
+// Windows CLI is "agetor-cli-windows-x64" so it can't be mistaken for the
+// desktop app (`Agetor.exe`, built by `build:win`).
+const ASSET_STEM = TARGET === "bun-darwin-arm64"
+  ? "agetor-arm64"
+  : TARGET === "bun-windows-x64"
+    ? "agetor-cli-windows-x64"
+    : `agetor-${TARGET.replace(/^bun-/, "")}`;
+const ASSET_NAME = TARGET === "bun-windows-x64" ? `${ASSET_STEM}.exe` : ASSET_STEM;
+const OUT = `${ARTIFACTS_DIR}/${ASSET_NAME}`;
 const IS_DARWIN = TARGET.startsWith("bun-darwin");
+const IS_WINDOWS = TARGET.startsWith("bun-windows");
+// A shipped CLI is a release artifact: compile out the test seams (and the
+// Companion rollout) exactly like the app build does. A caller can still set 0
+// explicitly for a debug build.
+process.env.AGETOR_RELEASE_BUILD ??= "1";
 
 async function run(cmd: string[], opts: { allowFail?: boolean } = {}): Promise<number> {
   console.log(`$ ${cmd.join(" ")}`);
@@ -98,7 +116,21 @@ async function notarize(): Promise<void> {
   console.log("[build:cli] notarization accepted.");
 }
 
-mkdirSync("artifacts", { recursive: true });
+mkdirSync(ARTIFACTS_DIR, { recursive: true });
+
+// The standalone binary can't embed the Worker file (Bun's `new Worker` needs a
+// real path). Refresh the daemon bundle first so its BUILD_ID matches this
+// compile, then ship `core-worker.js` beside the exe and checksum it. This
+// applies to every standalone target, not just Windows: the CLI's hidden
+// `__daemon` boots in-process and starts the same worker.
+console.log("[build:cli] refreshing the daemon bundle…");
+await run(["bun", "scripts/build-daemon-bundle.ts"]);
+console.log("[build:cli] staging core-worker.js…");
+const workerBytes = await Bun.file("vendor/daemon/core-worker.js").arrayBuffer();
+await Bun.write(`${ARTIFACTS_DIR}/core-worker.js`, workerBytes);
+const workerHasher = new Bun.CryptoHasher("sha256");
+workerHasher.update(workerBytes);
+await Bun.write(`${ARTIFACTS_DIR}/core-worker.js.sha256`, `${workerHasher.digest("hex")}  core-worker.js\n`);
 
 console.log(`[build:cli] compiling standalone binary (${TARGET})…`);
 await run([
@@ -137,18 +169,23 @@ if (devId && IS_DARWIN) {
 }
 
 console.log("[build:cli] writing SHA256…");
-const sha = Bun.spawn(["shasum", "-a", "256", OUT], { stdout: "pipe" });
-const shaText = await new Response(sha.stdout).text();
-await sha.exited;
-// Normalize the path in the checksum file to just the basename so `shasum -c`
-// works from the download dir.
-const digest = shaText.trim().split(/\s+/)[0] ?? "";
+// `shasum` is macOS/Linux-only; Bun's own hasher works on every host and
+// produces the same digest text.
+const hasher = new Bun.CryptoHasher("sha256");
+hasher.update(await Bun.file(OUT).arrayBuffer());
+const digest = hasher.digest("hex");
 await Bun.write(`${OUT}.sha256`, `${digest}  ${ASSET_NAME}\n`);
 
 // Stage the installer next to the binary so the release uploader ships it as a
-// stable asset: …/releases/latest/download/install.sh
-console.log("[build:cli] staging install.sh…");
-await Bun.write("artifacts/install.sh", Bun.file("scripts/install.sh"));
+// stable asset: …/releases/latest/download/install.sh (or install.ps1).
+if (!IS_WINDOWS) {
+  console.log("[build:cli] staging install.sh…");
+  await Bun.write(`${ARTIFACTS_DIR}/install.sh`, Bun.file("scripts/install.sh"));
+}
+if (IS_WINDOWS) {
+  console.log("[build:cli] staging install.ps1…");
+  await Bun.write(`${ARTIFACTS_DIR}/install.ps1`, Bun.file("scripts/install.ps1"));
+}
 
 console.log(`[build:cli] done → ${OUT}`);
 console.log(`[build:cli] sha256 ${digest}`);

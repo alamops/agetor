@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, afterEach, afterAll } from "bun:test";
 import { mkdtempSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,7 +14,7 @@ import { randomUUID } from "node:crypto";
 // (an empty `.catch(() => {})` would hide it).
 const backgroundErrors: unknown[] = [];
 const noteBackgroundError = (e: unknown): void => { backgroundErrors.push(e); };
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   expect(backgroundErrors.splice(0)).toEqual([]);
 });
 
@@ -38,7 +43,7 @@ import type { ContinuationTrigger } from "../shared/types.ts";
 // block `bun test`'s process exit rather than just failing an assertion.
 // Restored in `afterAll` so it can't leak into a sibling test file.
 const prevWatchdogMs = setContinuationWatchdogMs(50);
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   setContinuationWatchdogMs(prevWatchdogMs);
 });
 
@@ -149,7 +154,7 @@ function clearArmedWatchdog(state: ReturnType<typeof __forTest.installSession>):
 
 // ─── tests ──────────────────────────────────────────────────────────────
 
-test("a genuinely-new assistant content line after a resolved turn adopts a continuation exactly once, onAdopted before the first chunk", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a genuinely-new assistant content line after a resolved turn adopts a continuation exactly once, onAdopted before the first chunk", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -197,7 +202,7 @@ test("a genuinely-new assistant content line after a resolved turn adopts a cont
   }
 });
 
-test("the adopted continuation resolves via the normal end_turn path", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the adopted continuation resolves via the normal end_turn path", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -233,7 +238,7 @@ test("the adopted continuation resolves via the normal end_turn path", async () 
   }
 });
 
-test("replayed (deduped) lines do not trigger the factory even when they'd otherwise qualify as new content", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("replayed (deduped) lines do not trigger the factory even when they'd otherwise qualify as new content", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -264,7 +269,7 @@ test("replayed (deduped) lines do not trigger the factory even when they'd other
   }
 });
 
-test("a /effort local-command's <command-name> line and its <local-command-stdout> twin do NOT adopt a continuation, even with an empty turnQueue and a factory installed — both chunks still reach lastChunk", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a /effort local-command's <command-name> line and its <local-command-stdout> twin do NOT adopt a continuation, even with an empty turnQueue and a factory installed — both chunks still reach lastChunk", async () => {
   // wave-5 regression pin: isContinuationContentEvent excludes BOTH
   // local-command twins (parseLocalCommandLine / isLocalCommandStdoutEvent),
   // specifically so the orchestrator's dropdown mirror (sendSlashCommand,
@@ -341,7 +346,7 @@ test("a /effort local-command's <command-name> line and its <local-command-stdou
 // Adoption on a notification also arms `CONTINUATION_WATCHDOG_MS` — see the
 // watchdog section further below.
 
-test("a provably-new task-notification line with no turn in flight adopts a continuation, arms the watchdog, and routes both the breadcrumb and subsequent content through the adopted slot", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a provably-new task-notification line with no turn in flight adopts a continuation, arms the watchdog, and routes both the breadcrumb and subsequent content through the adopted slot", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -392,7 +397,7 @@ test("a provably-new task-notification line with no turn in flight adopts a cont
   }
 });
 
-test("a queue-operation breadcrumb — the other task-notification shape — also adopts a continuation with a watchdog armed, exactly like the user/origin shape", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a queue-operation breadcrumb — the other task-notification shape — also adopts a continuation with a watchdog armed, exactly like the user/origin shape", async () => {
   // `taskNotificationContent` treats `queue-operation`/`enqueue` and
   // `user`/`origin.kind=task-notification` as the SAME signal (see its
   // doc comment: "one of the two shapes claude uses to report a background
@@ -437,7 +442,7 @@ test("a queue-operation breadcrumb — the other task-notification shape — als
   }
 });
 
-test("a task-notification line whose uuid was already seen (reattach replay) does not trigger the factory", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a task-notification line whose uuid was already seen (reattach replay) does not trigger the factory", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -468,7 +473,7 @@ test("a task-notification line whose uuid was already seen (reattach replay) doe
   }
 });
 
-test("a second task-notification line while the watchdog is already armed resets it (same slot, fresh timer) instead of re-adopting", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a second task-notification line while the watchdog is already armed resets it (same slot, fresh timer) instead of re-adopting", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -508,7 +513,7 @@ test("a second task-notification line while the watchdog is already armed resets
 
 // ─── continuation watchdog: fire + stale-fire guards ───────────────────────
 
-test("the continuation watchdog firing settles the adopted turn as succeeded, emitting the settle-status chunk through the normal end-turn path", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the continuation watchdog firing settles the adopted turn as succeeded, emitting the settle-status chunk through the normal end-turn path", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -549,7 +554,7 @@ test("the continuation watchdog firing settles the adopted turn as succeeded, em
   }
 });
 
-test("firing the watchdog again after it already settled the turn is a clean no-op (no double resolution)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("firing the watchdog again after it already settled the turn is a clean no-op (no double resolution)", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -583,7 +588,7 @@ test("firing the watchdog again after it already settled the turn is a clean no-
   }
 });
 
-test("firing a watchdog whose armed slot is no longer the active turn is a no-op that leaves the new turn untouched", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("firing a watchdog whose armed slot is no longer the active turn is a no-op that leaves the new turn untouched", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -656,7 +661,7 @@ test("firing a watchdog whose armed slot is no longer the active turn is a no-op
 // today — flagged in this file's owning task's summary as a gap for a
 // follow-up in orchestrator-continuation.test.ts (out of this file's
 // boundary).
-test("notification-triggered adoption (onAdopted, settle handler) runs synchronously ahead of the OLD run's done-promise microtask", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("notification-triggered adoption (onAdopted, settle handler) runs synchronously ahead of the OLD run's done-promise microtask", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -712,7 +717,7 @@ test("notification-triggered adoption (onAdopted, settle handler) runs synchrono
   }
 });
 
-test("a task-notification breadcrumb immediately followed by genuine content in the same batch: adoption happens on the breadcrumb, the content line does not re-adopt", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a task-notification breadcrumb immediately followed by genuine content in the same batch: adoption happens on the breadcrumb, the content line does not re-adopt", async () => {
   // Previously (pre adopt-on-notification) this scenario adopted on the
   // content line, since the breadcrumb alone wasn't eligible. Now the
   // breadcrumb itself adopts — this test pins down that a content line
@@ -753,7 +758,7 @@ test("a task-notification breadcrumb immediately followed by genuine content in 
   }
 });
 
-test("factory returning null falls back to legacy lastChunk routing — no throw, chunks still delivered", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("factory returning null falls back to legacy lastChunk routing — no throw, chunks still delivered", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -793,7 +798,7 @@ test("factory returning null falls back to legacy lastChunk routing — no throw
 // synthetic state: `markSettledById` keys on agentId alone with no taskId
 // scoping, so firing it from a rebuild would settle a REAL subagent row.
 
-test("dispatchLine's background-task settle block is skipped for the synthetic __rebuild__ state", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine's background-task settle block is skipped for the synthetic __rebuild__ state", () => {
   const { jsonlPath } = freshSession();
   const rebuildState = __forTest.installSession("__rebuild__", jsonlPath);
   const calls: Array<{ taskId: string; agentId: string }> = [];
@@ -809,7 +814,7 @@ test("dispatchLine's background-task settle block is skipped for the synthetic _
   }
 });
 
-test("dispatchLine's background-task settle block still fires for a normal (non-rebuild) session state", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine's background-task settle block still fires for a normal (non-rebuild) session state", () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   const calls: Array<{ taskId: string; agentId: string }> = [];
@@ -837,7 +842,7 @@ test("dispatchLine's background-task settle block still fires for a normal (non-
 // `syntheticNotificationUuid` closes the hole by deriving a deterministic
 // key from the notification's own content.
 
-test("a replayed queue-operation notification line (uuid: null) adopts a continuation exactly once, not twice", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a replayed queue-operation notification line (uuid: null) adopts a continuation exactly once, not twice", () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -875,7 +880,7 @@ test("a replayed queue-operation notification line (uuid: null) adopts a continu
   }
 });
 
-test("reattach-style: pre-seeding seenLineUuids with a queue-operation line's synthetic uuid suppresses adoption but the settle signal still fires", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reattach-style: pre-seeding seenLineUuids with a queue-operation line's synthetic uuid suppresses adoption but the settle signal still fires", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -914,7 +919,7 @@ test("reattach-style: pre-seeding seenLineUuids with a queue-operation line's sy
   }
 });
 
-test("the status breadcrumb for a uuid-less queue-operation notification carries the synthetic uuid as its lineUuid", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the status breadcrumb for a uuid-less queue-operation notification carries the synthetic uuid as its lineUuid", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -937,7 +942,7 @@ test("the status breadcrumb for a uuid-less queue-operation notification carries
   }
 });
 
-test("with no factory installed at all, behavior is identical to pre-change: no calls, routes via lastChunk", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("with no factory installed at all, behavior is identical to pre-change: no calls, routes via lastChunk", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -981,7 +986,7 @@ function countingFactory(cont: ReturnType<typeof recorder>) {
   return { calls, factory };
 }
 
-test("a compaction-summary user line (isCompactSummary + isVisibleInTranscriptOnly, ~2 KB) does NOT adopt, and reaches lastChunk as compaction_summary, never user", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a compaction-summary user line (isCompactSummary + isVisibleInTranscriptOnly, ~2 KB) does NOT adopt, and reaches lastChunk as compaction_summary, never user", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -1020,7 +1025,7 @@ test("a compaction-summary user line (isCompactSummary + isVisibleInTranscriptOn
   }
 });
 
-test("a user line with only isVisibleInTranscriptOnly does NOT adopt but still reaches lastChunk as a user chunk", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a user line with only isVisibleInTranscriptOnly does NOT adopt but still reaches lastChunk as a user chunk", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -1050,7 +1055,7 @@ test("a user line with only isVisibleInTranscriptOnly does NOT adopt but still r
   }
 });
 
-test("compact_boundary and the informational compaction notice with no turn open do NOT adopt; both reach lastChunk as status lines", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("compact_boundary and the informational compaction notice with no turn open do NOT adopt; both reach lastChunk as status lines", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -1091,7 +1096,7 @@ test("compact_boundary and the informational compaction notice with no turn open
   }
 });
 
-test("a plain terminal-typed user line adopts a continuation with trigger \"user\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a plain terminal-typed user line adopts a continuation with trigger \"user\"", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -1139,7 +1144,7 @@ async function triggerForUserContent(content: unknown, uuid: string) {
   }
 }
 
-test("a tool_result-only user line adopts with trigger \"assistant\", never \"user\" (claude's own plumbing, not a turn typed in the terminal)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a tool_result-only user line adopts with trigger \"assistant\", never \"user\" (claude's own plumbing, not a turn typed in the terminal)", async () => {
   const { taskId, calls } = await triggerForUserContent(
     [{ type: "tool_result", tool_use_id: "toolu_synthetic", content: "exit code 0\nsynthetic output" }],
     "uuid-tool-result",
@@ -1147,7 +1152,7 @@ test("a tool_result-only user line adopts with trigger \"assistant\", never \"us
   expect(calls).toEqual([{ taskId, trigger: "assistant" }]);
 });
 
-test("a tool_result whose content is an array of text blocks still adopts with trigger \"assistant\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a tool_result whose content is an array of text blocks still adopts with trigger \"assistant\"", async () => {
   const { taskId, calls } = await triggerForUserContent(
     [{ type: "tool_result", tool_use_id: "toolu_synthetic", content: [{ type: "text", text: "synthetic result text" }] }],
     "uuid-tool-result-array",
@@ -1155,7 +1160,7 @@ test("a tool_result whose content is an array of text blocks still adopts with t
   expect(calls).toEqual([{ taskId, trigger: "assistant" }]);
 });
 
-test("an interrupt-marker user line ('[Request interrupted by user]') adopts with trigger \"assistant\", in both string and text-block shapes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an interrupt-marker user line ('[Request interrupted by user]') adopts with trigger \"assistant\", in both string and text-block shapes", async () => {
   const asString = await triggerForUserContent("[Request interrupted by user]", "uuid-interrupt-string");
   expect(asString.calls).toEqual([{ taskId: asString.taskId, trigger: "assistant" }]);
   const asBlock = await triggerForUserContent(
@@ -1165,12 +1170,12 @@ test("an interrupt-marker user line ('[Request interrupted by user]') adopts wit
   expect(asBlock.calls).toEqual([{ taskId: asBlock.taskId, trigger: "assistant" }]);
 });
 
-test("a whitespace-only string user line adopts with trigger \"assistant\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a whitespace-only string user line adopts with trigger \"assistant\"", async () => {
   const { taskId, calls } = await triggerForUserContent("   \n  ", "uuid-blank");
   expect(calls).toEqual([{ taskId, trigger: "assistant" }]);
 });
 
-test("a user line with a human text block (array content) adopts with trigger \"user\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a user line with a human text block (array content) adopts with trigger \"user\"", async () => {
   const { taskId, calls } = await triggerForUserContent(
     [{ type: "text", text: "typed in the terminal as a text block" }],
     "uuid-text-block",
@@ -1178,7 +1183,7 @@ test("a user line with a human text block (array content) adopts with trigger \"
   expect(calls).toEqual([{ taskId, trigger: "user" }]);
 });
 
-test("a user line mixing a tool_result with a human text block adopts with trigger \"user\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a user line mixing a tool_result with a human text block adopts with trigger \"user\"", async () => {
   const { taskId, calls } = await triggerForUserContent(
     [
       { type: "tool_result", tool_use_id: "toolu_synthetic", content: "synthetic output" },
@@ -1189,7 +1194,7 @@ test("a user line mixing a tool_result with a human text block adopts with trigg
   expect(calls).toEqual([{ taskId, trigger: "user" }]);
 });
 
-test("a user line carrying only a pasted image block adopts with trigger \"user\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a user line carrying only a pasted image block adopts with trigger \"user\"", async () => {
   const { taskId, calls } = await triggerForUserContent(
     [{ type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } }],
     "uuid-image",
@@ -1197,7 +1202,7 @@ test("a user line carrying only a pasted image block adopts with trigger \"user\
   expect(calls).toEqual([{ taskId, trigger: "user" }]);
 });
 
-test("an assistant line adopts a continuation with trigger \"assistant\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an assistant line adopts a continuation with trigger \"assistant\"", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -1217,7 +1222,7 @@ test("an assistant line adopts a continuation with trigger \"assistant\"", async
   }
 });
 
-test("a task-notification line adopts a continuation with trigger \"notification\"", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a task-notification line adopts a continuation with trigger \"notification\"", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -1247,7 +1252,7 @@ test("a task-notification line adopts a continuation with trigger \"notification
 // and a follow-up's fold-vs-mint decision see the file's truth), without ever
 // firing a staged end_turn and without re-entering a dispatch loop.
 
-test("drainSessionJsonl: a task-notification line on disk but not yet tailed is adopted by the drain, which returns true", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("drainSessionJsonl: a task-notification line on disk but not yet tailed is adopted by the drain, which returns true", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -1282,11 +1287,11 @@ test("drainSessionJsonl: a task-notification line on disk but not yet tailed is 
   }
 });
 
-test("drainSessionJsonl: no live session for the task is a no-op returning false", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("drainSessionJsonl: no live session for the task is a no-op returning false", () => {
   expect(drainSessionJsonl(randomUUID())).toBe(false);
 });
 
-test("drainSessionJsonl never fires a staged pendingEndTurn on an in-flight slot; flushSync still does", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("drainSessionJsonl never fires a staged pendingEndTurn on an in-flight slot; flushSync still does", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -1314,7 +1319,7 @@ test("drainSessionJsonl never fires a staged pendingEndTurn on an in-flight slot
   }
 });
 
-test("drainSessionJsonl called from inside dispatch (via the background-task-settled hook) is a no-op: no double dispatch, no out-of-order dispatch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("drainSessionJsonl called from inside dispatch (via the background-task-settled hook) is a no-op: no double dispatch, no out-of-order dispatch", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -1360,7 +1365,7 @@ test("drainSessionJsonl called from inside dispatch (via the background-task-set
   }
 });
 
-test("an async flush awaiting its read drops its batch after an intervening drain: each line is dispatched exactly once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an async flush awaiting its read drops its batch after an intervening drain: each line is dispatched exactly once", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   try {
@@ -1385,7 +1390,7 @@ test("an async flush awaiting its read drops its batch after an intervening drai
   }
 });
 
-test("sessionHasTurn truth table: false with no session or idle; true for an in-flight slot, a queued slot, a pending reattach listener, or an armed continuation watchdog", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sessionHasTurn truth table: false with no session or idle; true for an in-flight slot, a queued slot, a pending reattach listener, or an armed continuation watchdog", async () => {
   // No session at all.
   expect(sessionHasTurn(randomUUID())).toBe(false);
 
@@ -1436,7 +1441,7 @@ test("sessionHasTurn truth table: false with no session or idle; true for an in-
   }
 });
 
-test("setBeforeSendTurnFlush fires exactly once, with the task id, right before sendTurn's flushSync, and returns the previous hook", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("setBeforeSendTurnFlush fires exactly once, with the task id, right before sendTurn's flushSync, and returns the previous hook", async () => {
   const prevBin = process.env.AGETOR_TMUX_BIN;
   // A tmux that always succeeds: this test is about call order, not pasting.
   process.env.AGETOR_TMUX_BIN = "/usr/bin/true";

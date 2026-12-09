@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,13 +19,13 @@ process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
 process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // Importing the orchestrator installs the continuation-run factory the
   // fake driver's `openContinuationRun` relies on.
   await import("./orchestrator.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { tasks } = await import("./db.ts");
   const { deleteTask } = await import("./orchestrator.ts");
   for (const t of tasks.list()) await deleteTask(t.id).catch(() => {});
@@ -38,7 +43,7 @@ async function waitFor<T>(fn: () => T | null | undefined, timeoutMs = 6000, inte
   }
 }
 
-test("continue-overlap: A has no handoff, B (handoff) is displaced by C (no handoff), B ends first, task.runId is C", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("continue-overlap: A has no handoff, B (handoff) is displaced by C (no handoff), B ends first, task.runId is C", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
   const { FAKE_CLAUDE_HANDOFF_PROMPT_MARKER, FAKE_OVERLAP_B_MS, FAKE_OVERLAP_C_MS } = await import("./agents.ts");

@@ -20,6 +20,8 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { buildTaskDeepLink } from "./deep-link.ts";
+import { IS_WINDOWS } from "./platform.ts";
+import { WINDOWS_NOTIFIER_SCRIPT } from "./windows-notifier-script.ts";
 import { launchedBy } from "./daemon-mode.ts";
 import {
   notificationUrgency,
@@ -39,6 +41,7 @@ import {
  */
 function bundledNotifierExe(): string {
   const bin = path.join(path.dirname(process.execPath), "..", "Resources", "app", "bin");
+  if (IS_WINDOWS) return path.join(bin, "notifier.ps1");
   return path.join(bin, "AgetorNotifier.app", "Contents", "MacOS", "notifier");
 }
 
@@ -48,6 +51,9 @@ function bundledNotifierExe(): string {
  * inside the repo (src/bun/ -> repo root -> vendor/notifier/...).
  */
 function devNotifierExe(): string {
+  if (IS_WINDOWS) {
+    return path.join(import.meta.dir, "..", "..", "vendor", "notifier", "notifier.ps1");
+  }
   return path.join(
     import.meta.dir, "..", "..",
     "vendor", "notifier", "AgetorNotifier.app", "Contents", "MacOS", "notifier",
@@ -73,12 +79,23 @@ function devNotifierExe(): string {
  * denied notification permission) as "post a plain Utils.showNotification
  * instead" (see task-notifier.ts).
  */
+/**
+ * Windows' notifier is a PowerShell script bundled inside the Bun main bundle
+ * as text (no `.ps1` file on disk: a packaged `.ps1` under `Resources/app/bin`
+ * is a common antivirus false positive target, and Windows can block creating
+ * it). `resolveNotifier` returns this sentinel; `notifierArgv` turns it into a
+ * `powershell.exe -EncodedCommand` invocation with the script and its args
+ * embedded, so there is no file and no cmd.exe quoting surface.
+ */
+export const WINDOWS_INLINE_NOTIFIER = "agetor-inline-notifier";
+
 export function resolveNotifier(
   opts: { env?: NodeJS.ProcessEnv; exists?: (p: string) => boolean; installedApp?: () => string | null } = {},
 ): string | null {
   const env = opts.env ?? process.env;
   const override = env.AGETOR_NOTIFIER_BIN;
   if (override) return override;
+  if (IS_WINDOWS) return WINDOWS_INLINE_NOTIFIER;
 
   const exists = opts.exists ?? existsSync;
   for (const candidate of [bundledNotifierExe(), devNotifierExe()]) {
@@ -149,6 +166,38 @@ export interface NotifierOptions {
  * helper requires `--message` (empty allowed). Identity/icon come from the
  * helper's own signed bundle ("Agetor"), so there is no `--sender`.
  */
+/**
+ * The full argv for a helper call. The macOS helper is a bare Mach-O; the
+ * Windows helper is a PowerShell script (no compiler/build toolchain needed),
+ * so it runs under `powershell.exe -File`. Other platforms return the binary
+ * plus args unchanged.
+ */
+export function notifierArgv(bin: string, args: readonly string[]): string[] {
+  if (IS_WINDOWS) {
+    const powershell = path.join(
+      process.env.SystemRoot ?? "C:\\Windows",
+      "System32", "WindowsPowerShell", "v1.0", "powershell.exe",
+    );
+    if (bin === WINDOWS_INLINE_NOTIFIER) {
+      // PowerShell single-quoted strings only need `'` doubled; every arg is
+      // data, never expression text.
+      const argsLiteral = args.map((a) => `'${a.replace(/'/g, "''")}'`).join(",");
+      const scriptB64 = Buffer.from(WINDOWS_NOTIFIER_SCRIPT, "utf8").toString("base64");
+      const command =
+        `$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${scriptB64}'));`
+        + `$a=@(${argsLiteral});& ([ScriptBlock]::Create($s)) @a`;
+      return [
+        powershell, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64"),
+      ];
+    }
+    if (/\.ps1$/i.test(bin)) {
+      return [powershell, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", bin, ...args];
+    }
+  }
+  return [bin, ...args];
+}
+
 export function buildNotifierArgs(o: NotifierOptions): string[] {
   const args: string[] = ["--title", o.title, "--message", o.body ?? ""];
 

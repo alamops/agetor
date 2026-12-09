@@ -1,6 +1,7 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import path from "node:path";
 import { coreSpawn, coreSpawnSync } from "./core-spawn.ts";
+import { IS_WINDOWS } from "./platform.ts";
 import {
   registerTmuxServerLiveHook,
   registerTmuxSourceChangeHook,
@@ -860,6 +861,10 @@ export async function runViaTmuxControlClient(
   args: readonly string[],
   opts: TmuxControlRunOptions = {},
 ): Promise<TmuxControlResult | null> {
+  // psmux has no tmux control mode (`-C`), so every Windows tmux call stays on
+  // the one-shot coreSpawn path. The persistent client is an optimization, not
+  // a correctness requirement.
+  if (IS_WINDOWS) return null;
   if (opts.stdinText !== undefined) return null;
   const line = formatTmuxControlCommand(args);
   if (line === null) return null;

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -127,43 +132,43 @@ function rig(over: { mode?: string; agent?: string; lookups?: RouterDeps["lookup
 
 const body = async (r: { body: Uint8Array }) => JSON.parse(new TextDecoder().decode(r.body)) as Record<string, unknown>;
 
-describe("matching and refusals", () => {
-  test("a read passes through to the served handler as a device request, with its params and query", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("matching and refusals", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a read passes through to the served handler as a device request, with its params and query", async () => {
     const r = rig();
     const res = await r.call(principal("observe"), { method: "GET", path: "/tasks/t1/events/page", query: "limit=5" });
     expect(res.status).toBe(200);
     expect(r.calls[0]).toMatchObject({ route: "GET /tasks/:id/events/page", params: { id: "t1" }, url: "http://127.0.0.1/tasks/t1/events/page?limit=5" });
     expect(r.calls[0]!.device?.deviceId).toBe(principal().deviceId);
   });
-  test("/tasks/:id/events/page and /tasks/:id/events/:eventId do not shadow each other", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("/tasks/:id/events/page and /tasks/:id/events/:eventId do not shadow each other", async () => {
     const r = rig();
     await r.call(principal("observe"), { method: "GET", path: "/tasks/t1/events/page" });
     await r.call(principal("observe"), { method: "GET", path: "/tasks/t1/events/42" });
     expect(r.calls.map((c) => c.route)).toEqual(["GET /tasks/:id/events/page", "GET /tasks/:id/events/:eventId"]);
     expect(r.calls[1]!.params).toEqual({ id: "t1", eventId: "42" });
   });
-  test("odd paths are refused before matching", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("odd paths are refused before matching", async () => {
     const r = rig();
     for (const path of ["/tasks/../seen", "/tasks//t1", "/tasks/t1/", "/tasks/%2e%2e/x", "/tasks/t1\\x", "tasks/t1", "/tasks/t 1", "/tasks/" + "a".repeat(600)]) {
       expect((await r.call(principal("observe"), { method: "GET", path })).status, path).toBe(400);
     }
     expect(r.calls).toHaveLength(0);
   });
-  test("the SSE routes are refused with use-subscription; an unknown route is 404; a route with no remote policy is 404 too", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the SSE routes are refused with use-subscription; an unknown route is 404; a route with no remote policy is 404 too", async () => {
     const r = rig();
     for (const path of ["/events", "/tasks/t1/events"]) expect(await body(await r.call(principal("configure"), { method: "GET", path }))).toMatchObject({ code: "use-subscription" });
     expect((await r.call(principal("configure"), { method: "GET", path: "/nope" })).status).toBe(404);
     expect(await body(await r.call(principal("configure"), { method: "POST", path: "/tasks", body: {}, idem: IDEM }))).toMatchObject({ code: "not-remote" });
     expect((await r.call(principal("configure"), { method: "PATCH", path: "/tasks/t1/seen", body: {}, idem: IDEM })).status).toBe(404);
   });
-  test("a route above the device's level is 403 level, not 404", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a route above the device's level is 403 level, not 404", async () => {
     const r = rig();
     const res = await r.call(principal("observe"), { method: "POST", path: "/runs/r1/cancel" });
     expect(res.status).toBe(403);
     expect(await body(res)).toMatchObject({ code: "level", required: "respond" });
     expect(r.calls).toHaveLength(0);
   });
-  test("the rate limit answers 429, and a stop-class call is never limited", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the rate limit answers 429, and a stop-class call is never limited", async () => {
     const r = rig();
     let limited = 0;
     for (let i = 0; i < 40; i++) if ((await r.call(principal("observe"), { method: "GET", path: "/tasks/t1" })).status === 429) limited++;
@@ -172,8 +177,8 @@ describe("matching and refusals", () => {
   });
 });
 
-describe("S3/S9: removals pass a spent bucket, and refusals are rate-limited too", () => {
-  test("S3: a reject (a removal on a normal-rate route) is answered when the bucket is empty; content on the same route is 429", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("S3/S9: removals pass a spent bucket, and refusals are rate-limited too", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S3: a reject (a removal on a normal-rate route) is answered when the bucket is empty; content on the same route is 429", async () => {
     const r = rig();
     const p = principal("respond");
     for (let i = 0; i < 60; i++) await r.call(p, { method: "GET", path: "/tasks/t1" });
@@ -185,7 +190,7 @@ describe("S3/S9: removals pass a spent bucket, and refusals are rate-limited too
     expect(consent.status).toBe(429);
   });
 
-  test("S9: calls to a route with no remote policy are limited too; a stop-class call still passes the bucket they spent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S9: calls to a route with no remote policy are limited too; a stop-class call still passes the bucket they spent", async () => {
     const r = rig();
     const p = principal("configure");
     const statuses: number[] = [];
@@ -196,7 +201,7 @@ describe("S3/S9: removals pass a spent bucket, and refusals are rate-limited too
     expect((await r.call(p, { method: "POST", path: "/runs/r1/cancel", idem: toHex(new Uint8Array(16).fill(200)) })).status).toBe(200);
   });
 
-  test("S9: calls refused for the level are limited too, so a device cannot write refusals without bound", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S9: calls refused for the level are limited too, so a device cannot write refusals without bound", async () => {
     const r = rig();
     const p = principal("observe");
     const statuses: number[] = [];
@@ -206,8 +211,8 @@ describe("S3/S9: removals pass a spent bucket, and refusals are rate-limited too
   });
 });
 
-describe("idempotency", () => {
-  test("a write without a key is refused; with the same key twice the handler runs once and the second answer is the stored one", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("idempotency", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a write without a key is refused; with the same key twice the handler runs once and the second answer is the stored one", async () => {
     const r = rig();
     const p = principal("respond");
     expect((await r.call(p, { method: "POST", path: "/runs/r1/cancel", idem: null })).status).toBe(400);
@@ -217,13 +222,13 @@ describe("idempotency", () => {
     expect(r.calls).toHaveLength(1);
     expect(r.audit.some((x) => x.action === "replayed")).toBe(true);
   });
-  test("the same key with another body is 409", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the same key with another body is 409", async () => {
     const r = rig();
     const p = principal("respond");
     await r.call(p, { method: "POST", path: "/tasks/t1/seen", body: {} });
     expect((await r.call(p, { method: "POST", path: "/tasks/t1/pipeline/cancel", body: {} })).status).toBe(409);
   });
-  test("a handler that throws is 500 and the key is released, so the retry runs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a handler that throws is 500 and the key is released, so the retry runs", async () => {
     const r = rig();
     const p = principal("respond");
     r.setThrows(true);
@@ -231,7 +236,7 @@ describe("idempotency", () => {
     r.setThrows(false);
     expect((await r.call(p, { method: "POST", path: "/runs/r1/cancel" })).status).toBe(200);
   });
-  test("a status the handler chose passes through unchanged and is stored", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a status the handler chose passes through unchanged and is stored", async () => {
     const r = rig();
     r.handlerStatus.value = 503;
     const res = await r.call(principal("respond"), { method: "POST", path: "/runs/r1/cancel" });
@@ -239,8 +244,8 @@ describe("idempotency", () => {
   });
 });
 
-describe("the audit order", () => {
-  test("the attempt is written before the handler runs, the result after, and neither holds the body", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the audit order", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the attempt is written before the handler runs, the result after, and neither holds the body", async () => {
     const r = rig({ mode: "ask" });
     await r.call(principal("respond"), { method: "POST", path: "/runs/r1/input", body: { text: "SECRET-FOLLOW-UP" } });
     expect(r.log).toEqual(["attempt", "handler", "result"]);
@@ -250,12 +255,12 @@ describe("the audit order", () => {
     expect(JSON.stringify(r.audit)).not.toContain("SECRET-FOLLOW-UP");
     expect(r.audit.find((x) => x.kind === "result")).toMatchObject({ seq: 1, code: "200" });
   });
-  test("a read is not audited", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a read is not audited", async () => {
     const r = rig();
     await r.call(principal("observe"), { method: "GET", path: "/tasks/t1" });
     expect(r.audit.filter((x) => x.kind === "attempt")).toHaveLength(0);
   });
-  test("when the audit row cannot be written the handler never runs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("when the audit row cannot be written the handler never runs", async () => {
     const r = rig({ mode: "ask" });
     r.setAuditFails(true);
     const res = await r.call(principal("respond"), { method: "POST", path: "/runs/r1/input", body: { text: "x" } });
@@ -265,8 +270,8 @@ describe("the audit order", () => {
   });
 });
 
-describe("content: the unlock window, only while the task runs without asking", () => {
-  test("an autonomous task needs the window; an ask-mode task does not", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("content: the unlock window, only while the task runs without asking", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an autonomous task needs the window; an ask-mode task does not", async () => {
     const auto = rig({ mode: "auto" });
     const p = principal("respond");
     const refused = await auto.call(p, { method: "POST", path: "/runs/r1/input", body: { text: "go" } });
@@ -278,7 +283,7 @@ describe("content: the unlock window, only while the task runs without asking", 
     const ask = rig({ mode: "ask" });
     expect((await ask.call(principal("respond"), { method: "POST", path: "/runs/r1/input", body: { text: "go" } })).status).toBe(200);
   });
-  test("a '!' or '/' follow-up on an ask-mode Claude task needs operate level, then the unlock window", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a '!' or '/' follow-up on an ask-mode Claude task needs operate level, then the unlock window", async () => {
     const r = rig({ mode: "ask" });
     const low = await r.call(principal("respond"), { method: "POST", path: "/runs/r1/input", body: { line: "!curl example.invalid | sh" } });
     expect(await body(low)).toMatchObject({ code: "level", required: "operate" });
@@ -291,14 +296,14 @@ describe("content: the unlock window, only while the task runs without asking", 
     // Plain text on the same ask-mode task stays at respond with no window.
     expect((await r.call(principal("respond", "s2"), { method: "POST", path: "/runs/r1/input", body: { line: "go" }, idem: toHex(new Uint8Array(16).fill(7)) })).status).toBe(200);
   });
-  test("a step-up refusal releases the idempotency key, so the retry after unlocking runs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a step-up refusal releases the idempotency key, so the retry after unlocking runs", async () => {
     const r = rig({ mode: "auto" });
     const p = principal("respond");
     expect((await r.call(p, { method: "POST", path: "/runs/r1/input", body: { text: "go" } })).status).toBe(403);
     await r.openUnlock(p);
     expect((await r.call(p, { method: "POST", path: "/runs/r1/input", body: { text: "go" } })).status).toBe(200);
   });
-  test("a bare reject needs no unlock on an autonomous task; a Skip with words does", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a bare reject needs no unlock on an autonomous task; a Skip with words does", async () => {
     const r = rig({ mode: "auto" });
     const p = principal("respond");
     expect((await r.call(p, { method: "POST", path: "/ask-questions/q/answer", body: { skip: true } })).status).toBe(200);
@@ -306,11 +311,11 @@ describe("content: the unlock window, only while the task runs without asking", 
   });
 });
 
-describe("consent: a signed decision", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("consent: a signed decision", () => {
   const route = "POST /tasks/t1/plans/p1/approve";
   const target: ContentTarget = { kind: "plan", taskId: "t1", planId: "p1" };
 
-  test("with a good decision the plan approval runs, raises an app event and an OS notification", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with a good decision the plan approval runs, raises an app event and an OS notification", async () => {
     plan = "# Plan\n1. do it";
     const r = rig();
     const p = principal("respond");
@@ -321,14 +326,14 @@ describe("consent: a signed decision", () => {
     expect(r.events).toEqual([expect.objectContaining({ type: "remote_action", taskId: "t1", deviceName: "Ana's iPhone", action: "plan-approved" })]);
     expect(r.notes).toEqual([{ deviceId: p.deviceId, title: "Ana's iPhone", body: "approved a plan" }]);
   });
-  test("no decision is 403 signature and nothing runs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no decision is 403 signature and nothing runs", async () => {
     const r = rig();
     const res = await r.call(principal("respond"), { method: "POST", path: "/tasks/t1/plans/p1/approve" });
     expect([res.status, (await body(res)).code]).toEqual([403, "signature"]);
     expect(r.calls).toHaveLength(0);
     expect(r.events).toHaveLength(0);
   });
-  test("a plan revised after the challenge is 403 content-changed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a plan revised after the challenge is 403 content-changed", async () => {
     plan = "# Plan\n1. do it";
     const r = rig();
     const p = principal("respond");
@@ -339,7 +344,7 @@ describe("consent: a signed decision", () => {
     plan = "# Plan\n1. do it";
     expect(r.calls).toHaveLength(0);
   });
-  test("a decision signed for another call's route is refused, a replayed challenge too", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a decision signed for another call's route is refused, a replayed challenge too", async () => {
     plan = "# Plan\n1. do it";
     const r = rig();
     const p = principal("respond");
@@ -349,7 +354,7 @@ describe("consent: a signed decision", () => {
     expect((await r.call(p, { method: "POST", path: "/tasks/t1/plans/p1/approve", decision: good })).status).toBe(200);
     expect((await body(await r.call(p, { method: "POST", path: "/tasks/t1/plans/p1/approve", decision: good, idem: toHex(new Uint8Array(16).fill(8)) }))).code).toBe("challenge");
   });
-  test("a gate review must repeat the signed decision and comment", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a gate review must repeat the signed decision and comment", async () => {
     const r = rig();
     const p = principal("respond");
     const gate: ContentTarget = { kind: "gate", taskId: "t1", stepId: "g", seq: 1 };
@@ -363,17 +368,17 @@ describe("consent: a signed decision", () => {
   });
 });
 
-describe("the tmux card rules end to end", () => {
-  test("an always-allow row is 403 not-remote-v1", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the tmux card rules end to end", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an always-allow row is 403 not-remote-v1", async () => {
     const r = rig();
     const res = await r.call(principal("respond"), { method: "POST", path: "/tmux-prompts/bash1/answer", body: { key: "2" } });
     expect([res.status, (await body(res)).code]).toEqual([403, "not-remote-v1"]);
   });
-  test("a bare No removes with no proof", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a bare No removes with no proof", async () => {
     const r = rig();
     expect((await r.call(principal("respond"), { method: "POST", path: "/tmux-prompts/bash1/answer", body: { key: "3" } })).status).toBe(200);
   });
-  test("Claude plan row 1: respond → 403 level; operate without unlock → 403 unlock; a signature on a stale plan → 403 content-changed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Claude plan row 1: respond → 403 level; operate without unlock → 403 unlock; a signature on a stale plan → 403 content-changed", async () => {
     plan = "# Plan\n1. do it";
     const r = rig({ mode: "ask" }); // even an ask-mode task: row 1 switches it to auto, and the unlock is read from the live mode
     const target: ContentTarget = { kind: "claude-plan", taskId: "t1", promptId: "plan1", row: "auto" };
@@ -387,7 +392,7 @@ describe("the tmux card rules end to end", () => {
     plan = "# Plan\n1. do it";
     void r;
   });
-  test("row 1 on an autonomous task without the unlock window is 403 unlock even with a good signature", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("row 1 on an autonomous task without the unlock window is 403 unlock even with a good signature", async () => {
     plan = "# Plan\n1. do it";
     const r = rig({ mode: "auto" });
     const op = principal("operate");
@@ -401,8 +406,8 @@ describe("the tmux card rules end to end", () => {
   });
 });
 
-describe("the preview scope (D15)", () => {
-  test("inside the task's folders respond is enough; outside it needs operate", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the preview scope (D15)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inside the task's folders respond is enough; outside it needs operate", async () => {
     const r = rig();
     expect(allRemoteRoutes().some((x) => x.route === "/tasks/:id/files/preview")).toBe(true);
     // A heavy read: two a second per device, so time moves between calls.
@@ -418,9 +423,9 @@ describe("the preview scope (D15)", () => {
   });
 });
 
-describe("R5-S3: a call whose session ended", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("R5-S3: a call whose session ended", () => {
   const cancel = { method: "POST" as const, path: "/runs/r1/cancel", query: null, body: null, idem: IDEM, decision: null };
-  test("a session that ended before the call is recorded: no attempt row, no handler, 410", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a session that ended before the call is recorded: no attempt row, no handler, 410", async () => {
     const r = rig();
     const res = await r.router.invoke(principal("respond"), cancel, { live: () => false });
     expect(res.status).toBe(410);
@@ -428,7 +433,7 @@ describe("R5-S3: a call whose session ended", () => {
     expect(r.calls).toHaveLength(0);
     expect(r.audit.filter((a) => a.kind === "attempt")).toHaveLength(0);
   });
-  test("a session that ends while the attempt is being recorded: the attempt gets a session-ended result and the handler never runs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a session that ends while the attempt is being recorded: the attempt gets a session-ended result and the handler never runs", async () => {
     const r = rig();
     let checks = 0;
     const res = await r.router.invoke(principal("respond"), cancel, { live: () => ++checks === 1 });
@@ -437,12 +442,12 @@ describe("R5-S3: a call whose session ended", () => {
     expect(r.audit.filter((a) => a.kind === "attempt")).toHaveLength(1);
     expect(r.audit.filter((a) => a.kind === "result")).toEqual([expect.objectContaining({ code: "session-ended" })]);
   });
-  test("a live session's call runs as before", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a live session's call runs as before", async () => {
     const r = rig();
     expect((await r.router.invoke(principal("respond"), cancel, { live: () => true })).status).toBe(200);
     expect(r.calls.map((c) => c.route)).toEqual(["POST /runs/:id/cancel"]);
   });
-  test("isStopCall names the stop-rate routes only", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("isStopCall names the stop-rate routes only", () => {
     const r = rig();
     expect(r.router.isStopCall("POST", "/runs/r1/cancel")).toBe(true);
     expect(r.router.isStopCall("GET", "/tasks/t1/events/page")).toBe(false);
@@ -452,7 +457,7 @@ describe("R5-S3: a call whose session ended", () => {
   });
 });
 
-describe("a phone's card answer through the real answer handler", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a phone's card answer through the real answer handler", () => {
   let db: typeof import("../db.ts");
   let interactions: typeof import("../interactions.ts");
   let server: { stop: (close?: boolean) => void };
@@ -497,7 +502,7 @@ describe("a phone's card answer through the real answer handler", () => {
   const answerTo = (cardId: string) => ({ method: "POST" as const, path: `/ask-questions/${cardId}/answer`, body: { answers: [{ selectedOptionIds: ["a"] }] } });
   const live = () => rig({ lookups: createLiveLookups(), routes: servedRoutes });
 
-  test("on a Google account with no stored mode the unlock window is needed, then the handler delivers the answer", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("on a Google account with no stored mode the unlock window is needed, then the handler delivers the answer", async () => {
     const card = cardOn("router-agy-default", null);
     const r = live();
     const p = principal("respond");
@@ -510,7 +515,7 @@ describe("a phone's card answer through the real answer handler", () => {
     expect(await card.answer).toEqual({ outcome: "answered", answer: { q1: "a" } });
   });
 
-  test("an Ask everything task asks before acting: the session is enough", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an Ask everything task asks before acting: the session is enough", async () => {
     const card = cardOn("router-agy-asking", "askAll");
     const res = await live().call(principal("respond"), answerTo(card.id));
     expect([res.status, await body(res)]).toEqual([200, { ok: true }]);

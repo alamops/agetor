@@ -851,6 +851,10 @@ export function buildCommand(
       if (Buffer.byteLength(prompt, "utf8") > CLAUDE_PROMPT_ARGV_MAX_BYTES) {
         deferredPrompt = prompt;
       } else {
+        // On Windows the command is a real `.exe`/`node` argv by the time it
+        // reaches psmux (windows-command.ts resolves the npm `.cmd` shim), so
+        // the prompt travels as its own argv element and never through
+        // cmd.exe parsing. Same shape as macOS.
         args.push("--", prompt);
       }
     }
@@ -3723,7 +3727,7 @@ async function makeFakeAgent(
     after(5, () => {
       onChunk(
         "assistant",
-        `Here are the screenshots.\n\n![Absolute shot](${mdImageDir}/shot.png)\n\n![Relative shot](agetor-md-images/shot.png)\n\n![Missing shot](${mdImageDir}/missing.png)\n\n![The report](${mdImageDir}/report.pdf)`,
+        `Here are the screenshots.\n\n![Absolute shot](${path.join(mdImageDir, "shot.png")})\n\n![Relative shot](agetor-md-images/shot.png)\n\n![Missing shot](${path.join(mdImageDir, "missing.png")})\n\n![The report](${path.join(mdImageDir, "report.pdf")})`,
       );
     });
     after(10, () => {

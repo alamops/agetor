@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeEach, afterEach, afterAll } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +38,7 @@ let dataDir: string;
 let savedEnv: Record<string, string | undefined> = {};
 let createdDirs: string[] = [];
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   dataDir = mkdtempSync(path.join(tmpdir(), "agetor-git-provider-tokens-"));
   process.env.AGETOR_DATA_DIR = dataDir;
   savedEnv = {};
@@ -53,7 +58,7 @@ beforeEach(() => {
   __clearApiHostCacheForTest();
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   rmTestDataDir(dataDir);
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];
@@ -63,7 +68,7 @@ afterEach(() => {
   createdDirs = [];
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (ORIGINAL_DATA_DIR === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = ORIGINAL_DATA_DIR;
 });
@@ -72,7 +77,7 @@ afterAll(() => {
 // providerForHost
 // ---------------------------------------------------------------------------
 
-test("providerForHost maps canonical provider hosts, null for anything else", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerForHost maps canonical provider hosts, null for anything else", () => {
   expect(providerForHost("github.com")).toBe("github");
   expect(providerForHost("gitlab.com")).toBe("gitlab");
   expect(providerForHost("bitbucket.org")).toBe("bitbucket");
@@ -102,7 +107,7 @@ async function makeRepoWithRemotes(remotes: { name: string; url: string }[]): Pr
   return dir;
 }
 
-test("providerRepoForDir resolves a GitLab ssh-alias remote, keeping the raw alias as remoteHost", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerRepoForDir resolves a GitLab ssh-alias remote, keeping the raw alias as remoteHost", async () => {
   const dir = await makeRepoWithRemotes([{ name: "origin", url: "git@gitlab-work.io:acme/app.git" }]);
   expect(await providerRepoForDir(dir)).toEqual({
     provider: "gitlab",
@@ -113,7 +118,7 @@ test("providerRepoForDir resolves a GitLab ssh-alias remote, keeping the raw ali
   });
 });
 
-test("providerRepoForDir resolves a plain Bitbucket https remote", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerRepoForDir resolves a plain Bitbucket https remote", async () => {
   const dir = await makeRepoWithRemotes([{ name: "origin", url: "https://bitbucket.org/acme/app.git" }]);
   expect(await providerRepoForDir(dir)).toEqual({
     provider: "bitbucket",
@@ -124,7 +129,7 @@ test("providerRepoForDir resolves a plain Bitbucket https remote", async () => {
   });
 });
 
-test("providerRepoForDir resolves a GitHub ssh-alias remote", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerRepoForDir resolves a GitHub ssh-alias remote", async () => {
   const dir = await makeAliasGitHubRepo("acme", "widgets", "github-alias.com");
   createdDirs.push(dir);
   expect(await providerRepoForDir(dir)).toEqual({
@@ -136,22 +141,22 @@ test("providerRepoForDir resolves a GitHub ssh-alias remote", async () => {
   });
 });
 
-test("providerRepoForDir returns null for an unsupported git host", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerRepoForDir returns null for an unsupported git host", async () => {
   const dir = await makeRepoWithRemotes([{ name: "origin", url: "git@example.com:x/y.git" }]);
   expect(await providerRepoForDir(dir)).toBeNull();
 });
 
-test("providerRepoForDir returns null for a directory that isn't a git repo", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerRepoForDir returns null for a directory that isn't a git repo", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-git-provider-nonrepo-"));
   createdDirs.push(dir);
   expect(await providerRepoForDir(dir)).toBeNull();
 });
 
-test("providerRepoForDir returns null for a nonexistent directory", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerRepoForDir returns null for a nonexistent directory", async () => {
   expect(await providerRepoForDir(path.join(tmpdir(), "agetor-does-not-exist-xyz"))).toBeNull();
 });
 
-test("providerRepoForDir prefers origin over other remotes regardless of add order", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerRepoForDir prefers origin over other remotes regardless of add order", async () => {
   // "aaa-upstream" sorts before "origin" alphabetically, so without the
   // explicit origin-first reordering this would resolve to the gitlab
   // upstream remote instead of the github origin.
@@ -168,7 +173,7 @@ test("providerRepoForDir prefers origin over other remotes regardless of add ord
   });
 });
 
-test("providerRepoForDir falls through to another remote when origin is unsupported", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerRepoForDir falls through to another remote when origin is unsupported", async () => {
   const dir = await makeRepoWithRemotes([
     { name: "origin", url: "git@example.com:x/y.git" },
     { name: "upstream", url: "https://gitlab.com/acme/app.git" },
@@ -188,7 +193,7 @@ test("providerRepoForDir falls through to another remote when origin is unsuppor
 // docs/plans/create-all-prs-title-and-base.md T9)
 // ---------------------------------------------------------------------------
 
-test("providerRemoteForDir names the remote the identity came from: origin first, whatever the add order", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerRemoteForDir names the remote the identity came from: origin first, whatever the add order", async () => {
   const dir = await makeRepoWithRemotes([
     { name: "aaa-upstream", url: "git@gitlab-work.io:acme/other.git" },
     { name: "origin", url: "https://github.com/acme/main.git" },
@@ -202,7 +207,7 @@ test("providerRemoteForDir names the remote the identity came from: origin first
   expect(await providerRepoForDir(dir)).toEqual(res!.info);
 });
 
-test("providerRemoteForDir names a non-origin remote when origin's host is unsupported", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerRemoteForDir names a non-origin remote when origin's host is unsupported", async () => {
   const dir = await makeRepoWithRemotes([
     { name: "origin", url: "git@example.com:x/y.git" },
     { name: "upstream", url: "git@bitbucket-work.org:ws/repo.git" },
@@ -213,7 +218,7 @@ test("providerRemoteForDir names a non-origin remote when origin's host is unsup
   });
 });
 
-test("providerRemoteForDir is null with no supported remote, outside a repo, and for a missing directory", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("providerRemoteForDir is null with no supported remote, outside a repo, and for a missing directory", async () => {
   const unsupported = await makeRepoWithRemotes([{ name: "origin", url: "git@example.com:x/y.git" }]);
   const noRemotes = await makeRepoWithRemotes([]);
   const plain = mkdtempSync(path.join(tmpdir(), "agetor-provider-remote-plain-"));
@@ -229,7 +234,7 @@ test("providerRemoteForDir is null with no supported remote, outside a repo, and
 // providerRepoForDir, docs/plans/consolidate-git-host-discovery.md)
 // ---------------------------------------------------------------------------
 
-test("remoteHostsForDirs returns the sorted alias hosts of every supported provider (github/gitlab/bitbucket), excluding an unsupported host, and tolerates a dir that isn't a repo", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remoteHostsForDirs returns the sorted alias hosts of every supported provider (github/gitlab/bitbucket), excluding an unsupported host, and tolerates a dir that isn't a repo", async () => {
   const githubDir = await makeRepoWithRemotes([{ name: "origin", url: "git@github-work.com:a/b.git" }]);
   const bitbucketDir = await makeRepoWithRemotes([{ name: "origin", url: "git@bitbucket-work.com:w/r.git" }]);
   const gitlabDir = await makeRepoWithRemotes([{ name: "origin", url: "git@gitlab-work.io:g/p.git" }]);
@@ -243,7 +248,7 @@ test("remoteHostsForDirs returns the sorted alias hosts of every supported provi
   expect(hosts).toEqual(["bitbucket-work.com", "github-work.com", "gitlab-work.io"]);
 });
 
-test("remoteHostsForDirs caches within the TTL: a second call for the same dirs reuses the first scan even after the repo's remote changes, and __clearRemoteHostsCacheForTest() bypasses it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remoteHostsForDirs caches within the TTL: a second call for the same dirs reuses the first scan even after the repo's remote changes, and __clearRemoteHostsCacheForTest() bypasses it", async () => {
   const dir = await makeRepoWithRemotes([{ name: "origin", url: "git@github-host-one.example:a/b.git" }]);
 
   const first = await remoteHostsForDirs([dir]);
@@ -263,7 +268,7 @@ test("remoteHostsForDirs caches within the TTL: a second call for the same dirs 
   expect(third).toEqual(["github-host-two.example"]);
 });
 
-test("remoteHostsForDirs processes every dir even when the dir count exceeds the concurrency pool size", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remoteHostsForDirs processes every dir even when the dir count exceeds the concurrency pool size", async () => {
   const hosts = ["a", "b", "c", "d", "e", "f", "g", "h"];
   const dirs = await Promise.all(
     hosts.map((h) => makeRepoWithRemotes([{ name: "origin", url: `git@github-pool-${h}.example:x/y.git` }])),
@@ -293,14 +298,14 @@ function identitySshStub(): string {
   return writeSshStub('#!/bin/sh\necho "hostname $3"\n');
 }
 
-test("gitlabToken: a stored exact host-keyed token wins (self-hosted path)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("gitlabToken: a stored exact host-keyed token wins (self-hosted path)", async () => {
   process.env.AGETOR_SSH_BIN = identitySshStub();
   setGitHubToken("gitlab-work.io", "alias-tok");
   setGitHubToken("gitlab.com", "default-tok");
   expect(await gitlabToken("gitlab-work.io")).toBe("alias-tok");
 });
 
-test("gitlabToken: cloud (resolves to gitlab.com) — falls back to a stored gitlab.com entry when there's no exact match; gitlab.com behavior is unchanged from before MF-2", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("gitlabToken: cloud (resolves to gitlab.com) — falls back to a stored gitlab.com entry when there's no exact match; gitlab.com behavior is unchanged from before MF-2", async () => {
   // Stub resolves any input to gitlab.com, simulating a real ssh-config
   // alias whose HostName is gitlab.com — the cloud path, where the
   // pre-MF-2 three-tier fallback still applies.
@@ -309,7 +314,7 @@ test("gitlabToken: cloud (resolves to gitlab.com) — falls back to a stored git
   expect(await gitlabToken("gitlab-other-alias.io")).toBe("default-tok");
 });
 
-test("gitlabToken: self-hosted resolved host does NOT fall back to a stored gitlab.com entry (credential-scoping guard, MF-2)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("gitlabToken: self-hosted resolved host does NOT fall back to a stored gitlab.com entry (credential-scoping guard, MF-2)", async () => {
   process.env.AGETOR_SSH_BIN = identitySshStub();
   setGitHubToken("gitlab.com", "default-tok");
   const originalPath = process.env.PATH;
@@ -321,7 +326,7 @@ test("gitlabToken: self-hosted resolved host does NOT fall back to a stored gitl
   }
 });
 
-test("gitlabToken: a stored github.com entry is not leaked to a gitlab host (cross-provider leak guard)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("gitlabToken: a stored github.com entry is not leaked to a gitlab host (cross-provider leak guard)", async () => {
   process.env.AGETOR_SSH_BIN = identitySshStub();
   setGitHubToken("github.com", "gh-tok");
   const originalPath = process.env.PATH;
@@ -333,13 +338,13 @@ test("gitlabToken: a stored github.com entry is not leaked to a gitlab host (cro
   }
 });
 
-test("gitlabToken: cloud (resolves to gitlab.com) — GITLAB_TOKEN env is used when the store is empty", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("gitlabToken: cloud (resolves to gitlab.com) — GITLAB_TOKEN env is used when the store is empty", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub("#!/bin/sh\necho 'hostname gitlab.com'\n");
   process.env.GITLAB_TOKEN = "env-tok";
   expect(await gitlabToken("gitlab-work.io")).toBe("env-tok");
 });
 
-test("gitlabToken: self-hosted resolved host does NOT use GITLAB_TOKEN env (credential-scoping guard, MF-2)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("gitlabToken: self-hosted resolved host does NOT use GITLAB_TOKEN env (credential-scoping guard, MF-2)", async () => {
   process.env.AGETOR_SSH_BIN = identitySshStub();
   process.env.GITLAB_TOKEN = "env-tok";
   const originalPath = process.env.PATH;
@@ -351,14 +356,14 @@ test("gitlabToken: self-hosted resolved host does NOT use GITLAB_TOKEN env (cred
   }
 });
 
-test("gitlabToken: a stored token beats GITLAB_TOKEN env", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("gitlabToken: a stored token beats GITLAB_TOKEN env", async () => {
   process.env.AGETOR_SSH_BIN = identitySshStub();
   setGitHubToken("gitlab-work.io", "stored-tok");
   process.env.GITLAB_TOKEN = "env-tok";
   expect(await gitlabToken("gitlab-work.io")).toBe("stored-tok");
 });
 
-test("gitlabToken: self-hosted also accepts a token stored under the RESOLVED host when it differs from the raw alias", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("gitlabToken: self-hosted also accepts a token stored under the RESOLVED host when it differs from the raw alias", async () => {
   // The raw alias resolves (via the stub) to a genuine self-hosted domain
   // distinct from the alias string itself; the token is stored under the
   // resolved host, not the raw one, and must still be found (MF-2's second
@@ -368,7 +373,7 @@ test("gitlabToken: self-hosted also accepts a token stored under the RESOLVED ho
   expect(await gitlabToken("gitlab-alias")).toBe("resolved-host-tok");
 });
 
-test("gitlabToken: null when nothing is stored, no env, and the glab CLI is unavailable (self-hosted host and no remote in scope)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("gitlabToken: null when nothing is stored, no env, and the glab CLI is unavailable (self-hosted host and no remote in scope)", async () => {
   // Force the `glab` shellout to fail deterministically (ENOENT) rather than
   // depending on whether the real `glab` CLI happens to be installed and
   // authenticated on the machine running this test.
@@ -387,7 +392,7 @@ test("gitlabToken: null when nothing is stored, no env, and the glab CLI is unav
 // bitbucketCreds
 // ---------------------------------------------------------------------------
 
-test("bitbucketCreds: stored 'email:token' resolves to basic auth", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucketCreds: stored 'email:token' resolves to basic auth", async () => {
   setGitHubToken("bitbucket-work.org", "user@example.com:abc123");
   expect(await bitbucketCreds("bitbucket-work.org")).toEqual({
     kind: "basic",
@@ -396,12 +401,12 @@ test("bitbucketCreds: stored 'email:token' resolves to basic auth", async () => 
   });
 });
 
-test("bitbucketCreds: a stored bare token (no colon) resolves to bearer auth", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucketCreds: a stored bare token (no colon) resolves to bearer auth", async () => {
   setGitHubToken("bitbucket-work.org", "plain-bearer-token");
   expect(await bitbucketCreds("bitbucket-work.org")).toEqual({ kind: "bearer", token: "plain-bearer-token" });
 });
 
-test("bitbucketCreds: a colon inside the secret splits on the FIRST colon only", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucketCreds: a colon inside the secret splits on the FIRST colon only", async () => {
   setGitHubToken("bitbucket-work.org", "user@example.com:abc:123:xyz");
   expect(await bitbucketCreds("bitbucket-work.org")).toEqual({
     kind: "basic",
@@ -410,7 +415,7 @@ test("bitbucketCreds: a colon inside the secret splits on the FIRST colon only",
   });
 });
 
-test("bitbucketCreds: BITBUCKET_TOKEN + BITBUCKET_EMAIL env combo yields basic auth", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucketCreds: BITBUCKET_TOKEN + BITBUCKET_EMAIL env combo yields basic auth", async () => {
   process.env.BITBUCKET_TOKEN = "tok-no-colon";
   process.env.BITBUCKET_EMAIL = "me@example.com";
   expect(await bitbucketCreds("bitbucket-work.org")).toEqual({
@@ -420,7 +425,7 @@ test("bitbucketCreds: BITBUCKET_TOKEN + BITBUCKET_EMAIL env combo yields basic a
   });
 });
 
-test("bitbucketCreds: BITBUCKET_TOKEN containing a colon is parsed as basic auth even without BITBUCKET_EMAIL", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucketCreds: BITBUCKET_TOKEN containing a colon is parsed as basic auth even without BITBUCKET_EMAIL", async () => {
   process.env.BITBUCKET_TOKEN = "env@example.com:env-tok";
   expect(await bitbucketCreds(null)).toEqual({
     kind: "basic",
@@ -429,22 +434,22 @@ test("bitbucketCreds: BITBUCKET_TOKEN containing a colon is parsed as basic auth
   });
 });
 
-test("bitbucketCreds: BITBUCKET_TOKEN alone (no email, no colon) yields bearer auth", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucketCreds: BITBUCKET_TOKEN alone (no email, no colon) yields bearer auth", async () => {
   process.env.BITBUCKET_TOKEN = "bare-env-token";
   expect(await bitbucketCreds(null)).toEqual({ kind: "bearer", token: "bare-env-token" });
 });
 
-test("bitbucketCreds: falls back to a stored bitbucket.org entry when there's no exact remoteHost match", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucketCreds: falls back to a stored bitbucket.org entry when there's no exact remoteHost match", async () => {
   setGitHubToken("bitbucket.org", "fallback-tok");
   expect(await bitbucketCreds("some-other-alias.org")).toEqual({ kind: "bearer", token: "fallback-tok" });
 });
 
-test("bitbucketCreds: a stored github.com entry is not leaked to a bitbucket host (cross-provider leak guard)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucketCreds: a stored github.com entry is not leaked to a bitbucket host (cross-provider leak guard)", async () => {
   setGitHubToken("github.com", "gh-tok");
   expect(await bitbucketCreds("bitbucket-work.org")).toBeNull();
 });
 
-test("bitbucketCreds: null when nothing is stored and no env is set", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bitbucketCreds: null when nothing is stored and no env is set", async () => {
   expect(await bitbucketCreds("bitbucket-work.org")).toBeNull();
   expect(await bitbucketCreds(null)).toBeNull();
 });
@@ -481,38 +486,38 @@ function writeSshSpawnMarkerStub(body: string): { bin: string; marker: string } 
   return { bin, marker };
 }
 
-test("resolveForgeApiHost: a host with no ssh-config alias echoes the input (identity)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: a host with no ssh-config alias echoes the input (identity)", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub('#!/bin/sh\necho "hostname $3"\n');
   expect(await resolveForgeApiHost("gitlab.mycompany.com")).toBe("gitlab.mycompany.com");
 });
 
-test("resolveForgeApiHost: an ssh-config alias resolves to the aliased HostName, regardless of the raw input", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: an ssh-config alias resolves to the aliased HostName, regardless of the raw input", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub("#!/bin/sh\necho 'hostname gitlab.com'\n");
   expect(await resolveForgeApiHost("gitlab-work")).toBe("gitlab.com");
   expect(await resolveForgeApiHost("some-other-alias.example")).toBe("gitlab.com");
 });
 
-test("resolveForgeApiHost: falls back to the input on ssh failure (non-zero exit)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: falls back to the input on ssh failure (non-zero exit)", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub("#!/bin/sh\nexit 1\n");
   expect(await resolveForgeApiHost("gitlab-work.io")).toBe("gitlab-work.io");
 });
 
-test("resolveForgeApiHost: falls back to the input when the ssh binary itself can't be spawned", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: falls back to the input when the ssh binary itself can't be spawned", async () => {
   process.env.AGETOR_SSH_BIN = path.join(tmpdir(), "agetor-does-not-exist-ssh-binary-xyz");
   expect(await resolveForgeApiHost("gitlab-work.io")).toBe("gitlab-work.io");
 });
 
-test("resolveForgeApiHost: falls back to the input when ssh's output has no parseable hostname line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: falls back to the input when ssh's output has no parseable hostname line", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub("#!/bin/sh\necho 'user someone'\n");
   expect(await resolveForgeApiHost("gitlab-work.io")).toBe("gitlab-work.io");
 });
 
-test("resolveForgeApiHost: normalizes mixed-case input to lowercase, including on ssh failure (NTH-6)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: normalizes mixed-case input to lowercase, including on ssh failure (NTH-6)", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub("#!/bin/sh\nexit 1\n");
   expect(await resolveForgeApiHost("GitLab-Work.IO")).toBe("gitlab-work.io");
 });
 
-test("resolveForgeApiHost caches by normalized input: a second call for the same host, OR a different-case spelling of it, reuses the first resolution even after the stub changes, and __clearApiHostCacheForTest() bypasses it (NTH-6)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost caches by normalized input: a second call for the same host, OR a different-case spelling of it, reuses the first resolution even after the stub changes, and __clearApiHostCacheForTest() bypasses it (NTH-6)", async () => {
   const stub = writeSshStub("#!/bin/sh\necho 'hostname first-resolved.example'\n");
   process.env.AGETOR_SSH_BIN = stub;
 
@@ -535,7 +540,7 @@ test("resolveForgeApiHost caches by normalized input: a second call for the same
   expect(third).toBe("second-resolved.example");
 });
 
-test("resolveForgeApiHost: empty, whitespace-only, or option-injecting (leading '-') input returns the normalized (trimmed+lowercased) form without ever spawning ssh (NTH-6)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: empty, whitespace-only, or option-injecting (leading '-') input returns the normalized (trimmed+lowercased) form without ever spawning ssh (NTH-6)", async () => {
   const { bin, marker } = writeSshSpawnMarkerStub("echo 'hostname should-not-be-used.example'\n");
   process.env.AGETOR_SSH_BIN = bin;
 
@@ -548,7 +553,7 @@ test("resolveForgeApiHost: empty, whitespace-only, or option-injecting (leading 
   expect(existsSync(marker)).toBe(false);
 });
 
-test("resolveForgeApiHost: a hostname charset violation (embedded whitespace or a newline) returns the normalized form without ever spawning ssh (NTH-6)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: a hostname charset violation (embedded whitespace or a newline) returns the normalized form without ever spawning ssh (NTH-6)", async () => {
   const { bin, marker } = writeSshSpawnMarkerStub("echo 'hostname should-not-be-used.example'\n");
   process.env.AGETOR_SSH_BIN = bin;
 
@@ -557,7 +562,7 @@ test("resolveForgeApiHost: a hostname charset violation (embedded whitespace or 
   expect(existsSync(marker)).toBe(false);
 });
 
-test("resolveForgeApiHost: the three cloud hosts (github.com/gitlab.com/bitbucket.org) short-circuit to themselves before ever spawning ssh (MF-1)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: the three cloud hosts (github.com/gitlab.com/bitbucket.org) short-circuit to themselves before ever spawning ssh (MF-1)", async () => {
   // Stub would resolve EVERY input to a made-up host — if the short-circuit
   // didn't fire before the spawn, a cloud host would come back wrong. This
   // is exactly the altssh-workaround scenario MF-1 exists for: a user's real
@@ -574,12 +579,12 @@ test("resolveForgeApiHost: the three cloud hosts (github.com/gitlab.com/bitbucke
   expect(existsSync(marker)).toBe(false);
 });
 
-test("resolveForgeApiHost: an ssh alias resolving to the altssh.<cloud> SSH-over-443 transport endpoint maps to the real cloud API host (MF-1)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: an ssh alias resolving to the altssh.<cloud> SSH-over-443 transport endpoint maps to the real cloud API host (MF-1)", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub("#!/bin/sh\necho 'hostname altssh.gitlab.com'\n");
   expect(await resolveForgeApiHost("gitlab-work")).toBe("gitlab.com");
 });
 
-test("resolveForgeApiHost: an ssh alias resolving to the ssh.<cloud> transport endpoint also maps to the real cloud API host (MF-1)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: an ssh alias resolving to the ssh.<cloud> transport endpoint also maps to the real cloud API host (MF-1)", async () => {
   process.env.AGETOR_SSH_BIN = writeSshStub("#!/bin/sh\necho 'hostname ssh.github.com'\n");
   expect(await resolveForgeApiHost("github-work")).toBe("github.com");
 });
@@ -590,7 +595,7 @@ test("resolveForgeApiHost: an ssh alias resolving to the ssh.<cloud> transport e
 // resolution primitive with a non-default fallbackHost.
 // ---------------------------------------------------------------------------
 
-test("tokenForHost: default fallbackHost is still github.com", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tokenForHost: default fallbackHost is still github.com", () => {
   setGitHubToken("github.com", "gh-default-tok");
   expect(tokenForHost("some-unrelated-host.example.com")).toBe("gh-default-tok");
   expect(tokenForHost(null)).toBe("gh-default-tok");
@@ -600,7 +605,7 @@ test("tokenForHost: default fallbackHost is still github.com", () => {
 // resolveForgeApiHost — the non-blocking twin (one ssh -G per host, bounded cache)
 // ---------------------------------------------------------------------------
 
-test("resolveForgeApiHost: resolves an alias through the async ssh -G and spawns ssh once per host", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: resolves an alias through the async ssh -G and spawns ssh once per host", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-git-provider-ssh-count-"));
   createdDirs.push(dir);
   const counter = path.join(dir, "count");
@@ -614,14 +619,14 @@ test("resolveForgeApiHost: resolves an alias through the async ssh -G and spawns
   expect(readFileSync(counter, "utf8").trim().split("\n")).toHaveLength(1);
 });
 
-test("resolveForgeApiHost: falls back to the normalized input when ssh is missing or fails", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: falls back to the normalized input when ssh is missing or fails", async () => {
   process.env.AGETOR_SSH_BIN = "/nonexistent/ssh-binary";
   expect(await resolveForgeApiHost("Gitlab-Missing.IO")).toBe("gitlab-missing.io");
   process.env.AGETOR_SSH_BIN = writeSshStub("#!/bin/sh\nexit 1\n");
   expect(await resolveForgeApiHost("gitlab-fails.io")).toBe("gitlab-fails.io");
 });
 
-test("resolveForgeApiHost: cloud hosts and illegal hostnames never spawn ssh; transport aliases map to the cloud host", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: cloud hosts and illegal hostnames never spawn ssh; transport aliases map to the cloud host", async () => {
   const { bin, marker } = writeSshSpawnMarkerStub("printf 'hostname altssh.gitlab.com\\n'\n");
   process.env.AGETOR_SSH_BIN = bin;
   expect(await resolveForgeApiHost("GitLab.com")).toBe("gitlab.com");
@@ -632,13 +637,13 @@ test("resolveForgeApiHost: cloud hosts and illegal hostnames never spawn ssh; tr
   expect(existsSync(marker)).toBe(true);
 });
 
-test("resolveForgeApiHost: the cache is bounded", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: the cache is bounded", async () => {
   process.env.AGETOR_SSH_BIN = "/nonexistent/ssh-binary";
   for (let i = 0; i < 300; i++) await resolveForgeApiHost(`bound-${i}.example`);
   expect(__apiHostCacheSizeForTest()).toBeLessThanOrEqual(256);
 });
 
-test("resolveForgeApiHost: a failed lookup is retried after the failure TTL, a successful one is never retried", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: a failed lookup is retried after the failure TTL, a successful one is never retried", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-git-provider-ssh-ttl-"));
   createdDirs.push(dir);
   const counter = path.join(dir, "count");
@@ -675,7 +680,7 @@ test("resolveForgeApiHost: a failed lookup is retried after the failure TTL, a s
   }
 });
 
-test("resolveForgeApiHost: concurrent callers share one ssh spawn even when it fails", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveForgeApiHost: concurrent callers share one ssh spawn even when it fails", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-git-provider-ssh-dedup-"));
   createdDirs.push(dir);
   const counter = path.join(dir, "count");

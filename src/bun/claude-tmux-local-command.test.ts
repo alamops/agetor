@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, afterEach, describe } from "bun:test";
 import { mkdtempSync, writeFileSync, readFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +17,7 @@ import { registerTmuxPrompt, activeTmuxPromptsForTask } from "./interactions.ts"
 // (an empty `.catch(() => {})` would hide it).
 const backgroundErrors: unknown[] = [];
 const noteBackgroundError = (e: unknown): void => { backgroundErrors.push(e); };
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   expect(backgroundErrors.splice(0)).toEqual([]);
 });
 
@@ -279,8 +284,8 @@ function withFakeTmuxBin<T>(fn: () => Promise<T>): Promise<T> {
  * isLocalCommandStdoutEvent — truth table
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("isLocalCommandStdoutEvent — truth table", () => {
-  test("user, non-meta, <local-command-stdout> string content → true", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("isLocalCommandStdoutEvent — truth table", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("user, non-meta, <local-command-stdout> string content → true", () => {
     expect(isLocalCommandStdoutEvent({
       type: "user",
       // AssistantMessage & UserMessage's intersected `content` type can't
@@ -292,7 +297,7 @@ describe("isLocalCommandStdoutEvent — truth table", () => {
     } as any)).toBe(true);
   });
 
-  test("system/local_command with <local-command-stdout> in content → true", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("system/local_command with <local-command-stdout> in content → true", () => {
     expect(isLocalCommandStdoutEvent({
       type: "system",
       subtype: "local_command",
@@ -300,7 +305,7 @@ describe("isLocalCommandStdoutEvent — truth table", () => {
     })).toBe(true);
   });
 
-  test("isMeta <local-command-caveat> breadcrumb → false (claude's note-to-self, not the result)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("isMeta <local-command-caveat> breadcrumb → false (claude's note-to-self, not the result)", () => {
     expect(isLocalCommandStdoutEvent({
       type: "user",
       isMeta: true,
@@ -308,7 +313,7 @@ describe("isLocalCommandStdoutEvent — truth table", () => {
     } as any)).toBe(false);
   });
 
-  test("user <command-name> line → false", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("user <command-name> line → false", () => {
     expect(isLocalCommandStdoutEvent({
       type: "user",
       message: {
@@ -317,7 +322,7 @@ describe("isLocalCommandStdoutEvent — truth table", () => {
     } as any)).toBe(false);
   });
 
-  test("system/local_command <command-name> line → false", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("system/local_command <command-name> line → false", () => {
     expect(isLocalCommandStdoutEvent({
       type: "system",
       subtype: "local_command",
@@ -325,7 +330,7 @@ describe("isLocalCommandStdoutEvent — truth table", () => {
     })).toBe(false);
   });
 
-  test("assistant line → false", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("assistant line → false", () => {
     expect(isLocalCommandStdoutEvent({
       type: "assistant",
       message: {
@@ -334,7 +339,7 @@ describe("isLocalCommandStdoutEvent — truth table", () => {
     })).toBe(false);
   });
 
-  test("user tool_result array content → false", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("user tool_result array content → false", () => {
     expect(isLocalCommandStdoutEvent({
       type: "user",
       message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok", is_error: false }] },
@@ -347,28 +352,28 @@ describe("isLocalCommandStdoutEvent — truth table", () => {
  * local-command settle gate)
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("localCommandNameOf — truth table", () => {
-  test("user <command-name> line → the command token", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("localCommandNameOf — truth table", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("user <command-name> line → the command token", () => {
     expect(localCommandNameOf(JSON.parse(commandNameLine))).toBe("/effort");
   });
 
-  test("system/local_command <command-name> line → the command token", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("system/local_command <command-name> line → the command token", () => {
     expect(localCommandNameOf(JSON.parse(freshSessionCommandNameLine))).toBe("/model");
   });
 
-  test("user <local-command-stdout> line → null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("user <local-command-stdout> line → null", () => {
     expect(localCommandNameOf(JSON.parse(stdoutLine))).toBeNull();
   });
 
-  test("system/local_command <local-command-stdout> line → null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("system/local_command <local-command-stdout> line → null", () => {
     expect(localCommandNameOf(JSON.parse(freshSessionStdoutLine))).toBeNull();
   });
 
-  test("isMeta <local-command-caveat> breadcrumb → null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("isMeta <local-command-caveat> breadcrumb → null", () => {
     expect(localCommandNameOf(JSON.parse(caveatLine))).toBeNull();
   });
 
-  test("assistant line → null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("assistant line → null", () => {
     expect(localCommandNameOf({
       type: "assistant",
       message: {
@@ -384,20 +389,20 @@ describe("localCommandNameOf — truth table", () => {
  * over this, per its own doc comment).
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("parseLocalCommandLine — truth table", () => {
-  test("user <command-name> line with args → { name, args }", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseLocalCommandLine — truth table", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("user <command-name> line with args → { name, args }", () => {
     expect(parseLocalCommandLine(JSON.parse(commandNameLine))).toEqual({ name: "/effort", args: "high" });
   });
 
-  test("a DIFFERENT command + args (user shape, /model sonnet) → { name: '/model', args: 'sonnet' }", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a DIFFERENT command + args (user shape, /model sonnet) → { name: '/model', args: 'sonnet' }", () => {
     expect(parseLocalCommandLine(JSON.parse(modelArgsCommandNameLine))).toEqual({ name: "/model", args: "sonnet" });
   });
 
-  test("empty <command-args></command-args> tag (bare /model, no argument) → args: ''", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("empty <command-args></command-args> tag (bare /model, no argument) → args: ''", () => {
     expect(parseLocalCommandLine(JSON.parse(freshSessionCommandNameLine))).toEqual({ name: "/model", args: "" });
   });
 
-  test("system/local_command <command-name> line with args → parsed the same way as the user shape", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("system/local_command <command-name> line with args → parsed the same way as the user shape", () => {
     const line = JSON.stringify({
       type: "system",
       subtype: "local_command",
@@ -408,15 +413,15 @@ describe("parseLocalCommandLine — truth table", () => {
     expect(parseLocalCommandLine(JSON.parse(line))).toEqual({ name: "/effort", args: "max" });
   });
 
-  test("user <local-command-stdout> line → null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("user <local-command-stdout> line → null", () => {
     expect(parseLocalCommandLine(JSON.parse(stdoutLine))).toBeNull();
   });
 
-  test("isMeta <local-command-caveat> breadcrumb → null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("isMeta <local-command-caveat> breadcrumb → null", () => {
     expect(parseLocalCommandLine(JSON.parse(caveatLine))).toBeNull();
   });
 
-  test("localCommandNameOf is still just the name half of this (thin wrapper)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("localCommandNameOf is still just the name half of this (thin wrapper)", () => {
     const parsed = parseLocalCommandLine(JSON.parse(commandNameLine));
     expect(parsed).not.toBeNull();
     expect(localCommandNameOf(JSON.parse(commandNameLine))).toBe(parsed!.name);
@@ -427,7 +432,7 @@ describe("parseLocalCommandLine — truth table", () => {
  * Local-command turn settle — dispatchLine's slot.slashCommand gate
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("slash slot: caveat is silent, command-name + stdout emit 'user' chunks, and stdout stages a bannerless pending that idle-fires the slot", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("slash slot: caveat is silent, command-name + stdout emit 'user' chunks, and stdout stages a bannerless pending that idle-fires the slot", async () => {
   const { taskId, state } = freshSession();
   try {
     // Sanity: this fixture's command-name token really is "/effort" — the
@@ -478,7 +483,7 @@ test("slash slot: caveat is silent, command-name + stdout emit 'user' chunks, an
   }
 });
 
-test("F1 safety valve: slot's own prompt was '/implement' (slashCommand set) — a FOREIGN '/effort' command-name + its stdout must NOT settle the turn", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("F1 safety valve: slot's own prompt was '/implement' (slashCommand set) — a FOREIGN '/effort' command-name + its stdout must NOT settle the turn", () => {
   const { taskId, state } = freshSession();
   try {
     const rec = recorder();
@@ -503,7 +508,7 @@ test("F1 safety valve: slot's own prompt was '/implement' (slashCommand set) —
   }
 });
 
-test("a stdout line with NO preceding command-name line this session → no pending stage", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a stdout line with NO preceding command-name line this session → no pending stage", () => {
   const { taskId, state } = freshSession();
   try {
     const rec = recorder();
@@ -521,7 +526,7 @@ test("a stdout line with NO preceding command-name line this session → no pend
   }
 });
 
-test("non-slash slot: the same 3-line sequence renders normally but never stages a pending end_turn", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("non-slash slot: the same 3-line sequence renders normally but never stages a pending end_turn", () => {
   const { taskId, state } = freshSession();
   try {
     const rec = recorder();
@@ -543,7 +548,7 @@ test("non-slash slot: the same 3-line sequence renders normally but never stages
   }
 });
 
-test("stdout followed by a plain assistant line (not a tool_result): the staged pending fires on that next line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("stdout followed by a plain assistant line (not a tool_result): the staged pending fires on that next line", async () => {
   const { taskId, state } = freshSession();
   try {
     const rec = recorder();
@@ -578,7 +583,7 @@ test("stdout followed by a plain assistant line (not a tool_result): the staged 
   }
 });
 
-test("fresh-session system/local_command shape: two system lines settle the slot the same way as the user-wrapped shape", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fresh-session system/local_command shape: two system lines settle the slot the same way as the user-wrapped shape", async () => {
   const { taskId, state } = freshSession();
   try {
     const rec = recorder();
@@ -611,7 +616,7 @@ test("fresh-session system/local_command shape: two system lines settle the slot
  * signalIdleSettle — the idle-settle net's settlement mechanics
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("signalIdleSettle: pops the slot, emits IDLE_SETTLE_STATUS_TEXT then 'turn complete' (in that order), and clears all staging fields", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("signalIdleSettle: pops the slot, emits IDLE_SETTLE_STATUS_TEXT then 'turn complete' (in that order), and clears all staging fields", async () => {
   const { taskId, state } = freshSession();
   try {
     const rec = recorder();
@@ -646,7 +651,7 @@ test("signalIdleSettle: pops the slot, emits IDLE_SETTLE_STATUS_TEXT then 'turn 
   }
 });
 
-test("IDLE_SETTLE_STATUS_TEXT does not start with any other status-prefix sentinel (unknown-command / session-died / api-error)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("IDLE_SETTLE_STATUS_TEXT does not start with any other status-prefix sentinel (unknown-command / session-died / api-error)", () => {
   expect(IDLE_SETTLE_STATUS_TEXT.startsWith(CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX)).toBe(false);
   expect(IDLE_SETTLE_STATUS_TEXT.startsWith(SESSION_DIED_STATUS_PREFIX)).toBe(false);
   expect(IDLE_SETTLE_STATUS_TEXT.startsWith(CLAUDE_API_ERROR_STATUS_PREFIX)).toBe(false);
@@ -660,8 +665,8 @@ test("IDLE_SETTLE_STATUS_TEXT does not start with any other status-prefix sentin
  * and a terminal-side change (no slot at all) all flow through this one seam.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("setLocalSettingChangedHandler — local-setting-sync seam", () => {
-  test("/effort command-name(args 'high') then its own stdout → fires once with the exact inner text", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("setLocalSettingChangedHandler — local-setting-sync seam", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("/effort command-name(args 'high') then its own stdout → fires once with the exact inner text", () => {
     const { taskId, state } = freshSession();
     const calls: Array<{ taskId: string; info: unknown }> = [];
     const prev = setLocalSettingChangedHandler((tid, info) => calls.push({ taskId: tid, info }));
@@ -688,7 +693,7 @@ describe("setLocalSettingChangedHandler — local-setting-sync seam", () => {
     }
   });
 
-  test("/model with an ANSI-bold stdout → the raw escapes survive into LocalSettingInfo.stdout untouched", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("/model with an ANSI-bold stdout → the raw escapes survive into LocalSettingInfo.stdout untouched", () => {
     const { taskId, state } = freshSession();
     const calls: LocalSettingInfo[] = [];
     const prev = setLocalSettingChangedHandler((_tid, info) => calls.push(info));
@@ -707,7 +712,7 @@ describe("setLocalSettingChangedHandler — local-setting-sync seam", () => {
     }
   });
 
-  test("/cost → never fires (not a model/effort setting)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("/cost → never fires (not a model/effort setting)", () => {
     const { taskId, state } = freshSession();
     let calls = 0;
     const prev = setLocalSettingChangedHandler(() => { calls++; });
@@ -721,7 +726,7 @@ describe("setLocalSettingChangedHandler — local-setting-sync seam", () => {
     }
   });
 
-  test("fires even when the head slot is NOT a slash slot (dropdown-mirror shape: slashCommand: null)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fires even when the head slot is NOT a slash slot (dropdown-mirror shape: slashCommand: null)", () => {
     const { taskId, state } = freshSession();
     let calls = 0;
     const rec = recorder();
@@ -737,7 +742,7 @@ describe("setLocalSettingChangedHandler — local-setting-sync seam", () => {
     }
   });
 
-  test("fires even with an empty turnQueue (no slot at all — e.g. a terminal-side /effort change)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fires even with an empty turnQueue (no slot at all — e.g. a terminal-side /effort change)", () => {
     const { taskId, state } = freshSession();
     let calls = 0;
     const prev = setLocalSettingChangedHandler(() => { calls++; });
@@ -752,7 +757,7 @@ describe("setLocalSettingChangedHandler — local-setting-sync seam", () => {
     }
   });
 
-  test("a throwing handler does not break dispatch — the next line is still processed normally", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a throwing handler does not break dispatch — the next line is still processed normally", () => {
     const { taskId, state } = freshSession();
     const rec = recorder();
     let calls = 0;
@@ -775,7 +780,7 @@ describe("setLocalSettingChangedHandler — local-setting-sync seam", () => {
     }
   });
 
-  test("not fired on the seen-uuid replay path — dispatching the exact same stdout line twice only fires the handler once", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("not fired on the seen-uuid replay path — dispatching the exact same stdout line twice only fires the handler once", () => {
     const { taskId, state } = freshSession();
     let calls = 0;
     const prev = setLocalSettingChangedHandler(() => { calls++; });
@@ -802,7 +807,7 @@ describe("setLocalSettingChangedHandler — local-setting-sync seam", () => {
 // the same order matchSliderModal/matchNumberedModal always produce.
 const sixChoices = ["1", "2", "3", "4", "5", "6"].map((key) => ({ key, label: `choice ${key}` }));
 
-test("dismissTmuxPrompt: nav:'horizontal' + positive delta sends Right,Right,Enter (in order, ignoring -t <session> args)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dismissTmuxPrompt: nav:'horizontal' + positive delta sends Right,Right,Enter (in order, ignoring -t <session> args)", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const { taskId } = freshSession();
     try {
@@ -820,7 +825,7 @@ test("dismissTmuxPrompt: nav:'horizontal' + positive delta sends Right,Right,Ent
   });
 });
 
-test("dismissTmuxPrompt: nav:'horizontal' + negative delta sends Left,Left,Enter", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dismissTmuxPrompt: nav:'horizontal' + negative delta sends Left,Left,Enter", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const { taskId } = freshSession();
     try {
@@ -838,7 +843,7 @@ test("dismissTmuxPrompt: nav:'horizontal' + negative delta sends Left,Left,Enter
   });
 });
 
-test("dismissTmuxPrompt: no nav (regression guard) still sends Down,Down,Enter for a vertical numbered modal", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dismissTmuxPrompt: no nav (regression guard) still sends Down,Down,Enter for a vertical numbered modal", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const { taskId } = freshSession();
     try {
@@ -862,7 +867,7 @@ test("dismissTmuxPrompt: no nav (regression guard) still sends Down,Down,Enter f
  * must not rewrite the user's global claude default model)
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("dismissTmuxPrompt: confirmKey:'s' sends the arrow-nav sequence then 's' instead of Enter — NOT plain Enter", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dismissTmuxPrompt: confirmKey:'s' sends the arrow-nav sequence then 's' instead of Enter — NOT plain Enter", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const { taskId } = freshSession();
     try {
@@ -887,7 +892,7 @@ test("dismissTmuxPrompt: confirmKey:'s' sends the arrow-nav sequence then 's' in
   });
 });
 
-test("dismissTmuxPrompt: same nav as the confirmKey test above, but WITHOUT confirmKey, still ends in Enter", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dismissTmuxPrompt: same nav as the confirmKey test above, but WITHOUT confirmKey, still ends in Enter", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const { taskId } = freshSession();
     try {
@@ -903,7 +908,7 @@ test("dismissTmuxPrompt: same nav as the confirmKey test above, but WITHOUT conf
   });
 });
 
-test("dismissTmuxPrompt: confirmKey is ignored on the y/N literal-keystroke path (no cursorIndex ⇒ no arrow nav)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dismissTmuxPrompt: confirmKey is ignored on the y/N literal-keystroke path (no cursorIndex ⇒ no arrow nav)", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const { taskId } = freshSession();
     try {
@@ -1104,53 +1109,53 @@ const IDLE_WITH_FOOTER_HINT_PANE = [
   FOOTER_HINT_LINE,
 ].join("\n");
 
-describe("paneShowsBlockingPrompt — truth table", () => {
-  test("a numbered picker/permission modal → true", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("paneShowsBlockingPrompt — truth table", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a numbered picker/permission modal → true", () => {
     expect(paneShowsBlockingPrompt(PICKER_PANE)).toBe(true);
   });
 
-  test("a 'Switch model?' confirm (numbered, footer-less) → true", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a 'Switch model?' confirm (numbered, footer-less) → true", () => {
     expect(paneShowsBlockingPrompt(switchModelConfirmPane)).toBe(true);
   });
 
-  test("an effort slider (no digits, no y/n shape) → true", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an effort slider (no digits, no y/n shape) → true", () => {
     expect(paneShowsBlockingPrompt(EFFORT_SLIDER_PANE)).toBe(true);
   });
 
-  test("a (y/N) yes-no prompt → true", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a (y/N) yes-no prompt → true", () => {
     expect(paneShowsBlockingPrompt("Do you want to continue? (y/N)")).toBe(true);
   });
 
-  test("a live AskUserQuestion question pane → true", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a live AskUserQuestion question pane → true", () => {
     expect(paneShowsBlockingPrompt(ASK_QUESTION_PANE)).toBe(true);
   });
 
-  test("the auto-mode wizard / a footer-bearing unparsable pane → true", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the auto-mode wizard / a footer-bearing unparsable pane → true", () => {
     expect(paneShowsBlockingPrompt(AUTO_MODE_WIZARD_PANE)).toBe(true);
   });
 
-  test("the idle input box (no modal at all) → false", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the idle input box (no modal at all) → false", () => {
     expect(paneShowsBlockingPrompt(idlePane)).toBe(false);
   });
 
-  test("a working spinner AND a modal-footer phrase in the hint slot → false (footer arm skipped while claude is working)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a working spinner AND a modal-footer phrase in the hint slot → false (footer arm skipped while claude is working)", () => {
     expect(paneShowsBlockingPrompt(WORKING_WITH_FOOTER_HINT_PANE)).toBe(false);
   });
 
-  test("the SAME footer phrase with NO working chrome → true (footer arm fires once claude is idle)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the SAME footer phrase with NO working chrome → true (footer arm fires once claude is idle)", () => {
     expect(paneShowsBlockingPrompt(IDLE_WITH_FOOTER_HINT_PANE)).toBe(true);
   });
 
-  test("empty string → false", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("empty string → false", () => {
     expect(paneShowsBlockingPrompt("")).toBe(false);
   });
 
-  test("a usage-limit auto-continue notice in the hint slot → false (claude resumes on its own)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a usage-limit auto-continue notice in the hint slot → false (claude resumes on its own)", () => {
     expect(paneShowsBlockingPrompt(USAGE_LIMIT_HINT_SLOT_PANE)).toBe(false);
   });
 });
 
-test("sendSlashCommand({autoConfirm}): a matching confirm pane sends the auto-accept Enter", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendSlashCommand({autoConfirm}): a matching confirm pane sends the auto-accept Enter", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
     const { taskId } = freshSession();
@@ -1180,7 +1185,7 @@ test("sendSlashCommand({autoConfirm}): a matching confirm pane sends the auto-ac
   });
 });
 
-test("sendSlashCommand({autoConfirm: 'effort'}): a 'Switch model?' confirm (wrong kind) is never auto-accepted — bails on the FIRST tick", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendSlashCommand({autoConfirm: 'effort'}): a 'Switch model?' confirm (wrong kind) is never auto-accepted — bails on the FIRST tick", async () => {
   // `switchModelConfirmPane` is a numbered modal (2 choices) whose header
   // doesn't match "effort" — `matchSlashConfirmModal` rejects it, but
   // `paneShowsBlockingPrompt` still recognizes it as a foreign blocking
@@ -1217,7 +1222,7 @@ test("sendSlashCommand({autoConfirm: 'effort'}): a 'Switch model?' confirm (wron
   });
 });
 
-test("sendSlashCommand({autoConfirm}): two consecutive idle-input-box polls break the loop early — no Enter sent, and the op finishes well before the full SLASH_CONFIRM_WINDOW_MS", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendSlashCommand({autoConfirm}): two consecutive idle-input-box polls break the loop early — no Enter sent, and the op finishes well before the full SLASH_CONFIRM_WINDOW_MS", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
     const { taskId } = freshSession();
@@ -1278,7 +1283,7 @@ test("sendSlashCommand({autoConfirm}): two consecutive idle-input-box polls brea
   });
 });
 
-test("sendSlashCommand({autoConfirm}): a numbered PERMISSION prompt (not a confirm at all) bails the poll on the FIRST tick — no Enter, no wasted window", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendSlashCommand({autoConfirm}): a numbered PERMISSION prompt (not a confirm at all) bails the poll on the FIRST tick — no Enter, no wasted window", async () => {
   // Distinct from the existing "wrong kind" test above (switchModelConfirmPane
   // — a confirm-shaped modal with the OTHER header): this fixture is not a
   // confirm at all (3 choices, no "Yes, switch to " label), demonstrating the
@@ -1331,7 +1336,7 @@ test("sendSlashCommand({autoConfirm}): a numbered PERMISSION prompt (not a confi
   });
 });
 
-test("sendSlashCommand without opts: no auto-confirm step runs at all (no Enter beyond the paste, no pane capture)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendSlashCommand without opts: no auto-confirm step runs at all (no Enter beyond the paste, no pane capture)", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
     const { taskId } = freshSession();
@@ -1359,7 +1364,7 @@ test("sendSlashCommand without opts: no auto-confirm step runs at all (no Enter 
   });
 });
 
-test("sendSlashCommand({autoConfirm}): a blocked pane withholds the mirror paste itself — onPasteFailure fires once with op 'modal-guard' and NO Enter is ever sent (neither the paste's own submit Enter nor a confirm Enter)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendSlashCommand({autoConfirm}): a blocked pane withholds the mirror paste itself — onPasteFailure fires once with op 'modal-guard' and NO Enter is ever sent (neither the paste's own submit Enter nor a confirm Enter)", async () => {
   // docs/plans/model-effort-local-command-turns.md §10 finding #4: the
   // `/model`/`/effort` dropdown-mirror paste goes through the SAME
   // `queuePaste` modal guard as any other paste. When it's withheld, the
@@ -1444,7 +1449,7 @@ const PICKER_246_NO_FABLE_PANE = [
   "Enter to set as default · s to use this session only · Esc to cancel",
 ].join("\n");
 
-test("mirrorModelViaPicker: cursor on Sonnet ✔ (index 3), target Opus — walks Up,Up, sends 's', accepts the 'Switch model?' confirm with Enter, returns { ok: true, chosen: 'Opus' }, resolves a pre-registered card, and pastes a BARE /model", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mirrorModelViaPicker: cursor on Sonnet ✔ (index 3), target Opus — walks Up,Up, sends 's', accepts the 'Switch model?' confirm with Enter, returns { ok: true, chosen: 'Opus' }, resolves a pre-registered card, and pastes a BARE /model", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
     const { taskId } = freshSession();
@@ -1504,7 +1509,7 @@ test("mirrorModelViaPicker: cursor on Sonnet ✔ (index 3), target Opus — walk
   });
 });
 
-test("mirrorModelViaPicker: target family not offered by the picker — sends Escape only (no walk, no confirm), returns { ok: false, reason: 'target not offered' }, and resolves the pre-registered card", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mirrorModelViaPicker: target family not offered by the picker — sends Escape only (no walk, no confirm), returns { ok: false, reason: 'target not offered' }, and resolves the pre-registered card", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
     const { taskId } = freshSession();
@@ -1544,7 +1549,7 @@ test("mirrorModelViaPicker: target family not offered by the picker — sends Es
   });
 });
 
-test("mirrorModelViaPicker: idle pane throughout — the poll window elapses with { ok: false, reason: 'picker not shown' } and NO keystroke beyond the opening paste", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mirrorModelViaPicker: idle pane throughout — the poll window elapses with { ok: false, reason: 'picker not shown' } and NO keystroke beyond the opening paste", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
     const { taskId } = freshSession();
@@ -1571,7 +1576,7 @@ test("mirrorModelViaPicker: idle pane throughout — the poll window elapses wit
   });
 });
 
-test("mirrorModelViaPicker: a live modal blocks the opening /model paste — returns { ok: false, reason: 'paste withheld' } and fires onPasteFailure", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mirrorModelViaPicker: a live modal blocks the opening /model paste — returns { ok: false, reason: 'paste withheld' } and fires onPasteFailure", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevGrace = __forTest.setPasteModalGraceMs(20);
     const prevPoll = __forTest.setPasteModalPollMs(5);
@@ -1598,12 +1603,12 @@ test("mirrorModelViaPicker: a live modal blocks the opening /model paste — ret
   });
 });
 
-test("mirrorModelViaPicker: no live session for the task — { ok: false, reason: 'no live session' }", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mirrorModelViaPicker: no live session for the task — { ok: false, reason: 'no live session' }", async () => {
   const result = await mirrorModelViaPicker(randomUUID(), "Opus");
   expect(result).toEqual({ ok: false, reason: "no live session" });
 });
 
-test("mirrorModelViaPicker: a turn already in flight (a live head slot) — { ok: false, reason: 'turn in flight' }, no paste at all", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mirrorModelViaPicker: a turn already in flight (a live head slot) — { ok: false, reason: 'turn in flight' }, no paste at all", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const { taskId, state } = freshSession();
     const rec = recorder();
@@ -1622,7 +1627,7 @@ test("mirrorModelViaPicker: a turn already in flight (a live head slot) — { ok
   });
 });
 
-test("mirrorModelViaPicker: idle turnQueue but the pane shows claude working (background-agent activity) — { ok: false, reason: 'turn in flight' }, no paste", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mirrorModelViaPicker: idle turnQueue but the pane shows claude working (background-agent activity) — { ok: false, reason: 'turn in flight' }, no paste", async () => {
   // Same entry check, other half: `paneShowsClaudeWorking(capturePastePane(state))`
   // catches working chrome even with no turn slot at all.
   await withRecordingTmuxBin(async (logPath) => {
@@ -1639,7 +1644,7 @@ test("mirrorModelViaPicker: idle turnQueue but the pane shows claude working (ba
   });
 });
 
-test("mirrorModelViaPicker: state.drivingPrompt is true for every confirm-pane poll during the driving op and false once it settles (finding #3, wave-5 re-review)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mirrorModelViaPicker: state.drivingPrompt is true for every confirm-pane poll during the driving op and false once it settles (finding #3, wave-5 re-review)", async () => {
   // `scrapeOnce` itself has no `__forTest` seam to invoke directly against a
   // synthetic session (only its pure per-tick helpers — `decideScrapeTick`,
   // `idleSettleTick`, `pickScrapeMatch` — are exposed, and there is no way to
@@ -1723,7 +1728,7 @@ function withFailingSingleEscapeTmuxBin<T>(fn: (logPath: string) => Promise<T>):
   });
 }
 
-test("mirrorModelViaPicker: target not offered AND the closing Escape's send-keys itself fails — no clearRegisteredPrompt, the pre-registered card stays pending, result is still 'target not offered' (finding #4, wave-5 re-review)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mirrorModelViaPicker: target not offered AND the closing Escape's send-keys itself fails — no clearRegisteredPrompt, the pre-registered card stays pending, result is still 'target not offered' (finding #4, wave-5 re-review)", async () => {
   await withFailingSingleEscapeTmuxBin(async (logPath) => {
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
     const { taskId } = freshSession();
@@ -1774,7 +1779,7 @@ test("mirrorModelViaPicker: target not offered AND the closing Escape's send-key
  * agetor's own mirror rather than a user-driven bare `/model` + Esc.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("mirrorModelViaPicker success stamps SessionState.lastModelMirrorAt, and a /model stdout dispatched right after fires the seam with viaMirror: true", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mirrorModelViaPicker success stamps SessionState.lastModelMirrorAt, and a /model stdout dispatched right after fires the seam with viaMirror: true", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
     const { taskId, state } = freshSession();
@@ -1834,7 +1839,7 @@ test("mirrorModelViaPicker success stamps SessionState.lastModelMirrorAt, and a 
   });
 });
 
-test("mirrorModelViaPicker 'target not offered' (Escape) never stamps lastModelMirrorAt — a /model stdout right after still fires viaMirror: false", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mirrorModelViaPicker 'target not offered' (Escape) never stamps lastModelMirrorAt — a /model stdout right after still fires viaMirror: false", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
     const { taskId, state } = freshSession();
@@ -1880,7 +1885,7 @@ test("mirrorModelViaPicker 'target not offered' (Escape) never stamps lastModelM
   });
 });
 
-test("a /model stdout dispatched more than MODEL_MIRROR_ATTRIBUTION_MS after a mirror stamp fires the seam with viaMirror: false", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a /model stdout dispatched more than MODEL_MIRROR_ATTRIBUTION_MS after a mirror stamp fires the seam with viaMirror: false", () => {
   const { taskId, state } = freshSession();
   const calls: LocalSettingInfo[] = [];
   const prevHandler = setLocalSettingChangedHandler((_tid, info) => calls.push(info));
@@ -1901,7 +1906,7 @@ test("a /model stdout dispatched more than MODEL_MIRROR_ATTRIBUTION_MS after a m
   }
 });
 
-test("sendTurn: bumpKeystroke fires at ENQUEUE time — state.lastKeystrokeAt is already advanced synchronously once sendTurn returns, before the queued paste op itself ever runs (finding #1, wave-5 re-review)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendTurn: bumpKeystroke fires at ENQUEUE time — state.lastKeystrokeAt is already advanced synchronously once sendTurn returns, before the queued paste op itself ever runs (finding #1, wave-5 re-review)", async () => {
   const prevGrace = __forTest.setPasteModalGraceMs(200);
   const prevPoll = __forTest.setPasteModalPollMs(5);
   const { taskId, state } = freshSession();
@@ -1937,7 +1942,7 @@ test("sendTurn: bumpKeystroke fires at ENQUEUE time — state.lastKeystrokeAt is
   }
 });
 
-test("PASTE_DROPPED_OUTCOME: a session torn down before the queued paste ever runs resolves a pasteOutcome whose stderr starts with 'paste dropped:'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PASTE_DROPPED_OUTCOME: a session torn down before the queued paste ever runs resolves a pasteOutcome whose stderr starts with 'paste dropped:'", async () => {
   // Mirrors claude-tmux-queue.test.ts's own PASTE_DROPPED_OUTCOME test (that
   // file owns the broader queue/dropped-op contract) — pinned here too since
   // this task's boundary is this file specifically.
@@ -1978,8 +1983,8 @@ test("PASTE_DROPPED_OUTCOME: a session torn down before the queued paste ever ru
  * instead of typing Enter into it.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("queuePaste modal guard", () => {
-  test("a persistent PICKER_PANE withholds the paste past the grace window: no load-buffer/paste-buffer/Enter recorded, onPasteFailure fires once with op 'modal-guard' phase 'pre-paste', and a 'paste withheld' status reaches the slot's handler", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste modal guard", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a persistent PICKER_PANE withholds the paste past the grace window: no load-buffer/paste-buffer/Enter recorded, onPasteFailure fires once with op 'modal-guard' phase 'pre-paste', and a 'paste withheld' status reaches the slot's handler", async () => {
     await withRecordingTmuxBin(async (logPath) => {
       const prevGrace = __forTest.setPasteModalGraceMs(20);
       const prevPoll = __forTest.setPasteModalPollMs(5);
@@ -2019,7 +2024,7 @@ describe("queuePaste modal guard", () => {
     });
   });
 
-  test("opts.modalGuardGraceMs: 0 → the guard's pane-read seam is called MORE THAN ONCE (the initial while-condition read, plus stillBlocking's own double-sample) before withholding — a single frame must not fail a run", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("opts.modalGuardGraceMs: 0 → the guard's pane-read seam is called MORE THAN ONCE (the initial while-condition read, plus stillBlocking's own double-sample) before withholding — a single frame must not fail a run", async () => {
     await withRecordingTmuxBin(async (logPath) => {
       // Shrink stillBlocking's own confirmation-sleep (PASTE_MODAL_POLL_MS)
       // so this doesn't pay a real 250ms wait — `modalGuardGraceMs: 0` only
@@ -2061,7 +2066,7 @@ describe("queuePaste modal guard", () => {
     });
   });
 
-  test("default modalGuardGraceMs (option omitted): the guard polls the pane-read seam more than once against a persistently blocked pane before withholding", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("default modalGuardGraceMs (option omitted): the guard polls the pane-read seam more than once against a persistently blocked pane before withholding", async () => {
     await withRecordingTmuxBin(async (logPath) => {
       // Shrink grace/poll so this doesn't pay the real PASTE_MODAL_GRACE_MS
       // (1.5s) window — the test only cares that the guard polls MORE than
@@ -2097,7 +2102,7 @@ describe("queuePaste modal guard", () => {
     });
   });
 
-  test("via sendTurn: opts.onPasteFailure fires once with phase 'pre-paste' AND the turn's done promise still rejects ('paste failed')", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("via sendTurn: opts.onPasteFailure fires once with phase 'pre-paste' AND the turn's done promise still rejects ('paste failed')", async () => {
     await withRecordingTmuxBin(async () => {
       const prevGrace = __forTest.setPasteModalGraceMs(20);
       const prevPoll = __forTest.setPasteModalPollMs(5);
@@ -2127,7 +2132,7 @@ describe("queuePaste modal guard", () => {
     });
   });
 
-  test("TOCTOU re-check before the bracketed Enter: a NEW blocking modal that appears only after the post-paste gap withholds JUST the Enter — the paste already landed, phase 'pre-enter', composerHoldsText latched true", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("TOCTOU re-check before the bracketed Enter: a NEW blocking modal that appears only after the post-paste gap withholds JUST the Enter — the paste already landed, phase 'pre-enter', composerHoldsText latched true", async () => {
     // The pre-paste guard sees a clear pane and lets load-buffer/paste-buffer/
     // delete-buffer proceed; a picker modal then appears (e.g. a permission
     // prompt claude's own tool call raised mid-paste) by the time the
@@ -2183,7 +2188,7 @@ describe("queuePaste modal guard", () => {
     });
   });
 
-  test("stillBlocking double sample on the pre-Enter re-check: FIRST post-gap capture blocking, SECOND idle → not blocked, Enter IS sent, composerHoldsText stays false", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("stillBlocking double sample on the pre-Enter re-check: FIRST post-gap capture blocking, SECOND idle → not blocked, Enter IS sent, composerHoldsText stays false", async () => {
     // Mirrors the TOCTOU test above but flips the outcome: a transient
     // single-frame sighting on the pre-Enter re-check must not withhold an
     // Enter whose paste already landed cleanly (finding #3, docs/plans/
@@ -2231,7 +2236,7 @@ describe("queuePaste modal guard", () => {
     });
   });
 
-  test("PICKER_PANE on the first two captures, then idle → the guard releases within the grace window and the paste proceeds normally (no failure callback)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("PICKER_PANE on the first two captures, then idle → the guard releases within the grace window and the paste proceeds normally (no failure callback)", async () => {
     await withRecordingTmuxBin(async (logPath) => {
       const prevGap = __forTest.setBracketedEnterGapMs(0);
       const prevPoll = __forTest.setPasteModalPollMs(5);
@@ -2262,7 +2267,7 @@ describe("queuePaste modal guard", () => {
     });
   });
 
-  test("opts.skipModalGuard: true → the guard's pane-read seam is never called at all, even with PICKER_PANE on the pane", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("opts.skipModalGuard: true → the guard's pane-read seam is never called at all, even with PICKER_PANE on the pane", async () => {
     await withRecordingTmuxBin(async (logPath) => {
       const { taskId, state } = freshSession();
       let calls = 0;
@@ -2285,7 +2290,7 @@ describe("queuePaste modal guard", () => {
     });
   });
 
-  test("no expectedState → the guard is inert even with PICKER_PANE on the pane (matches the other queuePaste tests that omit state)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no expectedState → the guard is inert even with PICKER_PANE on the pane (matches the other queuePaste tests that omit state)", async () => {
     await withRecordingTmuxBin(async (logPath) => {
       let calls = 0;
       const prevCapture = __forTest.setCapturePastePane(async () => {
@@ -2315,26 +2320,26 @@ describe("queuePaste modal guard", () => {
  * didn't take.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("paneShowsComposerText — truth table", () => {
-  test("non-bare prompt + idle chrome → true", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("paneShowsComposerText — truth table", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("non-bare prompt + idle chrome → true", () => {
     expect(paneShowsComposerText(COMPOSER_DIRTY_PANE)).toBe(true);
   });
 
-  test("bare prompt + idle chrome → false", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("bare prompt + idle chrome → false", () => {
     expect(paneShowsComposerText(idlePane)).toBe(false);
   });
 
-  test("non-bare prompt + working chrome → false (the working gate wins)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("non-bare prompt + working chrome → false (the working gate wins)", () => {
     expect(paneShowsComposerText(COMPOSER_WORKING_NONBARE_PANE)).toBe(false);
   });
 
-  test("a live modal pane → false", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a live modal pane → false", () => {
     expect(paneShowsComposerText(PICKER_PANE)).toBe(false);
   });
 });
 
-describe("queuePaste composer-clear check", () => {
-  test("(a) a stranded non-bare composer clears via a single Escape,Escape send-keys BEFORE load-buffer, then the new paste proceeds and the flag drops", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("queuePaste composer-clear check", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(a) a stranded non-bare composer clears via a single Escape,Escape send-keys BEFORE load-buffer, then the new paste proceeds and the flag drops", async () => {
     await withRecordingTmuxBin(async (logPath) => {
       const prevGap = __forTest.setBracketedEnterGapMs(0);
       const { taskId, state } = freshSession();
@@ -2373,7 +2378,7 @@ describe("queuePaste composer-clear check", () => {
     });
   });
 
-  test("(b) a prompt already bare needs no clear — no Escape sent, flag drops silently, paste proceeds", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(b) a prompt already bare needs no clear — no Escape sent, flag drops silently, paste proceeds", async () => {
     await withRecordingTmuxBin(async (logPath) => {
       const prevGap = __forTest.setBracketedEnterGapMs(0);
       const { taskId, state } = freshSession();
@@ -2397,7 +2402,7 @@ describe("queuePaste composer-clear check", () => {
     });
   });
 
-  test("(b2) a composer showing only claude's dim placeholder (prompt suggestion) reads as bare — no Escape sent, flag drops, paste proceeds", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(b2) a composer showing only claude's dim placeholder (prompt suggestion) reads as bare — no Escape sent, flag drops, paste proceeds", async () => {
     // Plain capture can't tell a dim suggestion from typed text; the styled
     // (`capture-pane -e`) twin shows the whole row SGR-dim, so it is an
     // EMPTY composer and must never get Escape,Escape (docs/plans/
@@ -2448,7 +2453,7 @@ describe("queuePaste composer-clear check", () => {
     });
   });
 
-  test("(b3) the same placeholder text with NO styled evidence keeps today's reading — it is cleared with Escape,Escape", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(b3) the same placeholder text with NO styled evidence keeps today's reading — it is cleared with Escape,Escape", async () => {
     await withRecordingTmuxBin(async (logPath) => {
       const prevGap = __forTest.setBracketedEnterGapMs(0);
       const { taskId, state } = freshSession();
@@ -2478,7 +2483,7 @@ describe("queuePaste composer-clear check", () => {
     });
   });
 
-  test("(b4) a REAL stranded draft is cleared with Escape,Escape and the pane then redraws claude's dim `Try \"…\"` placeholder — the post-clear verify accepts it as bare, paste proceeds, no composer-dirty withhold", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(b4) a REAL stranded draft is cleared with Escape,Escape and the pane then redraws claude's dim `Try \"…\"` placeholder — the post-clear verify accepts it as bare, paste proceeds, no composer-dirty withhold", async () => {
     // Spike (2.1.296): `Escape Escape` on a stranded draft empties the box and
     // claude immediately redraws its startup sample (`❯ Try "fix lint errors"`)
     // SGR-dim on the live row. Plain capture can't tell that from typed text, so
@@ -2545,7 +2550,7 @@ describe("queuePaste composer-clear check", () => {
     });
   });
 
-  test("(c) claude working with a stranded non-bare composer withholds immediately (phase 'composer-dirty') — no Escape attempted (would interrupt the live turn), flag stays true", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(c) claude working with a stranded non-bare composer withholds immediately (phase 'composer-dirty') — no Escape attempted (would interrupt the live turn), flag stays true", async () => {
     await withRecordingTmuxBin(async (logPath) => {
       const { taskId, state } = freshSession();
       state.composerHoldsText = true;
@@ -2577,7 +2582,7 @@ describe("queuePaste composer-clear check", () => {
     });
   });
 
-  test("(d) the Escape,Escape clear doesn't take (still non-bare afterward) → withheld (phase 'composer-dirty'), flag stays true", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("(d) the Escape,Escape clear doesn't take (still non-bare afterward) → withheld (phase 'composer-dirty'), flag stays true", async () => {
     await withRecordingTmuxBin(async (logPath) => {
       const { taskId, state } = freshSession();
       state.composerHoldsText = true;
@@ -2621,7 +2626,7 @@ describe("queuePaste composer-clear check", () => {
   });
 });
 
-test("every modal-guard withhold phase emits a status chunk starting with 'paste withheld', each with its own distinguishing wording", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("every modal-guard withhold phase emits a status chunk starting with 'paste withheld', each with its own distinguishing wording", async () => {
   await withRecordingTmuxBin(async (logPath) => {
     const prevGrace = __forTest.setPasteModalGraceMs(20);
     const prevPoll = __forTest.setPasteModalPollMs(5);
@@ -2700,8 +2705,8 @@ test("every modal-guard withhold phase emits a status chunk starting with 'paste
  * `signalIdleSettle`'s own tests above; this is just the streak arithmetic).
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("idleSettleTick — truth table", () => {
-  test("eligible ticks accumulate: 1st and 2nd do not fire, the 3rd fires and resets the streak to 0", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("idleSettleTick — truth table", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("eligible ticks accumulate: 1st and 2nd do not fire, the 3rd fires and resets the streak to 0", () => {
     let step = idleSettleTick({ eligible: true, streak: 0 });
     expect(step).toEqual({ streak: 1, fire: false });
     step = idleSettleTick({ eligible: true, streak: step.streak });
@@ -2710,12 +2715,12 @@ describe("idleSettleTick — truth table", () => {
     expect(step).toEqual({ streak: 0, fire: true });
   });
 
-  test("an ineligible tick resets the streak to 0 and never fires", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an ineligible tick resets the streak to 0 and never fires", () => {
     expect(idleSettleTick({ eligible: false, streak: 2 })).toEqual({ streak: 0, fire: false });
     expect(idleSettleTick({ eligible: false, streak: 0 })).toEqual({ streak: 0, fire: false });
   });
 
-  test("sequence eligible,eligible,ineligible,eligible,eligible never fires — the ineligible tick wipes progress toward the 3rd eligible hit", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("sequence eligible,eligible,ineligible,eligible,eligible never fires — the ineligible tick wipes progress toward the 3rd eligible hit", () => {
     let streak = 0;
     let firedAny = false;
     for (const eligible of [true, true, false, true, true]) {
@@ -2738,8 +2743,8 @@ describe("idleSettleTick — truth table", () => {
  * file already drives that path — not duplicated here.
  * ────────────────────────────────────────────────────────────────────────── */
 
-describe("sendTurn populates TurnSlot.slashCommand", () => {
-  test("a leading /token prompt sets slashCommand to that token", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("sendTurn populates TurnSlot.slashCommand", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a leading /token prompt sets slashCommand to that token", async () => {
     await withFakeTmuxBin(async () => {
       const { taskId, state } = freshSession();
       try {
@@ -2753,7 +2758,7 @@ describe("sendTurn populates TurnSlot.slashCommand", () => {
     });
   });
 
-  test("a plain (non-slash) prompt sets slashCommand to null", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a plain (non-slash) prompt sets slashCommand to null", async () => {
     await withFakeTmuxBin(async () => {
       const { taskId, state } = freshSession();
       try {
@@ -2776,7 +2781,7 @@ describe("sendTurn populates TurnSlot.slashCommand", () => {
  * gate around the `fireLocalSettingChanged` call).
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("__rebuild__ seam guard: rebuildEventsFromJsonl replays a command-name + stdout pair without ever firing the local-setting-changed handler", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("__rebuild__ seam guard: rebuildEventsFromJsonl replays a command-name + stdout pair without ever firing the local-setting-changed handler", () => {
   let calls = 0;
   const prev = setLocalSettingChangedHandler(() => { calls++; });
   try {
@@ -2800,7 +2805,7 @@ test("__rebuild__ seam guard: rebuildEventsFromJsonl replays a command-name + st
  * state into whatever reuses it next.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("dropSession (disposeSessionState) clears composerHoldsText, lastLocalCommandArgs, and scrapeIdleSettleStreak", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dropSession (disposeSessionState) clears composerHoldsText, lastLocalCommandArgs, and scrapeIdleSettleStreak", async () => {
   await withFakeTmuxBin(async () => {
     const { taskId, state } = freshSession();
     state.composerHoldsText = true;
@@ -2813,7 +2818,7 @@ test("dropSession (disposeSessionState) clears composerHoldsText, lastLocalComma
   });
 });
 
-test("markTmuxPromptAnswered resets scrapeIdleSettleStreak (alongside the unparsable-streak cursor)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("markTmuxPromptAnswered resets scrapeIdleSettleStreak (alongside the unparsable-streak cursor)", () => {
   const { taskId, state } = freshSession();
   try {
     state.scrapeIdleSettleStreak = 2;
@@ -2876,7 +2881,7 @@ function withFailingNthEnterTmuxBin<T>(targetOrdinal: number, fn: (logPath: stri
   });
 }
 
-test("sendSlashCommand({autoConfirm}) confirm-Enter failure: a failed confirm send-keys leaves recentlyAnsweredFingerprints empty (never stamped before a successful Enter)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendSlashCommand({autoConfirm}) confirm-Enter failure: a failed confirm send-keys leaves recentlyAnsweredFingerprints empty (never stamped before a successful Enter)", async () => {
   await withFailingNthEnterTmuxBin(2, async () => {
     const prevSettle = __forTest.setSlashCommandSettleMs(0);
     const { taskId, state } = freshSession();
@@ -2903,7 +2908,7 @@ test("sendSlashCommand({autoConfirm}) confirm-Enter failure: a failed confirm se
  * turns.md §10): four fixes landed with no dedicated test yet.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("sendTurn: opts.onPasteFailure still fires with op 'modal-guard' even when the slot already popped via a real end_turn before the guard withholds (finding #4, §10 re-review)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sendTurn: opts.onPasteFailure still fires with op 'modal-guard' even when the slot already popped via a real end_turn before the guard withholds (finding #4, §10 re-review)", async () => {
   // The slot-settling half of sendTurn's own onPasteFailure wrapper
   // (`if (slot.reject) { ... }`) is a no-op once the slot already resolved —
   // but the CALLER's onPasteFailure must still run regardless. Simulate a
@@ -2987,7 +2992,7 @@ function withFailingComposerClearTmuxBin<T>(fn: (logPath: string) => Promise<T>)
   });
 }
 
-test("bracketed paste: a failed trailing send-keys Enter (after load-buffer/paste-buffer already landed) sets composerHoldsText and reports op 'send-keys' (finding #7, §10 re-review)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("bracketed paste: a failed trailing send-keys Enter (after load-buffer/paste-buffer already landed) sets composerHoldsText and reports op 'send-keys' (finding #7, §10 re-review)", async () => {
   await withFailingNthEnterTmuxBin(1, async (logPath) => {
     const prevGap = __forTest.setBracketedEnterGapMs(0);
     const { taskId, state } = freshSession();
@@ -3030,7 +3035,7 @@ test("bracketed paste: a failed trailing send-keys Enter (after load-buffer/past
   });
 });
 
-test("composer-clear check: a failed Escape,Escape send-keys withholds with phase 'composer-dirty', the flag stays true, and load-buffer never runs (finding #8, §10 re-review)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("composer-clear check: a failed Escape,Escape send-keys withholds with phase 'composer-dirty', the flag stays true, and load-buffer never runs (finding #8, §10 re-review)", async () => {
   await withFailingComposerClearTmuxBin(async (logPath) => {
     const { taskId, state } = freshSession();
     state.composerHoldsText = true;
@@ -3073,7 +3078,7 @@ test("composer-clear check: a failed Escape,Escape send-keys withholds with phas
   });
 });
 
-test("__forTest.PASTE_MODAL_POLL_MS / PASTE_MODAL_GRACE_MS are live getters over the setPasteModal*Ms overrides (finding #9, §10 re-review)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("__forTest.PASTE_MODAL_POLL_MS / PASTE_MODAL_GRACE_MS are live getters over the setPasteModal*Ms overrides (finding #9, §10 re-review)", () => {
   const originalGrace = __forTest.PASTE_MODAL_GRACE_MS;
   const originalPoll = __forTest.PASTE_MODAL_POLL_MS;
   const prevGrace = __forTest.setPasteModalGraceMs(20);

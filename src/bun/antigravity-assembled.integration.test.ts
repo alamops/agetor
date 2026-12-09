@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // A Google-account Antigravity harness driven end to end by the CLI token
 // (docs/architecture/harness-antigravity.md): the CLI's own client against a
 // real `Bun.serve`, the real orchestrator and ACP driver, and the `agy acp`
@@ -56,7 +61,7 @@ const taskIds: string[] = [];
 const pipelineIds: string[] = [];
 const profileIds: string[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const fakeSeams = Object.keys(process.env).filter((k) => k.startsWith("AGETOR_FAKE_"));
   for (const key of [...Object.keys(ENV), ...fakeSeams]) {
     savedEnv[key] = process.env[key];
@@ -76,7 +81,7 @@ beforeAll(async () => {
   client = new AgetorClient({ port: PORT, token: CLI_TOKEN });
 }, 60_000);
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { deleteTask } = await import("./orchestrator.ts");
   for (const id of taskIds) if (db.tasks.get(id)) await deleteTask(id).catch(() => {});
   for (const id of pipelineIds) db.pipelines.delete(id);
@@ -137,8 +142,8 @@ async function settled(runId: string) {
 
 const runsOf = (taskId: string) => db.runs.listForTask(taskId).sort((a, b) => a.startedAt - b.startedAt);
 
-describe("the CLI token drives a Google-account Antigravity task on the stub child", () => {
-  test("create, start, send, and answer the question card: both turns run on agy", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Antigravity task on the stub child", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("create, start, send, and answer the question card: both turns run on agy", async () => {
     const harnessList = (await (await fetch(`http://127.0.0.1:${PORT}/harnesses`, {
       headers: { authorization: `Bearer ${(await import("./api-config.ts")).CLI_TOKEN}` },
     })).json()) as { harnesses: Array<{ id: string; antigravitySignIn?: string }> };
@@ -207,7 +212,7 @@ describe("the CLI token drives a Google-account Antigravity task on the stub chi
     ]);
   }, 180_000);
 
-  test("an option plus a note reaches agy as q1_other with no q1", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an option plus a note reaches agy as q1_other with no q1", async () => {
     const task = await client.createTask({
       title: "agy note",
       prompt: "look around",
@@ -234,7 +239,7 @@ describe("the CLI token drives a Google-account Antigravity task on the stub chi
     ]);
   }, 180_000);
 
-  test("the runner launches an Antigravity helper for a delegating step and delivers its handoff", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the runner launches an Antigravity helper for a delegating step and delivers its handoff", async () => {
     const insertProfile = (name: string, harness: string, model: string) => {
       const p = db.agentProfiles.insert({
         name: `${name}-${randomUUID().slice(0, 8)}`,

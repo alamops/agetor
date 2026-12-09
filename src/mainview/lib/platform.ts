@@ -16,3 +16,12 @@ export function isMacPlatform(
   if (!nav) return false;
   return /mac/i.test(nav.platform || nav.userAgent || "");
 }
+
+/** True on the Windows WebView2 host. Linux keeps its native title bar, so the
+ *  custom caption buttons are Windows-only. */
+export function isWindowsPlatform(
+  nav: PlatformNavigator | undefined = typeof navigator !== "undefined" ? navigator : undefined,
+): boolean {
+  if (!nav) return false;
+  return /windows|win32|win64/i.test(nav.platform || nav.userAgent || "");
+}

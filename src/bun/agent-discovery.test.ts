@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,11 +33,11 @@ import { AGENT_OPTIONS } from "../shared/types.ts";
 // the opencode tests below plant their own stub and override this per test.
 const MISSING_OPENCODE_BIN = "/nonexistent/agetor-test-opencode";
 let prevOpencodeBin: string | undefined;
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   prevOpencodeBin = process.env.AGETOR_OPENCODE_BIN;
   process.env.AGETOR_OPENCODE_BIN = MISSING_OPENCODE_BIN;
 });
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (prevOpencodeBin === undefined) delete process.env.AGETOR_OPENCODE_BIN;
   else process.env.AGETOR_OPENCODE_BIN = prevOpencodeBin;
   // `bun test` shares one process: leave no discovered catalog behind for a
@@ -47,7 +52,7 @@ afterAll(() => {
  * line-heuristic `parseCodexModels` parser, which never actually ran against
  * anything real (`codex prompt --models` never existed). */
 
-test("parseCodexModelList: picks ids and labels out of a model/list result", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexModelList: picks ids and labels out of a model/list result", () => {
   const result = {
     data: [
       { id: "gpt-6-astra", displayName: "GPT-6 Astra" },
@@ -61,7 +66,7 @@ test("parseCodexModelList: picks ids and labels out of a model/list result", () 
   ]);
 });
 
-test("parseCodexModelList: carries efforts in reported order and dedupes them", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexModelList: carries efforts in reported order and dedupes them", () => {
   const result = {
     data: [
       {
@@ -82,7 +87,7 @@ test("parseCodexModelList: carries efforts in reported order and dedupes them", 
   ]);
 });
 
-test("parseCodexModelList: omits the efforts key when the list is empty or missing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexModelList: omits the efforts key when the list is empty or missing", () => {
   const result = {
     data: [
       { id: "x", displayName: "X", supportedReasoningEfforts: [] },
@@ -95,7 +100,7 @@ test("parseCodexModelList: omits the efforts key when the list is empty or missi
   expect(parsed[1]).toEqual({ id: "y", label: "Y" });
 });
 
-test("parseCodexModelList: skips hidden:true entries", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexModelList: skips hidden:true entries", () => {
   const result = {
     data: [
       { id: "visible", displayName: "Visible" },
@@ -106,7 +111,7 @@ test("parseCodexModelList: skips hidden:true entries", () => {
   expect(parsed).toEqual([{ id: "visible", label: "Visible" }]);
 });
 
-test("parseCodexModelList: dedupes repeated ids, first occurrence wins", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexModelList: dedupes repeated ids, first occurrence wins", () => {
   const result = {
     data: [
       { id: "dup", displayName: "First" },
@@ -117,20 +122,20 @@ test("parseCodexModelList: dedupes repeated ids, first occurrence wins", () => {
   expect(parsed).toEqual([{ id: "dup", label: "First" }]);
 });
 
-test("parseCodexModelList: malformed inputs degrade to [] without throwing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexModelList: malformed inputs degrade to [] without throwing", () => {
   expect(__testing.parseCodexModelList(null)).toEqual([]);
   expect(__testing.parseCodexModelList({})).toEqual([]);
   expect(__testing.parseCodexModelList({ data: "nope" })).toEqual([]);
   expect(__testing.parseCodexModelList({ data: [null, 42, { id: "" }] })).toEqual([]);
 });
 
-test("parseCodexModelList: ignores a non-string displayName", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexModelList: ignores a non-string displayName", () => {
   const result = { data: [{ id: "x", displayName: 42 }] };
   const parsed = __testing.parseCodexModelList(result);
   expect(parsed).toEqual([{ id: "x" }]);
 });
 
-test("cache returns an empty list before refresh is called", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cache returns an empty list before refresh is called", () => {
   // The cache is module-level; depending on test order another test may have
   // populated it. We just assert the shape — an array — rather than emptiness.
   expect(Array.isArray(getDiscoveredModels("claude-code"))).toBe(true);
@@ -140,7 +145,7 @@ test("cache returns an empty list before refresh is called", () => {
 /* ── codex: discoverCodex end-to-end (via refreshKindModels + a planted
  * `codex app-server` JSON-RPC stub) ─────────────────────────────────────── */
 
-test("discoverCodex (via refreshKindModels): one page with a hidden row surfaces only the visible rows, with label + efforts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCodex (via refreshKindModels): one page with a hidden row surfaces only the visible rows, with label + efforts", async () => {
   __testing.resetForTests();
   const bin = plantFakeCodexAppServer({
     pages: [
@@ -158,7 +163,7 @@ test("discoverCodex (via refreshKindModels): one page with a hidden row surfaces
   ]);
 });
 
-test("discoverCodex (via refreshKindModels): two pages via nextCursor are merged in order", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCodex (via refreshKindModels): two pages via nextCursor are merged in order", async () => {
   __testing.resetForTests();
   const bin = plantFakeCodexAppServer({
     pages: [
@@ -175,7 +180,7 @@ test("discoverCodex (via refreshKindModels): two pages via nextCursor are merged
   ]);
 });
 
-test("discoverCodex (via refreshKindModels): a JSON-RPC error on model/list resolves to []", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCodex (via refreshKindModels): a JSON-RPC error on model/list resolves to []", async () => {
   __testing.resetForTests();
   const bin = plantFakeCodexAppServer({ pages: [[{ id: "unreachable" }]], error: true });
   await withEnvOverride("AGETOR_CODEX_BIN", bin, async () => {
@@ -184,7 +189,7 @@ test("discoverCodex (via refreshKindModels): a JSON-RPC error on model/list reso
   expect(getDiscoveredModels("codex")).toEqual([]);
 });
 
-test("discoverCodex (via refreshKindModels): /bin/echo as the bin resolves to [] promptly — on child exit, not the 5s timer", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCodex (via refreshKindModels): /bin/echo as the bin resolves to [] promptly — on child exit, not the 5s timer", async () => {
   __testing.resetForTests();
   const start = Date.now();
   await withEnvOverride("AGETOR_CODEX_BIN", "/bin/echo", async () => {
@@ -194,7 +199,7 @@ test("discoverCodex (via refreshKindModels): /bin/echo as the bin resolves to []
   expect(Date.now() - start).toBeLessThan(2_000);
 });
 
-test("discoverCodex (via refreshKindModels): a non-existent bin path resolves to [] without throwing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCodex (via refreshKindModels): a non-existent bin path resolves to [] without throwing", async () => {
   __testing.resetForTests();
   await withEnvOverride("AGETOR_CODEX_BIN", "/tmp/agetor-nonexistent-codex-bin-xxxxx", async () => {
     await refreshKindModels("codex");
@@ -207,22 +212,22 @@ test("discoverCodex (via refreshKindModels): a non-existent bin path resolves to
  * cursor's loose line-heuristic parsers above): exactly one JSON object,
  * `ids: string[]`. See agent-discovery.ts's parseFxModels doc comment. */
 
-test("parseFxModels: {ids:[...]} maps to [{id}] entries, in order", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: {ids:[...]} maps to [{id}] entries, in order", () => {
   const parsed = __testing.parseFxModels(JSON.stringify({ ids: ["a", "b"] }));
   expect(parsed).toEqual([{ id: "a" }, { id: "b" }]);
 });
 
-test("parseFxModels: non-string entries in ids are dropped", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: non-string entries in ids are dropped", () => {
   const parsed = __testing.parseFxModels(JSON.stringify({ ids: ["a", 42, null, {}, [], "b"] }));
   expect(parsed.map((m) => m.id)).toEqual(["a", "b"]);
 });
 
-test("parseFxModels: an empty-string id is dropped (falsy-length guard)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: an empty-string id is dropped (falsy-length guard)", () => {
   const parsed = __testing.parseFxModels(JSON.stringify({ ids: ["a", "", "b"] }));
   expect(parsed.map((m) => m.id)).toEqual(["a", "b"]);
 });
 
-test("parseFxModels: duplicate ids are deduped, first occurrence wins order", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: duplicate ids are deduped, first occurrence wins order", () => {
   // parseFxModels carries a `seen` Set (same convention as parseCodexModels/
   // parseCursorModels above) — a duplicate id in the Gateway catalog must not
   // become a duplicate React key in the model picker.
@@ -230,32 +235,32 @@ test("parseFxModels: duplicate ids are deduped, first occurrence wins order", ()
   expect(parsed.map((m) => m.id)).toEqual(["a", "b"]);
 });
 
-test("parseFxModels: missing ids field -> []", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: missing ids field -> []", () => {
   expect(__testing.parseFxModels(JSON.stringify({ kind: "models", count: 0 }))).toEqual([]);
 });
 
-test("parseFxModels: non-array ids field -> []", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: non-array ids field -> []", () => {
   expect(__testing.parseFxModels(JSON.stringify({ ids: "not-an-array" }))).toEqual([]);
 });
 
-test("parseFxModels: empty ids array -> []", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: empty ids array -> []", () => {
   expect(__testing.parseFxModels(JSON.stringify({ ids: [] }))).toEqual([]);
 });
 
-test("parseFxModels: top-level non-object JSON (array, null, string, number) -> [] without throwing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: top-level non-object JSON (array, null, string, number) -> [] without throwing", () => {
   expect(__testing.parseFxModels(JSON.stringify(["a", "b"]))).toEqual([]);
   expect(__testing.parseFxModels(JSON.stringify(null))).toEqual([]);
   expect(__testing.parseFxModels(JSON.stringify("just a string"))).toEqual([]);
   expect(__testing.parseFxModels(JSON.stringify(42))).toEqual([]);
 });
 
-test("parseFxModels: empty string / non-JSON input -> [] without throwing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: empty string / non-JSON input -> [] without throwing", () => {
   expect(__testing.parseFxModels("")).toEqual([]);
   expect(__testing.parseFxModels("not json at all")).toEqual([]);
   expect(__testing.parseFxModels("{not even valid json")).toEqual([]);
 });
 
-test("parseFxModels: full 0.0.7-shaped `models --json` payload (kind/count/shown_count/more_count/private_models_hidden) -> ids parsed, extra fields ignored", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: full 0.0.7-shaped `models --json` payload (kind/count/shown_count/more_count/private_models_hidden) -> ids parsed, extra fields ignored", () => {
   // Real fx 0.0.7 wraps `ids` in envelope metadata parseFxModels never reads
   // (only `ids` is read, matching every JSON-parsing probe's
   // unknown-fields-are-fine contract) — this is an explicit tolerance
@@ -276,7 +281,7 @@ test("parseFxModels: full 0.0.7-shaped `models --json` payload (kind/count/shown
   ]);
 });
 
-test("parseFxModels: 0.0.8-shaped `models --json` envelope (kind/count/shown_count/more_count/private_models_hidden) -> ids parsed, deduped, extra fields ignored", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: 0.0.8-shaped `models --json` envelope (kind/count/shown_count/more_count/private_models_hidden) -> ids parsed, deduped, extra fields ignored", () => {
   // A dozen real ids (id subset) copied from a live binary probe of fx
   // 0.0.8's unauthenticated 244-id Gateway catalog (2026-09-08) — see
   // docs/plans/fx-0.0.8-compat.md TT3. The envelope shape itself is
@@ -322,7 +327,7 @@ test("parseFxModels: 0.0.8-shaped `models --json` envelope (kind/count/shown_cou
   ]);
 });
 
-test("parseFxModels: 0.0.10-shaped envelope (247 ids, private_models_hidden true, 2026-09-14 — identical on the 0.0.8/0.0.9/0.0.10 binaries, i.e. Gateway-side)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels: 0.0.10-shaped envelope (247 ids, private_models_hidden true, 2026-09-14 — identical on the 0.0.8/0.0.9/0.0.10 binaries, i.e. Gateway-side)", () => {
   // Real fx 0.0.10 `models --json` (build_revision 1210c2756ea8) returns an
   // unauthenticated Gateway catalog of 247 ids — grown from 0.0.8's 244
   // (docs/plans/fx-0.0.8-compat.md) purely Gateway-side: the same probe pass
@@ -389,7 +394,7 @@ function fx0014Envelope(models: unknown[], ids?: unknown[]): string {
   });
 }
 
-test("parseFxModels (0.0.14): models[] maps to efforts + auto, the name as label, and true-only fast/ultrafast", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels (0.0.14): models[] maps to efforts + auto, the name as label, and true-only fast/ultrafast", () => {
   expect(__testing.parseFxModels(fx0014Envelope(FX_0014_MODELS))).toEqual([
     {
       id: "openai/gpt-6.1-sol",
@@ -411,7 +416,7 @@ test("parseFxModels (0.0.14): models[] maps to efforts + auto, the name as label
   ]);
 });
 
-test("parseFxModels (0.0.14): never attaches false/empty keys", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels (0.0.14): never attaches false/empty keys", () => {
   const [entry] = __testing.parseFxModels(
     fx0014Envelope([{ id: "a/b", name: "", efforts: [], fast: false, ultrafast: false }]),
   );
@@ -419,14 +424,14 @@ test("parseFxModels (0.0.14): never attaches false/empty keys", () => {
   expect(Object.keys(entry!)).toEqual(["id"]);
 });
 
-test("parseFxModels (0.0.14): a reported `auto` isn't doubled, and repeated efforts are deduped", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels (0.0.14): a reported `auto` isn't doubled, and repeated efforts are deduped", () => {
   const [entry] = __testing.parseFxModels(
     fx0014Envelope([{ id: "a/b", efforts: ["low", "auto", "low", "high"] }]),
   );
   expect(entry!.efforts).toEqual(["low", "auto", "high"]);
 });
 
-test("parseFxModels (0.0.14): malformed entries are skipped and malformed fields ignored", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels (0.0.14): malformed entries are skipped and malformed fields ignored", () => {
   const parsed = __testing.parseFxModels(
     fx0014Envelope(
       [
@@ -452,7 +457,7 @@ test("parseFxModels (0.0.14): malformed entries are skipped and malformed fields
   ]);
 });
 
-test("parseFxModels (0.0.14): an id missing from models[] still comes through from ids, after the models[] rows", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels (0.0.14): an id missing from models[] still comes through from ids, after the models[] rows", () => {
   const parsed = __testing.parseFxModels(
     fx0014Envelope([FX_0014_MODELS[2]], ["openai/gpt-5.2", "deepseek/deepseek-v4-flash"]),
   );
@@ -462,19 +467,19 @@ test("parseFxModels (0.0.14): an id missing from models[] still comes through fr
   ]);
 });
 
-test("parseFxModels (0.0.14): models[] alone (no ids) is enough", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels (0.0.14): models[] alone (no ids) is enough", () => {
   const parsed = __testing.parseFxModels(JSON.stringify({ models: [FX_0014_MODELS[2]] }));
   expect(parsed.map((m) => m.id)).toEqual(["deepseek/deepseek-v4-flash"]);
 });
 
-test("parseFxModels (≤0.0.13): an ids-only envelope behaves exactly as before — {id} rows, no efforts/labels/flags", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels (≤0.0.13): an ids-only envelope behaves exactly as before — {id} rows, no efforts/labels/flags", () => {
   const parsed = __testing.parseFxModels(
     JSON.stringify({ kind: "models", count: 2, ids: ["openai/gpt-5.2", "deepseek/deepseek-v4-flash"] }),
   );
   expect(parsed).toEqual([{ id: "openai/gpt-5.2" }, { id: "deepseek/deepseek-v4-flash" }]);
 });
 
-test("parseFxModels (0.0.14): a non-array models field falls back to ids", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseFxModels (0.0.14): a non-array models field falls back to ids", () => {
   const parsed = __testing.parseFxModels(JSON.stringify({ ids: ["a/b"], models: "nope" }));
   expect(parsed).toEqual([{ id: "a/b" }]);
 });
@@ -505,7 +510,7 @@ async function withFxBin(bin: string, run: () => Promise<void>): Promise<void> {
   }
 }
 
-test("discoverFx (via refreshDiscoveredModels): valid `models --json` output populates the fx cache", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverFx (via refreshDiscoveredModels): valid `models --json` output populates the fx cache", async () => {
   // Ids here are arbitrary parsing fixtures, not a claim about what's in any
   // account's real catalog — swapped off the two ids that used to be here
   // (`moonshotai/kimi-k3`, `openai/gpt-5.5`) since neither is guaranteed to
@@ -524,7 +529,7 @@ test("discoverFx (via refreshDiscoveredModels): valid `models --json` output pop
   );
 });
 
-test("discoverFx: garbage (non-JSON) stdout -> [] without throwing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverFx: garbage (non-JSON) stdout -> [] without throwing", async () => {
   await withFxBin(
     plantFakeFxModelsBin(`echo 'not json at all'; exit 0`),
     async () => {
@@ -534,7 +539,7 @@ test("discoverFx: garbage (non-JSON) stdout -> [] without throwing", async () =>
   );
 });
 
-test("discoverFx: non-zero exit (even with parseable JSON on stdout) -> [] without throwing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverFx: non-zero exit (even with parseable JSON on stdout) -> [] without throwing", async () => {
   await withFxBin(
     plantFakeFxModelsBin(`echo '{"ids":["a"]}'; exit 1`),
     async () => {
@@ -544,7 +549,7 @@ test("discoverFx: non-zero exit (even with parseable JSON on stdout) -> [] witho
   );
 });
 
-test("discoverFx: binary missing entirely -> [] without throwing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverFx: binary missing entirely -> [] without throwing", async () => {
   await withFxBin("/tmp/agetor-nonexistent-fx-bin-xxxxx", async () => {
     await refreshDiscoveredModels();
     expect(getDiscoveredModels("fx")).toEqual([]);
@@ -569,7 +574,7 @@ function plantHomeBranchingFxBin(homeForA: string): string {
   );
 }
 
-test("isDiscoveryReady: false after resetForTests(), true after the first refresh settles — even a failing stub", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("isDiscoveryReady: false after resetForTests(), true after the first refresh settles — even a failing stub", async () => {
   __testing.resetForTests();
   expect(isDiscoveryReady()).toBe(false);
   await withFxBin(plantFakeFxModelsBin(`exit 1`), async () => {
@@ -578,7 +583,7 @@ test("isDiscoveryReady: false after resetForTests(), true after the first refres
   expect(isDiscoveryReady()).toBe(true);
 });
 
-test("refreshDiscoveredModels: per-harness fx targets each get their own account-scoped catalog", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshDiscoveredModels: per-harness fx targets each get their own account-scoped catalog", async () => {
   __testing.resetForTests();
   const homeA = mkdtempSync(path.join(tmpdir(), "agetor-fx-home-a-"));
   const bin = plantHomeBranchingFxBin(homeA);
@@ -598,7 +603,7 @@ test("refreshDiscoveredModels: per-harness fx targets each get their own account
   expect(getHarnessDiscoveredModels("fx")).toEqual(getDiscoveredModels("fx"));
 });
 
-test("refreshDiscoveredModels: pruning drops a harness absent from a later call; omitting opts leaves harnessCache untouched", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshDiscoveredModels: pruning drops a harness absent from a later call; omitting opts leaves harnessCache untouched", async () => {
   __testing.resetForTests();
   await withFxBin(plantFakeFxModelsBin(`echo '{"ids":["x"]}'; exit 0`), async () => {
     await refreshDiscoveredModels({
@@ -623,7 +628,7 @@ test("refreshDiscoveredModels: pruning drops a harness absent from a later call;
   });
 });
 
-test("refreshDiscoveredModels: overlapping calls serialize — the final harness cache reflects only the second call's targets", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshDiscoveredModels: overlapping calls serialize — the final harness cache reflects only the second call's targets", async () => {
   __testing.resetForTests();
   const bin = plantFakeFxModelsBin(`sleep 0.05; echo '{"ids":["x"]}'; exit 0`);
   await withFxBin(bin, async () => {
@@ -650,7 +655,7 @@ test("refreshDiscoveredModels: overlapping calls serialize — the final harness
   expect(all["fx"]).toEqual([{ id: "x" }]);
 });
 
-test("refreshFxHarnessModels: updates only the targeted harness, leaving the kind cache alone when env is non-empty", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshFxHarnessModels: updates only the targeted harness, leaving the kind cache alone when env is non-empty", async () => {
   __testing.resetForTests();
   await withFxBin(plantFakeFxModelsBin(`echo '{"ids":["seed"]}'; exit 0`), async () => {
     await refreshDiscoveredModels({
@@ -674,7 +679,7 @@ test("refreshFxHarnessModels: updates only the targeted harness, leaving the kin
   expect(getDiscoveredModels("fx")).toEqual([{ id: "seed" }]); // kind cache untouched (env wasn't empty)
 });
 
-test("refreshFxHarnessModels: an empty-env target also drift-corrects the kind-level cache (it IS the built-in account)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshFxHarnessModels: an empty-env target also drift-corrects the kind-level cache (it IS the built-in account)", async () => {
   __testing.resetForTests();
   await withFxBin(plantFakeFxModelsBin(`echo '{"ids":["seed"]}'; exit 0`), async () => {
     await refreshDiscoveredModels({ fxHarnesses: [{ harnessId: "fx", env: {} }] });
@@ -693,7 +698,7 @@ test("refreshFxHarnessModels: an empty-env target also drift-corrects the kind-l
  * harness.bin entirely — every fx probe went through AGETOR_FX_BIN ?? "fx"
  * regardless of what a harness alias had configured) ───────────────────── */
 
-test("refreshDiscoveredModels: a target's explicit `bin` is probed instead of AGETOR_FX_BIN, while a target with no `bin` still falls back to it — even with the same empty env on both", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshDiscoveredModels: a target's explicit `bin` is probed instead of AGETOR_FX_BIN, while a target with no `bin` still falls back to it — even with the same empty env on both", async () => {
   __testing.resetForTests();
   const builtinBin = plantFakeFxModelsBin(`echo '{"ids":["builtin-model"]}'; exit 0`);
   const secondBin = plantFakeFxModelsBin(`echo '{"ids":["second-stub-model"]}'; exit 0`);
@@ -712,7 +717,7 @@ test("refreshDiscoveredModels: a target's explicit `bin` is probed instead of AG
   expect(getDiscoveredModels("fx")).toEqual([{ id: "builtin-model" }]);
 });
 
-test("refreshFxHarnessModels: an explicit `bin` on the target is honored independent of AGETOR_FX_BIN, and — unlike an empty-env/no-bin target — does not drift-correct the kind-level cache", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshFxHarnessModels: an explicit `bin` on the target is honored independent of AGETOR_FX_BIN, and — unlike an empty-env/no-bin target — does not drift-correct the kind-level cache", async () => {
   __testing.resetForTests();
   await withFxBin(plantFakeFxModelsBin(`echo '{"ids":["seed"]}'; exit 0`), async () => {
     await refreshDiscoveredModels({ fxHarnesses: [{ harnessId: "fx", env: {} }] });
@@ -754,7 +759,7 @@ function plantBin(name: string, script: string): string {
   return bin;
 }
 
-test("refreshKindModels: refreshes only the targeted kind's cache, leaving a sibling kind untouched", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshKindModels: refreshes only the targeted kind's cache, leaving a sibling kind untouched", async () => {
   __testing.resetForTests();
   const codexBin = plantFakeCodexAppServer({ pages: [[{ id: "model-one-x" }]] });
   const cursorBin = plantBin("cursor-agent", `echo 'model-two-y'; exit 0`);
@@ -768,7 +773,7 @@ test("refreshKindModels: refreshes only the targeted kind's cache, leaving a sib
     }));
 });
 
-test("pruneHarnessDiscovery: drops one harness's cache entry with no probe, leaving a sibling entry untouched", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pruneHarnessDiscovery: drops one harness's cache entry with no probe, leaving a sibling entry untouched", async () => {
   __testing.resetForTests();
   await withFxBin(plantFakeFxModelsBin(`echo '{"ids":["x"]}'; exit 0`), async () => {
     await refreshDiscoveredModels({
@@ -788,7 +793,7 @@ test("pruneHarnessDiscovery: drops one harness's cache entry with no probe, leav
   expect(getAllHarnessDiscoveredModels()).toEqual({ "prune-a": [{ id: "x" }] });
 });
 
-test("getAllHarnessDiscoveredModels: returns copied arrays, not a live view — mutating a returned array must not corrupt the cache", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getAllHarnessDiscoveredModels: returns copied arrays, not a live view — mutating a returned array must not corrupt the cache", async () => {
   __testing.resetForTests();
   await withFxBin(plantFakeFxModelsBin(`echo '{"ids":["stable"]}'; exit 0`), async () => {
     await refreshDiscoveredModels({ fxHarnesses: [{ harnessId: "copy-check", env: {} }] });
@@ -803,7 +808,7 @@ test("getAllHarnessDiscoveredModels: returns copied arrays, not a live view — 
  * list was snapshotted, if the list were resolved eagerly at the call site
  * instead of when the enqueued run actually starts) ─────────────────────── */
 
-test("refreshDiscoveredModels: a thunk `fxHarnesses` is resolved inside the enqueued run, not at call time", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshDiscoveredModels: a thunk `fxHarnesses` is resolved inside the enqueued run, not at call time", async () => {
   __testing.resetForTests();
   await withFxBin(plantFakeFxModelsBin(`echo '{"ids":["x"]}'; exit 0`), async () => {
     let targets: FxHarnessTarget[] = [{ harnessId: "before-run", env: {} }];
@@ -825,7 +830,7 @@ test("refreshDiscoveredModels: a thunk `fxHarnesses` is resolved inside the enqu
  * src/shared/model-options.ts): harness cache first, then kind cache, `null`
  * when nothing matches or the matching entry has no efforts ────────────── */
 
-test("getDiscoveredEfforts: returns the discovered efforts for a codex model after refresh", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getDiscoveredEfforts: returns the discovered efforts for a codex model after refresh", async () => {
   __testing.resetForTests();
   const bin = plantFakeCodexAppServer({
     pages: [[{ id: "gpt-6-astra", displayName: "GPT-6 Astra", efforts: ["ultra", "max", "high"] }]],
@@ -836,7 +841,7 @@ test("getDiscoveredEfforts: returns the discovered efforts for a codex model aft
   expect(getDiscoveredEfforts("codex", "gpt-6-astra")).toEqual(["ultra", "max", "high"]);
 });
 
-test("getDiscoveredEfforts: an fx 0.0.14 `models --json` catalog serves its efforts (with auto) after refresh", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getDiscoveredEfforts: an fx 0.0.14 `models --json` catalog serves its efforts (with auto) after refresh", async () => {
   __testing.resetForTests();
   const body = fx0014Envelope(FX_0014_MODELS);
   await withFxBin(
@@ -850,7 +855,7 @@ test("getDiscoveredEfforts: an fx 0.0.14 `models --json` catalog serves its effo
   expect(getDiscoveredModels("fx").find((m) => m.id === "openai/gpt-6.1-sol")).toMatchObject({ fast: true, ultrafast: true });
 });
 
-test("getDiscoveredEfforts: null for an unknown model id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getDiscoveredEfforts: null for an unknown model id", async () => {
   __testing.resetForTests();
   const bin = plantFakeCodexAppServer({ pages: [[{ id: "gpt-6-astra", efforts: ["high"] }]] });
   await withEnvOverride("AGETOR_CODEX_BIN", bin, async () => {
@@ -859,7 +864,7 @@ test("getDiscoveredEfforts: null for an unknown model id", async () => {
   expect(getDiscoveredEfforts("codex", "does-not-exist")).toBeNull();
 });
 
-test("getDiscoveredEfforts: null for a model whose discovered entry has no efforts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getDiscoveredEfforts: null for a model whose discovered entry has no efforts", async () => {
   __testing.resetForTests();
   const bin = plantFakeCodexAppServer({ pages: [[{ id: "no-efforts-model" }]] });
   await withEnvOverride("AGETOR_CODEX_BIN", bin, async () => {
@@ -868,7 +873,7 @@ test("getDiscoveredEfforts: null for a model whose discovered entry has no effor
   expect(getDiscoveredEfforts("codex", "no-efforts-model")).toBeNull();
 });
 
-test("getDiscoveredEfforts: null when nothing is cached for the kind", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getDiscoveredEfforts: null when nothing is cached for the kind", () => {
   __testing.resetForTests();
   expect(getDiscoveredEfforts("codex", "anything")).toBeNull();
 });
@@ -880,7 +885,7 @@ test("getDiscoveredEfforts: null when nothing is cached for the kind", () => {
 // with no entry in `harnessCache` (true for every codex harness id, since
 // nothing ever writes one) falls through to the kind-level cache rather than
 // returning `null` outright.
-test("getDiscoveredEfforts: a harnessId with no harness-cache entry falls back to the kind cache", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getDiscoveredEfforts: a harnessId with no harness-cache entry falls back to the kind cache", async () => {
   __testing.resetForTests();
   const bin = plantFakeCodexAppServer({ pages: [[{ id: "gpt-6-astra", efforts: ["ultra"] }]] });
   await withEnvOverride("AGETOR_CODEX_BIN", bin, async () => {
@@ -895,7 +900,7 @@ test("getDiscoveredEfforts: a harnessId with no harness-cache entry falls back t
  * `runRefreshHarnessTarget`/`runRefresh` for the kind-aware dispatch this
  * pins. ─────────────────────────────────────────────────────────────────── */
 
-test("refreshHarnessTarget: a codex target with its own env/bin gets its own harness-cache entry and does not drift-correct the kind cache", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshHarnessTarget: a codex target with its own env/bin gets its own harness-cache entry and does not drift-correct the kind cache", async () => {
   __testing.resetForTests();
   const stubA = plantFakeCodexAppServer({ pages: [[{ id: "stub-a-model", displayName: "Stub A" }]] });
   const stubB = plantFakeCodexAppServer({ pages: [[{ id: "stub-b-model", displayName: "Stub B" }]] });
@@ -920,7 +925,7 @@ test("refreshHarnessTarget: a codex target with its own env/bin gets its own har
   expect(getAllHarnessDiscoveredModels()).toEqual({ "codex-2": [{ id: "stub-b-model", label: "Stub B" }] });
 });
 
-test("getDiscoveredEfforts: harness cache wins over the kind cache for codex when both report the same model id with different efforts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getDiscoveredEfforts: harness cache wins over the kind cache for codex when both report the same model id with different efforts", async () => {
   __testing.resetForTests();
   const stubA = plantFakeCodexAppServer({
     pages: [[{ id: "m1", displayName: "M1", efforts: ["low", "high"] }]],
@@ -947,7 +952,7 @@ test("getDiscoveredEfforts: harness cache wins over the kind cache for codex whe
   expect(getDiscoveredEfforts("codex", "m1", "codex")).toEqual(["low", "high"]);
 });
 
-test("refreshHarnessTarget: a built-in-like codex target (empty env, default bin) drift-corrects the kind-level cache", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshHarnessTarget: a built-in-like codex target (empty env, default bin) drift-corrects the kind-level cache", async () => {
   __testing.resetForTests();
   const stub = plantFakeCodexAppServer({ pages: [[{ id: "builtin-like-model", displayName: "Builtin Like" }]] });
   await withEnvOverride("AGETOR_CODEX_BIN", stub, async () => {
@@ -958,7 +963,7 @@ test("refreshHarnessTarget: a built-in-like codex target (empty env, default bin
   expect(getDiscoveredModels("codex")).toEqual([{ id: "builtin-like-model", label: "Builtin Like" }]);
 });
 
-test("refreshDiscoveredModels({ fxHarnesses }): a codex target populates the harness cache, and a stale codex harness id absent from a later call is pruned", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshDiscoveredModels({ fxHarnesses }): a codex target populates the harness cache, and a stale codex harness id absent from a later call is pruned", async () => {
   __testing.resetForTests();
   const stub = plantFakeCodexAppServer({ pages: [[{ id: "codex-sweep-model", displayName: "Sweep" }]] });
   await refreshDiscoveredModels({
@@ -1010,7 +1015,7 @@ done`,
   );
 }
 
-test("discoverCodex (via refreshKindModels): a timeout that fires mid-pagination discards the already-fetched first page, resolving [] promptly", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCodex (via refreshKindModels): a timeout that fires mid-pagination discards the already-fetched first page, resolving [] promptly", async () => {
   __testing.resetForTests();
   const bin = plantCodexTimeoutStub();
   __testing.setCodexProbeTimeoutMs(300);
@@ -1044,7 +1049,7 @@ done`,
   );
 }
 
-test("discoverCodex (via refreshKindModels): a final model/list reply with no trailing newline is still parsed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCodex (via refreshKindModels): a final model/list reply with no trailing newline is still parsed", async () => {
   __testing.resetForTests();
   const bin = plantCodexNoTrailingNewlineStub();
   const start = Date.now();
@@ -1073,7 +1078,7 @@ done`,
   );
 }
 
-test("discoverCodex (via refreshKindModels): a grandchild that keeps holding the stdout pipe open after the direct child exits does not block discovery from resolving promptly", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCodex (via refreshKindModels): a grandchild that keeps holding the stdout pipe open after the direct child exits does not block discovery from resolving promptly", async () => {
   __testing.resetForTests();
   const bin = plantCodexGrandchildStub();
   const start = Date.now();
@@ -1092,7 +1097,7 @@ test("discoverCodex (via refreshKindModels): a grandchild that keeps holding the
 const OPENCODE_FIXTURES = path.join(import.meta.dir, "fixtures", "opencode");
 const opencodeFixture = (name: string): string => readFileSync(path.join(OPENCODE_FIXTURES, name), "utf8");
 
-test("parseOpencodeModels: one provider/model id per line (v2 and v1 fixtures)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseOpencodeModels: one provider/model id per line (v2 and v1 fixtures)", () => {
   const v2 = __testing.parseOpencodeModels(opencodeFixture("v2-models.txt"));
   expect(v2.map((m) => m.id)).toEqual([
     "opencode/beam-free",
@@ -1110,14 +1115,14 @@ test("parseOpencodeModels: one provider/model id per line (v2 and v1 fixtures)",
   expect(__testing.parseOpencodeModels(opencodeFixture("v1-models.txt"))).toHaveLength(10);
 });
 
-test("parseOpencodeModels: skips blanks, prose, JSON lines and ANSI noise; dedupes", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseOpencodeModels: skips blanks, prose, JSON lines and ANSI noise; dedupes", () => {
   const out = __testing.parseOpencodeModels(
     "\n\x1b[33mwarning: something\x1b[0m\n{\n  \"id\": \"x\"\n}\nopencode/a\nopencode/a\n  anthropic/claude-x  \n",
   );
   expect(out).toEqual([{ id: "opencode/a" }, { id: "anthropic/claude-x" }]);
 });
 
-test("parseOpencodeApiModelList: v2 model.list → providerID/id, name, variant ids in order; [] for none", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseOpencodeApiModelList: v2 model.list → providerID/id, name, variant ids in order; [] for none", () => {
   const out = __testing.parseOpencodeApiModelList(opencodeFixture("v2-api-model-list.json"));
   expect(out).toHaveLength(9);
   const byId = new Map(out.map((m) => [m.id, m]));
@@ -1132,7 +1137,7 @@ test("parseOpencodeApiModelList: v2 model.list → providerID/id, name, variant 
   ]);
 });
 
-test("parseOpencodeApiModelList: malformed answers degrade to []; bad entries and enabled:false are skipped", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseOpencodeApiModelList: malformed answers degrade to []; bad entries and enabled:false are skipped", () => {
   expect(__testing.parseOpencodeApiModelList("not json")).toEqual([]);
   expect(__testing.parseOpencodeApiModelList("{}")).toEqual([]);
   expect(__testing.parseOpencodeApiModelList(JSON.stringify({ data: "x" }))).toEqual([]);
@@ -1153,14 +1158,14 @@ test("parseOpencodeApiModelList: malformed answers degrade to []; bad entries an
   ]);
 });
 
-test("parseOpencodeVerboseModels: v1 models --verbose → id + name + Object.keys(variants); {} → []", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseOpencodeVerboseModels: v1 models --verbose → id + name + Object.keys(variants); {} → []", () => {
   expect(__testing.parseOpencodeVerboseModels(opencodeFixture("v1-models-verbose.txt"))).toEqual([
     { id: "opencode/beam-free", label: "Beam Free", efforts: ["low", "medium", "high", "xhigh", "max"] },
     { id: "opencode/big-pickle", label: "Big Pickle", efforts: [] },
   ]);
 });
 
-test("parseOpencodeVerboseModels: an id with no block, or an unparsable block, keeps no efforts key (unknown)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseOpencodeVerboseModels: an id with no block, or an unparsable block, keeps no efforts key (unknown)", () => {
   const out = __testing.parseOpencodeVerboseModels(
     ["p/no-block", "p/bad-block", "{", "  not json", "}", "p/no-variants-key", "{", '  "name": "N"', "}"].join("\n"),
   );
@@ -1198,7 +1203,7 @@ function plantFakeOpencode(cases: Record<string, string>): { bin: string; log: s
 const catFixture = (name: string): string => `    cat '${path.join(OPENCODE_FIXTURES, name)}'`;
 const loggedArgv = (log: string): string[] => readFileSync(log, "utf8").split("\n").filter((l) => l !== "");
 
-test("discoverOpencode v2: ids from models --standalone, labels + variants from api --standalone model.list", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode v2: ids from models --standalone, labels + variants from api --standalone model.list", async () => {
   __testing.resetForTests();
   const { bin, log } = plantFakeOpencode({
     "--version": catFixture("v2-version.txt"),
@@ -1225,7 +1230,7 @@ test("discoverOpencode v2: ids from models --standalone, labels + variants from 
   expect(argv.filter((a) => a !== "--version").every((a) => a.includes("--standalone"))).toBe(true);
 });
 
-test("discoverOpencode v2: a model name shared by Zen and Go gets the provider in its label", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode v2: a model name shared by Zen and Go gets the provider in its label", async () => {
   __testing.resetForTests();
   const list = JSON.stringify({
     data: [
@@ -1247,7 +1252,7 @@ test("discoverOpencode v2: a model name shared by Zen and Go gets the provider i
   ]);
 });
 
-test("discoverOpencode: probes under the target env, with OPENCODE_DISABLE_AUTOUPDATE defaulting to 1", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode: probes under the target env, with OPENCODE_DISABLE_AUTOUPDATE defaulting to 1", async () => {
   __testing.resetForTests();
   const { bin } = plantFakeOpencode({
     "--version": `    [ "$OPENCODE_DISABLE_AUTOUPDATE" = "1" ] || exit 1\n    [ "$AGETOR_TEST_HOME_MARK" = "acct-b" ] || exit 1\n    echo 'opencode v2.1.3'`,
@@ -1263,7 +1268,7 @@ test("discoverOpencode: probes under the target env, with OPENCODE_DISABLE_AUTOU
   expect(models).toEqual([{ id: "anthropic/claude-x" }]);
 });
 
-test("discoverOpencode v2: a failed variant probe → ids only, with no efforts key (unknown)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode v2: a failed variant probe → ids only, with no efforts key (unknown)", async () => {
   __testing.resetForTests();
   const { bin } = plantFakeOpencode({
     "--version": catFixture("v2-version.txt"),
@@ -1276,7 +1281,7 @@ test("discoverOpencode v2: a failed variant probe → ids only, with no efforts 
   expect(getDiscoveredEfforts("opencode", "opencode/big-pickle", "opencode-noapi")).toBeNull();
 });
 
-test("discoverOpencode v2: a probe that loses the cold-home db race is retried once and its variants kept", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode v2: a probe that loses the cold-home db race is retried once and its variants kept", async () => {
   __testing.resetForTests();
   // The first `api` call fails like a real v2 in a fresh home whose
   // opencode.db the concurrent `models` call is creating (live W4 smoke).
@@ -1294,7 +1299,7 @@ test("discoverOpencode v2: a probe that loses the cold-home db race is retried o
   expect(loggedArgv(log).filter((a) => a === "models --standalone")).toHaveLength(1);
 });
 
-test("discoverOpencode v2: models --standalone failing falls back to the API's own list", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode v2: models --standalone failing falls back to the API's own list", async () => {
   __testing.resetForTests();
   const { bin } = plantFakeOpencode({
     "--version": catFixture("v2-version.txt"),
@@ -1305,7 +1310,7 @@ test("discoverOpencode v2: models --standalone failing falls back to the API's o
   expect(models).toEqual(__testing.parseOpencodeApiModelList(opencodeFixture("v2-api-model-list.json")));
 });
 
-test("discoverOpencode v1: one models --verbose call; never passes --standalone", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode v1: one models --verbose call; never passes --standalone", async () => {
   __testing.resetForTests();
   const { bin, log } = plantFakeOpencode({
     "--version": catFixture("v1-version.txt"),
@@ -1319,7 +1324,7 @@ test("discoverOpencode v1: one models --verbose call; never passes --standalone"
   expect(loggedArgv(log)).toEqual(["--version", "models --verbose"]);
 });
 
-test("discoverOpencode v1: models --verbose failing falls back to plain models (ids only)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode v1: models --verbose failing falls back to plain models (ids only)", async () => {
   __testing.resetForTests();
   const { bin, log } = plantFakeOpencode({
     "--version": catFixture("v1-version.txt"),
@@ -1332,14 +1337,14 @@ test("discoverOpencode v1: models --verbose failing falls back to plain models (
   expect(loggedArgv(log)).toEqual(["--version", "models --verbose", "models"]);
 });
 
-test("discoverOpencode: a failing --version probe → [] without running any model probe", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode: a failing --version probe → [] without running any model probe", async () => {
   __testing.resetForTests();
   const { bin, log } = plantFakeOpencode({ "--version": `    exit 1` });
   expect(await refreshHarnessTarget({ harnessId: "opencode-broken", kind: "opencode", env: {}, bin })).toEqual([]);
   expect(loggedArgv(log)).toEqual(["--version"]);
 });
 
-test("discoverOpencode: a binary that doesn't exist resolves [] without spawning", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode: a binary that doesn't exist resolves [] without spawning", async () => {
   __testing.resetForTests();
   expect(await __testing.discoverOpencode({}, "/nonexistent/opencode-xyz")).toEqual([]);
 });
@@ -1353,7 +1358,7 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-test("discoverOpencode: a hung variant probe times out → ids only; the child is killed and a pipe-holding grandchild can't stall it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode: a hung variant probe times out → ids only; the child is killed and a pipe-holding grandchild can't stall it", async () => {
   __testing.resetForTests();
   __testing.setOpencodeProbeTimeouts({ budgetMs: 1_200, versionMs: 1_000 });
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-opencode-hang-"));
@@ -1389,7 +1394,7 @@ test("discoverOpencode: a hung variant probe times out → ids only; the child i
   }
 });
 
-test("discoverOpencode: a probe whose grandchild keeps stdout open after a clean exit still succeeds promptly", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverOpencode: a probe whose grandchild keeps stdout open after a clean exit still succeeds promptly", async () => {
   __testing.resetForTests();
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-opencode-linger-"));
   const grandchildPidFile = path.join(dir, "grandchild.pid");
@@ -1418,7 +1423,7 @@ test("discoverOpencode: a probe whose grandchild keeps stdout open after a clean
 
 // A full sweep also runs every other kind's real probe (cursor's alone can
 // take its 3 s cap), so give it room on a loaded machine.
-test("refreshKindModels('opencode') and a full sweep fill the opencode kind cache from AGETOR_OPENCODE_BIN (index-aligned kinds)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("refreshKindModels('opencode') and a full sweep fill the opencode kind cache from AGETOR_OPENCODE_BIN (index-aligned kinds)", async () => {
   __testing.resetForTests();
   const { bin } = plantFakeOpencode({
     "--version": catFixture("v1-version.txt"),
@@ -1441,7 +1446,7 @@ test("refreshKindModels('opencode') and a full sweep fill the opencode kind cach
 
 // A full sweep also runs every other kind's real probe (cursor's alone can
 // take its 3 s cap), so give it room on a loaded machine.
-test("a full sweep probes an opencode harness target under its own bin, and prunes it when absent", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a full sweep probes an opencode harness target under its own bin, and prunes it when absent", async () => {
   __testing.resetForTests();
   const { bin } = plantFakeOpencode({
     "--version": catFixture("v2-version.txt"),
@@ -1455,7 +1460,7 @@ test("a full sweep probes an opencode harness target under its own bin, and prun
   expect(getHarnessDiscoveredModels("opencode-sweep")).toEqual([]);
 }, 30_000);
 
-test("getDiscoveredEfforts: passes an explicit [] through (opencode 'no variants'), null when the key is absent", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("getDiscoveredEfforts: passes an explicit [] through (opencode 'no variants'), null when the key is absent", async () => {
   __testing.resetForTests();
   const { bin } = plantFakeOpencode({
     "--version": catFixture("v2-version.txt"),
@@ -1481,7 +1486,7 @@ function plantFakeAgy(body: string): { bin: string; calls: () => string[] } {
 
 // The shape agy 1.5.22 prints: `id<TAB>label` rows on stdout, progress on
 // stderr, one row per base-and-effort variant.
-test("a full sweep runs `agy models` once and groups its rows into base models with efforts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a full sweep runs `agy models` once and groups its rows into base models with efforts", async () => {
   __testing.resetForTests();
   const rows = [
     ...["high", "xhigh", "medium", "low"].map((e) => [`gemini-9-alpha-${e}`, `Gemini 9 Alpha (${e})`]),
@@ -1502,7 +1507,7 @@ test("a full sweep runs `agy models` once and groups its rows into base models w
   expect(discovered[2]?.efforts).toBeUndefined();
 }, 30_000);
 
-test("`agy models` that fails (signed out) or cannot run lists nothing, whatever it printed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("`agy models` that fails (signed out) or cannot run lists nothing, whatever it printed", async () => {
   __testing.resetForTests();
   const { bin, calls } = plantFakeAgy(
     "printf 'gemini-9-alpha-high\\tGemini 9 Alpha (High)\\n'\necho 'Error: Please sign in to view available models.' >&2\nexit 1",
@@ -1522,7 +1527,7 @@ test("`agy models` that fails (signed out) or cannot run lists nothing, whatever
 const FIXTURE_DIR = new URL("./fixtures/model-discovery/", import.meta.url);
 const fixtureText = (name: string) => readFileSync(new URL(name, FIXTURE_DIR), "utf8");
 
-test("parseCodexModelList: the 0.166.0 fixture carries default, default effort and the Fast tier", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexModelList: the 0.166.0 fixture carries default, default effort and the Fast tier", () => {
   const rows = __testing.parseCodexModelList(JSON.parse(fixtureText("codex-model-list-0.166.0.json")));
   expect(rows.length).toBe(10);
   const sol = rows.find((r) => r.id === "gpt-6.2-sol");
@@ -1541,27 +1546,27 @@ test("parseCodexModelList: the 0.166.0 fixture carries default, default effort a
   expect(rows.filter((r) => r.cliDefault)).toHaveLength(1);
 });
 
-test("parseCodexModelList: a model with no tiers has no fast fields; labels are sanitized", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexModelList: a model with no tiers has no fast fields; labels are sanitized", () => {
   const rows = __testing.parseCodexModelList({
     data: [{ id: "m", displayName: "M​ One", additionalSpeedTiers: [], serviceTiers: [], defaultServiceTier: null }],
   });
   expect(rows).toEqual([{ id: "m", label: "M One" }]);
 });
 
-test("parseCodexModelList: a `fast` additional tier with no service-tier id offers no Fast (nothing to pass at spawn)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexModelList: a `fast` additional tier with no service-tier id offers no Fast (nothing to pass at spawn)", () => {
   const rows = __testing.parseCodexModelList({
     data: [{ id: "m", additionalSpeedTiers: ["fast"], serviceTiers: [{ description: "no id" }], defaultServiceTier: null }],
   });
   expect(rows).toEqual([{ id: "m" }]);
 });
 
-test("parseCursorModels: the fixture is grouped into base rows, not 280 flat ids", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseCursorModels: the fixture is grouped into base rows, not 280 flat ids", () => {
   const rows = __testing.parseCursorModels(fixtureText("cursor-models-2026.10.22.txt"));
   expect(rows.length).toBeLessThan(100);
   expect(rows.map((r) => r.id)).toContain("auto");
 });
 
-test("discoverCursor: --list-models output from a stub binary is parsed through the grouping parser", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCursor: --list-models output from a stub binary is parsed through the grouping parser", async () => {
   __testing.resetForTests();
   const listing = path.join(mkdtempSync(path.join("/tmp", "agetor-cursor-list-")), "list.txt");
   writeFileSync(listing, "Available models\n\ngpt-7-low - GPT-7 Low\ngpt-7-high - GPT-7 High\ngpt-7-high-fast - GPT-7 High Fast\n");
@@ -1580,7 +1585,7 @@ test("discoverCursor: --list-models output from a stub binary is parsed through 
   ]);
 });
 
-test("discoverCopilot: ACP models win when a cwd is given; the kill switch and an empty answer fall back to help config", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCopilot: ACP models win when a cwd is given; the kill switch and an empty answer fall back to help config", async () => {
   const dir = mkdtempSync(path.join("/tmp", "agetor-copilot-disc-"));
   const reply = path.join(dir, "reply.json");
   writeFileSync(
@@ -1613,7 +1618,7 @@ done
   });
 });
 
-test("discoverClaude: no target (or a skipped one) never spawns; a target runs the initialize probe", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("discoverClaude: no target (or a skipped one) never spawns; a target runs the initialize probe", async () => {
   const dir = mkdtempSync(path.join("/tmp", "agetor-claude-disc-"));
   const marker = path.join(dir, "ran");
   const response = path.join(dir, "init.json");
@@ -1632,7 +1637,7 @@ test("discoverClaude: no target (or a skipped one) never spawns; a target runs t
   expect(rows[0]?.id).toBe("opus-5.5");
 });
 
-test("the settle hook sees every write path and decides what is cached", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the settle hook sees every write path and decides what is cached", async () => {
   __testing.resetForTests();
   const seen: string[] = [];
   setDiscoverySettleHook((key, fresh, previous) => {
@@ -1664,7 +1669,7 @@ test("the settle hook sees every write path and decides what is cached", async (
   }
 });
 
-test("seedDiscoveryCache fills a slot until a probe settles it, then is ignored", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("seedDiscoveryCache fills a slot until a probe settles it, then is ignored", async () => {
   __testing.resetForTests();
   seedDiscoveryCache({ scope: "kind", kind: "claude-code" }, [{ id: "seeded" }]);
   seedDiscoveryCache({ scope: "harness", kind: "codex", harnessId: "h-seed" }, [{ id: "h-seeded" }]);
@@ -1677,7 +1682,7 @@ test("seedDiscoveryCache fills a slot until a probe settles it, then is ignored"
   __testing.resetForTests();
 });
 
-test("kindTargets is resolved inside the queued run, so a later change is honoured", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("kindTargets is resolved inside the queued run, so a later change is honoured", async () => {
   __testing.resetForTests();
   const dir = mkdtempSync(path.join("/tmp", "agetor-claude-late-"));
   const bin = path.join(dir, "claude");

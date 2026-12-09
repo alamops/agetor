@@ -1,3 +1,6 @@
+// POSIX-only test suite (a /bin/echo stub): skipped on win32.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
@@ -28,7 +31,7 @@ const { activeAskQuestionsForTask, resolveScrapedAskQuestions } = await import("
 const { tasks, runs } = await import("./db.ts");
 const { makeTask } = await import("../cli/test-fixtures.ts");
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (savedDriver === undefined) delete process.env.AGETOR_CLAUDE_DRIVER;
   else process.env.AGETOR_CLAUDE_DRIVER = savedDriver;
   if (savedClaudeBin === undefined) delete process.env.AGETOR_CLAUDE_BIN;
@@ -64,8 +67,8 @@ const stepsOf = (chunks: Array<{ stream: string; data: string }>): unknown => {
   return line ? JSON.parse(line.data.slice("ask steps: ".length)) : null;
 };
 
-describe("fake Claude question card", () => {
-  test("the plain marker registers one ordinary scraper card; a pick + note is driven and reported as steps", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("fake Claude question card", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the plain marker registers one ordinary scraper card; a pick + note is driven and reported as steps", async () => {
     const t = await start(FAKE_CLAUDE_ASK_PROMPT_MARKER);
     try {
       const [card] = activeAskQuestionsForTask(t.taskId);
@@ -85,7 +88,7 @@ describe("fake Claude question card", () => {
     }
   });
 
-  test(":preview is the preview layout (no Type row) and a note becomes a note step", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(":preview is the preview layout (no Type row) and a note becomes a note step", async () => {
     const t = await start(`${FAKE_CLAUDE_ASK_PROMPT_MARKER}:preview`);
     try {
       const [card] = activeAskQuestionsForTask(t.taskId);
@@ -104,7 +107,7 @@ describe("fake Claude question card", () => {
     }
   });
 
-  test(":two registers a preview question then an ordinary one, and :multi a multiple choice", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(":two registers a preview question then an ordinary one, and :multi a multiple choice", async () => {
     const two = await start(`${FAKE_CLAUDE_ASK_PROMPT_MARKER}:two`);
     try {
       const [card] = activeAskQuestionsForTask(two.taskId);
@@ -122,7 +125,7 @@ describe("fake Claude question card", () => {
     }
   });
 
-  test(":fail answers notes-abort once, keeps the turn open, and registers the same questions again", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(":fail answers notes-abort once, keeps the turn open, and registers the same questions again", async () => {
     const t = await start(`${FAKE_CLAUDE_ASK_PROMPT_MARKER}:preview:fail`);
     try {
       const [first] = activeAskQuestionsForTask(t.taskId);
@@ -151,7 +154,7 @@ describe("fake Claude question card", () => {
     }
   });
 
-  test("a task without a fake card is not intercepted: driveAskAnswers goes to tmux and finds no session", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task without a fake card is not intercepted: driveAskAnswers goes to tmux and finds no session", async () => {
     expect(await driveAskAnswers(`no-such-${randomUUID()}`, { steps: ["Enter"], confirmsReview: false })).toBe(false);
   });
 });

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +38,7 @@ writeFileSync(
 );
 process.env.AGETOR_CODEX_BIN = fakeCodexBin;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
 });
 
@@ -76,7 +81,7 @@ async function createCodexTask(model: string | null) {
   return created.task.id;
 }
 
-test("codex 0.147.0 + gpt-6-sol is refused before any run row is created", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("codex 0.147.0 + gpt-6-sol is refused before any run row is created", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.147.0";
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -107,7 +112,7 @@ test("codex 0.147.0 + gpt-6-sol is refused before any run row is created", async
 // PR #243 review: the floor is checked BEFORE `sendInput`'s side effects —
 // a refused follow-up must not un-archive the task (nor restore its worktree)
 // on the way to the refusal.
-test("a refused follow-up on an archived codex task leaves it archived (floor checked before the archivedAt clear)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a refused follow-up on an archived codex task leaves it archived (floor checked before the archivedAt clear)", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.155.1";
   const { startTask, sendInput, archiveTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -132,7 +137,7 @@ test("a refused follow-up on an archived codex task leaves it archived (floor ch
   expect(runs.listForTask(taskId).length).toBe(1);
 });
 
-test("codex 0.155.1 + gpt-6-sol is allowed to start", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("codex 0.155.1 + gpt-6-sol is allowed to start", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.155.1";
   const { startTask } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
@@ -145,7 +150,7 @@ test("codex 0.155.1 + gpt-6-sol is allowed to start", async () => {
   expect(runs.listForTask(taskId).length).toBe(1);
 });
 
-test("an unparseable version fails open and allows the start (gpt-6-sol)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an unparseable version fails open and allows the start (gpt-6-sol)", async () => {
   // What /bin/echo-style test overrides would answer for `--version` when
   // no recognizable version string is present.
   process.env.FAKE_CODEX_VERSION = "--version";
@@ -160,7 +165,7 @@ test("an unparseable version fails open and allows the start (gpt-6-sol)", async
   expect(runs.listForTask(taskId).length).toBe(1);
 });
 
-test("codex 0.147.0 + gpt-5.6-sol (no floor for this model) is allowed to start", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("codex 0.147.0 + gpt-5.6-sol (no floor for this model) is allowed to start", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.147.0";
   const { startTask } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
@@ -173,7 +178,7 @@ test("codex 0.147.0 + gpt-5.6-sol (no floor for this model) is allowed to start"
   expect(runs.listForTask(taskId).length).toBe(1);
 });
 
-test("codex 0.152.0 + gpt-6-astra is refused, naming the 0.153.0 floor", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("codex 0.152.0 + gpt-6-astra is refused, naming the 0.153.0 floor", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.152.0";
   const { startTask } = await import("./orchestrator.ts");
 
@@ -187,7 +192,7 @@ test("codex 0.152.0 + gpt-6-astra is refused, naming the 0.153.0 floor", async (
   }
 });
 
-test("a null task.model resolves through DEFAULT_MODEL.codex (gpt-6.1-sol) and is gated the same way", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a null task.model resolves through DEFAULT_MODEL.codex (gpt-6.1-sol) and is gated the same way", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.147.0";
   const { startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
@@ -211,7 +216,7 @@ test("a null task.model resolves through DEFAULT_MODEL.codex (gpt-6.1-sol) and i
 });
 
 // docs/plans/add-gpt-6-1-sol.md (2026-09-30): GPT-6.1 Sol's floor is 0.159.0.
-test("codex 0.158.0 + gpt-6.1-sol is refused before any run row is created", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("codex 0.158.0 + gpt-6.1-sol is refused before any run row is created", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.158.0";
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -232,7 +237,7 @@ test("codex 0.158.0 + gpt-6.1-sol is refused before any run row is created", asy
   expect(runs.listForTask(taskId).length).toBe(0);
 });
 
-test("codex 0.159.0 + gpt-6.1-sol is allowed to start", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("codex 0.159.0 + gpt-6.1-sol is allowed to start", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.159.0";
   const { startTask } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
@@ -246,7 +251,7 @@ test("codex 0.159.0 + gpt-6.1-sol is allowed to start", async () => {
 });
 
 // docs/plans/add-gpt-6-1-terra.md (2026-10-26): GPT-6.1 Terra's floor is 0.159.0.
-test("codex 0.158.0 + gpt-6.1-terra is refused before any run row is created", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("codex 0.158.0 + gpt-6.1-terra is refused before any run row is created", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.158.0";
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -267,7 +272,7 @@ test("codex 0.158.0 + gpt-6.1-terra is refused before any run row is created", a
   expect(runs.listForTask(taskId).length).toBe(0);
 });
 
-test("codex 0.159.0 + gpt-6.1-terra is allowed to start", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("codex 0.159.0 + gpt-6.1-terra is allowed to start", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.159.0";
   const { startTask } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
@@ -280,7 +285,7 @@ test("codex 0.159.0 + gpt-6.1-terra is allowed to start", async () => {
   expect(runs.listForTask(taskId).length).toBe(1);
 });
 
-test("boundary: codex exactly at the 0.155.0 floor + gpt-6-luna is allowed to start", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boundary: codex exactly at the 0.155.0 floor + gpt-6-luna is allowed to start", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.155.0";
   const { startTask } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
@@ -299,7 +304,7 @@ test("boundary: codex exactly at the 0.155.0 floor + gpt-6-luna is allowed to st
 // hatch disables the whole check, and a pre-release build sitting exactly AT
 // the floor fails open rather than being treated as "the release".
 
-test("follow-up gate: a codex task started on a satisfying version, then switched to a too-old version + a GPT-6 model, is refused on sendInput with no new run row or user event — then re-probing on a satisfying version delivers and mints a second run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("follow-up gate: a codex task started on a satisfying version, then switched to a too-old version + a GPT-6 model, is refused on sendInput with no new run row or user event — then re-probing on a satisfying version delivers and mints a second run", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.155.1";
   const { startTask, sendInput } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -350,7 +355,7 @@ test("follow-up gate: a codex task started on a satisfying version, then switche
   expect(runs.listForTask(taskId).length).toBe(2);
 });
 
-test("escape hatch: AGETOR_SKIP_CLI_VERSION_FLOOR=1 disables Pre-flight 1b even on a too-old CLI + GPT-6 model", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("escape hatch: AGETOR_SKIP_CLI_VERSION_FLOOR=1 disables Pre-flight 1b even on a too-old CLI + GPT-6 model", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.147.0";
   process.env.AGETOR_SKIP_CLI_VERSION_FLOOR = "1";
   try {
@@ -368,7 +373,7 @@ test("escape hatch: AGETOR_SKIP_CLI_VERSION_FLOOR=1 disables Pre-flight 1b even 
   }
 });
 
-test("escape hatch: AGETOR_SKIP_CLI_VERSION_FLOOR='off' does NOT disable the check (only the recognized truthy spellings do)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("escape hatch: AGETOR_SKIP_CLI_VERSION_FLOOR='off' does NOT disable the check (only the recognized truthy spellings do)", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.147.0";
   process.env.AGETOR_SKIP_CLI_VERSION_FLOOR = "off";
   try {
@@ -385,7 +390,7 @@ test("escape hatch: AGETOR_SKIP_CLI_VERSION_FLOOR='off' does NOT disable the che
   }
 });
 
-test("a pre-release build sitting exactly AT the floor ('0.155.0-alpha.3' vs the 0.155.0 floor) fails open and is allowed to start", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a pre-release build sitting exactly AT the floor ('0.155.0-alpha.3' vs the 0.155.0 floor) fails open and is allowed to start", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.155.0-alpha.3";
   const { startTask } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
@@ -419,7 +424,7 @@ async function withCodexCatalog(rows: { id: string; cliDefault?: true }[], run: 
   }
 }
 
-test("a codex model missing from a non-empty trusted catalog is refused with the upgrade message, even with no table floor", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a codex model missing from a non-empty trusted catalog is refused with the upgrade message, even with no table floor", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.166.0";
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
@@ -437,7 +442,7 @@ test("a codex model missing from a non-empty trusted catalog is refused with the
   });
 });
 
-test("a model the CLI's catalog lists is allowed even when the frozen table floor would refuse it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a model the CLI's catalog lists is allowed even when the frozen table floor would refuse it", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.147.0"; // below gpt-6-sol's 0.155.0 floor
   const { startTask } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
@@ -450,7 +455,7 @@ test("a model the CLI's catalog lists is allowed even when the frozen table floo
   });
 });
 
-test("an empty catalog leaves the table behavior untouched, and the skip env wins over a missing-model verdict", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an empty catalog leaves the table behavior untouched, and the skip env wins over a missing-model verdict", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.147.0";
   const { startTask } = await import("./orchestrator.ts");
   // Empty discovery: the table still refuses gpt-6-sol on 0.147.0.
@@ -470,7 +475,7 @@ test("an empty catalog leaves the table behavior untouched, and the skip env win
   }
 });
 
-test("a stored catalog judges a start only under the CLI version it was probed with: after an upgrade the old list refuses nothing (review S-B)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a stored catalog judges a start only under the CLI version it was probed with: after an upgrade the old list refuses nothing (review S-B)", async () => {
   process.env.FAKE_CODEX_VERSION = "codex-cli 0.166.0";
   const { startTask } = await import("./orchestrator.ts");
   const { harnesses, preferences, runs } = await import("./db.ts");
@@ -508,7 +513,7 @@ test("a stored catalog judges a start only under the CLI version it was probed w
   }
 });
 
-test("createTask with no model: the owner's default unless a trusted catalog lacks it, then the CLI's own default row", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask with no model: the owner's default unless a trusted catalog lacks it, then the CLI's own default row", async () => {
   const { createTask } = await import("./orchestrator.ts");
   const { harnesses } = await import("./db.ts");
   harnesses.setEnabled("codex", true);

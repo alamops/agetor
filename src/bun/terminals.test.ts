@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, afterEach, beforeAll, afterAll, spyOn } from "bun:test";
 import { mkdtempSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,8 +39,8 @@ import type { TerminalSocketData } from "./terminals.ts";
  *  flake this file used to have. Restored after the file so nothing else
  *  in the shared `bun test` process sees the override. */
 const SAVED_SHELL = process.env.SHELL;
-beforeAll(() => { process.env.SHELL = "/bin/sh"; });
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => { process.env.SHELL = "/bin/sh"; });
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (SAVED_SHELL === undefined) delete process.env.SHELL;
   else process.env.SHELL = SAVED_SHELL;
 });
@@ -126,12 +131,12 @@ function decodeAll(chunks: Uint8Array[]): string {
   return chunks.map((c) => dec.decode(c)).join("");
 }
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   // Clean up any leftover shells so the test process can exit.
   for (let i = 1; i <= taskCounter; i++) await killTerminalsForTask(`term-task-${i}`);
 });
 
-test("createTerminal spawns a shell, streams output, and tracks count", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal spawns a shell, streams output, and tracks count", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-term-cwd-"));
   const task = makeTask(dir);
 
@@ -159,7 +164,7 @@ test("createTerminal spawns a shell, streams output, and tracks count", async ()
   expect(tasks.get(task.id)!.openTerminalCount).toBe(0);
 }, SHELL_READY_MS + 10_000);
 
-test("createTerminal enforces the per-task limit", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal enforces the per-task limit", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-term-limit-"));
   const task = makeTask(dir);
 
@@ -174,7 +179,7 @@ test("createTerminal enforces the per-task limit", async () => {
   expect(countTerminals(task.id)).toBe(8);
 });
 
-test("archiving a task closes its terminals", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archiving a task closes its terminals", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-term-archive-"));
   // archiveTask only acts on `done` tasks with no live run.
   const task = makeTask(dir, { column: "done" });
@@ -195,7 +200,7 @@ test("archiving a task closes its terminals", async () => {
   expect(tasks.get(task.id)!.openTerminalCount).toBe(0);
 });
 
-test("killTerminalsForTask tears down every tab for a task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("killTerminalsForTask tears down every tab for a task", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-term-kill-"));
   const task = makeTask(dir);
 
@@ -207,7 +212,7 @@ test("killTerminalsForTask tears down every tab for a task", async () => {
   expect(countTerminals(task.id)).toBe(0);
 });
 
-test("createTerminal materializes the worktree for an isolation task and pins it on the task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal materializes the worktree for an isolation task and pins it on the task", async () => {
   const repo = await makeRepo();
   const task = makeTask(repo, { isolation: "worktree", agent: "claude-code" });
   // Pre-state: no worktree yet.
@@ -228,7 +233,7 @@ test("createTerminal materializes the worktree for an isolation task and pins it
   expect(created.cwd).toBe(after.worktreePath!);
 });
 
-test("createTerminal on a drifted worktree opens in place, never checks out, and records the live branch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal on a drifted worktree opens in place, never checks out, and records the live branch", async () => {
   const repo = await makeRepo();
   const task = makeTask(repo, { isolation: "worktree", agent: "codex" });
   const first = await createTerminal(task.id);
@@ -257,7 +262,7 @@ test("createTerminal on a drifted worktree opens in place, never checks out, and
   expect(after.checkoutBranch).toBe("implement/x");
 });
 
-test("createTerminal keeps the recorded checkout when the live branch read fails", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal keeps the recorded checkout when the live branch read fails", async () => {
   const repo = await makeRepo();
   const task = makeTask(repo, { isolation: "worktree", agent: "codex" });
   const first = await createTerminal(task.id);
@@ -286,7 +291,7 @@ test("createTerminal keeps the recorded checkout when the live branch read fails
   }
 });
 
-test("createTerminal that re-attaches a missing worktree surfaces prepareWorkdir's warning on the latest run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal that re-attaches a missing worktree surfaces prepareWorkdir's warning on the latest run", async () => {
   const repo = await makeRepo();
   const task = makeTask(repo, { isolation: "worktree", agent: "codex" });
   const first = await createTerminal(task.id);
@@ -316,7 +321,7 @@ test("createTerminal that re-attaches a missing worktree surfaces prepareWorkdir
   expect(tasks.get(task.id)!.checkoutBranch).toBe(pinned.branch);
 });
 
-test("createTerminal refuses a pipeline step whose shared worktree is missing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal refuses a pipeline step whose shared worktree is missing", async () => {
   const repo = await makeRepo();
   const missing = path.join(repo, "no-such-worktree");
   const step = makeTask(repo, {
@@ -333,7 +338,7 @@ test("createTerminal refuses a pipeline step whose shared worktree is missing", 
   expect(countTerminals(step.id)).toBe(0);
 });
 
-test("createTerminal refuses an archived task without re-creating its torn-down worktree", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal refuses an archived task without re-creating its torn-down worktree", async () => {
   const repo = await makeRepo();
   const task = makeTask(repo, { isolation: "worktree", agent: "codex", column: "done" });
   const first = await createTerminal(task.id);
@@ -352,7 +357,7 @@ test("createTerminal refuses an archived task without re-creating its torn-down 
   expect(countTerminals(task.id)).toBe(0);
 });
 
-test("createTerminal waits out a queued teardown before reusing the worktree", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal waits out a queued teardown before reusing the worktree", async () => {
   const repo = await makeRepo();
   const task = makeTask(repo, { isolation: "worktree", agent: "codex", column: "done" });
   const first = await createTerminal(task.id);
@@ -417,7 +422,18 @@ function branchExists(repo: string, branch: string): boolean {
   return Bun.spawnSync(["git", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: repo }).exitCode === 0;
 }
 
-test("createTerminal refuses when a delete starts during prepareWorkdir, leaving no shell and no worktree", async () => {
+/** Teardown's branch delete is best-effort and runs behind the delete/terminal
+ *  lock; wait for it instead of racing the last git child. */
+async function waitForBranchGone(repo: string, branch: string, ms = 5_000): Promise<boolean> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (!branchExists(repo, branch)) return true;
+    await Bun.sleep(25);
+  }
+  return !branchExists(repo, branch);
+}
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal refuses when a delete starts during prepareWorkdir, leaving no shell and no worktree", async () => {
   const { deleteTask, pendingTeardown } = await import("./orchestrator.ts");
   const repo = await makeRepo();
   // No worktree yet: the open materializes it, then the delete lands.
@@ -435,10 +451,10 @@ test("createTerminal refuses when a delete starts during prepareWorkdir, leaving
   // Neither the materialized worktree nor its branch outlived the delete.
   const wt = path.join(WORKTREES_DIR, task.id);
   expect(existsSync(wt)).toBe(false);
-  expect(branchExists(repo, "agetor/del-during-open")).toBe(false);
+  expect(await waitForBranchGone(repo, "agetor/del-during-open")).toBe(true);
 });
 
-test("createTerminal refused between a delete's teardown and its row delete still leaves no worktree or branch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal refused between a delete's teardown and its row delete still leaves no worktree or branch", async () => {
   const { deleteTask, pendingTeardown } = await import("./orchestrator.ts");
   const transfer = await import("./harness-session-transfer.ts");
   const repo = await makeRepo();
@@ -469,7 +485,7 @@ test("createTerminal refused between a delete's teardown and its row delete stil
   expect(branchExists(repo, "agetor/del-window")).toBe(false);
 });
 
-test("createTerminal refuses when a delete starts while it reuses an existing worktree", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal refuses when a delete starts while it reuses an existing worktree", async () => {
   const { deleteTask, pendingTeardown } = await import("./orchestrator.ts");
   const repo = await makeRepo();
   const task = makeTask(repo, { isolation: "worktree", agent: "codex" });
@@ -487,7 +503,7 @@ test("createTerminal refuses when a delete starts while it reuses an existing wo
   expect(existsSync(wt)).toBe(false);
 });
 
-test("createTerminal refused by an archive during prepareWorkdir detaches the worktree it materialized", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal refused by an archive during prepareWorkdir detaches the worktree it materialized", async () => {
   const { archiveTask, pendingTeardown } = await import("./orchestrator.ts");
   const repo = await makeRepo();
   const task = makeTask(repo, { isolation: "worktree", agent: "codex", column: "done", branch: "agetor/archive-during-open" });
@@ -504,7 +520,7 @@ test("createTerminal refused by an archive during prepareWorkdir detaches the wo
   expect(branchExists(repo, "agetor/archive-during-open")).toBe(true);
 });
 
-test("createTerminal refused by an archive during prepareTaskWorkdir cleans up every materialized repository", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal refused by an archive during prepareTaskWorkdir cleans up every materialized repository", async () => {
   const { createTask, archiveTask, pendingTeardown } = await import("./orchestrator.ts");
   const { uniqueRepoSlugs } = await import("../shared/multi-repo.ts");
   const a = await makeRepo();
@@ -539,7 +555,7 @@ test("createTerminal refused by an archive during prepareTaskWorkdir cleans up e
   expect(branchExists(b, branches[1]!)).toBe(true);
 });
 
-test("createTerminal refuses a pipeline task while its delete awaits the step cascade", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal refuses a pipeline task while its delete awaits the step cascade", async () => {
   const { deleteTask, isTaskTearingDown } = await import("./orchestrator.ts");
   const { withPipelineLock } = await import("./pipeline-runner.ts");
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-term-pipeline-del-"));
@@ -573,7 +589,7 @@ test("createTerminal refuses a pipeline task while its delete awaits the step ca
   expect(countTerminals(parent.id)).toBe(0);
 });
 
-test("a shell that exits is auto-removed from the manager", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a shell that exits is auto-removed from the manager", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-term-exit-"));
   const task = makeTask(dir);
 
@@ -589,7 +605,7 @@ test("a shell that exits is auto-removed from the manager", async () => {
   expect(tasks.get(task.id)!.openTerminalCount).toBe(0);
 }, SHELL_READY_MS + 10_000);
 
-test("createTerminal opens at the workspace by default and inside a selected repository", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTerminal opens at the workspace by default and inside a selected repository", async () => {
   const { createTask, deleteTask } = await import("./orchestrator.ts");
   const { prepareTaskWorkdir, worktreePath } = await import("./worktree.ts");
   const { uniqueRepoSlugs } = await import("../shared/multi-repo.ts");

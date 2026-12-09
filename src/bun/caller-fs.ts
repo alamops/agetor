@@ -29,6 +29,7 @@
 import { statSync } from "node:fs";
 import path from "node:path";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
+import { IS_WINDOWS } from "./platform.ts";
 import { diskProjectTree, refProjectTree, type ProjectTree } from "./ref-tree.ts";
 import type { ApiCaller } from "./route-policy.ts";
 import { parseTar } from "./tar-read.ts";
@@ -174,7 +175,10 @@ export async function probePaths(
   caller: ApiCaller,
   opts?: { timeoutMs?: number },
 ): Promise<ProbeKind[]> {
-  if (caller === "app") return paths.map(classifyInProcess);
+  // The gate exists for macOS TCC: a CLI caller must not borrow Agetor.app's
+  // grants. Windows has no equivalent responsible-process identity, so the
+  // in-process answer is the same answer the CLI caller could get itself.
+  if (caller === "app" || IS_WINDOWS) return paths.map(classifyInProcess);
 
   const timeoutMs = opts?.timeoutMs ?? PROBE_TIMEOUT_MS;
   const out: ProbeKind[] = paths.map(() => "denied");
@@ -239,7 +243,7 @@ export async function gateCallerPath(
   caller: ApiCaller,
   mode: "exists" | "nearest-ancestor",
 ): Promise<null | PathGateRefusal> {
-  if (caller === "app") return null;
+  if (caller === "app" || IS_WINDOWS) return null;
 
   const candidates = [p];
   if (mode === "nearest-ancestor") {
@@ -428,7 +432,7 @@ export async function callerProjectTree(
   relRoots: readonly string[],
   shouldRead: (rel: string) => boolean,
 ): Promise<ProjectTree> {
-  if (caller === "app") return diskProjectTree(root);
+  if (caller === "app" || IS_WINDOWS) return diskProjectTree(root);
 
   const files = new Map<string, string | null>();
   // NUL cannot travel in argv, and `-`-leading operands would read as find
