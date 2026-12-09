@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 // and a failure is logged, never thrown into a registration or an answer.
 import { insertCursorAsk, op, resolveCursorAsk, runs, tasks } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
+import { joinAnswerNote, REPLY_TEXT_MAX } from "../shared/answer-note.ts";
 import { questionText } from "../shared/cursor-ask.ts";
 import { noteDecorationChanged } from "./task-decoration-rev.ts";
 import { redactPaneSecrets } from "./claude-prompt-screens.ts";
@@ -145,8 +146,10 @@ export interface AskQuestionsRequest {
 /** What a Cursor ask promise resolves to. The driver turns this into the
  *  nested ACP result. Labels have already been mapped to option ids. */
 export type CursorAskAnswer =
-  | { outcome: "answered"; answers: Array<{ questionId: string; selectedOptionIds: string[]; freeformText?: string }> }
-  | { outcome: "skipped" }
+  | { outcome: "answered"; answers: Array<{ questionId: string; selectedOptionIds: string[] }> }
+  /** `reason` carries every answer when the user typed text (`cursorAskReply`);
+   *  absent on a plain Skip. */
+  | { outcome: "skipped"; reason?: string }
   | { outcome: "cancelled" };
 
 export interface CursorAskQuestionInput {
@@ -1132,13 +1135,14 @@ export function findFxPermissionById(id: string): FxPermissionRequest | null {
  * same sweep, counts and UI); forms share the ask-questions card.
  *
  * Words: the only strings that ever reach the model through these cards are
- * option values and what the user typed (`normalizeReplyText`). Cancel and
- * Skip-without-reason carry no text at all.
+ * option values, what the user typed (`normalizeReplyText`) and, for a single
+ * choice answered with an option AND a note, the `Notes:` join
+ * (`joinAnswerNote`). Cancel and Skip-without-reason carry no text at all.
  * ────────────────────────────────────────────────────────────────────────── */
 
 /** Longest reason or free-text answer the answer routes accept, in chars
  *  after trimming. */
-export const OPENCODE_REPLY_TEXT_MAX = 4096;
+export const OPENCODE_REPLY_TEXT_MAX = REPLY_TEXT_MAX;
 
 export type OpencodePermissionDecision = "once" | "always" | "reject";
 
@@ -1408,7 +1412,9 @@ interface FormPick {
 /** Read the answer route's `answers` against a form's fields (OpenCode and
  *  Antigravity cards share this body). Option ids win over labels; a label maps
  *  to its value. A field with no usable answer, an unknown option, free text on
- *  a field that does not take it, or an ambiguous single-select is refused. */
+ *  a field that does not take it, or an ambiguous single-select is refused. A
+ *  single choice with a pick and text is one typed answer, `Red. Notes: text`
+ *  (`joinAnswerNote`), with no option value. */
 function formPicksFromBody(
   fields: ReadonlyArray<Pick<OpencodeAskField, "key" | "multiple" | "custom" | "options">>,
   answers: unknown,
@@ -1446,14 +1452,23 @@ function formPicksFromBody(
       }
     }
     values = [...new Set(values)];
-    if (!field.multiple) {
-      if (values.length > 1) return { ok: false, error: `"${field.key}" takes one option` };
-      if (values.length === 1 && typed.text !== undefined) {
-        return { ok: false, error: `"${field.key}" takes an option or typed text, not both` };
-      }
+    if (!field.multiple && values.length > 1) {
+      return { ok: false, error: `"${field.key}" takes one option` };
     }
     if (values.length === 0 && typed.text === undefined) {
       return { ok: false, error: `answer required for "${field.key}"` };
+    }
+    if (!field.multiple && values.length === 1 && typed.text !== undefined) {
+      // A single choice with a pick and a note: the pick moves into the typed text, so
+      // the OpenCode and Antigravity mappers send one joined answer and no option value.
+      const label = field.options.find((o) => o.value === values[0])?.label ?? values[0]!;
+      const joined = joinAnswerNote(label, typed.text);
+      // The note is capped on its own; the label the join adds must not push the whole over it.
+      if (joined.length > OPENCODE_REPLY_TEXT_MAX) {
+        return { ok: false, error: `custom answer is too long (max ${OPENCODE_REPLY_TEXT_MAX} chars with the option)` };
+      }
+      picks.push({ key: field.key, values: [], typed: joined });
+      continue;
     }
     picks.push({ key: field.key, values, typed: typed.text });
   }
@@ -1484,7 +1499,8 @@ export function opencodeAskAnswerFromBody(
  * fields and awaits the reply. The card is the OpenCode form shape, answered
  * with the same body. Nothing is persisted: the awaiter is the turn's own
  * child process, which does not survive a restart. A dismissed card replies
- * `cancel`, and no reply carries a word the user did not type or pick.
+ * `cancel`. No reply carries a word the user did not type or pick, except the
+ * `Notes:` joiner of an option plus a note (`joinAnswerNote`).
  * ────────────────────────────────────────────────────────────────────────── */
 
 export function registerAntigravityAskQuestions(args: {

@@ -1,15 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import {
   cursorAskAnswersFromLabels,
-  cursorAskCanAdvance,
   cursorAskCardHeading,
   cursorAskFromToolUse,
   cursorAskOptionChoiceLabel,
   cursorAskPicksFromValues,
   cursorAskPlainLines,
+  cursorAskReply,
   cursorAskToolBanner,
   cursorAskToolFooter,
-  cursorAskWireCustom,
   formatCursorAskFollowup,
   questionText,
 } from "./cursor-ask.ts";
@@ -91,6 +90,19 @@ describe("cursorAskFromToolUse", () => {
 });
 
 describe("cursorAskAnswersFromLabels", () => {
+  test("a pick that names no current option is an error, even with text beside it; text alone and a repeated pick are fine", () => {
+    const questions = [{ id: "q1", options: [{ id: "a", label: "Alpha" }] }];
+    for (const pick of [{ selected: ["Gone"] }, { selected: [], selectedOptionIds: ["gone"] }, { selected: ["Alpha"], selectedOptionIds: ["a", "gone"] }]) {
+      expect(cursorAskAnswersFromLabels(questions, [{ ...pick, custom: "note" }]).ok).toBe(false);
+      expect(cursorAskAnswersFromLabels(questions, [pick]).ok).toBe(false);
+    }
+    expect(cursorAskAnswersFromLabels(questions, [{ selected: [], selectedOptionIds: [], custom: "note" }]))
+      .toEqual({ ok: true, answers: [{ questionId: "q1", selectedOptionIds: [], text: "note" }] });
+    for (const pick of [{ selected: ["Alpha", "Alpha"] }, { selected: [], selectedOptionIds: ["a", "a"] }]) {
+      expect(cursorAskAnswersFromLabels(questions, [pick])).toEqual({ ok: true, answers: [{ questionId: "q1", selectedOptionIds: ["a"] }] });
+    }
+  });
+
   test("duplicate labels bind in order", () => {
     const mapped = cursorAskAnswersFromLabels(
       questions,
@@ -116,114 +128,60 @@ describe("cursorAskAnswersFromLabels", () => {
     });
   });
 
-  test("freeformText single-select custom clears ids", () => {
+  test("text rides along as `text` and keeps the picked ids, single or multiple", () => {
     const mapped = cursorAskAnswersFromLabels(
       questions,
-      [{ selected: ["Beta"], custom: "typed" }, { selected: ["Delta"] }],
-      "freeformText",
+      [{ selected: ["Beta"], custom: " typed " }, { selected: ["Gamma"], custom: "also" }],
     );
     expect(mapped).toEqual({
       ok: true,
       answers: [
-        { questionId: "q1", selectedOptionIds: [], freeformText: "typed" },
+        { questionId: "q1", selectedOptionIds: ["b"], text: "typed" },
+        { questionId: "q2", selectedOptionIds: ["c"], text: "also" },
+      ],
+    });
+  });
+
+  test("a custom answer with no pick is accepted, and blank text is dropped", () => {
+    const mapped = cursorAskAnswersFromLabels(
+      questions,
+      [{ selected: [], custom: "only" }, { selected: ["Delta"], custom: "   " }],
+    );
+    expect(mapped).toEqual({
+      ok: true,
+      answers: [
+        { questionId: "q1", selectedOptionIds: [], text: "only" },
         { questionId: "q2", selectedOptionIds: ["d"] },
       ],
-    });
-  });
-
-  test("freeformText multi-select custom keeps ids", () => {
-    const mapped = cursorAskAnswersFromLabels(
-      questions,
-      [{ selected: ["Beta"] }, { selected: ["Gamma"], custom: "also" }],
-      "freeformText",
-    );
-    expect(mapped).toEqual({
-      ok: true,
-      answers: [
-        { questionId: "q1", selectedOptionIds: ["b"] },
-        { questionId: "q2", selectedOptionIds: ["c"], freeformText: "also" },
-      ],
-    });
-  });
-
-  test("freeformOther keeps ids and adds the synthetic option", () => {
-    const mapped = cursorAskAnswersFromLabels(
-      questions,
-      [{ selected: ["Beta"], custom: "typed" }, { selected: ["Gamma"], custom: "more" }],
-      "freeformOther",
-    );
-    expect(mapped).toEqual({
-      ok: true,
-      answers: [
-        { questionId: "q1", selectedOptionIds: ["b", "__freeform_other__"], freeformText: "typed" },
-        { questionId: "q2", selectedOptionIds: ["c", "__freeform_other__"], freeformText: "more" },
-      ],
-    });
-  });
-
-  test("unsupported refuses a custom answer and still maps option picks", () => {
-    const refused = cursorAskAnswersFromLabels(
-      questions,
-      [{ selected: [], custom: "only" }, { selected: [] }],
-      "unsupported",
-    );
-    expect(refused.ok).toBe(false);
-    const picked = cursorAskAnswersFromLabels(
-      questions,
-      [{ selected: ["Beta"] }, { selected: ["Delta"] }],
-      "unsupported",
-    );
-    expect(picked).toEqual({
-      ok: true,
-      answers: [
-        { questionId: "q1", selectedOptionIds: ["b"] },
-        { questionId: "q2", selectedOptionIds: ["d"] },
-      ],
-    });
-  });
-
-  test("unsupported drops leftover single-select custom text when an option is selected", () => {
-    const mapped = cursorAskAnswersFromLabels(
-      questions,
-      [{ selected: ["Beta"], custom: "still typed" }, { selected: ["Delta"] }],
-      "unsupported",
-    );
-    expect(mapped).toEqual({
-      ok: true,
-      answers: [
-        { questionId: "q1", selectedOptionIds: ["b"] },
-        { questionId: "q2", selectedOptionIds: ["d"] },
-      ],
-    });
-  });
-
-  test("unsupported refuses multi-select custom text even when options are selected", () => {
-    const mapped = cursorAskAnswersFromLabels(
-      questions,
-      [{ selected: ["Beta"] }, { selected: ["Gamma", "Delta"], custom: "also" }],
-      "unsupported",
-    );
-    expect(mapped).toEqual({
-      ok: false,
-      error: "Cursor cannot accept a custom answer — pick an option",
     });
   });
 });
 
 describe("formatCursorAskFollowup", () => {
-  test("names the mapped option and keeps freeform only when the mapper did", () => {
+  test("names the mapped option, and a pick plus text reads `Option. Notes: text` on a single choice", () => {
     expect(formatCursorAskFollowup(
       [{ question: "Which?", options: [{ id: "a", label: "Alpha" }, { id: "b", label: "Beta" }] }],
       [{ questionId: "q1", selectedOptionIds: ["b"] }],
     )).toBe('Here are my answers: "Which?"="Beta".');
     expect(formatCursorAskFollowup(
       [{ question: "Which?", options: [{ id: "b", label: "Beta" }] }],
-      [{ questionId: "q1", selectedOptionIds: [], freeformText: "typed" }],
+      [{ questionId: "q1", selectedOptionIds: [], text: "typed" }],
     )).toBe('Here are my answers: "Which?"="typed".');
     expect(formatCursorAskFollowup(
       [{ question: "Which?", options: [{ id: "b", label: "Beta" }] }],
-      [{ questionId: "q1", selectedOptionIds: ["b", "__freeform_other__"], freeformText: "typed" }],
-    )).toBe('Here are my answers: "Which?"="Beta, typed".');
+      [{ questionId: "q1", selectedOptionIds: ["b"], text: "typed" }],
+    )).toBe('Here are my answers: "Which?"="Beta. Notes: typed".');
+    expect(formatCursorAskFollowup(
+      [{ question: "Use Redis?", options: [{ id: "b", label: "Use Redis?" }] }],
+      [{ questionId: "q1", selectedOptionIds: ["b"], text: "typed" }],
+    )).toBe('Here are my answers: "Use Redis?"="Use Redis? Notes: typed".');
+  });
+
+  test("a multiple-choice question lists the picks then the text, with no Notes:", () => {
+    expect(formatCursorAskFollowup(
+      [{ question: "Which?", multiSelect: true, options: [{ id: "c", label: "Gamma" }, { id: "d", label: "Delta" }] }],
+      [{ questionId: "q1", selectedOptionIds: ["c", "d"], text: "also" }],
+    )).toBe('Here are my answers: "Which?"="Gamma, Delta, also".');
   });
 
   test("a shared label keeps the option id the card selected", () => {
@@ -313,15 +271,52 @@ describe("cursor ask copy and duplicate labels", () => {
     expect(cursorAskPicksFromValues([{ label: "Alpha" }], ["Alpha"])).toEqual({ selected: ["Alpha"] });
   });
 
-  test("unsupported freeform blocks a multi-select note and keeps a single-select option", () => {
-    const single = [{ multiSelect: false }];
-    const multi = [{ multiSelect: true }];
-    expect(cursorAskCanAdvance(single, [{ selected: [], custom: "typed" }], "unsupported")).toBe(false);
-    expect(cursorAskCanAdvance(single, [{ selected: ["a"], custom: "typed" }], "unsupported")).toBe(true);
-    expect(cursorAskCanAdvance(multi, [{ selected: ["a"], custom: "typed" }], "unsupported")).toBe(false);
-    expect(cursorAskCanAdvance(multi, [{ selected: ["a"], custom: "" }], "unsupported")).toBe(true);
-    expect(cursorAskWireCustom(false, " typed ", "unsupported")).toBeUndefined();
-    expect(cursorAskWireCustom(true, " typed ", "unsupported")).toBe("typed");
-    expect(cursorAskWireCustom(true, " typed ", "freeformText")).toBe("typed");
+});
+
+describe("cursorAskReply", () => {
+  const asks = [
+    { question: "Pick one", multiSelect: false, options: [{ id: "a", label: "Alpha" }, { id: "b", label: "Beta" }] },
+    { question: "Pick some", multiSelect: true, options: [{ id: "c", label: "Gamma" }, { id: "d", label: "Delta" }] },
+  ];
+
+  test("no text anywhere is the plain answered reply with option ids only", () => {
+    expect(cursorAskReply(asks, [
+      { questionId: "q1", selectedOptionIds: ["b"] },
+      { questionId: "q2", selectedOptionIds: ["c", "d"] },
+    ])).toEqual({
+      outcome: "answered",
+      answers: [
+        { questionId: "q1", selectedOptionIds: ["b"] },
+        { questionId: "q2", selectedOptionIds: ["c", "d"] },
+      ],
+    });
+    // Blank text counts as none.
+    const blank = cursorAskReply(asks, [
+      { questionId: "q1", selectedOptionIds: ["b"], text: "  " },
+      { questionId: "q2", selectedOptionIds: ["c"] },
+    ]);
+    expect(blank.outcome).toBe("answered");
+  });
+
+  test("a note on one question skips with a reason that names every question and answer", () => {
+    const reply = cursorAskReply(asks, [
+      { questionId: "q1", selectedOptionIds: ["b"], text: "darker" },
+      { questionId: "q2", selectedOptionIds: ["c"] },
+    ]);
+    expect(reply).toEqual({
+      outcome: "skipped",
+      reason: 'Here are my answers: "Pick one"="Beta. Notes: darker", "Pick some"="Gamma".',
+    });
+  });
+
+  test("a custom answer on one of two questions still names the other question", () => {
+    const reply = cursorAskReply(asks, [
+      { questionId: "q1", selectedOptionIds: ["a"] },
+      { questionId: "q2", selectedOptionIds: [], text: "my own" },
+    ]);
+    expect(reply).toEqual({
+      outcome: "skipped",
+      reason: 'Here are my answers: "Pick one"="Alpha", "Pick some"="my own".',
+    });
   });
 });

@@ -212,6 +212,33 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("the CLI token drives a Google-account Anti
     ]);
   }, 180_000);
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an option plus a note reaches agy as q1_other with no q1", async () => {
+    const task = await client.createTask({
+      title: "agy note",
+      prompt: "look around",
+      agent: "antigravity",
+      workdir: mkdtempSync(path.join(DATA_DIR, "wd-")),
+      isolation: "none",
+    });
+    taskIds.push(task.id);
+    const started = await client.startTask(task.id);
+    expect((await settled(started.runId)).status).toBe("succeeded");
+
+    const beforeSend = stubCalls().length;
+    const sent = await client.sendInput(started.runId, "__stub_elicit__ now ask me");
+    expect(sent.delivered).toBe(true);
+    const card = await waitFor(
+      async () => (await client.pendingInteractions(task.id)).find((r) => r.kind === "ask_questions"),
+      "the question card",
+    );
+    const answered = await client.answerAskQuestions(card.id, [{ selected: ["Red"], selectedOptionIds: ["1"], custom: "use a darker shade" }]);
+    expect(answered.ok).toBe(true);
+    expect((await settled(sent.runId!)).status).toBe("succeeded");
+    expect(paramsOf(stubCalls().slice(beforeSend), "client-reply:elicitation/create").map((p) => p.result)).toEqual([
+      { action: "accept", content: { q1_other: "Red. Notes: use a darker shade" } },
+    ]);
+  }, 180_000);
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("the runner launches an Antigravity helper for a delegating step and delivers its handoff", async () => {
     const insertProfile = (name: string, harness: string, model: string) => {
       const p = db.agentProfiles.insert({

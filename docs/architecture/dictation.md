@@ -256,7 +256,7 @@ The plan's inventory (D5) as shipped. A dictated field always carries `data-dict
 | no mic | harness environment, bundle JSON, OAuth codes, tokens, branches, paths, numbers, dates, names and labels, picker filters, terminal tabs, and the Settings expected-words box (speaking into the vocabulary list is not wanted) |
 
 - **The inventory is pinned by `src/mainview/dictation-fields.test.ts`**: the exact count of `dictate` props per file and kind, no mic on a secret, number, date, environment, bundle JSON, OAuth code, picker filter or the Settings words box, every text `Textarea` / `Input` / `SearchInput` either dictated or on a named exclusion list, a dictated field's own `className` free of outer-layout utilities (they belong on `wrapperClassName`), and every non-literal `dictate` expression allowlisted. Adding or removing a mic means updating that table and this section together.
-- The `GitHubDialog` line-comment box has no mic while "suggest" mode edits code (`dictate={suggestMode ? null : "prose"}`). A cursor ask card whose custom answer is ignored (`cursorIgnoresCustom`) passes `null`.
+- The `GitHubDialog` line-comment box has no mic while "suggest" mode edits code (`dictate={suggestMode ? null : "prose"}`). Every question card's text box has a mic, Cursor's included (it takes text as a note beside the option).
 - `GitHubDialog` milestone titles carry a mic (they read as titles).
 
 ## The run panel's sink contract

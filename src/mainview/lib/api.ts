@@ -2409,12 +2409,13 @@ export const api = {
   /** Answer claude's AskUserQuestion (scraper-sourced). One entry per
    *  question in the original tool input, in the same order.
    *
-   *  Mirrors `sendRunInput`'s shape for the custom/free-text answer path —
-   *  that's the only branch capable of a withhold (dismissing the modal then
-   *  delivering the answer as a follow-up turn via `sendInput`; the
-   *  drive-a-numbered-modal path types keys straight into the open modal, no
-   *  paste to withhold). `withheld`/`savedToBacklog`/`reason` are only ever
-   *  present alongside `ok: false`, and only for that free-text path — see
+   *  Mirrors `sendRunInput`'s shape for the withheld outcome. Two paths can
+   *  withhold: the message fallback (dismissing the modal then delivering the
+   *  answer as a follow-up turn via `sendInput`, which some OTHER blocking modal
+   *  can hold), and the drive of a Claude question with previews, when Claude's
+   *  notes field couldn't be confirmed on screen (`notes-abort`: nothing is sent
+   *  and the answer is saved to the Messages tray). `withheld`/`savedToBacklog`/
+   *  `reason` are only ever present alongside `ok: false` — see
    *  `/ask-questions/:id/answer` in server.ts. A request for a card that
    *  another request is still answering is refused 409 (thrown as `ApiError`). */
   skipAskQuestions: (id: string, reason?: string) =>
@@ -2429,6 +2430,8 @@ export const api = {
       withheld?: boolean;
       savedToBacklog?: boolean;
       reason?: string;
+      /** The answer text when saving it to the Messages tray failed. */
+      unsavedAnswer?: string;
       /** Which path delivered (or attempted) the answer: `"drive"` typed it into
        *  the live modal, `"message"` dismissed the modal and sent a follow-up. */
       delivery?: "drive" | "message";

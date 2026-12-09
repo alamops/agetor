@@ -170,9 +170,19 @@ async function seedArchivedTask(rows: number, kb: number): Promise<{ taskId: str
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /db/stats", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("returns every DbStats field with the right types; activeRunCount mirrors the orchestrator", async () => {
-    const res = await get("/db/stats");
-    expect(res.status).toBe(200);
-    const s = (await res.json()) as DbStats;
+    // Other test files in the same `bun test` process can leave fake runs in
+    // the orchestrator's in-memory `active` map, and one can finish while the
+    // request is in flight: take a reading the live count did not change across.
+    const read = async () => {
+      const before = orchestrator.activeRunCount();
+      const res = await get("/db/stats");
+      expect(res.status).toBe(200);
+      const s = (await res.json()) as DbStats;
+      return { s, before, after: orchestrator.activeRunCount() };
+    };
+    let reading = await read();
+    for (let i = 0; i < 20 && reading.before !== reading.after; i++) reading = await read();
+    const { s } = reading;
     for (const k of [
       "fileBytes", "walBytes", "pageSize", "pageCount", "freelistCount",
       "reclaimableBytes", "compactEstimateSec", "activeRunCount",
@@ -184,10 +194,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("GET /db/stats", () => {
     expect(s.pageCount).toBeGreaterThan(0);
     expect(s.compactEstimateSec).toBeGreaterThanOrEqual(1);
     expect(s.reclaimableBytes).toBe(s.freelistCount * s.pageSize);
-    // Other test files in the same `bun test` process can leave fake runs in
-    // the orchestrator's in-memory `active` map, so compare against the live
-    // count rather than assuming 0.
-    expect(s.activeRunCount).toBe(orchestrator.activeRunCount());
+    // The live count, not 0 (see above).
+    expect(s.activeRunCount).toBe(reading.after);
     expect(s.retention.days === null || typeof s.retention.days === "number").toBe(true);
     expect(s.retention.lastRunAt === null || typeof s.retention.lastRunAt === "number").toBe(true);
     expect(s.retention.lastFreedBytes === null || typeof s.retention.lastFreedBytes === "number").toBe(true);

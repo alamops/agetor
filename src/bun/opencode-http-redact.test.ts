@@ -119,14 +119,23 @@ describe("redactSecrets runs in linear time", () => {
 
   const LINEAR_RATIO_LIMIT = 8;
 
+  /** Best of three: one side of a measurement takes ~20 ms, so a single busy
+   *  stretch on a CI runner can slow all its runs. Quadratic work is over the
+   *  limit every time, so it still fails. */
+  const scalesLinearly = (redact: (s: string) => string, build: (n: number) => string, n: number): boolean => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (scaling(redact, build, n) < LINEAR_RATIO_LIMIT) return true;
+    }
+    return false;
+  };
+
   test("every adversarial input reaches the scan, and 4x the input costs under 8x the time", () => {
     for (const [name, build] of Object.entries(adversarial)) {
       const before = __userinfoScanCountForTest();
       redactSecrets(build(4096));
       // The scan ran (it did not return at the early `@` / `:` check).
       expect({ name, scanned: __userinfoScanCountForTest() - before }).toEqual({ name, scanned: 1 });
-      const ratio = scaling((s) => redactSecrets(s), build, 32 * 1024);
-      expect({ name, linear: ratio < LINEAR_RATIO_LIMIT }).toEqual({ name, linear: true });
+      expect({ name, linear: scalesLinearly((s) => redactSecrets(s), build, 32 * 1024) }).toEqual({ name, linear: true });
     }
   });
 

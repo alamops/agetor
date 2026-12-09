@@ -285,21 +285,19 @@ test("the attach label covers slices only: present inside a slice, absent betwee
 
   const isAttach = (l: { label: string } | null) => l !== null && l.label.startsWith("attach subagent watcher") && l.label.includes(taskId);
   let labelInSlice = false;
-  mod.setSubagentEmitter(() => { if (isAttach(currentLagLabel())) labelInSlice = true; });
-  let settledFlag = false;
   let nullBetweenSlices = false;
   let attachedBetweenSlices = false;
-  const handle = mod.attachSubagentWatcher({ taskId, jsonlPath });
-  void handle.settled.then(() => { settledFlag = true; });
-  const poll = (): void => {
-    if (settledFlag) return;
+  mod.setSubagentEmitter(() => {
+    if (isAttach(currentLagLabel())) labelInSlice = true;
     // A check-phase callback runs between the watcher's own `setImmediate` yield
-    // and the next slice.
-    const l = currentLagLabel();
-    if (isAttach(l)) attachedBetweenSlices = true; else nullBetweenSlices = true;
-    setImmediate(poll);
-  };
-  setImmediate(poll);
+    // and the next slice. One per event, never a self-rescheduling loop: Bun 1.3.10
+    // can lose an async fs completion, and a loop of immediates makes that common
+    // enough to hang this test (the watcher reads its 512-byte chunks async).
+    setImmediate(() => {
+      if (isAttach(currentLagLabel())) attachedBetweenSlices = true; else nullBetweenSlices = true;
+    });
+  });
+  const handle = mod.attachSubagentWatcher({ taskId, jsonlPath });
   try {
     await handle.settled;
     expect(labelInSlice).toBe(true);
@@ -310,8 +308,9 @@ test("the attach label covers slices only: present inside a slice, absent betwee
     await Bun.sleep(30);
     expect(isAttach(currentLagLabel())).toBe(false);
   } finally {
+    // The emitter is cleared in afterEach: after a timeout this block runs during the
+    // NEXT test, and would clear that test's emitter.
     handle.detach();
-    mod.setSubagentEmitter(null);
   }
 }, 60_000);
 

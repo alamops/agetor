@@ -59,7 +59,7 @@ const EXPECTED_DICTATE_SITES: Record<string, SiteCounts> = {
   "kanban/NewTaskForm.tsx": { forwarded: 1 },
   "kanban/PlanDialog.tsx": { "object:prose": 1 },
   "kanban/PromptComposer.tsx": { forwarded: 1 },
-  "kanban/RunPanel.tsx": { search: 1, "object:prose": 3, conditional: 1 },
+  "kanban/RunPanel.tsx": { search: 1, "object:prose": 4 },
   "kanban/SelectProjectsDialog.tsx": { search: 1 },
   "pipelines/HumanStepPanel.tsx": { prose: 1 },
   "pipelines/PipelineEditor.tsx": { conditional: 1 },
@@ -138,13 +138,6 @@ const NON_LITERAL_DICTATE: readonly NonLiteralSite[] = [
     category: "conditional",
     kind: "prose",
     reason: "the instructions box, same page and same rule: the editor reads `useIsPresent()` and passes it down as `present`, because inside the panel the hook answers for the panel's own AnimatePresence (R4-S1)",
-  },
-  {
-    file: "kanban/RunPanel.tsx",
-    expr: 'cursorIgnoresCustom ? null : { kind: "prose", sinkId: askCustomSinkId(qi) }',
-    category: "conditional",
-    kind: "prose",
-    reason: "Cursor ignores a custom answer: `null` drops the mic, not the wrapper",
   },
 ];
 
@@ -935,7 +928,7 @@ describe("dictation field guard: it fails on a broken tree", () => {
     expect(a.some((v) => v.rule === "undefinable")).toBe(true);
     const b = analyze(mutate("kanban/GitHubDialog.tsx", (s) => replaceOnce(s, 'dictate={suggestMode ? null : "prose"}', 'dictate={!suggestMode && "prose"}')));
     expect(b.some((v) => v.rule === "undefinable")).toBe(true);
-    const c = analyze(mutate("kanban/RunPanel.tsx", (s) => replaceOnce(s, 'dictate={cursorIgnoresCustom ? null : { kind: "prose", sinkId: askCustomSinkId(qi) }}', 'dictate={cursorIgnoresCustom ? undefined : { kind: "prose", sinkId: askCustomSinkId(qi) }}')));
+    const c = analyze(mutate("pipelines/StepPanel.tsx", (s) => replaceOnce(s, 'dictate={present ? "prose" : null}', 'dictate={present ? "prose" : undefined}')));
     expect(c.some((v) => v.rule === "undefinable")).toBe(true);
   });
 

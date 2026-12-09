@@ -263,7 +263,7 @@ That keeps a `run` turn that was in flight at an upgrade, or started under the k
 ### Cards
 
 OpenCode's pending permission requests and question forms live on the server; agetor mirrors them as cards and re-registers each still-pending one after a restart (registration is idempotent per task and request or form id, so nothing is persisted).
-Agetor never writes words of its own into an answer.
+Agetor never writes words of its own into an answer, with one exception: a single-choice question answered with an option and a note is sent as `Red. Notes: x` (`joinAnswerNote`).
 
 A **permission card** is the fx permission card with `harness: "opencode"`.
 It offers exactly OpenCode's three decisions: Allow once, Always allow (OpenCode's own `always`, stored by OpenCode in its own project state) and Reject.
@@ -271,7 +271,7 @@ Reject has an optional reason box.
 **An empty Reject skips the action and the turn continues; a Reject with a reason also continues, and the model sees the reason** (owner decision R1).
 OpenCode continues a rejected tool only when the reply carries a truthy `message`: an empty, null or omitted one is a decline that interrupts the whole turn (live-verified on 2.1.3, `docs/plans/opencode-server-driver-spikes.md`).
 So the driver sends `message: " "` (`OPENCODE_EMPTY_REJECT_MESSAGE`, one space) for a Reject the user gave no reason for.
-That single byte is the only machine-added text in any reply agetor sends, it carries no words, and the model sees nothing but the space ([pasted-content.md](pasted-content.md)); a typed reason is sent exactly as typed.
+Apart from the `Notes:` join in a single-choice question answer, that single byte is the only machine-added text in any reply agetor sends; it carries no words, and the model sees nothing but the space ([pasted-content.md](pasted-content.md)); a typed reason is sent exactly as typed.
 One reject also declines every other pending request of that session, and their cards close when OpenCode reports the replies.
 The card, the CLI and the docs say that a Reject without a reason skips the action and the agent continues.
 The driver's `onUserStop` hook fires only for a stop agetor did not issue: another OpenCode client interrupting the turn marks the run **cancelled**, so the task goes to Ready with no failure.
@@ -280,7 +280,7 @@ The reason is user text only, at most 4096 characters, and the route refuses one
 Both routes are `app+cli`, so a CLI-token holder can answer these cards ([security.md](security.md)).
 
 A **question card** is the shared ask card with `source: "opencode"`, shown in every mode.
-Each question takes an option or typed free text, and **Skip** carries an optional reason; a `message` without `skip` is a 400, like on the permission route.
+Each question takes an option, typed free text, or both: a single choice with an option and text is sent as one typed answer, `Red. Notes: x` (`joinAnswerNote`; a multiple choice sends its values plus the text, with no `Notes:`), so the model sees `"Q"="Red. Notes: x"`. A question that takes no typed text shows no text box and refuses text with a 400. **Skip** carries an optional reason; a `message` without `skip` is a 400, like on the permission route.
 An empty Skip is a reply with an empty answer, and the model continues without an answer.
 A Skip with a reason dismisses the form with the user's words and the model continues.
 A form that is not a question (an MCP elicitation) is left alone.
