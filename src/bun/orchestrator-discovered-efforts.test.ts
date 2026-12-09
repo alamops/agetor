@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -57,7 +62,7 @@ let prevCodexBinEnv: string | undefined;
  *  needs rather than a full afterEach sweep. */
 const CODEX_2_HARNESS_ID = "codex-2";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ tasks, harnesses } = await import("./db.ts"));
   ({ createTask } = await import("./orchestrator.ts"));
   const discovery = await import("./agent-discovery.ts");
@@ -80,7 +85,7 @@ beforeAll(async () => {
   prevCodexBinEnv = process.env.AGETOR_CODEX_BIN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   discoveryTesting.resetForTests();
   try {
     harnesses.delete(CODEX_2_HARNESS_ID);
@@ -126,7 +131,7 @@ function authedFetch(p: string, init: RequestInit = {}): Promise<Response> {
 
 /* ── Case 1: discovery empty — createTask falls back to the curated table ── */
 
-test("createTask (codex, discovery empty): unknown model id falls back to gpt-6.1-sol's curated effort set, defaulting to 'high'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (codex, discovery empty): unknown model id falls back to gpt-6.1-sol's curated effort set, defaulting to 'high'", async () => {
   discoveryTesting.resetForTests();
   const created = await createTask({
     title: "case1-unknown-model",
@@ -145,7 +150,7 @@ test("createTask (codex, discovery empty): unknown model id falls back to gpt-6.
   expect(created.task.effort).toBe("high");
 });
 
-test("createTask (codex, discovery empty): no model given → DEFAULT_MODEL.codex ('gpt-6.1-sol'), effort 'high'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (codex, discovery empty): no model given → DEFAULT_MODEL.codex ('gpt-6.1-sol'), effort 'high'", async () => {
   discoveryTesting.resetForTests();
   const created = await createTask({
     title: "case1-no-model",
@@ -163,7 +168,7 @@ test("createTask (codex, discovery empty): no model given → DEFAULT_MODEL.code
 /* ── Case 2: discovery populated via refreshKindModels("codex") — the
       discovered set wins over the curated fallback ── */
 
-test("createTask (codex, discovered efforts without 'high'): defaults to the strongest offered id, canonical order (medium over low)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (codex, discovered efforts without 'high'): defaults to the strongest offered id, canonical order (medium over low)", async () => {
   discoveryTesting.resetForTests();
   const bin = plantFakeCodexAppServer({
     // The CLI names no default effort here, so the strongest offered id wins.
@@ -189,7 +194,7 @@ test("createTask (codex, discovered efforts without 'high'): defaults to the str
   expect(created.task.effort).toBe("medium");
 });
 
-test("createTask (codex, discovered efforts without 'high'): the CLI's own default effort for the model wins over the strongest offered one", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (codex, discovered efforts without 'high'): the CLI's own default effort for the model wins over the strongest offered one", async () => {
   discoveryTesting.resetForTests();
   const bin = plantFakeCodexAppServer({
     pages: [[{ id: "gpt-9-test", efforts: ["low", "medium", "xhigh"], defaultEffort: "medium" }]],
@@ -211,7 +216,7 @@ test("createTask (codex, discovered efforts without 'high'): the CLI's own defau
   expect(created.task.effort).toBe("medium");
 });
 
-test("createTask (codex, discovered efforts including 'high'): the kind default wins when it's among the offered ids", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (codex, discovered efforts including 'high'): the kind default wins when it's among the offered ids", async () => {
   discoveryTesting.resetForTests();
   const bin = plantFakeCodexAppServer({
     pages: [[{ id: "gpt-9-test", efforts: ["low", "high", "ultra"] }]],
@@ -233,7 +238,7 @@ test("createTask (codex, discovered efforts including 'high'): the kind default 
   expect(created.task.effort).toBe("high");
 });
 
-test("createTask (codex, discovered efforts present): an explicit input.effort is stored verbatim, bypassing the default computation entirely", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (codex, discovered efforts present): an explicit input.effort is stored verbatim, bypassing the default computation entirely", async () => {
   discoveryTesting.resetForTests();
   const bin = plantFakeCodexAppServer({
     pages: [[{ id: "gpt-9-test", efforts: ["low", "high", "ultra"] }]],
@@ -258,7 +263,7 @@ test("createTask (codex, discovered efforts present): an explicit input.effort i
 
 /* ── Case 3: the PATCH /tasks/:id null-clear guard, over real HTTP ── */
 
-test("PATCH /tasks/:id (codex, discovered efforts): clearing effort (null) is rejected with 400 'cannot be cleared'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id (codex, discovered efforts): clearing effort (null) is rejected with 400 'cannot be cleared'", async () => {
   discoveryTesting.resetForTests();
   const bin = plantFakeCodexAppServer({
     pages: [[{ id: "gpt-9-test", efforts: ["low", "medium"], defaultEffort: null }]],
@@ -291,7 +296,7 @@ test("PATCH /tasks/:id (codex, discovered efforts): clearing effort (null) is re
   expect(stillHas?.effort).toBe("medium");
 });
 
-test("PATCH /tasks/:id (codex, discovered efforts): a non-null effort id is never validated against the discovered/curated set — 'none' isn't offered anywhere, but the PATCH still succeeds", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id (codex, discovered efforts): a non-null effort id is never validated against the discovered/curated set — 'none' isn't offered anywhere, but the PATCH still succeeds", async () => {
   discoveryTesting.resetForTests();
   const bin = plantFakeCodexAppServer({
     pages: [[{ id: "gpt-9-test", efforts: ["low", "medium"] }]],
@@ -327,7 +332,7 @@ test("PATCH /tasks/:id (codex, discovered efforts): a non-null effort id is neve
   expect(tasks.get(created.task.id)?.effort).toBe("none");
 });
 
-test("PATCH /tasks/:id (codex, discovery empty): the curated table alone still blocks a null-clear", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id (codex, discovery empty): the curated table alone still blocks a null-clear", async () => {
   discoveryTesting.resetForTests();
   const created = await createTask({
     title: "case3-discovery-empty",
@@ -351,7 +356,7 @@ test("PATCH /tasks/:id (codex, discovery empty): the curated table alone still b
 
 /* ── Case 4: an unlisted gemini model id, no discovery ── */
 
-test("createTask (gemini, unlisted model id, no discovery): stores effort null — the intentional post-fix behavior change (was 'high')", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (gemini, unlisted model id, no discovery): stores effort null — the intentional post-fix behavior change (was 'high')", async () => {
   discoveryTesting.resetForTests();
   // Neither createTask nor the PATCH route reads harness.enabled (only
   // startTask does — see the beforeAll comment above), so the built-in
@@ -385,7 +390,7 @@ test("createTask (gemini, unlisted model id, no discovery): stores effort null �
       into (or get blended into by) the built-in "codex" harness's own
       discovered set. ── */
 
-test("createTask + PATCH guard: a second codex harness's own discovered catalog wins over the built-in harness's catalog for the same model id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask + PATCH guard: a second codex harness's own discovered catalog wins over the built-in harness's catalog for the same model id", async () => {
   discoveryTesting.resetForTests();
 
   // Plant the second harness's own account (its own HOME/CODEX_HOME) and
@@ -499,7 +504,7 @@ async function refreshFxWith(models: Array<Record<string, unknown>>): Promise<vo
 
 const FX_NO_CURATED_EFFORTS = "minimax/minimax-m3";
 
-test("createTask (fx, discovery empty): a model whose curated effort set is [] stores effort null", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (fx, discovery empty): a model whose curated effort set is [] stores effort null", async () => {
   discoveryTesting.resetForTests();
   const created = await createTask({
     title: "case6-fx-curated-empty",
@@ -514,7 +519,7 @@ test("createTask (fx, discovery empty): a model whose curated effort set is [] s
   expect(created.task.effort).toBeNull();
 });
 
-test("createTask (fx, 0.0.14 discovered efforts): the discovered set wins over the curated [] — defaults to DEFAULT_EFFORT.fx ('auto'), which discovery appends", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (fx, 0.0.14 discovered efforts): the discovered set wins over the curated [] — defaults to DEFAULT_EFFORT.fx ('auto'), which discovery appends", async () => {
   await refreshFxWith([
     { id: FX_NO_CURATED_EFFORTS, name: "MiniMax M3", efforts: ["low", "medium", "high"], fast: false, ultrafast: false },
   ]);
@@ -531,7 +536,7 @@ test("createTask (fx, 0.0.14 discovered efforts): the discovered set wins over t
   expect(created.task.effort).toBe("auto");
 });
 
-test("createTask (fx, ids-only ≤0.0.13 envelope): no discovered efforts, so the curated table still decides", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (fx, ids-only ≤0.0.13 envelope): no discovered efforts, so the curated table still decides", async () => {
   discoveryTesting.resetForTests();
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-discovered-efforts-fx-ids-"));
   const bin = path.join(dir, "fx");
@@ -556,7 +561,7 @@ test("createTask (fx, ids-only ≤0.0.13 envelope): no discovered efforts, so th
   expect(created.task.effort).toBeNull();
 });
 
-test("PATCH /tasks/:id (fx, discovery empty): a curated no-effort model allows the null-clear", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id (fx, discovery empty): a curated no-effort model allows the null-clear", async () => {
   discoveryTesting.resetForTests();
   const created = await createTask({
     title: "case6-fx-clear-allowed",
@@ -577,7 +582,7 @@ test("PATCH /tasks/:id (fx, discovery empty): a curated no-effort model allows t
   expect(tasks.get(created.task.id)?.effort).toBeNull();
 });
 
-test("PATCH /tasks/:id (fx, 0.0.14 discovered efforts): the same model now offers efforts, so the null-clear is rejected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("PATCH /tasks/:id (fx, 0.0.14 discovered efforts): the same model now offers efforts, so the null-clear is rejected", async () => {
   await refreshFxWith([
     { id: FX_NO_CURATED_EFFORTS, name: "MiniMax M3", efforts: ["low", "high"], fast: false, ultrafast: false },
   ]);

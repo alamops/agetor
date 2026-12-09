@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { expect, test } from "bun:test";
 import { PROBE_STDOUT_CAP_BYTES, runCapture, runJsonLineSession } from "./spawn-probe.ts";
 
@@ -7,7 +12,7 @@ import { PROBE_STDOUT_CAP_BYTES, runCapture, runJsonLineSession } from "./spawn-
 const FLOOD = ["/usr/bin/perl", "-e", '$|=1; while (1) { print "x" x 65536; select(undef, undef, undef, 0.005); }'];
 const BUDGET_MS = 15_000;
 
-test("runCapture stops reading and kills the child once stdout passes the cap, long before the budget", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("runCapture stops reading and kills the child once stdout passes the cap, long before the budget", async () => {
   const started = Date.now();
   const res = await runCapture(FLOOD, { timeoutMs: BUDGET_MS });
   expect(res.ok).toBe(false);
@@ -15,7 +20,7 @@ test("runCapture stops reading and kills the child once stdout passes the cap, l
   expect(res.stdout.length).toBeLessThanOrEqual(PROBE_STDOUT_CAP_BYTES);
 }, BUDGET_MS + 5_000);
 
-test("runJsonLineSession gives up on an unbroken line past the cap, long before the budget", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("runJsonLineSession gives up on an unbroken line past the cap, long before the budget", async () => {
   const started = Date.now();
   let messages = 0;
   const res = await runJsonLineSession({
@@ -31,12 +36,12 @@ test("runJsonLineSession gives up on an unbroken line past the cap, long before 
   expect(Date.now() - started).toBeLessThan(BUDGET_MS / 2);
 }, BUDGET_MS + 5_000);
 
-test("runCapture still returns a normal answer whole", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("runCapture still returns a normal answer whole", async () => {
   const res = await runCapture(["/bin/echo", "hello"], { timeoutMs: BUDGET_MS });
   expect(res).toEqual({ ok: true, stdout: "hello\n" });
 });
 
-test("writing to a child that already exited leaves no unhandled rejection (write and flush both swallow a broken pipe)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("writing to a child that already exited leaves no unhandled rejection (write and flush both swallow a broken pipe)", async () => {
   const unhandled: unknown[] = [];
   const onUnhandled = (e: unknown) => { unhandled.push(e); };
   process.on("unhandledRejection", onUnhandled);

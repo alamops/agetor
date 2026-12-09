@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Entry-budget accounting for the cooperative tree copy (T04 / R17-S1). The
 // walk used to charge each file twice (once when its parent listed it, once
 // after the copy), halving every caller's documented budget.
@@ -42,8 +47,8 @@ function fixture(fileCount: number): { src: string; dest: string; names: string[
   return { src, dest, names };
 }
 
-describe("copyTreeCooperative entry budget", () => {
-  test("a tree of N files fits an N-entry budget (each entry counted once)", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("copyTreeCooperative entry budget", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a tree of N files fits an N-entry budget (each entry counted once)", async () => {
     const { src, dest, names } = fixture(10);
     const result = await copyTreeCooperative(src, dest, { maxEntries: 10 });
     expect(result.truncated).toBe(false);
@@ -52,7 +57,7 @@ describe("copyTreeCooperative entry budget", () => {
     expect(readFileSync(path.join(dest, "f00.md"), "utf8")).toBe("# 0\n");
   });
 
-  test("the entry after the budget is truncated, not half the tree before it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the entry after the budget is truncated, not half the tree before it", async () => {
     const { src, dest } = fixture(11);
     const result = await copyTreeCooperative(src, dest, { maxEntries: 10 });
     expect(result.copied).toHaveLength(10);
@@ -66,7 +71,7 @@ describe("copyTreeCooperative entry budget", () => {
     expect(oneFile.truncated).toBe(false);
   });
 
-  test("directories share the budget but do not double-charge their files", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("directories share the budget but do not double-charge their files", async () => {
     const src = mkdtempSync(path.join(tmpdir(), "agetor-budget-dir-src-"));
     const dest = mkdtempSync(path.join(tmpdir(), "agetor-budget-dir-dest-"));
     mkdirSync(path.join(src, "nested"), { recursive: true });
@@ -79,8 +84,8 @@ describe("copyTreeCooperative entry budget", () => {
   });
 });
 
-describe("copyTreeCooperative created/unchanged reporting (contracts C4, C5)", () => {
-  test("created lists only destinations that did not exist; skipUnchanged leaves matching files alone", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("copyTreeCooperative created/unchanged reporting (contracts C4, C5)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("created lists only destinations that did not exist; skipUnchanged leaves matching files alone", async () => {
     const src = mkdtempSync(path.join(tmpdir(), "agetor-created-src-"));
     const dest = mkdtempSync(path.join(tmpdir(), "agetor-created-dest-"));
     writeFileSync(path.join(src, "new.md"), "new");
@@ -103,7 +108,7 @@ describe("copyTreeCooperative created/unchanged reporting (contracts C4, C5)", (
     expect(statSync(path.join(dest, "new.md")).ino).toBe(ino);
   });
 
-  test("without skipUnchanged every file is rewritten and the mtime is the copy's own", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("without skipUnchanged every file is rewritten and the mtime is the copy's own", async () => {
     const src = mkdtempSync(path.join(tmpdir(), "agetor-plain-src-"));
     const dest = mkdtempSync(path.join(tmpdir(), "agetor-plain-dest-"));
     writeFileSync(path.join(src, "a.md"), "a");
@@ -117,7 +122,7 @@ describe("copyTreeCooperative created/unchanged reporting (contracts C4, C5)", (
     expect(statSync(path.join(dest, "a.md")).mtimeMs).toBeGreaterThan(old.getTime() + 1_000);
   });
 
-  test("copyRegularFileDetailed reports a fresh destination as created", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("copyRegularFileDetailed reports a fresh destination as created", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-detailed-"));
     writeFileSync(path.join(dir, "src"), "x");
     const fresh = await copyRegularFileDetailed(path.join(dir, "src"), path.join(dir, "out"));
@@ -141,7 +146,7 @@ function fakeHome(): { home: string; documents: string; lock: () => void } {
 }
 
 const locked: string[] = [];
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   setTccHomeForTests(null);
   for (const dir of locked.splice(0)) {
     try {
@@ -152,8 +157,8 @@ afterEach(() => {
   }
 });
 
-describe("resolvePathLexically (review R-S5, contract CR4)", () => {
-  test("follows relative, absolute and chained links like realpath, applying .. to the resolved prefix", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("resolvePathLexically (review R-S5, contract CR4)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("follows relative, absolute and chained links like realpath, applying .. to the resolved prefix", () => {
     const base = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-lex-")));
     mkdirSync(path.join(base, "real", "deep", "x"), { recursive: true });
     symlinkSync(path.join(base, "real", "deep"), path.join(base, "hop"));
@@ -175,7 +180,7 @@ describe("resolvePathLexically (review R-S5, contract CR4)", () => {
     expect(resolvePathLexically(unresolved).path).toBe(realpathSync(unresolved));
   });
 
-  test("a missing component is reported and the rest is joined lexically", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing component is reported and the rest is joined lexically", () => {
     const base = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-lex-missing-")));
     symlinkSync(path.join(base, "nowhere"), path.join(base, "dangling"));
     const result = resolvePathLexically(path.join(base, "dangling", "a"));
@@ -183,14 +188,14 @@ describe("resolvePathLexically (review R-S5, contract CR4)", () => {
     expect(result.path).toBe(path.join(base, "nowhere", "a"));
   });
 
-  test("a link loop is an error, not a hang", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a link loop is an error, not a hang", () => {
     const base = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-lex-loop-")));
     symlinkSync(path.join(base, "b"), path.join(base, "a"));
     symlinkSync(path.join(base, "a"), path.join(base, "b"));
     expect(resolvePathLexically(path.join(base, "a")).error).toContain("too many levels");
   });
 
-  test("stops at a protected folder without stat'ing anything below it", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("stops at a protected folder without stat'ing anything below it", () => {
     const { home, documents, lock } = fakeHome();
     setTccHomeForTests(home);
     const outside = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-lex-out-")));
@@ -210,8 +215,8 @@ describe("resolvePathLexically (review R-S5, contract CR4)", () => {
   });
 });
 
-describe("rootRedirectRefusal (contract CR4)", () => {
-  test("a root that became a symlink into a protected folder is refused; nothing below it is touched", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("rootRedirectRefusal (contract CR4)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a root that became a symlink into a protected folder is refused; nothing below it is touched", () => {
     const { home, documents, lock } = fakeHome();
     setTccHomeForTests(home);
     const parent = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-cr4-")));
@@ -226,7 +231,7 @@ describe("rootRedirectRefusal (contract CR4)", () => {
     expect(rootRedirectRefusal(path.join(viaParent, "acct", ".codex"), "CODEX_HOME")).toContain("~/Documents");
   });
 
-  test("a root saved under a protected folder, a plain root, a missing root and system links are accepted", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a root saved under a protected folder, a plain root, a missing root and system links are accepted", () => {
     const { home, documents, lock } = fakeHome();
     setTccHomeForTests(home);
     lock();
@@ -238,7 +243,7 @@ describe("rootRedirectRefusal (contract CR4)", () => {
     if (existsSync("/tmp")) expect(rootRedirectRefusal("/tmp/agetor-cr4-not-there/.claude", "root")).toBeNull();
   });
 
-  test("a root saved under one protected folder that now lands in another is refused", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a root saved under one protected folder that now lands in another is refused", () => {
     const { home, documents } = fakeHome();
     setTccHomeForTests(home);
     mkdirSync(path.join(home, "Desktop", "elsewhere"), { recursive: true });
@@ -253,7 +258,7 @@ describe("rootRedirectRefusal (contract CR4)", () => {
     expect(rootRedirectRefusal(path.join(parent, "d", "elsewhere"), "root")).toContain("~/Desktop");
   });
 
-  test("removeCopiedPaths removes nothing under a redirected root", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("removeCopiedPaths removes nothing under a redirected root", async () => {
     const { home, documents } = fakeHome();
     setTccHomeForTests(home);
     const recorded = path.join(documents, "acct", "projects", "enc", "s.jsonl");
@@ -268,8 +273,8 @@ describe("rootRedirectRefusal (contract CR4)", () => {
   });
 });
 
-describe("removeCopiedPathsDetailed shouldStop", () => {
-  test("asked before the first file: a yes retains everything, a no removes everything", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("removeCopiedPathsDetailed shouldStop", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("asked before the first file: a yes retains everything, a no removes everything", async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, existsSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const path = (await import("node:path")).default;
@@ -292,7 +297,7 @@ describe("removeCopiedPathsDetailed shouldStop", () => {
   });
 });
 
-describe("stale .agetor-tmp-* leftovers (review N3)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("stale .agetor-tmp-* leftovers (review N3)", () => {
   afterEach(() => setStaleTempAgeForTests(null));
 
   function plant(dir: string) {
@@ -310,7 +315,7 @@ describe("stale .agetor-tmp-* leftovers (review N3)", () => {
     return { outside, file, link, folder, lookalike };
   }
 
-  test("a write into a folder removes old temp files and temp links there, never a folder, a look-alike or a link's target", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a write into a folder removes old temp files and temp links there, never a folder, a look-alike or a link's target", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-sweep-"));
     const t = plant(dir);
     setStaleTempAgeForTests(0);
@@ -323,7 +328,7 @@ describe("stale .agetor-tmp-* leftovers (review N3)", () => {
     expect(readFileSync(path.join(dir, "settings.json"), "utf8")).toBe("{}");
   });
 
-  test("a session-transfer style file copy sweeps its destination folder too", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a session-transfer style file copy sweeps its destination folder too", async () => {
     const src = mkdtempSync(path.join(tmpdir(), "agetor-sweep-src-"));
     const dest = mkdtempSync(path.join(tmpdir(), "agetor-sweep-dest-"));
     writeFileSync(path.join(src, "s.jsonl"), "{}\n");
@@ -335,7 +340,7 @@ describe("stale .agetor-tmp-* leftovers (review N3)", () => {
     expect(readFileSync(path.join(dest, "s.jsonl"), "utf8")).toBe("{}\n");
   });
 
-  test("a fresh temp file (a write in progress) is kept, even with an old mtime stamped on it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a fresh temp file (a write in progress) is kept, even with an old mtime stamped on it", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-sweep-fresh-"));
     const live = path.join(dir, `.agetor-tmp-${randomUUID()}`);
     writeFileSync(live, "copying");
@@ -348,7 +353,7 @@ describe("stale .agetor-tmp-* leftovers (review N3)", () => {
     expect(existsSync(live)).toBe(true);
   });
 
-  test("one sweep per folder per interval", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("one sweep per folder per interval", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-sweep-memo-"));
     setStaleTempAgeForTests(0);
     expect(sweepStaleTempFiles(dir)).toBe(0);
@@ -359,8 +364,8 @@ describe("stale .agetor-tmp-* leftovers (review N3)", () => {
   });
 });
 
-describe("temp-file mode is set by descriptor (re-review nit)", () => {
-  test("a link swapped in at the temp name is never chmod-ed through", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("temp-file mode is set by descriptor (re-review nit)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a link swapped in at the temp name is never chmod-ed through", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agetor-fchmod-"));
     const victim = path.join(mkdtempSync(path.join(tmpdir(), "agetor-fchmod-victim-")), "victim.txt");
     writeFileSync(victim, "outside");
@@ -389,8 +394,8 @@ describe("temp-file mode is set by descriptor (re-review nit)", () => {
   });
 });
 
-describe("removeCopiedPathsDetailed async shouldStop", () => {
-  test("an async check (a database read) is awaited: its answer decides, and it runs before the first file", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("removeCopiedPathsDetailed async shouldStop", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an async check (a database read) is awaited: its answer decides, and it runs before the first file", async () => {
     const { mkdtempSync, mkdirSync, writeFileSync, existsSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const path = (await import("node:path")).default;

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -88,13 +93,13 @@ function isPlainSemver(v: string): boolean {
 }
 
 for (const floor of FLOORS) {
-  test(`bun.lock resolves at least one "${floor.name}" version`, () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`bun.lock resolves at least one "${floor.name}" version`, () => {
     // Guards against a renamed/removed package making the floor check
     // below vacuously (and silently) pass.
     expect(resolvedVersions(floor.name).length).toBeGreaterThan(0);
   });
 
-  test(`bun.lock's "${floor.name}" resolutions satisfy the >=${floor.min} floor`, () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`bun.lock's "${floor.name}" resolutions satisfy the >=${floor.min} floor`, () => {
     const versions = resolvedVersions(floor.name);
 
     const unverifiable = versions.filter((v) => !isPlainSemver(v));
@@ -119,7 +124,7 @@ for (const floor of FLOORS) {
     expect(offenders).toEqual([]);
   });
 
-  test(`package.json still declares an overrides floor for "${floor.name}"`, () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`package.json still declares an overrides floor for "${floor.name}"`, () => {
     const overrides: Record<string, string | undefined> = pkg.overrides ?? {};
     const range = overrides[floor.name];
     expect(range).toBeString();

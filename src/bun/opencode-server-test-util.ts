@@ -1493,6 +1493,6 @@ exec "${real}" "$@"
   });
 }
 
-  suite(host, host === "tmux" && !tmuxAvailable);
+  suite(host, process.platform === "win32" || (host === "tmux" && !tmuxAvailable));
   return { STUB_ROOT, useRealTmux, setEnv, waitFor, __forTest };
 }

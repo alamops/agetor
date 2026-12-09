@@ -84,6 +84,12 @@ async function run(cmd: string[], opts: { silent?: boolean } = {}): Promise<stri
 }
 
 async function main() {
+  if (process.platform !== "darwin") {
+    // Secure Enclave + keychain helper: macOS-only, and the Companion ships
+    // dark on Windows. Nothing to build here.
+    console.log("[build-keyhelper] non-darwin host — skipping the macOS key helper");
+    return;
+  }
   const args = process.argv.slice(2);
   const outIdx = args.indexOf("--out");
   const outDir = outIdx >= 0 && args[outIdx + 1] ? path.resolve(args[outIdx + 1] as string) : path.join(REPO_ROOT, "vendor", "keyhelper");

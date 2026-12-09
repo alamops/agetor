@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -59,7 +64,7 @@ const hB = harnesses.insert({
   env: { OC_VERSION: "1.19.4", OC_FIX: fix, OC_TAG: "b" },
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   // A later file in the same process must not list these.
   harnesses.setEnabled(hA.id, false);
   harnesses.setEnabled(hB.id, false);
@@ -68,7 +73,7 @@ afterAll(() => {
   rmTestDataDir(dataDir);
 });
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   clearOpencodeSessionScanCache();
   for (const tag of ["a", "b"]) rmSync(path.join(fix, `calls-${tag}.log`), { force: true });
 });
@@ -112,7 +117,7 @@ function calls(tag: "a" | "b"): string[] {
   return existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").filter(Boolean) : [];
 }
 
-test("parses both lines' list JSON and drops rows without an id or directory", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parses both lines' list JSON and drops rows without an id or directory", () => {
   const v2 = parseOpencodeSessionList(readFileSync(path.join(FIXTURES, "v2-session-list.json"), "utf8"));
   expect(v2.length).toBe(3);
   expect(v2[0]!.title).toBeNull();
@@ -123,7 +128,7 @@ test("parses both lines' list JSON and drops rows without an id or directory", (
   expect(parseOpencodeSessionList("not json")).toEqual([]);
 });
 
-test("lists across 2 projects × 2 harnesses, newest first, with each line's argv", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("lists across 2 projects × 2 harnesses, newest first, with each line's argv", async () => {
   clearLists();
   const old = Date.now() - 60 * 60_000;
   const [s1, s2, s3] = [sid(), sid(), sid()];
@@ -157,7 +162,7 @@ test("lists across 2 projects × 2 harnesses, newest first, with each line's arg
   expect(calls("a").some((c) => c.includes("export"))).toBe(false);
 });
 
-test("hides ids Agetor owns as a run or an import claim", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("hides ids Agetor owns as a run or an import claim", async () => {
   clearLists();
   const old = Date.now() - 60 * 60_000;
   const [ownedRun, claimed, free] = [sid(), sid(), sid()];
@@ -184,7 +189,7 @@ test("hides ids Agetor owns as a run or an import claim", async () => {
   expect(ids).not.toContain(claimed);
 });
 
-test("a session whose folder is gone is listed blocked", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a session whose folder is gone is listed blocked", async () => {
   clearLists();
   const gone = sid();
   writeList("a", projA, [{ id: gone, updated: Date.now() - 60 * 60_000, directory: path.join(scratch, "vanished") }]);
@@ -193,7 +198,7 @@ test("a session whose folder is gone is listed blocked", async () => {
   expect(row.importable).toBe(false);
 });
 
-test("recent + unfinished is busy; old unfinished imports; a failed probe is busy-unknown", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("recent + unfinished is busy; old unfinished imports; a failed probe is busy-unknown", async () => {
   clearLists();
   const now = Date.now();
   const [busy, recentDone, oldUnfinished, probeFails] = [sid(), sid(), sid(), sid()];
@@ -221,7 +226,7 @@ test("recent + unfinished is busy; old unfinished imports; a failed probe is bus
   expect(exports.sort()).toEqual([busy, probeFails, recentDone].map((id) => `session export --standalone ${id}`).sort());
 });
 
-test("a (harness, dir) answer is cached for 10 s; force re-lists", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a (harness, dir) answer is cached for 10 s; force re-lists", async () => {
   clearLists();
   const id = sid();
   writeList("a", projA, [{ id, updated: Date.now() - 60 * 60_000, directory: projA }]);
@@ -233,7 +238,7 @@ test("a (harness, dir) answer is cached for 10 s; force re-lists", async () => {
   expect(calls("a").length).toBe(first * 2);
 });
 
-test("disabled harnesses and missing project folders are skipped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("disabled harnesses and missing project folders are skipped", async () => {
   clearLists();
   const id = sid();
   writeList("a", projA, [{ id, updated: Date.now() - 60 * 60_000, directory: projA }]);

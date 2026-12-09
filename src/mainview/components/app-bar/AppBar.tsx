@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { FolderGit2, GitPullRequest, Import, Settings, Workflow, type LucideIcon } from "lucide-react";
+import { Copy, FolderGit2, GitPullRequest, Import, Minus, Settings, Square, Workflow, X, type LucideIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { isMacPlatform, isWindowsPlatform } from "@/lib/platform";
 import { stepHides } from "@/lib/app-bar-fit";
 import { buildHarnessBarModel } from "@/lib/harness-bar";
 import { cn } from "@/lib/utils";
@@ -98,6 +99,19 @@ export const AppBar = memo(function AppBar(p: AppBarProps) {
   const [panelOpen, setPanelOpen] = useState(false);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const [tick, setTick] = useState(0);
+  const isMac = isMacPlatform();
+  // Windows has no native caption buttons under `titleBarStyle: "hidden"`, so
+  // the bar draws them. macOS keeps its traffic lights; Linux keeps the native
+  // title bar configured in src/bun/index.ts.
+  const isWindows = isWindowsPlatform();
+  const [maximized, setMaximized] = useState(false);
+  const toggleZoom = useCallback(() => {
+    void api.toggleWindowZoom()
+      .then((r) => {
+        if (typeof r.maximized === "boolean") setMaximized(r.maximized);
+      })
+      .catch(() => {});
+  }, []);
   const bump = useCallback(() => setTick((t) => t + 1), []);
 
   // `now` is re-read when the data changes (a fresh poll must not be judged by
@@ -161,10 +175,15 @@ export const AppBar = memo(function AppBar(p: AppBarProps) {
       ref={headerRef}
       data-testid="app-bar"
       data-fit-step={step}
-      className="electrobun-webkit-app-region-drag relative flex h-[40px] shrink-0 items-center justify-between gap-3 overflow-x-clip border-b border-border/60 pl-[80px] pr-4"
+      className={cn(
+        "electrobun-webkit-app-region-drag relative flex h-[40px] shrink-0 items-center justify-between gap-3 overflow-x-clip border-b border-border/60 pr-4",
+        // The 80 px inset is for macOS's traffic lights. Windows' frameless
+        // window has none, so the logo starts at the left edge.
+        isMac ? "pl-[80px]" : "pl-3",
+      )}
       onDoubleClick={(e) => {
         if (!isBarZoomDoubleClick(e.currentTarget, e.target)) return;
-        void api.toggleWindowZoom().catch(() => {});
+        toggleZoom();
       }}
     >
       <div className="flex min-w-0 items-center gap-3">
@@ -208,6 +227,39 @@ export const AppBar = memo(function AppBar(p: AppBarProps) {
             </Button>
           </Tooltip>
         ))}
+        {isWindows && (
+          <div className="ml-1 flex items-center gap-0.5 border-l border-border/60 pl-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              className={cn(ICON_BOX, "electrobun-webkit-app-region-no-drag")}
+              aria-label="Minimize"
+              onClick={() => void api.minimizeWindow().catch(() => {})}
+            >
+              <Minus className="size-4" aria-hidden="true" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className={cn(ICON_BOX, "electrobun-webkit-app-region-no-drag")}
+              aria-label={maximized ? "Restore" : "Maximize"}
+              onClick={toggleZoom}
+            >
+              {maximized
+                ? <Copy className="size-3.5" aria-hidden="true" />
+                : <Square className="size-3.5" aria-hidden="true" />}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className={cn(ICON_BOX, "electrobun-webkit-app-region-no-drag hover:bg-danger hover:text-danger-foreground")}
+              aria-label="Close"
+              onClick={() => void api.closeWindow().catch(() => {})}
+            >
+              <X className="size-4" aria-hidden="true" />
+            </Button>
+          </div>
+        )}
       </div>
 
       <HarnessesPanel

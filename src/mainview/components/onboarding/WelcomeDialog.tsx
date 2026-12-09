@@ -23,7 +23,7 @@ export function WelcomeDialog({ open, onAcknowledge, onSkip }: Props) {
     <Dialog
       open={open}
       onClose={onAcknowledge}
-      className="max-w-lg"
+      className="max-h-[calc(100vh-2rem)] max-w-lg overflow-y-auto"
       labelledBy="onboarding-welcome-title"
       describedBy="onboarding-welcome-desc"
     >

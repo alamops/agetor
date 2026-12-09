@@ -229,6 +229,8 @@ const DESKTOP_ONLY = [
   "POST /updates/check",
   "POST /window/focus",
   "POST /window/toggle-zoom",
+  "POST /window/minimize",
+  "POST /window/close",
   "PUT /app/presence",
 ].sort();
 

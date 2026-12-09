@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { AgentStatus, Harness, HarnessStack, Task } from "../../../shared/types.ts";
+import { isMacPlatform, isWindowsPlatform } from "@/lib/platform";
 import { AppBar, isBarZoomDoubleClick, type AppBarProps } from "./AppBar.tsx";
 
 const harness = (id: string): Harness => ({ id, kind: "claude-code", label: id, isBuiltin: false, home: null, bin: null, env: {}, enabled: true });
@@ -78,7 +79,10 @@ describe("AppBar", () => {
     const header = html.slice(start, html.indexOf(">", start));
     expect(header).toContain("electrobun-webkit-app-region-drag");
     expect(header).toContain("h-[40px]");
-    expect(header).toContain("pl-[80px]");
+    // macOS reserves the traffic-light inset; Windows/Linux start at the edge
+    // and draw their own caption buttons. Bun's test navigator is not macOS,
+    // so derive the expectation from the same helper the component uses.
+    expect(header).toContain(isMacPlatform() ? "pl-[80px]" : "pl-3");
     expect(header).toContain("overflow-x-clip");
     expect(header).toContain('data-fit-step="0"');
   });
@@ -87,8 +91,9 @@ describe("AppBar", () => {
     for (const m of html.matchAll(/<(\w+)\b[^>]*electrobun-webkit-app-region-no-drag[^>]*>/g)) {
       expect(m[1]).toBe("button");
     }
-    // Git, Import, Worktrees, Pipelines, Settings and the Harnesses button.
-    expect(count(html, "electrobun-webkit-app-region-no-drag")).toBe(6);
+    // Git, Import, Worktrees, Pipelines, Settings and the Harnesses button;
+    // Windows adds minimize, maximize/restore and close.
+    expect(count(html, "electrobun-webkit-app-region-no-drag")).toBe(isWindowsPlatform() ? 9 : 6);
   });
 
   test("step 0 shows the wordmark and the Import button; there is no More menu", () => {

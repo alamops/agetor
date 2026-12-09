@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // `agetor remote [status | off]` (docs/plans/always-on-host.md §3.5, §3.8, task I3).
 //
 // Runs the real CLI entry point as a subprocess against a real in-process
@@ -51,7 +56,7 @@ let server: { stop: () => void };
 let SERVER_DIR = LIVE_DIR;
 let preferences: typeof import("../bun/db.ts").preferences;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const db = await import("../bun/db.ts");
   SERVER_DIR = db.dataDir;
   preferences = db.preferences;
@@ -72,7 +77,7 @@ beforeAll(async () => {
   );
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
   rmSync(path.join(SERVER_DIR, CORE_CREDS_FILENAME), { force: true });
   rmSync(path.join(SERVER_DIR, "fake-login-item.json"), { force: true });
@@ -129,11 +134,11 @@ async function agetor(args: string[], dataDir: string): Promise<CliResult> {
 
 const remoteIs = () => preferences.get(REMOTE_ACCESS_PREF_KEY);
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   preferences.set(REMOTE_ACCESS_PREF_KEY, "off");
 });
 
-test("remote status reports the core's remote-access setting (and bare `remote` is status)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remote status reports the core's remote-access setting (and bare `remote` is status)", async () => {
   const off = await agetor(["remote", "status"], SERVER_DIR);
   expect(off.code).toBe(0);
   expect(off.stdout.trim().split("\n")[0]).toBe("Remote access (preview): off");
@@ -149,14 +154,14 @@ test("remote status reports the core's remote-access setting (and bare `remote` 
   expect(remoteIs()).toBe("on");
 });
 
-test("remote status --json prints the RemoteAccessStatus shape", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remote status --json prints the RemoteAccessStatus shape", async () => {
   preferences.set(REMOTE_ACCESS_PREF_KEY, "on");
   const res = await agetor(["remote", "status", "--json"], SERVER_DIR);
   expect(res.code).toBe(0);
   expect(JSON.parse(res.stdout)).toMatchObject({ enabled: true, preview: true, companion: true });
 });
 
-test("remote off turns it off in the core and says so", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remote off turns it off in the core and says so", async () => {
   preferences.set(REMOTE_ACCESS_PREF_KEY, "on");
   const res = await agetor(["remote", "off"], SERVER_DIR);
   expect(res.code).toBe(0);
@@ -166,7 +171,7 @@ test("remote off turns it off in the core and says so", async () => {
   expect((await agetor(["remote", "status"], SERVER_DIR)).stdout.trim().split("\n")[0]).toBe("Remote access (preview): off");
 });
 
-test("remote off --json, and off when already off", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remote off --json, and off when already off", async () => {
   preferences.set(REMOTE_ACCESS_PREF_KEY, "on");
   const res = await agetor(["remote", "off", "--json"], SERVER_DIR);
   expect(res.code).toBe(0);
@@ -178,7 +183,7 @@ test("remote off --json, and off when already off", async () => {
   expect(JSON.parse(again.stdout)).toMatchObject({ enabled: false, preview: true });
 });
 
-test("there is no `remote on`: it is refused before any request and changes nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("there is no `remote on`: it is refused before any request and changes nothing", async () => {
   preferences.set(REMOTE_ACCESS_PREF_KEY, "on");
   for (const sub of ["on", "enable", "true"]) {
     const res = await agetor(["remote", sub], SERVER_DIR);
@@ -196,7 +201,7 @@ test("there is no `remote on`: it is refused before any request and changes noth
   expect(remoteIs()).toBe("off");
 });
 
-test("a stray flag or extra argument is refused with the usage line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a stray flag or extra argument is refused with the usage line", async () => {
   preferences.set(REMOTE_ACCESS_PREF_KEY, "on");
   for (const args of [
     ["remote", "status", "--foo"],
@@ -210,7 +215,7 @@ test("a stray flag or extra argument is refused with the usage line", async () =
   expect(remoteIs()).toBe("on");
 });
 
-test("remote status and off with no core fail instead of starting a daemon", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remote status and off with no core fail instead of starting a daemon", async () => {
   for (const sub of ["status", "off"]) {
     const res = await agetor(["remote", sub], EMPTY_DIR);
     expect(res.code).toBe(1);
@@ -253,7 +258,7 @@ async function helperOn(): Promise<void> {
   setHelper(helperFake);
 }
 
-test("remote devices lists the phones with their trust, and --json is the route's own shape; names are escaped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remote devices lists the phones with their trust, and --json is the route's own shape; names are escaped", async () => {
   await helperOn();
   const db = await import("../bun/db.ts");
   db.db.run(`DELETE FROM remote_devices`);
@@ -270,7 +275,7 @@ test("remote devices lists the phones with their trust, and --json is the route'
   expect((JSON.parse(json.stdout) as { devices: unknown[] }).devices).toHaveLength(2);
 });
 
-test("remote revoke <device> by id prefix or exact name; an unknown or ambiguous one is refused and nothing is revoked", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remote revoke <device> by id prefix or exact name; an unknown or ambiguous one is refused and nothing is revoked", async () => {
   await helperOn();
   const db = await import("../bun/db.ts");
   db.db.run(`DELETE FROM remote_devices`);
@@ -297,7 +302,7 @@ test("remote revoke <device> by id prefix or exact name; an unknown or ambiguous
   expect(status(b)).toBe("active");
 });
 
-test("remote revoke-all needs --yes, and with it revokes every phone", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remote revoke-all needs --yes, and with it revokes every phone", async () => {
   await helperOn();
   const db = await import("../bun/db.ts");
   db.db.run(`DELETE FROM remote_devices`);
@@ -311,7 +316,7 @@ test("remote revoke-all needs --yes, and with it revokes every phone", async () 
   expect(db.db.query<{ status: string }, [string]>(`SELECT status FROM remote_devices WHERE id = ?`).get(id)?.status).toBe("revoked");
 });
 
-test("remote log prints the chain status and the rows; --limit is validated", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("remote log prints the chain status and the rows; --limit is validated", async () => {
   await helperOn();
   const res = await agetor(["remote", "log", "--limit", "5"], SERVER_DIR);
   expect(res.code).toBe(0);
@@ -322,7 +327,7 @@ test("remote log prints the chain status and the rows; --limit is validated", as
   }
 });
 
-test("there is still no `pair` and no `on`", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("there is still no `pair` and no `on`", async () => {
   for (const sub of ["pair", "on", "add", "level"]) {
     const res = await agetor(["remote", sub], SERVER_DIR);
     expect(res.code).toBe(1);
@@ -330,7 +335,7 @@ test("there is still no `pair` and no `on`", async () => {
   }
 });
 
-test("resolveDevice: an id prefix of 4+ characters or an exact name, never a guess", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveDevice: an id prefix of 4+ characters or an exact name, never a guess", () => {
   const mk = (id: string, name: string) => ({ id, name, platform: "ios" as const, appVersion: "1", level: "respond" as const, trust: "trusted" as const, enrolledAt: 1, lastSeenAt: null, pushRegistered: false, online: false });
   const ds = [mk("abcd" + "0".repeat(28), "Ana"), mk("abce" + "0".repeat(28), "Ben"), mk("ffff" + "0".repeat(28), "Ana")];
   expect(resolveDevice(ds, "Ben").name).toBe("Ben");
@@ -342,6 +347,6 @@ test("resolveDevice: an id prefix of 4+ characters or an exact name, never a gue
   expect(() => resolveDevice(ds, "nobody")).toThrow("no device matches");
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   setHelper?.(null);
 });

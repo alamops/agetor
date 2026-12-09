@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Every `AgetorClient` method against a REAL in-process core, authenticated the
 // way the real `agetor` binary is: with the CLI token, read back from the creds
 // file the core writes (docs/plans/master-token-agent-read.md TT15b, closing
@@ -149,7 +154,7 @@ async function withFakeHome<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   repo = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-cli-scope-repo-")));
   git(repo, "init", "-q", "-b", "main");
   writeFileSync(path.join(repo, "README.md"), "scope\n");
@@ -202,9 +207,9 @@ beforeAll(async () => {
   ).id;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
-  rmSync(repo, { recursive: true, force: true });
+  if (repo) rmSync(repo, { recursive: true, force: true });
   rmSync(FAKE_HOME, { recursive: true, force: true });
   rmTestDataDir(DATA_DIR);
 });
@@ -651,7 +656,7 @@ const ROWS: Record<ClientMethod, Row> = {
   },
 };
 
-test("the exclusion set is exactly the constructor and the two private request helpers", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the exclusion set is exactly the constructor and the two private request helpers", () => {
   const names = Object.getOwnPropertyNames(AgetorClient.prototype);
   for (const excluded of NOT_API_CALLS) expect(names).toContain(excluded);
   // Anything else on the prototype must be a function with a call-table row.
@@ -661,7 +666,7 @@ test("the exclusion set is exactly the constructor and the two private request h
   }
 });
 
-test("every public AgetorClient method has a call-table row (and no row is stale)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("every public AgetorClient method has a call-table row (and no row is stale)", () => {
   const api = Object.getOwnPropertyNames(AgetorClient.prototype)
     .filter((n) => !(NOT_API_CALLS as readonly string[]).includes(n))
     .sort();
@@ -679,7 +684,7 @@ async function statusOf(call: () => Promise<unknown>): Promise<{ status: number;
 }
 
 for (const [method, row] of Object.entries(ROWS) as [ClientMethod, Row][]) {
-  test(`${method}: the CLI token is not refused (${row.expect.join("/")} — ${row.why})`, async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`${method}: the CLI token is not refused (${row.expect.join("/")} — ${row.why})`, async () => {
     const { status, message } = await statusOf(row.call);
     // 0 = transport failure, 401 = unknown credential, 403 = desktop-only or a
     // CLI path gate: all three are the failure this suite exists to catch.
@@ -689,7 +694,7 @@ for (const [method, row] of Object.entries(ROWS) as [ClientMethod, Row][]) {
 }
 
 // ── the run's follow-ups, now that the start row has run ────────────────────────
-test("the started run exists (sendInput/cancelRun/rebuildEvents rows above used a real run id)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the started run exists (sendInput/cancelRun/rebuildEvents rows above used a real run id)", () => {
   expect(fx.runId).not.toBe("");
 });
 
@@ -699,7 +704,7 @@ for (const sse of [
   { name: "/app/events", path: () => "/app/events" },
   { name: "/tasks/:id/events", path: () => `/tasks/${fx.taskId}/events` },
 ]) {
-  test(`streamSse ${sse.name}: opens with the creds-file token`, async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`streamSse ${sse.name}: opens with the creds-file token`, async () => {
     let handle: { close(): void } | null = null;
     const opened = new Promise<void>((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error(`no SSE response from ${sse.name}`)), 10_000);
@@ -736,7 +741,7 @@ for (const sse of [
 
 const asRoot = typeof process.getuid === "function" && process.getuid() === 0;
 
-test.skipIf(asRoot)("CLI token: switch writes a pageable history row; preview/restore/switch against a protected account root are 403 path-not-accessible", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP || asRoot)("CLI token: switch writes a pageable history row; preview/restore/switch against a protected account root are 403 path-not-accessible", async () => {
   const { harnesses, tasks } = await import("../bun/db.ts");
   const mkAccount = (tag: string): string => {
     const id = `scope-tte-${tag}`;

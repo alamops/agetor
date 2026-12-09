@@ -80,7 +80,7 @@ beforeEach(() => {
 afterEach(() => {
   fetchMock?.restore();
   fetchMock = null;
-  rmSync(perTestDataDir, { recursive: true, force: true });
+  if (perTestDataDir) rmSync(perTestDataDir, { recursive: true, force: true });
   process.env.AGETOR_DATA_DIR = ROUTE_DATA_DIR;
   for (const key of ENV_KEYS) {
     if (savedEnv[key] === undefined) delete process.env[key];

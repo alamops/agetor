@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, afterAll, beforeAll, spyOn } from "bun:test";
 import { mkdtempSync, existsSync, rmSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,13 +26,13 @@ process.env.AGETOR_CLAUDE_ARGS = "";
 
 let restoreHarnesses: (() => void) | null = null;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
   const { snapshotHarnessState } = await import("./test-harness-state.ts");
   restoreHarnesses = snapshotHarnessState();
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   restoreHarnesses?.();
   rmTestDataDir(DATA_DIR);
 });
@@ -123,7 +128,7 @@ function expectRefused(result: unknown, status: number, code?: string): string {
 
 // ── multiRepo is the stored set ──────────────────────────────────────────
 
-test("multiRepo: true for a multi row (and stays true down to one), false for a single row", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("multiRepo: true for a multi row (and stays true down to one), false for a single row", async () => {
   const { createTask, removeTaskRepository } = await import("./orchestrator.ts");
   const a = await makeRepo("frontend");
   const b = await makeRepo("backend");
@@ -155,7 +160,7 @@ test("multiRepo: true for a multi row (and stays true down to one), false for a 
 
 // ── a one-repository multi task behaves as multi end to end ─────────────
 
-test("a one-repository multi task prepares under the workspace root, launches with the block and roots, restores and tears down per repository", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a one-repository multi task prepares under the workspace root, launches with the block and roots, restores and tears down per repository", async () => {
   const { startTask, archiveTask, unarchiveTask, deleteTask, removeTaskRepository } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const agents = await import("./agents.ts");
@@ -215,7 +220,7 @@ test("a one-repository multi task prepares under the workspace root, launches wi
   }
 });
 
-test("a single-repository task is unchanged: multiRepo false, no Repositories block, no extra roots", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a single-repository task is unchanged: multiRepo false, no Repositories block, no extra roots", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const agents = await import("./agents.ts");
@@ -246,7 +251,7 @@ test("a single-repository task is unchanged: multiRepo false, no Repositories bl
 
 // ── removal: the clean path ─────────────────────────────────────────────
 
-test("removing a clean repository detaches its checkout, keeps its branch, drops the entry and writes one status line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("removing a clean repository detaches its checkout, keeps its branch, drops the entry and writes one status line", async () => {
   const { startTask, removeTaskRepository, subscribe } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const a = await makeRepo("frontend");
@@ -286,7 +291,7 @@ test("removing a clean repository detaches its checkout, keeps its branch, drops
   }
 });
 
-test("a removed repository stays removed: a stale prepare snapshot can't write it back", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a removed repository stays removed: a stale prepare snapshot can't write it back", async () => {
   const { removeTaskRepository } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const a = await makeRepo("frontend");
@@ -309,7 +314,7 @@ test("a removed repository stays removed: a stale prepare snapshot can't write i
 
 // ── removal: the dead end it exists for ─────────────────────────────────
 
-test("a deleted source repository: follow-ups fail until it is removed, then the next follow-up and start prepare only what remains", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a deleted source repository: follow-ups fail until it is removed, then the next follow-up and start prepare only what remains", async () => {
   const { startTask, sendInput, removeTaskRepository } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const a = await makeRepo("frontend");
@@ -349,7 +354,7 @@ test("a deleted source repository: follow-ups fail until it is removed, then the
   }
 });
 
-test("a missing checkout with its source still there just drops the entry and prunes the registration", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a missing checkout with its source still there just drops the entry and prunes the registration", async () => {
   const { removeTaskRepository } = await import("./orchestrator.ts");
   const a = await makeRepo("frontend");
   const b = await makeRepo("backend");
@@ -371,7 +376,7 @@ test("a missing checkout with its source still there just drops the entry and pr
 
 // ── removal: refusals ───────────────────────────────────────────────────
 
-test("removal refuses: unknown task, unknown repository, single task, last repository", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("removal refuses: unknown task, unknown repository, single task, last repository", async () => {
   const { createTask, removeTaskRepository } = await import("./orchestrator.ts");
   const a = await makeRepo("frontend");
   const b = await makeRepo("backend");
@@ -397,7 +402,7 @@ test("removal refuses: unknown task, unknown repository, single task, last repos
   }
 });
 
-test("removal refuses a dirty checkout and leaves it, its entry and its branch alone", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("removal refuses a dirty checkout and leaves it, its entry and its branch alone", async () => {
   const { removeTaskRepository } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const a = await makeRepo("frontend");
@@ -418,7 +423,7 @@ test("removal refuses a dirty checkout and leaves it, its entry and its branch a
   }
 });
 
-test("removal refuses a running task", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("removal refuses a running task", async () => {
   const { removeTaskRepository } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const a = await makeRepo("frontend");
@@ -435,7 +440,7 @@ test("removal refuses a running task", async () => {
   }
 });
 
-test("removal refuses a pipeline step, and a pipeline parent while a step runs", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("removal refuses a pipeline step, and a pipeline parent while a step runs", async () => {
   const { removeTaskRepository } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const a = await makeRepo("frontend");
@@ -477,7 +482,7 @@ test("removal refuses a pipeline step, and a pipeline parent while a step runs",
 
 // ── issueRepoPath ───────────────────────────────────────────────────────
 
-test("removing the issue's repository clears issueRepoPath; removing another keeps it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("removing the issue's repository clears issueRepoPath; removing another keeps it", async () => {
   const { removeTaskRepository } = await import("./orchestrator.ts");
   const frontend = await makeRepo("frontend", "https://github.com/acme/frontend.git");
   const backend = await makeRepo("backend", "https://github.com/acme/backend.git");
@@ -504,7 +509,7 @@ test("removing the issue's repository clears issueRepoPath; removing another kee
 
 // ── archived tasks ──────────────────────────────────────────────────────
 
-test("removal works on an archived task (nothing left to detach) and archive later only sees what remains", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("removal works on an archived task (nothing left to detach) and archive later only sees what remains", async () => {
   const { archiveTask, unarchiveTask, removeTaskRepository } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const a = await makeRepo("frontend");
@@ -532,7 +537,7 @@ test("removal works on an archived task (nothing left to detach) and archive lat
 
 // ── Q2: extra roots skip a checkout that isn't on disk ──────────────────
 
-test("withTaskRepositoryRoots names only checkouts that exist; a single task gets its opts back untouched", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("withTaskRepositoryRoots names only checkouts that exist; a single task gets its opts back untouched", async () => {
   const { withTaskRepositoryRoots, createTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const a = await makeRepo("frontend");
@@ -569,7 +574,7 @@ test("withTaskRepositoryRoots names only checkouts that exist; a single task get
 
 // ── auto-trust: the dirs claude's add-dir dialog may be answered for ─────
 
-test("withTaskRepositoryRoots hands the claude driver the auto-trust directories only while the preference is on", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("withTaskRepositoryRoots hands the claude driver the auto-trust directories only while the preference is on", async () => {
   const { withTaskRepositoryRoots } = await import("./orchestrator.ts");
   const { preferences } = await import("./db.ts");
   const { CLAUDE_AUTO_TRUST_PREF } = await import("../shared/claude-auto-trust.ts");
@@ -604,7 +609,7 @@ test("withTaskRepositoryRoots hands the claude driver the auto-trust directories
 
 // ── serialization: a start that arrives mid-removal reads the new set ───
 
-test("a start that arrives while a removal is detaching waits for it and prepares only what remains", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a start that arrives while a removal is detaching waits for it and prepares only what remains", async () => {
   const { startTask, removeTaskRepository } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const worktree = await import("./worktree.ts");
@@ -648,7 +653,7 @@ test("a start that arrives while a removal is detaching waits for it and prepare
 
 // ── archive with uncommitted changes ────────────────────────────────────
 
-test("archive of a multi task names the dirty repository and changes nothing; a confirmed archive removes every checkout", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archive of a multi task names the dirty repository and changes nothing; a confirmed archive removes every checkout", async () => {
   const { archiveTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const a = await makeRepo("frontend");
@@ -681,7 +686,7 @@ test("archive of a multi task names the dirty repository and changes nothing; a 
 
 // ── teardown with a deleted source repository ───────────────────────────
 
-test("archive of a multi task whose first source repository was deleted detaches the other and reaches archived", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archive of a multi task whose first source repository was deleted detaches the other and reaches archived", async () => {
   const { archiveTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { repoRoot } = await import("./worktree.ts");
@@ -712,7 +717,7 @@ test("archive of a multi task whose first source repository was deleted detaches
   }
 });
 
-test("delete of a multi task whose first source repository was deleted removes the other and deletes the row", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("delete of a multi task whose first source repository was deleted removes the other and deletes the row", async () => {
   const { deleteTask, teardownBranchesForTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { repoRoot } = await import("./worktree.ts");
@@ -741,7 +746,7 @@ test("delete of a multi task whose first source repository was deleted removes t
   }
 });
 
-test("a forced archive (Worktrees page) of a multi task whose first source repository was deleted still detaches the other", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a forced archive (Worktrees page) of a multi task whose first source repository was deleted still detaches the other", async () => {
   const { archiveTask } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { repoRoot } = await import("./worktree.ts");

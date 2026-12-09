@@ -41,10 +41,23 @@
 // semantics (project-files.ts) are reproduced exactly by the disclaimed one.
 
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 import { disclaimEnabled } from "./disclaim.ts";
+import { IS_WINDOWS } from "./platform.ts";
 import { resolveAtPath } from "./project-files.ts";
 import { isSafeRelPath } from "./worktree.ts";
 
@@ -626,9 +639,51 @@ if [ -e "./$base" ] || [ -L "./$base" ]; then echo K; else echo R; fi
  */
 export async function taskDirWorkspaceHasOnlyScratch(dir: string): Promise<boolean> {
   if (!dir || dir.includes("\0")) return false;
+  if (IS_WINDOWS) return workspaceScratchStateInProcess(path.resolve(dir)) === "E";
   const r = await runScript(WORKSPACE_SCRATCH_STATE_SCRIPT, [path.resolve(dir)], { maxStdout: 16 });
   if (!r.completed || r.code !== 0) return false;
   return new TextDecoder().decode(r.stdout).trim() === "E";
+}
+
+/** Windows counterpart of `WORKSPACE_SCRATCH_PRELUDE`/`_STATE_SCRIPT`: no TCC
+ *  exists there, so the same classification runs in-process. A symlinked root
+ *  or `.claude` is refused (never followed), names are only compared, and a
+ *  read error reads as "content" so the directory is kept. */
+function workspaceScratchStateInProcess(dir: string): "M" | "E" | "C" {
+  let root;
+  try {
+    root = lstatSync(dir);
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "ENOENT" ? "M" : "C";
+  }
+  if (root.isSymbolicLink() || !root.isDirectory()) return "M";
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return "C";
+  }
+  if (entries.length === 0) return "E";
+  if (entries.length !== 1 || entries[0]!.name !== ".claude") return "C";
+  const dotClaude = path.join(dir, ".claude");
+  let dot;
+  try {
+    dot = lstatSync(dotClaude);
+  } catch {
+    return "C";
+  }
+  if (dot.isSymbolicLink() || !dot.isDirectory()) return "C";
+  let inner;
+  try {
+    inner = readdirSync(dotClaude, { withFileTypes: true });
+  } catch {
+    return "C";
+  }
+  if (inner.length === 0) return "E";
+  if (inner.length !== 1 || inner[0]!.name !== "settings.local.json") return "C";
+  const settings = inner[0]!;
+  if (settings.isSymbolicLink() || !settings.isFile()) return "C";
+  return "E";
 }
 
 /**
@@ -640,7 +695,26 @@ export async function taskDirWorkspaceHasOnlyScratch(dir: string): Promise<boole
  */
 export async function removeTaskDirWorkspaceIfOnlyScratch(dir: string): Promise<boolean> {
   if (!dir || dir.includes("\0")) return false;
-  const r = await runScript(WORKSPACE_SCRATCH_REMOVE_SCRIPT, [path.resolve(dir)], { maxStdout: 16 });
+  const abs = path.resolve(dir);
+  if (IS_WINDOWS) {
+    if (workspaceScratchStateInProcess(abs) !== "E") return false;
+    try {
+      const dotClaude = path.join(abs, ".claude");
+      if (existsSync(dotClaude)) {
+        const settings = path.join(dotClaude, "settings.local.json");
+        try {
+          const st = lstatSync(settings);
+          if (st.isFile() && !st.isSymbolicLink()) unlinkSync(settings);
+        } catch { /* absent is fine */ }
+        rmdirSync(dotClaude);
+      }
+      rmdirSync(abs);
+    } catch {
+      /* non-empty / in use: keep it, exactly like the POSIX script */
+    }
+    return !existsSync(abs);
+  }
+  const r = await runScript(WORKSPACE_SCRATCH_REMOVE_SCRIPT, [abs], { maxStdout: 16 });
   if (!r.completed || r.code !== 0) return false;
   return new TextDecoder().decode(r.stdout).trim() === "R";
 }

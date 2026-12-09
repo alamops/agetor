@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, test, expect } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +20,7 @@ process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_TMUX_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { __testing } = await import("./interactions.ts");
   __testing.reset();
   for (const k of ENV_KEYS) {
@@ -26,7 +31,7 @@ afterAll(async () => {
 
 import type { GlobalEvent, RunEvent } from "../shared/types.ts";
 
-test("startTask emits column → running and run-status → succeeded", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask emits column → running and run-status → succeeded", async () => {
   const { createTask, startTask, subscribeGlobal } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
 
@@ -82,7 +87,7 @@ test("startTask emits column → running and run-status → succeeded", async ()
   tasks.delete(created.task.id);
 });
 
-test("registering and resolving an interaction emits global interaction events", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("registering and resolving an interaction emits global interaction events", async () => {
   // Importing the orchestrator installs the interactions broadcaster bridges
   // (setBroadcaster / setResolvedBroadcaster) that also fan interactions onto
   // the app-level global bus — the channel the notification hook listens on.
@@ -126,7 +131,7 @@ test("registering and resolving an interaction emits global interaction events",
   }
 });
 
-test("retargeting a live Cursor ask republishes the card without a second pending alert", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("retargeting a live Cursor ask republishes the card without a second pending alert", async () => {
   const { subscribe, subscribeGlobal } = await import("./orchestrator.ts");
   const { registerCursorAskQuestions, retargetLiveCursorAsksForRun, answerCursorAsk } = await import("./interactions.ts");
 
@@ -166,7 +171,7 @@ test("retargeting a live Cursor ask republishes the card without a second pendin
   expect(first.followupCause).toBeUndefined();
 });
 
-test("reconcileOrphans emits run-status → orphaned + column → ready", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans emits run-status → orphaned + column → ready", async () => {
   const { createTask, subscribeGlobal, reconcileOrphans } = await import("./orchestrator.ts");
   const { tasks, runs, db } = await import("./db.ts");
 
@@ -222,7 +227,7 @@ test("reconcileOrphans emits run-status → orphaned + column → ready", async 
   tasks.delete(taskId);
 });
 
-test("a step task's event is stamped with its pipeline parent's id and title", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a step task's event is stamped with its pipeline parent's id and title", async () => {
   const { createTask, publishGlobalEvent, subscribeGlobal } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { randomUUID } = await import("node:crypto");

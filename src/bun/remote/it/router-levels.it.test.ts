@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS2, invariant 6: a device reaches no app route and nothing above its level. Every ROUTE_POLICY key and method, at every device level, through
 // the real router into the REAL API server's served handlers.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -19,16 +24,16 @@ const { createLiveLookups } = await import("../router.ts");
 const { rmTestDataDir } = await import("../../test-data-dir.ts");
 
 let server: { stop: () => void };
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   server = startApiServer() as unknown as { stop: () => void };
 });
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server.stop();
   rmTestDataDir(DATA);
 });
 
-describe("invariant 6: deny by default, and a level ceiling", () => {
-  test("inv6: every ROUTE_POLICY key and method at every level: not-remote when the route has no remote policy, level when the device is below it, and never either when it is at or above", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 6: deny by default, and a level ceiling", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv6: every ROUTE_POLICY key and method at every level: not-remote when the route has no remote policy, level when the device is below it, and never either when it is at or above", async () => {
     let t = 1_800_000_000_000;
     const router = createRouter({
       limiter: new RateLimiter(() => t),
@@ -72,7 +77,7 @@ describe("invariant 6: deny by default, and a level ceiling", () => {
     expect(allowedChecks).toBeGreaterThan(20);
   }, 120_000);
 
-  test("inv6: an app-only and a public route are never reachable from a device, whatever its level", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv6: an app-only and a public route are never reachable from a device, whatever its level", async () => {
     const router = createRouter({ limiter: new RateLimiter(), idempotency: createIdempotency(), decisions: createDecisions(), audit: createAudit(), lookups: createLiveLookups() });
     for (const [method, path] of [["POST", "/window/focus"], ["GET", "/health"], ["POST", "/app/force-quit"], ["GET", "/info"], ["POST", "/tasks"], ["POST", "/daemon/shutdown"]] as const) {
       for (const level of ["observe", "configure"] as RemoteLevel[]) {
@@ -82,7 +87,7 @@ describe("invariant 6: deny by default, and a level ceiling", () => {
     }
   });
 
-  test("inv6: the router's own table covers every route and method of the real table (a route added without thought is refused, not skipped)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv6: the router's own table covers every route and method of the real table (a route added without thought is refused, not skipped)", async () => {
     const { everyRoute } = await import("../../route-policy.ts");
     const table = everyRoute();
     const keys = new Set(Object.keys(ROUTE_POLICY));
