@@ -8,6 +8,8 @@ import path from "node:path";
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-terminals-"));
 
 const { tasks, runs } = await import("./db.ts");
+// Not AGETOR_DATA_DIR: in a batch, the first file to load db.ts decides the folder.
+const { WORKTREES_DIR } = await import("./worktree.ts");
 const {
   createTerminal,
   listTerminals,
@@ -431,9 +433,40 @@ test("createTerminal refuses when a delete starts during prepareWorkdir, leaving
   expect(tasks.get(task.id)).toBeNull();
   expect(countTerminals(task.id)).toBe(0);
   // Neither the materialized worktree nor its branch outlived the delete.
-  const wt = path.join(process.env.AGETOR_DATA_DIR!, "worktrees", task.id);
+  const wt = path.join(WORKTREES_DIR, task.id);
   expect(existsSync(wt)).toBe(false);
   expect(branchExists(repo, "agetor/del-during-open")).toBe(false);
+});
+
+test("createTerminal refused between a delete's teardown and its row delete still leaves no worktree or branch", async () => {
+  const { deleteTask, pendingTeardown } = await import("./orchestrator.ts");
+  const transfer = await import("./harness-session-transfer.ts");
+  const repo = await makeRepo();
+  const task = makeTask(repo, { isolation: "worktree", agent: "codex", branch: "agetor/del-window" });
+  // `deleteTask` cleans up session copies after its teardown and right before the
+  // row goes: hold it there. Its teardown saw no worktree path on the row yet.
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let reached!: () => void;
+  const inWindow = new Promise<void>((resolve) => { reached = resolve; });
+  const spy = spyOn(transfer, "cleanupHarnessSessionCopies").mockImplementation(async () => { reached(); await gate; return []; });
+  try {
+    const { result, produced } = await openWithPrepareHook(task.id, async () => {
+      const deleting = deleteTask(task.id);
+      await inWindow;
+      return { deleting };
+    });
+    expect(result).toEqual({ error: TEARDOWN_TERMINAL_ERROR });
+    await pendingTeardown(task.id);
+    release();
+    await produced.deleting;
+  } finally {
+    release();
+    spy.mockRestore();
+  }
+  expect(tasks.get(task.id)).toBeNull();
+  expect(existsSync(path.join(WORKTREES_DIR, task.id))).toBe(false);
+  expect(branchExists(repo, "agetor/del-window")).toBe(false);
 });
 
 test("createTerminal refuses when a delete starts while it reuses an existing worktree", async () => {
@@ -467,7 +500,7 @@ test("createTerminal refused by an archive during prepareWorkdir detaches the wo
   const row = tasks.get(task.id)!;
   expect(row.archivedAt).not.toBeNull();
   // Archive semantics: the checkout is gone, the branch survives for unarchive.
-  expect(existsSync(path.join(process.env.AGETOR_DATA_DIR!, "worktrees", task.id))).toBe(false);
+  expect(existsSync(path.join(WORKTREES_DIR, task.id))).toBe(false);
   expect(branchExists(repo, "agetor/archive-during-open")).toBe(true);
 });
 

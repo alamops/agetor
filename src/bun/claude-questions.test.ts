@@ -1222,6 +1222,33 @@ describe("readNotesField", () => {
     expect(readNotesField(pane)).toEqual({ state: "empty" });
   });
 
+  /** The preview layout with `note` in the field; `box: false` = the preview box is off screen. */
+  const withNote = (note: string[], box = true): string => [
+    ...(box ? ["❯ 1. 日本語                       ┌────────┐", "  2. Topbar                       └────────┘", ""] : []),
+    ...note.map((l, i) => (" ".repeat(34) + (i === 0 ? "Notes: " : "       ") + l).trimEnd()),
+    "",
+    "─".repeat(80),
+    "  Chat about this",
+  ].join("\n");
+
+  test("a note line that itself reads `Notes: …` is note text, never the field", () => {
+    for (const second of ["Notes: press n to add notes", "Notes: Add notes on this design…", "Notes:", "Notes: more"]) {
+      for (const box of [true, false]) {
+        expect(readNotesField(withNote(["first", second], box))).toEqual({ state: "text", text: `first\n${second}` });
+      }
+    }
+    // Indented or mid-line: not one label to the right, so only the preview box tells.
+    for (const second of ["  Notes: press n to add notes", "see  Notes: press n to add notes"]) {
+      expect(readNotesField(withNote(["first", second]))).toEqual({ state: "text", text: `first\n${second}` });
+    }
+  });
+
+  test("a rule typed inside the note does not end it, whatever its length", () => {
+    for (const rule of ["───", "─".repeat(30)]) {
+      expect(readNotesField(withNote(["above", rule, "below"]))).toEqual({ state: "text", text: `above\n${rule}\nbelow` });
+    }
+  });
+
   test("the lowest Notes row wins and the continuation stops at the next rule", () => {
     const pane = [
       "          Notes: older scrollback",
@@ -1247,6 +1274,20 @@ describe("readQuestionNotesField (review S1)", () => {
     // A review screen has no field either.
     const review = fx("v337_review");
     expect(readQuestionNotesField(review + "\n                                  Notes: leftover")).toBeNull();
+  });
+});
+
+describe("planAskAnswers — a note that is one of the field's own placeholders", () => {
+  test("goes out as a message in the preview layout only", () => {
+    for (const custom of ["Add notes on this design…", "Add notes on this design", "press n to add notes"]) {
+      const spec = { question: "Which layout?", multiSelect: false, options: ["A", "B"], hasTypeRow: false };
+      const plan = planAskAnswers([spec], [{ selected: ["A"], custom }]);
+      expect(plan).toMatchObject({ mode: "message", reason: "placeholder-note" });
+      expect(plan.mode === "message" && plan.text).toContain(`A. Notes: ${custom}`);
+      expect(planAskAnswers([{ ...spec, hasTypeRow: true }], [{ selected: ["A"], custom }]).mode).toBe("drive");
+    }
+    const longer = { question: "Which layout?", multiSelect: false, options: ["A", "B"], hasTypeRow: false };
+    expect(planAskAnswers([longer], [{ selected: ["A"], custom: "press n to add notes, then Enter" }]).mode).toBe("drive");
   });
 });
 

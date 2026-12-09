@@ -135,6 +135,14 @@ describe("decideAskDriveStep — confirmRequired (the plan ends on a review scre
   });
 });
 
+test("decideAskDriveStep — a review whose cursor is not on Submit waits, for the first send and every resend", () => {
+  for (const confirmSent of [false, true]) {
+    for (const resends of [0, ASK_VERIFY_MAX_RESENDS]) {
+      expect(decideAskDriveStep("review", confirmSent, resends, true, false)).toBe("wait");
+    }
+  }
+});
+
 test("decideAskDriveStep — exhaustive table over kind × confirmSent × resends", () => {
   // Belt-and-suspenders: walk the full grid so a regression in any single
   // combination names itself instead of hiding behind the grouped cases
@@ -872,6 +880,17 @@ describe("driveAskAnswers — confirmsReview (the review screen gate)", () => {
     });
   });
 
+  test("the review cursor on `2. Cancel`, or not shown: no Enter at all, and false", async () => {
+    for (const [submit, cancel] of [["  ", "❯ "], ["  ", "  "]] as const) {
+      const fake = makeFakeTmux({ emptyPaneOnEnter: true });
+      fake.setPane(askFx("v337_review").replace("❯ 1. Submit answers\n  2.", `${submit}1. Submit answers\n${cancel}2.`));
+      await withDrive(fake, async ({ taskId }) => {
+        expect(await driveAskAnswers(taskId, PLAN)).toBe(false);
+        expect(enterCount(fake)).toBe(0);
+      });
+    }
+  });
+
   test("a flat single-question plan (confirmsReview false) still succeeds when the modal closes", async () => {
     const fake = makeFakeTmux({ emptyPaneOnEnter: true });
     fake.setPane("Pick a colour\n❯ 1. red\n  2. blue\n\nEnter to select · Esc to cancel\n");
@@ -925,6 +944,14 @@ interface NotesSimOpts {
   q2Type?: boolean;
   /** No modal at all: ordinary REPL output that happens to contain an indented `Notes:` row. */
   plainOutput?: boolean;
+  /** Note text reaching the field ends the question: from then on the pane is that ordinary output. */
+  plainAfterText?: boolean;
+  /** With `cursorOnText`: the `❯` is hidden from the third capture after the note text arrived. */
+  hideCursorLater?: boolean;
+  /** No option row is drawn until the first `Enter`, so the first question can't be read. */
+  hideFirstQuestion?: boolean;
+  /** Each capture takes this long, in ms. */
+  slowCapture?: number;
   /** The focused option's preview box holds a `☐` row (a task list). */
   previewGlyph?: boolean;
   /** The pane is only this many rows tall: the top of the modal scrolls off. */
@@ -980,6 +1007,7 @@ else if (cmd === "paste-buffer") {
     if (q2) st.typed += t;
     else if (st.focused && !cfg.dropText) {
       st.text += t;
+      st.sinceText = 0;
       if (cfg.cursorOnText !== undefined) st.cursor = cfg.cursorOnText;
     }
   } else if (rest.includes("C-u")) { if (st.focused && !cfg.deadClear) st.text = ""; }
@@ -1000,12 +1028,15 @@ else if (cmd === "paste-buffer") {
   }
 }
 let view = { cursor: st.cursor, focused: st.focused, text: st.text, qn: st.enters + 1 };
+if (cmd === "capture-pane" && st.sinceText !== undefined) st.sinceText++;
+if (cmd === "capture-pane" && cfg.slowCapture) Bun.sleepSync(cfg.slowCapture);
+const hideCursor = cfg.hideCursorLater && st.text !== "" && st.sinceText > 2;
 if (cmd === "capture-pane" && st.stale > 0 && st.prev) { view = st.prev; st.stale--; }
 writeFileSync(${JSON.stringify(statePath)}, JSON.stringify(st));
 if (cmd === "capture-pane") {
   const rule = "─".repeat(80);
   let pane = "";
-  if (cfg.plainOutput) pane = ["Here is the summary:", "", "    Notes: remember to rotate the keys", "", "❯ "].join("\\n");
+  if (cfg.plainOutput || (cfg.plainAfterText && st.sinceText !== undefined)) pane = ["Here is the summary:", "", "    Notes: remember to rotate the keys", "", "❯ "].join("\\n");
   else if (st.gone) pane = "❯ \\n";
   else if (cfg.reviewAt !== undefined && st.enters >= cfg.reviewAt) {
     pane = [rule, "Review your answers", "", " ● Q?", "   → A", "", "❯ 1. Submit answers", "  2. Cancel"].join("\\n");
@@ -1014,7 +1045,7 @@ if (cmd === "capture-pane") {
     pane = [rule, " ☐ Pick", "", "Pick one", "", "  1. A", "  2. B", "❯ 3. " + echo, "  4. Chat about this", rule, "", "Enter to select · ↑/↓ to navigate · Esc to cancel"].join("\\n");
   } else {
     const rows = [rule, " ☐ Layout", "", "Which layout do you prefer? (" + view.qn + ")", ""];
-    for (let i = 0; i < nOpts; i++) rows.push((view.cursor === i ? "❯ " : "  ") + (i + 1) + ". Option" + (i + 1) + "                      ┌────────────────────┐");
+    if (!(cfg.hideFirstQuestion && st.enters === 0)) for (let i = 0; i < nOpts; i++) rows.push((view.cursor === i && !hideCursor ? "❯ " : "  ") + (i + 1) + ". Option" + (i + 1) + "                      ┌────────────────────┐");
     if (cfg.previewGlyph) rows.push("                                  │ ☐ buy milk         │", "                                  │ ☒ walk the dog     │");
     rows.push("                                  └────────────────────┘", "");
     if (!cfg.noNotesRow) {
@@ -1398,13 +1429,12 @@ describe("driveAskAnswers — the notes field is read only while a question is o
   }, 60_000);
 
   test("a note that was typed and then a question gone from the screen: the cleanup sends no Escape or Ctrl+U into ordinary output", async () => {
-    const sim = makeNotesSim({ plainOutput: true, swallowEnter: true });
+    const sim = makeNotesSim({ plainAfterText: true });
     await withSim(sim, async (id) => {
-      await driveAskAnswers(id, FLAT(noteStep("x", 0), "Enter"));
+      expect(await driveAskAnswers(id, FLAT(noteStep("x", 0), "Enter"))).toBe("notes-abort");
     });
-    const keys = sim.keys();
-    expect(keys).not.toContain("Escape");
-    expect(keys).not.toContain("C-u");
+    // The note was typed, and nothing at all followed it.
+    expect(sim.keys()).toEqual(["n", "-l:x"]);
   }, 60_000);
 });
 
@@ -1451,6 +1481,56 @@ describe("driveAskAnswers — option rows scrolled off by a long note (review M3
     // The note is taken back out, and the cursor ends on option 1 for the next card.
     expect(sim.state()).toMatchObject({ focused: false, text: "", cursor: 0, gone: false });
     expect(sim.escapes()).toEqual([{ focused: true, text: "" }]);
+  }, 30_000);
+});
+
+describe("driveAskAnswers — what the pane can't show is never taken as a yes", () => {
+  test("a wrong option seen after the note landed stays wrong when the next frames hide the cursor", async () => {
+    const sim = makeNotesSim({ cursorOnText: 2, hideCursorLater: true });
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, previewPlan("Option2", "x"))).toBe("notes-abort");
+    });
+    expect(sim.keys().slice(0, 3)).toEqual(["Down", "n", "-l:x"]);
+    expect(sim.keys()).not.toContain("Enter");
+  }, 30_000);
+
+  const twoNotes = (first: string) => ({
+    steps: [SETTLE, "Down", noteStep(first, 1), "Enter", SETTLE, "Down", noteStep("n2", 1), "Enter", "Enter"] as DriveStep[],
+    confirmsReview: true,
+  });
+
+  test("a note that hides every option at its Enter: the settle still waits out the old question's frames", async () => {
+    const sim = makeNotesSim({ reviewAt: 2, staleFrames: 4, paneRows: 14 });
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, twoNotes("one\ntwo\nthree\nfour\nfive\nsix"))).toBe(true);
+    });
+    expect(sim.keys()).toEqual(["Down", "n", "Enter", "Down", "n", "-l:n2", "Enter", "Enter"]);
+    expect(sim.state().enterCursors).toEqual([1, 1, 0]);
+  }, 30_000);
+
+  test("a first question that was never readable: the next settle is a notes-abort, with no key after the Enter", async () => {
+    const sim = makeNotesSim({ reviewAt: 2, hideFirstQuestion: true });
+    await withSim(sim, async (id) => {
+      const plan = { steps: ["Enter", SETTLE, "Down", noteStep("n2", 1), "Enter", "Enter"] as DriveStep[], confirmsReview: true };
+      expect(await driveAskAnswers(id, plan)).toBe("notes-abort");
+    });
+    expect(sim.keys()).toEqual(["Enter"]);
+  }, 30_000);
+
+  test("a session replaced while the question is read before an Enter: the Enter is not sent", async () => {
+    const sim = makeNotesSim({ reviewAt: 2, slowCapture: 400 });
+    await withSim(sim, async (id) => {
+      const plan = { steps: ["Enter", SETTLE, noteStep(null, 0), "Enter", "Enter"] as DriveStep[], confirmsReview: true };
+      const drive = driveAskAnswers(id, plan);
+      const deadline = Date.now() + 20_000;
+      while (!sim.calls().some((c) => c[0] === "capture-pane")) {
+        if (Date.now() > deadline) throw new Error("the pane was never read");
+        await realSleep(5);
+      }
+      __forTest.installSession(id, path.join(sim.dir, "respawned.jsonl"));
+      expect(await drive).toBe(false);
+    });
+    expect(sim.keys()).toEqual([]);
   }, 30_000);
 });
 

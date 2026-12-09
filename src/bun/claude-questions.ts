@@ -239,6 +239,14 @@ export function detectAskModal(tail: string): AskModalKind | null {
   return null;
 }
 
+/** Whether the review screen's cursor is on `1. Submit answers` (its lowest such
+ *  row: an answer in the summary may hold the same words). `Enter` on `2. Cancel`
+ *  would decline the question. */
+export function reviewCursorOnSubmit(tail: string): boolean {
+  const row = tail.split("\n").findLast((l) => /^\s*[❯›]?\s*1\.\s*Submit answers\s*$/.test(l));
+  return row !== undefined && /^\s*[❯›]/.test(row);
+}
+
 /** Whether the question screen is the tabbed (multiSelect / multi-question)
  *  variant rather than the flat single-select one. */
 export function isTabbedAskModal(tail: string): boolean {
@@ -735,32 +743,61 @@ export type NotesField = { state: "closed" | "empty" } | { state: "text"; text: 
 const NOTES_ROW_RE = /^(.*?\s{2,})Notes: ?(.*)$/;
 /** `Notes: ` is 7 columns wide; the text (and its continuation rows) start there. */
 const NOTES_LABEL_COLS = 7;
+const NOTES_CLOSED_RE = /^press n to add notes$/i;
+const NOTES_EMPTY_RE = /^Add notes on this design…?$/;
+/** The modal's separator under the field: it starts at column 0 and spans the pane
+ *  (see `modalRuleWidth`). A rule the user typed in the note is indented. */
+const MODAL_RULE_RE = /^─{20,}$/;
+/** The bottom border of the preview box, which sits right above the field. */
+const PREVIEW_BOTTOM_RE = /^(.*?)└─+┘$/;
+/** How far above the field's row the preview box may end (one blank row in every capture). */
+const PREVIEW_BOTTOM_MAX_ROWS = 3;
+
+/** The row holding the field's own `Notes:` label, or -1. A note line can itself
+ *  read `Notes: …`, so the label is the lowest one directly under the preview box
+ *  and in line with its left border. With the box off screen it is the lowest
+ *  `Notes:` row. Either way, a row exactly one label to the right of a higher
+ *  `Notes:` row is that field's text, not a field. */
+function findNotesRow(rows: string[]): number {
+  const labelColumn = (i: number): number => {
+    const m = NOTES_ROW_RE.exec(rows[i]!);
+    return m ? Bun.stringWidth(m[1]!) : -1;
+  };
+  const underPreview = (i: number): boolean => {
+    for (let j = i - 1; j >= 0 && j >= i - PREVIEW_BOTTOM_MAX_ROWS; j--) {
+      const box = PREVIEW_BOTTOM_RE.exec(rows[j]!);
+      if (box) return Bun.stringWidth(box[1]!) === labelColumn(i);
+    }
+    return false;
+  };
+  const labels = rows.map((_, i) => i).filter((i) => labelColumn(i) >= 0).reverse();
+  let row = labels.find(underPreview) ?? labels[0] ?? -1;
+  for (const i of labels) {
+    if (i < row && labelColumn(i) + NOTES_LABEL_COLS === labelColumn(row)) row = i;
+  }
+  return row;
+}
 
 /**
  * Read the notes field off a pane capture, or null when the pane has no notes row
- * (an ordinary layout, or an older claude). From the bottom row up, the first row
- * `<≥2 spaces>Notes: …` is the field; its text starts at the column after the
- * label, and every row below it down to the next `─` rule continues it (the field
- * wraps, and a long note shows only its last rows). Whatever sits left of that
- * column (the option list shares these rows) is ignored.
+ * (an ordinary layout, or an older claude). The text of the field's row
+ * ({@link findNotesRow}) starts at the column after the label, and every row below
+ * it down to the modal's separator continues it (the field wraps, and a long note
+ * shows only its last rows). Whatever sits left of that column (the option list
+ * shares these rows) is ignored.
  */
 export function readNotesField(pane: string): NotesField | null {
   const rows = pane.split("\n").map((r) => r.replace(/\s+$/, ""));
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const m = NOTES_ROW_RE.exec(rows[i]!);
-    if (!m) continue;
-    const column = m[1]!.length + NOTES_LABEL_COLS;
-    const parts = [m[2]!];
-    for (let j = i + 1; j < rows.length; j++) {
-      if (/^─{3,}$/.test(rows[j]!.trim())) break;
-      parts.push(rows[j]!.slice(column));
-    }
-    const text = parts.join("\n").trim();
-    if (/^press n to add notes$/i.test(text)) return { state: "closed" };
-    if (/^Add notes on this design…?$/.test(text) || text === "") return { state: "empty" };
-    return { state: "text", text };
-  }
-  return null;
+  const row = findNotesRow(rows);
+  if (row < 0) return null;
+  const m = NOTES_ROW_RE.exec(rows[row]!)!;
+  const column = m[1]!.length + NOTES_LABEL_COLS;
+  const parts = [m[2]!];
+  for (let j = row + 1; j < rows.length && !MODAL_RULE_RE.test(rows[j]!); j++) parts.push(rows[j]!.slice(column));
+  const text = parts.join("\n").trim();
+  if (NOTES_CLOSED_RE.test(text)) return { state: "closed" };
+  if (NOTES_EMPTY_RE.test(text) || text === "") return { state: "empty" };
+  return { state: "text", text };
 }
 
 /**
@@ -816,6 +853,7 @@ export type MessageFallbackReason =
   | "unsafe-custom"
   | "custom-too-long"
   | "no-type-row"
+  | "placeholder-note"
   | "empty-answer"
   | "unknown-option"
   | "arity-mismatch";
@@ -850,7 +888,9 @@ const UNSAFE_TYPED_CHARS = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/;
  *      field left open would swallow the moves), the moves (`Down × idx`, or
  *      `Down, Up` for option 1, because `n` on a freshly opened modal records
  *      "(no option selected)"), `{note: text, index: idx}`, `Enter`. Over
- *      {@link ASK_TYPED_ANSWER_MAX_CHARS} → `custom-too-long`;
+ *      {@link ASK_TYPED_ANSWER_MAX_CHARS} → `custom-too-long`. A note that is word
+ *      for word one of the field's own placeholders → `placeholder-note`: the pane
+ *      would look the same with and without it, so it could never be confirmed;
  *   6. pick, no text, preview layout → `notes-settle`, `Down × idx`,
  *      `{note: null, index: idx}`, `Enter`: the driver still checks the notes
  *      field, because text left in it would be sent with this pick, and checks
@@ -931,6 +971,7 @@ export function planAskAnswers(specs: AskQuestionSpec[], answers: AskAnswer[]): 
     if (typed !== null && UNSAFE_TYPED_CHARS.test(typed)) return fallback("unsafe-custom");
     if (idx < 0 && text !== null && layout === "preview") return fallback("no-type-row");
     if (typed !== null && typed.length > ASK_TYPED_ANSWER_MAX_CHARS) return fallback("custom-too-long");
+    if (text !== null && layout === "preview" && (NOTES_CLOSED_RE.test(text) || NOTES_EMPTY_RE.test(text))) return fallback("placeholder-note");
     perQuestion.push({ kind: "single", idx, text, layout });
   }
 

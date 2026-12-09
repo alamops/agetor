@@ -5,6 +5,10 @@
  * See docs/architecture/harness-claude-code.md.
  */
 
+/** Longest reason or free-text answer the answer route accepts for a form card
+ *  (OpenCode, Antigravity) or a Cursor card, in chars after trimming. */
+export const REPLY_TEXT_MAX = 4096;
+
 /**
  * `label. Notes: note`. A label that already ends in `.`, `!` or `?` gets no extra period,
  * so `Use Redis?` becomes `Use Redis? Notes: x`. Line breaks inside the note are kept.

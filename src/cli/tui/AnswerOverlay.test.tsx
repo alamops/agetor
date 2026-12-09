@@ -1342,3 +1342,32 @@ test("n on a tmux or fx card does nothing", async () => {
   await wait();
   expect(seen.captured).toEqual({ id: "fx-n", body: { optionId: "allow" } });
 });
+
+test("a note over the length limit stays in the box on its own question; shortened, it moves on", async () => {
+  const q = (question: string, label: string) => ({ question, allowCustom: true, options: [{ id: label, label }] });
+  // 4096 fits a Cursor card; a form card also counts the option (`Red. Notes: ` is 12 characters).
+  for (const [source, max] of [["cursor", 4096], ["opencode", 4084]] as const) {
+    const { stdin, lastFrame, seen, unmount } = mount(claudeQuestion({ source, questions: [q("First?", "Red"), q("Second?", "Blue")] }));
+    await wait();
+    stdin.write("n");
+    await wait();
+    stdin.write("x".repeat(max + 1));
+    await wait();
+    stdin.write(ENTER);
+    await wait();
+    expect(lastFrame() ?? "").toContain("Question 1/2");
+    expect(lastFrame() ?? "").toContain("Note for Red");
+    expect(lastFrame() ?? "").toContain("Too long: 4097");
+    stdin.write("\x7f"); // one character less
+    await wait();
+    expect(lastFrame() ?? "").not.toContain("Too long");
+    stdin.write(ENTER);
+    await wait();
+    expect(lastFrame() ?? "").toContain("Question 2/2");
+    stdin.write(ENTER);
+    await wait();
+    const sent = seen.captured as { answers: Array<{ custom?: string }> };
+    expect(sent.answers.map((a) => a.custom?.length)).toEqual([max, undefined]);
+    unmount();
+  }
+});

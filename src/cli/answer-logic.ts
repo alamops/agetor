@@ -1,4 +1,5 @@
 import type { AnyRequest, AskQuestion, AskQuestionsRequest, FxPermissionRequest, TmuxPromptRequest } from "../bun/interactions.ts";
+import { joinAnswerNote, REPLY_TEXT_MAX } from "../shared/answer-note.ts";
 import { oauthCodeErrorText, validateOAuthCode } from "../shared/oauth-code.ts";
 import { escapeFreeText } from "../shared/terminal-text.ts";
 import { flagValue } from "./args.ts";
@@ -33,6 +34,19 @@ export function buildAskAnswer(
  *  questions always do. A question that takes none shows no box. */
 export function askQuestionTakesText(req: AskQuestionsRequest, q: AskQuestion): boolean {
   return isFormAsk(req) ? q.allowCustom === true : true;
+}
+
+/** Why the core would refuse this typed text for its length, or null. The core
+ *  checks only once every question is answered, too late to fix an earlier one.
+ *  Claude's card has no limit (long text goes out as a message); on a form card a
+ *  single choice's option counts too, because the core joins it with the note. */
+export function askTextTooLong(req: AskQuestionsRequest, q: AskQuestion, pickedLabel: string | undefined, text: string): string | null {
+  if (req.source !== "cursor" && !isFormAsk(req)) return null;
+  const note = text.trim();
+  const joined = isFormAsk(req) && !q.multiSelect && pickedLabel !== undefined;
+  const length = joined ? joinAnswerNote(pickedLabel, note).length : note.length;
+  if (length <= REPLY_TEXT_MAX) return null;
+  return `Too long: ${length} characters${joined ? " with the option" : ""}, the limit is ${REPLY_TEXT_MAX}. Shorten it and press Enter again.`;
 }
 
 /** The option positions a dashboard note (`n`) belongs to, or null when the

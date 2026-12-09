@@ -557,26 +557,37 @@ describe("runArchivedHistoryRetentionPass", () => {
     const now = Date.now();
     const rowsPerRun = 1000;
     const runCount = 5;
-    // One archived-old task with five runs of 1000 ~8 KB rows each.
-    seedTask(now - 40 * DAY, { runs: runCount, bigMain: rowsPerRun * runCount, bigBytes: 8 * 1024 });
-
-    let last = performance.now();
-    let maxGap = 0;
-    const sampler = setInterval(() => {
-      const t = performance.now();
-      maxGap = Math.max(maxGap, t - last);
-      last = t;
-    }, 5);
-    let result: Awaited<ReturnType<typeof ret.runArchivedHistoryRetentionPass>>;
+    // Best of three: here SQLite runs on this thread, so one slow commit on a busy
+    // runner adds to a gap (CI saw 152 and 170 ms). A pass that stopped yielding
+    // blocks for its whole ~1 s every time, so it still fails.
+    const gaps: number[] = [];
     try {
-      result = await ret.runArchivedHistoryRetentionPass({ now, days: 30 });
+      while (gaps.length < 3 && !gaps.some((g) => g < 150)) {
+        // One archived-old task with five runs of 1000 ~8 KB rows each.
+        seedTask(now - 40 * DAY, { runs: runCount, bigMain: rowsPerRun * runCount, bigBytes: 8 * 1024 });
+        let last = performance.now();
+        let maxGap = 0;
+        const sample = (): void => {
+          const t = performance.now();
+          maxGap = Math.max(maxGap, t - last);
+          last = t;
+        };
+        const sampler = setInterval(sample, 5);
+        try {
+          const result = await ret.runArchivedHistoryRetentionPass({ now, days: 30 });
+          // A pass that never let the timer run must count as one long gap.
+          sample();
+          expect(result.trimmedRows).toBe(rowsPerRun * runCount);
+          expect(result.aborted).toBe(false);
+        } finally {
+          clearInterval(sampler);
+        }
+        gaps.push(maxGap);
+      }
     } finally {
-      clearInterval(sampler);
       log.mockRestore();
     }
-    expect(result.trimmedRows).toBe(rowsPerRun * runCount);
-    expect(result.aborted).toBe(false);
-    expect(maxGap, `max event-loop gap was ${maxGap.toFixed(1)} ms`).toBeLessThan(150);
+    expect(Math.min(...gaps), `max event-loop gap per pass: ${gaps.map((g) => g.toFixed(1)).join(", ")} ms`).toBeLessThan(150);
   }, 60_000);
 });
 

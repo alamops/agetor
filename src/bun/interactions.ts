@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 // and a failure is logged, never thrown into a registration or an answer.
 import { insertCursorAsk, op, resolveCursorAsk, runs, tasks } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
-import { joinAnswerNote } from "../shared/answer-note.ts";
+import { joinAnswerNote, REPLY_TEXT_MAX } from "../shared/answer-note.ts";
 import { questionText } from "../shared/cursor-ask.ts";
 import { noteDecorationChanged } from "./task-decoration-rev.ts";
 import { redactPaneSecrets } from "./claude-prompt-screens.ts";
@@ -1142,7 +1142,7 @@ export function findFxPermissionById(id: string): FxPermissionRequest | null {
 
 /** Longest reason or free-text answer the answer routes accept, in chars
  *  after trimming. */
-export const OPENCODE_REPLY_TEXT_MAX = 4096;
+export const OPENCODE_REPLY_TEXT_MAX = REPLY_TEXT_MAX;
 
 export type OpencodePermissionDecision = "once" | "always" | "reject";
 

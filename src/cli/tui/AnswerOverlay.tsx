@@ -5,6 +5,7 @@ import type { AnyRequest, AskQuestionsRequest, FxPermissionRequest } from "../..
 import {
   askAnswerFailureText,
   askQuestionTakesText,
+  askTextTooLong,
   buildAskAnswer,
   buildOpencodeAnswerByIndex,
   isFormAsk,
@@ -117,6 +118,7 @@ export function AnswerOverlay({
 
   // Leave the text box (the note or the Other row) for the option list.
   const closeTextBox = () => {
+    setHint("");
     setCustom(null);
     setNoteIndexes(null);
   };
@@ -129,13 +131,21 @@ export function AnswerOverlay({
   const commitAnswer = (selected: string[], customText: string | null, indexes: number[] = []): boolean => {
     if (!req || req.kind !== "ask_questions") return true;
     const question = req.questions[qIndex];
+    if (question && customText !== null) {
+      // Checked before moving on; the box stays open with the text in it.
+      const problem = askTextTooLong(req, question, question.options[indexes[0] ?? -1]?.label, customText);
+      if (problem) {
+        setHint(problem);
+        return false;
+      }
+    }
     let posted: { selected: string[]; selectedOptionIds?: string[]; custom?: string };
     if (isFormAsk(req) && question) {
       // Option ids and typed text, checked against what the question takes.
       const built = buildOpencodeAnswerByIndex(question, indexes, customText);
       if (!built.ok) {
-        setHint(built.error);
         closeTextBox();
+        setHint(built.error);
         return false;
       }
       posted = built.entry;
@@ -293,8 +303,12 @@ export function AnswerOverlay({
           commitAnswer(selected, text, indexes);
           return;
         }
-        if (key.backspace || key.delete) return setCustom((s) => (s ?? "").slice(0, -1));
+        if (key.backspace || key.delete) {
+          setHint("");
+          return setCustom((s) => (s ?? "").slice(0, -1));
+        }
         if (input && !key.ctrl && !key.meta) {
+          setHint("");
           const chunk = input.length > 1 ? sanitizeDrop(input) : input;
           return setCustom((s) => (s ?? "") + chunk);
         }

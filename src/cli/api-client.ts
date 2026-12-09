@@ -63,6 +63,13 @@ const REQUEST_TIMEOUT_MS = 15_000;
  *  which can be slow on a large/cold repo — give it a more generous budget so a
  *  slow worktree create doesn't surface as a false "core did not respond". */
 const START_TIMEOUT_MS = 60_000;
+/** Answering a Claude question drives its screen question by question, and every
+ *  step may wait up to 2 s for a repaint: about 12 s for one preview question with
+ *  a note, so four take close to a minute before the review screen, and longer on a
+ *  loaded machine. Giving up earlier would report a failure for an answer that still
+ *  goes through. Below the server's 255 s idle timeout, so the core never drops the
+ *  request first. */
+const ANSWER_ASK_TIMEOUT_MS = 3 * 60_000;
 /** The issue-thread route fetches the issue plus its full comment thread from
  *  the provider's API (GitHub/GitLab/Bitbucket) — a cold call, or one with a
  *  long comment thread across pages, can comfortably exceed the default 15s
@@ -452,7 +459,7 @@ export class AgetorClient {
         ...(answers.message !== undefined ? { message: answers.message } : {}),
       });
     }
-    return this.req("POST", `/ask-questions/${encodeURIComponent(id)}/answer`, { answers });
+    return this.req("POST", `/ask-questions/${encodeURIComponent(id)}/answer`, { answers }, ANSWER_ASK_TIMEOUT_MS);
   }
   answerTmuxPrompt(
     id: string,

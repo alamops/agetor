@@ -42,7 +42,7 @@ import {
   runViaTmuxControlClient,
   subscribeSessionGone,
 } from "./tmux-control.ts";
-import { detectAskModal, isLossyAskPane, parseModalPane, readQuestionNotesField, type AskModalKind, type DriveStep, type NavKey, type NotesField, type ParsedQuestionPane } from "./claude-questions.ts";
+import { detectAskModal, reviewCursorOnSubmit, isLossyAskPane, parseModalPane, readQuestionNotesField, type AskModalKind, type DriveStep, type NavKey, type NotesField, type ParsedQuestionPane } from "./claude-questions.ts";
 
 /**
  * Driver that hosts Claude Code's interactive REPL inside a per-task tmux
@@ -2983,7 +2983,9 @@ type AskDriveStep = "done" | "send-enter" | "wait" | "fail";
  * the modal was declined, cancelled, or its review screen was not recognised,
  * and reporting success would be a lie (the answers were never submitted), so
  * it is `"wait"` and the caller's attempt budget turns it into `false`.
- * `"question"` is always
+ * A `"review"` whose cursor is not positively on `1. Submit answers`
+ * (`submitFocused` false) is `"wait"` for the first send and every resend: an
+ * `Enter` on `2. Cancel` would decline the question. `"question"` is always
  * `"wait"`: mid-drive it's normal progress toward the review screen, and
  * during verification it's treated as a teardown transient rather than a
  * fresh mis-drive (a genuine mis-drive times out via the caller's attempt
@@ -2994,9 +2996,11 @@ function decideAskDriveStep(
   confirmSent: boolean,
   resends: number,
   confirmRequired = false,
+  submitFocused = true,
 ): AskDriveStep {
   if (kind === null) return confirmRequired && !confirmSent ? "wait" : "done";
   if (kind === "review") {
+    if (!submitFocused) return "wait";
     if (!confirmSent) return "send-enter";
     return resends < ASK_VERIFY_MAX_RESENDS ? "send-enter" : "fail";
   }
@@ -3150,8 +3154,12 @@ interface AskNotesCtx {
   noteQuestion?: string;
   /** The question on screen when the last `Enter` that leaves a question was sent
    *  (see {@link askQuestionKey}): a later `notes-settle` step waits until a
-   *  DIFFERENT question shows, so it never acts on the previous question's frame. */
-  questionKey?: string;
+   *  DIFFERENT question shows, so it never acts on the previous question's frame.
+   *  Null when that question could not be read: the settle step then aborts. */
+  questionKey?: string | null;
+  /** The question a text or note step read since the last `Enter`. It stands in for
+   *  {@link questionKey} when a tall answer has scrolled the options off the pane. */
+  seenKey?: string | null;
 }
 
 async function sendAskKeys(ctx: AskNotesCtx, args: string[]): Promise<boolean> {
@@ -3240,8 +3248,8 @@ async function driveAskNotesSettle(ctx: AskNotesCtx): Promise<"ok" | "abort" | "
 }
 
 /** The cursor as the pane shows it: `"on"` = on option `index`; `"off"` = on a
- *  DIFFERENT option, positively read; `"unknown"` = no readable cursor row (a short
- *  pane scrolled the option rows off, or no question can be parsed); `undefined` =
+ *  DIFFERENT option, positively read; `"unknown"` = no frame had a readable cursor
+ *  row (a short pane scrolled the option rows off, or no question can be parsed); `undefined` =
  *  the session was superseded. The option is the cursor row's own rendered number,
  *  never its position among the rows that happen to be visible. Polled while a
  *  repaint may still be pending. */
@@ -3255,7 +3263,8 @@ async function waitAskCursor(
     if (i > 0) await Bun.sleep(ASK_WAIT_POLL_MS);
     if (!ctx.stillCurrent()) return undefined;
     const parsed = parseModalPane(sliceModalRegion(await tmuxPaneIo(ctx.state).capture()));
-    if (parsed === null || parsed.cursorOptionIndex < 0) { verdict = "unknown"; continue; }
+    // An unreadable frame says nothing: it never takes back a wrong option already seen.
+    if (parsed === null || parsed.cursorOptionIndex < 0) continue;
     if (parsed.cursorOptionIndex === index) return "on";
     verdict = "off";
   }
@@ -3276,13 +3285,25 @@ async function readAskQuestionKey(ctx: AskNotesCtx): Promise<string | null> {
   return askQuestionKey(parseModalPane(sliceModalRegion(await tmuxPaneIo(ctx.state).capture())));
 }
 
+/** Record the question an `Enter` is about to leave. A repaint can hide it for a
+ *  moment, so an unreadable pane is read again unless a step already saw the question. */
+async function recordAskQuestionLeft(ctx: AskNotesCtx): Promise<void> {
+  let key = (await readAskQuestionKey(ctx)) ?? ctx.seenKey ?? null;
+  for (let i = 1; i < ASK_WAIT_POLLS && key === null && ctx.stillCurrent(); i++) {
+    await Bun.sleep(ASK_WAIT_POLL_MS);
+    key = await readAskQuestionKey(ctx);
+  }
+  ctx.questionKey = key;
+  ctx.seenKey = null;
+}
+
 /** Wait until the pane shows a question other than `ctx.questionKey`, the one the
  *  last `Enter` left. `"abort"` when the next question never appeared: the Enter may
- *  not have landed, and the old screen must not be settled or driven. Nothing
- *  recorded → nothing to wait for. */
+ *  not have landed, and the old screen must not be settled or driven. The same when
+ *  the question left is unknown, because no frame can then be told from the old one. */
 async function waitAskNextQuestion(ctx: AskNotesCtx): Promise<"ok" | "abort" | "gone"> {
   const left = ctx.questionKey;
-  if (left === undefined) return "ok";
+  if (left == null) return "abort";
   for (let i = 0; i < ASK_WAIT_POLLS; i++) {
     if (i > 0) await Bun.sleep(ASK_WAIT_POLL_MS);
     if (!ctx.stillCurrent()) return "gone";
@@ -3472,7 +3493,11 @@ export async function driveAskAnswers(
         const step = body[si]!;
         bumpKeystroke(state);
         if (typeof step === "string") {
-          if (step === "Enter" && trackQuestions) ctx.questionKey = (await readAskQuestionKey(ctx)) ?? undefined;
+          if (step === "Enter" && trackQuestions) {
+            await recordAskQuestionLeft(ctx);
+            // The read takes time: a respawned session must not get this Enter.
+            if (!stillCurrent()) return;
+          }
           if (!(await tmux(["send-keys", "-t", state.sessionName, step])).ok) return;
         } else if (step.type === "note" || step.type === "notes-settle") {
           if (step.type === "notes-settle" && trackQuestions && body.slice(0, si).includes("Enter")) {
@@ -3487,6 +3512,7 @@ export async function driveAskAnswers(
           }
           const firstQuestion = body.slice(0, si).every((b) => b === "Down" || b === "Up" || (typeof b === "object" && b.type === "notes-settle"));
           if (step.type === "note" && step.text !== null) notesTyped = { firstQuestion };
+          if (step.type === "note" && trackQuestions) ctx.seenKey = await readAskQuestionKey(ctx);
           ctx.noteQuestion ??= parseModalPane(sliceModalRegion(await tmuxPaneIo(state).capture()))?.questionText;
           const res = step.type === "note" ? await driveAskNoteStep(ctx, step.text, step.index) : await driveAskNotesSettle(ctx);
           if (res === "gone") return;
@@ -3509,6 +3535,10 @@ export async function driveAskAnswers(
           if (!onTypeRow) {
             abortTyped("typed answer not sent — the focused row is not an empty 'Type something' row");
             return;
+          }
+          if (trackQuestions) {
+            ctx.seenKey = await readAskQuestionKey(ctx);
+            if (!stillCurrent()) return;
           }
           if (!(await enterAskText(state, step.text))) {
             abortTyped("typed answer did not land in the modal — answer it in the terminal or retry");
@@ -3537,13 +3567,14 @@ export async function driveAskAnswers(
         for (let attempt = 0; attempt < ASK_REVIEW_POLL_ATTEMPTS && !confirmSent; attempt++) {
           await Bun.sleep(ASK_REVIEW_POLL_MS);
           if (!stillCurrent()) return;
-          const step = decideAskDriveStep(detectAskModal(await captureTail(state)), confirmSent, 0, true);
+          const tail = await captureTail(state);
+          const step = decideAskDriveStep(detectAskModal(tail), confirmSent, 0, true, reviewCursorOnSubmit(tail));
           if (step === "send-enter") {
             bumpKeystroke(state);
             if (!(await tmux(["send-keys", "-t", state.sessionName, "Enter"])).ok) return;
             confirmSent = true;
           }
-          // "wait" — review screen not up yet (or the modal vanished before any
+          // "wait" — review screen not up yet, its cursor not on Submit (or the modal vanished before any
           // review screen: never a success, see decideAskDriveStep); keep
           // polling. ("done" and "fail" cannot occur here — "done" needs the
           // confirm sent and "fail" only follows a resend.)
@@ -3558,7 +3589,8 @@ export async function driveAskAnswers(
       for (let attempt = 0; attempt < ASK_VERIFY_POLL_ATTEMPTS; attempt++) {
         await Bun.sleep(ASK_VERIFY_POLL_MS);
         if (!stillCurrent()) return;
-        const step = decideAskDriveStep(detectAskModal(await captureTail(state)), confirmSent, resends, confirmsReview);
+        const tail = await captureTail(state);
+        const step = decideAskDriveStep(detectAskModal(tail), confirmSent, resends, confirmsReview, reviewCursorOnSubmit(tail));
         if (step === "done") { ok = true; return; }
         if (step === "fail") return;
         if (step === "send-enter") {
