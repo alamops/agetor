@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // The real key-helper client against a stub helper process (a Bun script that serves the fake over the JSON-lines protocol), the
 // conformance of fake and client, crash and timeout handling, and the seam guard.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
@@ -16,12 +21,12 @@ const FAKE_MODULE = path.join(import.meta.dir, "key-helper-fake.ts");
 let work: string;
 const toClose: KeyHelper[] = [];
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   // Under /tmp, not the repo: stub helpers are throwaway executables.
   work = mkdtempSync(path.join("/tmp", "agt-kh-stub-"));
 });
-afterAll(() => rmSync(work, { recursive: true, force: true }));
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => rmSync(work, { recursive: true, force: true }));
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   for (const h of toClose.splice(0)) h.close();
   setKeyHelperForTests(null);
   delete process.env.AGETOR_FAKE_KEY_HELPER;
@@ -70,12 +75,12 @@ function rigs(): Rig[] {
   ];
 }
 
-describe("conformance: the fake and the real client agree", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("conformance: the fake and the real client agree", () => {
   for (const name of ["the fake directly", "the real client over a stub process"]) {
-    describe(name, () => {
+    describe.skipIf(AGETOR_WINDOWS_SKIP)(name, () => {
       const rig = () => rigs().find((r) => r.name === name)!;
 
-      test("status and dh", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("status and dh", async () => {
         const { helper } = rig();
         const s = await helper.status();
         expect(s.corePub.length).toBe(32);
@@ -85,7 +90,7 @@ describe("conformance: the fake and the real client agree", () => {
         await expect(helper.dh(new Uint8Array(32))).rejects.toMatchObject({ code: "bad-args" });
       });
 
-      test("revoke is append-only and revoke-all replaces the core key", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("revoke is append-only and revoke-all replaces the core key", async () => {
         const { helper } = rig();
         expect(await helper.revoke("aa".repeat(16))).toEqual(["aa".repeat(16)]);
         expect(await helper.revoked()).toEqual(["aa".repeat(16)]);
@@ -96,7 +101,7 @@ describe("conformance: the fake and the real client agree", () => {
         expect(toHex((await helper.status()).corePub)).toBe(toHex(all.corePub));
       });
 
-      test("pairing: begin, complete at operate, a verifiable signature, then a closed window", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("pairing: begin, complete at operate, a verifiable signature, then a closed window", async () => {
         const r = rig();
         const begun = await r.helper.pairBegin({ relayUrl: "ws://127.0.0.1:9", macName: "Mac", expiresAt: Date.now() + 60_000 });
         expect(decodeQr(begun.qr).pairingSecret).toBe(toHex(begun.pairingSecret));
@@ -108,7 +113,7 @@ describe("conformance: the fake and the real client agree", () => {
         await expect(r.helper.pairComplete(pairArgs())).rejects.toMatchObject({ code: "cancelled" });
       });
 
-      test("pairing failures carry the same codes: wrong code, denied, closed window, busy", async () => {
+      test.skipIf(AGETOR_WINDOWS_SKIP)("pairing failures carry the same codes: wrong code, denied, closed window, busy", async () => {
         const r = rig();
         await r.helper.pairBegin({ relayUrl: "ws://127.0.0.1:9", macName: "Mac", expiresAt: Date.now() + 60_000 });
         await expect(r.helper.pairBegin({ relayUrl: "ws://127.0.0.1:9", macName: "Mac", expiresAt: Date.now() + 60_000 })).rejects.toMatchObject({ code: "busy" });
@@ -134,8 +139,8 @@ describe("conformance: the fake and the real client agree", () => {
   }
 });
 
-describe("the real client", () => {
-  test("a missing helper is reported as helper-missing, for every call", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the real client", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing helper is reported as helper-missing, for every call", async () => {
     const h = createRealKeyHelper({ resolveBin: () => null });
     toClose.push(h);
     expect(h.available()).toBe(false);
@@ -144,13 +149,13 @@ describe("the real client", () => {
     await expect(h.pairBegin({ relayUrl: "ws://x", macName: "m", expiresAt: Date.now() + 1000 })).rejects.toMatchObject({ code: "helper-missing" });
   });
 
-  test("a spawn that throws is helper-missing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a spawn that throws is helper-missing", async () => {
     const h = createRealKeyHelper({ resolveBin: () => "/nope", spawn: () => { throw new Error("ENOENT"); } });
     toClose.push(h);
     await expect(h.status()).rejects.toMatchObject({ code: "helper-missing" });
   });
 
-  test("a crash rejects in-flight calls, and the next call starts a fresh helper", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a crash rejects in-flight calls, and the next call starts a fresh helper", async () => {
     const dir = mkdtempSync(path.join(work, "crash-"));
     const count = path.join(dir, "count");
     // Exits on `dh` after counting its own start; serves everything else.
@@ -172,7 +177,7 @@ await serveHelperOverStdio(h, { stdin: Bun.stdin.stream(), write: (l) => process
     expect(await Bun.file(count).text()).toBe("xx");
   });
 
-  test("a helper that never answers times out", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a helper that never answers times out", async () => {
     const bin = stub("mute.ts", `await new Promise(() => {});`);
     const h = createRealKeyHelper({ resolveBin: () => bin, timeouts: { dh: 80, status: 80 } });
     toClose.push(h);
@@ -180,7 +185,7 @@ await serveHelperOverStdio(h, { stdin: Bun.stdin.stream(), write: (l) => process
     await expect(h.status()).rejects.toMatchObject({ code: "timeout" });
   });
 
-  test("stray non-JSON output is ignored and an unknown id is dropped", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("stray non-JSON output is ignored and an unknown id is dropped", async () => {
     const bin = stub(
       "noisy.ts",
       `for await (const chunk of Bun.stdin.stream()) {
@@ -196,7 +201,7 @@ await serveHelperOverStdio(h, { stdin: Bun.stdin.stream(), write: (l) => process
     expect(await h.revoked()).toEqual(["aa".repeat(16)]);
   });
 
-  test("an error with an unknown code becomes internal, and an unknown event is ignored", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an error with an unknown code becomes internal, and an unknown event is ignored", async () => {
     const bin = stub(
       "weird.ts",
       `for await (const chunk of Bun.stdin.stream()) {
@@ -210,7 +215,7 @@ await serveHelperOverStdio(h, { stdin: Bun.stdin.stream(), write: (l) => process
     await expect(h.revoked()).rejects.toMatchObject({ code: "internal" });
   });
 
-  test("it logs nothing: no key, hash or name reaches the console", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("it logs nothing: no key, hash or name reaches the console", async () => {
     const seen: string[] = [];
     const orig = { log: console.log, warn: console.warn, error: console.error };
     console.log = console.warn = console.error = (...a: unknown[]) => void seen.push(a.join(" "));
@@ -227,7 +232,7 @@ await serveHelperOverStdio(h, { stdin: Bun.stdin.stream(), write: (l) => process
     expect(seen).toEqual([]);
   });
 
-  test("resolveKeyHelper prefers the bundled helper, then the dev build", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resolveKeyHelper prefers the bundled helper, then the dev build", () => {
     const calls: string[] = [];
     expect(resolveKeyHelper((p) => (calls.push(p), p.includes("vendor")))).toContain("vendor/keyhelper/AgetorKeyHelper.app/Contents/MacOS/keyhelper");
     expect(calls[0]).toContain("Resources/app/bin/AgetorKeyHelper.app");
@@ -236,13 +241,13 @@ await serveHelperOverStdio(h, { stdin: Bun.stdin.stream(), write: (l) => process
   });
 });
 
-describe("the seam guard (grill D4)", () => {
-  test("under NODE_ENV=test, AGETOR_FAKE_KEY_HELPER=1 yields the fake", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the seam guard (grill D4)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("under NODE_ENV=test, AGETOR_FAKE_KEY_HELPER=1 yields the fake", () => {
     process.env.AGETOR_FAKE_KEY_HELPER = "1";
     expect(getKeyHelper()).toBeInstanceOf(FakeKeyHelper);
   });
 
-  test("with NODE_ENV unset and no e2e flag, AGETOR_FAKE_KEY_HELPER=1 still yields the real client", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with NODE_ENV unset and no e2e flag, AGETOR_FAKE_KEY_HELPER=1 still yields the real client", () => {
     const saved = { NODE_ENV: process.env.NODE_ENV, E2E: process.env.AGETOR_E2E_HARNESS_SEAMS };
     delete process.env.NODE_ENV;
     delete process.env.AGETOR_E2E_HARNESS_SEAMS;
@@ -255,7 +260,7 @@ describe("the seam guard (grill D4)", () => {
     }
   });
 
-  test("AGETOR_E2E_HARNESS_SEAMS=1 opens the seam outside NODE_ENV=test; without AGETOR_FAKE_KEY_HELPER it is the real client", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("AGETOR_E2E_HARNESS_SEAMS=1 opens the seam outside NODE_ENV=test; without AGETOR_FAKE_KEY_HELPER it is the real client", () => {
     const saved = process.env.NODE_ENV;
     delete process.env.NODE_ENV;
     process.env.AGETOR_E2E_HARNESS_SEAMS = "1";
@@ -270,7 +275,7 @@ describe("the seam guard (grill D4)", () => {
     }
   });
 
-  test("the process-wide helper is cached, and setKeyHelperForTests replaces and closes the old one", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the process-wide helper is cached, and setKeyHelperForTests replaces and closes the old one", async () => {
     process.env.AGETOR_FAKE_KEY_HELPER = "1";
     const a = getKeyHelper();
     expect(getKeyHelper()).toBe(a);

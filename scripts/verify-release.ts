@@ -23,7 +23,7 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 import { DICTATION_MIN_OS, DICTATION_USAGE_TEXT, MIN_OS_KEY, USAGE_KEY, readPlistValues, type PlistValues } from "./patch-dictation-plist.ts";
 import { verifyVendorSigning } from "./verify-vendor-signing.ts";
@@ -284,7 +284,9 @@ export async function verifyReleaseBundles(app: string, opts: { companion?: bool
     return checks;
   }
   for (const file of await bundleFiles(app)) {
-    const rel = file.slice(app.length + 1);
+    // The names are part of the report and tests use the macOS bundle layout:
+    // keep POSIX separators even when this runs on Windows.
+    const rel = file.slice(app.length + 1).split(sep).join("/");
     const text = Buffer.from(await Bun.file(file).arrayBuffer()).toString("latin1");
     const found = RELEASE_FORBIDDEN_STRINGS.filter((s) => text.includes(s));
     add(`no test seam in ${rel}`, found.length === 0, found.length ? `contains ${found.join(", ")}` : "clean");

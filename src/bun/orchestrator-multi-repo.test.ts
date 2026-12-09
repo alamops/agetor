@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, afterAll } from "bun:test";
 import { mkdtempSync, existsSync, rmSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -56,7 +61,7 @@ function seedClaudeScratch(workspace: string): void {
   writeFileSync(path.join(workspace, ".claude", "settings.local.json"), "{}");
 }
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(DATA_DIR);
 });
 
@@ -110,7 +115,7 @@ async function settleRun(taskId: string): Promise<void> {
   });
 }
 
-test("createTask pins a workspace with one entry, branch and base per repository", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask pins a workspace with one entry, branch and base per repository", async () => {
   const { createTask } = await load();
   const a = await makeRepo("frontend");
   const b = await makeRepo("backend");
@@ -140,7 +145,7 @@ test("createTask pins a workspace with one entry, branch and base per repository
   }
 });
 
-test("three repositories get three entries, three branches and three worktrees under one workspace", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("three repositories get three entries, three branches and three worktrees under one workspace", async () => {
   // Acceptance criterion 1 (the issue's frontend/backend/infrastructure case):
   // the two-repository scenarios elsewhere prove the multi path, but the
   // reported shape is N repositories in one card. Also pins that the sanitized
@@ -183,7 +188,7 @@ test("three repositories get three entries, three branches and three worktrees u
   }
 });
 
-test("createTask plans a multi task's branch from repositories[0] even when workdir isn't a git repo", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask plans a multi task's branch from repositories[0] even when workdir isn't a git repo", async () => {
   // Review round seven: with no git `--workdir` (an API caller, or
   // `agetor add --repo` from a non-repo cwd) the branch plan was skipped
   // entirely — the explicit `branch` override and the project's branch
@@ -232,7 +237,7 @@ test("createTask plans a multi task's branch from repositories[0] even when work
   }
 });
 
-test("createTask gives a secondary repository a fresh branch instead of re-attaching a leftover one", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask gives a secondary repository a fresh branch instead of re-attaching a leftover one", async () => {
   // Review M1: only the first repository was probed for an existing ref, so a
   // branch left behind by an archived task in repository B was silently
   // re-attached — the new worktree came back with that task's commits.
@@ -274,7 +279,7 @@ test("createTask gives a secondary repository a fresh branch instead of re-attac
   }
 });
 
-test("a not-yet-started multi task's branch pins keep a later same-title single task unique", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a not-yet-started multi task's branch pins keep a later same-title single task unique", async () => {
   // Review R-M1: create-time uniqueness read only `t.branch`, so a multi task
   // created FIRST (its pins live in `repositories[].branch`, scalar branch is
   // null) was invisible. A same-title single task then pinned the SAME name,
@@ -314,7 +319,7 @@ test("a not-yet-started multi task's branch pins keep a later same-title single 
   }
 });
 
-test("sibling subdirectory selections of one repository see each other's branch pins", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sibling subdirectory selections of one repository see each other's branch pins", async () => {
   // Review R11-M1: pins were keyed only by the selected path, so two multi
   // tasks that picked sibling subdirectories of one repository never saw each
   // other's pin. Both pinned the same name, and whichever started second
@@ -360,7 +365,7 @@ test("sibling subdirectory selections of one repository see each other's branch 
   }
 });
 
-test("two paths under one git root collapse to the single-repository layout", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("two paths under one git root collapse to the single-repository layout", async () => {
   const { createTask } = await load();
   const a = await makeRepo("mono");
   const sub = path.join(a, "packages", "app");
@@ -384,7 +389,7 @@ test("two paths under one git root collapse to the single-repository layout", as
   }
 });
 
-test("the repository set owns workdir over an explicit one", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the repository set owns workdir over an explicit one", async () => {
   // Review round thirteen (Q1): `--workdir A --repo B` sent A as the task's
   // workdir, but createTask derives it from the selected repositories, so A
   // was silently dropped server-side. Pin the rule at the contract: one kept
@@ -421,7 +426,7 @@ test("the repository set owns workdir over an explicit one", async () => {
   }
 });
 
-test("a single repositories entry keeps its per-repository base ref", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a single repositories entry keeps its per-repository base ref", async () => {
   // Review S1: `agetor add --repo <path>=<ref>` sends ONE entry and its ref in
   // `repositories[].baseRef`. createTask took the ordinary single-repository
   // path, which only read the top-level `baseRef`, so the ref was silently
@@ -455,7 +460,7 @@ test("a single repositories entry keeps its per-repository base ref", async () =
   }
 });
 
-test("a single repositories entry's own base ref beats the task-level default", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a single repositories entry's own base ref beats the task-level default", async () => {
   // Review M1 (round 9): a selection that collapses to one repository took
   // the ordinary single path, where the top-level `baseRef` was read first.
   // That let `--base-ref` silently override an explicit
@@ -502,7 +507,7 @@ test("a single repositories entry's own base ref beats the task-level default", 
   }
 });
 
-test("a task-level base ref is the default for unpinned multi-repository entries", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a task-level base ref is the default for unpinned multi-repository entries", async () => {
   // Review M1: `agetor add --repo a --repo b --base-ref release/next` (and a
   // direct POST /tasks with `baseRef`) resolved each entry's own pin or HEAD
   // and silently discarded the task-level ref, so both repos branched from
@@ -568,7 +573,7 @@ test("a task-level base ref is the default for unpinned multi-repository entries
   }
 });
 
-test("createTask names every bad repository and inserts nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("createTask names every bad repository and inserts nothing", async () => {
   const { createTask, tasks } = await load();
   const good = await makeRepo("good");
   const notRepo = mkdtempSync(path.join(tmpdir(), "agetor-notrepo-"));
@@ -597,7 +602,7 @@ test("createTask names every bad repository and inserts nothing", async () => {
   }
 });
 
-test("multi-repo rejects isolation none and existingBranch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("multi-repo rejects isolation none and existingBranch", async () => {
   const { createTask } = await load();
   const a = await makeRepo("a");
   const b = await makeRepo("b");
@@ -626,7 +631,7 @@ test("multi-repo rejects isolation none and existingBranch", async () => {
   }
 });
 
-test("the issue repo is matched against every repository", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the issue repo is matched against every repository", async () => {
   const { createTask } = await load();
   const frontend = await makeRepo("frontend", "https://github.com/acme/frontend.git");
   const backend = await makeRepo("backend", "https://github.com/acme/backend.git");
@@ -658,7 +663,7 @@ test("the issue repo is matched against every repository", async () => {
   }
 });
 
-test("startTask materializes both worktrees, spawns at the workspace and appends the Repositories block once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask materializes both worktrees, spawns at the workspace and appends the Repositories block once", async () => {
   const { createTask, startTask, tasks, WORKTREES_DIR } = await load();
   const { __getFakeDriver } = await import("./agents.ts");
   const a = await makeRepo("frontend");
@@ -703,7 +708,7 @@ test("startTask materializes both worktrees, spawns at the workspace and appends
   }
 });
 
-test("a follow-up send restores a repository worktree that vanished from disk", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up send restores a repository worktree that vanished from disk", async () => {
   // T4 acceptance: `sendInput` restores a missing worktree before delivering.
   // For a multi-repository task `workdirNeedsRestore` must consider EVERY
   // entry, not just the (always-present) workspace root — a deleted secondary
@@ -749,7 +754,7 @@ test("a follow-up send restores a repository worktree that vanished from disk", 
   }
 });
 
-test("archive records every repository's live checkout and unarchive re-attaches onto it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archive records every repository's live checkout and unarchive re-attaches onto it", async () => {
   // T6 acceptance: the archive teardown reads each repository's worktree for
   // its live branch — never the non-git workspace root — so a drifted checkout
   // survives an archive/unarchive round trip instead of coming back on the
@@ -802,7 +807,7 @@ test("archive records every repository's live checkout and unarchive re-attaches
   }
 });
 
-test("archive detaches every clean repository and unarchive restores them", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archive detaches every clean repository and unarchive restores them", async () => {
   const { createTask, startTask, archiveTask, unarchiveTask, tasks, WORKTREES_DIR } = await load();
   const a = await makeRepo("frontend");
   const b = await makeRepo("backend");
@@ -847,7 +852,7 @@ test("archive detaches every clean repository and unarchive restores them", asyn
   }
 });
 
-test("a retained multi workspace is listed and can be cleaned by a repeat archive", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a retained multi workspace is listed and can be cleaned by a repeat archive", async () => {
   // Review S1 (round 9): teardown keeps the workspace root when an agent left
   // files in it. `listWorktrees` must surface that retained root (it emitted
   // zero rows once every repository checkout was gone), and a repeat archive
@@ -999,7 +1004,7 @@ async function fifoFixture(label: string) {
   return { a, b, c, A, B, ka: ka!, kb: kb!, kc: kc!, hold, open, archive, probe, settled, releaseAll, pendingTeardown, tasks };
 }
 
-test("multi teardown parks on its FIRST key: holding the shared repository parks both tasks, then A runs before B", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("multi teardown parks on its FIRST key: holding the shared repository parks both tasks, then A runs before B", async () => {
   // T6 acceptance: a multi task's teardown acquires a FIFO key per selected
   // repository, so two tasks that share one source repo never run `git
   // worktree` teardown concurrently in it, and overlapping key SETS
@@ -1045,7 +1050,7 @@ test("multi teardown parks on its FIRST key: holding the shared repository parks
   }
 }, FIFO_TEST_TIMEOUT_MS);
 
-test("multi teardown parks on its SECOND key too: each task waits for its non-shared repository", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("multi teardown parks on its SECOND key too: each task waits for its non-shared repository", async () => {
   // Companion to the test above: a "first sorted key only" regression passes
   // it, because the shared key sorts first in both tasks. Here the shared key
   // is opened first and only each task's second key stays held.
@@ -1090,7 +1095,7 @@ test("multi teardown parks on its SECOND key too: each task waits for its non-sh
   }
 }, FIFO_TEST_TIMEOUT_MS);
 
-test("archiving a multi task with one dirty repository is refused naming it, and the confirmed archive removes every checkout", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("archiving a multi task with one dirty repository is refused naming it, and the confirmed archive removes every checkout", async () => {
   // Contract (docs/architecture/task-lifecycle.md item 7, multi-repo-tasks.md
   // Teardown): the desktop asks first. A plain archive answers
   // uncommitted-changes naming the dirty repository and changes nothing; the
@@ -1150,7 +1155,7 @@ test("archiving a multi task with one dirty repository is refused naming it, and
   }
 });
 
-test("deleteTask removes every repository worktree and branch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteTask removes every repository worktree and branch", async () => {
   const { createTask, startTask, tasks, WORKTREES_DIR } = await load();
   const { deleteTask } = await import("./orchestrator.ts");
   const a = await makeRepo("frontend");
@@ -1190,7 +1195,7 @@ test("deleteTask removes every repository worktree and branch", async () => {
   }
 });
 
-test("deleteTask removes the branch a repository's worktree drifted onto", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("deleteTask removes the branch a repository's worktree drifted onto", async () => {
   // Review should-fix: the per-repository teardown plan was computed but
   // ignored by delete, which deleted only each entry's pinned branch — a
   // drifted checkout's branch was left behind.
@@ -1229,7 +1234,7 @@ test("deleteTask removes the branch a repository's worktree drifted onto", async
   }
 });
 
-test("duplicateAgentProfile copies a multi-repository task's repository set", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("duplicateAgentProfile copies a multi-repository task's repository set", async () => {
   const { createTask } = await load();
   const { agentProfiles } = await import("./db.ts");
   const { duplicateAgentProfile } = await import("./duplicate-agent-profile.ts");

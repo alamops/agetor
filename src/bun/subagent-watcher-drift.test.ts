@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -229,7 +234,7 @@ async function eventCount(taskId: string, subagentOnly: boolean): Promise<number
   ).get(taskId)!.c;
 }
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const k of ["AGETOR_TMUX_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_ARGS"]) {
     saved[k] = process.env[k];
   }
@@ -241,7 +246,7 @@ beforeAll(async () => {
   await import("./db.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { detachWatcherFor } = await import("./claude-subagents.ts");
   const { db } = await import("./db.ts");
   for (const id of createdTaskIds) {
@@ -259,7 +264,7 @@ afterAll(async () => {
   rmTestDataDir(DATA_DIR);
 });
 
-test(
+test.skipIf(AGETOR_WINDOWS_SKIP)(
   "the real watcher seeds 60 subagents / 3 MB transcripts / ~200k events without blocking the loop, and dedupes the replay",
   async () => {
     const t0 = performance.now();
@@ -314,7 +319,7 @@ test(
   120_000,
 );
 
-test(
+test.skipIf(AGETOR_WINDOWS_SKIP)(
   "boot re-arm of a review-column task with a running subagent (reconcileOrphans) awaits the cooperative seed without blocking the loop",
   async () => {
     const { subagents } = await import("./db.ts");
@@ -355,7 +360,7 @@ test(
   120_000,
 );
 
-test(
+test.skipIf(AGETOR_WINDOWS_SKIP)(
   "fake-driver real-watcher seam: turn 1 persists the subagent rows + events, a follow-up turn re-attaches and dedupes to zero new rows/events",
   async () => {
     process.env.AGETOR_CLAUDE_DRIVER = "fake";

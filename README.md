@@ -174,16 +174,32 @@ More detail: [docs/architecture/harness-antigravity.md](docs/architecture/harnes
 
 The app is signed and notarized by Apple and updates itself. It needs **macOS 14 or later**. Harnesses hosted in `tmux` need it on your `PATH`; if it's missing, the app offers to use a bundled copy instead.
 
+### Desktop app (Windows 11, x64)
+
+1. Download **[Agetor-win-x64.zip](https://github.com/alamops/agetor/releases/latest/download/Agetor-win-x64.zip)** from the latest release.
+2. Unzip it and run **Agetor-Setup.exe** (the installer is unsigned; SmartScreen may ask you to confirm).
+3. Install at least one [harness](#supported-harnesses) and log in to it the way you normally would (for example, run `claude` once).
+
+Windows has no native tmux, so Agetor bundles [psmux](https://github.com/psmux/psmux) — a native, tmux-compatible ConPTY multiplexer — as `tmux.exe`. Agent sessions, terminals, prompt cards and reattach-on-restart work the same as on macOS. The tray icon reopens the window (or quits) when it is closed while tasks run.
+
 ### CLI
+
+macOS/Linux:
 
 ```bash
 curl -fsSL https://github.com/alamops/agetor/releases/latest/download/install.sh | sh
 ```
 
-The installer verifies a SHA-256 checksum and installs a single `agetor` binary into `/usr/local/bin`, or `~/.local/bin` if that isn't writable. The CLI works with or without the desktop app. See [Command-line interface](#command-line-interface) below.
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/alamops/agetor/releases/latest/download/install.ps1 | iex
+```
+
+Both installers verify a SHA-256 checksum and install a single `agetor` binary (`/usr/local/bin` or `~/.local/bin` on macOS/Linux, `%LOCALAPPDATA%\Agetor\bin` on Windows). The CLI works with or without the desktop app. See [Command-line interface](#command-line-interface) below.
 
 > [!NOTE]
-> Agetor ships for **macOS on Apple Silicon** only. Linux and Windows targets are configured but not built or tested yet.
+> Agetor ships for **macOS on Apple Silicon** and **Windows 11 x64**. Linux targets are configured but not yet built or tested.
 
 ---
 
@@ -530,7 +546,7 @@ The type checker catches most of the tables, and the dispatch functions end in a
 
 ## Roadmap
 
-- Linux and Windows builds. The targets are configured in `electrobun.config.ts` but not yet built or tested.
+- Linux builds. The target is configured in `electrobun.config.ts` but not yet built or tested.
 - Graduating Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot and OpenCode from experimental to stable.
 - More harnesses as new agent CLIs mature.
 
@@ -544,6 +560,7 @@ Have an idea? [Open an issue](https://github.com/alamops/agetor/issues).
 - [Claude Code](https://github.com/anthropics/claude-code), [Codex CLI](https://github.com/openai/codex), [Cursor CLI](https://cursor.com/cli), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [fx](https://fx.sh), [Antigravity CLI](https://antigravity.google), [GitHub Copilot CLI](https://github.com/github/copilot-cli) and [OpenCode](https://opencode.ai): the agents Agetor orchestrates.
 - [tmux](https://github.com/tmux/tmux): what keeps agent sessions alive across restarts.
 - [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT), the [Whisper](https://github.com/openai/whisper) models by OpenAI (MIT) and [Silero VAD](https://github.com/snakers4/silero-vad) (MIT): the speech-to-text behind [Dictation](#dictation).
+- [psmux](https://github.com/psmux/psmux): the native Windows tmux-compatible multiplexer Agetor bundles.
 - [React](https://react.dev), [React Flow](https://reactflow.dev), [dagre](https://github.com/dagrejs/dagre), [Motion](https://motion.dev), [dnd-kit](https://dndkit.com), [shadcn/ui](https://ui.shadcn.com), [Tailwind CSS](https://tailwindcss.com), [Lucide](https://lucide.dev), [Sonner](https://sonner.emilkowal.ski), [xterm.js](https://xtermjs.org), [Ink](https://github.com/vadimdemedes/ink) and [Clack](https://github.com/bombshell-dev/clack): the UI and TUI stack.
 
 ## License

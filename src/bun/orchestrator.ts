@@ -15698,8 +15698,10 @@ export function discardRefusedWorktree(
     if (cur && cur.archivedAt == null) return;
     // The workspace root counts as materialized whenever any nested checkout
     // was created; both detach/remove are idempotent when a child is gone.
-    if (!existsSync(prepared.worktreePath)) return;
-    // `prepared.repositories` is present exactly when the multi path ran.
+    // Do NOT return just because the directory is already absent: a delete
+    // teardown that ran before this open persisted its path may have removed
+    // the directory without knowing the branch, and `removeWorktree` below is
+    // what deletes that branch.
     const multi = prepared.repositories !== undefined;
     const target: Task = {
       ...(cur ?? task),

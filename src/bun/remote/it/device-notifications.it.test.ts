@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS3 / M1: device notifications from a HEADLESS core (docs/architecture/notifications.md). A CLI revoke, or Revoke all, on a core with no app
 // window posts its notice through the notifier helper under the device's own id (`agetor.device.<id>`, or `agetor.device.all`), with no deep
 // link. The core is a real child process (`bun src/bun/headless.ts`); the helper is a stub that records each post's argv and acks it.
@@ -10,7 +15,7 @@ import { coreOnRelay, startCore, until, type CoreHandle } from "./harness.ts";
 
 const cores: CoreHandle[] = [];
 const dirs: string[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const c of cores.splice(0)) {
     for (const d of c.devices) d.phone.close();
     await c.stop();
@@ -37,8 +42,8 @@ exit 0
   return { bin, posts: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []) };
 }
 
-describe.skipIf(process.platform !== "darwin")("device notifications from a headless core", () => {
-  test("M1: a CLI revoke posts 'Phone revoked' under the device's own id, and Revoke all posts under agetor.device.all; neither carries a link", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP || process.platform !== "darwin")("device notifications from a headless core", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("M1: a CLI revoke posts 'Phone revoked' under the device's own id, and Revoke all posts under agetor.device.all; neither carries a link", async () => {
     const notifier = stubNotifier();
     const core = await startCore({
       devices: [{ name: "Ana's iPhone", level: "respond" }, { name: "Ben's Pixel", level: "respond" }],

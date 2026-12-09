@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { chmodSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +38,7 @@ function fakeTmux(stdout: string, code = 0) {
   };
 }
 
-test("panePidFor: exact session-name match on the list-panes listing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("panePidFor: exact session-name match on the list-panes listing", async () => {
   const restore = fakeTmux("agetor-other\t111\nagetor-x\t4242\nagetor-x2\t9\n");
   try {
     expect(await panePidFor("agetor-x")).toBe(4242);
@@ -42,24 +47,24 @@ test("panePidFor: exact session-name match on the list-panes listing", async () 
   } finally { restore(); }
 });
 
-test("panePidFor: a name prefix never matches (agetor-x must not read agetor-x2's pid)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("panePidFor: a name prefix never matches (agetor-x must not read agetor-x2's pid)", async () => {
   const restore = fakeTmux("agetor-x2\t9\n");
   try { expect(await panePidFor("agetor-x")).toBeNull(); } finally { restore(); }
 });
 
-test("panePidFor: the first listed pane wins when the user split the window", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("panePidFor: the first listed pane wins when the user split the window", async () => {
   const restore = fakeTmux("agetor-x\t4242\nagetor-x\t5151\n");
   try { expect(await panePidFor("agetor-x")).toBe(4242); } finally { restore(); }
 });
 
-test("panePidFor: an empty/unparseable pid field is null, never 0 (tmux 3.6a empty-format trap)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("panePidFor: an empty/unparseable pid field is null, never 0 (tmux 3.6a empty-format trap)", async () => {
   for (const out of ["agetor-x\t\n", "agetor-x\tabc\n", "agetor-x\t0\n", "agetor-x\n", ""]) {
     const restore = fakeTmux(out);
     try { expect(await panePidFor("agetor-x")).toBeNull(); } finally { restore(); }
   }
 });
 
-test("panePidFor: a failing tmux is null", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("panePidFor: a failing tmux is null", async () => {
   const restore = fakeTmux("agetor-x\t4242\n", 1);
   try { expect(await panePidFor("agetor-x")).toBeNull(); } finally { restore(); }
 });

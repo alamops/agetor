@@ -229,6 +229,12 @@ export async function verifyVendorSigning(
 }
 
 if (import.meta.main) {
+  if (process.platform !== "darwin") {
+    // Notarization/signing is a macOS release concern. Windows checks its
+    // vendored psmux zip hash in scripts/fetch-tmux.ts at download time.
+    console.log("[verify-vendor] non-darwin host — macOS signature checks skipped");
+    process.exit(0);
+  }
   const { checked, skipped, problems } = await verifyVendorSigning();
   if (problems.length) {
     console.error(`\n❌ vendored binaries are not notarization-ready:\n`);

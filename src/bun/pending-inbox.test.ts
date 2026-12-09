@@ -20,6 +20,13 @@ beforeAll(async () => {
   ({ db, tasks } = await import("./db.ts"));
   interactions = await import("./interactions.ts");
   inbox = await import("./pending-inbox.ts");
+  // `bun test` shares one db.ts/interactions registry across files: clear any
+  // card a previous file left behind so "an empty core" really starts empty.
+  interactions.__testing.reset();
+  for (const t of tasks.list()) interactions.cancelPendingForTask(t.id, "test start");
+  db.run(`DELETE FROM run_events`);
+  db.run(`DELETE FROM runs`);
+  db.run(`DELETE FROM tasks`);
 });
 afterAll(() => rmTestDataDir(DATA_DIR));
 afterEach(() => {

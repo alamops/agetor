@@ -52,12 +52,13 @@ export async function cmdShell(args: string[], flags: Flags): Promise<void> {
     );
   }
 
-  const shell = process.env.SHELL || "/bin/zsh";
+  const { defaultTerminalShellArgv } = await import("../../bun/platform.ts");
+  const shellArgv = defaultTerminalShellArgv();
   const where = branch
     ? `${c.dim(escapeControlChars(dir))} ${c.dim(`(${escapeControlChars(branch)})`)}`
     : c.dim(escapeControlChars(dir));
   out(`${c.green("●")} ${c.bold(escapeFreeText(task.title))} — ${where} · Ctrl-D to exit`);
-  const proc = Bun.spawn([shell], {
+  const proc = Bun.spawn(shellArgv, {
     cwd: dir,
     stdin: "inherit",
     stdout: "inherit",

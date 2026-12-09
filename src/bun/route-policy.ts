@@ -349,6 +349,8 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/test/drop-task-streams": { POST: app({ conditional: true }) },
   "/info": { GET: CLI },
   "/window/toggle-zoom": { POST: APP },
+  "/window/minimize": { POST: APP },
+  "/window/close": { POST: APP },
   "/window/focus": { POST: app({ headless501: true }) },
   "/updates/status": { GET: app({ headless501: true }) },
   "/updates/check": { POST: app({ headless501: true }) },

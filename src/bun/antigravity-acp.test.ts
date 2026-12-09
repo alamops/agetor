@@ -1,10 +1,16 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 // db.ts opens on import (the driver rewrites tool rows through db-async), so
 // the data dir exists before any import that touches it.
-const dataRoot = mkdtempSync("/tmp/agt-agy-acp-data-");
+const dataRoot = mkdtempSync(path.join(tmpdir(), "agt-agy-acp-data-"));
 process.env.AGETOR_DATA_DIR = dataRoot;
 
 const { rmTestDataDir } = await import("./test-data-dir.ts");
@@ -15,13 +21,18 @@ const { parseHandoff } = await import("../shared/pipeline.ts");
 const { FX_USAGE_STATUS_PREFIX } = await import("../shared/types.ts");
 
 const STUB = path.resolve(import.meta.dir, "fixtures/antigravity/agy-acp-stub.ts");
-const work = mkdtempSync("/tmp/agt-agy-acp-work-");
-const wrapper = path.join(work, "agy");
-writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${STUB}" "$@"\n`);
-chmodSync(wrapper, 0o755);
+const work = mkdtempSync(path.join(tmpdir(), "agt-agy-acp-work-"));
+const wrapper = path.join(work, process.platform === "win32" ? "agy.cmd" : "agy");
+writeFileSync(
+  wrapper,
+  process.platform === "win32"
+    ? `@echo off\r\n"${process.execPath}" "${STUB}" %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "${STUB}" "$@"\n`,
+);
+if (process.platform !== "win32") chmodSync(wrapper, 0o755);
 
 const restoreGrace = acp.__testing.setGraceMs(150, 150);
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   restoreGrace();
   rmSync(work, { recursive: true, force: true });
   rmTestDataDir(dataRoot);
@@ -101,8 +112,8 @@ async function waitFor<T>(fn: () => T | undefined | null | false, ms = 5000): Pr
   }
 }
 
-describe("handshake order and capabilities (C1)", () => {
-  test("initialize (no elicitation without a question handler) → session/new → set_mode → set_model → prompt, then exit 0", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("handshake order and capabilities (C1)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("initialize (no elicitation without a question handler) → session/new → set_mode → set_model → prompt, then exit 0", async () => {
     const r = await runTurn();
     expect(r.code).toBe(0);
     expect(r.methods).toEqual(["initialize", "session/new", "session/set_mode", "session/set_model", "session/prompt"]);
@@ -119,14 +130,14 @@ describe("handshake order and capabilities (C1)", () => {
     expect(text(r.chunks, "assistant").join("")).toContain("Hello from the stub");
   });
 
-  test("the version floor refuses an old agy before anything else", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the version floor refuses an old agy before anything else", async () => {
     const r = await runTurn({ scenario: "version=1.5.10" });
     expect(r.code).toBe(1);
     expect(r.methods).toEqual(["initialize"]);
     expect(text(r.chunks, "stderr").join("\n")).toMatch(/update agy/i);
   });
 
-  test("an argv with a Google-internal flag never starts a child, bare or with a value", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an argv with a Google-internal flag never starts a child, bare or with a value", async () => {
     for (const flag of AGY_INTERNAL_FLAGS) {
       for (const arg of [flag, `${flag}=x`]) {
         const r = await runTurn({ argv: [wrapper, "acp", arg] });
@@ -136,14 +147,14 @@ describe("handshake order and capabilities (C1)", () => {
     }
   });
 
-  test("a Google account runs a non-Gemini model the session offers", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Google account runs a non-Gemini model the session offers", async () => {
     const r = await runTurn({ baseModel: "claude-opus-5-5", modelId: "claude-opus-5-5-high" });
     expect(r.code).toBe(0);
     expect(r.log.calls().find((c) => c.method === "session/set_model")!.params.modelId).toBe("claude-opus-5-5-high");
     expect(r.methods).toContain("session/prompt");
   });
 
-  test("a Google account runs Auto and Full access", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Google account runs Auto and Full access", async () => {
     const auto = await runTurn({ mode: "auto", acpMode: "auto" });
     expect(auto.code).toBe(0);
     expect(auto.log.calls().find((c) => c.method === "session/set_mode")!.params.modeId).toBe("auto");
@@ -154,8 +165,8 @@ describe("handshake order and capabilities (C1)", () => {
   });
 });
 
-describe("sign-in (C5)", () => {
-  test("Google account: no authenticate call; an auth-shaped session/new error gives the sign-in hint and no prompt", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("sign-in (C5)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Google account: no authenticate call; an auth-shaped session/new error gives the sign-in hint and no prompt", async () => {
     const ok = await runTurn();
     expect(ok.methods).not.toContain("authenticate");
     const r = await runTurn({ scenario: "unauth" });
@@ -165,7 +176,7 @@ describe("sign-in (C5)", () => {
     expect(text(r.chunks, "stderr").join("\n")).toContain("agy acp --login");
   });
 
-  test("an API-key or Enterprise account that is rejected is never told to run `agy acp --login`", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an API-key or Enterprise account that is rejected is never told to run `agy acp --login`", async () => {
     const key = await runTurn({ cls: "api-key", mode: "yolo", acpMode: null, scenario: "unauth", env: { GEMINI_API_KEY: "k-1" } });
     expect(key.code).toBe(1);
     const keyErr = text(key.chunks, "stderr").join("\n");
@@ -178,7 +189,7 @@ describe("sign-in (C5)", () => {
     expect(entErr).not.toContain("--login");
   });
 
-  test("api-key: authenticate gemini-api-key before session/new; never oauth-personal", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("api-key: authenticate gemini-api-key before session/new; never oauth-personal", async () => {
     const r = await runTurn({ cls: "api-key", mode: "yolo", acpMode: null, env: { GEMINI_API_KEY: "k-1" } });
     expect(r.code).toBe(0);
     expect(r.methods.slice(0, 3)).toEqual(["initialize", "authenticate", "session/new"]);
@@ -187,14 +198,14 @@ describe("sign-in (C5)", () => {
     expect(r.methods).not.toContain("session/set_mode");
   });
 
-  test("api-key without a key fails before session/new", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("api-key without a key fails before session/new", async () => {
     const r = await runTurn({ cls: "api-key", mode: "yolo", acpMode: null, env: { GEMINI_API_KEY: "  " } });
     expect(r.code).toBe(1);
     expect(r.methods).toEqual(["initialize"]);
     expect(text(r.chunks, "stderr").join("\n")).toContain("GEMINI_API_KEY");
   });
 
-  test("api-key with gemini-api-key absent from authMethods, or an authenticate error, fails before session/new", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("api-key with gemini-api-key absent from authMethods, or an authenticate error, fails before session/new", async () => {
     const a = await runTurn({ cls: "api-key", mode: "yolo", acpMode: null, scenario: "no-auth-methods", env: { GEMINI_API_KEY: "k" } });
     expect(a.code).toBe(1);
     expect(a.methods).toEqual(["initialize"]);
@@ -204,7 +215,7 @@ describe("sign-in (C5)", () => {
     expect(b.methods).not.toContain("session/new");
   });
 
-  test("enterprise authenticates with agent-platform", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("enterprise authenticates with agent-platform", async () => {
     const r = await runTurn({ cls: "enterprise", mode: "yolo", acpMode: null, env: { AGY_ADC_AUTH: "true" } });
     expect(r.code).toBe(0);
     const auth = r.log.calls().filter((c) => c.method === "authenticate");
@@ -212,8 +223,8 @@ describe("sign-in (C5)", () => {
   });
 });
 
-describe("session continuity", () => {
-  test("a stored id resumes with session/resume (no load, no new)", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("session continuity", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stored id resumes with session/resume (no load, no new)", async () => {
     const r = await runTurn({ resume: "stub-old-1" });
     expect(r.code).toBe(0);
     expect(r.methods.slice(0, 3)).toEqual(["initialize", "session/resume", "session/set_mode"]);
@@ -221,7 +232,7 @@ describe("session continuity", () => {
     expect(r.sessionIds).toEqual(["stub-old-1"]);
   });
 
-  test("resume failing falls to session/load and drops the replayed transcript", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resume failing falls to session/load and drops the replayed transcript", async () => {
     const r = await runTurn({ resume: "stub-old-2", scenario: "no-resume" });
     expect(r.code).toBe(0);
     expect(r.methods.slice(0, 3)).toEqual(["initialize", "session/resume", "session/load"]);
@@ -229,7 +240,7 @@ describe("session continuity", () => {
     expect(text(r.chunks, "assistant").join("")).toContain("Hello from the stub");
   });
 
-  test("resume and load both failing starts fresh with a status line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resume and load both failing starts fresh with a status line", async () => {
     const r = await runTurn({ resume: "gone", scenario: "no-load" });
     expect(r.code).toBe(0);
     expect(r.methods.slice(0, 4)).toEqual(["initialize", "session/resume", "session/load", "session/new"]);
@@ -238,15 +249,15 @@ describe("session continuity", () => {
   });
 });
 
-describe("a mode agy does not offer fails closed", () => {
-  test("a mode agy doesn't list refuses before the prompt", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a mode agy does not offer fails closed", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a mode agy doesn't list refuses before the prompt", async () => {
     const r = await runTurn({ scenario: "modes=default,plan", acpMode: "accept-edits" });
     expect(r.code).toBe(1);
     expect(r.methods).not.toContain("session/prompt");
     expect(r.methods).not.toContain("session/set_mode");
   });
 
-  test("Auto on a session that doesn't list it ends with the fix-it line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Auto on a session that doesn't list it ends with the fix-it line", async () => {
     const r = await runTurn({ scenario: "modes=default,plan", mode: "auto", acpMode: "auto" });
     expect(r.code).toBe(1);
     expect(r.methods).not.toContain("session/prompt");
@@ -255,7 +266,7 @@ describe("a mode agy does not offer fails closed", () => {
     expect(text(r.chunks, "stderr")).toContain(line);
   });
 
-  test("a set_mode error refuses before the prompt", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a set_mode error refuses before the prompt", async () => {
     const r = await runTurn({ scenario: "set-mode-fail" });
     expect(r.code).toBe(1);
     expect(r.methods).toContain("session/set_mode");
@@ -263,7 +274,7 @@ describe("a mode agy does not offer fails closed", () => {
     expect(r.methods).not.toContain("session/set_model");
   });
 
-  test("askAll and plan map to the agy mode ids", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("askAll and plan map to the agy mode ids", async () => {
     const a = await runTurn({ mode: "askAll", acpMode: "default" });
     expect(a.log.calls().find((c) => c.method === "session/set_mode")!.params.modeId).toBe("default");
     const b = await runTurn({ mode: "plan", acpMode: "plan" });
@@ -271,13 +282,13 @@ describe("a mode agy does not offer fails closed", () => {
   });
 });
 
-describe("model rules", () => {
-  test("a suffixed id the session offers is set as is", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("model rules", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a suffixed id the session offers is set as is", async () => {
     const r = await runTurn({ modelId: "gemini-4-neon-low", effort: "low" });
     expect(r.log.calls().find((c) => c.method === "session/set_model")!.params.modelId).toBe("gemini-4-neon-low");
   });
 
-  test("only the base id offered: set the base, then the thought-level option when present", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only the base id offered: set the base, then the thought-level option when present", async () => {
     const r = await runTurn({ scenario: "base-models" });
     expect(r.code).toBe(0);
     expect(r.log.calls().find((c) => c.method === "session/set_model")!.params.modelId).toBe("gemini-4-neon");
@@ -290,7 +301,7 @@ describe("model rules", () => {
     ]);
   });
 
-  test("the stub offers every entry of a `models=` list, and a flag after it still applies", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the stub offers every entry of a `models=` list, and a flag after it still applies", async () => {
     const r = await runTurn({ scenario: "models=gemini-3.1-pro-high,gemini-4-neon-high,set-model-fail" });
     expect(r.code).toBe(1);
     // The second entry was offered (so it was requested), and the flag was read.
@@ -298,7 +309,7 @@ describe("model rules", () => {
     expect(text(r.chunks, "stderr").join("\n")).toContain("Antigravity refused the model");
   });
 
-  test("models offered only through configOptions are set through set_config_option", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("models offered only through configOptions are set through set_config_option", async () => {
     const r = await runTurn({ scenario: "config-models,models=gemini-4-neon-high,gemini-3.1-pro-high" });
     expect(r.code).toBe(0);
     expect(r.methods).not.toContain("session/set_model");
@@ -308,20 +319,20 @@ describe("model rules", () => {
     });
   });
 
-  test("a model the session doesn't offer refuses with a fix-it line before the prompt", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a model the session doesn't offer refuses with a fix-it line before the prompt", async () => {
     const r = await runTurn({ scenario: "models=gemini-3.1-pro-high" });
     expect(r.code).toBe(1);
     expect(r.methods).not.toContain("session/prompt");
     expect(text(r.chunks, "stderr").join("\n")).toMatch(/doesn't offer the model "gemini-4-neon-high"/);
   });
 
-  test("a missing model list: the model is still requested, and an accepted request runs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing model list: the model is still requested, and an accepted request runs", async () => {
     const r = await runTurn({ scenario: "no-models" });
     expect(r.code).toBe(0);
     expect(r.methods).toContain("session/prompt");
   });
 
-  test("a model refusal with no model list to check against fails the run with a fix-it line (never a silent default)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a model refusal with no model list to check against fails the run with a fix-it line (never a silent default)", async () => {
     const r = await runTurn({ scenario: "no-models,set-model-fail" });
     expect(r.code).toBe(1);
     expect(r.methods).not.toContain("session/prompt");
@@ -329,7 +340,7 @@ describe("model rules", () => {
     expect(text(r.chunks, "status").join("\n")).not.toMatch(/using its default/);
   });
 
-  test("an API-key harness runs a non-Gemini model the session offers", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an API-key harness runs a non-Gemini model the session offers", async () => {
     const r = await runTurn({
       cls: "api-key",
       mode: "ask",
@@ -342,8 +353,8 @@ describe("model rules", () => {
   });
 });
 
-describe("event mapping", () => {
-  test("deltas and whole chunks both give one assistant row; thinking is separate; ids are antigravity:acp:<n>", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("event mapping", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("deltas and whole chunks both give one assistant row; thinking is separate; ids are antigravity:acp:<n>", async () => {
     for (const scenario of ["", "deltas"]) {
       const r = await runTurn({ scenario });
       const a = r.chunks.filter((c) => c.stream === "assistant");
@@ -356,7 +367,7 @@ describe("event mapping", () => {
     }
   });
 
-  test("tool_call + updates → one tool_use (rewritten in place) and one tool_result", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("tool_call + updates → one tool_use (rewritten in place) and one tool_result", async () => {
     const r = await runTurn({ prompt: "__stub_tool__" });
     const uses = r.chunks.filter((c) => c.stream === "tool_use");
     expect(uses.length).toBeGreaterThanOrEqual(1);
@@ -368,7 +379,7 @@ describe("event mapping", () => {
     expect(results[0]!.uuid).toBe("tool_call:tc-1:completed");
   });
 
-  test("a plan update becomes a synthetic TodoWrite tool_use", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a plan update becomes a synthetic TodoWrite tool_use", async () => {
     const r = await runTurn({ prompt: "__stub_plan__" });
     const todo = r.chunks.filter((c) => c.stream === "tool_use").map((c) => JSON.parse(c.data)).find((d) => d.name === "TodoWrite");
     expect(todo.input.todos).toEqual([
@@ -377,7 +388,7 @@ describe("event mapping", () => {
     ]);
   });
 
-  test("usage_update becomes one context-chip row (`used: 0` draws none); unknown updates produce nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("usage_update becomes one context-chip row (`used: 0` draws none); unknown updates produce nothing", async () => {
     const r = await runTurn({ prompt: "__stub_noise__" });
     expect(r.chunks.map((c) => c.stream).sort()).toEqual(["assistant", "status", "thinking"]);
     const row = r.chunks.find((c) => c.stream === "status")!;
@@ -388,7 +399,7 @@ describe("event mapping", () => {
     expect(r.chunks.filter((c) => c.stream === "assistant")).toHaveLength(1);
   });
 
-  test("the stub's handoff, split mid-token across chunks, lands as one assistant row naming the next step", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the stub's handoff, split mid-token across chunks, lands as one assistant row naming the next step", async () => {
     const r = await runTurn({ prompt: "goal __stub_handoff__[Other]\nstep __stub_handoff__[Review the change]" });
     expect(r.code).toBe(0);
     // The stub really did split it: no single chunk holds the tag or the name.
@@ -406,7 +417,7 @@ describe("event mapping", () => {
     expect(parsed.handoff.status).toBe("done");
   });
 
-  test("the stub's handoff without a name has a null next", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the stub's handoff without a name has a null next", async () => {
     for (const prompt of ["__stub_handoff__", "__stub_handoff__[]"]) {
       const r = await runTurn({ prompt });
       const parsed = parseHandoff(text(r.chunks, "assistant"), { codeAware: true });
@@ -414,7 +425,7 @@ describe("event mapping", () => {
     }
   });
 
-  test("any other agent→client request is answered -32601", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("any other agent→client request is answered -32601", async () => {
     // Elicitation too, when no question handler is wired.
     const asked = await runTurn({ prompt: "__stub_elicit__" });
     expect(asked.code).toBe(0);
@@ -425,7 +436,7 @@ describe("event mapping", () => {
     expect(reply.error.code).toBe(-32601);
   });
 
-  test("an update agy sends after the turn settled belongs to no turn and is never mapped", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an update agy sends after the turn settled belongs to no turn and is never mapped", async () => {
     const r = launch({ scenario: "late-update" });
     expect(await r.agent.done).toBe(0);
     const settledAt = r.chunks.length;
@@ -438,8 +449,8 @@ describe("event mapping", () => {
   });
 });
 
-describe("stop reasons and Stop", () => {
-  test("cancelled, refusal and max_tokens fail the run with a message", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("stop reasons and Stop", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cancelled, refusal and max_tokens fail the run with a message", async () => {
     for (const stop of ["cancelled", "refusal", "max_tokens"]) {
       const r = await runTurn({ scenario: `stop=${stop}` });
       expect(r.code).toBe(1);
@@ -447,7 +458,7 @@ describe("stop reasons and Stop", () => {
     }
   });
 
-  test("Stop sends session/cancel and the child is reaped", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop sends session/cancel and the child is reaped", async () => {
     const r = launch({ prompt: "__stub_hang__" });
     await waitFor(() => r.log.calls().some((c) => c.method === "session/prompt"));
     r.agent.kill();
@@ -455,7 +466,7 @@ describe("stop reasons and Stop", () => {
     await waitFor(() => r.log.calls().some((c) => c.method === "session/cancel"));
   });
 
-  test("Stop on a child that ignores session/cancel still settles, then terminates it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop on a child that ignores session/cancel still settles, then terminates it", async () => {
     const r = launch({ prompt: "__stub_hang__", scenario: "ignore-cancel" });
     await waitFor(() => r.log.calls().some((c) => c.method === "session/prompt"));
     r.agent.kill();
@@ -464,7 +475,7 @@ describe("stop reasons and Stop", () => {
   });
 });
 
-describe("permission cards", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("permission cards", () => {
   async function pendingCard(taskId: string) {
     return await waitFor(() => interactions.listPendingForTask(taskId).find((r) => r.kind === "fx_permission"));
   }
@@ -496,7 +507,7 @@ describe("permission cards", () => {
     };
   }
 
-  test("a request becomes an Antigravity card; Allow continues the turn with the offered option id", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a request becomes an Antigravity card; Allow continues the turn with the offered option id", async () => {
     const timers = spyDriverTimers();
     let r: ReturnType<typeof launch>;
     let card: Awaited<ReturnType<typeof pendingCard>>;
@@ -519,7 +530,7 @@ describe("permission cards", () => {
     expect(JSON.parse(r.chunks.filter((c) => c.stream === "tool_result").pop()!.data).isError).toBe(false);
   });
 
-  test("Deny answers with the reject option and the tool is skipped", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Deny answers with the reject option and the tool is skipped", async () => {
     const r = launch({ prompt: "__stub_permission__" });
     const card = await pendingCard(r.taskId);
     interactions.answerFxPermission(card.id, { optionId: "reject_once" });
@@ -529,7 +540,7 @@ describe("permission cards", () => {
     expect(JSON.parse(r.chunks.filter((c) => c.stream === "tool_result").pop()!.data).isError).toBe(true);
   });
 
-  test("Stop with a card open cancels the card and sends session/cancel", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop with a card open cancels the card and sends session/cancel", async () => {
     const r = launch({ prompt: "__stub_permission__" });
     const card = await pendingCard(r.taskId);
     r.agent.kill();
@@ -538,7 +549,7 @@ describe("permission cards", () => {
     await waitFor(() => r.log.calls().some((c) => c.method === "session/cancel"));
   });
 
-  test("a card that can't be registered is answered cancelled, never allowed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a card that can't be registered is answered cancelled, never allowed", async () => {
     const prev = interactions.setBroadcaster(() => {
       throw new Error("no listener");
     });
@@ -551,7 +562,7 @@ describe("permission cards", () => {
     }
   });
 
-  test("there is no timer or auto-allow in the permission path", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("there is no timer or auto-allow in the permission path", () => {
     const src = readFileSync(path.resolve(import.meta.dir, "antigravity-acp.ts"), "utf8");
     const start = src.indexOf("async function handlePermission");
     const end = src.indexOf("function handleRequest");
@@ -580,13 +591,13 @@ function answering(reply: ElicitationReply) {
   return { asked, onQuestion };
 }
 
-describe("elicitation (question forms)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("elicitation (question forms)", () => {
   const yesNo = [
     { value: "true", label: "Yes" },
     { value: "false", label: "No" },
   ];
 
-  test("an enum, a boolean and a string become three fields; an accept is replied with its content", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an enum, a boolean and a string become three fields; an accept is replied with its content", async () => {
     const content = { color: "blue", tests: true, name: "x" };
     const q = answering({ action: "accept", content });
     const r = await runTurn({ prompt: "__stub_elicit_mixed__", extra: { onQuestion: q.onQuestion } });
@@ -615,7 +626,7 @@ describe("elicitation (question forms)", () => {
     expect(text(r.chunks, "assistant").join("")).toContain('"color":"blue"');
   });
 
-  test("agy's shape: oneOf / items.anyOf give the options, and each `<q>_other` folds into its question", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("agy's shape: oneOf / items.anyOf give the options, and each `<q>_other` folds into its question", async () => {
     const q = answering({ action: "accept", content: { q1: ["1"], q2: "1" } });
     const r = await runTurn({ prompt: "__stub_elicit_multi__", extra: { onQuestion: q.onQuestion } });
     expect(r.code).toBe(0);
@@ -648,7 +659,7 @@ describe("elicitation (question forms)", () => {
     expect(elicitReply(r)!.result).toEqual({ action: "accept", content: { q1: ["1"], q2: "1" } });
   });
 
-  test("a dismissed card replies cancel and a refusal replies decline; the turn goes on either way", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a dismissed card replies cancel and a refusal replies decline; the turn goes on either way", async () => {
     for (const action of ["cancel", "decline"] as const) {
       const r = await runTurn({ prompt: "__stub_elicit__", extra: { onQuestion: answering({ action }).onQuestion } });
       expect(r.code).toBe(0);
@@ -656,7 +667,7 @@ describe("elicitation (question forms)", () => {
     }
   });
 
-  test("a form that can't be shown is declined with a status line, and no card is asked for", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a form that can't be shown is declined with a status line, and no card is asked for", async () => {
     const q = answering({ action: "cancel" });
     const r = await runTurn({ prompt: "__stub_elicit_nested__", extra: { onQuestion: q.onQuestion } });
     expect(r.code).toBe(0);
@@ -667,7 +678,7 @@ describe("elicitation (question forms)", () => {
     );
   });
 
-  test("a message over the cap declines the form with a status line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a message over the cap declines the form with a status line", async () => {
     const q = answering({ action: "cancel" });
     const r = await runTurn({ prompt: "__stub_elicit_long_message__", extra: { onQuestion: q.onQuestion } });
     expect(r.code).toBe(0);
@@ -678,7 +689,7 @@ describe("elicitation (question forms)", () => {
     );
   });
 
-  test("each part of a form is shown at its cap and refused one past it", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("each part of a form is shown at its cap and refused one past it", () => {
     const s = (n: number) => "x".repeat(n);
     const shown = (properties: Record<string, unknown>) =>
       acp.__testing.elicitationFields({ type: "object", properties }) !== null;
@@ -699,7 +710,7 @@ describe("elicitation (question forms)", () => {
     }
   });
 
-  test("a handler that throws or rejects cancels the question with a status line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a handler that throws or rejects cancels the question with a status line", async () => {
     const handlers: Array<NonNullable<Launch["onQuestion"]>> = [
       () => {
         throw new Error("no card");
@@ -726,7 +737,7 @@ describe("elicitation (question forms)", () => {
   }
   const openCards = (taskId: string) => interactions.listPendingForTask(taskId).filter((c) => c.kind === "ask_questions");
 
-  test("a card answered through the registry reaches agy as an accept", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a card answered through the registry reaches agy as an accept", async () => {
     let taskId = "";
     const h = cardHandler(() => taskId);
     const r = launch({ prompt: "__stub_elicit__", extra: { onQuestion: h.onQuestion } });
@@ -737,7 +748,7 @@ describe("elicitation (question forms)", () => {
     expect(elicitReply(r)!.result).toEqual({ action: "accept", content: { q1: "2" } });
   });
 
-  test("Stop while a card waits replies cancel, clears the card and ends the turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop while a card waits replies cancel, clears the card and ends the turn", async () => {
     let taskId = "";
     const h = cardHandler(() => taskId);
     const r = launch({ prompt: "__stub_elicit__", extra: { onQuestion: h.onQuestion } });
@@ -754,7 +765,7 @@ describe("elicitation (question forms)", () => {
     expect(methods).toContain("session/cancel");
   });
 
-  test("a turn that fails while a card waits replies cancel even if the handler never settles", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a turn that fails while a card waits replies cancel even if the handler never settles", async () => {
     // The second prompt is acknowledged and then errors: the turn fails with
     // the question still open, without any Stop.
     const r = launch({
@@ -770,7 +781,7 @@ describe("elicitation (question forms)", () => {
     expect(elicitReply(r)!.result).toEqual({ action: "cancel" });
   });
 
-  test("which schemas map to a form, and which don't", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("which schemas map to a form, and which don't", () => {
     const fields = acp.__testing.elicitationFields;
     const choice = { type: "string", oneOf: [{ const: "1", title: "A", description: "first" }] };
     const form = (properties: Record<string, unknown>) => fields({ type: "object", properties });
@@ -809,7 +820,7 @@ describe("elicitation (question forms)", () => {
   });
 });
 
-describe("steering", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("steering", () => {
   const prompts = (r: { log: ReturnType<typeof stubLog> }) =>
     r.log.calls().filter((c) => c.method === "session/prompt").map((c) => c.params.prompt[0].text as string);
 
@@ -832,7 +843,7 @@ describe("steering", () => {
     return { ...r, dropped, order };
   }
 
-  test("a follow-up mid-turn is acknowledged, and the turn ends once with both outputs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up mid-turn is acknowledged, and the turn ends once with both outputs", async () => {
     const r = await steerable();
     expect(await r.agent.steer("stop counting")).toBe(true);
     expect(await r.agent.done).toBe(0);
@@ -843,7 +854,7 @@ describe("steering", () => {
     for (const m of r.log.calls().map((c) => c.method)) expect(acp.ALLOWED_OUTGOING_METHODS.has(m)).toBe(true);
   });
 
-  test("two follow-ups: each is acknowledged and the last reply ends the turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("two follow-ups: each is acknowledged and the last reply ends the turn", async () => {
     const r = await steerable({ prompt: "__stub_steerable__[2]" });
     const first = r.agent.steer("one");
     const second = r.agent.steer("two");
@@ -854,7 +865,7 @@ describe("steering", () => {
     expect(r.dropped).toEqual([]);
   });
 
-  test("nothing is sent for a steer with no turn to steer, an empty text or an oversized one", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("nothing is sent for a steer with no turn to steer, an empty text or an oversized one", async () => {
     const early = launch({ prompt: "__stub_hang__" });
     expect(await early.agent.steer("too early")).toBe(false);
     await waitFor(() => early.log.calls().some((c) => c.method === "session/prompt"));
@@ -870,7 +881,7 @@ describe("steering", () => {
     expect(prompts(done)).toEqual(["hello"]);
   });
 
-  test("a refused steer resolves false and the turn completes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a refused steer resolves false and the turn completes", async () => {
     const r = await steerable({ scenario: "steer-error" });
     expect(await r.agent.steer("no")).toBe(false);
     expect(await r.agent.done).toBe(0);
@@ -879,7 +890,7 @@ describe("steering", () => {
     expect(r.log.calls().map((c) => c.method)).not.toContain("session/cancel");
   });
 
-  test("an ignored steer: the turn's own reply still ends it, and the line comes back before `done`", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an ignored steer: the turn's own reply still ends it, and the line comes back before `done`", async () => {
     const r = await steerable({ scenario: "steer-ignore" });
     void r.agent.steer("hello?").then((ok) => r.order.push(`steer:${ok}`));
     expect(await r.agent.done).toBe(0);
@@ -892,7 +903,7 @@ describe("steering", () => {
     expect(methods.indexOf("session/cancel")).toBeGreaterThan(methods.lastIndexOf("session/prompt"));
   });
 
-  test("a late acknowledgement is still one: the turn runs on and the line isn't handed back", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a late acknowledgement is still one: the turn runs on and the line isn't handed back", async () => {
     const r = await steerable({ scenario: "steer-late-ack" });
     // Any deadline the driver arms for this steer runs out long before agy answers.
     const realSetTimeout = globalThis.setTimeout;
@@ -909,7 +920,7 @@ describe("steering", () => {
     expect(r.dropped).toEqual([]);
   });
 
-  test("an acknowledged steer lost with the child is reported dropped, before `done` resolves", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an acknowledged steer lost with the child is reported dropped, before `done` resolves", async () => {
     const r = await steerable({ scenario: "steer-exit" });
     expect(await r.agent.steer("lost")).toBe(true);
     await r.agent.done;
@@ -917,7 +928,7 @@ describe("steering", () => {
     expect(r.order).toEqual(["dropped", "done"]);
   });
 
-  test("an error on an acknowledged steer fails the turn and reports it dropped", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an error on an acknowledged steer fails the turn and reports it dropped", async () => {
     const r = await steerable({ scenario: "steer-late-error" });
     expect(await r.agent.steer("lost")).toBe(true);
     expect(await r.agent.done).toBe(1);
@@ -925,7 +936,7 @@ describe("steering", () => {
     expect(r.dropped).toEqual([["lost"]]);
   });
 
-  test("Stop after an acknowledged steer reports it dropped", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop after an acknowledged steer reports it dropped", async () => {
     const r = await steerable({ prompt: "__stub_hang__" });
     expect(await r.agent.steer("then stop")).toBe(true);
     r.agent.kill();
@@ -933,7 +944,7 @@ describe("steering", () => {
     expect(r.dropped).toEqual([["then stop"]]);
   });
 
-  test("a Stop that crosses the acknowledgement counts the steer as taken", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop that crosses the acknowledgement counts the steer as taken", async () => {
     const r = await steerable({ prompt: "__stub_hang__", scenario: "steer-ack-at-cancel" });
     const pending = r.agent.steer("crossing");
     void pending.then((ok) => r.order.push(`steer:${ok}`));
@@ -944,7 +955,7 @@ describe("steering", () => {
     expect(r.dropped).toEqual([["crossing"]]);
   });
 
-  test("Stop with a steer still pending resolves it false before `done`, and doesn't report it twice", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop with a steer still pending resolves it false before `done`, and doesn't report it twice", async () => {
     const r = await steerable({ prompt: "__stub_hang__", scenario: "steer-ignore" });
     const pending = r.agent.steer("pending");
     void pending.then((ok) => r.order.push(`steer:${ok}`));
@@ -956,8 +967,8 @@ describe("steering", () => {
   });
 });
 
-describe("tier", () => {
-  test("the session's tier name is reported once, on a new and on a resumed session", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("tier", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the session's tier name is reported once, on a new and on a resumed session", async () => {
     for (const resume of [undefined, "stub-old-tier"]) {
       const tiers: string[] = [];
       const r = await runTurn({
@@ -970,7 +981,7 @@ describe("tier", () => {
     }
   });
 
-  test("a session with no tier reports nothing, and a throwing handler doesn't fail the turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a session with no tier reports nothing, and a throwing handler doesn't fail the turn", async () => {
     const tiers: string[] = [];
     expect((await runTurn({ extra: { onTier: (t) => tiers.push(t) } })).code).toBe(0);
     expect(tiers).toEqual([]);
@@ -986,13 +997,13 @@ describe("tier", () => {
   });
 });
 
-describe("the default model isn't offered", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the default model isn't offered", () => {
   const MODELS = "models=gemini-4-hydrogen-high,gemini-3.1-pro-high,current=gemini-3.1-pro-high";
   const line = (current: string) =>
     `Antigravity doesn't offer the default model "gemini-4-neon-high" on this account; running the session's current model "${current}".`;
   const modelCalls = (methods: string[]) => methods.filter((m) => m === "session/set_model" || m === "session/set_config_option");
 
-  test("with no stored model the session's current model runs, with a status line; the tier changes nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with no stored model the session's current model runs, with a status line; the tier changes nothing", async () => {
     for (const scenario of [MODELS, `${MODELS},tier=free`]) {
       const r = await runTurn({ scenario, extra: { modelIsDefault: true } });
       expect(r.code).toBe(0);
@@ -1002,14 +1013,14 @@ describe("the default model isn't offered", () => {
     }
   });
 
-  test("a model offered only through configOptions falls back to its current value", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a model offered only through configOptions falls back to its current value", async () => {
     const r = await runTurn({ scenario: "config-models,models=gemini-3.1-pro-high", extra: { modelIsDefault: true } });
     expect(r.code).toBe(0);
     expect(modelCalls(r.methods)).toEqual([]);
     expect(text(r.chunks, "status")).toContain(line("gemini-3.1-pro-high"));
   });
 
-  test("with no model list, a refused default falls back to the named current model", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with no model list, a refused default falls back to the named current model", async () => {
     const r = await runTurn({
       scenario: "no-models,current=gemini-3.1-pro-high,set-model-fail",
       extra: { modelIsDefault: true },
@@ -1019,7 +1030,7 @@ describe("the default model isn't offered", () => {
     expect(text(r.chunks, "status")).toContain(line("gemini-3.1-pro-high"));
   });
 
-  test("a picked model, or a session naming no current model, still fails closed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a picked model, or a session naming no current model, still fails closed", async () => {
     const rows = [
       { scenario: MODELS, modelIsDefault: false },
       { scenario: "models=gemini-3.1-pro-high,no-current", modelIsDefault: true },
@@ -1034,14 +1045,14 @@ describe("the default model isn't offered", () => {
     }
   });
 
-  test("an offered default is set as usual, with no line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an offered default is set as usual, with no line", async () => {
     const r = await runTurn({ extra: { modelIsDefault: true } });
     expect(r.methods).toContain("session/set_model");
     expect(text(r.chunks, "status")).toEqual([]);
   });
 });
 
-describe("agy's own subagents", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("agy's own subagents", () => {
   /** Subagent events, interleaved with the chunk streams in arrival order. */
   function track() {
     const events: SubagentEvent[] = [];
@@ -1062,7 +1073,7 @@ describe("agy's own subagents", () => {
     prompt: "Read note.txt and return its contents.",
   };
 
-  test("a launch starts one; its `completed` update only acknowledges it, and the turn's end finishes it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a launch starts one; its `completed` update only acknowledges it, and the turn's end finishes it", async () => {
     for (const o of [{ prompt: "__stub_subagent__" }, { scenario: "subagent" }]) {
       const t = track();
       const r = launch({ ...o, extra: t.extra });
@@ -1075,7 +1086,7 @@ describe("agy's own subagents", () => {
     }
   });
 
-  test("a failed launch finishes at once, once", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed launch finishes at once, once", async () => {
     const t = track();
     const r = await runTurn({ prompt: "__stub_subagent_fail__", extra: t.extra });
     expect(r.code).toBe(0);
@@ -1083,7 +1094,7 @@ describe("agy's own subagents", () => {
     expect(t.timeline.indexOf("finished")).toBeLessThan(t.timeline.indexOf("assistant"));
   });
 
-  test("a stopped turn finishes it as failed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stopped turn finishes it as failed", async () => {
     const t = track();
     const r = launch({ prompt: "__stub_subagent__ __stub_steerable__", extra: t.extra });
     await waitFor(() => t.events.length === 1);
@@ -1092,7 +1103,7 @@ describe("agy's own subagents", () => {
     expect(t.events[1]).toEqual({ phase: "finished", toolCallId: "tc-sub", status: "failed" });
   });
 
-  test("a long title and prompt are cut, never through a surrogate pair", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a long title and prompt are cut, never through a surrogate pair", async () => {
     const t = track();
     await runTurn({ prompt: "__stub_subagent_long__", extra: t.extra });
     expect(t.events[0]).toEqual({
@@ -1103,14 +1114,14 @@ describe("agy's own subagents", () => {
     });
   });
 
-  test("an ordinary tool call is not a subagent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an ordinary tool call is not a subagent", async () => {
     const t = track();
     await runTurn({ prompt: "__stub_tool__", extra: t.extra });
     expect(t.events).toEqual([]);
   });
 });
 
-describe("a turn that ends silently after a rejection", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a turn that ends silently after a rejection", () => {
   const LINE = "A permission was rejected, and Antigravity ended the turn without a reply.";
   async function answered(prompt: string, optionId: string) {
     const r = launch({ prompt });
@@ -1120,33 +1131,33 @@ describe("a turn that ends silently after a rejection", () => {
     return text(r.chunks, "status");
   }
 
-  test("says so; not after an allow, and not when the agent replied", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("says so; not after an allow, and not when the agent replied", async () => {
     expect(await answered("__stub_silent_reject__", "reject_once")).toEqual([LINE]);
     expect(await answered("__stub_silent_reject__", "allow_once")).toEqual([]);
     expect(await answered("__stub_permission__", "reject_once")).toEqual([]);
   });
 });
 
-describe("method allowlist", () => {
-  test("a full turn sends only allowlisted methods, none about tier, quota or usage", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("method allowlist", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a full turn sends only allowlisted methods, none about tier, quota or usage", async () => {
     const r = await runTurn({ prompt: "__stub_tool__ __stub_plan__ __stub_noise__" });
     const sent = r.methods.filter((m) => !m.startsWith("client-reply:"));
     for (const m of sent) expect(acp.ALLOWED_OUTGOING_METHODS.has(m)).toBe(true);
     for (const m of sent) expect(m).not.toMatch(/tier|quota|usage/i);
   });
 
-  test("the allowlist itself has no such method", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the allowlist itself has no such method", () => {
     for (const m of acp.ALLOWED_OUTGOING_METHODS) expect(m).not.toMatch(/tier|quota|usage/i);
   });
 
-  test("the driver never spells a Google-internal flag outside the denylist import", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the driver never spells a Google-internal flag outside the denylist import", () => {
     const src = readFileSync(path.resolve(import.meta.dir, "antigravity-acp.ts"), "utf8");
     for (const flag of AGY_INTERNAL_FLAGS) expect(src).not.toContain(flag);
   });
 });
 
-describe("version helpers", () => {
-  test("versionBelow / parseSemver", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("version helpers", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("versionBelow / parseSemver", () => {
     expect(acp.versionBelow("1.5.14", "1.5.15")).toBe(true);
     expect(acp.versionBelow("1.5.15", "1.5.15")).toBe(false);
     expect(acp.versionBelow("v1.6.0", "1.5.15")).toBe(false);
@@ -1157,7 +1168,7 @@ describe("version helpers", () => {
   });
 });
 
-describe("dropAntigravitySession and sweepAntigravityLogs (C9)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("dropAntigravitySession and sweepAntigravityLogs (C9)", () => {
   let tmuxLog = "";
   let prevBin: string | undefined;
   beforeEach(() => {
@@ -1173,7 +1184,7 @@ describe("dropAntigravitySession and sweepAntigravityLogs (C9)", () => {
     else process.env.AGETOR_TMUX_BIN = prevBin;
   });
 
-  test("it kills a live child and the task's own tmux session by name", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("it kills a live child and the task's own tmux session by name", async () => {
     const r = launch({ prompt: "__stub_hang__" });
     await waitFor(() => r.log.calls().some((c) => c.method === "session/prompt"));
     await acp.dropAntigravitySession(r.taskId);
@@ -1183,12 +1194,12 @@ describe("dropAntigravitySession and sweepAntigravityLogs (C9)", () => {
     expect(line).toContain(`=agetor-${r.taskId.slice(0, 12)}`);
   });
 
-  test("with no live child it still kills the leftover tmux session of the task id", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with no live child it still kills the leftover tmux session of the task id", async () => {
     await acp.dropAntigravitySession("task-leftover-1");
     expect(readFileSync(tmuxLog, "utf8")).toContain("=agetor-task-leftove");
   });
 
-  test("the sweep removes the logs directory, and removes a symlink as a link", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the sweep removes the logs directory, and removes a symlink as a link", async () => {
     const { dataDir } = await import("./db-path.ts");
     const dir = path.join(dataDir, "antigravity-logs");
     mkdirSync(dir, { recursive: true });
@@ -1208,8 +1219,8 @@ describe("dropAntigravitySession and sweepAntigravityLogs (C9)", () => {
   });
 });
 
-describe("fake driver", () => {
-  test("the permission marker registers a card through the same path and blocks; allow and deny differ", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("fake driver", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the permission marker registers a card through the same path and blocks; allow and deny differ", async () => {
     const run = async (optionId: string) => {
       const chunks: Chunk[] = [];
       const taskId = `fake-${seq++}`;
@@ -1230,7 +1241,7 @@ describe("fake driver", () => {
     expect(await run("reject_once")).toContain("denied");
   });
 
-  test("Stop cancels the fake card", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop cancels the fake card", async () => {
     const taskId = `fake-${seq++}`;
     const agent = acp.spawnFakeAntigravity({ taskId, runId: "r", prompt: "x", mode: "ask", onChunk: () => {} });
     agent.kill();
@@ -1242,8 +1253,8 @@ describe("fake driver", () => {
 // Antigravity delegates with a `<delegate>` block, never over MCP (plan PC2):
 // even an `agy` that advertises HTTP MCP is handed no server, on any of the
 // three ways a session opens.
-describe("pipeline MCP: the driver hands agy no server", () => {
-  test("session/new, session/resume and session/load carry an empty mcpServers, with HTTP MCP advertised", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline MCP: the driver hands agy no server", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("session/new, session/resume and session/load carry an empty mcpServers, with HTTP MCP advertised", async () => {
     const opened = async (o: TurnOpts, method: string) => {
       const r = await runTurn({ ...o, scenario: ["mcp-http", o.scenario].filter(Boolean).join(",") });
       expect(r.code).toBe(0);
@@ -1259,13 +1270,13 @@ describe("pipeline MCP: the driver hands agy no server", () => {
 // Every variant, from the harness row to the child: `spawnAgent` builds the
 // command (`buildCommand`) and hands it to this driver, which talks to the
 // stub. Each of the five modes, and an unset one, on each sign-in class.
-describe("every mode on every sign-in class reaches agy", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("every mode on every sign-in class reaches agy", () => {
   // Logs the argv `agy` is started with, then runs the stub.
   const argvWrapper = path.join(work, "agy-argv");
   writeFileSync(argvWrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> "$AGY_ARGV_LOG"\nexec "${process.execPath}" "${STUB}" "$@"\n`);
   chmodSync(argvWrapper, 0o755);
 
-  test("spawnAgent: set_mode, the skip flag and authenticate follow the mode and the class; an unset mode takes the class default", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent: set_mode, the skip flag and authenticate follow the mode and the class; an unset mode takes the class default", async () => {
     const savedDriver = process.env.AGETOR_ANTIGRAVITY_DRIVER;
     delete process.env.AGETOR_ANTIGRAVITY_DRIVER;
     try {

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Switch to the next account (docs/plans/harness-stacks-fix-round.md D12) and
 // the boot-resume of an interrupted swap (finding 2), driven through the fake
 // Claude driver. Minimal verification of the orchestrator side; the
@@ -36,7 +41,7 @@ let history: typeof import("./harness-swap-history.ts");
 let restore: () => void;
 let seq = 0;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   db = await import("./db.ts");
   restore = (await import("./test-harness-state.ts")).snapshotHarnessState();
   orch = await import("./orchestrator.ts");
@@ -45,7 +50,7 @@ beforeAll(async () => {
   history = await import("./harness-swap-history.ts");
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   failover.stopAllAutoRetryTimers();
   orch.__resetLaunchFreezeForTest();
   restore();
@@ -112,8 +117,8 @@ async function waitFor(fn: () => boolean | Promise<boolean>, ms = 8000): Promise
 
 const events = async (stackId: string) => (await history.harnessSwapEvents.page(stackId, { limit: 50 })).events;
 
-describe("switchTaskAccountNow", () => {
-  test("a lone account is refused up front", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("switchTaskAccountNow", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a lone account is refused up front", async () => {
     const a = alias("lone");
     const task = makeTask(a, "work");
     let refusal: unknown = null;
@@ -126,7 +131,7 @@ describe("switchTaskAccountNow", () => {
     expect((refusal as InstanceType<typeof orch.SwitchAccountRefusedError>).body.code).toBe("not-in-stack");
   });
 
-  test("an idle task moves now: one history row, no cooldown, not tried", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an idle task moves now: one history row, no cooldown, not tried", async () => {
     const a = alias("idle-a");
     const b = alias("idle-b");
     const stack = await stacks.harnessStacks.create({ label: "idle", kind: "claude-code", members: [a, b] });
@@ -162,7 +167,7 @@ describe("switchTaskAccountNow", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a live run schedules (idempotent) and cancel clears it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a live run schedules (idempotent) and cancel clears it", async () => {
     const a = alias("live-a");
     const b = alias("live-b");
     const stack = await stacks.harnessStacks.create({ label: "live", kind: "claude-code", members: [a, b] });
@@ -185,7 +190,7 @@ describe("switchTaskAccountNow", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a scheduled switch is performed when the turn succeeds, before the next turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a scheduled switch is performed when the turn succeeds, before the next turn", async () => {
     const a = alias("sched-a");
     const b = alias("sched-b");
     const stack = await stacks.harnessStacks.create({ label: "sched", kind: "claude-code", members: [a, b] });
@@ -210,7 +215,7 @@ describe("switchTaskAccountNow", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a Stop drops the scheduled switch", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop drops the scheduled switch", async () => {
     const a = alias("stop-a");
     const b = alias("stop-b");
     const stack = await stacks.harnessStacks.create({ label: "stop", kind: "claude-code", members: [a, b] });
@@ -232,7 +237,7 @@ describe("switchTaskAccountNow", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a provider limit consumes the request: failover moves once, no second move", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a provider limit consumes the request: failover moves once, no second move", async () => {
     const a = alias("lim-a");
     const b = alias("lim-b");
     const c = alias("lim-c");
@@ -258,7 +263,7 @@ describe("switchTaskAccountNow", () => {
   }, 20_000);
 });
 
-describe("refusals during a swap, retry or launch freeze (review S1, S3)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("refusals during a swap, retry or launch freeze (review S1, S3)", () => {
   async function refusalCode(taskId: string): Promise<string | null> {
     try {
       await orch.switchTaskAccountNow(taskId);
@@ -268,7 +273,7 @@ describe("refusals during a swap, retry or launch freeze (review S1, S3)", () =>
     }
   }
 
-  test("an in-flight retry or a limit swap refuses 409 busy and schedules nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an in-flight retry or a limit swap refuses 409 busy and schedules nothing", async () => {
     const a = alias("busy-a");
     const b = alias("busy-b");
     const stack = await stacks.harnessStacks.create({ label: "busy", kind: "claude-code", members: [a, b] });
@@ -294,7 +299,7 @@ describe("refusals during a swap, retry or launch freeze (review S1, S3)", () =>
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a launch freeze refuses an idle switch with launches-frozen and blocks the claim", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a launch freeze refuses an idle switch with launches-frozen and blocks the claim", async () => {
     const a = alias("frozen-a");
     const b = alias("frozen-b");
     const stack = await stacks.harnessStacks.create({ label: "frozen", kind: "claude-code", members: [a, b] });
@@ -312,7 +317,7 @@ describe("refusals during a swap, retry or launch freeze (review S1, S3)", () =>
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a run that registers after the route's running check makes the claim refuse (review S3)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a run that registers after the route's running check makes the claim refuse (review S3)", async () => {
     const a = alias("live-a");
     const b = alias("live-b");
     const stack = await stacks.harnessStacks.create({ label: "live", kind: "claude-code", members: [a, b] });
@@ -329,7 +334,7 @@ describe("refusals during a swap, retry or launch freeze (review S1, S3)", () =>
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("an archived task is refused with code archived", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an archived task is refused with code archived", async () => {
     const a = alias("arch-a");
     const b = alias("arch-b");
     const stack = await stacks.harnessStacks.create({ label: "arch", kind: "claude-code", members: [a, b] });
@@ -339,8 +344,8 @@ describe("refusals during a swap, retry or launch freeze (review S1, S3)", () =>
   });
 });
 
-describe("boot", () => {
-  test("a scheduled switch whose turn ended during downtime is performed", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a scheduled switch whose turn ended during downtime is performed", async () => {
     const a = alias("boot-a");
     const b = alias("boot-b");
     const stack = await stacks.harnessStacks.create({ label: "boot", kind: "claude-code", members: [a, b] });
@@ -357,7 +362,7 @@ describe("boot", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a crash mid-swap resumes at boot: the limited run is failed, not orphaned", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a crash mid-swap resumes at boot: the limited run is failed, not orphaned", async () => {
     const a = alias("resume-a");
     const b = alias("resume-b");
     const stack = await stacks.harnessStacks.create({ label: "resume", kind: "claude-code", members: [a, b] });
@@ -389,8 +394,8 @@ describe("boot", () => {
   }, 20_000);
 });
 
-describe("clean retry follow-ups", () => {
-  test("a cancelled clean retry stashes the follow-ups after the original prompt, once", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("clean retry follow-ups", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a cancelled clean retry stashes the follow-ups after the original prompt, once", async () => {
     const a = alias("clean-a");
     const b = alias("clean-b");
     const stack = await stacks.harnessStacks.create({ label: "clean", kind: "claude-code", members: [a, b] });
@@ -430,8 +435,8 @@ describe("clean retry follow-ups", () => {
   }, 20_000);
 });
 
-describe("wave 3 review fixes", () => {
-  test("M2: a throw while resuming an interrupted swap at boot blocks the card instead of leaving it running", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("wave 3 review fixes", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("M2: a throw while resuming an interrupted swap at boot blocks the card instead of leaving it running", async () => {
     const a = alias("m2-a");
     const b = alias("m2-b");
     const stack = await stacks.harnessStacks.create({ label: "m2", kind: "claude-code", members: [a, b] });
@@ -460,7 +465,7 @@ describe("wave 3 review fixes", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("S1: a Stop during an account switch copy does not leak into the next limit swap", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S1: a Stop during an account switch copy does not leak into the next limit swap", async () => {
     const a = alias("s1-a");
     const b = alias("s1-b");
     const stack = await stacks.harnessStacks.create({ label: "s1", kind: "claude-code", members: [a, b] });
@@ -488,7 +493,7 @@ describe("wave 3 review fixes", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("S4: a scheduled switch waits for background agents, then applies; Stop drops it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S4: a scheduled switch waits for background agents, then applies; Stop drops it", async () => {
     const { settleSubagentById } = await import("./claude-subagents.ts");
     const a = alias("s4-a");
     const b = alias("s4-b");
@@ -522,7 +527,7 @@ describe("wave 3 review fixes", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("S5: a message arriving during a switch-now move is held and delivered, not refused", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S5: a message arriving during a switch-now move is held and delivered, not refused", async () => {
     const a = alias("s5-a");
     const b = alias("s5-b");
     const stack = await stacks.harnessStacks.create({ label: "s5", kind: "claude-code", members: [a, b] });
@@ -550,7 +555,7 @@ describe("wave 3 review fixes", () => {
 // review decisions): the refusals and settlement paths not covered above.
 // ---------------------------------------------------------------------------
 
-describe("refusals with per-member reasons and in-memory windows (TT-D)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("refusals with per-member reasons and in-memory windows (TT-D)", () => {
   async function refusal(taskId: string): Promise<InstanceType<typeof orch.SwitchAccountRefusedError> | null> {
     try {
       await orch.switchTaskAccountNow(taskId);
@@ -560,7 +565,7 @@ describe("refusals with per-member reasons and in-memory windows (TT-D)", () => 
     }
   }
 
-  test("no-usable-member: every other account is unusable, and the reasons name them", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no-usable-member: every other account is unusable, and the reasons name them", async () => {
     const a = alias("nu-a");
     const b = alias("nu-b");
     const stack = await stacks.harnessStacks.create({ label: "nu", kind: "claude-code", members: [a, b] });
@@ -582,7 +587,7 @@ describe("refusals with per-member reasons and in-memory windows (TT-D)", () => 
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("busy while the limit settlement's swap window is open, and nothing is scheduled", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("busy while the limit settlement's swap window is open, and nothing is scheduled", async () => {
     const a = alias("busyw-a");
     const b = alias("busyw-b");
     const stack = await stacks.harnessStacks.create({ label: "busyw", kind: "claude-code", members: [a, b] });
@@ -610,7 +615,7 @@ describe("refusals with per-member reasons and in-memory windows (TT-D)", () => 
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("busy while the boot swap claim is held", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("busy while the boot swap claim is held", async () => {
     const a = alias("busyb-a");
     const b = alias("busyb-b");
     const stack = await stacks.harnessStacks.create({ label: "busyb", kind: "claude-code", members: [a, b] });
@@ -641,8 +646,8 @@ describe("refusals with per-member reasons and in-memory windows (TT-D)", () => 
   }, 20_000);
 });
 
-describe("a scheduled switch is performed when the turn FAILS (TT-D)", () => {
-  test("a turn that ends failed moves the task to the next account, as a `scheduled` row", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a scheduled switch is performed when the turn FAILS (TT-D)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a turn that ends failed moves the task to the next account, as a `scheduled` row", async () => {
     const a = alias("fail-a");
     const b = alias("fail-b");
     const stack = await stacks.harnessStacks.create({ label: "fail", kind: "claude-code", members: [a, b] });
@@ -676,7 +681,7 @@ describe("a scheduled switch is performed when the turn FAILS (TT-D)", () => {
 // left waiting after its turn ended (S7), the boot `manual` label.
 // ---------------------------------------------------------------------------
 
-describe("an account removed from its stack (S6)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("an account removed from its stack (S6)", () => {
   async function orphanedTask(prefix: string, extra: Partial<Task> = {}) {
     const a = alias(`${prefix}-a`);
     const b = alias(`${prefix}-b`);
@@ -695,7 +700,7 @@ describe("an account removed from its stack (S6)", () => {
     return { a, b, c, stack, task, prior };
   }
 
-  test("a switch is refused not-in-stack instead of a silent fresh start", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a switch is refused not-in-stack instead of a silent fresh start", async () => {
     const { a, stack, task } = await orphanedTask("s6");
     let refusal: unknown = null;
     try {
@@ -712,7 +717,7 @@ describe("an account removed from its stack (S6)", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a scheduled switch is dropped with a status line, not applied", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a scheduled switch is dropped with a status line, not applied", async () => {
     const { a, stack, task, prior } = await orphanedTask("s6sched");
     db.tasks.setHarnessState(task.id, {
       ...db.tasks.get(task.id)!.harnessState!, scheduledSwitch: { requestedAt: Date.now() },
@@ -727,10 +732,10 @@ describe("an account removed from its stack (S6)", () => {
   });
 });
 
-describe("a scheduled switch left waiting after its turn ended (S7)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a scheduled switch left waiting after its turn ended (S7)", () => {
   const statusOf = (runId: string) => db.runs.events(runId).filter((e) => e.stream === "status").map((e) => e.data);
 
-  test("a FAILED turn whose background agents were still running switches once they finish", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a FAILED turn whose background agents were still running switches once they finish", async () => {
     const { settleSubagentById } = await import("./claude-subagents.ts");
     const a = alias("s7bg-a");
     const b = alias("s7bg-b");
@@ -790,7 +795,7 @@ describe("a scheduled switch left waiting after its turn ended (S7)", () => {
     return { a, b, stack, task, runId };
   }
 
-  test("the start holding the task at the turn end ends without a run: the switch is applied then", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the start holding the task at the turn end ends without a run: the switch is applied then", async () => {
     const { b, stack, task } = await turnEndsUnderClaim("s7claim");
     await orch.releaseTaskAccountSwitch(task.id);
     await waitFor(async () => db.tasks.get(task.id)?.agent === b && !await orch.isTaskRunLive(task.id));
@@ -802,7 +807,7 @@ describe("a scheduled switch left waiting after its turn ended (S7)", () => {
     await stacks.harnessStacks.delete(stack.id);
   }, 20_000);
 
-  test("a start holding the task that fails before minting a run applies it; a Stop on that start drops it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a start holding the task that fails before minting a run applies it; a Stop on that start drops it", async () => {
     for (const stop of [false, true]) {
       const { a, b, stack, task, runId } = await turnEndsUnderClaim(stop ? "s7stop" : "s7pre");
       // Hand the task from the stand-in claim to a real start, in the same
@@ -838,8 +843,8 @@ describe("a scheduled switch left waiting after its turn ended (S7)", () => {
   }, 40_000);
 });
 
-describe("boot completion of an interrupted switch-now (label)", () => {
-  test("an idle `manual` switch-now finished at boot keeps the switch-now label; a plain manual switch does not", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("boot completion of an interrupted switch-now (label)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an idle `manual` switch-now finished at boot keeps the switch-now label; a plain manual switch does not", async () => {
     for (const switchNow of ["manual", undefined] as const) {
       const a = alias(`bootlbl-${switchNow ?? "plain"}-a`);
       const b = alias(`bootlbl-${switchNow ?? "plain"}-b`);
@@ -870,8 +875,8 @@ describe("boot completion of an interrupted switch-now (label)", () => {
   });
 });
 
-describe("a limit settlement that throws before consuming a scheduled switch (S7)", () => {
-  test("drops the request with a status line instead of leaving it for a later turn", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a limit settlement that throws before consuming a scheduled switch (S7)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("drops the request with a status line instead of leaving it for a later turn", async () => {
     const a = alias("s7throw-a");
     const b = alias("s7throw-b");
     const stack = await stacks.harnessStacks.create({ label: "s7throw", kind: "claude-code", members: [a, b] });
@@ -904,8 +909,8 @@ describe("a limit settlement that throws before consuming a scheduled switch (S7
   }, 20_000);
 });
 
-describe("a background agent settling inside the turn-end pump (S7 race)", () => {
-  test("the turn-end path applies the scheduled switch, not the subagent release edge", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a background agent settling inside the turn-end pump (S7 race)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the turn-end path applies the scheduled switch, not the subagent release edge", async () => {
     const { settleSubagentById } = await import("./claude-subagents.ts");
     const a = alias("s7pump-a");
     const b = alias("s7pump-b");
@@ -949,8 +954,8 @@ describe("a background agent settling inside the turn-end pump (S7 race)", () =>
   }, 20_000);
 });
 
-describe("a FAILED turn's background agents hold a scheduled switch at boot (M2, Q1)", () => {
-  test("boot leaves the request alone until the agent finishes, then its release edge applies it", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a FAILED turn's background agents hold a scheduled switch at boot (M2, Q1)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot leaves the request alone until the agent finishes, then its release edge applies it", async () => {
     const { settleSubagentById } = await import("./claude-subagents.ts");
     const a = alias("m2boot-a");
     const b = alias("m2boot-b");
@@ -996,7 +1001,7 @@ describe("a FAILED turn's background agents hold a scheduled switch at boot (M2,
   }, 20_000);
 });
 
-describe("a scheduled switch survives until its move succeeds (S5)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a scheduled switch survives until its move succeeds (S5)", () => {
   const statusOf = (runId: string) => db.runs.events(runId).filter((e) => e.stream === "status").map((e) => e.data);
 
   async function scheduledIdleTask(prefix: string) {
@@ -1013,7 +1018,7 @@ describe("a scheduled switch survives until its move succeeds (S5)", () => {
     return { a, b, stack, task, runId };
   }
 
-  test("a move that throws after writing its intent drops the request WITH the failure line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a move that throws after writing its intent drops the request WITH the failure line", async () => {
     const { a, stack, task, runId } = await scheduledIdleTask("s5throw");
     const prev = orch.__setScheduledSwitchHooksForTest({
       afterIntent: (id) => {
@@ -1033,7 +1038,7 @@ describe("a scheduled switch survives until its move succeeds (S5)", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a crash right after the intent is written boots into a retry of the scheduled switch, not 'run the task to switch'", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a crash right after the intent is written boots into a retry of the scheduled switch, not 'run the task to switch'", async () => {
     const { a, b, stack, task, runId } = await scheduledIdleTask("s5crash");
     // What a crash right after the intent write leaves on disk.
     let leftOnDisk: Task["harnessState"] | null = null;
@@ -1070,7 +1075,7 @@ describe("a scheduled switch survives until its move succeeds (S5)", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a boot completion of a row that already moved consumes the request, even when the copy fails: no second switch", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a boot completion of a row that already moved consumes the request, even when the copy fails: no second switch", async () => {
     for (const copyFails of [false, true]) {
       const tag = copyFails ? "s5fail" : "s5done";
       const a = alias(`${tag}-a`);
@@ -1104,8 +1109,8 @@ describe("a scheduled switch survives until its move succeeds (S5)", () => {
   });
 });
 
-describe("waiting-switch settle edges (N1, N6)", () => {
-  test("N1: a throw settling the switch on a claim release is logged, not left as an uncaught microtask error", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("waiting-switch settle edges (N1, N6)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("N1: a throw settling the switch on a claim release is logged, not left as an uncaught microtask error", async () => {
     const a = alias("n1-a");
     const b = alias("n1-b");
     const stack = await stacks.harnessStacks.create({ label: "n1", kind: "claude-code", members: [a, b] });
@@ -1139,7 +1144,7 @@ describe("waiting-switch settle edges (N1, N6)", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("N6: background agents finishing during the follow-up drain: the settle's end applies the switch", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("N6: background agents finishing during the follow-up drain: the settle's end applies the switch", async () => {
     const { settleSubagentById } = await import("./claude-subagents.ts");
     const a = alias("n6-a");
     const b = alias("n6-b");
@@ -1182,7 +1187,7 @@ describe("waiting-switch settle edges (N1, N6)", () => {
   }, 20_000);
 });
 
-describe("a FAILED turn's background agents are stopped and respected like a held task's (Q1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a FAILED turn's background agents are stopped and respected like a held task's (Q1)", () => {
   const statusOf = (runId: string) => db.runs.events(runId).filter((e) => e.stream === "status").map((e) => e.data);
 
   /** A stacked task whose last turn failed (card `blocked`) while one
@@ -1211,7 +1216,7 @@ describe("a FAILED turn's background agents are stopped and respected like a hel
     return { a, b, stack, task, runId, subagentId, agentRunning };
   }
 
-  test("Stop (cancelRun) interrupts the agents and drops a waiting scheduled switch; the card and run stay as the failure left them", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop (cancelRun) interrupts the agents and drops a waiting scheduled switch; the card and run stay as the failure left them", async () => {
     const { a, stack, task, runId, agentRunning } = await failedWithAgent("q1stop", { scheduled: true });
     expect(await orch.cancelRun(runId)).toBe(true);
     expect(agentRunning()).toBe(false);
@@ -1228,7 +1233,7 @@ describe("a FAILED turn's background agents are stopped and respected like a hel
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("Stop also cancels an armed all-exhausted retry the failed turn left", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop also cancels an armed all-exhausted retry the failed turn left", async () => {
     const { stack, task, runId, agentRunning } = await failedWithAgent("q1stopretry", { exhaustedAt: Date.now() + 600_000 });
     expect(await orch.hasPendingHarnessRetry(task.id)).toBe(true);
     expect(await orch.cancelRun(runId)).toBe(true);
@@ -1237,7 +1242,7 @@ describe("a FAILED turn's background agents are stopped and respected like a hel
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("archive with stopRun interrupts the agents", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("archive with stopRun interrupts the agents", async () => {
     const { stack, task, agentRunning } = await failedWithAgent("q1archive");
     const result = await orch.archiveTask(task.id, { force: true, stopRun: true });
     expect(result).not.toHaveProperty("error");
@@ -1245,7 +1250,7 @@ describe("a FAILED turn's background agents are stopped and respected like a hel
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("the claude death watch keeps probing the REPL while they run", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the claude death watch keeps probing the REPL while they run", async () => {
     const { setHeldSessionProbe } = await import("./claude-tmux.ts");
     const { stack, task, subagentId } = await failedWithAgent("q1probe");
     const probe = setHeldSessionProbe(null);
@@ -1256,7 +1261,7 @@ describe("a FAILED turn's background agents are stopped and respected like a hel
     await stacks.harnessStacks.delete(stack.id);
   });
 
-  test("a due all-exhausted retry is deferred instead of starting a turn that could drop the REPL", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a due all-exhausted retry is deferred instead of starting a turn that could drop the REPL", async () => {
     const { a, stack, task, subagentId } = await failedWithAgent("q1retry", { exhaustedAt: Date.now() });
     try {
       // The timer fires only for the persisted schedule it was armed for.
@@ -1273,7 +1278,7 @@ describe("a FAILED turn's background agents are stopped and respected like a hel
     }
   });
 
-  test("a manual prepare does not move the task off an unusable account while they run", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a manual prepare does not move the task off an unusable account while they run", async () => {
     const { a, stack, task } = await failedWithAgent("q1prepare");
     // The current account is disabled: without the agents a manual prepare
     // would move the task to the backup.
@@ -1289,7 +1294,7 @@ describe("a FAILED turn's background agents are stopped and respected like a hel
   });
 });
 
-describe("only a held card or a FAILED blocked one is held by its background agents (A1)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("only a held card or a FAILED blocked one is held by its background agents (A1)", () => {
   /** A stacked task on `a` whose last run ended with `status` on a `column`
    *  card while one agent row (a background shell, a persistent monitor) is
    *  still `running`. */
@@ -1330,7 +1335,7 @@ describe("only a held card or a FAILED blocked one is held by its background age
     ["blocked", "cancelled"],
   ] as const;
 
-  test("Switch to next account moves a card whose turn was stopped (or that moved on) instead of refusing it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Switch to next account moves a card whose turn was stopped (or that moved on) instead of refusing it", async () => {
     for (const [column, status] of NOT_HELD) {
       const { b, task, done } = await cardWithAgent(`a1now-${column}-${status}`, column, status);
       try {
@@ -1344,7 +1349,7 @@ describe("only a held card or a FAILED blocked one is held by its background age
     }
   }, 30_000);
 
-  test("a scheduled switch on a stopped card is applied when a claim on it is released", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a scheduled switch on a stopped card is applied when a claim on it is released", async () => {
     const { b, stack, task, done } = await cardWithAgent("a1claim", "ready", "cancelled", { scheduled: true });
     try {
       expect(await orch.claimTaskForAccountSwitch(task.id)).toBe(true);
@@ -1359,7 +1364,7 @@ describe("only a held card or a FAILED blocked one is held by its background age
     }
   }, 20_000);
 
-  test("boot applies a scheduled switch of a stopped card instead of waiting for its agent rows", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("boot applies a scheduled switch of a stopped card instead of waiting for its agent rows", async () => {
     const { b, stack, task, done } = await cardWithAgent("a1boot", "review", "succeeded", { scheduled: true });
     try {
       await orch.reconcilePendingHarnessSwaps();
@@ -1372,7 +1377,7 @@ describe("only a held card or a FAILED blocked one is held by its background age
     }
   }, 20_000);
 
-  test("a FAILED turn on a blocked card still holds, and the death watch probes it; a stopped card is not probed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a FAILED turn on a blocked card still holds, and the death watch probes it; a stopped card is not probed", async () => {
     const { setHeldSessionProbe } = await import("./claude-tmux.ts");
     const probe = setHeldSessionProbe(null);
     setHeldSessionProbe(probe);
@@ -1394,7 +1399,7 @@ describe("only a held card or a FAILED blocked one is held by its background age
     }
   });
 
-  test("the held-session probe is one worker call per tick and returns no Task row (review S4)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the held-session probe is one worker call per tick and returns no Task row (review S4)", async () => {
     const { setHeldSessionProbe } = await import("./claude-tmux.ts");
     const probe = setHeldSessionProbe(null);
     setHeldSessionProbe(probe);
@@ -1432,8 +1437,8 @@ describe("only a held card or a FAILED blocked one is held by its background age
   });
 });
 
-describe("a restart before a switch-now move started keeps a carried scheduled request (A4)", () => {
-  test("a manual switch-now intent carrying a scheduled request says it stays scheduled, and boot applies it", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a restart before a switch-now move started keeps a carried scheduled request (A4)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a manual switch-now intent carrying a scheduled request says it stays scheduled, and boot applies it", async () => {
     const a = alias("a4-a");
     const b = alias("a4-b");
     const stack = await stacks.harnessStacks.create({ label: "a4", kind: "claude-code", members: [a, b] });

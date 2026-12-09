@@ -79,7 +79,10 @@ afterAll(async () => {
   else process.env.AGETOR_TMUX_BIN = savedTmuxBin;
 });
 
-test.skipIf(!HAVE_TMUX)(
+// psmux implements resize-pane but not tmux's resize-window/set-window-option
+// chained form, which this test uses to reproduce the stuck pin. The unit
+// tests still cover the exact tmux argv healWindowSize emits on Windows.
+test.skipIf(!HAVE_TMUX || process.platform === "win32")(
   "healWindowSize resets a real session stuck at window-size manual back to latest",
   async () => {
     await import("./db.ts");

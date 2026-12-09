@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -82,7 +87,7 @@ let prevClaudeBinEnv: string | undefined;
 let unsubscribe: (() => void) | null = null;
 const events: AppEvent[] = [];
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ harnesses } = await import("./db.ts"));
   const { subscribeAppEvents } = await import("./quit-guard.ts");
   scheduler = await import("./model-discovery.ts");
@@ -117,7 +122,7 @@ beforeAll(async () => {
   unsubscribe = subscribeAppEvents((e) => events.push(e));
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   unsubscribe?.();
   // `bun test` shares one process: leave no catalog or settle hook behind.
   scheduler?.__testing.resetForTests();
@@ -163,7 +168,7 @@ async function pollUntil(check: () => Promise<boolean>, deadlineMs: number): Pro
   }
 }
 
-test(
+test.skipIf(AGETOR_WINDOWS_SKIP)(
   "trigger chain: GET /harnesses status transition -> debounced scheduler refresh -> " +
     "agent_models_changed broadcast -> GET /agent-models/harnesses reflects the new fx catalog",
   async () => {
@@ -250,7 +255,7 @@ test(
   },
 );
 
-test("GET and POST /agent-models carry an opencode key alongside every other kind", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GET and POST /agent-models carry an opencode key alongside every other kind", async () => {
   const kinds = ["claude-code", "codex", "cursor", "gemini", "antigravity", "fx", "opencode", "copilot"];
   const getRes = await authedFetch("/agent-models");
   expect(getRes.status).toBe(200);

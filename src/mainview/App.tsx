@@ -3094,8 +3094,12 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
                       visually centered over the viewport regardless of how far
                       the board is scrolled horizontally. */}
                   {onboardingVisibility.showChecklist && tasks.length === 0 && (
-                    <div className="pointer-events-none absolute inset-x-0 top-6 z-10 flex justify-center px-4">
-                      <div className="pointer-events-auto">
+                    <div className="pointer-events-none absolute inset-x-0 top-6 bottom-6 z-10 flex justify-center px-4">
+                      {/* A short window (or the full harness/login guidance)
+                          must scroll inside the card, never push the board past
+                          the viewport. `max-h-full` resolves against the
+                          fixed top/bottom wrapper. */}
+                      <div className="pointer-events-auto max-h-full overflow-y-auto overscroll-contain">
                         <OnboardingChecklist
                           steps={onboardingSteps}
                           statuses={agents}

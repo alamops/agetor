@@ -81,8 +81,79 @@ export function writeFakeCodexCatalog(file: string, models: FakeCodexModel[]): v
  * The JSON payloads are baked into the script as single-quoted shell strings,
  * so a model id/label must not contain a single quote.
  */
+/** Windows counterpart: a Node-compatible stdin/stdout JSON-RPC server with a
+ *  `.cmd` shim. `coreSpawn` resolves the shim to its JS target (see
+ *  windows-command.ts), so the test exercises the same discovery path without
+ *  a POSIX shell. */
+function plantWindowsFakeCodexAppServer(opts: FakeCodexAppServerOptions, dir: string): string {
+  const pages = opts.pages.length > 0 ? opts.pages : [[]];
+  const pageBodies = pages.map((models, i) => {
+    const last = i === pages.length - 1;
+    return { data: models.map(toWire), nextCursor: last ? null : `cursor-${i + 1}` };
+  });
+  const script = `// fake codex app-server (test stub) — see src/bun/test-codex-app-server.ts
+const pages = ${JSON.stringify(pageBodies)};
+const catalogFile = ${JSON.stringify(opts.catalogFile ?? null)};
+const version = ${JSON.stringify(opts.version ?? null)};
+const failList = ${JSON.stringify(opts.error === true)};
+if (version !== null && process.argv[2] === "--version") {
+  process.stdout.write(version + "\\n");
+  process.exit(0);
+}
+if (process.argv[2] !== "app-server") {
+  process.stderr.write("fake codex: unsupported args: " + process.argv.slice(2).join(" ") + "\\n");
+  process.exit(2);
+}
+const fs = require("node:fs");
+let page = 0;
+let buf = "";
+function answer(line) {
+  const m = /"id":(\\d+)/.exec(line);
+  if (!m) return;
+  const id = Number(m[1]);
+  if (line.includes('"method":"initialize"')) {
+    process.stdout.write(JSON.stringify({ id, result: { userAgent: "fake-codex" } }) + "\\n");
+    return;
+  }
+  if (!line.includes('"method":"model/list"')) return;
+  page += 1;
+  if (failList) {
+    process.stdout.write(JSON.stringify({ id, error: { code: -32600, message: "fake: model/list failed" } }) + "\\n");
+    return;
+  }
+  let result;
+  if (catalogFile !== null) {
+    try { result = JSON.parse(fs.readFileSync(catalogFile, "utf8")); }
+    catch { result = { data: [], nextCursor: null }; }
+  } else {
+    result = pages[Math.min(page - 1, pages.length - 1)];
+  }
+  process.stdout.write(JSON.stringify({ id, result }) + "\\n");
+}
+process.stdin.setEncoding("utf8");
+process.stdin.on("data", (chunk) => {
+  buf += chunk;
+  for (let nl = buf.indexOf("\\n"); nl >= 0; nl = buf.indexOf("\\n")) {
+    const line = buf.slice(0, nl);
+    buf = buf.slice(nl + 1);
+    answer(line);
+  }
+});
+process.stdin.resume();
+`;
+  const js = path.join(dir, "codex-app-server.js");
+  writeFileSync(js, script);
+  const shim = path.join(dir, "codex.cmd");
+  writeFileSync(
+    shim,
+    `@echo off\r\n"${process.execPath}" "%~dp0codex-app-server.js" %*\r\n`,
+  );
+  return shim;
+}
+
 export function plantFakeCodexAppServer(opts: FakeCodexAppServerOptions): string {
   const dir = opts.dir ?? mkdtempSync(path.join(tmpdir(), "agetor-fake-codex-appserver-"));
+  if (process.platform === "win32") return plantWindowsFakeCodexAppServer(opts, dir);
   const pages = opts.pages.length > 0 ? opts.pages : [[]];
   const pageJson = pages.map((models, i) => {
     const last = i === pages.length - 1;

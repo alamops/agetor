@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -25,7 +30,7 @@ function freshDir(): string {
   return d;
 }
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(root);
 });
 
@@ -47,13 +52,13 @@ function sample(over: Partial<LoginDaemonState> = {}): LoginDaemonState {
 
 /** A pid that is certain to be dead: a child that already exited. */
 let deadPid = 0;
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   const r = Bun.spawnSync(["/usr/bin/true"]);
   deadPid = r.pid;
 });
 
-describe("state file", () => {
-  test("round-trips, with and without lastExit", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("state file", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("round-trips, with and without lastExit", () => {
     const dir = freshDir();
     const a = sample({ lastExit: "bundle-changed" });
     writeLoginDaemonState(a, dir);
@@ -66,7 +71,7 @@ describe("state file", () => {
     expect(back && "lastExit" in back).toBe(false);
   });
 
-  test("accepts every state and lastExit value", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("accepts every state and lastExit value", () => {
     const dir = freshDir();
     for (const state of ["parked", "waiting", "running", "stopped"] as const) {
       for (const lastExit of ["stop", "sigterm", "bundle-changed", "crash"] as const) {
@@ -77,7 +82,7 @@ describe("state file", () => {
     }
   });
 
-  test("is written at mode 0600, even over an existing looser file", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is written at mode 0600, even over an existing looser file", () => {
     const dir = freshDir();
     const file = path.join(dir, "login-daemon.json");
     writeLoginDaemonState(sample(), dir);
@@ -87,7 +92,7 @@ describe("state file", () => {
     expect(mode(file)).toBe(0o600);
   });
 
-  test("is atomic: no tmp sibling is left behind after writes", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is atomic: no tmp sibling is left behind after writes", () => {
     const dir = freshDir();
     for (let i = 0; i < 5; i++) writeLoginDaemonState(sample({ updatedAt: i + 1 }), dir);
     requestSupervisorStop(dir);
@@ -100,7 +105,7 @@ describe("state file", () => {
     ]);
   });
 
-  test("a failed write cleans up its tmp file and leaves the old file untouched", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed write cleans up its tmp file and leaves the old file untouched", () => {
     const dir = freshDir();
     // Make the target a directory so the final rename fails.
     mkdirSync(path.join(dir, "login-daemon.json"));
@@ -108,17 +113,17 @@ describe("state file", () => {
     expect(readdirSync(dir).filter((f) => f.includes(".tmp"))).toEqual([]);
   });
 
-  test("creates a missing data dir", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("creates a missing data dir", () => {
     const dir = path.join(freshDir(), "nested", "deeper");
     writeLoginDaemonState(sample(), dir);
     expect(readLoginDaemonState(dir)?.pid).toBe(process.pid);
   });
 
-  test("a missing file reads as null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing file reads as null", () => {
     expect(readLoginDaemonState(freshDir())).toBeNull();
   });
 
-  test("corrupt and mis-shaped files read as null, never throw", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("corrupt and mis-shaped files read as null, never throw", () => {
     const dir = freshDir();
     const file = path.join(dir, "login-daemon.json");
     const bad: unknown[] = [
@@ -147,7 +152,7 @@ describe("state file", () => {
     }
   });
 
-  test("defaults to AGETOR_DATA_DIR at call time", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("defaults to AGETOR_DATA_DIR at call time", () => {
     const dir = freshDir();
     const prev = process.env.AGETOR_DATA_DIR;
     try {
@@ -162,28 +167,28 @@ describe("state file", () => {
   });
 });
 
-describe("liveSupervisor", () => {
-  test("a record whose pid is alive is the live supervisor", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("liveSupervisor", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a record whose pid is alive is the live supervisor", () => {
     const dir = freshDir();
     const s = sample({ state: "parked", corePid: null });
     writeLoginDaemonState(s, dir);
     expect(liveSupervisor(dir)).toEqual(s);
   });
 
-  test("a stale pid (process gone) reads as null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stale pid (process gone) reads as null", () => {
     const dir = freshDir();
     writeLoginDaemonState(sample({ pid: deadPid }), dir);
     expect(readLoginDaemonState(dir)?.pid).toBe(deadPid); // the record itself is still readable
     expect(liveSupervisor(dir)).toBeNull();
   });
 
-  test("a recorded clean stop reads as null even with a live pid", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a recorded clean stop reads as null even with a live pid", () => {
     const dir = freshDir();
     writeLoginDaemonState(sample({ state: "stopped", corePid: null, lastExit: "stop" }), dir);
     expect(liveSupervisor(dir)).toBeNull();
   });
 
-  test("missing or corrupt file reads as null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("missing or corrupt file reads as null", () => {
     const dir = freshDir();
     expect(liveSupervisor(dir)).toBeNull();
     writeFileSync(path.join(dir, "login-daemon.json"), "garbage");
@@ -191,8 +196,8 @@ describe("liveSupervisor", () => {
   });
 });
 
-describe("stop request (control file)", () => {
-  test("is written 0600, consumed once, and the file is removed", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("stop request (control file)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("is written 0600, consumed once, and the file is removed", () => {
     const dir = freshDir();
     const file = path.join(dir, "login-daemon-control.json");
     requestSupervisorStop(dir);
@@ -202,14 +207,14 @@ describe("stop request (control file)", () => {
     expect(takeSupervisorStop(dir)).toBe(false);
   });
 
-  test("a request is stamped with requestedAt", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a request is stamped with requestedAt", () => {
     const dir = freshDir();
     requestSupervisorStop(dir, 1234);
     const raw = JSON.parse(readFileSync(path.join(dir, "login-daemon-control.json"), "utf8"));
     expect(raw).toEqual({ action: "stop", requestedAt: 1234 });
   });
 
-  test("a stale request (no supervisor was running to read it) is ignored and removed", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stale request (no supervisor was running to read it) is ignored and removed", () => {
     const dir = freshDir();
     const now = 10_000_000;
     requestSupervisorStop(dir, now - SUPERVISOR_STOP_MAX_AGE_MS - 1);
@@ -220,7 +225,7 @@ describe("stop request (control file)", () => {
     expect(takeSupervisorStop(dir, { now })).toBe(true);
   });
 
-  test("a request written before the supervisor started cannot stop it", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a request written before the supervisor started cannot stop it", () => {
     const dir = freshDir();
     const now = 10_000_000;
     requestSupervisorStop(dir, now - 5_000);
@@ -231,7 +236,7 @@ describe("stop request (control file)", () => {
     expect(takeSupervisorStop(dir, { now, supervisorStartedAt: now - 1_000 })).toBe(true);
   });
 
-  test("a legacy request without requestedAt is stale and removed", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a legacy request without requestedAt is stale and removed", () => {
     const dir = freshDir();
     const file = path.join(dir, "login-daemon-control.json");
     writeFileSync(file, JSON.stringify({ action: "stop", at: Date.now() }));
@@ -241,11 +246,11 @@ describe("stop request (control file)", () => {
     expect(takeSupervisorStop(dir)).toBe(false);
   });
 
-  test("no request reads false", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no request reads false", () => {
     expect(takeSupervisorStop(freshDir())).toBe(false);
   });
 
-  test("a malformed or foreign request is not a stop, but is still removed", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a malformed or foreign request is not a stop, but is still removed", () => {
     const dir = freshDir();
     const file = path.join(dir, "login-daemon-control.json");
     for (const body of ["not json", "null", JSON.stringify({ action: "start" }), JSON.stringify({}), "[]", "\"stop\""]) {
@@ -256,8 +261,8 @@ describe("stop request (control file)", () => {
   });
 });
 
-describe("handback marker", () => {
-  test("round-trips, 0600, consumed on read", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("handback marker", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("round-trips, 0600, consumed on read", () => {
     const dir = freshDir();
     const file = path.join(dir, "login-daemon-handback.json");
     const before = Date.now();
@@ -271,7 +276,7 @@ describe("handback marker", () => {
     expect(takeHandbackMarker(120_000, dir)).toBeNull();
   });
 
-  test("a marker older than the age limit is ignored, and still removed", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a marker older than the age limit is ignored, and still removed", () => {
     const dir = freshDir();
     const file = path.join(dir, "login-daemon-handback.json");
     writeFileSync(file, JSON.stringify({ reason: "update", at: Date.now() - 200_000 }));
@@ -283,7 +288,7 @@ describe("handback marker", () => {
     expect(takeHandbackMarker(300_000, dir)?.reason).toBe("update");
   });
 
-  test("malformed markers read null and are removed", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("malformed markers read null and are removed", () => {
     const dir = freshDir();
     const file = path.join(dir, "login-daemon-handback.json");
     for (const body of [
@@ -299,33 +304,33 @@ describe("handback marker", () => {
     }
   });
 
-  test("missing marker reads null", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("missing marker reads null", () => {
     expect(takeHandbackMarker(120_000, freshDir())).toBeNull();
   });
 });
 
-describe("liveSupervisor pid-reuse guard", () => {
-  test("a fresh heartbeat on a live pid is a live supervisor", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("liveSupervisor pid-reuse guard", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a fresh heartbeat on a live pid is a live supervisor", () => {
     const dir = freshDir();
     const now = 5_000_000;
     writeLoginDaemonState(sample({ pid: process.pid, heartbeatAt: now - 1_000 }), dir);
     expect(liveSupervisor(dir, now)?.pid).toBe(process.pid);
   });
 
-  test("a live pid whose heartbeat went stale is a recycled pid, not the supervisor", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a live pid whose heartbeat went stale is a recycled pid, not the supervisor", () => {
     const dir = freshDir();
     const now = 5_000_000;
     writeLoginDaemonState(sample({ pid: process.pid, heartbeatAt: now - SUPERVISOR_STALE_MS - 1 }), dir);
     expect(liveSupervisor(dir, now)).toBeNull();
   });
 
-  test("a state file without a heartbeat is trusted on pid liveness alone", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a state file without a heartbeat is trusted on pid liveness alone", () => {
     const dir = freshDir();
     writeLoginDaemonState(sample({ pid: process.pid, updatedAt: 2 }), dir);
     expect(liveSupervisor(dir)?.pid).toBe(process.pid);
   });
 
-  test("heartbeatAt round-trips and a non-numeric one reads as a corrupt file", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("heartbeatAt round-trips and a non-numeric one reads as a corrupt file", () => {
     const dir = freshDir();
     writeLoginDaemonState(sample({ heartbeatAt: 99 }), dir);
     expect(readLoginDaemonState(dir)?.heartbeatAt).toBe(99);

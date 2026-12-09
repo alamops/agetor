@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
@@ -32,13 +37,13 @@ const scratch = mkdtempSync(path.join(tmpdir(), "caller-fs-"));
 const ORIGINAL_DISCLAIM_BIN = process.env.AGETOR_DISCLAIM_BIN;
 const ORIGINAL_SWITCH = getDisclaimSwitch();
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   if (ORIGINAL_DISCLAIM_BIN === undefined) delete process.env.AGETOR_DISCLAIM_BIN;
   else process.env.AGETOR_DISCLAIM_BIN = ORIGINAL_DISCLAIM_BIN;
   setDisclaimSwitch(ORIGINAL_SWITCH);
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   // chmod'd dirs would block the recursive rm.
   try {
     chmodSync(path.join(scratch, "locked"), 0o755);
@@ -61,7 +66,7 @@ const fx = {
   fifo: path.join(scratch, "fifo"),
 };
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   mkdirSync(fx.dir);
   writeFileSync(fx.file, "x");
   symlinkSync(fx.dir, fx.linkToDir);
@@ -76,7 +81,7 @@ beforeAll(() => {
 
 const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
 
-describe("probePaths classification", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("probePaths classification", () => {
   const cases: Array<[string, () => string, ProbeKind]> = [
     ["directory", () => fx.dir, "dir"],
     ["regular file", () => fx.file, "file"],
@@ -91,7 +96,7 @@ describe("probePaths classification", () => {
     ["empty string", () => "", "missing"],
   ];
   for (const [name, p, want] of cases) {
-    test(`${name}: cli and app agree on ${want}`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`${name}: cli and app agree on ${want}`, async () => {
       const [cli] = await probePaths([p()], "cli");
       const [app] = await probePaths([p()], "app");
       expect(cli).toBe(want);
@@ -99,17 +104,17 @@ describe("probePaths classification", () => {
     });
   }
 
-  test("returns results in input order, one per path", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns results in input order, one per path", async () => {
     const paths = [fx.file, fx.missing, fx.dir, fx.nl, fx.dangling];
     expect(await probePaths(paths, "cli")).toEqual(["file", "missing", "dir", "file", "missing"]);
     expect(await probePaths([], "cli")).toEqual([]);
   });
 
-  test("a path with a NUL byte is missing and does not break its neighbours", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a path with a NUL byte is missing and does not break its neighbours", async () => {
     expect(await probePaths([fx.dir, "bad\0path", fx.file], "cli")).toEqual(["dir", "missing", "file"]);
   });
 
-  test("a relative path starting with '-' is a path, not a stat flag", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a relative path starting with '-' is a path, not a stat flag", async () => {
     const prev = process.cwd();
     process.chdir(fx.dashDir);
     try {
@@ -120,14 +125,14 @@ describe("probePaths classification", () => {
     }
   });
 
-  test("shell metacharacters in a path are data, never executed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("shell metacharacters in a path are data, never executed", async () => {
     const marker = path.join(scratch, "pwned");
     const evil = `$(touch ${marker}); \`touch ${marker}\` ' " \\ ; | & *`;
     expect(await probePaths([evil], "cli")).toEqual(["missing"]);
     expect(existsSync(marker)).toBe(false);
   });
 
-  test.skipIf(isRoot)("a path under a chmod 000 parent is denied", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)("a path under a chmod 000 parent is denied", async () => {
     chmodSync(fx.locked, 0o000);
     try {
       const target = path.join(fx.locked, "child");
@@ -142,7 +147,7 @@ describe("probePaths classification", () => {
     }
   });
 
-  test("more than 256 paths are split across children and stay in order", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("more than 256 paths are split across children and stay in order", async () => {
     const paths: string[] = [];
     const want: ProbeKind[] = [];
     for (let i = 0; i < 600; i++) {
@@ -154,31 +159,31 @@ describe("probePaths classification", () => {
     expect(await probePaths(paths, "cli")).toEqual(want);
   });
 
-  test("unanswered paths are denied when the child times out", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("unanswered paths are denied when the child times out", async () => {
     // 1 ms cannot cover a process spawn: the child is killed before it answers.
     const got = await probePaths([fx.dir, fx.file], "cli", { timeoutMs: 1 });
     expect(got).toEqual(["denied", "denied"]);
   });
 });
 
-describe("gateCallerPath", () => {
-  test("app caller is never refused", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("gateCallerPath", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("app caller is never refused", async () => {
     expect(await gateCallerPath(fx.dir, "app", "exists")).toBeNull();
     expect(await gateCallerPath(fx.missing, "app", "nearest-ancestor")).toBeNull();
   });
 
-  test("exists: existing and missing paths pass", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("exists: existing and missing paths pass", async () => {
     expect(await gateCallerPath(fx.dir, "cli", "exists")).toBeNull();
     expect(await gateCallerPath(fx.file, "cli", "exists")).toBeNull();
     expect(await gateCallerPath(fx.missing, "cli", "exists")).toBeNull();
   });
 
-  test("nearest-ancestor: a not-yet-existing destination under an existing dir passes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("nearest-ancestor: a not-yet-existing destination under an existing dir passes", async () => {
     expect(await gateCallerPath(path.join(fx.dir, "a", "b", "c"), "cli", "nearest-ancestor")).toBeNull();
     expect(await gateCallerPath(path.join(scratch, "no", "such", "tree"), "cli", "nearest-ancestor")).toBeNull();
   });
 
-  test.skipIf(isRoot)("a denied path is refused with the pinned 403 body in both modes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP || isRoot)("a denied path is refused with the pinned 403 body in both modes", async () => {
     chmodSync(fx.locked, 0o000);
     try {
       const target = path.join(fx.locked, "child");
@@ -192,13 +197,13 @@ describe("gateCallerPath", () => {
     }
   });
 
-  test("refusal copy is the documented sentence", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("refusal copy is the documented sentence", () => {
     expect(PATH_NOT_ACCESSIBLE_MESSAGE).toBe(
       "This path isn't accessible to Agetor's CLI token (macOS protects it for other apps, or a permission prompt is waiting — answer it and try again).",
     );
   });
 
-  test("a stuck child (e.g. a pending TCC prompt) is denied at the timeout, not waited on", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stuck child (e.g. a pending TCC prompt) is denied at the timeout, not waited on", async () => {
     // A disclaim stub that sleeps stands in for a child blocked on a prompt.
     const stub = path.join(scratch, "sleepy-disclaim");
     writeFileSync(stub, '#!/bin/sh\nsleep 5\nexec "$@"\n', { mode: 0o755 });
@@ -235,7 +240,7 @@ function walkFiles(tree: ProjectTree, rels: readonly string[]): Map<string, stri
   return out;
 }
 
-describe("callerProjectTree", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("callerProjectTree", () => {
   const root = path.join(scratch, "proj");
   const longName = "L".repeat(110);
 
@@ -263,7 +268,7 @@ describe("callerProjectTree", () => {
 
   const parityRoots = PROJECT_CAPABILITY_PATHSPECS;
 
-  test("cli tree matches the live-disk tree for the capability roots", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cli tree matches the live-disk tree for the capability roots", async () => {
     const cli = await callerProjectTree(root, "cli", parityRoots, () => true);
     const disk = diskProjectTree(root);
     const cliFiles = walkFiles(cli, parityRoots);
@@ -286,7 +291,7 @@ describe("callerProjectTree", () => {
     expect(cliFiles.has("src/app.ts")).toBe(false);
   });
 
-  test("cli tree excludes .git and node_modules and AppleDouble siblings", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cli tree excludes .git and node_modules and AppleDouble siblings", async () => {
     const cli = await callerProjectTree(root, "cli", parityRoots, () => true);
     const files = [...walkFiles(cli, parityRoots).keys()];
     expect(files.some((f) => f.includes("/.git/"))).toBe(false);
@@ -294,7 +299,7 @@ describe("callerProjectTree", () => {
     expect(files.some((f) => path.basename(f).startsWith("._"))).toBe(false);
   });
 
-  test("list() shapes match the disk tree for directories that hold files", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("list() shapes match the disk tree for directories that hold files", async () => {
     const cli = await callerProjectTree(root, "cli", parityRoots, () => true);
     const disk = diskProjectTree(root);
     const norm = (t: ProjectTree, d: string) =>
@@ -308,7 +313,7 @@ describe("callerProjectTree", () => {
     }
   });
 
-  test("only files shouldRead accepts are archived", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only files shouldRead accepts are archived", async () => {
     const cli = await callerProjectTree(root, "cli", parityRoots, (rel) => rel.endsWith("SKILL.md"));
     expect(cli.read(".claude/skills/x/SKILL.md")).toContain("name: x");
     expect(cli.read(".mcp.json")).toBeNull();
@@ -316,7 +321,7 @@ describe("callerProjectTree", () => {
     expect(cli.list(".claude/skills").map((e) => e.name)).toContain("x");
   });
 
-  test("a big unrelated file under .claude/ cannot hide a capability file", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a big unrelated file under .claude/ cannot hide a capability file", async () => {
     const proj = path.join(scratch, "unrelated-big");
     mkdirSync(path.join(proj, ".claude/skills/x"), { recursive: true });
     mkdirSync(path.join(proj, ".claude/junk"), { recursive: true });
@@ -336,7 +341,7 @@ describe("callerProjectTree", () => {
     expect(warnings).toEqual([]);
   });
 
-  test("hitting the read cap logs one warning naming the root", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("hitting the read cap logs one warning naming the root", async () => {
     const proj = path.join(scratch, "cap-warn");
     mkdirSync(path.join(proj, ".claude/commands"), { recursive: true });
     const chunk = Buffer.alloc(1024 * 1024, 0x61);
@@ -353,7 +358,7 @@ describe("callerProjectTree", () => {
     expect(warnings[0]).toContain(proj);
   });
 
-  test("roots that don't exist are skipped instead of failing the archive", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("roots that don't exist are skipped instead of failing the archive", async () => {
     const cli = await callerProjectTree(root, "cli", [".codex", ".cursor", ".mcp.json", ".fx"], () => true);
     expect(cli.read(".mcp.json")).toBe('{"mcpServers":{}}');
     const none = await callerProjectTree(root, "cli", [".codex", ".nothing"], () => true);
@@ -362,7 +367,7 @@ describe("callerProjectTree", () => {
     expect(missingRoot.list("")).toEqual([]);
   });
 
-  test("a root with spaces and a leading dash path component works", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a root with spaces and a leading dash path component works", async () => {
     const odd = path.join(scratch, "-odd root with spaces");
     mkdirSync(path.join(odd, ".claude/skills/s"), { recursive: true });
     writeFileSync(path.join(odd, ".claude/skills/s/SKILL.md"), "odd");
@@ -370,12 +375,12 @@ describe("callerProjectTree", () => {
     expect(tree.read(".claude/skills/s/SKILL.md")).toBe("odd");
   });
 
-  test("app caller gets the live-disk tree (incl. what tar would exclude)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("app caller gets the live-disk tree (incl. what tar would exclude)", async () => {
     const app = await callerProjectTree(root, "app", parityRoots, () => true);
     expect(app.read(".claude/skills/x/.git/config")).toBe("[core]");
   });
 
-  test("output over the cap is cut: some files survive, the child is stopped, nothing throws", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("output over the cap is cut: some files survive, the child is stopped, nothing throws", async () => {
     const big = path.join(scratch, "bigproj");
     mkdirSync(path.join(big, ".claude/blob"), { recursive: true });
     const chunk = Buffer.alloc(1024 * 1024, 0x61);
@@ -390,7 +395,7 @@ describe("callerProjectTree", () => {
     expect(Date.now() - t0).toBeLessThan(10_000);
   });
 
-  test("a single file larger than the cap is dropped, not truncated into the tree", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a single file larger than the cap is dropped, not truncated into the tree", async () => {
     const huge = path.join(scratch, "hugeproj");
     mkdirSync(path.join(huge, ".claude"), { recursive: true });
     writeFileSync(path.join(huge, ".claude/huge.bin"), Buffer.alloc(PROJECT_TREE_TAR_MAX_BYTES + 4096, 0x62));
@@ -402,7 +407,7 @@ describe("callerProjectTree", () => {
 
 // ---- disclaim wiring -----------------------------------------------------
 
-describe.skipIf(process.platform !== "darwin")("disclaimed children", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP || process.platform !== "darwin")("disclaimed children", () => {
   function recordingStub(name: string): { stub: string; log: string } {
     const stub = path.join(scratch, name);
     const log = path.join(scratch, `${name}.log`);
@@ -413,7 +418,7 @@ describe.skipIf(process.platform !== "darwin")("disclaimed children", () => {
   }
   const lines = (log: string) => readFileSync(log, "utf8").split("\n").filter(Boolean);
 
-  test("the probe child runs through the disclaim helper, one child per 256 paths", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the probe child runs through the disclaim helper, one child per 256 paths", async () => {
     const { stub, log } = recordingStub("disclaim-probe");
     process.env.AGETOR_DISCLAIM_BIN = stub;
     setDisclaimSwitch(true);
@@ -426,7 +431,7 @@ describe.skipIf(process.platform !== "darwin")("disclaimed children", () => {
     // alone, past the 5 s default under a full-suite load.
   }, 30_000);
 
-  test("the tar child runs through the disclaim helper", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the tar child runs through the disclaim helper", async () => {
     const { stub, log } = recordingStub("disclaim-tar");
     process.env.AGETOR_DISCLAIM_BIN = stub;
     setDisclaimSwitch(true);
@@ -436,7 +441,7 @@ describe.skipIf(process.platform !== "darwin")("disclaimed children", () => {
     expect(lines(log)).toEqual(["/usr/bin/find", "/usr/bin/tar"]);
   });
 
-  test("with the switch off the child runs directly, with no helper", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with the switch off the child runs directly, with no helper", async () => {
     const { stub, log } = recordingStub("disclaim-off");
     process.env.AGETOR_DISCLAIM_BIN = stub;
     setDisclaimSwitch(false);
@@ -444,7 +449,7 @@ describe.skipIf(process.platform !== "darwin")("disclaimed children", () => {
     expect(lines(log)).toEqual([]);
   });
 
-  test("the app caller never spawns anything", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the app caller never spawns anything", async () => {
     const { stub, log } = recordingStub("disclaim-app");
     process.env.AGETOR_DISCLAIM_BIN = stub;
     setDisclaimSwitch(true);
@@ -455,7 +460,7 @@ describe.skipIf(process.platform !== "darwin")("disclaimed children", () => {
     expect(lines(log)).toEqual([]);
   });
 
-  test("the child env never carries the master API token", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the child env never carries the master API token", async () => {
     const stub = path.join(scratch, "disclaim-env");
     const out = path.join(scratch, "disclaim-env.out");
     writeFileSync(stub, `#!/bin/sh\nenv > '${out}'\nexec "$@"\n`, { mode: 0o755 });
@@ -477,21 +482,21 @@ describe.skipIf(process.platform !== "darwin")("disclaimed children", () => {
 
 // ---- runChildCapped -------------------------------------------------------
 
-describe("runChildCapped", () => {
-  test("reads a child's stdout to the end", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("runChildCapped", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reads a child's stdout to the end", async () => {
     const r = await runChildCapped(["/bin/echo", "hello"], { maxBytes: 1024, timeoutMs: 5_000 });
     expect(Buffer.from(r.bytes).toString("utf8")).toBe("hello\n");
     expect(r.truncated).toBe(false);
     expect(r.timedOut).toBe(false);
   });
 
-  test("stops at the byte cap", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("stops at the byte cap", async () => {
     const r = await runChildCapped(["/bin/sh", "-c", "yes"], { maxBytes: 4096, timeoutMs: 5_000 });
     expect(r.bytes.length).toBe(4096);
     expect(r.truncated).toBe(true);
   });
 
-  test("returns near the deadline when a grandchild keeps the pipe open", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns near the deadline when a grandchild keeps the pipe open", async () => {
     // `sh` execs into a sleep the SIGTERM ends, but the background sleep it
     // started still holds stdout: EOF never comes, so only the hard deadline
     // (timeout + kill grace) can end the read.
@@ -506,22 +511,22 @@ describe("runChildCapped", () => {
     expect(elapsed).toBeLessThan(2_000);
   });
 
-  test("returns near the deadline when the child ignores SIGTERM", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns near the deadline when the child ignores SIGTERM", async () => {
     const started = Date.now();
     const r = await runChildCapped(["/bin/sh", "-c", "trap '' TERM; /bin/sleep 3"], { maxBytes: 1024, timeoutMs: 200 });
     expect(r.timedOut).toBe(true);
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 
-  test("a spawn failure yields no bytes and never throws", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a spawn failure yields no bytes and never throws", async () => {
     const r = await runChildCapped([path.join(scratch, "no-such-binary")], { maxBytes: 1024, timeoutMs: 1_000 });
     expect(r.bytes.length).toBe(0);
   });
 });
 
-describe("completeNulNames", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("completeNulNames", () => {
   const bytes = (s: string) => new TextEncoder().encode(s);
-  test("keeps every NUL-terminated name and drops a cut final one", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("keeps every NUL-terminated name and drops a cut final one", () => {
     expect(completeNulNames(bytes("a\0b\0"))).toEqual(["a", "b"]);
     expect(completeNulNames(bytes("a\0b\0.claude/skills/x/SKI"))).toEqual(["a", "b"]);
     expect(completeNulNames(bytes("cut"))).toEqual([]);

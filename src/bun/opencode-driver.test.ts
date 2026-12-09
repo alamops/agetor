@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 
 // Several turns per test, on a loaded machine.
@@ -20,7 +25,7 @@ function setEnv(k: string, v: string | undefined): void {
 setEnv("AGETOR_OPENCODE_SERVER_HOST", "direct");
 // `bun test` runs every file in one process and many siblings leave `AGETOR_TMUX_BIN=/bin/echo` behind:
 // whatever tmux the manager still calls is the real one, on a socket of this file's own (restored in afterAll).
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   setEnv("AGETOR_TMUX_BIN", undefined);
   setEnv("AGETOR_TMUX_SOCKET", `agetor-test-ocdrv-${process.pid}`);
 });
@@ -70,7 +75,7 @@ const H_STUB = "oc-driver-stub";
 const H_INPROC = "oc-driver-inproc";
 const M = FAKE_OC_MARKERS;
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   closeOpencodeHub();
   await stopOpencodeServer(H_STUB).catch(() => {});
   serverTest.reapDirect();
@@ -85,7 +90,7 @@ afterAll(async () => {
 const cleanups: Array<() => void | Promise<void>> = [];
 /** Tasks seeded into the shared db; removed (with their runs and subagent rows) after each test. */
 const seededTasks: string[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const id of seededTasks.splice(0)) {
     try {
       db.tasks.delete(id);
@@ -415,8 +420,8 @@ function flakyProxy(fake: FakeServer) {
 const inprocClient = (fake: FakeServer) => createOpencodeClient({ url: fake.url, password: fake.password });
 const inprocArgs = { harnessId: H_INPROC };
 
-describe("opencodeModelRefFor", () => {
-  test("splits provider/model, adds the variant, and sends nothing for the sentinel or null", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("opencodeModelRefFor", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("splits provider/model, adds the variant, and sends nothing for the sentinel or null", () => {
     expect(opencodeModelRefFor("opencode-go/deepseek-v4.1-flash", "high")).toEqual({ providerID: "opencode-go", id: "deepseek-v4.1-flash", variant: "high" });
     expect(opencodeModelRefFor("openrouter/anthropic/claude", "auto")).toEqual({ providerID: "openrouter", id: "anthropic/claude" });
     expect(opencodeModelRefFor("a/b", null)).toEqual({ providerID: "a", id: "b" });
@@ -426,8 +431,8 @@ describe("opencodeModelRefFor", () => {
   });
 });
 
-describe("a turn on the stub-hosted server", () => {
-  test("basic turn: chunks, usage, session id, done 0, prompt delivered verbatim", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a turn on the stub-hosted server", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("basic turn: chunks, usage, session id, done 0, prompt delivered verbatim", async () => {
     const prompt = "hello   there\n  with  odd spacing";
     const run = mk({ prompt });
     const t = start(run);
@@ -444,7 +449,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(await t.steer("late")).toBe("unavailable"); // settled
   });
 
-  test("the session is created with the title (100 code points), directory, model, variant and agent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the session is created with the title (100 code points), directory, model, variant and agent", async () => {
     const title = "😀".repeat(150);
     const run = mk({ prompt: "x", title, model: "opencode-go/deepseek-v4.1-flash", effort: "high", mode: "plan" });
     const t = start(run);
@@ -457,7 +462,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(s.permissions ?? []).toEqual([]);
   });
 
-  test("steer: accepted, delivered into the same turn, text verbatim, no new run", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("steer: accepted, delivered into the same turn, text verbatim, no new run", async () => {
     const run = mk({ prompt: `go ${M.steer}` });
     const t = start(run);
     await waitFor(() => run.chunks.some((c) => c.stream === "tool_use"), 15_000, "the tool step");
@@ -469,7 +474,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(users).toEqual([`go ${M.steer}`, "BANANA"]);
   });
 
-  test("a steer sent before the first prompt returned waits for it and is sent after it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a steer sent before the first prompt returned waits for it and is sent after it", async () => {
     const requeued = captureRequeue();
     const run = mk({ prompt: `go ${M.slow}` });
     const t = start(run);
@@ -486,7 +491,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(await stubClient().listInbox(sid)).toEqual([]);
   });
 
-  test("a steer waiting for the first prompt is released as unavailable when the turn is stopped", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a steer waiting for the first prompt is released as unavailable when the turn is stopped", async () => {
     const run = mk({ prompt: "x" });
     const t = start(run);
     const early = t.steer("never delivered");
@@ -495,7 +500,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(await doneWithin(t)).toBe(130);
   });
 
-  test("Stop: interrupt, done 130 quickly", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop: interrupt, done 130 quickly", async () => {
     const run = mk({ prompt: `run ${M.slow}` });
     const t = start(run);
     await waitFor(() => run.chunks.some((c) => c.stream === "tool_use"), 15_000, "the tool step");
@@ -507,7 +512,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(run.userStops).toBe(0); // the orchestrator issued this stop itself
   });
 
-  test("Stop before the session exists settles 130 and never touches the server", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop before the session exists settles 130 and never touches the server", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     // The server handle is held until after the Stop: a (wrongly) continuing start sequence would post
@@ -530,7 +535,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(statusesOf(run)).toEqual([]);
   });
 
-  test("provider error on a Zen model: done 1 with the error line and the quota hint (the turn's model reaches the mapper)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("provider error on a Zen model: done 1 with the error line and the quota hint (the turn's model reaches the mapper)", async () => {
     const run = mk({ prompt: `fail ${M.error}`, model: "opencode/zen-test-model" });
     const t = start(run);
     expect(await doneWithin(t)).toBe(1);
@@ -539,7 +544,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(line).toContain("Go subscription");
   });
 
-  test("provider error on a Go model: the error line without the Zen hint", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("provider error on a Go model: the error line without the Zen hint", async () => {
     const run = mk({ prompt: `fail ${M.error}`, model: "opencode-go/deepseek-v4.1-flash" });
     expect(await doneWithin(start(run))).toBe(1);
     const line = statusesOf(run).find((s) => s.startsWith("opencode: Upstream request failed"));
@@ -547,7 +552,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(line).not.toContain("Go subscription");
   });
 
-  test("resume: the same session id, a second user message, no status line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resume: the same session id, a second user message, no status line", async () => {
     const first = mk({ prompt: "one" });
     expect(await doneWithin(start(first))).toBe(0);
     const sid = first.sessionIds[0]!;
@@ -559,7 +564,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(msgs.data.filter((m: { type: string }) => m.type === "user").map((m: { text: string }) => m.text)).toEqual(["one", "two"]);
   });
 
-  test("resume reconciles mode: ask adds the all-ask rule, auto removes it, plan switches the agent", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resume reconciles mode: ask adds the all-ask rule, auto removes it, plan switches the agent", async () => {
     const first = mk({ prompt: "one" });
     expect(await doneWithin(start(first))).toBe(0);
     const sid = first.sessionIds[0]!;
@@ -581,7 +586,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(s.model).toMatchObject({ providerID: "opencode-go", id: "other-model" });
   });
 
-  test("resume of an unknown session id starts fresh and says so", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("resume of an unknown session id starts fresh and says so", async () => {
     const run = mk({ prompt: "hi", resumeSessionId: "ses_unknownunknown1" });
     expect(await doneWithin(start(run))).toBe(0);
     expect(run.sessionIds.length).toBe(1);
@@ -589,7 +594,7 @@ describe("a turn on the stub-hosted server", () => {
     expect(statusesOf(run)).toContain(opencodeResumeFailedStatusLine("ses_unknownunknown1"));
   });
 
-  test("a stale server (kept because busy) posts the status line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stale server (kept because busy) posts the status line", async () => {
     const restore = __forTest.setDeps({
       ensureServer: async (spec) => ({ ...(await serverMod.ensureOpencodeServer(spec)), stale: true }),
     });
@@ -600,7 +605,7 @@ describe("a turn on the stub-hosted server", () => {
   });
 });
 
-describe("permission cards", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("permission cards", () => {
   async function askTurn(mode: "ask" | "plan" = "ask") {
     const run = mk({ prompt: `do it ${M.permission}`, mode });
     const t = start(run);
@@ -609,7 +614,7 @@ describe("permission cards", () => {
     return { run, t, card };
   }
 
-  test("Ask mode raises a card with OpenCode's own words; Allow once runs the command", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Ask mode raises a card with OpenCode's own words; Allow once runs the command", async () => {
     const { run, t, card } = await askTurn();
     expect(card.kind).toBe("fx_permission");
     expect(card.harness).toBe("opencode");
@@ -625,21 +630,21 @@ describe("permission cards", () => {
     expect(pending(run.taskId).length).toBe(0);
   });
 
-  test("Plan mode raises the same card with mode plan", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Plan mode raises the same card with mode plan", async () => {
     const { t, card } = await askTurn("plan");
     expect(card.mode).toBe("plan");
     answerOpencodePermission(card.id, { decision: "once" });
     expect(await doneWithin(t)).toBe(0);
   });
 
-  test("Reject with a typed reason: the model continues with exactly those words (done 0)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Reject with a typed reason: the model continues with exactly those words (done 0)", async () => {
     const { run, t, card } = await askTurn();
     answerOpencodePermission(card.id, { decision: "reject", message: "not now, please" });
     expect(await doneWithin(t)).toBe(0);
     expect(textOf(run)).toContain("The command was rejected: not now, please");
   });
 
-  test("Reject with a typed reason sends exactly that reason", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Reject with a typed reason sends exactly that reason", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `do it ${M.permission}`, mode: "ask" });
@@ -650,7 +655,7 @@ describe("permission cards", () => {
     expect(proxy.hooks.replyBodies.map((r) => JSON.parse(r.body))).toEqual([{ decision: "reject", message: "not now, please" }]);
   });
 
-  test("Reject with no reason refuses the tool and the turn continues (done 0): the reply carries a single space", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Reject with no reason refuses the tool and the turn continues (done 0): the reply carries a single space", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `do it ${M.permission}`, mode: "ask" });
@@ -665,7 +670,7 @@ describe("permission cards", () => {
     expect(run.userStops).toBe(0);
   });
 
-  test("a reason of only spaces counts as none (still the single space, never the user's whitespace)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a reason of only spaces counts as none (still the single space, never the user's whitespace)", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `do it ${M.permission}`, mode: "ask" });
@@ -676,7 +681,7 @@ describe("permission cards", () => {
     expect(proxy.hooks.replyBodies.map((r) => JSON.parse(r.body))).toEqual([{ decision: "reject", message: " " }]);
   });
 
-  test("one reject refuses the session's other requests too: their cards close on OpenCode's permission.replied, with no reply from us", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("one reject refuses the session's other requests too: their cards close on OpenCode's permission.replied, with no reply from us", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `run ${M.slow}`, mode: "plan" });
@@ -697,7 +702,7 @@ describe("permission cards", () => {
     expect(await doneWithin(t)).toBe(130);
   });
 
-  test("a card cancelled by Stop does not answer the server; the interrupt ends the turn (130)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a card cancelled by Stop does not answer the server; the interrupt ends the turn (130)", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `do it ${M.permission}`, mode: "ask" });
@@ -711,7 +716,7 @@ describe("permission cards", () => {
     expect(proxy.requests.some((r) => r.endsWith("/interrupt"))).toBe(true);
   });
 
-  test("Auto mode approves silently, with no card", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Auto mode approves silently, with no card", async () => {
     const run = mk({ prompt: `do it ${M.permission}`, mode: "auto" });
     const t = start(run);
     expect(await doneWithin(t)).toBe(0);
@@ -719,7 +724,7 @@ describe("permission cards", () => {
     expect(pending(run.taskId).length).toBe(0);
   });
 
-  test("an answer the server settled elsewhere closes the card without a reply from us", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an answer the server settled elsewhere closes the card without a reply from us", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `do it ${M.permission}`, mode: "ask" });
@@ -735,7 +740,7 @@ describe("permission cards", () => {
     expect(proxy.requests.filter((r) => /\/permission\/[^/]+\/reply$/.test(r))).toEqual([]);
   });
 
-  test("a failed reply puts the card back; the second answer goes through (done 0)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failed reply puts the card back; the second answer goes through (done 0)", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     proxy.hooks.failReplies = 1;
@@ -752,7 +757,7 @@ describe("permission cards", () => {
     expect(textOf(run)).toContain("The command ran: hi");
   });
 
-  test("no reply goes out after Stop, even for an answered card", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no reply goes out after Stop, even for an answered card", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     cleanups.push(__forTest.setTimings({ stopConfirmMs: 400, livenessMs: 60_000 }));
@@ -768,7 +773,7 @@ describe("permission cards", () => {
   });
 });
 
-describe("question cards", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("question cards", () => {
   async function questionTurn(mode: "auto" | "ask" = "auto") {
     const run = mk({ prompt: `ask me ${M.question}`, mode });
     const t = start(run);
@@ -777,7 +782,7 @@ describe("question cards", () => {
     return { run, t, card };
   }
 
-  test("the form maps to the shared ask card (question, header, options, free text)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the form maps to the shared ask card (question, header, options, free text)", async () => {
     const { t, card } = await questionTurn();
     expect(card.source).toBe("opencode");
     expect(card.allowReason).toBe(true);
@@ -793,28 +798,28 @@ describe("question cards", () => {
     expect(await doneWithin(t)).toBe(0);
   });
 
-  test("answered: the model continues with the answer (any mode)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("answered: the model continues with the answer (any mode)", async () => {
     const { run, t, card } = await questionTurn("ask");
     answerOpencodeAsk(card.id, { outcome: "answered", answer: { q0: "Blue" } });
     expect(await doneWithin(t)).toBe(0);
     expect(textOf(run)).toContain("You picked **Blue**");
   });
 
-  test("skipped with no text: an empty answer, the model continues", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("skipped with no text: an empty answer, the model continues", async () => {
     const { run, t, card } = await questionTurn();
     answerOpencodeAsk(card.id, { outcome: "skipped" });
     expect(await doneWithin(t)).toBe(0);
     expect(textOf(run)).toContain("You gave no answer.");
   });
 
-  test("skipped with a reason: the model continues with the user's words", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("skipped with a reason: the model continues with the user's words", async () => {
     const { run, t, card } = await questionTurn();
     answerOpencodeAsk(card.id, { outcome: "skipped", message: "ask me later" });
     expect(await doneWithin(t)).toBe(0);
     expect(textOf(run)).toContain("The question was declined: ask me later");
   });
 
-  test("a card cancelled by Stop does not answer; the interrupt ends the turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a card cancelled by Stop does not answer; the interrupt ends the turn", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `ask me ${M.question}` });
@@ -828,8 +833,8 @@ describe("question cards", () => {
   });
 });
 
-describe("subagents", () => {
-  test("a child session is registered, its chunks ingested and it is settled", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("subagents", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a child session is registered, its chunks ingested and it is settled", async () => {
     const registered: Array<Record<string, unknown>> = [];
     const ingested: Array<{ childSessionId: string; chunks: Array<{ stream: string; data: string; lineUuid: string }> }> = [];
     const settled: Array<Record<string, unknown>> = [];
@@ -859,7 +864,7 @@ describe("subagents", () => {
     expect(run.chunks.some((c) => c.lineUuid?.includes(childId))).toBe(false);
   });
 
-  test("a background subagent call is flagged background", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a background subagent call is flagged background", async () => {
     const registered: Array<Record<string, unknown>> = [];
     cleanups.push(
       __forTest.setDeps({
@@ -876,8 +881,8 @@ describe("subagents", () => {
   });
 });
 
-describe("restart survival and server wake (attach)", () => {
-  test("reattach after a real restart (registry gone): the request gets a new card, one reply, text once, done 0", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("restart survival and server wake (attach)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reattach after a real restart (registry gone): the request gets a new card, one reply, text once, done 0", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const since = Date.now();
@@ -908,7 +913,7 @@ describe("restart survival and server wake (attach)", () => {
     expect(proxy.requests.filter((r) => /\/permission\/[^/]+\/reply$/.test(r)).length).toBe(1);
   });
 
-  test("attach to a turn that already finished settles from the snapshot, 0 and 1", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("attach to a turn that already finished settles from the snapshot, 0 and 1", async () => {
     const fake = await inproc();
     const since = Date.now();
     const ok = mk({ ...inprocArgs, prompt: "all good" });
@@ -931,7 +936,7 @@ describe("restart survival and server wake (attach)", () => {
     void fake;
   });
 
-  test("wake attach follows only the wake execution, not the earlier turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("wake attach follows only the wake execution, not the earlier turn", async () => {
     const fake = await inproc();
     const a = mk({ ...inprocArgs, prompt: `launch ${M.wake}` });
     const first = start(a);
@@ -959,8 +964,8 @@ describe("restart survival and server wake (attach)", () => {
   });
 });
 
-describe("failure and edge paths", () => {
-  test("the event stream is lost for good: status line and done 1", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("failure and edge paths", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the event stream is lost for good: status line and done 1", async () => {
     const fake = await inproc();
     hub.__forTest.setBackoff({ baseMs: 20, maxMs: 40, maxFailures: 3 });
     const run = mk({ ...inprocArgs, prompt: `run ${M.slow}` });
@@ -972,7 +977,7 @@ describe("failure and edge paths", () => {
     expect(statusesOf(run).some((s) => s.includes("connection lost"))).toBe(true);
   });
 
-  test("a Stop OpenCode never confirms settles 130 with a status line instead of hanging", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop OpenCode never confirms settles 130 with a status line instead of hanging", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     // Liveness is slower than the confirm timer here: only the timer may settle this turn.
@@ -986,7 +991,7 @@ describe("failure and edge paths", () => {
     expect(statusesOf(run)).toContain("OpenCode didn't confirm the stop");
   });
 
-  test("the event stream never opens: the driver's own deadline ends the turn (done 1)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the event stream never opens: the driver's own deadline ends the turn (done 1)", async () => {
     const fake = await inproc();
     const hang = Bun.serve({
       hostname: "127.0.0.1",
@@ -1012,7 +1017,7 @@ describe("failure and edge paths", () => {
     expect(statusesOf(run).some((s) => s.includes("couldn't watch the OpenCode session"))).toBe(true);
   });
 
-  test("a terminal event lost on the stream is recovered by the liveness check", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a terminal event lost on the stream is recovered by the liveness check", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     cleanups.push(__forTest.setTimings({ livenessMs: 150 }));
@@ -1025,7 +1030,7 @@ describe("failure and edge paths", () => {
     expect(uniqueUuids(run.chunks)).toBe(true);
   });
 
-  test("a terminal from an earlier execution does not end the turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a terminal from an earlier execution does not end the turn", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: "the real turn" });
@@ -1039,7 +1044,7 @@ describe("failure and edge paths", () => {
     expect(textOf(run)).toContain("ACK: the real turn");
   });
 
-  test("an unreachable server: status line, done 1, no throw", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unreachable server: status line, done 1, no throw", async () => {
     cleanups.push(
       __forTest.setDeps({
         ensureServer: async () => {
@@ -1052,7 +1057,7 @@ describe("failure and edge paths", () => {
     expect(statusesOf(run).some((s) => s.includes("couldn't start the OpenCode server"))).toBe(true);
   });
 
-  test("a form that is not a question is left alone (no card, no reply, no cancel)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a form that is not a question is left alone (no card, no reply, no cancel)", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `run ${M.slow}`, mode: "auto" });
@@ -1088,7 +1093,7 @@ describe("failure and edge paths", () => {
     expect(await doneWithin(t)).toBe(130);
   });
 
-  test("a question form injected on the stream raises one card, once", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a question form injected on the stream raises one card, once", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `run ${M.slow}`, mode: "auto" });
@@ -1120,8 +1125,8 @@ describe("failure and edge paths", () => {
 });
 
 
-describe("Stop on an attached turn", () => {
-  test("a Stop right after attach interrupts the server (it does not just mark the run cancelled)", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("Stop on an attached turn", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop right after attach interrupts the server (it does not just mark the run cancelled)", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const since = Date.now();
@@ -1140,7 +1145,7 @@ describe("Stop on an attached turn", () => {
     expect(await inprocClient(fake).activeSessions()).toEqual({});
   });
 
-  test("kill after detach settles 130 instead of leaving done pending", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("kill after detach settles 130 instead of leaving done pending", async () => {
     await inproc();
     const run = mk({ ...inprocArgs, prompt: `run ${M.slow}` });
     const t = start(run);
@@ -1151,8 +1156,8 @@ describe("Stop on an attached turn", () => {
   });
 });
 
-describe("client message ids and retries", () => {
-  test("the prompt and a steer carry ascending msg_ ids; a timed-out prompt that landed is looked up, not sent again", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("client message ids and retries", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the prompt and a steer carry ascending msg_ ids; a timed-out prompt that landed is looked up, not sent again", async () => {
     const requeued = captureRequeue();
     const fake = await inproc(0.4);
     const proxy = flakyProxy(fake);
@@ -1178,7 +1183,7 @@ describe("client message ids and retries", () => {
     expect(requeued.map((r) => r.texts)).toEqual([["second thought"]]);
   });
 
-  test("a timed-out prompt that did NOT land is sent again once, with the same id", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a timed-out prompt that did NOT land is sent again once, with the same id", async () => {
     const fake = await inproc(0.4);
     const proxy = flakyProxy(fake);
     proxy.hooks.swallowFirstPromptMs = 1500; // never reaches the server; answered after the client gave up
@@ -1195,7 +1200,7 @@ describe("client message ids and retries", () => {
     expect(msgs.data.filter((m: { type: string }) => m.type === "user").map((m: { text: string }) => m.text)).toEqual(["only once"]);
   });
 
-  test("a 409 on the prompt (the id clashes with another session's record) is an error, not a delivery", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a 409 on the prompt (the id clashes with another session's record) is an error, not a delivery", async () => {
     const fake = await inproc(0.4);
     const proxy = flakyProxy(fake);
     proxy.hooks.conflictFirstPrompt = true;
@@ -1207,8 +1212,8 @@ describe("client message ids and retries", () => {
   });
 });
 
-describe("catch-up rules", () => {
-  test("an idle after the anchor settles the turn even though a newer execution is active; later content is not replayed", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("catch-up rules", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an idle after the anchor settles the turn even though a newer execution is active; later content is not replayed", async () => {
     const fake = await inproc();
     const since = Date.now();
     const one = mk({ ...inprocArgs, prompt: "first turn" });
@@ -1234,7 +1239,7 @@ describe("catch-up rules", () => {
     expect(await c.interrupt(sid)).toBe(true); // still running: the attach did not touch it
   });
 
-  test("a catch-up that cannot read the server is retried (capped backoff) and then settles the turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a catch-up that cannot read the server is retried (capped backoff) and then settles the turn", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const since = Date.now();
@@ -1253,8 +1258,8 @@ describe("catch-up rules", () => {
   });
 });
 
-describe("background subagents outlive the turn (real subagent rows)", () => {
-  test("Auto: the turn settles, the driver lingers, the child row completes, the linger ends", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("background subagents outlive the turn (real subagent rows)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Auto: the turn settles, the driver lingers, the child row completes, the linger ends", async () => {
     await inproc(0.4, { realChildren: true });
     const { taskId, runId } = seedTask();
     const run = mk({ ...inprocArgs, taskId, runId, prompt: `launch ${M.wake}` });
@@ -1267,7 +1272,7 @@ describe("background subagents outlive the turn (real subagent rows)", () => {
     expect(hub.__forTest.probe(H_INPROC)?.subscribers ?? 0).toBe(0);
   });
 
-  test("Ask: a child's permission card survives the turn's end and stays answerable", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Ask: a child's permission card survives the turn's end and stays answerable", async () => {
     await inproc(0.4, { realChildren: true });
     const { taskId, runId } = seedTask();
     const run = mk({ ...inprocArgs, taskId, runId, prompt: `launch ${M.wake}`, mode: "ask" });
@@ -1284,7 +1289,7 @@ describe("background subagents outlive the turn (real subagent rows)", () => {
     await waitFor(() => !t.lingering(), 5000, "the linger to end");
   });
 
-  test("dispose ends the linger, closes the cards and unsubscribes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("dispose ends the linger, closes the cards and unsubscribes", async () => {
     await inproc(0.4, { realChildren: true });
     const { taskId, runId } = seedTask();
     const run = mk({ ...inprocArgs, taskId, runId, prompt: `launch ${M.wake}`, mode: "ask" });
@@ -1298,7 +1303,7 @@ describe("background subagents outlive the turn (real subagent rows)", () => {
     await t.dispose(); // idempotent
   });
 
-  test("a wake attach also settles the children of an earlier turn whose row is still open", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a wake attach also settles the children of an earlier turn whose row is still open", async () => {
     // Slow enough that the child began more than 2 s before the wake message: only the open-row rule finds it.
     const fake = await inproc(2.5, { realChildren: true });
     const { taskId, runId } = seedTask();
@@ -1331,14 +1336,14 @@ describe("background subagents outlive the turn (real subagent rows)", () => {
 });
 
 
-describe("Stop reaches the children", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("Stop reaches the children", () => {
   function captureChildren() {
     const ids: string[] = [];
     cleanups.push(__forTest.setDeps({ registerChild: (a) => void ids.push(a.childSessionId) }));
     return ids;
   }
 
-  test("kill on a lingering handle interrupts the background child (it would otherwise wake the stopped task)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("kill on a lingering handle interrupts the background child (it would otherwise wake the stopped task)", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const children = captureChildren();
@@ -1355,7 +1360,7 @@ describe("Stop reaches the children", () => {
     void fake;
   });
 
-  test("kill on a live turn interrupts the root and its running child", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("kill on a live turn interrupts the root and its running child", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const children = captureChildren();
@@ -1376,7 +1381,7 @@ describe("Stop reaches the children", () => {
     void fake;
   });
 
-  test("dispose also interrupts the children", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("dispose also interrupts the children", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const children = captureChildren();
@@ -1390,7 +1395,7 @@ describe("Stop reaches the children", () => {
   });
 });
 
-describe("a boot-time lingering handle and re-raised child cards", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a boot-time lingering handle and re-raised child cards", () => {
   async function lingerThenRestart() {
     const fake = await inproc(0.4, { realChildren: true });
     const { taskId, runId } = seedTask();
@@ -1409,7 +1414,7 @@ describe("a boot-time lingering handle and re-raised child cards", () => {
     return { fake, taskId, runId, sid, oldCard, base: a.args };
   }
 
-  test("attachOpencodeServerLinger: done 0 at once, the open child's card comes back, the child settles, the linger ends", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("attachOpencodeServerLinger: done 0 at once, the open child's card comes back, the child settles, the linger ends", async () => {
     const { taskId, runId, sid, oldCard, base } = await lingerThenRestart();
     const { prompt: _p, title: _t, resumeSessionId: _r, ...rest } = base;
     const h = attachOpencodeServerLinger({ ...rest, sessionId: sid });
@@ -1424,7 +1429,7 @@ describe("a boot-time lingering handle and re-raised child cards", () => {
     await waitFor(() => !h.lingering(), 5000, "the linger to end");
   });
 
-  test("attachOpencodeServerLinger with nothing open leaves the linger at once", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("attachOpencodeServerLinger with nothing open leaves the linger at once", async () => {
     await inproc(0.4, { realChildren: true });
     const { taskId, runId } = seedTask();
     const { prompt: _p, title: _t, resumeSessionId: _r, ...rest } = mk({ ...inprocArgs, taskId, runId }).args;
@@ -1438,7 +1443,7 @@ describe("a boot-time lingering handle and re-raised child cards", () => {
     expect(hub.__forTest.probe(H_INPROC)?.subscribers ?? 0).toBe(0);
   });
 
-  test("a new turn on the session re-raises a request the previous lingering driver closed without replying", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a new turn on the session re-raises a request the previous lingering driver closed without replying", async () => {
     const { taskId, sid, oldCard, base } = await lingerThenRestart();
     const next = mk({ ...inprocArgs, taskId, runId: base.runId, prompt: "carry on", mode: "ask", resumeSessionId: sid });
     const t = start(next);
@@ -1449,10 +1454,10 @@ describe("a boot-time lingering handle and re-raised child cards", () => {
   });
 });
 
-describe("cards shared between drivers, re-lists and stops (review round 2)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("cards shared between drivers, re-lists and stops (review round 2)", () => {
   const replies = (proxy: ReturnType<typeof flakyProxy>) => proxy.requests.filter((r) => /\/permission\/[^/]+\/reply$/.test(r));
 
-  test("a lingering driver leaving for the next turn leaves the child's card to that turn; the answer reaches the server", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a lingering driver leaving for the next turn leaves the child's card to that turn; the answer reaches the server", async () => {
     const fake = await inproc(0.4, { realChildren: true });
     const proxy = flakyProxy(fake);
     const { taskId, runId } = seedTask();
@@ -1475,7 +1480,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(replies(proxy).length).toBe(1);
   });
 
-  test("a permission card closed by someone else while the turn can act is raised again and answered", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a permission card closed by someone else while the turn can act is raised again and answered", async () => {
     const run = mk({ prompt: `do it ${M.permission}`, mode: "ask" });
     const t = start(run);
     await waitFor(() => pending(run.taskId).length === 1, 15_000, "the permission card");
@@ -1489,7 +1494,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(textOf(run)).toContain("The command ran: hi");
   });
 
-  test("a question card closed by someone else while the turn can act is raised again and answered", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a question card closed by someone else while the turn can act is raised again and answered", async () => {
     const run = mk({ prompt: `ask me ${M.question}` });
     const t = start(run);
     await waitFor(() => pending(run.taskId).length === 1, 15_000, "the question card");
@@ -1502,7 +1507,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(textOf(run)).toContain("You picked **Blue**");
   });
 
-  test("a re-list does not close a card raised while its request was in flight", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a re-list does not close a card raised while its request was in flight", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `run ${M.slow}`, mode: "plan" });
@@ -1520,7 +1525,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(await doneWithin(t)).toBe(130);
   });
 
-  test("children whose subagent row settled are not re-listed, nor interrupted on Stop", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("children whose subagent row settled are not re-listed, nor interrupted on Stop", async () => {
     const fake = await inproc(0.4, { realChildren: true });
     const proxy = flakyProxy(fake);
     const { taskId, runId } = seedTask();
@@ -1544,7 +1549,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(proxy.requests).not.toContain(`POST /api/session/${childId}/interrupt`);
   });
 
-  test("Stop settles a child `interrupted` only when the server says it interrupted it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Stop settles a child `interrupted` only when the server says it interrupted it", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const settles: Array<{ childSessionId: string; outcome: string }> = [];
@@ -1570,7 +1575,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(settles.filter((s) => s.childSessionId === childId)).toEqual([{ childSessionId: childId, outcome: "completed" }]);
   });
 
-  test("an interruption this driver did not issue: `shutdown` is a failure with a status line, never a user stop", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an interruption this driver did not issue: `shutdown` is a failure with a status line, never a user stop", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `run ${M.slow}` });
@@ -1582,7 +1587,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(statusesOf(run)).toContain("opencode: the turn was interrupted (shutdown)");
   });
 
-  test("another client's Stop (`interrupted{reason:\"user\"}`) reports the user stop first, once, then 130", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("another client's Stop (`interrupted{reason:\"user\"}`) reports the user stop first, once, then 130", async () => {
     const fake = await inproc();
     const run = mk({ ...inprocArgs, prompt: `run ${M.slow}` });
     const t = start(run);
@@ -1595,7 +1600,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(run.events).toEqual(["userStop", "done"]);
   });
 
-  test("children this driver interrupts are noted as stopped by agetor, durably, before their interrupt goes out", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("children this driver interrupts are noted as stopped by agetor, durably, before their interrupt goes out", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const children: string[] = [];
@@ -1622,7 +1627,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(notes.some((n) => n.childSessionId === t.sessionId())).toBe(false); // the root is not a stopped child
   });
 
-  test("the default note lands in the durable store the orchestrator reads", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the default note lands in the durable store the orchestrator reads", async () => {
     const fake = await inproc();
     const children: string[] = [];
     cleanups.push(__forTest.setDeps({ registerChild: (a) => void children.push(a.childSessionId) }));
@@ -1639,7 +1644,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     void fake;
   });
 
-  test("steers are sent one at a time, in call order; a Stop hands the undelivered ones back in that order", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("steers are sent one at a time, in call order; a Stop hands the undelivered ones back in that order", async () => {
     const requeued = captureRequeue();
     const fake = await inproc();
     const proxy = flakyProxy(fake);
@@ -1662,7 +1667,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(await inprocClient(fake).listInbox(t.sessionId()!)).toEqual([]);
   });
 
-  test("detach on a lingering handle stops lingering silently: no interrupt, the child's card stays open", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("detach on a lingering handle stops lingering silently: no interrupt, the child's card stays open", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `launch ${M.wake}`, mode: "ask" });
@@ -1681,7 +1686,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(proxy.requests.filter((r) => r.endsWith("/interrupt"))).toEqual([]);
   });
 
-  test("a server that never answers: the turn's own connect deadline posts a status line and settles 1", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a server that never answers: the turn's own connect deadline posts a status line and settles 1", async () => {
     cleanups.push(__forTest.setDeps({ ensureServer: () => new Promise(() => {}) }));
     cleanups.push(__forTest.setTimings({ connectMs: 200 }));
     const run = mk({ prompt: "hi" });
@@ -1689,7 +1694,7 @@ describe("cards shared between drivers, re-lists and stops (review round 2)", ()
     expect(statusesOf(run).some((s) => s.startsWith("couldn't start the OpenCode server") && s.includes("no answer within"))).toBe(true);
   });
 
-  test("catch-up: events of the root's NEXT execution held during the snapshot do not reach this run", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("catch-up: events of the root's NEXT execution held during the snapshot do not reach this run", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const since = Date.now();
@@ -1754,9 +1759,9 @@ const flush = async () => {
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 };
 
-describe("Stop order, wake take-over, sends and child syncs (review round 3)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("Stop order, wake take-over, sends and child syncs (review round 3)", () => {
   const replies = (proxy: ReturnType<typeof flakyProxy>) => proxy.requests.filter((r) => /\/permission\/[^/]+\/reply$/.test(r));
-  test("C3: a Stop on a live turn with a background child answers the root's interrupt before the child's goes out", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("C3: a Stop on a live turn with a background child answers the root's interrupt before the child's goes out", async () => {
     const fake = await inproc(0.4, { realChildren: true });
     const proxy = flakyProxy(fake);
     const { taskId, runId } = seedTask();
@@ -1778,7 +1783,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     expect(log.indexOf(`end:${sid}`)).toBeLessThan(log.indexOf(`start:${childId}`));
   });
 
-  test("MF3: after a wake, a background child's card the linger left open is taken over and its answer reaches the server", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("MF3: after a wake, a background child's card the linger left open is taken over and its answer reaches the server", async () => {
     const fake = await inproc(0.4, { realChildren: true });
     const proxy = flakyProxy(fake);
     const { taskId, runId } = seedTask();
@@ -1807,7 +1812,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     await waitFor(() => childRows(taskId)[0]?.status === "completed", 20_000, "the background child to complete");
   });
 
-  test("SF4: a lookup that fails once is retried and finds the landed prompt: no resend", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("SF4: a lookup that fails once is retried and finds the landed prompt: no resend", async () => {
     const fake = await inproc(0.4);
     const proxy = flakyProxy(fake);
     proxy.hooks.delayFirstPromptMs = 1500; // forwarded, answered past the client's budget
@@ -1821,7 +1826,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     expect(textOf(run)).toContain("ACK: only once");
   });
 
-  test("SF4: the lookup pages back past newer messages (more than 20) and finds the landed prompt", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("SF4: the lookup pages back past newer messages (more than 20) and finds the landed prompt", async () => {
     const fake = await inproc(0.4);
     const proxy = flakyProxy(fake);
     proxy.hooks.delayFirstPromptMs = 1500;
@@ -1846,7 +1851,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     expect(proxy.hooks.promptBodies.filter((b) => b.includes('"buried"')).length).toBe(1); // not resent
   });
 
-  test("SF4: an unreadable lookup on an idle session resends with resume:false, and starts nothing when the prompt had landed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("SF4: an unreadable lookup on an idle session resends with resume:false, and starts nothing when the prompt had landed", async () => {
     const fake = await inproc(0.4);
     const proxy = flakyProxy(fake);
     const prompts = watchClients();
@@ -1868,7 +1873,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     expect(prompts[0].resume).toBeUndefined();
   });
 
-  test("SF4: a park-only resend whose id is then absent starts the execution with one more post", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("SF4: a park-only resend whose id is then absent starts the execution with one more post", async () => {
     const fake = await inproc(0.4);
     const proxy = flakyProxy(fake);
     // Every post reaches the fake, which honors resume:false as live 2.1.3 does (r3 Q8): the park-only post
@@ -1890,7 +1895,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     expect(msgs.filter((m) => m.type === "idle").length).toBe(1);
   });
 
-  test("SF8: settled children do not count toward the sync cap: a running child after 60 settled ones is followed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("SF8: settled children do not count toward the sync cap: a running child after 60 settled ones is followed", async () => {
     const fake = await inproc(0.4);
     const seeded = mk({ ...inprocArgs, prompt: "plain" });
     const first = start(seeded);
@@ -1949,7 +1954,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     await waitFor(() => !h!.lingering(), 10_000, "the linger to end once the child settled");
   });
 
-  test("a child that moved to the front while the children were paged is still followed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a child that moved to the front while the children were paged is still followed", async () => {
     const fake = await inproc(0.4);
     const seeded = mk({ ...inprocArgs, prompt: "plain" });
     const first = start(seeded);
@@ -1975,7 +1980,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     expect(listings).toBe(2);
   });
 
-  test("a subagent's quota hint follows the child's own model, not the parent's", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a subagent's quota hint follows the child's own model, not the parent's", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const ingested: Array<{ childSessionId: string; data: string }> = [];
@@ -2007,7 +2012,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     expect(await doneWithin(t)).toBe(130);
   });
 
-  test("N4: a card a Stop sweep closed is not raised again by a lingering handle that can still act", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("N4: a card a Stop sweep closed is not raised again by a lingering handle that can still act", async () => {
     const fake = await inproc(0.4, { realChildren: true });
     const proxy = flakyProxy(fake);
     const { taskId, runId } = seedTask();
@@ -2050,7 +2055,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     return { taskId, runId, sid, child };
   }
 
-  test("an orphaned child row the server does not list as executing is not adopted: the next turn does not linger, the row is retired", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an orphaned child row the server does not list as executing is not adopted: the next turn does not linger, the row is retired", async () => {
     const fake = await inproc(0.4, { realChildren: true });
     const { taskId, runId, sid } = await crashLeftover(fake, false);
     const t = start(mk({ ...inprocArgs, taskId, runId, prompt: "after the crash", resumeSessionId: sid }));
@@ -2059,7 +2064,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     await waitFor(() => !["running", "orphaned"].includes(childRows(taskId)[0]!.status), 10_000, "the orphan's row to be retired");
   });
 
-  test("K2: a child row left RUNNING that the server lists but not as executing is parked, then retired, by the next turn", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("K2: a child row left RUNNING that the server lists but not as executing is parked, then retired, by the next turn", async () => {
     const fake = await inproc(0.4, { realChildren: true });
     // A crash's leftover nothing orphaned (the core died with the row `running`): a sync alone leaves a
     // `running` row with no outcome as it is, so the new turn must park it first.
@@ -2071,7 +2076,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     await waitFor(() => !["running", "orphaned"].includes(childRows(taskId)[0]!.status), 10_000, "the leftover row to be retired");
   });
 
-  test("K2: a dead adopted row next to a live child: only the dead one is parked and retired, the live one keeps the turn lingering", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("K2: a dead adopted row next to a live child: only the dead one is parked and retired, the live one keeps the turn lingering", async () => {
     const fake = await inproc(0.4, { realChildren: true });
     // The live child waits on a permission; neither row was orphaned (the core died with both `running`).
     const { taskId, runId, sid, child: live } = await crashLeftover(fake, true, false);
@@ -2087,7 +2092,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     await waitFor(() => pending(taskId).length === 1, 10_000, "the live child's card");
   });
 
-  test("an orphaned child row the server lists as executing is adopted: the next turn lingers for it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an orphaned child row the server lists as executing is adopted: the next turn lingers for it", async () => {
     const fake = await inproc(0.4, { realChildren: true });
     const { taskId, runId, sid } = await crashLeftover(fake, true);
     const t = start(mk({ ...inprocArgs, taskId, runId, prompt: "after the crash", mode: "ask", resumeSessionId: sid }));
@@ -2096,7 +2101,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     await waitFor(() => pending(taskId).length === 1, 10_000, "the live child's card");
   });
 
-  test("when the server's active sessions can't be read, an adopted orphan holding an open card still holds the linger; one without a card does not", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("when the server's active sessions can't be read, an adopted orphan holding an open card still holds the linger; one without a card does not", async () => {
     const fake = await inproc(0.4, { realChildren: true });
     watchClients({ activeSessions: () => Promise.reject(Object.assign(new Error("activeSessions failed: boom"), { status: 500 })) });
     const carded = await crashLeftover(fake, true);
@@ -2110,7 +2115,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
     expect(u.lingering()).toBe(false);
   });
 
-  test("C7: a removal the server does not confirm hands nothing back (the item stays parked)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("C7: a removal the server does not confirm hands nothing back (the item stays parked)", async () => {
     const requeued = captureRequeue();
     const fake = await inproc();
     flakyProxy(fake);
@@ -2127,7 +2132,7 @@ describe("Stop order, wake take-over, sends and child syncs (review round 3)", (
   });
 });
 
-describe("Stop hand-back, children and sync bookkeeping (review round 4)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("Stop hand-back, children and sync bookkeeping (review round 4)", () => {
   /** The steer's fate once the parent is idle again: delivered user messages with that text, and the inbox. */
   async function steerFate(fake: FakeServer, sid: string, text: string): Promise<{ delivered: number; parked: number }> {
     const c = inprocClient(fake);
@@ -2162,7 +2167,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
   }
   const deletes = (proxy: ReturnType<typeof flakyProxy>) => proxy.requests.filter((r) => /^DELETE \/api\/session\/[^/]+\/inbox\//.test(r));
 
-  test("K3: a Stop takes the parked steer back BEFORE it interrupts the background child: requeued once, never delivered", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("K3: a Stop takes the parked steer back BEFORE it interrupts the background child: requeued once, never delivered", async () => {
     const requeued = captureRequeue();
     const fake = await inproc();
     const { run, t, sid } = await bgslowWithSteer(fake);
@@ -2174,7 +2179,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     expect(await steerFate(fake, sid, "keep me")).toEqual({ delivered: 0, parked: 0 });
   });
 
-  test("K1: a removal the re-read can't confirm is proven by the hub's cancel event", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("K1: a removal the re-read can't confirm is proven by the hub's cancel event", async () => {
     const requeued = captureRequeue();
     const fake = await inproc();
     let deleted = 0;
@@ -2198,7 +2203,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     expect(requeued).toEqual([{ taskId: run.taskId, runId: run.runId, texts: ["keep me"], uncertain: [] }]);
   });
 
-  test("K1: with no word from the hub, a re-read inbox and message list that both lack the steer prove its removal", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("K1: with no word from the hub, a re-read inbox and message list that both lack the steer prove its removal", async () => {
     const requeued = captureRequeue();
     const fake = await inproc();
     const asked: string[] = [];
@@ -2219,7 +2224,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     expect(await steerFate(fake, t.sessionId()!, "keep me")).toEqual({ delivered: 0, parked: 0 });
   });
 
-  test("K3: a read that fails after the delete, with no word from the hub, hands the steer back as uncertain (never dropped)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("K3: a read that fails after the delete, with no word from the hub, hands the steer back as uncertain (never dropped)", async () => {
     const requeued = captureRequeue();
     const fake = await inproc();
     const waits: number[] = [];
@@ -2248,7 +2253,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     expect(requeued).toEqual([{ taskId: run.taskId, runId: run.runId, texts: [], uncertain: ["keep me"] }]);
   });
 
-  test("K3: with no requeue handler installed (a handover, a quit), a Stop deletes nothing: the steer stays parked", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("K3: with no requeue handler installed (a handover, a quit), a Stop deletes nothing: the steer stays parked", async () => {
     const prev = setOpencodeSteerRequeueHandler(null);
     cleanups.push(() => void setOpencodeSteerRequeueHandler(prev));
     const fake = await inproc();
@@ -2265,7 +2270,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     expect(await steerFate(fake, t.sessionId()!, "keep me")).toEqual({ delivered: 0, parked: 1 });
   });
 
-  test("NIT6: when a newer turn of the task started while the Stop's hand-back ran, the steer goes back as uncertain, not ahead of it", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("NIT6: when a newer turn of the task started while the Stop's hand-back ran, the steer goes back as uncertain, not ahead of it", async () => {
     const requeued = captureRequeue();
     const fake = await inproc();
     let deleteStarted = false;
@@ -2293,7 +2298,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     expect(await doneWithin(newer)).toBe(0);
   });
 
-  test("K2: a server crash while a settled turn lingers parks the child rows orphaned; the next turn does not linger", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("K2: a server crash while a settled turn lingers parks the child rows orphaned; the next turn does not linger", async () => {
     const fake = await inproc(1.5, { realChildren: true });
     const proxy = flakyProxy(fake);
     hub.__forTest.setBackoff({ baseMs: 50, maxMs: 200, maxFailures: 3 });
@@ -2314,7 +2319,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     expect(childRows(taskId).map((r) => r.status)).not.toContain("running");
   });
 
-  test("K2: a Stop whose child interrupt fails parks the task's child rows orphaned", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("K2: a Stop whose child interrupt fails parks the task's child rows orphaned", async () => {
     const fake = await inproc();
     const children: string[] = [];
     const orphaned: string[] = [];
@@ -2338,7 +2343,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     void fake;
   });
 
-  test("K2: a linger that reaches its maximum duration with a background child unsettled parks the rows orphaned", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("K2: a linger that reaches its maximum duration with a background child unsettled parks the rows orphaned", async () => {
     const fake = await inproc(0.4);
     const seeded = mk({ ...inprocArgs, prompt: "plain" });
     const first = start(seeded);
@@ -2370,7 +2375,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     expect(orphaned).toEqual([h0.taskId]);
   });
 
-  test("K2: a boot-time linger that can't start its server parks the task's child rows orphaned", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("K2: a boot-time linger that can't start its server parks the task's child rows orphaned", async () => {
     const orphaned: string[] = [];
     cleanups.push(
       __forTest.setDeps({
@@ -2387,7 +2392,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     expect(orphaned).toEqual([h0.taskId]);
   });
 
-  test("children this driver already settled are not followed or counted: a live child after 55 settled ones is synced", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("children this driver already settled are not followed or counted: a live child after 55 settled ones is synced", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const settledHere: string[] = [];
@@ -2422,7 +2427,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     expect(await doneWithin(t)).toBe(130);
   });
 
-  test("a card another driver closes more often than the failed-reply cap is still raised again each time", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a card another driver closes more often than the failed-reply cap is still raised again each time", async () => {
     const run = mk({ prompt: `do it ${M.permission}`, mode: "ask" });
     const t = start(run);
     await waitFor(() => pending(run.taskId).length === 1, 15_000, "the permission card");
@@ -2437,7 +2442,7 @@ describe("Stop hand-back, children and sync bookkeeping (review round 4)", () =>
     expect(textOf(run)).toContain("The command ran: hi");
   });
 
-  test("an answer to a request OpenCode had already declined (a sibling of a Reject) closes the card with a status line", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an answer to a request OpenCode had already declined (a sibling of a Reject) closes the card with a status line", async () => {
     const fake = await inproc();
     const proxy = flakyProxy(fake);
     const run = mk({ ...inprocArgs, prompt: `run ${M.slow}`, mode: "plan" });

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, mock, afterAll } from "bun:test";
 import path from "node:path";
 import { ApiError } from "./api-client.ts";
@@ -101,7 +106,7 @@ void mock.module("./sse.ts", () => ({
   },
 }));
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   void mock.module("./context.ts", () => realContextSnapshot);
   void mock.module("./output.ts", () => realOutputSnapshot);
   void mock.module("./sse.ts", () => realSseSnapshot);
@@ -232,7 +237,7 @@ function reset(): void {
   orderLog = [];
 }
 
-test("clone owner/repo: forwards {url, eli5: true, cloneId} with provider/dest undefined; progress on stderr, success + provider line on stdout", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("clone owner/repo: forwards {url, eli5: true, cloneId} with provider/dest undefined; progress on stderr, success + provider line on stdout", async () => {
   reset();
   const calls: CloneInput[] = [];
   const stderr = spyStderr();
@@ -263,7 +268,7 @@ test("clone owner/repo: forwards {url, eli5: true, cloneId} with provider/dest u
   }
 });
 
-test("--provider gitlab is forwarded verbatim", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--provider gitlab is forwarded verbatim", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -277,7 +282,7 @@ test("--provider gitlab is forwarded verbatim", async () => {
   expect(calls[0]!.provider).toBe("gitlab");
 });
 
-test("--provider svn throws a validation error and never calls the client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--provider svn throws a validation error and never calls the client", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -291,7 +296,7 @@ test("--provider svn throws a validation error and never calls the client", asyn
   expect(calls).toHaveLength(0);
 });
 
-test("--provider with no value throws flagValue's error and never calls the client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--provider with no value throws flagValue's error and never calls the client", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -303,7 +308,7 @@ test("--provider with no value throws flagValue's error and never calls the clie
   expect(calls).toHaveLength(0);
 });
 
-test("--dest ./some/rel is resolved to an absolute path", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--dest ./some/rel is resolved to an absolute path", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -318,7 +323,7 @@ test("--dest ./some/rel is resolved to an absolute path", async () => {
   expect(path.isAbsolute(calls[0]!.dest!)).toBe(true);
 });
 
-test("--dest already absolute is passed through unchanged", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--dest already absolute is passed through unchanged", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -333,7 +338,7 @@ test("--dest already absolute is passed through unchanged", async () => {
   expect(calls[0]!.dest).toBe("/tmp/some/abs");
 });
 
-test("--no-eli5 forwards eli5: false", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--no-eli5 forwards eli5: false", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -347,7 +352,7 @@ test("--no-eli5 forwards eli5: false", async () => {
   expect(calls[0]!.eli5).toBe(false);
 });
 
-test("flags may appear in any order relative to each other", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("flags may appear in any order relative to each other", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -388,7 +393,7 @@ test("flags may appear in any order relative to each other", async () => {
   });
 });
 
-test("missing URL throws the clone usage error (first USAGE.clone line) and never calls the client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("missing URL throws the clone usage error (first USAGE.clone line) and never calls the client", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -402,7 +407,7 @@ test("missing URL throws the clone usage error (first USAGE.clone line) and neve
   expect(calls).toHaveLength(0);
 });
 
-test("a first arg starting with '-' throws the same usage error and never calls the client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a first arg starting with '-' throws the same usage error and never calls the client", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -416,7 +421,7 @@ test("a first arg starting with '-' throws the same usage error and never calls 
   expect(calls).toHaveLength(0);
 });
 
-test("unknown flag --bogus throws and never calls the client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("unknown flag --bogus throws and never calls the client", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -430,7 +435,7 @@ test("unknown flag --bogus throws and never calls the client", async () => {
   expect(calls).toHaveLength(0);
 });
 
-test("eli5TaskId present: success output includes the explainer task id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("eli5TaskId present: success output includes the explainer task id", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -444,7 +449,7 @@ test("eli5TaskId present: success output includes the explainer task id", async 
   expect(outputs.some((l) => l.includes("explainer task started"))).toBe(true);
 });
 
-test("eli5Error present: a yellow warning line includes the error text", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("eli5Error present: a yellow warning line includes the error text", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -464,7 +469,7 @@ test("eli5Error present: a yellow warning line includes the error text", async (
   ).toBe(true);
 });
 
-test("response without a `provider` field (older core): no throw, no provider line, success still printed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("response without a `provider` field (older core): no throw, no provider line, success still printed", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -478,7 +483,7 @@ test("response without a `provider` field (older core): no throw, no provider li
   expect(outputs.some((l) => l.includes("repo"))).toBe(true);
 });
 
-test("--json: printJson receives the raw result and no progress/success lines are emitted, and no SSE connection is opened", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--json: printJson receives the raw result and no progress/success lines are emitted, and no SSE connection is opened", async () => {
   reset();
   const calls: CloneInput[] = [];
   const result: CloneResult = {
@@ -500,7 +505,7 @@ test("--json: printJson receives the raw result and no progress/success lines ar
   expect(calls[0]!.cloneId).toMatch(/^[0-9a-f-]{36}$/);
 });
 
-test("a client rejection propagates and prints no success line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a client rejection propagates and prints no success line", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -514,7 +519,7 @@ test("a client rejection propagates and prints no success line", async () => {
   expect(outputs.some((l) => l.includes("cloned"))).toBe(false);
 });
 
-test("streamSse opens /app/events before the POST and closes it after settling", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("streamSse opens /app/events before the POST and closes it after settling", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -527,7 +532,7 @@ test("streamSse opens /app/events before the POST and closes it after settling",
   expect(orderLog).toEqual(["open:/app/events", "post", "close:/app/events"]);
 });
 
-test("clone_progress events for a foreign cloneId are ignored; only the matching one is rendered", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("clone_progress events for a foreign cloneId are ignored; only the matching one is rendered", async () => {
   reset();
   const calls: CloneInput[] = [];
   const stderr = spyStderr();
@@ -552,7 +557,7 @@ test("clone_progress events for a foreign cloneId are ignored; only the matching
   }
 });
 
-test("a 409 cancelled clone rejection prints 'clone cancelled' and sets exit code 130", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a 409 cancelled clone rejection prints 'clone cancelled' and sets exit code 130", async () => {
   reset();
   const calls: CloneInput[] = [];
   const savedExitCode = process.exitCode;
@@ -576,7 +581,7 @@ test("a 409 cancelled clone rejection prints 'clone cancelled' and sets exit cod
   }
 });
 
-test("--json: a 409 cancelled clone rejection prints the body as JSON and sets exit code 130", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("--json: a 409 cancelled clone rejection prints the body as JSON and sets exit code 130", async () => {
   reset();
   const calls: CloneInput[] = [];
   const savedExitCode = process.exitCode;
@@ -598,7 +603,7 @@ test("--json: a 409 cancelled clone rejection prints the body as JSON and sets e
   }
 });
 
-test("a non-cancelled 409 rejection propagates as a normal error (no exit-code-130 special-casing)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a non-cancelled 409 rejection propagates as a normal error (no exit-code-130 special-casing)", async () => {
   reset();
   const calls: CloneInput[] = [];
   currentClient = makeClient(
@@ -609,7 +614,7 @@ test("a non-cancelled 409 rejection propagates as a normal error (no exit-code-1
   await expect(cmdClone(["owner/repo"], flags)).rejects.toThrow("some other conflict");
 });
 
-test("SIGINT calls client.cancelClone with the minted cloneId; a 404 response is swallowed and the pending clone still settles", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("SIGINT calls client.cancelClone with the minted cloneId; a 404 response is swallowed and the pending clone still settles", async () => {
   reset();
   const calls: CloneInput[] = [];
   const cancelCalls: string[] = [];
@@ -643,7 +648,7 @@ test("SIGINT calls client.cancelClone with the minted cloneId; a 404 response is
   await p;
 });
 
-test("SIGINT latch: a second SIGINT prints 'aborted' and calls process.exit(130) without re-calling cancelClone", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("SIGINT latch: a second SIGINT prints 'aborted' and calls process.exit(130) without re-calling cancelClone", async () => {
   reset();
   const calls: CloneInput[] = [];
   const cancelCalls: string[] = [];
@@ -706,13 +711,13 @@ const ALL_PHASES: CloneProgressPhase[] = [
   "cancelled",
 ];
 
-test.each(ALL_PHASES)("formatCloneProgressLine: %s with a percent renders '<label> NN%%'", (phase) => {
+if (!AGETOR_WINDOWS_SKIP) test.each(ALL_PHASES)("formatCloneProgressLine: %s with a percent renders '<label> NN%%'", (phase) => {
   const line = formatCloneProgressLine({ phase, percent: 42, line: "" });
   expect(line.endsWith(" 42%")).toBe(true);
   expect(line).not.toContain("—");
 });
 
-test.each(ALL_PHASES)(
+if (!AGETOR_WINDOWS_SKIP) test.each(ALL_PHASES)(
   "formatCloneProgressLine: %s with percent null and no line renders the bare label",
   (phase) => {
     const line = formatCloneProgressLine({ phase, percent: null, line: "" });
@@ -721,7 +726,7 @@ test.each(ALL_PHASES)(
   },
 );
 
-test.each(ALL_PHASES)(
+if (!AGETOR_WINDOWS_SKIP) test.each(ALL_PHASES)(
   "formatCloneProgressLine: %s with percent null and a detail line renders '<label> — <line>'",
   (phase) => {
     const line = formatCloneProgressLine({ phase, percent: null, line: "some detail" });
@@ -729,7 +734,7 @@ test.each(ALL_PHASES)(
   },
 );
 
-test("formatCloneProgressLine: known phase labels", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("formatCloneProgressLine: known phase labels", () => {
   expect(formatCloneProgressLine({ phase: "starting", percent: null, line: "" })).toBe("starting…");
   expect(formatCloneProgressLine({ phase: "counting", percent: 5, line: "" })).toBe(
     "counting objects 5%",
@@ -753,7 +758,7 @@ test("formatCloneProgressLine: known phase labels", () => {
   expect(formatCloneProgressLine({ phase: "cancelled", percent: null, line: "" })).toBe("cancelled");
 });
 
-test("CloneProgressPrinter (TTY): overwrites in place with \\r and pads over a longer previous line, emitting \\n only on the terminal phase", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("CloneProgressPrinter (TTY): overwrites in place with \\r and pads over a longer previous line, emitting \\n only on the terminal phase", () => {
   const writes: string[] = [];
   const printer = new CloneProgressPrinter({ isTTY: true, write: (s) => writes.push(s) });
 
@@ -783,7 +788,7 @@ test("CloneProgressPrinter (TTY): overwrites in place with \\r and pads over a l
   expect(writes).toHaveLength(4);
 });
 
-test("CloneProgressPrinter (non-TTY): prints one line per phase change only, no per-percent spam", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("CloneProgressPrinter (non-TTY): prints one line per phase change only, no per-percent spam", () => {
   const writes: string[] = [];
   const printer = new CloneProgressPrinter({ isTTY: false, write: (s) => writes.push(s) });
 
@@ -800,7 +805,7 @@ test("CloneProgressPrinter (non-TTY): prints one line per phase change only, no 
   ]);
 });
 
-test("CloneProgressPrinter (TTY): truncates the rendered text to the injected columns width, and later padding uses the truncated length", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("CloneProgressPrinter (TTY): truncates the rendered text to the injected columns width, and later padding uses the truncated length", () => {
   const writes: string[] = [];
   const columns = 20;
   const printer = new CloneProgressPrinter({ isTTY: true, write: (s) => writes.push(s), columns });
@@ -826,7 +831,7 @@ test("CloneProgressPrinter (TTY): truncates the rendered text to the injected co
   expect(writes[2]).toBe(`\r${text2.padEnd(expected1.length)}`);
 });
 
-test("CloneProgressPrinter: columns <= 1 disables truncation rather than slicing to a negative/zero length", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("CloneProgressPrinter: columns <= 1 disables truncation rather than slicing to a negative/zero length", () => {
   const writes: string[] = [];
   const printer = new CloneProgressPrinter({ isTTY: true, write: (s) => writes.push(s), columns: 0 });
   const ev = { phase: "failed" as const, percent: null, line: "some detail" };
@@ -837,7 +842,7 @@ test("CloneProgressPrinter: columns <= 1 disables truncation rather than slicing
   expect(writes[0]).toBe(`\r${full}`);
 });
 
-test("CloneProgressPrinter.notice(): terminates an unfinished \\r progress line with \\n before printing", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("CloneProgressPrinter.notice(): terminates an unfinished \\r progress line with \\n before printing", () => {
   const writes: string[] = [];
   const printer = new CloneProgressPrinter({ isTTY: true, write: (s) => writes.push(s) });
   const ev = { phase: "receiving" as const, percent: 50, line: "" };
@@ -850,7 +855,7 @@ test("CloneProgressPrinter.notice(): terminates an unfinished \\r progress line 
   expect(writes[2]).toBe("cancelling…\n");
 });
 
-test("CloneProgressPrinter.notice(): no extra terminator when there's no pending line (fresh printer, after a terminal update, or non-TTY)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("CloneProgressPrinter.notice(): no extra terminator when there's no pending line (fresh printer, after a terminal update, or non-TTY)", () => {
   const writes1: string[] = [];
   new CloneProgressPrinter({ isTTY: true, write: (s) => writes1.push(s) }).notice("hello");
   expect(writes1).toEqual(["hello\n"]);
@@ -883,7 +888,7 @@ test("CloneProgressPrinter.notice(): no extra terminator when there's no pending
 // instance used for a request — `req()` takes it as a plain function
 // parameter that isn't observable from outside `cloneProject`'s call site.
 // Skipped per the task brief rather than inventing a new seam.
-test("AgetorClient.cloneProject: POSTs /projects/clone with the JSON body and bearer token, and parses the response", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("AgetorClient.cloneProject: POSTs /projects/clone with the JSON body and bearer token, and parses the response", async () => {
   const { AgetorClient } = await import("./api-client.ts");
   let captured: {
     method: string;
@@ -937,7 +942,7 @@ test("AgetorClient.cloneProject: POSTs /projects/clone with the JSON body and be
   }
 });
 
-test("AgetorClient.cancelClone: DELETEs /projects/clone/:cloneId with the bearer token, and parses the response", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("AgetorClient.cancelClone: DELETEs /projects/clone/:cloneId with the bearer token, and parses the response", async () => {
   const { AgetorClient } = await import("./api-client.ts");
   let captured: { method: string; pathname: string; authorization: string | null } | null = null;
   const server = Bun.serve({
@@ -968,7 +973,7 @@ test("AgetorClient.cancelClone: DELETEs /projects/clone/:cloneId with the bearer
   }
 });
 
-test("AgetorClient.cancelClone: a 404 propagates as a thrown ApiError", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("AgetorClient.cancelClone: a 404 propagates as a thrown ApiError", async () => {
   const { AgetorClient } = await import("./api-client.ts");
   const server = Bun.serve({
     port: 0,

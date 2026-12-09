@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -32,7 +37,7 @@ function seenIds(): string[] {
   ).all().map((r) => r.session_id);
 }
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const dir of scratch) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -83,7 +88,7 @@ async function withHome<T>(home: string, stub: string, fn: () => Promise<T>): Pr
   return run;
 }
 
-test("a disabled launch scan still resumes an import left in progress", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a disabled launch scan still resumes an import left in progress", async () => {
   const sessionId = "scan-off-resume";
   const { home, stub } = plant(sessionId);
   const cwd = path.join(home, "repo");
@@ -122,7 +127,7 @@ test("a disabled launch scan still resumes an import left in progress", async ()
   }
 });
 
-test("a disabled launch scan does nothing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a disabled launch scan does nothing", async () => {
   const { home, stub } = plant("off-one");
   preferences.set(CLAUDE_SESSIONS_LAUNCH_SCAN_PREF, "0");
   resetSeen();
@@ -138,7 +143,7 @@ test("a disabled launch scan does nothing", async () => {
   }
 });
 
-test("launch scan toasts only new importable ids and caps the seen set at 2000", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("launch scan toasts only new importable ids and caps the seen set at 2000", async () => {
   const { home, stub } = plant("fresh-one");
   preferences.set(CLAUDE_SESSIONS_LAUNCH_SCAN_PREF, "1");
   const prior = Array.from({ length: 2000 }, (_, i) => `old-${i}`);
@@ -198,7 +203,7 @@ function makeTask(taskId: string): Task {
   };
 }
 
-test("launch scan hides a session whose seed run resume inserts before ownership is read", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("launch scan hides a session whose seed run resume inserts before ownership is read", async () => {
   const sessionId = "crash-window-seed";
   const sibling = "crash-window-new";
   const { home, stub } = plant(sessionId);
@@ -253,7 +258,7 @@ test("launch scan hides a session whose seed run resume inserts before ownership
   });
 });
 
-test("launch scan does not offer a session already stored on a run", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("launch scan does not offer a session already stored on a run", async () => {
   const { home, stub } = plant("owned-scan");
   const taskId = randomUUID();
   const runId = randomUUID();
@@ -289,7 +294,7 @@ test("launch scan does not offer a session already stored on a run", async () =>
   }
 });
 
-test("a scan failure is logged and does not reject", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a scan failure is logged and does not reject", async () => {
   const home = mkdtempSync(path.join(tmpdir(), "cc-launch-fail-"));
   scratch.push(home);
   const stub = path.join(home, "agents.json");
@@ -310,7 +315,7 @@ test("a scan failure is logged and does not reject", async () => {
   }
 });
 
-test("with no client connected the notice is held, then sent to the next client and only then marked seen", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("with no client connected the notice is held, then sent to the next client and only then marked seen", async () => {
   const { home, stub } = plant("held-one");
   preferences.set(CLAUDE_SESSIONS_LAUNCH_SCAN_PREF, "1");
   resetSeen();
@@ -334,7 +339,7 @@ test("with no client connected the notice is held, then sent to the next client 
   }
 });
 
-test("a held notice drops a session imported before a client connected", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a held notice drops a session imported before a client connected", async () => {
   const { home, stub } = plant("held-then-owned");
   preferences.set(CLAUDE_SESSIONS_LAUNCH_SCAN_PREF, "1");
   resetSeen();

@@ -5,8 +5,8 @@
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "bun run vendor:daemon && AGETOR_DATA_DIR=\"$HOME/.agetor-dev\" AGETOR_API_PORT=4318 electrobun dev --watch",
-    "dev:hmr": "AGETOR_DATA_DIR=\"$HOME/.agetor-dev\" AGETOR_API_PORT=4318 concurrently -k -n vite,bun \"bun run hmr\" \"bun run dev\"",
+    "dev": "bun scripts/dev.ts",
+    "dev:hmr": "bun scripts/dev.ts --hmr",
     "hmr": "vite --port 5173",
     "wipe:dev": "bun scripts/wipe-dev.ts",
     "vendor:tmux": "bun scripts/fetch-tmux.ts",
@@ -23,7 +23,10 @@
     "build:canary:steps": "bun run vendor:tmux && bun run vendor:notifier && bun run vendor:keyhelper && bun run vendor:disclaim && bun run vendor:login-item && bun run vendor:dictation && bun run vendor:daemon && bun run verify:vendor && vite build && electrobun build --env=canary && bun scripts/rename-dmg.ts",
     "build:stable": "AGETOR_RELEASE_BUILD=1 bun run build:stable:steps",
     "build:stable:steps": "bun run vendor:tmux && bun run vendor:notifier && bun run vendor:keyhelper && bun run vendor:disclaim && bun run vendor:login-item && bun run vendor:dictation && bun run vendor:daemon && bun run verify:vendor && vite build && electrobun build --env=stable && bun scripts/rename-dmg.ts",
+    "build:win": "bun scripts/build-windows.ts",
+    "build:win:canary": "bun scripts/build-windows.ts --canary",
     "build:cli": "bun scripts/build-cli.ts",
+    "build:cli:win": "bun scripts/build-cli.ts --target=bun-windows-x64",
     "release": "bun scripts/release.ts",
     "release:build-only": "AGETOR_KEYHELPER_REQUIRE_PROFILE=1 bun run build:stable && bun scripts/verify-release.ts",
     "release:upload-only": "bun scripts/upload-release.ts",
@@ -33,8 +36,9 @@
     "check": "bun run typecheck && bun run lint:async && bun test && bun run test:scripts && bun run test:remote-protocol",
     "test": "bun test",
     "test:fast": "bun scripts/test-ci.ts",
+    "test:win": "bun test src/bun/platform.test.ts src/bun/windows-command.test.ts src/bun/capture-command.test.ts src/bun/tmux-resolution.test.ts src/bun/core-spawn.test.ts src/bun/core-spawn-allowlist.test.ts src/bun/worktree.test.ts src/bun/agents.test.ts src/bun/notifier.test.ts src/bun/task-notifier.test.ts src/bun/terminal-launch.test.ts src/bun/background-derive.test.ts src/bun/route-policy.test.ts src/bun/dev-defaults.test.ts src/bun/usage/cursor-usage.test.ts src/mainview/components/app-bar/AppBar.test.tsx",
     "test:remote-protocol": "cd packages/remote-protocol && bun test",
-    "test:scripts": "bun test ./scripts/build-keyhelper.test.ts ./scripts/build-dictation.test.ts ./scripts/patch-dictation-plist.test.ts ./scripts/verify-release.test.ts ./scripts/test-ci.test.ts"
+    "test:scripts": "bun test ./scripts/build-keyhelper.test.ts ./scripts/build-dictation.test.ts ./scripts/patch-dictation-plist.test.ts ./scripts/verify-release.test.ts ./scripts/test-ci.test.ts ./scripts/release-platforms.test.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.62.1",

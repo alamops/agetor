@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
@@ -15,8 +20,8 @@ import {
 
 const FETCHED_AT_MS = 1_700_000_000_000;
 
-describe("parseCodexUsage", () => {
-  test("maps a wham/usage-shaped body to session + weekly + credits meters", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexUsage", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("maps a wham/usage-shaped body to session + weekly + credits meters", () => {
     const json = {
       plan_type: "plus",
       rate_limit: {
@@ -50,7 +55,7 @@ describe("parseCodexUsage", () => {
     ]);
   });
 
-  test("rounds usedPercent to the nearest whole percent", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("rounds usedPercent to the nearest whole percent", () => {
     const json = {
       rate_limit: {
         primary_window: { used_percent: 12.6, limit_window_seconds: 18000 },
@@ -63,7 +68,7 @@ describe("parseCodexUsage", () => {
     expect(meters[0]?.usedPercent).toBe(13);
   });
 
-  test("accepts both reset_at and resets_at spellings on rate_limit windows", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("accepts both reset_at and resets_at spellings on rate_limit windows", () => {
     const jsonWithResetAt = {
       rate_limit: {
         primary_window: { used_percent: 12, reset_at: 1787024752, limit_window_seconds: 18000 },
@@ -84,7 +89,7 @@ describe("parseCodexUsage", () => {
     expect(metersB[0]?.resetsAtMs).toBe(1787024752 * 1000);
   });
 
-  test("prefers reset_at over resets_at when both are present", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("prefers reset_at over resets_at when both are present", () => {
     const json = {
       rate_limit: {
         primary_window: {
@@ -101,7 +106,7 @@ describe("parseCodexUsage", () => {
     expect(meters[0]?.resetsAtMs).toBe(111 * 1000);
   });
 
-  test("maps model-scoped additional_rate_limits[] entries", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("maps model-scoped additional_rate_limits[] entries", () => {
     // NOTE: additional_rate_limits entries carry primary_window/secondary_window
     // directly on the entry object (not nested under a `rate_limit` key) — see
     // parseCodexUsage's `e[key]` lookup over ["primary_window", "secondary_window"].
@@ -135,7 +140,7 @@ describe("parseCodexUsage", () => {
     ]);
   });
 
-  test("skips a malformed additional_rate_limits entry without throwing", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("skips a malformed additional_rate_limits entry without throwing", () => {
     const json = {
       additional_rate_limits: [null, "not-an-object", { limit_name: "gpt-5" }, 42],
     };
@@ -144,7 +149,7 @@ describe("parseCodexUsage", () => {
     expect(parseCodexUsage(json, FETCHED_AT_MS)).toEqual([]);
   });
 
-  test("a zero / \"0\" / \"0.00\" credits balance reads 100 on the usage endpoint body too; a positive balance reads 0", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a zero / \"0\" / \"0.00\" credits balance reads 100 on the usage endpoint body too; a positive balance reads 0", () => {
     for (const balance of [0, "0", "0.00"]) {
       const meters = parseCodexUsage({ credits: { has_credits: true, unlimited: false, balance } }, FETCHED_AT_MS);
       expect(meters).toHaveLength(1);
@@ -159,7 +164,7 @@ describe("parseCodexUsage", () => {
     }
   });
 
-  test("does not add a credits meter when has_credits is false or unlimited is true", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("does not add a credits meter when has_credits is false or unlimited is true", () => {
     const jsonNoCredits = { credits: { has_credits: false, unlimited: false, balance: 10 } };
     const jsonUnlimited = { credits: { has_credits: true, unlimited: true, balance: 10 } };
 
@@ -167,7 +172,7 @@ describe("parseCodexUsage", () => {
     expect(parseCodexUsage(jsonUnlimited, FETCHED_AT_MS)).toEqual([]);
   });
 
-  test("returns [] for null, non-object, and empty-object input", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns [] for null, non-object, and empty-object input", () => {
     expect(parseCodexUsage(null, FETCHED_AT_MS)).toEqual([]);
     expect(parseCodexUsage(undefined, FETCHED_AT_MS)).toEqual([]);
     expect(parseCodexUsage({}, FETCHED_AT_MS)).toEqual([]);
@@ -176,7 +181,7 @@ describe("parseCodexUsage", () => {
     expect(parseCodexUsage([1, 2, 3], FETCHED_AT_MS)).toEqual([]);
   });
 
-  test("never throws on deeply malformed shapes", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("never throws on deeply malformed shapes", () => {
     const garbageShapes: unknown[] = [
       { rate_limit: "not-an-object" },
       { rate_limit: { primary_window: "nope" } },
@@ -191,8 +196,8 @@ describe("parseCodexUsage", () => {
   });
 });
 
-describe("parseCodexSessionRateLimits", () => {
-  test("maps a session-JSONL rate_limits blob to a weekly meter using resets_in_seconds", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCodexSessionRateLimits", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("maps a session-JSONL rate_limits blob to a weekly meter using resets_in_seconds", () => {
     const rateLimits = {
       primary: { used_percent: 6, window_minutes: 10080, resets_in_seconds: 275281 },
       secondary: { used_percent: 6, window_minutes: 10080, resets_in_seconds: 275281 },
@@ -216,7 +221,7 @@ describe("parseCodexSessionRateLimits", () => {
     ]);
   });
 
-  test("prefers resets_at over resets_in_seconds when both are present", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("prefers resets_at over resets_in_seconds when both are present", () => {
     const rateLimits = {
       primary: { used_percent: 6, window_minutes: 10080, resets_at: 1787024752, resets_in_seconds: 999999 },
     };
@@ -227,7 +232,7 @@ describe("parseCodexSessionRateLimits", () => {
     expect(meters[0]?.resetsAtMs).toBe(1787024752 * 1000);
   });
 
-  test("maps a 5h-window primary meter to the session id/label", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("maps a 5h-window primary meter to the session id/label", () => {
     const rateLimits = {
       primary: { used_percent: 10, window_minutes: 300, resets_in_seconds: 1000 },
     };
@@ -244,7 +249,7 @@ describe("parseCodexSessionRateLimits", () => {
     ]);
   });
 
-  test("falls back to primary/secondary as the meter id when the window role is unrecognized", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("falls back to primary/secondary as the meter id when the window role is unrecognized", () => {
     // window_minutes: 0 -> 0 seconds -> inferWindowRole returns { id: "window", ... },
     // which parseCodexSessionRateLimits maps back to the "primary"/"secondary" fallbackId.
     const rateLimits = {
@@ -260,7 +265,7 @@ describe("parseCodexSessionRateLimits", () => {
     ]);
   });
 
-  test("includes a credits meter from rate_limits.credits", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("includes a credits meter from rate_limits.credits", () => {
     const rateLimits = {
       primary: { used_percent: 6, window_minutes: 10080, resets_in_seconds: 100 },
       credits: { has_credits: true, unlimited: false, balance: 5 },
@@ -272,7 +277,7 @@ describe("parseCodexSessionRateLimits", () => {
     expect(meters[1]).toEqual({ id: "credits", label: "Credits: 5", usedPercent: 0, resetsAtMs: null });
   });
 
-  test("a zero credits balance (number or string) reads as used 100", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a zero credits balance (number or string) reads as used 100", () => {
     for (const balance of [0, "0", "0.00"]) {
       const meters = parseCodexSessionRateLimits(
         { primary: { used_percent: 6, window_minutes: 10080, resets_in_seconds: 100 }, credits: { has_credits: true, unlimited: false, balance } },
@@ -282,11 +287,11 @@ describe("parseCodexSessionRateLimits", () => {
     }
   });
 
-  test("returns [] when rate_limits is null (exec-mode sessions per openai/codex#14728)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns [] when rate_limits is null (exec-mode sessions per openai/codex#14728)", () => {
     expect(parseCodexSessionRateLimits(null, FETCHED_AT_MS)).toEqual([]);
   });
 
-  test("returns [] for undefined, non-object, and empty-object input", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returns [] for undefined, non-object, and empty-object input", () => {
     expect(parseCodexSessionRateLimits(undefined, FETCHED_AT_MS)).toEqual([]);
     expect(parseCodexSessionRateLimits({}, FETCHED_AT_MS)).toEqual([]);
     expect(parseCodexSessionRateLimits("garbage", FETCHED_AT_MS)).toEqual([]);
@@ -294,7 +299,7 @@ describe("parseCodexSessionRateLimits", () => {
     expect(parseCodexSessionRateLimits([1, 2, 3], FETCHED_AT_MS)).toEqual([]);
   });
 
-  test("never throws on deeply malformed shapes", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("never throws on deeply malformed shapes", () => {
     const garbageShapes: unknown[] = [
       { primary: "not-an-object" },
       { primary: { used_percent: "6" } },
@@ -307,7 +312,7 @@ describe("parseCodexSessionRateLimits", () => {
   });
 });
 
-describe("codex account files — agent-writable CODEX_HOME", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("codex account files — agent-writable CODEX_HOME", () => {
   // `codexHome` is `<home>/.codex` for an aliased harness.
   const alias = (home: string): Harness => ({
     id: "codex-alias",
@@ -338,7 +343,7 @@ describe("codex account files — agent-writable CODEX_HOME", () => {
     return file;
   }
 
-  test("the harness env CODEX_HOME wins, and a built-in honors the process override", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the harness env CODEX_HOME wins, and a built-in honors the process override", () => {
     const home = mkdtempSync(path.join(tmpdir(), "agetor-codex-usage-"));
     const pinned = mkdtempSync(path.join(tmpdir(), "agetor-codex-pinned-"));
     expect(codexHome({ ...alias(home), env: { CODEX_HOME: pinned } })).toBe(pinned);
@@ -353,7 +358,7 @@ describe("codex account files — agent-writable CODEX_HOME", () => {
     }
   });
 
-  test("an env-map HOME reads <HOME>/.codex unless a CODEX_HOME applies; blanks are unset (S17)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an env-map HOME reads <HOME>/.codex unless a CODEX_HOME applies; blanks are unset (S17)", () => {
     const prev = process.env.CODEX_HOME;
     delete process.env.CODEX_HOME;
     try {
@@ -372,7 +377,7 @@ describe("codex account files — agent-writable CODEX_HOME", () => {
     }
   });
 
-  test("auth.json and the newest rollout read normally", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("auth.json and the newest rollout read normally", () => {
     const { home, codex } = freshHome();
     writeFileSync(path.join(codex, "auth.json"), auth);
     writeRollout(path.join(codex, "sessions", "2026", "10", "27"), `${tokenCount(5)}\n${tokenCount(7)}\n`);
@@ -382,7 +387,7 @@ describe("codex account files — agent-writable CODEX_HOME", () => {
     });
   });
 
-  test.skipIf(process.platform !== "darwin")(
+  test.skipIf(AGETOR_WINDOWS_SKIP || process.platform !== "darwin")(
     "an auth.json swapped for a symlink is not read while disclaiming (but is with the switch off)",
     async () => {
       const { home, codex } = freshHome();
@@ -394,7 +399,7 @@ describe("codex account files — agent-writable CODEX_HOME", () => {
     },
   );
 
-  test("an auth.json that is a named pipe resolves at once to no token", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an auth.json that is a named pipe resolves at once to no token", () => {
     const { home, codex } = freshHome();
     expect(spawnSync("/usr/bin/mkfifo", [path.join(codex, "auth.json")]).status).toBe(0);
     const started = Date.now();
@@ -402,7 +407,7 @@ describe("codex account files — agent-writable CODEX_HOME", () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
-  test("a sessions folder swapped for a symlink is never listed", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a sessions folder swapped for a symlink is never listed", () => {
     const { home, codex } = freshHome();
     const elsewhere = mkdtempSync(path.join(tmpdir(), "agetor-codex-usage-target-"));
     writeRollout(path.join(elsewhere, "2026", "10", "27"), `${tokenCount(9)}\n`);
@@ -415,7 +420,7 @@ describe("codex account files — agent-writable CODEX_HOME", () => {
     });
   });
 
-  test("a rollout swapped for a symlink or a named pipe is not read", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a rollout swapped for a symlink or a named pipe is not read", () => {
     const { home, codex } = freshHome();
     const dayDir = path.join(codex, "sessions", "2026", "10", "27");
     mkdirSync(dayDir, { recursive: true });
@@ -430,7 +435,7 @@ describe("codex account files — agent-writable CODEX_HOME", () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
-  test("only the rollout's tail is scanned: the last rate_limits past the 8 MB mark is found", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only the rollout's tail is scanned: the last rate_limits past the 8 MB mark is found", () => {
     const { home, codex } = freshHome();
     const filler = `${JSON.stringify({ type: "response_item", payload: { text: "x".repeat(1024) } })}\n`;
     const body = `${tokenCount(1)}\n${filler.repeat(9 * 1024)}${tokenCount(42)}\n`;

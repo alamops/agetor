@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +18,7 @@ const { DecisionError } = await import("./decisions.ts");
 const { MAX_PENDING_OUTPUT_BYTES, OUTPUT_CHUNK_BYTES, createLiveTerminalDeps, createTerminalManager } = await import("./terminal.ts");
 const { resolveTmuxBin, tmuxSocketArgs } = await import("../tmux-resolution.ts");
 const { rmTestDataDir } = await import("../test-data-dir.ts");
-afterAll(() => rmTestDataDir(process.env.AGETOR_DATA_DIR!));
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => rmTestDataDir(process.env.AGETOR_DATA_DIR!));
 
 function principal(level: DevicePrincipal["level"] = "configure", sessionId = "s1", deviceId = "d1"): DevicePrincipal {
   return { kind: "device", deviceId, deviceName: "Ana's iPhone", level, sessionId, sessionHash: new Uint8Array(32), approvePub: new Uint8Array(65) };
@@ -90,8 +95,8 @@ function rig(over: Partial<TerminalDeps> = {}) {
 const attachMsg = (over: Partial<AttachMessage> = {}): AttachMessage => ({ id: "a1", taskId: "t1", cols: 80, rows: 24, payload: { signed: true }, sig: "ab".repeat(64), ...over });
 const text = (s: string) => new TextEncoder().encode(s);
 
-describe("attach", () => {
-  test("a configure device with a good signature attaches to the task's own session, and everyone is told", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("attach", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a configure device with a good signature attaches to the task's own session, and everyone is told", async () => {
     const r = rig();
     const c = fakeChannel();
     await r.mgr.attach(c.ch, attachMsg());
@@ -103,14 +108,14 @@ describe("attach", () => {
     expect(r.events[0]).toMatchObject({ type: "phone_terminal", taskId: "t1", deviceId: "d1", attached: true });
     expect(r.mgr.attachedTerminals()).toEqual([expect.objectContaining({ taskId: "t1", deviceId: "d1", deviceName: "Ana's iPhone" })]);
   });
-  test("S4: any tmux-hosted per-task kind may attach (codex here), not only claude-code", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("S4: any tmux-hosted per-task kind may attach (codex here), not only claude-code", async () => {
     const r = rig({ task: async () => ({ agent: "codex" }) });
     const c = fakeChannel();
     await r.mgr.attach(c.ch, attachMsg());
     expect(c.sent[0]).toMatchObject({ type: "terminal-attached" });
     expect(r.clients).toHaveLength(1);
   });
-  test("below configure it is a level error and nothing is spawned", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("below configure it is a level error and nothing is spawned", async () => {
     const r = rig();
     for (const level of ["observe", "respond", "operate"] as const) {
       const c = fakeChannel(principal(level));
@@ -119,7 +124,7 @@ describe("attach", () => {
     }
     expect(r.clients).toHaveLength(0);
   });
-  test("an ACP harness, a missing task and a dead session are all no-terminal", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an ACP harness, a missing task and a dead session are all no-terminal", async () => {
     const r = rig();
     for (const taskId of ["acp", "missing", "dead"]) {
       const c = fakeChannel();
@@ -132,7 +137,7 @@ describe("attach", () => {
     expect(c.sent[0]!.body.code).toBe("no-terminal");
     expect(r.clients).toHaveLength(0);
   });
-  test("a bad signature is refused with the check that failed, audited, and spawns nothing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a bad signature is refused with the check that failed, audited, and spawns nothing", async () => {
     const r = rig({ decisions: { verifyTerminalAttach: async () => { throw new DecisionError("signature"); } } });
     const c = fakeChannel();
     await r.mgr.attach(c.ch, attachMsg());
@@ -140,7 +145,7 @@ describe("attach", () => {
     expect(r.clients).toHaveLength(0);
     expect(r.audit).toEqual([{ action: "refusal", fields: expect.objectContaining({ resultCode: "signature" }) }]);
   });
-  test("R3-S3: a session that closed while the attach awaited spawns no tmux client, announces nothing and leaves the earlier phone attached", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("R3-S3: a session that closed while the attach awaited spawns no tmux client, announces nothing and leaves the earlier phone attached", async () => {
     const r = rig();
     const first = fakeChannel(principal("configure", "s1", "d1"));
     await r.mgr.attach(first.ch, attachMsg());
@@ -158,7 +163,7 @@ describe("attach", () => {
     expect(r.events).toEqual([]);
     expect(r.audit).toEqual([]);
   });
-  test("a second phone replaces the first, which is told", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a second phone replaces the first, which is told", async () => {
     const r = rig();
     const a = fakeChannel(principal("configure", "s1", "d1"));
     const b = fakeChannel(principal("configure", "s2", "d2"));
@@ -170,8 +175,8 @@ describe("attach", () => {
   });
 });
 
-describe("output", () => {
-  test("output within 50 ms goes out as one message; over 16 KB it is split", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("output", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("output within 50 ms goes out as one message; over 16 KB it is split", async () => {
     const r = rig();
     const c = fakeChannel();
     await r.mgr.attach(c.ch, attachMsg());
@@ -186,7 +191,7 @@ describe("output", () => {
     const outs = c.sent.filter((s) => s.type === "terminal-output").slice(1);
     expect(outs.map((o) => fromBase64(String(o.body.data)).length)).toEqual([OUTPUT_CHUNK_BYTES, OUTPUT_CHUNK_BYTES, 100]);
   });
-  test("a phone that cannot keep up is detached instead of being sent garbage", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a phone that cannot keep up is detached instead of being sent garbage", async () => {
     const r = rig();
     const c = fakeChannel();
     await r.mgr.attach(c.ch, attachMsg());
@@ -196,8 +201,8 @@ describe("output", () => {
   });
 });
 
-describe("input", () => {
-  test("input and resize reach the tmux client; the input is not in the audit", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("input", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("input and resize reach the tmux client; the input is not in the audit", async () => {
     const r = rig();
     const c = fakeChannel();
     await r.mgr.attach(c.ch, attachMsg());
@@ -208,7 +213,7 @@ describe("input", () => {
     expect(JSON.stringify(r.audit)).not.toContain("SECRET");
     expect(JSON.stringify(r.audit)).not.toContain(toBase64(text("MY-SECRET-PASSWORD\n")));
   });
-  test("another session's input, an unattached task's input and bad base64 are ignored", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("another session's input, an unattached task's input and bad base64 are ignored", async () => {
     const r = rig();
     const c = fakeChannel();
     await r.mgr.attach(c.ch, attachMsg());
@@ -219,7 +224,7 @@ describe("input", () => {
   });
 });
 
-describe("every way it ends kills only the tmux client, tells the phone, audits and raises the app event", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("every way it ends kills only the tmux client, tells the phone, audits and raises the app event", () => {
   async function attached() {
     const r = rig();
     const c = fakeChannel();
@@ -230,7 +235,7 @@ describe("every way it ends kills only the tmux client, tells the phone, audits 
   }
   const closedWith = (c: ReturnType<typeof fakeChannel>) => (c.sent.at(-1)!.body as { reason: string }).reason;
 
-  test("the phone detaches", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the phone detaches", async () => {
     const { r, c } = await attached();
     r.mgr.detach(c.ch, "t1");
     expect([c.sent.at(-1)!.type, closedWith(c)]).toEqual(["terminal-closed", "detached"]);
@@ -239,13 +244,13 @@ describe("every way it ends kills only the tmux client, tells the phone, audits 
     expect(r.events[0]).toMatchObject({ type: "phone_terminal", attached: false });
     expect(r.mgr.attachedTerminals()).toEqual([]);
   });
-  test("the session closes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the session closes", async () => {
     const { r, c } = await attached();
     c.close("revoked");
     expect(r.clients[0]!.killed).toBe(1);
     expect(r.mgr.attachedTerminals()).toEqual([]);
   });
-  test("the phone is away for more than 30 s (and coming back in time keeps it)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the phone is away for more than 30 s (and coming back in time keeps it)", async () => {
     const { r, c } = await attached();
     c.setPeer(false);
     r.advance(29_000);
@@ -257,7 +262,7 @@ describe("every way it ends kills only the tmux client, tells the phone, audits 
     expect(closedWith(c)).toBe("phone-away");
     expect(r.clients[0]!.killed).toBe(1);
   });
-  test("15 minutes without input (input resets it)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("15 minutes without input (input resets it)", async () => {
     const { r, c } = await attached();
     r.advance(14 * 60_000);
     r.mgr.input(c.ch, { taskId: "t1", data: toBase64(text("ls\n")) });
@@ -266,7 +271,7 @@ describe("every way it ends kills only the tmux client, tells the phone, audits 
     r.advance(60_000);
     expect(closedWith(c)).toBe("idle");
   });
-  test("the Mac's Detach, a task archived, a device revoked", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the Mac's Detach, a task archived, a device revoked", async () => {
     const a = await attached();
     expect(a.r.mgr.detachForTask("t1", "mac-detach")).toBe(true);
     expect(closedWith(a.c)).toBe("mac-detach");
@@ -276,12 +281,12 @@ describe("every way it ends kills only the tmux client, tells the phone, audits 
     expect(closedWith(b.c)).toBe("revoked");
     b.r.mgr.detachForDevice("nobody", "revoked");
   });
-  test("the tmux client exits by itself", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the tmux client exits by itself", async () => {
     const { r, c } = await attached();
     r.clients[0]!.exitFns.forEach((f) => f());
     expect(closedWith(c)).toBe("exited");
   });
-  test("ending twice is harmless", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("ending twice is harmless", async () => {
     const { r, c } = await attached();
     r.mgr.detach(c.ch, "t1");
     r.mgr.detach(c.ch, "t1");
@@ -289,7 +294,7 @@ describe("every way it ends kills only the tmux client, tells the phone, audits 
     expect(r.clients[0]!.killed).toBe(1);
     expect(r.audit.filter((a) => a.action === "terminal-detach")).toHaveLength(1);
   });
-  test("stop detaches everything", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("stop detaches everything", async () => {
     const { r } = await attached();
     r.mgr.stop();
     expect(r.mgr.attachedTerminals()).toEqual([]);
@@ -305,7 +310,7 @@ const tmuxPath = (() => {
   return bin && Bun.spawnSync([bin, "-V"]).exitCode === 0 ? bin : null;
 })();
 
-describe("with a real tmux", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("with a real tmux", () => {
   const sessions: string[] = [];
   const savedBin = process.env.AGETOR_TMUX_BIN;
   afterEach(async () => {
@@ -314,7 +319,7 @@ describe("with a real tmux", () => {
     for (const s of sessions.splice(0)) Bun.spawnSync([resolveTmuxBin(), ...tmuxSocketArgs(), "kill-session", "-t", "=" + s]);
   });
 
-  test("attach, echo through a session running cat, detach on idle: the session is still alive", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("attach, echo through a session running cat, detach on idle: the session is still alive", async () => {
     if (!tmuxPath) {
       if (process.env.CI === "true") throw new Error("tmux is required in CI (bun run vendor:tmux, or install it)");
       console.warn("SKIPPED (tmux not found): the real-tmux terminal test did not run");
@@ -358,8 +363,8 @@ describe("with a real tmux", () => {
 
 // ── the live tmux client's environment ───────────────────────────────────────────────────────────────────────────────────
 
-describe("the live tmux client", () => {
-  test("it runs with the core's live environment (PATH, what the core set) and TERM=xterm-256color, minus the master token and TMUX", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the live tmux client", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("it runs with the core's live environment (PATH, what the core set) and TERM=xterm-256color, minus the master token and TMUX", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "agt-term-env-"));
     const out = path.join(dir, "env.txt");
     const bin = path.join(dir, "tmux");

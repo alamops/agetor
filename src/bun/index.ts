@@ -9,9 +9,10 @@ import "./channel-defaults.ts";
 // stdout/stderr go to /dev/null), so module-load logging is captured too.
 import "./core-log-boot.ts";
 import { writeFileSync, existsSync } from "node:fs";
-import { isAbsolute } from "node:path";
-import Electrobun, { ApplicationMenu, BrowserWindow, Screen, Updater, Utils } from "electrobun/bun";
+import path, { isAbsolute } from "node:path";
+import Electrobun, { ApplicationMenu, BrowserWindow, Screen, Tray, Updater, Utils } from "electrobun/bun";
 import { rehydratePath } from "./login-path.ts";
+import { IS_MAC, IS_WINDOWS } from "./platform.ts";
 import { startApiServer, closeDictation, API_PORT, API_TOKEN, type ApiNative } from "./server.ts";
 import { CLI_TOKEN, DEFAULT_API_HOST, resolveApiHost } from "./api-config.ts";
 import { installCoreLog, registerLogSecret } from "./core-log.ts";
@@ -98,7 +99,7 @@ import {
   portAcceptsConnections,
 } from "./core-creds.ts";
 import { resolveNotifierApp } from "./notifier.ts";
-import { parseTaskDeepLink } from "./deep-link.ts";
+import { APP_URL_SCHEME, parseTaskDeepLink } from "./deep-link.ts";
 import { createTaskNotifier } from "./task-notifier.ts";
 import { installNotificationRemovalHooks } from "./notification-hooks.ts";
 import { fetchTaskRows } from "./headless-notifications.ts";
@@ -153,6 +154,10 @@ try {
  * can discover them.
  */
 function installNativeMenu() {
+  // The menu template uses macOS roles and Cmd accelerators; WebView2/GTK do
+  // not route shortcuts through it. The app-bar buttons and webview keyboard
+  // handlers are the cross-platform surface, so only macOS installs it.
+  if (!IS_MAC) return;
   ApplicationMenu.setApplicationMenu(buildAppMenu());
 }
 
@@ -225,6 +230,7 @@ const taskNotifier = createTaskNotifier({
 // posting notifications works regardless; only the click-relaunch depends on it
 // (and that is a manual-QA item on a notarized build either way).
 function registerNotifierBundle(): void {
+  if (!IS_MAC) return;
   try {
     const app = resolveNotifierApp();
     if (!app) return;
@@ -240,6 +246,34 @@ function registerNotifierBundle(): void {
   }
 }
 registerNotifierBundle();
+
+/**
+ * Windows: register `agetor://` under HKCU so a notification's protocol
+ * activation (or a link in any app) launches this install's launcher. The
+ * installer is Electrobun's signed self-extractor and does not write protocol
+ * registrations, and HKCU is the per-user scope an unpackaged app can own
+ * without elevation. Best-effort: a failed write only means a toast click
+ * won't deep-link.
+ */
+function registerWindowsUrlScheme(): void {
+  if (!IS_WINDOWS) return;
+  try {
+    const launcher = path.join(path.dirname(process.execPath), "launcher.exe");
+    if (!existsSync(launcher)) return;
+    const base = `HKCU\\Software\\Classes\\${APP_URL_SCHEME}`;
+    const command = `"${launcher}" "%1"`;
+    for (const argv of [
+      ["reg.exe", "add", base, "/ve", "/d", "URL:Agetor protocol", "/f"],
+      ["reg.exe", "add", `${base}\\shell\\open\\command`, "/ve", "/d", command, "/f"],
+    ]) {
+      coreSpawn(argv, { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+    }
+  } catch (err) {
+    console.warn("[agetor] could not register the agetor:// URL scheme:", err);
+  }
+}
+registerWindowsUrlScheme();
+
 // Learn which tasks still have an entry from a previous run, so opening one
 // removes it without spawning the helper for every other task.
 void taskNotifier.seed();
@@ -271,17 +305,20 @@ const native: ApiNative = {
   openFileDialog: ({ allowedFileTypes, ...opts }) =>
     Utils.openFileDialog(allowedFileTypes ? { ...opts, allowedFileTypes } : opts),
   openPath: (p) => Utils.openPath(p),
-  // No Electrobun `Utils.revealPath` equivalent — spawn macOS's own
-  // Finder-reveal command directly (agetor ships arm64 macOS only, so no
-  // cross-platform branch is needed). `open -R <path>` reveals AND selects
-  // the item in Finder, unlike a bare `open <path>` (which would launch it).
-  // Fire-and-forget, same "best-effort boolean" contract as `openPath`.
+  // No Electrobun `Utils.revealPath` equivalent — spawn the platform's own
+  // reveal command directly. `open -R` selects the item in Finder; Explorer's
+  // `/select,` does the same on Windows. Fire-and-forget, same "best-effort
+  // boolean" contract as `openPath`.
   revealPath: (p) => {
-    // Defense in depth: a leading `-` must never reach `open` as a flag, even
-    // if a future caller skips the route's own absolute-path check.
+    // Defense in depth: a leading `-` must never reach the launcher as a flag,
+    // even if a future caller skips the route's own absolute-path check.
     if (!isAbsolute(p)) return false;
     try {
-      coreSpawn(["open", "-R", p], { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+      if (IS_WINDOWS) {
+        coreSpawn(["explorer.exe", `/select,${p}`], { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+      } else {
+        coreSpawn(["open", "-R", p], { stdout: "ignore", stderr: "ignore", stdin: "ignore" });
+      }
       return true;
     } catch {
       return false;
@@ -344,7 +381,11 @@ try {
 } catch (e) {
   const msg = (e as Error)?.message ?? String(e);
   console.error(`[agetor] failed to bind API on ${DEFAULT_API_HOST}:${API_PORT}: ${msg}`);
-  console.error(`[agetor] another process is holding that port. Run \`lsof -nP -iTCP:${API_PORT} -sTCP:LISTEN\` to identify it, then quit it and relaunch agetor.`);
+  console.error(
+    IS_WINDOWS
+      ? `[agetor] another process is holding that port. Run \`netstat -ano | findstr :${API_PORT}\` to identify it (the PID is the last column), then quit it and relaunch agetor.`
+      : `[agetor] another process is holding that port. Run \`lsof -nP -iTCP:${API_PORT} -sTCP:LISTEN\` to identify it, then quit it and relaunch agetor.`,
+  );
   process.exit(1);
 }
 
@@ -427,7 +468,9 @@ try {
   await initDisclaimSwitch("app", {
     readPref: () => preferences.get(DISCLAIM_PREF_KEY),
     writePref: (v) => preferences.set(DISCLAIM_PREF_KEY, v),
-    confirmKeepOff,
+    // The switch isolates macOS TCC identity; on Windows it is inert, so no
+    // misleading macOS permission dialog is ever shown.
+    confirmKeepOff: IS_MAC ? confirmKeepOff : undefined,
     log: (m) => console.log(m),
   });
   await ensureDisclaimedServer();
@@ -971,8 +1014,15 @@ const windowLifecycle = makeWindowLifecycle({
     // `h-[40px]` height (components/app-bar/AppBar.tsx).
     const mainWindow = new BrowserWindow({
       title: "Agetor",
-      titleBarStyle: "hiddenInset",
-      trafficLightOffset: { x: 8, y: 8 },
+      // macOS uses hiddenInset so the traffic lights live in the React app bar;
+      // Windows uses a frameless window with native resize borders (Electrobun
+      // 1.18+), which the same app bar drag region moves. Linux keeps the
+      // native title bar (the custom bar still renders below it).
+      ...(IS_MAC
+        ? { titleBarStyle: "hiddenInset" as const, trafficLightOffset: { x: 8, y: 8 } }
+        : IS_WINDOWS
+          ? { titleBarStyle: "hidden" as const }
+          : { titleBarStyle: "default" as const }),
       url: isHttpUrl
         ? `${url}${buildWindowHash({ port: String(API_PORT), token: API_TOKEN, theme, fontSize })}`
         : url,
@@ -1115,4 +1165,48 @@ Electrobun.events.on("open-url", (e: { data: { url: string } }) => {
   }
 });
 
+/**
+ * Windows/Linux keep the process alive when the window is closed (running
+ * agents), but there is no Dock to bring it back. A tray icon with "Open" and
+ * "Quit" is that surface: clicking it recreates the window (the same path as
+ * the macOS `reopen` event).
+ */
+function installTray(): void {
+  if (IS_MAC) return;
+  try {
+    const tray = new Tray({
+      title: "Agetor",
+      image: "views://mainview/splash-logo.png",
+      width: 16,
+      height: 16,
+      template: false,
+    });
+    tray.setMenu([
+      { label: "Open Agetor", action: "open", type: "normal" },
+      { type: "separator" },
+      { label: "Quit Agetor", action: "quit", type: "normal" },
+    ]);
+    tray.on("tray-clicked", (raw: unknown) => {
+      const action = (raw as { data?: { action?: string } } | null)?.data?.action;
+      if (action === "quit") {
+        requestQuitCompletely();
+        Utils.quit();
+        return;
+      }
+      if (getMainWindow()) {
+        focusMainWindow();
+      } else {
+        windowLifecycle.createMainWindow().catch((err) => {
+          console.error("[agetor] failed to recreate window from the tray:", err);
+        });
+      }
+    });
+  } catch (err) {
+    // A tray failure must never block the app: the window still works, and a
+    // later launch can recreate it.
+    console.warn("[agetor] could not install the tray icon:", err);
+  }
+}
+
 await windowLifecycle.createMainWindow();
+installTray();

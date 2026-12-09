@@ -30,6 +30,7 @@ Code comments cite these docs by path (`docs/architecture/<doc>.md`); `src/bun/c
 | item 22, Always-on host | [always-on-host.md](always-on-host.md) |
 | New with the Companion (no old section): the remote gateway, the router and its class rules, signed decisions, the phone terminal, the audit log, ship-dark | [remote-gateway.md](remote-gateway.md); the keys, trust and invariants in [security.md](security.md) |
 | New with voice dictation (no old section): the helper and its protocol, the model downloads, the `dictate` prop, the controller and its sinks, the microphone entitlement and release checks | [dictation.md](dictation.md); the trust shape in [security.md](security.md), the run panel's sink contract in [run-panel.md](run-panel.md), the seams in [testing-seams.md](testing-seams.md) |
+| Windows support (no old section): the platform/command layer, psmux, ConPTY terminals, notifications, background host, release build and the explicit POSIX test skips | [windows.md](windows.md) |
 | "Importing Claude Code / OpenCode sessions started outside Agetor" | [session-import.md](session-import.md) |
 | "Agent command shape": intro, auto-enable, session-id scoping, defaults, speed tiers, `AGENT_OPTIONS` | [harnesses.md](harnesses.md) |
 | Harness account stacks (backup accounts, automatic failover) | [harness-stacks.md](harness-stacks.md) |

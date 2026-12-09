@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,12 +20,12 @@ process.env.AGETOR_DATA_DIR = testDataDir;
 let buildTmuxAttachCommand: typeof import("./tmux-attach.ts").buildTmuxAttachCommand;
 let toTerminalAppleScript: typeof import("./agents.ts").toTerminalAppleScript;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   ({ buildTmuxAttachCommand } = await import("./tmux-attach.ts"));
   ({ toTerminalAppleScript } = await import("./agents.ts"));
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(testDataDir);
 });
 
@@ -40,7 +45,7 @@ const STAY_OPEN_FALLBACK =
 const shWrapped = (inner: string): string =>
   `/bin/sh -c '${inner.split("'").join("'\\''")}'`;
 
-test("buildTmuxAttachCommand — system tmux: /bin/sh wrapper, no TERMINFO_DIRS, no exec, stay-open fallback", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("buildTmuxAttachCommand — system tmux: /bin/sh wrapper, no TERMINFO_DIRS, no exec, stay-open fallback", () => {
   const inner =
     "'/opt/homebrew/bin/tmux' '-L' 'agetor' attach -t 'agetor-1234abcd'" + STAY_OPEN_FALLBACK;
   const cmd = buildTmuxAttachCommand({
@@ -58,7 +63,7 @@ test("buildTmuxAttachCommand — system tmux: /bin/sh wrapper, no TERMINFO_DIRS,
   expect(cmd).not.toContain("TERMINFO_DIRS");
 });
 
-test("buildTmuxAttachCommand — bundled tmux: TERMINFO_DIRS prefix first, then the same argv shape", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("buildTmuxAttachCommand — bundled tmux: TERMINFO_DIRS prefix first, then the same argv shape", () => {
   const inner =
     "TERMINFO_DIRS='/Applications/Agetor.app/Contents/Resources/app/bin/terminfo:/usr/share/terminfo'" +
     " '/Applications/Agetor.app/Contents/Resources/app/bin/tmux' '-L' 'agetor'" +
@@ -79,14 +84,14 @@ test("buildTmuxAttachCommand — bundled tmux: TERMINFO_DIRS prefix first, then 
   expect(cmd.indexOf("-L")).toBeLessThan(cmd.indexOf("attach -t"));
 });
 
-test("buildTmuxAttachCommand — no socket args (tmux's default socket) drops the -L pair cleanly", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("buildTmuxAttachCommand — no socket args (tmux's default socket) drops the -L pair cleanly", () => {
   const inner = "'/usr/bin/tmux' attach -t 'agetor-abc'" + STAY_OPEN_FALLBACK;
   expect(
     buildTmuxAttachCommand({ tmuxPath: "/usr/bin/tmux", socketArgs: [], sessionName: "agetor-abc" }),
   ).toBe(shWrapped(inner));
 });
 
-test("buildTmuxAttachCommand — every interpolated value is POSIX single-quoted (spaces, $, `;`, and a literal quote)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("buildTmuxAttachCommand — every interpolated value is POSIX single-quoted (spaces, $, `;`, and a literal quote)", () => {
   const inner =
     "TERMINFO_DIRS='/opt/agetor test/My Apps/terminfo dir'" +
     " '/opt/agetor test/My Apps/tmux $bin'" +
@@ -105,7 +110,7 @@ test("buildTmuxAttachCommand — every interpolated value is POSIX single-quoted
   expect(inner).toContain("'agetor-o'\\''brien'");
 });
 
-test("buildTmuxAttachCommand — the built command actually runs with those values under /bin/sh (env + argv survive quoting)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("buildTmuxAttachCommand — the built command actually runs with those values under /bin/sh (env + argv survive quoting)", () => {
   // End-to-end shell check for the wrapper: a fake tmux prints TERMINFO_DIRS
   // and its argv, so a quoting regression (double evaluation, a lost `'`, a
   // `;` escaping into a second command) shows up as wrong output rather than
@@ -138,7 +143,7 @@ test("buildTmuxAttachCommand — the built command actually runs with those valu
   }
 });
 
-test("buildTmuxAttachCommand — toTerminalAppleScript wraps it in a do script + activate, escaping backslashes/quotes for the AppleScript literal", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("buildTmuxAttachCommand — toTerminalAppleScript wraps it in a do script + activate, escaping backslashes/quotes for the AppleScript literal", () => {
   const command = buildTmuxAttachCommand({
     tmuxPath: "/opt/agetor test/My Apps/tmux",
     socketArgs: ["-L", "agetor"],
