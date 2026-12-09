@@ -303,10 +303,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (fx) proceeds when the harness repor
   expect(list[0]?.status).toBe("succeeded");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (fx) sets tmux_session (inert, for row-shape symmetry) + persists the discovered session id as fx_session_id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (fx) runs on an agent host (no terminal session) + persists the discovered session id as fx_session_id", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
   harnesses.setEnabled("fx", true);
 
   const created = await createTask({
@@ -326,9 +325,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (fx) sets tmux_session (inert, for r
   await settle();
   const list = runs.listForTask(taskId);
   expect(list.length).toBe(1);
-  // Every kind gets a `tmuxSession` name on its run row for shape symmetry,
-  // even though fx (ACP/stdio, no tmux at all) never uses it.
-  expect(list[0]?.tmuxSession).toBe(sessionNameFor(taskId));
+  // An fx run lives in an agent host: its row names no terminal session.
+  expect(list[0]?.tmuxSession).toBeNull();
   // fx's ACP session id is DISCOVERED (like codex's thread id), not
   // pre-generated — the fake stands in with a predictable value.
   expect(list[0]?.fxSessionId).toBe(`fake-fx-session-${taskId}`);
@@ -1656,7 +1654,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("spawnFxRun refactor equivalence: an ordinary s
 test.skipIf(AGETOR_WINDOWS_SKIP)("spawnFxRun (Phase 8 review #10): missing-harness branch returns { spawned: false, error } instead of a bare truthy runId for a run that never started", async () => {
   const { __testing } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
 
   const taskId = `task-fx-missing-harness-${crypto.randomUUID()}`;
   const now = Date.now();
@@ -1685,7 +1682,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("spawnFxRun (Phase 8 review #10): missing-harne
   // row's own status.
   const run = runs.get(result.runId);
   expect(run?.status).toBe("failed");
-  expect(run?.tmuxSession).toBe(sessionNameFor(taskId));
+  expect(run?.tmuxSession).toBeNull();
 
   // The task bounced back to `ready` with no active run, same recovery path
   // as every other spawnFxRun failure branch (and as `startTask`'s own

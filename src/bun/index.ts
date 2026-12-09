@@ -24,6 +24,7 @@ import { countTerminals, terminalCountsByTask } from "./terminals.ts";
 import { pidFilePath, dataDir } from "./db-path.ts";
 import { createRunningTasksSnapshot, quitRunningTasks } from "./running-tasks-snapshot.ts";
 import {
+  detachOneshotHostsOnQuit,
   freezeLaunches,
   startOpencodeServerDriver,
   stopOpencodeServersOnQuit,
@@ -43,6 +44,7 @@ import {
 import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
 import { disposeSdkSessions } from "./claude-sdk-driver.ts";
+import { endAllLegacy } from "./legacy-tmux/index.ts";
 import { createQuitLaunchGate, decideBeforeQuit } from "./quit-launch-gate.ts";
 import { adoptOpencodeServers } from "./opencode-server.ts";
 import { startClaudeSessionLaunchScan } from "./claude-session-launch.ts";
@@ -795,6 +797,20 @@ const quitSequencer = createQuitSequencer({
           stopOpencodeServersOnQuit({ completely, backgroundArmed });
         } catch (err) {
           console.warn("[agetor] stopping idle OpenCode servers on quit failed:", err);
+        }
+        // The agents of Cursor, Antigravity, fx and every other kind that runs on an agent host go on in their hosts: only
+        // this core's connections to them close (the choice to stop them with the quit is T62's).
+        try {
+          detachOneshotHostsOnQuit();
+        } catch (err) {
+          console.warn("[agetor] closing the connections to the agent hosts on quit failed:", err);
+        }
+        // A real quit ends what an earlier version left in terminal sessions (verified, never by name); a hand-over to the
+        // background core leaves it for that core to follow.
+        if (completely || !backgroundArmed) {
+          await Promise.race([endAllLegacy(), Bun.sleep(3_000)]).catch((err: unknown) => {
+            console.warn("[agetor] ending the sessions of an earlier version on quit failed:", err);
+          });
         }
         await Promise.race([
           closeTmuxControlClient({ killControlIfSole: completely || !backgroundArmed }),

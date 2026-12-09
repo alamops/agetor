@@ -1,0 +1,299 @@
+/**
+ * What Cursor, Antigravity and fx share on an agent host (acp-turn.ts, docs/plans/agent-host-claude-sdk.md 3.3 rows 5 to 8,
+ * P10, P20): the one start-again after a host that never read the prompt (including a run that has its own supervisor), the
+ * run a lost host fails or orphans, the steer that is delivered when the agent took it, and the registry the quit paths read.
+ * Handles and transports are plain objects: no host process, the real in-process database for the messages.
+ */
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { makeRun, makeTask } from "./db-rpc-test-util.ts";
+import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
+
+// Top level, before any import that opens the database.
+const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME"]);
+const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-acp-turn-"));
+process.env.AGETOR_DATA_DIR = DATA_DIR;
+process.env.CLAUDE_CONFIG_DIR = path.join(DATA_DIR, "claude");
+process.env.CODEX_HOME = path.join(DATA_DIR, "codex");
+process.env.HOME = DATA_DIR;
+
+const dbm = await import("./db.ts");
+const qm = await import("./queued-inputs.ts");
+const turn = await import("./acp-turn.ts");
+const oneshot = await import("./oneshot-turn.ts");
+const { SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
+type RunEventStream = import("../shared/types.ts").RunEventStream;
+
+afterAll(() => {
+  restoreEnv();
+  rmTestDataDir(DATA_DIR);
+});
+
+interface FakeTransport {
+  restartNeeded: Promise<string>;
+  exited: Promise<unknown>;
+  onGone(cb: () => void): void;
+}
+
+/** A transport the test drives by hand: `restart()` is the host that never read its prompt, `gone()` a host verified dead. */
+function fakeTransport(): { transport: FakeTransport; restart(): void; gone(): void } {
+  let restart!: (v: string) => void;
+  const restartNeeded = new Promise<string>((res) => {
+    restart = res;
+  });
+  const callbacks: Array<() => void> = [];
+  return {
+    transport: { restartNeeded, exited: new Promise(() => undefined), onGone: (cb) => void callbacks.push(cb) },
+    restart: () => restart("never read"),
+    gone: () => callbacks.forEach((cb) => cb()),
+  };
+}
+
+/** A driver agent whose `done` the test settles by hand. */
+function fakeAgent() {
+  let resolve!: (code: number) => void;
+  const done = new Promise<number>((res) => {
+    resolve = res;
+  });
+  const steers: Array<[string, string | undefined]> = [];
+  const a = {
+    killed: 0,
+    disposed: 0,
+    steers,
+    done,
+    resolve,
+    kill() { a.killed += 1; },
+    writeInput: () => false,
+    dispose() { a.disposed += 1; },
+    steer: (line: string, msg?: string) => {
+      steers.push([line, msg]);
+      return true;
+    },
+  };
+  return a;
+}
+
+function chunks() {
+  const rows: Array<{ stream: RunEventStream; data: string }> = [];
+  return { rows, onChunk: (stream: RunEventStream, data: string) => rows.push({ stream, data }) };
+}
+
+/** A task, a run and the message that started it, `sending`. */
+async function sendingMessage(kind: "cursor" | "fx" | "antigravity" = "fx") {
+  const task = makeTask({ agent: kind });
+  dbm.tasks.insert(task);
+  const msg = await qm.enqueueMessage({ taskId: task.id, harnessId: `h-${kind}`, source: "launch", raw: "go" });
+  if (!msg) throw new Error("enqueue returned null");
+  const run = makeRun(task.id, { agent: kind, tmuxSession: null });
+  const started = await qm.startRunForMessage(msg.id, { taskId: task.id, taskPatch: { column: "running", runId: run.id }, run });
+  if (!started.started) throw new Error("start refused");
+  return { task, msg, run };
+}
+
+/** A steer saved for the run, `sending`, as the orchestrator saves it before the line goes out. */
+async function savedSteer(taskId: string, runId: string, raw: string) {
+  const row = await qm.enqueueMessage({ taskId, harnessId: "h-fx", source: "steer", raw, expanded: raw });
+  if (!row) throw new Error("enqueue returned null");
+  expect(await dbm.queuedInputs.markSending(row.id, runId)).toBeTruthy();
+  return row;
+}
+
+const dd = (): string => DATA_DIR;
+const never = (ms = 60): Promise<"pending"> => new Promise((r) => setTimeout(() => r("pending"), ms));
+
+describe("superviseAcp", () => {
+  test("a driver's end is the run's end, with its code", async () => {
+    const { run, msg } = await sendingMessage();
+    const agent = fakeAgent();
+    const t = fakeTransport();
+    const c = chunks();
+    const sup = turn.superviseAcp({
+      kind: "fx", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: msg.id,
+      first: { agent, transport: t.transport as never, hostId: "bbbbbbbbbbb1" }, onChunk: c.onChunk, steerShape: "sync",
+    });
+    agent.resolve(3);
+    expect(await sup.done).toBe(3);
+    expect(sup.hostId).toBe("bbbbbbbbbbb1");
+  });
+
+  test("a host that never read the prompt is started again once, and the new run's own supervisor ends it: its stop, kill and end are the run's", async () => {
+    const { run, msg } = await sendingMessage();
+    const first = fakeAgent();
+    const t = fakeTransport();
+    const c = chunks();
+    const inner = fakeAgent();
+    const innerT = fakeTransport();
+    const innerSup = turn.superviseAcp({
+      kind: "fx", dataDir: dd(), taskId: run.taskId, runId: `${run.id}-inner`, messageId: null,
+      first: { agent: inner, transport: innerT.transport as never, hostId: "bbbbbbbbbbb3" }, onChunk: c.onChunk, steerShape: "sync",
+    });
+    let restarts = 0;
+    const sup = turn.superviseAcp({
+      kind: "fx", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: msg.id,
+      first: { agent: first, transport: t.transport as never, hostId: "bbbbbbbbbbb2" }, onChunk: c.onChunk, steerShape: "sync",
+      restart: async () => {
+        restarts += 1;
+        return innerSup;
+      },
+    });
+    t.restart();
+    await Bun.sleep(80);
+    expect(restarts).toBe(1);
+    expect(first.disposed).toBe(1);
+    expect(sup.hostId).toBe("bbbbbbbbbbb3");
+    // The first handle's end no longer counts; the new run's does.
+    first.resolve(9);
+    expect(await Promise.race([sup.done, never()])).toBe("pending");
+    sup.kill();
+    expect(inner.killed).toBe(1);
+    inner.resolve(0);
+    expect(await sup.done).toBe(0);
+  });
+
+  test("a host verified dead with no end in its log, and a prompt never sent, is started again; one that was sent is not, and a run at boot is orphaned instead of failed", async () => {
+    // Sent: the log holds no `sent` record in these tests (no host files), so a message the log never shows is "not read".
+    const a = await sendingMessage();
+    const t = fakeTransport();
+    const c = chunks();
+    let restarts = 0;
+    const inner = fakeAgent();
+    const innerT = fakeTransport();
+    const sup = turn.superviseAcp({
+      kind: "cursor", dataDir: dd(), taskId: a.run.taskId, runId: a.run.id, messageId: a.msg.id,
+      first: { agent: fakeAgent(), transport: t.transport as never, hostId: "bbbbbbbbbbb4" }, onChunk: c.onChunk, steerShape: null,
+      restart: async () => {
+        restarts += 1;
+        return { agent: inner, transport: innerT.transport as never, hostId: "bbbbbbbbbbb5" };
+      },
+    });
+    t.gone();
+    await Bun.sleep(80);
+    expect(restarts).toBe(1);
+    expect(sup.hostId).toBe("bbbbbbbbbbb5");
+    inner.resolve(0);
+    expect(await sup.done).toBe(0);
+
+    // No way to start it again (no `restart`): at boot it is orphaned and its `done` never settles.
+    const b = await sendingMessage();
+    const tb = fakeTransport();
+    let orphaned = 0;
+    const boot = turn.superviseAcp({
+      kind: "cursor", dataDir: dd(), taskId: b.run.taskId, runId: b.run.id, messageId: b.msg.id,
+      first: { agent: fakeAgent(), transport: tb.transport as never, hostId: "bbbbbbbbbbb6" }, onChunk: chunks().onChunk, steerShape: null,
+      onOrphan: () => { orphaned += 1; },
+    });
+    tb.gone();
+    await Bun.sleep(80);
+    expect(orphaned).toBe(1);
+    expect(await Promise.race([boot.done, never()])).toBe("pending");
+
+    // While the core lives: the same "session ended" failure the old drivers gave, exit code 1.
+    const d = await sendingMessage();
+    const td = fakeTransport();
+    const cd = chunks();
+    const live = turn.superviseAcp({
+      kind: "cursor", dataDir: dd(), taskId: d.run.taskId, runId: d.run.id, messageId: d.msg.id,
+      first: { agent: fakeAgent(), transport: td.transport as never, hostId: "bbbbbbbbbbb7" }, onChunk: cd.onChunk, steerShape: null,
+    });
+    td.gone();
+    expect(await live.done).toBe(1);
+    expect(cd.rows.some((r) => r.stream === "status" && r.data.startsWith(SESSION_DIED_STATUS_PREFIX))).toBe(true);
+  });
+
+  test("a steer is declined without its saved message; one fx keeps is delivered when the turn ends and one it handed back is not", async () => {
+    const { run, msg, task } = await sendingMessage();
+    const agent = fakeAgent();
+    const t = fakeTransport();
+    const sup = turn.superviseAcp({
+      kind: "fx", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: msg.id,
+      first: { agent, transport: t.transport as never, hostId: "bbbbbbbbbbb8" }, onChunk: chunks().onChunk, steerShape: "sync",
+    });
+    expect(sup.steer!("no message", undefined)).toBe(false);
+    expect(agent.steers).toEqual([]);
+
+    const kept = await savedSteer(task.id, run.id, "kept");
+    const handedBack = await savedSteer(task.id, run.id, "handed back");
+    expect(sup.steer!("kept", kept.id)).toBe(true);
+    expect(sup.steer!("handed back", handedBack.id)).toBe(true);
+    // The agent handed one back: the orchestrator put it in the queue again before the end.
+    await dbm.queuedInputs.requeue(handedBack.id);
+    // Written is not taken: nothing is delivered while the turn runs.
+    await Bun.sleep(300);
+    expect((await dbm.queuedInputs.get(kept.id))?.state).toBe("sending");
+
+    agent.resolve(0);
+    await sup.done;
+    await sup.deliverSteers();
+    expect((await dbm.queuedInputs.get(kept.id))?.state).toBe("delivered");
+    expect((await dbm.queuedInputs.get(kept.id))?.deliveredRunId).toBe(run.id);
+    expect((await dbm.queuedInputs.get(handedBack.id))?.state).toBe("queued");
+  });
+
+  test("an Antigravity steer is delivered once the agent answers that it took it, and stays `sending` when it refused", async () => {
+    const { run, msg, task } = await sendingMessage("antigravity");
+    let answer = true;
+    const agent = { ...fakeAgent(), steer: async () => answer };
+    const t = fakeTransport();
+    const sup = turn.superviseAcp({
+      kind: "antigravity", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: msg.id,
+      first: { agent, transport: t.transport as never, hostId: "bbbbbbbbbbb9" }, onChunk: chunks().onChunk, steerShape: "acked",
+    });
+    const taken = await savedSteer(task.id, run.id, "taken");
+    expect(await sup.steerAcked!("taken", taken.id)).toBe(true);
+    expect((await dbm.queuedInputs.get(taken.id))?.state).toBe("delivered");
+    answer = false;
+    const refused = await savedSteer(task.id, run.id, "refused");
+    expect(await sup.steerAcked!("refused", refused.id)).toBe(false);
+    expect((await dbm.queuedInputs.get(refused.id))?.state).toBe("sending");
+    expect(await sup.steerAcked!("no message", undefined)).toBe(false);
+    agent.resolve(0);
+    await sup.done;
+  });
+
+  test("a steer saved before the core ended is delivered at the end of the turn, from `pendingSteers`", async () => {
+    const { run, msg, task } = await sendingMessage();
+    const agent = fakeAgent();
+    const t = fakeTransport();
+    const before = await savedSteer(task.id, run.id, "before the restart");
+    const sup = turn.superviseAcp({
+      kind: "fx", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: msg.id,
+      first: { agent, transport: t.transport as never, hostId: "bbbbbbbbbb10" }, onChunk: chunks().onChunk, steerShape: "sync",
+      pendingSteers: [before.id],
+    });
+    agent.resolve(0);
+    await sup.done;
+    expect((await dbm.queuedInputs.get(before.id))?.state).toBe("sending");
+    await sup.deliverSteers();
+    expect((await dbm.queuedInputs.get(before.id))?.state).toBe("delivered");
+  });
+
+  test("a live run is known to the quit paths until its end, and a detach lets go of its driver without ending it", async () => {
+    const { run, msg } = await sendingMessage();
+    const agent = fakeAgent();
+    const t = fakeTransport();
+    const sup = turn.superviseAcp({
+      kind: "fx", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: msg.id,
+      first: { agent, transport: t.transport as never, hostId: "bbbbbbbbbb11" }, onChunk: chunks().onChunk, steerShape: "sync",
+    });
+    expect(oneshot.oneshotTaskActive(run.taskId)).toBe(true);
+    expect(oneshot.detachLiveOneshotHosts()).toBeGreaterThanOrEqual(1);
+    expect(agent.disposed).toBeGreaterThanOrEqual(1);
+    expect(agent.killed).toBe(0);
+    agent.resolve(0);
+    await sup.done;
+    await Bun.sleep(20);
+    expect(oneshot.oneshotTaskActive(run.taskId)).toBe(false);
+  });
+});
+
+describe("refusedAcpAgent", () => {
+  test("ends the run with exit code 1 at once, has no host, and stops at once", async () => {
+    const a = turn.refusedAcpAgent("antigravity");
+    expect(await a.done).toBe(1);
+    expect(a.hostId).toBe("");
+    expect(await a.stop()).toBe(true);
+    await a.deliverSteers();
+  });
+});

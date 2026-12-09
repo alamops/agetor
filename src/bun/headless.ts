@@ -3,6 +3,7 @@ import { API_TOKEN, CLI_TOKEN, formatHostForUrl, getApiPort, resolveApiHost } fr
 import { dataDir } from "./db-path.ts";
 import { disposeSdkSessions } from "./claude-sdk-driver.ts";
 import {
+  detachOneshotHostsOnQuit,
   freezeLaunches,
   launchesInFlight,
   startOpencodeServerDriver,
@@ -30,6 +31,7 @@ import { startApiServer, attachedClientCount } from "./server.ts";
 import { rehydratePath } from "./login-path.ts";
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
 import { reapLiveFxProcs } from "./fx-acp.ts";
+import { endAllLegacy } from "./legacy-tmux/index.ts";
 import {
   writeCoreCreds,
   removeCoreCreds,
@@ -215,6 +217,12 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   stopOpencodeServerDriver();
   // An agent host keeps running past the core: only the connections to it close.
   disposeSdkSessions();
+  detachOneshotHostsOnQuit();
+  // A real stop ends what an earlier version left in terminal sessions (verified, never by name); a hand-over leaves it for
+  // the next core to follow. Bounded like the rest of this tail.
+  const endingLegacy = opts.realStop
+    ? endAllLegacy().catch((err: unknown) => daemonLog(`ending the sessions of an earlier version failed: ${String(err)}`))
+    : Promise.resolve();
   const closingTmuxControl = closeTmuxControlClient({
     killControlIfSole: Boolean(opts.realStop),
   }).catch(() => undefined);
@@ -231,7 +239,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   // stuck worker can never hold the shutdown. `process.exit` is the only way out.
   // The freeze's backlog writes land first (bounded too).
   void Promise.race([
-    Promise.all([freezing, closingTmuxControl]),
+    Promise.all([freezing, closingTmuxControl, endingLegacy]),
     Bun.sleep(SHUTDOWN_FREEZE_WAIT_MS),
   ])
     .then(() => drainCoreForQuit())

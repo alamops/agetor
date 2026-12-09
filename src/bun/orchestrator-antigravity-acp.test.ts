@@ -326,10 +326,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a task with no stored mode takes its harne
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("reconcile and the boot sweep (C9)", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("a leftover `agy -p` tmux session is killed by task id and its run orphaned; the logs directory is swept", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a run an earlier build left in a terminal session is handed to the follower, never signalled by name, and orphaned when it cannot be followed; the logs directory is swept", async () => {
     const taskId = await newTask();
-    const { db, tasks, runs } = await import("./db.ts");
-    const { reconcileOrphans } = await import("./orchestrator.ts");
+    const { tasks, runs } = await import("./db.ts");
+    const { reconcileOrphans, __testing } = await import("./orchestrator.ts");
     const { dataDir } = await import("./db-path.ts");
     const runId = randomUUID();
     runs.insert({
@@ -353,61 +353,100 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("reconcile and the boot sweep (C9)", () => 
     mkdirSync(logsDir, { recursive: true });
     writeFileSync(path.join(logsDir, `${runId}.jsonl`), "{}\n");
     writeFileSync(TMUX_LOG, "");
+    const handed: string[] = [];
+    const restore = __testing.setLegacyForTest({
+      follow: (async (run: { kind: string; runId: string }) => {
+        handed.push(`${run.kind}:${run.runId}`);
+        return { kind: "orphan", reason: "retired-driver" };
+      }) as never,
+    });
+    try {
+      await reconcileOrphans();
+    } finally {
+      restore();
+    }
 
-    await reconcileOrphans();
-
+    expect(handed).toEqual([`antigravity:${runId}`]);
     expect(runs.get(runId)!.status).toBe("orphaned");
     expect(tasks.get(taskId)!.column).toBe("ready");
-    const tmuxCalls = readFileSync(TMUX_LOG, "utf8");
-    expect(tmuxCalls).toContain("kill-session");
-    expect(tmuxCalls).toContain(`=agetor-${taskId.slice(0, 12)}`);
-    // Never enumerate-and-kill.
-    expect(tmuxCalls).not.toContain("list-sessions");
+    // Agetor asks tmux nothing about this run: not to kill it, not to list sessions.
+    expect(readFileSync(TMUX_LOG, "utf8")).toBe("");
     await waitFor(() => !existsSync(logsDir));
-    void db;
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a running run with no host and no terminal session (a turn the core lost before it launched) is orphaned, with no second launch", async () => {
+    const taskId = await newTask();
+    const { tasks, runs } = await import("./db.ts");
+    const { reconcileOrphans } = await import("./orchestrator.ts");
+    const runId = randomUUID();
+    runs.insert({
+      id: runId, taskId, agent: "antigravity", status: "running", startedAt: Date.now() - 1000, endedAt: null, exitCode: null,
+      tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
+      antigravitySessionId: null,
+    });
+    tasks.update(taskId, { column: "running", runId });
+    const log = stubLog();
+    await reconcileOrphans();
+    expect(runs.get(runId)!.status).toBe("orphaned");
+    expect(tasks.get(taskId)!.column).toBe("ready");
+    expect(promptsOf(log)).toEqual([]);
   });
 });
 
-// A task that last ran on the retired `agy -p` driver may still have a tmux
-// session named after it. Every teardown that leaves Antigravity (delete,
-// archive, a switch to another harness) kills it by the task's own name, on
-// this instance's socket, and never by enumeration.
-describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown kills the leftover session by task id (C9)", () => {
-  const killedFor = (taskId: string): boolean =>
-    readFileSync(TMUX_LOG, "utf8").split("\n").some((l) => l.includes("kill-session") && l.includes(`=agetor-${taskId.slice(0, 12)}`));
+// A run on an agent host is ended by every teardown that leaves Antigravity (delete, archive, a switch to another
+// harness): the host is stopped and confirmed before the worktree goes, and agetor asks tmux nothing.
+describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown ends the agent host and asks tmux nothing (C9)", () => {
+  const heldTask = async (): Promise<{ taskId: string; runId: string; hostId: string }> => {
+    const log = stubLog();
+    const { runs } = await import("./db.ts");
+    const taskId = await newTask({ prompt: "__stub_permission__ __stub_steerable__[2]", mode: "askAll" });
+    const runId = await startInFlight(taskId, log);
+    const hostId = await waitFor(() => (runs.get(runId) as { hostId?: string | null } | null)?.hostId ?? undefined);
+    writeFileSync(TMUX_LOG, "");
+    return { taskId, runId, hostId };
+  };
+  const hostGone = async (hostId: string): Promise<boolean> => {
+    const { hostLiveness } = await import("./host/registry.ts");
+    const { dataDir } = await import("./db-path.ts");
+    return (await hostLiveness(dataDir, hostId)).kind === "dead";
+  };
+  const tmuxCalls = (): string[] => readFileSync(TMUX_LOG, "utf8").split("\n").filter(Boolean);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("deleteTask", async () => {
-    const taskId = await newTask();
-    writeFileSync(TMUX_LOG, "");
+    const { taskId, hostId } = await heldTask();
     const { deleteTask } = await import("./orchestrator.ts");
+    const { listHosts } = await import("./host/registry.ts");
+    const { dataDir } = await import("./db-path.ts");
     await deleteTask(taskId);
-    expect(killedFor(taskId)).toBe(true);
-    expect(readFileSync(TMUX_LOG, "utf8")).not.toContain("list-sessions");
+    expect((await listHosts(dataDir)).map((h) => h.id)).not.toContain(hostId);
+    expect(tmuxCalls()).toEqual([]);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask", async () => {
-    const taskId = await newTask();
-    const { tasks } = await import("./db.ts");
+    const { taskId, runId, hostId } = await heldTask();
+    const { tasks, runs } = await import("./db.ts");
+    const { archiveTask, cancelRun } = await import("./orchestrator.ts");
+    // A task with a live run cannot be archived: Stop ends the run, and the archive's teardown ends what is left of its host.
+    await cancelRun(runId);
+    await waitFor(() => runs.get(runId)!.status !== "running");
     tasks.update(taskId, { column: "done" });
-    writeFileSync(TMUX_LOG, "");
-    const { archiveTask } = await import("./orchestrator.ts");
     const archived = await archiveTask(taskId, { awaitTeardown: true });
     expect("error" in archived).toBe(false);
-    await waitFor(() => killedFor(taskId));
-    expect(readFileSync(TMUX_LOG, "utf8")).not.toContain("list-sessions");
+    expect(await hostGone(hostId)).toBe(true);
+    expect(tmuxCalls()).toEqual([]);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a switch from Antigravity to another harness (reconcileTaskSession)", async () => {
-    const taskId = await newTask();
-    const { tasks } = await import("./db.ts");
+    const { taskId, runId, hostId } = await heldTask();
+    const { tasks, runs } = await import("./db.ts");
     const { reconcileTaskSession } = await import("./orchestrator.ts");
     const before = tasks.get(taskId)!;
     tasks.update(taskId, { agent: "codex" });
     const after = tasks.get(taskId)!;
-    writeFileSync(TMUX_LOG, "");
     await reconcileTaskSession(taskId, before, after);
-    expect(killedFor(taskId)).toBe(true);
-    expect(readFileSync(TMUX_LOG, "utf8")).not.toContain("list-sessions");
+    expect(await hostGone(hostId)).toBe(true);
+    await waitFor(() => runs.get(runId)!.status !== "running");
+    expect(tmuxCalls()).toEqual([]);
   });
 });
 

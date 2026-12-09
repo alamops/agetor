@@ -42,13 +42,13 @@ import { toClaudeModeString } from "./claude-modes.ts";
 import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { spawnCodexOnHost } from "./codex-exec.ts";
 import { createCursorMapCtx, flushCursorThinking, mapCursorEvent } from "./cursor-tmux.ts";
-import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorViaAcp, spawnFakeCursorAsk } from "./cursor-acp.ts";
+import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorOnHost, spawnFakeCursorAsk } from "./cursor-acp.ts";
 import { dataDir, queuedInputs, subagents as subagentsDb, tasks } from "./db-async.ts";
-import { FX_STEER_DROPPED_STATUS, fxRefusedStatusLine, fxSpeedNotOfferedLine, mapFxUpdate, spawnFxViaAcp, type FxLaunchOptions, type FxMode, type FxUpdateCtx } from "./fx-acp.ts";
+import { FX_STEER_DROPPED_STATUS, fxRefusedStatusLine, fxSpeedNotOfferedLine, mapFxUpdate, spawnFxOnHost, type FxLaunchOptions, type FxMode, type FxUpdateCtx } from "./fx-acp.ts";
 import { spawnGeminiOnHost } from "./gemini-exec.ts";
 import {
   FAKE_ANTIGRAVITY_PERMISSION_PROMPT_MARKER,
-  spawnAntigravityViaAcp,
+  spawnAntigravityOnHost,
   spawnFakeAntigravity,
   type AntigravityAcpLaunch,
 } from "./antigravity-acp.ts";
@@ -71,8 +71,9 @@ import { fakeCopilotScript, playFakeCopilotTurn } from "./copilot-fake.ts";
 import { copilotUsagePath, type CopilotSubagentSink } from "./copilot-tmux.ts";
 import { spawnCopilotOnHost } from "./copilot-exec.ts";
 import { spawnOpencodeOnHost } from "./opencode-run.ts";
-import { deliveredHook, hostIdHook, launchWhenFree, superviseOneshot, type OneshotHandle } from "./oneshot-turn.ts";
-import { answerFxPermission, registerFxPermission, type AskQuestion } from "./interactions.ts";
+import { refusedAcpAgent, superviseAcp, type AcpHandle, type SupervisedAcp } from "./acp-turn.ts";
+import { deliveredHook, hostIdHook, launchWhenFree, superviseOneshot, trackHostedRun, type OneshotHandle } from "./oneshot-turn.ts";
+import { answerFxPermission, registerCursorAskQuestions, registerFxPermission, type AskQuestion } from "./interactions.ts";
 import { gitWritableRoots } from "./worktree.ts";
 import { antigravityFallbackBin } from "./antigravity-bin.ts";
 
@@ -2898,8 +2899,8 @@ async function makeFakeAgent(
     after(ms, () => { void gate.then(fn).catch((e: unknown) => { console.error("[agents] fake driver callback failed", e); }); });
   };
   // Set only by the AGETOR_FAKE_FX_PERMISSION scenario below — `kill()`
-  // needs it to settle a still-open card the same way `dropFxSession` →
-  // `settleFx` does in the real driver (see interactions.ts's "Settlement
+  // needs it to settle a still-open card the same way the real
+  // driver's teardown (`settleFx`) does (see interactions.ts's "Settlement
   // single-source-of-truth"), so Stop/delete during the fake card doesn't
   // leave a phantom registry entry.
   let fxPermissionCardId: string | undefined;
@@ -3498,7 +3499,7 @@ async function makeFakeAgent(
     // `steer()` takes every line until the turn settles (or is killed). A
     // kill (Stop, delete, archive, agent switch) of a `:dropped` turn hands
     // every pending steer to `onSteerDropped` before `done` resolves, like the
-    // real driver's cancel and `dropFxSession` paths — a tick later, since
+    // real driver's cancel path — a tick later, since
     // the real drop arrives asynchronously after the kill too — but emits no
     // status chunk, since a kill can land after a deleted run's row is gone.
     const steerMode = resolveFakeFxSteerMode(prompt, storedPrompt) as "absorbed" | "dropped";
@@ -4475,7 +4476,11 @@ export type LaunchedAgent = SpawnedAgent & {
    * antigravity-only: the driver's steer, which answers once `agy` has taken
    * the text. Kept apart from `SpawnedAgent.steer`, fx's synchronous one.
    */
-  steerAcked?: (line: string) => Promise<boolean>;
+  steerAcked?: (line: string, msg?: string) => Promise<boolean>;
+  /** An fx run's turn ended in the log before this core read it (a replay): its end's effects are not this core's to run again. */
+  settledInReplay?: () => boolean;
+  /** An ACP run's steers it kept are delivered once the turn is over (see `SupervisedAcp.deliverSteers`). */
+  deliverSteers?: () => Promise<void>;
 };
 
 export interface SpawnAgentArgs {
@@ -4515,9 +4520,11 @@ export interface SpawnAgentArgs {
    * fx didn't take before the turn ended, so the caller can send it as the
    * next turn instead. Fires BEFORE the agent's `done` resolves; returns
    * whether the text was queued. Forwarded to
-   * `FxLaunchOptions.onSteerDropped`; every other kind ignores it.
+   * `FxLaunchOptions.onSteerDropped`; every other kind ignores it. `info.msg` is the
+   * steer's `queued_inputs` id; `info.replayed` says the drop was found in the log of a
+   * run this core read after a restart (the steer may have been queued already).
    */
-  onSteerDropped?: (text: string) => boolean;
+  onSteerDropped?: (text: string, info?: { msg?: string; replayed: boolean }) => boolean;
   /**
    * copilot-only: the orchestrator's background-agent sink. Copilot reports
    * subagents inline in its JSON stream; the driver feeds each one through
@@ -4561,7 +4568,7 @@ export function buildFxLaunchOptions(args: SpawnAgentArgs, built: AgentCommand):
     taskId,
     runId,
     argv: built.cmd,
-    env: built.env ?? {},
+    env: hostAgentEnv(built.env),
     cwd,
     promptText: prompt,
     mode: (opts.mode ?? defaultModeFor(harness.kind)) as FxMode,
@@ -4777,6 +4784,9 @@ function isFakeOneshotDriver(kind: AgentKind): boolean {
     case "gemini": return process.env.AGETOR_GEMINI_DRIVER === "fake";
     case "copilot": return process.env.AGETOR_COPILOT_DRIVER === "fake";
     case "opencode": return process.env.AGETOR_OPENCODE_DRIVER === "fake";
+    case "cursor": return process.env.AGETOR_CURSOR_DRIVER === "fake";
+    case "fx": return process.env.AGETOR_FX_DRIVER === "fake";
+    case "antigravity": return process.env.AGETOR_ANTIGRAVITY_DRIVER === "fake";
     default: return false;
   }
 }
@@ -4814,6 +4824,80 @@ async function spawnOneshotOnHost(
             if (!sent || sent.attempts > 2) return null;
             onChunk("status", "the agent host ended before it took the message — starting it again");
             return await begin();
+          },
+        }
+      : {}),
+  });
+}
+
+/** What a driver's `spawnXOnHost` answers (Cursor, Antigravity, fx). */
+type AcpStartResult =
+  | { outcome: "ready"; agent: AcpHandle["agent"]; transport: AcpHandle["transport"]; hostId: string; launchPending: boolean }
+  | { outcome: "failed"; hostId: string; message: string }
+  | { outcome: "refused"; message: string };
+
+
+/**
+ * The whole environment an ACP agent on an agent host gets: this core's own, minus Agetor's credentials (`childEnv`), plus
+ * what the harness adds. The host runs the agent with exactly this and nothing else (§3.1 rule 8).
+ */
+function hostAgentEnv(extra: Record<string, string> | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(childEnv(extra))) if (v !== undefined) out[k] = v;
+  return out;
+}
+
+/**
+ * One turn of Cursor, Antigravity or fx on a host (`acp` mode): `start` makes one launch with the message's id (P20). A launch
+ * the registry refuses because the last turn's host is still leaving is tried again; a host that ends before it read the
+ * message is started again once, with the same message (§3.3 row 6, `superviseAcp`). A launch the driver refused (Antigravity's
+ * fail-closed gates) saves its own status and stderr rows and ends the run with exit code 1; one whose host never started
+ * the agent (`fail`) does the same with the host's message.
+ */
+async function spawnAcpOnHost(
+  args: SpawnAgentArgs,
+  steerShape: "sync" | "acked" | null,
+  start: (m: { messageId: string }) => Promise<AcpStartResult>,
+): Promise<LaunchedAgent> {
+  const { taskId, runId, harness, onChunk } = args;
+  // A turn that has no saved message gets an id of its own for the host's log.
+  const messageId = args.messageId ?? crypto.randomUUID();
+  const saved = args.messageId !== undefined;
+  const begin = async (): Promise<AcpHandle | "refused" | null> => {
+    const res = await launchWhenFree(() => start({ messageId }));
+    if (res.outcome === "refused") return "refused";
+    hostIdHook(runId)(res.hostId);
+    if (res.outcome === "failed") {
+      onChunk("stderr", res.message);
+      return null;
+    }
+    return { agent: res.agent, transport: res.transport, hostId: res.hostId };
+  };
+  const first = await begin();
+  if (first === "refused") return refusedAcpAgent(harness.kind);
+  if (first === null) {
+    // The host never started the agent: nothing to follow, the run ends with exit code 1 and the host's files go with it.
+    const ended: SupervisedAcp = { ...refusedAcpAgent(harness.kind) };
+    trackHostedRun(ended, { dataDir, taskId, runId, done: ended.done });
+    return ended;
+  }
+  return superviseAcp({
+    kind: harness.kind,
+    dataDir,
+    taskId,
+    runId,
+    messageId: saved ? messageId : null,
+    first,
+    onChunk,
+    steerShape,
+    ...(saved
+      ? {
+          restart: async (): Promise<AcpHandle | null> => {
+            const sent = await queuedInputs.markSending(messageId, runId);
+            if (!sent || sent.attempts > 2) return null;
+            onChunk("status", "the agent host ended before it took the message — starting it again");
+            const next = await begin();
+            return next === "refused" ? null : next;
           },
         }
       : {}),
@@ -4926,11 +5010,13 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: opts.mode ?? defaultModeFor(harness.kind), cwd });
     }
     const built = buildCommand(harness, prompt, opts);
-    return spawnCursorViaAcp({
+    return await spawnAcpOnHost(args, null, (m) => spawnCursorOnHost({
+      dataDir,
+      firstMsg: m.messageId,
       taskId,
       runId,
       argv: built.cmd,
-      env: built.env ?? {},
+      env: hostAgentEnv(built.env),
       cwd,
       promptText: prompt,
       mode: opts.mode ?? null,
@@ -4938,7 +5024,9 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       resumeSessionId: opts.resumeSessionId ?? undefined,
       onChunk,
       onSessionId,
-    });
+      // The card's id is a function of the run and the request (`cursorCardId`): a replay makes the same card.
+      registerAsk: (a) => registerCursorAskQuestions(a),
+    }));
   }
 
   if (harness.kind === "gemini") {
@@ -4986,11 +5074,13 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: opts.mode ?? defaultModeForHarness(harness), cwd });
     }
     const agy = built.antigravity!;
-    const { steer, ...launched } = spawnAntigravityViaAcp({
+    return await spawnAcpOnHost(args, "acked", (m) => spawnAntigravityOnHost({
+      dataDir,
+      firstMsg: m.messageId,
       taskId,
       runId,
       argv: built.cmd,
-      env: built.env ?? {},
+      env: hostAgentEnv(built.env),
       cwd,
       promptText: prompt,
       mode: agy.mode,
@@ -5003,9 +5093,10 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
       onChunk,
       onSessionId,
+      // The card's id is a function of the run and the request (`antigravityCardId`): a replay makes the same card.
+      registerPermission: (a) => registerFxPermission(a),
       ...args.antigravityHooks,
-    });
-    return { ...launched, steerAcked: steer };
+    }));
   }
 
   if (harness.kind === "copilot") {
@@ -5056,10 +5147,8 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
   }
 
   if (harness.kind === "fx") {
-    // fx — driven over ACP/stdio via fx-acp.ts, a plain `Bun.spawn` child
-    // process with no tmux involved (see that file's header for why: an ACP
-    // stdio server has nothing to reattach to across an agetor restart, so a
-    // mid-turn death orphans the run by design).
+    // fx — driven over ACP through an agent host (fx-acp.ts), no tmux involved: the host
+    // outlives the core and a restart replays its log.
     if (process.env.AGETOR_FX_DRIVER === "fake") {
       // Build the command anyway so the fake records the prompt going by and
       // exercises the same validation (missing model/runId) the real path
@@ -5084,7 +5173,19 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       });
     }
     const built = buildCommand(harness, prompt, { ...opts, runId });
-    return spawnFxViaAcp(buildFxLaunchOptions(args, built));
+    const launch = buildFxLaunchOptions(args, built);
+    return await spawnAcpOnHost(args, "sync", (m) => spawnFxOnHost({
+      ...launch,
+      // The frozen driver options of a host (`parseFrozenFxDriver`) hold `fast`, `ultrafast` or null, and a host's options that
+      // do not parse cannot be followed again after a restart: "off" (no lane asked for) is frozen as none.
+      speed: launch.speed === "fast" || launch.speed === "ultrafast" ? launch.speed : null,
+      dataDir,
+      firstMsg: m.messageId,
+      // A pipeline step's MCP server is frozen with the host as the step's id: a later core mints its token again.
+      ...(opts.pipelineMcp ? { pipelineStepTaskId: taskId } : {}),
+      // The card's id is a function of the run and the request (`fxCardId`): a replay makes the same card.
+      registerPermission: (a) => registerFxPermission(a),
+    }));
   }
 
   if (harness.kind === "opencode") {

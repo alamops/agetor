@@ -138,12 +138,7 @@ export function superviseOneshot(o: SuperviseOptions): SupervisedOneshot {
   let current: OneshotHandle = o.first;
   let killed = false;
   let detached = false;
-  const forgetRun = (): void => {
-    if (liveRuns.get(o.runId) === agent) {
-      liveRuns.delete(o.runId);
-      liveRunTasks.delete(o.runId);
-    }
-  };
+  const forgetRun = (): void => forgetHostedRun(o.runId, agent);
   const done = (async (): Promise<number> => {
     for (;;) {
       try {
@@ -200,12 +195,33 @@ export function superviseOneshot(o: SuperviseOptions): SupervisedOneshot {
       current.detach?.();
     },
   };
+  trackHostedRun(agent, { dataDir: o.dataDir, taskId: o.taskId, runId: o.runId, done });
+  return agent;
+}
+
+/**
+ * Make a run's supervised handle known to the quit and teardown paths (`stopOneshotHostOfTask`,
+ * `stopLiveOneshotHosts`, `detachLiveOneshotHosts`, `oneshotTaskActive`) until its `done` settles, and remove the host's
+ * files once it did and the run is saved as settled (P18). Every kind that runs on a host, one-shot or ACP, is tracked here.
+ */
+export function trackHostedRun(
+  agent: SupervisedOneshot,
+  o: { dataDir: string; taskId: string; runId: string; done: Promise<number>; findHosts?: (dataDir: string, runId: string) => Promise<string[]> },
+): void {
   liveRuns.set(o.runId, agent);
   liveRunTasks.set(o.runId, o.taskId);
-  done.then(forgetRun, forgetRun);
-  const cleanUp = (): void => scheduleSettledHostCleanup(o.dataDir, o.runId);
-  done.then(cleanUp, cleanUp);
-  return agent;
+  const forget = (): void => forgetHostedRun(o.runId, agent);
+  o.done.then(forget, forget);
+  const cleanUp = (): void => scheduleSettledHostCleanup(o.dataDir, o.runId, o.findHosts ?? findHostsOfRun);
+  o.done.then(cleanUp, cleanUp);
+}
+
+/** Take a run out of the tracked set (it settled, or it was orphaned and nothing of it is live in this core any more). */
+export function forgetHostedRun(runId: string, agent: SupervisedOneshot): void {
+  if (liveRuns.get(runId) === agent) {
+    liveRuns.delete(runId);
+    liveRunTasks.delete(runId);
+  }
 }
 
 /** How long a settled run's row is waited for before its hosts' files are removed anyway. */
@@ -217,7 +233,7 @@ export const SETTLED_CLEANUP_WAIT_MS = 60_000;
  * and start it again (row 6). A host that is still alive is asked again for a bounded time, then left for the boot's
  * second pass.
  */
-function scheduleSettledHostCleanup(dataDir: string, runId: string): void {
+export function scheduleSettledHostCleanup(dataDir: string, runId: string, findHosts: (dataDir: string, runId: string) => Promise<string[]>): void {
   void (async () => {
     const end = Date.now() + SETTLED_CLEANUP_WAIT_MS;
     for (;;) {
@@ -226,7 +242,7 @@ function scheduleSettledHostCleanup(dataDir: string, runId: string): void {
       if (Date.now() >= end) return;
       await new Promise((r) => setTimeout(r, 250).unref?.());
     }
-    for (const id of await findHostsOfRun(dataDir, runId)) {
+    for (const id of await findHosts(dataDir, runId)) {
       await cleanupHostFilesWhenDead(id, { withTask: false, allRunsSettled: true, waitMs: 30_000 });
     }
   })().catch((err: unknown) => console.warn(`[agetor] removing the host files of run ${runId} failed:`, err));

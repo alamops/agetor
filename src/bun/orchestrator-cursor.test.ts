@@ -54,10 +54,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("createTask (cursor) defaults model to Grok 4.7
   expect(created.task.column).toBe("backlog");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (cursor) sets tmux_session + persists the session id as cursor_session_id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (cursor) runs on an agent host (no terminal session) + persists the session id as cursor_session_id", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
   harnesses.setEnabled("cursor", true);
 
   const created = await createTask({
@@ -77,8 +76,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (cursor) sets tmux_session + persist
   await settle();
   const list = runs.listForTask(taskId);
   expect(list.length).toBe(1);
-  // All three agent kinds host their run in a per-task tmux session.
-  expect(list[0]?.tmuxSession).toBe(sessionNameFor(taskId));
+  // A Cursor run lives in an agent host: its row names no terminal session.
+  expect(list[0]?.tmuxSession).toBeNull();
   // The fake delivers a synthetic session id via onSessionId → cursor_session_id.
   expect(list[0]?.cursorSessionId).toBe(`fake-cursor-session-${taskId}`);
   expect(list[0]?.claudeSessionId).toBeNull();

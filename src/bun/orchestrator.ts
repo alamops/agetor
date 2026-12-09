@@ -178,8 +178,11 @@ import {
   cancelPendingForTask,
   countPendingForTask,
   findTmuxPromptById,
+  markCursorRunHostServed,
   pendingCountsByTask,
   registerAntigravityAskQuestions,
+  registerCursorAskQuestions,
+  registerFxPermission,
   registerTmuxPrompt,
   setBroadcaster,
   setResolvedBroadcaster,
@@ -192,7 +195,6 @@ import {
   cycleToMode,
   type CycleResult,
   dropSession as dropTmuxSession,
-  killSessionByName,
   reattachSession,
   pasteFollowUp,
   sendTurn,
@@ -227,13 +229,11 @@ import {
   describeKeptModelNotSynced,
 } from "./claude-local-setting.ts";
 import { reattachCodexOnHost } from "./codex-exec.ts";
-import {
-  dropCursorSession,
-} from "./cursor-tmux.ts";
-import { rebuildOpenCursorAsks } from "./cursor-acp.ts";
+import { rebuildOpenCursorAsks, reattachCursorOnHost } from "./cursor-acp.ts";
+import { readAcpLogFacts, superviseAcp, type AcpHandle, type SupervisedAcp } from "./acp-turn.ts";
 import { reattachGeminiOnHost } from "./gemini-exec.ts";
 import {
-  dropAntigravitySession,
+  reattachAntigravityOnHost,
   sweepAntigravityLogs,
   type AntigravitySubagentEvent,
 } from "./antigravity-acp.ts";
@@ -291,8 +291,8 @@ import {
 } from "./oneshot-turn.ts";
 import { copilotHome } from "./copilot-home.ts";
 import {
-  dropFxSession,
   FX_STEER_DROPPED_STATUS,
+  reattachFxOnHost,
 } from "./fx-acp.ts";
 import { beginLagLabel, setLagStallSink } from "./event-loop-lag.ts";
 import {
@@ -471,13 +471,18 @@ interface ActiveRun {
    * on false.
    * Absent for every other kind and for an fx turn that can't steer.
    */
-  steer?: (line: string) => boolean;
+  steer?: (line: string, msg?: string) => boolean;
   /**
    * antigravity-only: send a follow-up into the running turn and answer once
    * `agy` has taken it. `false` means it didn't and `sendAntigravityTurn`'s
    * caller must queue the text. Settles before the run's `done` resolves.
+   * `msg` is the `queued_inputs` id the steer was saved under (P20): the host's
+   * log records it, so a replay finds the same steer again.
    */
-  steerAcked?: (line: string) => Promise<boolean>;
+  steerAcked?: (line: string, msg?: string) => Promise<boolean>;
+  /** The run's agent is served by an agent host: the host's log shows when a steer reached it (`acp-turn.ts` saves it as
+   *  delivered). Absent for an in-process (fake) agent, whose steer is delivered the moment it is taken. */
+  onHost?: boolean;
   /** Set when claude code emitted an `isApiErrorMessage` line during this
    *  run (e.g. 529 Overloaded). The chunk handler flips the column to
    *  `blocked` immediately; the done handler reads this on resolution to
@@ -1693,8 +1698,8 @@ wireInteractionBroadcast();
  * user's *shared* default tmux socket, so a blind sweep would reap sessions
  * belonging to a different agetor instance (dev vs release DB) or to a
  * `bun test` run — the bug this deliberately avoids. Every kill agetor issues
- * is keyed to a specific task id from *this* instance's own DB (see the
- * per-row `killSessionByName` below, `killTaskSession` on delete/archive, and
+ * is keyed to a specific task id from *this* instance's own DB (see
+ * `killTaskSession` on delete/archive, and
  * codex's own teardown), so it can never touch a foreign instance's sessions.
  * A genuinely-leaked session (crash artifact, or a task deleted while agetor
  * was offline) is simply left alive rather than risk killing a live one.
@@ -1783,7 +1788,7 @@ export async function reconcileOrphans(): Promise<number> {
     }
     // At most one run of a task follows its host: an older `running` row of a task a newer row already took over
     // (the core ended between one turn's row and the previous turn's settle) is orphaned, never followed twice.
-    if (kind !== null && ONESHOT_HOST_KINDS.has(kind) && reattachedTaskIds.has(row.task_id)) {
+    if (kind !== null && PER_TURN_HOST_KINDS.has(kind) && reattachedTaskIds.has(row.task_id)) {
       orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
       continue;
     }
@@ -1810,38 +1815,7 @@ export async function reconcileOrphans(): Promise<number> {
       orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
       continue;
     }
-    // Cursor, antigravity and fx are ACP over stdio: a `running` row is orphaned (cursor also kills a leftover tmux name
-    // from the old driver, then rebuilds open questions from `cursor_asks`; antigravity kills the `agy -p` session of
-    // an older build the same way, keyed to the task id). T60b-2 moves them.
-    if (kind === "cursor") {
-      // ACP has no mid-turn reattach. A name left from the old tmux driver
-      // is this task's own session; kill that one, then orphan the row.
-      if (row.tmux_session) {
-        try {
-          await killSessionByName(row.tmux_session);
-        } catch (err) {
-          console.warn(`[agetor] could not kill leftover cursor tmux ${row.tmux_session}:`, err);
-        }
-      }
-      orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
-      continue;
-    }
-    if (kind === "antigravity") {
-      // `agy acp` is a piped child that died with the core: nothing to reattach.
-      // A run row that still names a tmux session is from the retired `agy -p`
-      // driver; kill that session by this task's own id (I8), never enumerate.
-      if (row.tmux_session) {
-        try {
-          await dropAntigravitySession(row.task_id);
-        } catch (err) {
-          console.warn(`[agetor] could not kill leftover antigravity tmux ${row.tmux_session}:`, err);
-        }
-      }
-      orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
-      continue;
-    }
-
-    // Any other row (fx, a retired kind, a harness that is gone): nothing to follow.
+    // Any other row (a retired kind, a harness that is gone): nothing to follow.
     orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
   }
 
@@ -1964,15 +1938,14 @@ export async function reconcileOrphans(): Promise<number> {
       // Copilot and antigravity write subagent rows only through a per-turn
       // sink: no watcher ever re-arms for them, so a row still `running`
       // outside a live turn (its run's in-turn `settleAll` write failed, or
-      // the task's harness changed) can never settle. A reattached copilot
-      // turn owns its OWN run's rows — leave those to its sink — and every
-      // other run's rows are retired through that run's sink, so the
-      // lifecycle events and the held-task release fire exactly as on a
-      // normal settle. An antigravity turn is never reattached, so the
-      // generic orphaning retires all of its rows; any other kind (claude
-      // rows left behind by a harness switch) has nothing that could ever
-      // settle them either.
-      const liveRunId = heldKind === "copilot" && reattachedTaskIds.has(heldId) ? task.runId : null;
+      // the task's harness changed) can never settle. A reattached copilot or
+      // antigravity turn (the latter follows its agent host) owns its OWN
+      // run's rows — leave those to its sink — and every other run's rows are
+      // retired through that run's sink, so the lifecycle events and the
+      // held-task release fire exactly as on a normal settle. Any other kind
+      // (claude rows left behind by a harness switch) has nothing that could
+      // ever settle them either.
+      const liveRunId = (heldKind === "copilot" || heldKind === "antigravity") && reattachedTaskIds.has(heldId) ? task.runId : null;
       if (liveRunId) {
         const staleRunIds = new Set(
           (await subagents
@@ -1980,7 +1953,9 @@ export async function reconcileOrphans(): Promise<number> {
             .flatMap((r) => (r.status === "running" && r.runId && r.runId !== liveRunId ? [r.runId] : [])),
         );
         for (const staleRunId of staleRunIds) {
-          await makeCopilotSubagentSink(staleRunId, heldId).settleAll("orphaned");
+          await (heldKind === "antigravity"
+            ? makeInlineSubagentSink(ANTIGRAVITY_SUBAGENTS, staleRunId, heldId)
+            : makeCopilotSubagentSink(staleRunId, heldId)).settleAll("orphaned");
           released++;
         }
       } else {
@@ -2292,7 +2267,7 @@ async function spawnAgentOrFail(
     const message = err instanceof Error ? err.message : String(err);
     onChunk("stderr", `failed to start agent: ${message}`);
     // A one-shot run on an agent host that never started: its message was not read, so it does not stay `sending`.
-    if (args.messageId !== undefined && ONESHOT_HOST_KINDS.has(args.harness.kind)) {
+    if (args.messageId !== undefined && PER_TURN_HOST_KINDS.has(args.harness.kind)) {
       await settleUnlaunchedOneshotMessage(taskId, args.messageId).catch(() => undefined);
     }
     // H1: capture "was this the task's current run" BEFORE the row update
@@ -3323,14 +3298,10 @@ async function startTaskInner(
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      // A run on an agent host names no terminal session. Of the kinds that still run in one (until they move to a host),
-      // fx is the exception — it's driven over ACP/stdio, not tmux — but it still gets a `tmuxSession` name here for
-      // symmetry with the run row shape; `spawnFxViaAcp` simply doesn't use it. An OpenCode 2.x turn on the
-      // agetor-owned server has no tmux session of its own (it runs inside the server's): null, so nothing offers to
-      // attach to one. Antigravity is `agy acp` over stdio: no per-task tmux session to name.
+      // A run on an agent host names no terminal session, and neither does an OpenCode 2.x turn on the agetor-owned
+      // server (it runs inside the server's own host): null, so nothing offers to attach to one.
       tmuxSession:
-        sdkRun ||
-        harness.kind === "antigravity" || (harness.kind === "opencode" && opencodeTransportOfTurn(status.version) === "server")
+        sdkRun || (harness.kind === "opencode" && opencodeTransportOfTurn(status.version) === "server")
           ? null
           : sessionNameFor(taskId),
       // Filled in by spawnAgent's onSessionId callback once the session id is
@@ -4448,8 +4419,9 @@ function registerActiveRun(
     chunkWork: Promise.resolve(),
     chunkWorkPending: 0,
     writeInput: (line) => agent.writeInput(line),
-    ...(agent.steer ? { steer: (line: string) => agent.steer?.(line) === true } : {}),
+    ...(agent.steer ? { steer: (line: string, msg?: string) => (agent.steer as (l: string, m?: string) => boolean)(line, msg) === true } : {}),
     ...(agent.steerAcked ? { steerAcked: agent.steerAcked } : {}),
+    ...(isSupervisedOneshot(agent) ? { onHost: true } : {}),
   });
   trackOpencodeServerTurn(runId, taskId, task, agent);
 }
@@ -6813,7 +6785,7 @@ async function spawnSwapContinuation(args: {
     startedAt: now,
     endedAt: null,
     exitCode: null,
-    tmuxSession: ONESHOT_HOST_KINDS.has(kind) ? null : sessionNameFor(taskId),
+    tmuxSession: PER_TURN_HOST_KINDS.has(kind) ? null : sessionNameFor(taskId),
     // Keeps its pre-stamp (docs/plans/claude-enter-to-confirm-prompts.md T7/P-3):
     // `resumeSessionId` is the destination account's TRANSFERRED session, whose
     // file was copied before this insert, so it names a real session; boot
@@ -7047,7 +7019,7 @@ function attachDoneHandler(
   // See `registerActiveRun`'s doc: `SpawnedAgent`, not
   // `ReturnType<typeof spawnAgent>` — every caller passes the already-awaited
   // agent handle, never the promise `spawnAgent` itself returns.
-  agent: SpawnedAgent,
+  agent: SpawnedAgent & { settledInReplay?: () => boolean; deliverSteers?: () => Promise<void> },
 ): void {
   // A run on an agent host reads nothing from its log until it is registered (so every record finds its run).
   beginSdkAgent(agent);
@@ -7261,12 +7233,15 @@ function attachDoneHandler(
       // 4), since a queued follow-up's own spawn is what actually clears the
       // row once it drains, and `recordFxPause` needs to see the queue as it
       // stands right now to decide whether to skip scheduling.
-      await noteFxRunSettled(task, runId, newStatus);
+      // A turn the host's log already held the end of (read in a replay) had its pause recorded by the core that watched it.
+      if (agent.settledInReplay?.() !== true) await noteFxRunSettled(task, runId, newStatus);
       await noteAntigravityRunSettled(taskId, runId);
       // A requested "switch to next account" runs BEFORE the queued follow-ups
       // drain, so they start on the new account.
       await settleScheduledSwitchAtTurnEnd(taskId, runId, newStatus, wasCancelled);
       scheduledSwitchTestHooks.turnDrain?.(taskId, runId);
+      // Steers the agent handed back are queued by now (before `done`, and the run's event queue was waited for): the rest were kept.
+      await agent.deliverSteers?.();
       await drainFollowUpQueues(taskId, runId, wasCancelled);
       followUpDrainPendingRuns.delete(runId);
       await settleHarnessStateAndFollowUps(taskId, runId, newStatus, wasCancelled);
@@ -7345,12 +7320,15 @@ function attachDoneHandler(
       }
       // fx-only settlement hook — see the matching call/comment in the
       // `.then` branch above.
-      await noteFxRunSettled(task, runId, newStatus);
+      // A turn the host's log already held the end of (read in a replay) had its pause recorded by the core that watched it.
+      if (agent.settledInReplay?.() !== true) await noteFxRunSettled(task, runId, newStatus);
       await noteAntigravityRunSettled(taskId, runId);
       // A requested "switch to next account" runs BEFORE the queued follow-ups
       // drain, so they start on the new account.
       await settleScheduledSwitchAtTurnEnd(taskId, runId, newStatus, wasCancelled);
       scheduledSwitchTestHooks.turnDrain?.(taskId, runId);
+      // Steers the agent handed back are queued by now (before `done`, and the run's event queue was waited for): the rest were kept.
+      await agent.deliverSteers?.();
       await drainFollowUpQueues(taskId, runId, wasCancelled);
       followUpDrainPendingRuns.delete(runId);
       await settleHarnessStateAndFollowUps(taskId, runId, newStatus, wasCancelled);
@@ -7520,6 +7498,8 @@ async function isPipelineStepTaskId(taskId: string): Promise<boolean> {
  * other queues only hold the text the turn would have executed.
  */
 function takeQueuedFollowUps(taskId: string): string[] {
+  // A steer handed back to the queue was saved (P20): the text goes to the tray, so its saved message goes too.
+  forgetSteerMessages([...(antigravityTurnQueue.get(taskId) ?? []), ...(fxTurnQueue.get(taskId) ?? [])]);
   const lines = [
     ...(codexTurnQueue.get(taskId) ?? []).map((q) => q.raw),
     ...(cursorTurnQueue.get(taskId) ?? []),
@@ -7828,6 +7808,7 @@ async function reconcileTaskSessionNow(
       const endedCleanRetry = await unrunCleanRetryOf(taskId);
       await clearFailoverState(taskId);
       if (endedCleanRetry) await stashCleanRetryFollowUps(taskId, endedCleanRetry);
+      forgetSteerMessages([...(antigravityTurnQueue.get(taskId) ?? []), ...(fxTurnQueue.get(taskId) ?? [])]);
       codexTurnQueue.delete(taskId);
       cursorTurnQueue.delete(taskId);
       geminiTurnQueue.delete(taskId);
@@ -7837,10 +7818,11 @@ async function reconcileTaskSessionNow(
       fxTurnQueue.delete(taskId);
       if (beforeKind === "claude-code") await dropSession(taskId);
       else if (beforeKind === "codex") await dropOneshotHost(taskId);
-      else if (beforeKind === "cursor") await dropCursorSession(taskId);
+      // A live Cursor turn ends with the switch (its host is stopped and confirmed), like every other kind's.
+      else if (beforeKind === "cursor") await dropOneshotHost(taskId);
       else if (beforeKind === "gemini") await dropOneshotHost(taskId);
       else if (beforeKind === "antigravity") {
-        await dropAntigravitySession(taskId);
+        await dropOneshotHost(taskId);
         // As for copilot below: only this driver settles its subagent rows.
         await orphanRunningSubagents(taskId);
       }
@@ -7854,7 +7836,7 @@ async function reconcileTaskSessionNow(
         // `subagents.hasRunning` is task-wide.
         await orphanRunningSubagents(taskId);
       }
-      else if (beforeKind === "fx") dropFxSession(taskId); // fx has no tmux session — stays sync
+      else if (beforeKind === "fx") await dropOneshotHost(taskId);
       // Same reasoning for a pending fx auto-resume schedule: it belongs to
       // the old fx session, and the new agent (fx or otherwise) has nothing to
       // resume (plan §3 T2 item 8). Harmless no-op when there was none.
@@ -10103,6 +10085,12 @@ async function startOneshotTurnRun(
   rawLine: string,
   run: Run,
   hostBacked: boolean,
+  /**
+   * `message`: a message that was saved already starts this run (a steer a turn did not take, handed back to the queue),
+   * put back to `queued` first. `hidden`: the turn has no text of its own (an fx continue-recovery turn), so its message
+   * is not shown.
+   */
+  extra: { message?: string; hidden?: boolean } = {},
 ): Promise<{ messageId: string | null } | null> {
   const write: RunStartWrite = { taskId: task.id, taskPatch: { column: "running", runId: run.id }, run };
   if (!hostBacked || harness === null) {
@@ -10113,7 +10101,11 @@ async function startOneshotTurnRun(
   // A message a held send saved already starts this run; any other turn is saved here.
   const held = legacyHeldMessages.get(task.id);
   legacyHeldMessages.delete(task.id);
-  const row = held ? await queuedInputs.get(held) : await enqueueMessage({ taskId: task.id, harnessId: harness.id, source: "turn", raw: rawLine, expanded: line });
+  const fresh = (): ReturnType<typeof enqueueMessage> =>
+    enqueueMessage({ taskId: task.id, harnessId: harness.id, source: "turn", raw: rawLine, expanded: line, ...(extra.hidden ? { hidden: true } : {}) });
+  let row: Awaited<ReturnType<typeof enqueueMessage>>;
+  if (extra.message) row = (await queuedInputs.requeue(extra.message)) ?? (await fresh());
+  else row = held ? await queuedInputs.get(held) : await fresh();
   if (!row) return null;
   const started = await startRunForMessage(row.id, write);
   if (!started.started) throw new Error(`the message could not start a run (${started.reason})`);
@@ -10579,7 +10571,9 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string): Pro
 
     const newRunId = randomUUID();
     const now = Date.now();
-    await runs.insert({
+    const hostBacked = harness !== null && runsOnOneshotHost(harness.kind);
+    // The message is saved first and its move to `sending` is the run row's own write (P20); a run on a host names no terminal.
+    const started = await startOneshotTurnRun(task, harness, line, line, {
       id: newRunId,
       taskId,
       agent: task.agent,
@@ -10587,7 +10581,7 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string): Pro
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      tmuxSession: sessionNameFor(taskId),
+      tmuxSession: null,
       claudeSessionId: null,
       codexSessionId: null,
       // Carry the session id forward up front so a reattach mid-turn finds it
@@ -10597,9 +10591,10 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string): Pro
       geminiSessionId: null,
       fxSessionId: null,
       antigravitySessionId: null,
-    });
+    }, hostBacked);
+    if (started === null) return null; // the task is gone
+    const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
-    await tasks.update(taskId, { column: "running", runId: newRunId });
     adoptPendingTaskCancel(taskId, newRunId);
     if (prevColumn !== "running") {
       await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
@@ -10630,6 +10625,7 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string): Pro
       runId: newRunId,
       harness,
       prompt: line,
+      ...(launchMessageId ? { messageId: launchMessageId } : {}),
       cwd,
       onChunk,
       onSessionId: (sessionId) => queueRunPatch(newRunId, { cursorSessionId: sessionId }),
@@ -10691,7 +10687,7 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string): Pro
       }
       return { declined: "the turn was cancelled before Cursor started" };
     }
-    onChunk("user", normalizeUserText(line));
+    onChunk("user", normalizeUserText(line), launchMessageId ?? undefined);
     registerActiveRun(newRunId, taskId, fresh, agent);
     attachDoneHandler(newRunId, taskId, agent);
     return newRunId;
@@ -10928,11 +10924,12 @@ const ANTIGRAVITY_STEER_DROPPED_STATUS =
   "Antigravity didn't take your message into the running turn — sending it as the next turn";
 
 /** Put a steer `agy` never took back on the queue, in send order. */
-function requeueAntigravitySteer(taskId: string, runId: string, harnessId: string, text: string): void {
+function requeueAntigravitySteer(taskId: string, runId: string, harnessId: string, text: string, msg?: string): void {
   requeueDroppedSteer(
     { kind: "antigravity", queue: antigravityTurnQueue, status: ANTIGRAVITY_STEER_DROPPED_STATUS },
     { taskId, runId, harnessId },
     text,
+    msg ? { msg } : {},
   );
 }
 
@@ -10986,38 +10983,43 @@ async function sendAntigravityTurn(
   const activeHandle = task.runId ? active.get(task.runId) : undefined;
   if (task.runId && activeHandle) {
     const seq = ++steerSendSeq;
+    const runId = task.runId;
+    // P20: a message that may join the turn is saved before it is sent, as `sending` for this run.
+    const steerable = activeHandle.steerAcked !== undefined && (antigravityTurnQueue.get(taskId)?.length ?? 0) === 0;
+    const msg = steerable ? await saveSteerMessage(taskId, snap.harness?.id ?? task.agent, runId, line) : null;
     // Never steer past a non-empty queue: an earlier message that had to wait
-    // must reach the model before this one does.
-    if (activeHandle.steerAcked && (antigravityTurnQueue.get(taskId)?.length ?? 0) === 0) {
-      const steeredRunId = task.runId;
+    // must reach the model before this one does. (Checked again: the save awaited.)
+    if (msg !== null && activeHandle.steerAcked && active.get(runId) === activeHandle && (antigravityTurnQueue.get(taskId)?.length ?? 0) === 0) {
+      const steeredRunId = runId;
       const harnessId = task.agent;
       const pending = pendingSteers.get(steeredRunId) ?? [];
       pending.push({ text: line, seq });
       pendingSteers.set(steeredRunId, pending);
       // Not awaited: the send answers now, and the driver settles this before
       // the run's `done`, so a refused line is queued ahead of the drain.
-      activeHandle.steerAcked(line).then(
+      activeHandle.steerAcked(line, msg).then(
         (taken) => {
-          if (!taken) requeueAntigravitySteer(taskId, steeredRunId, harnessId, line);
+          if (!taken) requeueAntigravitySteer(taskId, steeredRunId, harnessId, line, msg);
+          else if (!activeHandle.onHost) void markDelivered(msg, steeredRunId).catch(() => undefined);
         },
         (err: unknown) => {
           console.warn(`[agetor] steering the antigravity turn of task ${taskId} failed:`, err);
-          requeueAntigravitySteer(taskId, steeredRunId, harnessId, line);
+          requeueAntigravitySteer(taskId, steeredRunId, harnessId, line, msg);
         },
       ).catch((err: unknown) => {
         console.warn(`[agetor] re-queueing an antigravity steer for task ${taskId} failed:`, err);
       });
     } else {
+      if (msg !== null) await queuedInputs.requeue(msg);
       const q = antigravityTurnQueue.get(taskId) ?? [];
-      q.push({ line, seq });
+      q.push({ line, seq, ...(msg !== null ? { msg } : {}) });
       antigravityTurnQueue.set(taskId, q);
     }
     // Record the user bubble on the active run so the panel reflects it right
     // away; a queued turn that answers it lands as a later run row. Queued on
     // the run's events here, so it precedes any "didn't take it" line.
-    const runId = task.runId;
     const data = normalizeUserText(line);
-    await saveAndEmit({ runId, taskId, stream: "user", data });
+    await saveAndEmit({ runId, taskId, stream: "user", data, ...(msg !== null ? { lineUuid: msg } : {}) });
     return runId;
   }
   return spawnAntigravityTurnNow(task, taskId, line);
@@ -11034,6 +11036,8 @@ async function spawnAntigravityTurnNow(
   line: string,
   /** A dropped steer: its `user` bubble was written on the run it steered. */
   echoed = false,
+  /** A dropped steer's saved message: this turn starts from it. */
+  heldMessage?: string,
 ): Promise<string | null> {
   if (startingTaskIds.has(taskId)) return null;
   startingTaskIds.add(taskId);
@@ -11044,7 +11048,9 @@ async function spawnAntigravityTurnNow(
 
     const newRunId = randomUUID();
     const now = Date.now();
-    await runs.insert({
+    const hostBacked = harness !== null && runsOnOneshotHost(harness.kind);
+    // The message is saved first and its move to `sending` is the run row's own write (P20).
+    const started = await startOneshotTurnRun(task, harness, line, line, {
       id: newRunId,
       taskId,
       agent: task.agent,
@@ -11052,7 +11058,7 @@ async function spawnAntigravityTurnNow(
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      // ACP, no tmux: the next boot has nothing to reattach.
+      // On an agent host: no terminal session to name.
       tmuxSession: null,
       claudeSessionId: null,
       codexSessionId: null,
@@ -11060,9 +11066,10 @@ async function spawnAntigravityTurnNow(
       geminiSessionId: null,
       fxSessionId: null,
       antigravitySessionId: priorSessionId,
-    });
+    }, hostBacked, heldMessage ? { message: heldMessage } : {});
+    if (started === null) return null; // the task is gone
+    const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
-    await tasks.update(taskId, { column: "running", runId: newRunId });
     adoptPendingTaskCancel(taskId, newRunId);
     if (prevColumn !== "running") {
       await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
@@ -11070,7 +11077,7 @@ async function spawnAntigravityTurnNow(
 
     const kind: AgentKind = harness?.kind ?? "antigravity";
     const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
-    if (!echoed) onChunk("user", normalizeUserText(line));
+    if (!echoed) onChunk("user", normalizeUserText(line), launchMessageId ?? undefined);
     onChunk(
       "status",
       priorSessionId
@@ -11091,6 +11098,7 @@ async function spawnAntigravityTurnNow(
       runId: newRunId,
       harness,
       prompt: line,
+      ...(launchMessageId ? { messageId: launchMessageId } : {}),
       cwd,
       onChunk,
       onSessionId: (sessionId) => queueRunPatch(newRunId, { antigravitySessionId: sessionId }),
@@ -11107,6 +11115,7 @@ async function spawnAntigravityTurnNow(
     });
     if (!agent) {
       pendingCancelRunIds.delete(newRunId); // an adopted Stop has nothing left to cancel
+      forgetSteerMessages(antigravityTurnQueue.get(taskId) ?? []);
       antigravityTurnQueue.delete(taskId);
       return newRunId;
     }
@@ -11132,6 +11141,7 @@ async function drainAntigravityQueue(taskId: string): Promise<void> {
   if (!q || q.length === 0) return;
   const task = await tasks.get(taskId);
   if (!task || (await resolveHarness(task.agent))?.kind !== "antigravity") {
+    forgetSteerMessages(q);
     antigravityTurnQueue.delete(taskId);
     return;
   }
@@ -11142,7 +11152,7 @@ async function drainAntigravityQueue(taskId: string): Promise<void> {
   if ((task.runId && active.has(task.runId)) || startingTaskIds.has(taskId)) return;
   const next = q.shift();
   if (q.length === 0) antigravityTurnQueue.delete(taskId);
-  if (next !== undefined) await spawnAntigravityTurnNow(task, taskId, next.line, next.echoed);
+  if (next !== undefined) await spawnAntigravityTurnNow(task, taskId, next.line, next.echoed, next.msg);
 }
 
 /**
@@ -11846,6 +11856,8 @@ interface QueuedSteerLine {
   line: string;
   seq: number;
   echoed?: boolean;
+  /** The `queued_inputs` id the steer was saved under (P20); the turn that sends it later starts from that same message. */
+  msg?: string;
 }
 
 /** Monotonic send order across every such follow-up (queued or steered). */
@@ -11856,6 +11868,23 @@ let steerSendSeq = 0;
  *  in place. Absorbed steers are never reported back; the run's entry is
  *  forgotten once it settles (`drainFollowUpQueues`). */
 const pendingSteers = new Map<string, { text: string; seq: number }[]>();
+
+/**
+ * P20: a steer is saved before it is sent, as `sending` for the run it joins (the host's log records its id, so a replay
+ * finds the same message). Null when the task is gone.
+ */
+async function saveSteerMessage(taskId: string, harnessId: string | null, runId: string, line: string): Promise<string | null> {
+  const row = await enqueueMessage({ taskId, harnessId, source: "steer", raw: line, expanded: line });
+  if (!row) return null;
+  return (await queuedInputs.markSending(row.id, runId)) ? row.id : null;
+}
+
+/** The saved messages of queue entries that will not be sent as a turn (the text goes to the backlog tray, or is dropped). */
+function forgetSteerMessages(entries: readonly { msg?: string }[]): void {
+  for (const e of entries) {
+    if (e.msg) void removeQueued(e.msg).catch((err: unknown) => console.warn(`[agetor] removing the saved steer ${e.msg} failed:`, err));
+  }
+}
 
 /** Inserts `item` into `q` keeping it ordered by `seq`. */
 function insertBySendOrder(q: QueuedSteerLine[], item: QueuedSteerLine): void {
@@ -11889,6 +11918,9 @@ function requeueDroppedSteer(
   spec: { kind: "fx" | "antigravity"; queue: Map<string, QueuedSteerLine[]>; status: string },
   run: { taskId: string; runId: string; harnessId: string },
   text: string,
+  /** `msg`: the steer's saved message. `replayed`: found in the log of a run this core read after a restart, where the
+   *  steer may have been handed back already (its message is then not `sending` for this run any more). */
+  info: { msg?: string; replayed?: boolean } = {},
 ): void {
   const { taskId, runId, harnessId } = run;
   // Recover the send order this steer was given when it was sent.
@@ -11899,7 +11931,7 @@ function requeueDroppedSteer(
   // queue clear already ran) but the row still exists — `deleteTask` kills
   // the run and drops its session before `tasks.delete`.
   if (isTaskTearingDown(taskId)) return;
-  const entry: QueuedSteerLine = { line: text, seq, echoed: true };
+  const entry: QueuedSteerLine = { line: text, seq, echoed: true, ...(info.msg ? { msg: info.msg } : {}) };
   const q = spec.queue.get(taskId) ?? [];
   insertBySendOrder(q, entry);
   spec.queue.set(taskId, q);
@@ -11914,7 +11946,9 @@ function requeueDroppedSteer(
     async () => {
       const snap = await readTaskSnapshot(taskId);
       const task = snap.task;
-      const valid = task != null && task.archivedAt == null && snap.harness?.kind === spec.kind && snap.harness.id === harnessId;
+      // A steer found again in a replay whose message was handed back or sent meanwhile is not this call's to queue.
+      const stillWaiting = info.msg === undefined || !info.replayed || (await queuedInputs.get(info.msg).catch(() => null))?.state === "sending";
+      const valid = stillWaiting && task != null && task.archivedAt == null && snap.harness?.kind === spec.kind && snap.harness.id === harnessId;
       if (!valid) {
         const queued = spec.queue.get(taskId);
         const at = queued?.indexOf(entry) ?? -1;
@@ -11922,8 +11956,11 @@ function requeueDroppedSteer(
           queued.splice(at, 1);
           if (queued.length === 0) spec.queue.delete(taskId);
         }
+        if (stillWaiting) forgetSteerMessages([entry]);
         return false;
       }
+      // The message waits for the next turn: `queued` again, taken by the turn that sends it.
+      if (info.msg) await queuedInputs.requeue(info.msg).catch(() => null);
       if (frozen) return false;
       return !(cancelled && task.pipelineParentId != null);
     },
@@ -11941,12 +11978,13 @@ function requeueDroppedSteer(
  * `false` and the line (`FX_STEER_DROPPED_STATUS`) is written here, in the slot
  * the driver would have written it, only when the check passed.
  */
-function fxSteerDroppedHandler(taskId: string, runId: string, harnessId: string): (text: string) => boolean {
-  return (text) => {
+function fxSteerDroppedHandler(taskId: string, runId: string, harnessId: string): (text: string, info?: { msg?: string; replayed: boolean }) => boolean {
+  return (text, info) => {
     requeueDroppedSteer(
       { kind: "fx", queue: fxTurnQueue, status: FX_STEER_DROPPED_STATUS },
       { taskId, runId, harnessId },
       text,
+      info ?? {},
     );
     return false;
   };
@@ -12115,21 +12153,28 @@ async function sendFxTurn(
     // (sent during the handshake, over 64 KiB, or still waiting behind a turn
     // the queue started) must reach the model before this one does.
     const seq = ++steerSendSeq;
+    const runId = task.runId;
+    // P20: a message that may join the turn is saved before it is sent, as `sending` for this run.
+    const steerable = activeHandle.steer !== undefined && (fxTurnQueue.get(taskId)?.length ?? 0) === 0;
+    const msg = steerable ? await saveSteerMessage(taskId, snap.harness?.id ?? task.agent, runId, line) : null;
+    // (Checked again: the save awaited.)
     const queueEmpty = (fxTurnQueue.get(taskId)?.length ?? 0) === 0;
-    if (queueEmpty && activeHandle.steer?.(line) === true) {
-      const pending = pendingSteers.get(task.runId) ?? [];
+    if (msg !== null && queueEmpty && active.get(runId) === activeHandle && activeHandle.steer?.(line, msg) === true) {
+      const pending = pendingSteers.get(runId) ?? [];
       pending.push({ text: line, seq });
-      pendingSteers.set(task.runId, pending);
+      pendingSteers.set(runId, pending);
+      // An agent that is not on a host reads the steer at once; on a host its log says when it was sent.
+      if (!activeHandle.onHost) void markDelivered(msg, runId).catch(() => undefined);
     } else {
+      if (msg !== null) await queuedInputs.requeue(msg);
       const q = fxTurnQueue.get(taskId) ?? [];
-      q.push({ line, seq });
+      q.push({ line, seq, ...(msg !== null ? { msg } : {}) });
       fxTurnQueue.set(taskId, q);
     }
     // Record the user bubble on the active run so the panel reflects it right
     // away; a queued turn that answers it lands as a later run row.
-    const runId = task.runId;
     const data = normalizeUserText(line);
-    await saveAndEmit({ runId, taskId, stream: "user", data });
+    await saveAndEmit({ runId, taskId, stream: "user", data, ...(msg !== null ? { lineUuid: msg } : {}) });
     return runId;
   }
   // `spawnFxRun` now returns `{ runId, spawned, error? }` (Phase 8 review
@@ -12155,7 +12200,7 @@ async function sendFxTurn(
  * tell an automatic resume apart from a manual click.
  */
 type FxTurn =
-  | { line: string; echoed?: boolean }
+  | { line: string; echoed?: boolean; /** A dropped steer's saved message: this turn starts from it. */ msg?: string }
   | { continueRecovery: true; origin?: "manual" | "auto"; attempt?: number; max?: number };
 
 /**
@@ -12209,7 +12254,11 @@ async function spawnFxRun(
 
     const newRunId = randomUUID();
     const now = Date.now();
-    await runs.insert({
+    const hostBacked = harness !== null && runsOnOneshotHost(harness.kind);
+    const turnLine = "line" in turn ? turn.line : "";
+    // The message is saved first and its move to `sending` is the run row's own write (P20). A continue-recovery turn has
+    // no text of its own: its message is empty and hidden, and only marks the turn's first send.
+    const started = await startOneshotTurnRun(task, harness, turnLine, turnLine, {
       id: newRunId,
       taskId,
       agent: task.agent,
@@ -12217,7 +12266,7 @@ async function spawnFxRun(
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      tmuxSession: sessionNameFor(taskId),
+      tmuxSession: null,
       claudeSessionId: null,
       codexSessionId: null,
       cursorSessionId: null,
@@ -12227,9 +12276,13 @@ async function spawnFxRun(
       // Durable "nobody asked for this turn" marker — the pipeline runner
       // reads it to tell an automatic resume from a user-started turn.
       origin: "continueRecovery" in turn && turn.origin === "auto" ? "auto-resume" : null,
+    }, hostBacked, {
+      ...("line" in turn && turn.msg ? { message: turn.msg } : {}),
+      ...("continueRecovery" in turn ? { hidden: true } : {}),
     });
+    if (started === null) return null; // the task is gone
+    const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
-    await tasks.update(taskId, { column: "running", runId: newRunId });
     adoptPendingTaskCancel(taskId, newRunId);
     if (prevColumn !== "running") {
       await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
@@ -12239,7 +12292,7 @@ async function spawnFxRun(
     const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
     if ("line" in turn) {
       // A dropped steer's bubble already sits on the run it steered.
-      if (turn.echoed !== true) onChunk("user", normalizeUserText(turn.line));
+      if (turn.echoed !== true) onChunk("user", normalizeUserText(turn.line), launchMessageId ?? undefined);
       onChunk(
         "status",
         priorSessionId
@@ -12293,6 +12346,7 @@ async function spawnFxRun(
       runId: newRunId,
       harness,
       prompt: "line" in turn ? turn.line : "",
+      ...(launchMessageId ? { messageId: launchMessageId } : {}),
       cwd,
       onChunk,
       onSessionId: (sessionId) => queueRunPatch(newRunId, { fxSessionId: sessionId }),
@@ -12313,6 +12367,7 @@ async function spawnFxRun(
       // drainFxQueue) never runs, so drop the queue rather than let queued
       // follow-ups resurface out of order on a later turn.
       pendingCancelRunIds.delete(newRunId); // an adopted Stop has nothing left to cancel
+      forgetSteerMessages(fxTurnQueue.get(taskId) ?? []);
       fxTurnQueue.delete(taskId);
       return {
         runId: newRunId,
@@ -12349,6 +12404,7 @@ async function drainFxQueue(taskId: string): Promise<void> {
   // an fx→claude switch would spawn the follow-up against the new claude
   // harness with an fx session id, which claude rejects.
   if (!task || (await resolveHarness(task.agent))?.kind !== "fx") {
+    forgetSteerMessages(q);
     fxTurnQueue.delete(taskId);
     return;
   }
@@ -12356,7 +12412,11 @@ async function drainFxQueue(taskId: string): Promise<void> {
   const next = q.shift();
   if (q.length === 0) fxTurnQueue.delete(taskId);
   if (next !== undefined) {
-    await spawnFxRun(task, taskId, next.echoed ? { line: next.line, echoed: true } : { line: next.line });
+    await spawnFxRun(task, taskId, {
+      line: next.line,
+      ...(next.echoed ? { echoed: true } : {}),
+      ...(next.msg ? { msg: next.msg } : {}),
+    });
   }
 }
 
@@ -14292,12 +14352,12 @@ function enqueueArchiveTeardown(
     // synchronous call returned".
     if (kind === "claude-code") await dropSession(cur.id);
     else if (kind === "codex") await dropOneshotHost(cur.id);
-    else if (kind === "cursor") await dropCursorSession(cur.id);
+    else if (kind === "cursor") await dropOneshotHost(cur.id);
     else if (kind === "gemini") await dropOneshotHost(cur.id);
-    else if (kind === "antigravity") await dropAntigravitySession(cur.id);
+    else if (kind === "antigravity") await dropOneshotHost(cur.id);
     else if (kind === "opencode") await dropOpencodeTask(cur.id, "the task was archived"); // graceful C-c, then kill (D-10)
     else if (kind === "copilot") await dropOneshotHost(cur.id);
-    else if (kind === "fx") dropFxSession(cur.id); // fx has no tmux session — stays sync
+    else if (kind === "fx") await dropOneshotHost(cur.id);
     // After the session is gone: nothing is left to read the step's token files.
     if (cur.pipelineStepId) await releasePipelineMcp(cur.id);
     // Pipeline step rows share the parent's worktree (D2, docs/plans/pipelines.md)
@@ -14535,6 +14595,7 @@ export async function archiveTask(
   }
   // Turn queues are cheap in-memory bookkeeping (no I/O), so they're dropped
   // inline rather than folded into the deferred job.
+  forgetSteerMessages([...(antigravityTurnQueue.get(taskId) ?? []), ...(fxTurnQueue.get(taskId) ?? [])]);
   codexTurnQueue.delete(taskId);
   cursorTurnQueue.delete(taskId);
   geminiTurnQueue.delete(taskId);
@@ -15159,12 +15220,10 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   heldProbeAnswers.delete(taskId);
   heldProbeFalseAt.delete(taskId);
   hostBackedTasks.delete(taskId);
-  // Kill the task's tmux session before tearing down the worktree so we don't
-  // leave an orphaned session behind. For claude it outlives individual runs;
-  // for codex/cursor/gemini it only exists during an in-flight turn —
-  // dropCodexSession/dropCursorSession/dropGeminiSession also clear any
-  // in-memory tailer. fx has no tmux session at all (ACP/stdio) — dropFxSession
-  // just clears its in-memory state. No-op when no session exists.
+  // Before tearing down the worktree, end what the task still runs: claude's tmux session outlives individual runs, and
+  // a codex/gemini/copilot turn lives in a tmux session only while it runs. Cursor, fx, Antigravity and the one-shot
+  // kinds on an agent host have no tmux session; their host is ended through the run's handle (`stopOneshotHostOfTask`).
+  // No-op when nothing exists.
   const deleteKind = (await resolveHarness(task.agent))?.kind;
   codexTurnQueue.delete(taskId);
   cursorTurnQueue.delete(taskId);
@@ -15197,12 +15256,12 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     // An agent host: ended and confirmed before the worktree goes; its files go with the task (P18).
     if (deleteKind === "claude-code") await dropSession(taskId, { withTask: true });
     else if (deleteKind === "codex") await dropOneshotHost(taskId, { withTask: true });
-    else if (deleteKind === "cursor") await dropCursorSession(taskId);
+    else if (deleteKind === "cursor") await dropOneshotHost(taskId, { withTask: true });
     else if (deleteKind === "gemini") await dropOneshotHost(taskId, { withTask: true });
-    else if (deleteKind === "antigravity") await dropAntigravitySession(taskId);
+    else if (deleteKind === "antigravity") await dropOneshotHost(taskId, { withTask: true });
     else if (deleteKind === "opencode") await dropOpencodeTask(taskId, "the task was deleted", { withTask: true }); // graceful C-c, then kill (D-10)
     else if (deleteKind === "copilot") await dropOneshotHost(taskId, { withTask: true });
-    else if (deleteKind === "fx") dropFxSession(taskId); // fx has no tmux session — stays sync
+    else if (deleteKind === "fx") await dropOneshotHost(taskId, { withTask: true });
     if (task.pipelineStepId) await releasePipelineMcp(taskId);
     // A step task's worktree is the shared parent's (D2) — never remove it
     // out from under the parent (or any sibling step) just because one step
@@ -15809,8 +15868,9 @@ async function dropSession(taskId: string, opts?: { skipIfAttached?: boolean; wi
 }
 
 /**
- * Ends a one-shot task's agent host (Codex, Gemini, Copilot, OpenCode `run`): the host this core follows is asked to stop
- * and waited for, any other host of the task that is a one-shot host is stopped (by force when it does not answer), and
+ * Ends a per-turn task's agent host (Codex, Gemini, Copilot, OpenCode `run`, and the ACP kinds Cursor, Antigravity and fx):
+ * the host this core follows is asked to stop and waited for, any other host of the task that is a one-shot or ACP host is
+ * stopped (by force when it does not answer), and
  * what each agent left running is ended, verified. A host's files are removed when its runs have settled, or with the
  * task when `withTask`. An OpenCode server's host belongs to `opencode-server.ts` and is left alone. The processes of an
  * earlier, tmux-based build for the task are ended too (verified, never by name). Never throws.
@@ -15822,7 +15882,7 @@ async function dropOneshotHost(taskId: string, opts: { withTask?: boolean } = {}
   for (const id of owned) {
     try {
       const st = readHostState(dataDir, id);
-      if (st.kind !== "ok" || st.state.mode !== "oneshot" || isOpencodeServerHostState(st.state)) continue;
+      if (st.kind !== "ok" || (st.state.mode !== "oneshot" && st.state.mode !== "acp") || isOpencodeServerHostState(st.state)) continue;
       const res = await stopHost(dataDir, id, { force: false, exitWaitMs: 5000 }).catch(() => null);
       if (res && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
       await endHostLeftovers(dataDir, id).catch(() => undefined);
@@ -16309,6 +16369,9 @@ type StaleRunRow = Awaited<ReturnType<typeof runningRunRows>>[number];
  */
 type HostBootFn = (row: StaleRunRow, hostId: string | null, awaitingTrust: boolean, task: Task | null, orphan: (row: StaleRunRow) => void) => Promise<boolean>;
 const HOST_BOOT: Partial<Record<AgentKind, HostBootFn>> = {
+  cursor: (row, hostId, _awaitingTrust, task, orphan) => bootAcpRun(row, hostId, task, orphan),
+  fx: (row, hostId, _awaitingTrust, task, orphan) => bootAcpRun(row, hostId, task, orphan),
+  antigravity: (row, hostId, _awaitingTrust, task, orphan) => bootAcpRun(row, hostId, task, orphan),
   "claude-code": (row, hostId, awaitingTrust, task, orphan) => bootSdkRun(row, hostId, awaitingTrust, task, orphan),
   codex: (row, hostId, _awaitingTrust, task, orphan) => bootOneshotRun(row, hostId, task, orphan),
   gemini: (row, hostId, _awaitingTrust, task, orphan) => bootOneshotRun(row, hostId, task, orphan),
@@ -16318,6 +16381,12 @@ const HOST_BOOT: Partial<Record<AgentKind, HostBootFn>> = {
 
 /** The kinds whose turns are one-shot processes on an agent host (`oneshot` mode); each turn is its own run and host. */
 const ONESHOT_HOST_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["codex", "gemini", "copilot", "opencode"]);
+
+/** The kinds whose turns are ACP agents on an agent host (`acp` mode); each turn is its own run and host. */
+const ACP_HOST_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["cursor", "fx", "antigravity"]);
+
+/** Every kind whose turn is its own run on its own host: one-shot and ACP. */
+const PER_TURN_HOST_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>([...ONESHOT_HOST_KINDS, ...ACP_HOST_KINDS]);
 
 /**
  * Whether a run of this kind starts on an agent host. An OpenCode turn on the agetor-owned server (2.x) runs on the
@@ -16339,7 +16408,7 @@ const HOST_BACKED_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(Object.keys
  * `legacy-tmux/`. A kind that still starts in a terminal session (T60b switches them) keeps its own reattach until it is
  * added here.
  */
-const LEGACY_FOLLOWED_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["claude-code", "codex", "gemini", "copilot", "opencode"]);
+const LEGACY_FOLLOWED_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["claude-code", "codex", "gemini", "copilot", "opencode", "cursor", "antigravity", "fx"]);
 
 /** The status line of a run an earlier build started and that could not be followed, by the follower's reason. */
 const LEGACY_ORPHAN_TEXT: Record<Extract<LegacyFollow, { kind: "orphan" }>["reason"], string> = {
@@ -16470,8 +16539,11 @@ async function bootSdkRun(
 // -- one-shot kinds on an agent host: Codex, Gemini, Copilot, OpenCode `run` (T60b-1) -------------------------------------
 
 /** The run-row column that holds a one-shot kind's conversation id, per kind. */
-function sessionColumnOf(kind: AgentKind): "codex_session_id" | "gemini_session_id" | "opencode_session_id" | "copilot_session_id" | null {
+function sessionColumnOf(kind: AgentKind): "codex_session_id" | "gemini_session_id" | "opencode_session_id" | "copilot_session_id" | "cursor_session_id" | "fx_session_id" | "antigravity_session_id" | null {
   switch (kind) {
+    case "cursor": return "cursor_session_id";
+    case "fx": return "fx_session_id";
+    case "antigravity": return "antigravity_session_id";
     case "codex": return "codex_session_id";
     case "gemini": return "gemini_session_id";
     case "opencode": return "opencode_session_id";
@@ -16492,7 +16564,13 @@ async function priorSessionIdForRelaunch(task: Task, row: StaleRunRow, kind: Age
   const own = (row as unknown as Record<string, string | null | undefined>)[column] ?? null;
   if (last === null || last !== own) return last;
   const others = (await runs.listForTask(task.id)).filter((r) => r.id !== row.id);
-  const field = column === "codex_session_id" ? "codexSessionId" : column === "gemini_session_id" ? "geminiSessionId" : column === "opencode_session_id" ? "opencodeSessionId" : "copilotSessionId";
+  const field = column === "codex_session_id" ? "codexSessionId"
+    : column === "gemini_session_id" ? "geminiSessionId"
+    : column === "opencode_session_id" ? "opencodeSessionId"
+    : column === "cursor_session_id" ? "cursorSessionId"
+    : column === "fx_session_id" ? "fxSessionId"
+    : column === "antigravity_session_id" ? "antigravitySessionId"
+    : "copilotSessionId";
   return others.some((r) => (r as unknown as Record<string, string | null | undefined>)[field] === last) ? last : null;
 }
 
@@ -16501,7 +16579,7 @@ async function priorSessionIdForRelaunch(task: Task, row: StaleRunRow, kind: Age
  * launch count is stored before the launch; a second failure is not retried (the run is orphaned by the caller). Returns
  * the agent to register, or null when the message may not be sent again.
  */
-async function relaunchOneshotRun(task: Task, row: StaleRunRow, kind: AgentKind, messageId: string): Promise<SupervisedOneshot | null> {
+async function relaunchOneshotRun(task: Task, row: StaleRunRow, kind: AgentKind, messageId: string): Promise<SupervisedOneshot | SupervisedAcp | null> {
   const harness = await resolveHarness(task.agent);
   if (!harness || harness.kind !== kind) return null;
   const sent = await queuedInputs.markSending(messageId, row.id);
@@ -16519,6 +16597,8 @@ async function relaunchOneshotRun(task: Task, row: StaleRunRow, kind: AgentKind,
     onChunk,
     onSessionId: (sessionId) => recordRunSessionId(row.id, kind, sessionId),
     ...(kind === "copilot" ? { copilotSubagents: makeCopilotSubagentSink(row.id, row.task_id) } : {}),
+    ...(kind === "fx" ? { onSteerDropped: fxSteerDroppedHandler(row.task_id, row.id, harness.id) } : {}),
+    ...(kind === "antigravity" ? { antigravityHooks: antigravityHooksFor(row.task_id, row.id, harness.id) } : {}),
     opts: {
       mode: task.mode,
       model: task.model ?? DEFAULT_MODEL[kind],
@@ -16526,6 +16606,9 @@ async function relaunchOneshotRun(task: Task, row: StaleRunRow, kind: AgentKind,
       speed: task.speed,
       maxMode: task.maxMode,
       resumeSessionId: priorSessionId,
+      // An fx continue-recovery turn has no text of its own: its message is empty.
+      ...(kind === "fx" && sent.expanded === "" ? { continueRecovery: true } : {}),
+      ...(kind === "antigravity" ? { modelIsDefault: task.model == null } : {}),
       ...(kind === "opencode" ? { cliVersion: await cachedCliVersion(harness), opencodeServer: task.opencodeServer, title: task.title } : {}),
     },
   };
@@ -16619,6 +16702,123 @@ async function bootOneshotRun(
     hostId = found.hostId;
   }
   return await attach(hostId, false);
+}
+
+/**
+ * §3.3, first pass, for a `running` Cursor, Antigravity or fx run (`acp` mode) whose row names a host, or names no host
+ * and no terminal session: the same rows as `bootOneshotRun`, with the ACP driver rebuilt from the options the host froze
+ * and the log replayed from record 1 through it (§3.1). Row 6: a host that never read the message (no `sent` record with
+ * its id in a dead host's log, or `restartNeeded` of a live one) is started again once with the same message. Row 8: a
+ * dead host whose log has no end is orphaned once the log is read. A host that is alive or not verified either way is
+ * followed: a liveness of "unknown" never settles a run. The run's open requests come back through the replay with the
+ * same card ids, so no card is made twice and an answered one is not made again.
+ */
+async function bootAcpRun(
+  row: StaleRunRow,
+  hostId: string | null,
+  task: Task | null,
+  orphan: (row: StaleRunRow) => void,
+): Promise<boolean> {
+  if (!task) return false;
+  const harness = await resolveHarness(task.agent);
+  if (!harness || !ACP_HOST_KINDS.has(harness.kind)) return false;
+  const kind = harness.kind;
+  const sending = (await queuedInputs.listByState(["sending"])).filter((m) => m.taskId === row.task_id && m.echoedRunId === row.id);
+  const first = sending.find((m) => m.source !== "steer") ?? null;
+  const onChunk = makeChunkHandler(row.id, row.task_id, kind, task.mode);
+  /** Row 6: nothing was read for the message. Register a new launch of the same run. */
+  const restart = async (): Promise<boolean> => {
+    if (!first || first.attempts >= 2) return false;
+    const agent = await relaunchOneshotRun(task, row, kind, first.id);
+    if (!agent) return false;
+    registerActiveRun(row.id, row.task_id, task, agent as LaunchedAgent);
+    attachDoneHandler(row.id, row.task_id, agent as LaunchedAgent);
+    return true;
+  };
+  const attach = async (id: string, late: boolean): Promise<boolean> => {
+    const live = (await hostLiveness(dataDir, id)).kind;
+    if (live === "dead" && first) {
+      const facts = await readAcpLogFacts(dataDir, id);
+      if (!facts.ended && !facts.sent.has(first.id)) {
+        await endHostLeftovers(dataDir, id).catch(() => undefined);
+        await cleanupHostFiles(dataDir, id, { allRunsSettled: true }).catch(() => undefined);
+        return await restart();
+      }
+    }
+    const handle = await reattachAcpKind(row, harness, id, onChunk);
+    if (!handle) return await restart();
+    if (kind === "cursor") markCursorRunHostServed(row.id);
+    const agent = superviseAcp({
+      kind,
+      dataDir,
+      taskId: row.task_id,
+      runId: row.id,
+      messageId: first?.id ?? null,
+      first: handle,
+      onChunk,
+      steerShape: kind === "fx" ? "sync" : kind === "antigravity" ? "acked" : null,
+      pendingMessages: sending.filter((m) => m.source !== "steer").map((m) => m.id),
+      pendingSteers: sending.filter((m) => m.source === "steer").map((m) => m.id),
+      restart: first ? async () => await relaunchOneshotRun(task, row, kind, first.id).catch(() => null) : undefined,
+      onOrphan: () => orphan(row),
+    });
+    // Registered in `active` BEFORE the replay settles anything (attachDoneHandler begins it).
+    registerActiveRun(row.id, row.task_id, task, agent as LaunchedAgent);
+    attachDoneHandler(row.id, row.task_id, agent as LaunchedAgent);
+    onChunk("status", live === "dead" ? "reading what the agent host logged while agetor was away" : live === "unknown" && late ? "the agent host is still starting — reconnecting" : "reconnected to the agent host after agetor restart");
+    return true;
+  };
+  if (hostId === null) {
+    const found = await followHostlessRun({ row, task, modes: ["acp"], first, awaitingTrust: false, onChunk, attach, restart, orphan });
+    if (found.kind === "done") return found.handled;
+    hostId = found.hostId;
+  }
+  return await attach(hostId, false);
+}
+
+/** The handle of a reattach that is ready; any other outcome is logged with its reason and the run goes on to §3.3 row 6. */
+function readyAcp(
+  runId: string,
+  hostId: string,
+  r: { outcome: string; reason?: string; message?: string; agent?: AcpHandle["agent"]; transport?: AcpHandle["transport"] },
+): AcpHandle | null {
+  if (r.outcome === "ready" && r.agent && r.transport) return { agent: r.agent, transport: r.transport, hostId };
+  console.warn(`[agetor] run ${runId} could not reconnect to its agent host ${hostId}: ${r.outcome}${r.reason ? ` (${r.reason})` : ""}`);
+  return null;
+}
+
+/** Follow an ACP run's host again with the driver of its kind (a log replay from record 1, then live); null when the run has no usable host state. */
+async function reattachAcpKind(
+  row: StaleRunRow,
+  harness: Harness,
+  hostId: string,
+  onChunk: ReturnType<typeof makeChunkHandler>,
+): Promise<AcpHandle | null> {
+  const common = { dataDir, hostId, onChunk, onSessionId: (id: string) => recordRunSessionId(row.id, harness.kind, id) };
+  switch (harness.kind) {
+    case "cursor": {
+      const r = await reattachCursorOnHost({ ...common, registerAsk: (a) => registerCursorAskQuestions(a) });
+      return readyAcp(row.id, hostId, r);
+    }
+    case "fx": {
+      const r = await reattachFxOnHost({
+        ...common,
+        onSteerDropped: fxSteerDroppedHandler(row.task_id, row.id, harness.id),
+        registerPermission: (a) => registerFxPermission(a),
+      });
+      return readyAcp(row.id, hostId, r);
+    }
+    case "antigravity": {
+      const r = await reattachAntigravityOnHost({
+        ...common,
+        ...antigravityHooksFor(row.task_id, row.id, harness.id),
+        registerPermission: (a) => registerFxPermission(a),
+      });
+      return readyAcp(row.id, hostId, r);
+    }
+    default:
+      return null;
+  }
 }
 
 /** Follow a one-shot run's host again with the driver of its kind (a log replay from record 1, then live); null when the run has no host. */
@@ -16830,7 +17030,7 @@ async function reconcileSdkHostFiles(claimed: ReadonlySet<string>, onlyTask?: st
       }
       // An OpenCode server's host is the server module's (it adopts and ends its own), never this pass's.
       if (isOpencodeServerHostState(st.state)) continue;
-      if (st.state.mode === "oneshot") {
+      if (st.state.mode === "oneshot" || st.state.mode === "acp") {
         await reconcileOneshotHostFile(h.id, st.state.taskId, st.state.runId);
         continue;
       }

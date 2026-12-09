@@ -30,11 +30,10 @@ import type {
  * Everything here is in-memory. Pending interactions don't survive an agetor
  * restart, by design: on boot we reattach or orphan `agetor-*` tmux sessions
  * (we never blind-kill), so the children waiting on these promises are
- * re-derived from the live pane rather than persisted. fx has no reattach
- * path at all (`fx-acp.ts` is a plain piped-stdio child, not tmux-hosted) —
- * a restart simply kills the driver and its pending card dies with it, same
- * in-memory-only discipline, just with no live process left to re-derive
- * anything from.
+ * re-derived from the live pane rather than persisted. fx, Cursor and
+ * Antigravity run on an agent host: a card of theirs dies with the core, and the
+ * replay of the host's log makes it again with the same id (`fxCardId`,
+ * `antigravityCardId`) unless the log shows it answered.
  *
  * Settlement single-source-of-truth: for the two kinds with a real awaiter
  * (`tmux_prompt`, `fx_permission`), exactly one of three paths resolves any
@@ -304,8 +303,8 @@ export interface TmuxPromptAnswer {
 /* ────────────────────────────────────────────────────────────────────────── *
  * fx ACP `session/request_permission` (real in-process awaiter).
  *
- * Unlike the scraper-sourced kinds above, fx is a plain `Bun.spawn` child
- * speaking JSON-RPC over piped stdio (`fx-acp.ts`) — there is no tmux pane to
+ * Unlike the scraper-sourced kinds above, fx speaks JSON-RPC through its agent
+ * host (`fx-acp.ts`) — there is no tmux pane to
  * scrape and no keystroke path back in. `session/request_permission` blocks
  * fx's turn until agetor answers the RPC call, so this kind follows the
  * `tmux_prompt` structural pattern exactly: `registerFxPermission` hands the
@@ -413,6 +412,9 @@ interface TmuxPromptEntry {
 }
 interface FxPermissionEntry {
   req: FxPermissionRequest;
+  /** The promise `registerFxPermission` handed the driver (an fx or Antigravity card): a second registration of the same
+   *  card id (a replay of the request) returns it. */
+  answer?: Promise<FxPermissionAnswer>;
   /** For an OpenCode card this maps the fx-shaped answer onto the OpenCode
    *  one, so `cancelPendingForTask` settles both kinds through one call. */
   resolve: (answer: FxPermissionAnswer) => void;
@@ -779,6 +781,9 @@ export function resolveScrapedAskQuestions(id: string): boolean {
 }
 
 export interface RegisterCursorAskArgs {
+  /** The card's id when the driver derives one from the run and the request (`cursorCardId`): a replay of the request makes
+   *  the same card. Absent: a random id (the boot rebuild of an orphaned run's row). */
+  cardId?: string;
   taskId: string;
   runId: string;
   toolCallId: string;
@@ -789,6 +794,19 @@ export interface RegisterCursorAskArgs {
   followupCause?: "restart" | "child-exit";
   /** When false, the row already exists (boot rebuild). Default true. */
   persist?: boolean;
+}
+
+/** Cursor runs an agent host serves in this core (`markCursorRunHostServed`): their open questions come back through the
+ *  replay of the host's log, never from the saved `cursor_asks` row the boot rebuild reads. */
+const hostServedCursorRuns = new Set<string>();
+
+/**
+ * The run's agent runs on an agent host this core follows (§3.1 rule 4): the boot rebuild of open questions
+ * (`rebuildOpenCursorAsks`, for runs that ended with the old process) makes no card for it. The replay's own request makes
+ * the card, with its stable id.
+ */
+export function markCursorRunHostServed(runId: string): void {
+  hostServedCursorRuns.add(runId);
 }
 
 /**
@@ -817,7 +835,7 @@ export function registerCursorAskQuestions(args: RegisterCursorAskArgs): {
     options: q.options.map((o) => ({ id: o.id, label: o.label })),
   }));
   const title = typeof args.title === "string" && args.title.length > 0 ? args.title : undefined;
-  const id = randomUUID();
+  const id = args.cardId ?? randomUUID();
   const req: AskQuestionsRequest = {
     kind: "ask_questions",
     id,
@@ -832,6 +850,10 @@ export function registerCursorAskQuestions(args: RegisterCursorAskArgs): {
     ...(args.delivery === "restart-followup" && args.followupCause ? { followupCause: args.followupCause } : {}),
     ...(title !== undefined ? { title } : {}),
   };
+  // The boot rebuild of a saved row (`persist: false`) for a run an agent host serves makes no card: the replay does.
+  if (args.persist === false && hostServedCursorRuns.has(args.runId)) {
+    return { id, req, answer: new Promise<CursorAskAnswer>(() => undefined) };
+  }
   if (args.persist !== false) {
     // Posted now, not awaited: `register*` is sync. The worker answers in call
     // order, so a later `resolveCursorAsk` always lands after this insert.
@@ -1078,6 +1100,11 @@ export function activeTmuxPromptsForTask(taskId: string): TmuxPromptRequest[] {
  * ────────────────────────────────────────────────────────────────────────── */
 
 export function registerFxPermission(args: {
+  /** The card's id when the driver derives one from the run and the request (`fxCardId`, `antigravityCardId`), so the
+   *  card of a request that is replayed after a restart is the same card: a second registration of an id that is still
+   *  open returns the open card, and no card is made again for a request the log shows as answered (the driver never
+   *  registers it). Absent: a random id. */
+  cardId?: string;
   taskId: string;
   runId: string;
   toolCall: FxPermissionToolCall;
@@ -1087,7 +1114,11 @@ export function registerFxPermission(args: {
   /** Antigravity cards pass `"antigravity"`; absent means fx. */
   harness?: "antigravity";
 }): { id: string; req: FxPermissionRequest; answer: Promise<FxPermissionAnswer> } {
-  const id = randomUUID();
+  if (args.cardId !== undefined) {
+    const open = fxPermissions.get(args.cardId);
+    if (open?.answer && !open.opencode) return { id: args.cardId, req: open.req, answer: open.answer };
+  }
+  const id = args.cardId ?? randomUUID();
   const req: FxPermissionRequest = {
     kind: "fx_permission",
     id,
@@ -1100,10 +1131,11 @@ export function registerFxPermission(args: {
     mode: args.mode,
     ...(args.harness ? { harness: args.harness } : {}),
   };
-  const answer = new Promise<FxPermissionAnswer>((resolve) => {
+  const answer: Promise<FxPermissionAnswer> = new Promise<FxPermissionAnswer>((resolve) => {
     fxPermissions.set(id, { req, resolve });
     noteCardRegistered(req.taskId);
   });
+  fxPermissions.get(id)!.answer = answer;
   // The orchestrator's `emit` fan-out has no per-listener try/catch, so a
   // throwing listener must not strand this entry as a phantom pending card.
   try {
@@ -1546,7 +1578,8 @@ export function registerAntigravityAskQuestions(args: {
       ...(o.description !== undefined ? { description: o.description } : {}),
     })),
   }));
-  const id = randomUUID();
+  // The driver's stable id (a function of the run and the request) when it gives one: a replay makes the same card.
+  const id = args.elicitation.cardId ?? randomUUID();
   const req: AskQuestionsRequest = {
     kind: "ask_questions",
     id,
@@ -1775,5 +1808,6 @@ export const __testing = {
     opencodeAskClaimGate = null;
     tmuxPrompts.clear();
     fxPermissions.clear();
+    hostServedCursorRuns.clear();
   },
 };

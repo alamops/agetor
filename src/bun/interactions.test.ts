@@ -926,6 +926,29 @@ test("Cursor ask registers, answers, skips, and returns the same card for a dupl
   expect(await skip.answer).toEqual({ outcome: "skipped" });
 });
 
+test("the boot rebuild of a saved Cursor question makes no card for a run an agent host serves, and one for any other run", async () => {
+  const { registerCursorAskQuestions, markCursorRunHostServed, listPendingForTask, __testing } = await import("./interactions.ts");
+  const questions = [{ id: "q", prompt: "Pick?", options: [{ id: "a", label: "Alpha" }] }];
+  markCursorRunHostServed("rHostServed");
+  const hosted = registerCursorAskQuestions({
+    taskId: "tHostServed", runId: "rHostServed", toolCallId: "call-hosted", delivery: "restart-followup", questions, persist: false,
+  });
+  expect(listPendingForTask("tHostServed")).toHaveLength(0);
+  // The replay's own request, with its stable id, is the card.
+  const replayed = registerCursorAskQuestions({
+    taskId: "tHostServed", runId: "rHostServed", toolCallId: "call-hosted", delivery: "live", questions, cardId: "stable-card-1",
+  });
+  expect(replayed.id).toBe("stable-card-1");
+  expect(replayed.id).not.toBe(hosted.id);
+  expect(listPendingForTask("tHostServed").map((r) => r.id)).toEqual(["stable-card-1"]);
+
+  registerCursorAskQuestions({
+    taskId: "tNotHosted", runId: "rNotHosted", toolCallId: "call-other", delivery: "restart-followup", questions, persist: false,
+  });
+  expect(listPendingForTask("tNotHosted")).toHaveLength(1);
+  __testing.reset();
+});
+
 test("cancelPendingForTask writes cancelled for a Cursor card and does not write skipped", async () => {
   const { registerCursorAskQuestions, cancelPendingForTask } = await import("./interactions.ts");
   const { db } = await import("./db.ts");
