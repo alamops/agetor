@@ -1,5 +1,6 @@
 import { ANTIGRAVITY_GOOGLE_DEFAULT_MODE, antigravityDefaultMode, antigravitySignInClass } from "./antigravity-gate.ts";
 import { OPENCODE_DEFAULT_MODEL } from "./opencode.ts";
+import type { DictationErrorCode, DictationModelId } from "./dictation.ts";
 
 export type ColumnId = "backlog" | "ready" | "running" | "blocked" | "review" | "done";
 
@@ -7246,6 +7247,15 @@ export type AppEvent =
       taskId: string;
       status: "ready" | "failed";
       ts: number;
+    }
+  | {
+      /** A dictation model's download, verification or removal, sent at most 4 times a second while downloading. `error` is set only on `failed`. */
+      type: "dictation_model";
+      modelId: DictationModelId;
+      phase: "downloading" | "verifying" | "ready" | "cancelled" | "removed" | "failed";
+      receivedBytes: number;
+      totalBytes: number;
+      error?: DictationErrorCode;
     };
 
 /**

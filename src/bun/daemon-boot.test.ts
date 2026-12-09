@@ -144,11 +144,31 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("headless boot ignores a stored disclaimSpawned
     }
     expect(up).toBe(true);
 
+    // /health answers as soon as the port is bound, before the database worker is ready and the boot restore runs (boot-gate.ts).
+    // The disclaim switch is settled inside that restore, before the gate opens, so wait for a gated route to answer first: reading
+    // the log right after /health raced the restore on a loaded CI runner.
+    const creds = JSON.parse(readFileSync(path.join(dir, "agetor-core.json"), "utf8"));
+    // A gated request is held until the gate opens, so one usually suffices; the deadline keeps the whole wait inside the test's timeout.
+    let booted = false;
+    const bootDeadline = Date.now() + 20_000;
+    while (!booted && Date.now() < bootDeadline) {
+      try {
+        const res = await fetch(`${base}/tasks`, {
+          headers: { authorization: `Bearer ${creds.token}` },
+          signal: AbortSignal.timeout(Math.max(1, bootDeadline - Date.now())),
+        });
+        booted = res.ok;
+      } catch {
+        /* the gate is still shut */
+      }
+      if (!booted) await Bun.sleep(100);
+    }
+    expect(booted).toBe(true);
+
     const log = readFileSync(path.join(dir, "daemon.log"), "utf8");
     expect(log).toContain('disclaimSpawnedAgents is stored as "off"; ignored on headless');
     expect(log).toContain("permission isolation stays on");
 
-    const creds = JSON.parse(readFileSync(path.join(dir, "agetor-core.json"), "utf8"));
     await fetch(`${base}/daemon/shutdown`, {
       method: "POST",
       headers: { authorization: `Bearer ${creds.token}` },

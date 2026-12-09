@@ -1,3 +1,4 @@
+import { isImeKey } from "@/lib/ime-key";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -283,7 +284,7 @@ export function CloneProjectDialog({ open, onClose, onCloned }: Props) {
   };
 
   const onEnter = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== "Enter") return;
+    if (e.key !== "Enter" || isImeKey(e)) return;
     e.preventDefault();
     if (canSubmit) void submit();
   };

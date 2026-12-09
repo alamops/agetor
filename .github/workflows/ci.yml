@@ -3,7 +3,7 @@
 # aggregator job so branch protection only needs a single required status check named `check`.
 #
 #   - typecheck, lint:async, and remote-protocol run on `ubuntu-latest` (4 vCPU / 16 GB RAM, off the macOS cap).
-#   - native (`test:scripts` + Swift keyhelper `selftest-vectors`) runs on 1 `macos-15` runner.
+#   - native (the dictation helper build, `test:scripts` and the Swift keyhelper `selftest-vectors`) runs on 1 `macos-15` runner.
 #   - the Windows cross-platform gate (`bun run test:win`) runs on `windows-latest`.
 #   - `src/` unit & integration tests run natively on 4 weighted `macos-15` shards (5 macOS jobs total =
 #     zero queueing under GitHub's 5-macOS concurrency limit), with 4 parallel `bun test` worker processes
@@ -99,9 +99,11 @@ jobs:
         run: bun run test:remote-protocol
 
   native:
-    name: native (scripts + keyhelper)
+    name: native (scripts + keyhelper + dictation helper)
     runs-on: macos-15
-    timeout-minutes: 10
+    # 30, not 10: a cold build of the dictation helper compiles whisper.cpp (ggml, Metal embedded) on a 3-core runner, several
+    # minutes on top of the script tests and the key helper; a warm run restores it from the cache below and takes seconds.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -118,8 +120,43 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # scripts/build-dictation.test.ts fails under CI=true when vendor/dictation/agetor-dictation is missing, and vendor/ is gitignored,
+      # so the helper is built here, before `test:scripts` (R-B1). The cache holds the whisper.cpp checkout, the cmake build tree and
+      # the finished helper; its key is a hash of everything that shapes the binary (the build script and the helper's sources), and the
+      # build script's own stamp makes a restored, unchanged helper a no-op. A partial restore (restore-keys) keeps the checkout and the
+      # build tree, so a changed main.cpp recompiles one file instead of all of whisper.cpp.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/dictation-build
+            vendor/dictation
+          key: dictation-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/build-dictation.ts', 'native/dictation/**') }}
+          restore-keys: dictation-${{ runner.os }}-${{ runner.arch }}-
+
+      # The macos-15 image ships cmake; this is a no-op there and installs it if an image ever drops it. build-dictation.ts
+      # without cmake only warns and exits 0, so the build step below also checks that the helper exists.
+      - name: Make sure cmake is installed
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+          HOMEBREW_NO_ENV_HINTS: "1"
+        run: command -v cmake || brew install cmake
+
+      - name: Build the dictation helper
+        run: |
+          bun run vendor:dictation
+          test -x vendor/dictation/agetor-dictation || { echo "::error::vendor:dictation did not produce vendor/dictation/agetor-dictation"; exit 1; }
+          test -f vendor/dictation/silero-vad.bin || { echo "::error::vendor:dictation did not produce vendor/dictation/silero-vad.bin"; exit 1; }
+
       - name: Build-script tests
         run: bun run test:scripts
+
+      # The symbol policy in native/dictation/main.cpp is compiled on its own and its token list (`kNonSpeechTokens`) is compared with
+      # whisper.cpp's `non_speech_tokens` in the checkout the build step leaves in .cache/dictation-build. No other job has that
+      # checkout, so the comparison only runs here; without it a new whisper.cpp pin could change the list unseen (R6-N2). The
+      # real-model cases skip loudly: no model is downloaded in CI.
+      - name: Dictation symbol policy
+        run: bun test ./src/bun/dictation/native-symbols.test.ts
 
       # The key helper's Swift side must agree with the TypeScript vectors (SAS, canonical JSON, pairing QR): an ad-hoc build runs
       # `selftest-vectors` and CI2 asserts all three vector files were checked, none skipped.

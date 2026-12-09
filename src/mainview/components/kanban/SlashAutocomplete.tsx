@@ -1,3 +1,4 @@
+import { isImeKey } from "@/lib/ime-key";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { BookText, Sparkles, Terminal } from "lucide-react";
 import type { AvailableCommand } from "@/lib/api";
@@ -217,7 +218,7 @@ export function SlashAutocomplete({ commands, savedPrompts, value, onChange, tex
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
         setActive((i) => (i - 1 + filtered.length) % filtered.length);
-      } else if (e.key === "Enter" || e.key === "Tab") {
+      } else if ((e.key === "Enter" && !isImeKey(e)) || e.key === "Tab") {
         e.preventDefault();
         const choice = filtered[active];
         if (choice) insert(choice);

@@ -1,0 +1,216 @@
+/**
+ * The Cmd+D (Ctrl+D off macOS) dictation chord and the Escape that cancels a
+ * recording (docs/plans/agetor-whisper.md D6, §2.2, §7.2).
+ *
+ * Exports
+ *   dictationShortcutAction(event, nav?)   pure: 'down' | 'up' | null
+ *   isDictationShortcutTarget(el)          true for a field T7 marked `data-dictation-kind="prose|title|search"`
+ *   dictationKindOf(el)                    the marked kind, or null
+ *   installDictationShortcut(getTarget)    the one document-level listener; returns its disposer
+ *
+ * Hold semantics: keydown starts (or, while a recording runs, taps it: stop in
+ * tap mode, cancel while starting). The hold ends on the keyup of D or the keyup
+ * of the modifier: WebKit sends no keyup for a letter while Cmd is held, so the
+ * Meta keyup is the one that arrives (§2.2).
+ *
+ * Cmd+D acts ONLY from a marked dictation field (or while a recording is
+ * already running, so it can stop it from anywhere, whatever the Settings
+ * switch reads: the running session is asked first). Anywhere else it does
+ * nothing and is not `preventDefault`ed. Once a hold's chord was acted on, no
+ * repeat of D reaches the field until D is released, whatever the modifiers
+ * (lifting Cmd first must not type a "d" over the selection, R5-M2).
+ *
+ * Escape is taken, in the capture phase and before a dialog sees it, ONLY while
+ * a recording or transcription it can cancel is active (`isDictationCancellable()`:
+ * not a transcription whose field is gone and whose text is on its way to a
+ * draft, and not an Escape that dismisses an IME candidate) AND the session's
+ * field is in the topmost layer with nothing else open on top
+ * (`dictationOwnsEscape`, `escape-layer.ts`, R5-M1). Escape belongs to the
+ * topmost layer: Settings, the run panel, a picker, the `/` popover, a terminal
+ * or a held card get it, the recording goes on, and the pill's popover marker
+ * is held back for the rest of that event so the layer that peels does not read
+ * the pill as a popover. The recording UI carries `data-popover-open=""` with
+ * `data-popover-keys="escape-only"` while Escape cancels it, so dialog.tsx
+ * yields to it too (docs/architecture/prompt-composer.md). The window `blur`
+ * is forwarded to the controller, which applies the hold rule. The same install also tracks open IME compositions
+ * (`composition.ts`), which the controller waits out before it writes a transcript into a field (R6-S3).
+ */
+import type { DictationFieldKind } from "../../../shared/dictation.ts";
+import { isMacPlatform, type PlatformNavigator } from "../platform.ts";
+import {
+  cancelDictation,
+  isDictationActive,
+  isDictationCancellable,
+  notifyWindowBlur,
+  releaseDictation,
+  startDictation,
+  tapDictation,
+  type DictationTarget,
+} from "./controller.ts";
+import { trackComposition } from "./composition.ts";
+import { dictationOwnsEscape, yieldEscapeToLayerAbove } from "./escape-layer.ts";
+import { getDictationSnapshot, isDictationEnabled } from "./store.ts";
+
+/** The slice of a KeyboardEvent the predicate reads. */
+export interface DictationShortcutEvent {
+  type: string;
+  key: string;
+  code?: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  altKey: boolean;
+  shiftKey: boolean;
+  repeat?: boolean;
+}
+
+function isLetterD(e: DictationShortcutEvent): boolean {
+  const k = e.key.toLowerCase();
+  if (k === "d") return true;
+  // A non-Latin layout reports its own letter under Cmd; fall back to the key position.
+  return !/^[a-z]$/.test(k) && e.code === "KeyD";
+}
+
+/**
+ * Classify a key event. `'down'`: the chord was pressed (the primary modifier
+ * alone with D: not with Shift, Alt or the other modifier, and not a key
+ * repeat). `'up'`: the D key or the primary modifier was released, which ends a
+ * hold (the caller acts only if it started one). Anything else is null.
+ */
+export function dictationShortcutAction(
+  e: DictationShortcutEvent,
+  nav?: PlatformNavigator,
+): "down" | "up" | null {
+  const mac = isMacPlatform(nav);
+  if (e.type === "keydown") {
+    if (e.repeat || e.altKey || e.shiftKey) return null;
+    if (!isLetterD(e)) return null;
+    return (mac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) ? "down" : null;
+  }
+  if (e.type === "keyup") {
+    if (isLetterD(e)) return "up";
+    if (e.key === (mac ? "Meta" : "Control")) return "up";
+  }
+  return null;
+}
+
+/** The chord's keys, ignoring the repeat flag (a repeat is not a press, but it must not leak). */
+function isDictationChord(e: KeyboardEvent): boolean {
+  return dictationShortcutAction({ type: "keydown", key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey }) === "down";
+}
+
+const KINDS: readonly DictationFieldKind[] = ["prose", "title", "search"];
+
+/** The kind T7 marked on a field with `data-dictation-kind`, or null for an unmarked element. */
+export function dictationKindOf(el: Element | null | undefined): DictationFieldKind | null {
+  if (!el) return null;
+  const tag = el.tagName;
+  if (tag !== "TEXTAREA" && tag !== "INPUT") return null;
+  const field = el as HTMLTextAreaElement | HTMLInputElement;
+  if (field.disabled || field.readOnly) return null;
+  const kind = (field as HTMLElement).dataset?.dictationKind;
+  return KINDS.find((k) => k === kind) ?? null;
+}
+
+export function isDictationShortcutTarget(el: Element | null | undefined): boolean {
+  return dictationKindOf(el) !== null;
+}
+
+/**
+ * Attach the document listeners. `getTarget` turns the focused marked field
+ * into a `DictationTarget` (T7 owns what it knows: task id, sink id, project
+ * words, task title); returning null means "not dictatable right now" and the
+ * chord does nothing. Returns the function that removes every listener.
+ */
+export function installDictationShortcut(
+  getTarget: (el: HTMLTextAreaElement | HTMLInputElement, kind: DictationFieldKind) => DictationTarget | null,
+  doc: Document = document,
+  win: Window = window,
+): () => void {
+  // True from a chord press this listener acted on until its release.
+  let keysHeld = false;
+  // True from that press until D itself is released, which can be later: a hold ends on the Meta keyup, and D keeps repeating
+  // after it when Cmd was lifted first. A repeat with no modifier is a plain "d" the browser would type over the selection.
+  let dHeld = false;
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    // An IME owns its keys, Escape included (it dismisses a candidate). Safari reports the key that ends a
+    // composition with isComposing false and keyCode 229.
+    if (e.isComposing || e.keyCode === 229) return;
+    // A fresh press of any key means D is not what the user is holding any more (WebKit sends no keyup for D while Cmd is down).
+    if (!e.repeat) dHeld = false;
+    if (e.key === "Escape") {
+      if (!isDictationCancellable()) return;
+      const field = getDictationSnapshot().recording.targetEl;
+      if (dictationOwnsEscape(field, doc, e.target)) {
+        // Taken before any dialog or panel listener sees it; nothing else closes.
+        e.preventDefault();
+        e.stopPropagation();
+        cancelDictation("escape");
+      } else {
+        // The layer above the field (or the terminal, or a held card) gets this Escape; the recording goes on.
+        yieldEscapeToLayerAbove(doc);
+      }
+      return;
+    }
+    if (e.repeat && dHeld && isLetterD(e)) {
+      // The chord was acted on and D is still down: whatever the modifiers now are, this repeat is not a letter to type.
+      e.preventDefault();
+      return;
+    }
+    if (e.repeat && isDictationChord(e)) {
+      // A held chord auto-repeats: swallow the repeats so the default action never leaks through (e.g. a bookmark).
+      const el = doc.activeElement;
+      if (isDictationActive() || (isDictationEnabled() && dictationKindOf(el))) e.preventDefault();
+      return;
+    }
+    if (dictationShortcutAction(e) !== "down") return;
+    if (isDictationActive()) {
+      // A recording is running: the chord is its stop button, from wherever focus is, even if the Settings switch
+      // reads off in this very moment (the controller ends a session when the switch goes off; the chord must never
+      // be the thing that refuses to stop a microphone).
+      e.preventDefault();
+      keysHeld = true;
+      dHeld = true;
+      tapDictation("keys");
+      return;
+    }
+    if (!isDictationEnabled()) return;
+    const el = doc.activeElement;
+    const kind = dictationKindOf(el);
+    if (!el || !kind) return;
+    const target = getTarget(el as HTMLTextAreaElement | HTMLInputElement, kind);
+    if (!target) return;
+    e.preventDefault();
+    keysHeld = true;
+    dHeld = true;
+    startDictation(target, "keys", e.timeStamp);
+  };
+
+  const onKeyUp = (e: KeyboardEvent): void => {
+    if (isLetterD(e)) dHeld = false;
+    if (!keysHeld) return;
+    if (dictationShortcutAction(e) !== "up") return;
+    keysHeld = false;
+    releaseDictation(e.timeStamp);
+  };
+
+  const onBlur = (): void => {
+    keysHeld = false;
+    dHeld = false;
+    notifyWindowBlur();
+  };
+
+  win.addEventListener("keydown", onKeyDown, true);
+  win.addEventListener("keyup", onKeyUp, true);
+  win.addEventListener("blur", onBlur);
+  // The controller waits for an open IME composition before it writes into the field (R6-S3).
+  const stopComposition = trackComposition(win);
+  return () => {
+    win.removeEventListener("keydown", onKeyDown, true);
+    win.removeEventListener("keyup", onKeyUp, true);
+    win.removeEventListener("blur", onBlur);
+    stopComposition();
+    keysHeld = false;
+    dHeld = false;
+  };
+}
