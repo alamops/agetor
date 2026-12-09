@@ -231,7 +231,8 @@ export function cursorAskFromToolUse(raw: unknown): CursorAskView | null {
  * `selectedOptionIds`, when non-empty, is the authority — that is how the
  * second option with a duplicated label is chosen. Otherwise duplicate labels
  * bind to the first option with that label that is not yet used, in option
- * order. The trimmed text rides along as `text` for any question, picked or
+ * order. A pick that names no current option is an error, never dropped: with text
+ * beside it, the text alone would go out as the answer. The trimmed text rides along as `text` for any question, picked or
  * not; `cursorAskReply` decides how it is sent.
  */
 export function cursorAskAnswersFromLabels(
@@ -253,15 +254,18 @@ export function cursorAskAnswersFromLabels(
     const explicitIds = Array.isArray(answer.selectedOptionIds) ? answer.selectedOptionIds : [];
     if (explicitIds.length > 0) {
       for (const id of explicitIds) {
-        const opt = question.options.find((o) => o.id === id && !used.has(o.id));
-        if (!opt) continue;
+        const opt = question.options.find((o) => o.id === id);
+        if (!opt) return { ok: false, error: "A picked option is not one of this question's options" };
+        if (used.has(opt.id)) continue;
         if (!opt.id) return { ok: false, error: "Cursor option is missing an id" };
         used.add(opt.id);
         selectedOptionIds.push(opt.id);
       }
     } else {
       for (const label of answer.selected) {
-        const opt = question.options.find((o) => o.label === label && !used.has(o.id));
+        const named = question.options.filter((o) => o.label === label);
+        if (named.length === 0) return { ok: false, error: "A picked option is not one of this question's options" };
+        const opt = named.find((o) => !used.has(o.id));
         if (!opt) continue;
         if (!opt.id) return { ok: false, error: "Cursor option is missing an id" };
         used.add(opt.id);

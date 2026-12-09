@@ -2315,6 +2315,8 @@ export const api = {
       withheld?: boolean;
       savedToBacklog?: boolean;
       reason?: string;
+      /** The answer text when saving it to the Messages tray failed. */
+      unsavedAnswer?: string;
       /** Which path delivered (or attempted) the answer: `"drive"` typed it into
        *  the live modal, `"message"` dismissed the modal and sent a follow-up. */
       delivery?: "drive" | "message";

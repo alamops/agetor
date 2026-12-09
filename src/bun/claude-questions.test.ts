@@ -1305,8 +1305,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("readQuestionNotesField (review S1)", () =>
     expect(readNotesField(output)).not.toBeNull(); // the pure reader cannot tell
     expect(readQuestionNotesField(output)).toBeNull();
     // A review screen has no field either.
-    const review = fx("v337_review");
-    expect(readQuestionNotesField(review + "\n                                  Notes: leftover")).toBeNull();
+    const review = fx("v337_review").replace("❯ 1. Submit answers", "                                  Notes: leftover\n\n❯ 1. Submit answers");
+    expect(detectAskModal(review)).toBe("review");
+    expect(readNotesField(review)).not.toBeNull();
+    expect(readQuestionNotesField(review)).toBeNull();
   });
 });
 

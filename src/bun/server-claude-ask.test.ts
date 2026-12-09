@@ -187,7 +187,7 @@ test("a failed drive (false) is not a notes-abort: no tray item, no claim", asyn
   expect(tasks.get("t-fail")!.backlog).toHaveLength(0);
 });
 
-test("notes-abort when the tray write itself fails makes no claim of a save, and still answers", async () => {
+test("notes-abort when the tray write itself fails: no claim of a save, and the answer text comes back", async () => {
   const dbAsync = await import("./db-async.ts");
   const { tasks } = await import("./db.ts");
   const { listPendingForTask } = await import("./interactions.ts");
@@ -206,7 +206,13 @@ test("notes-abort when the tray write itself fails makes no claim of a save, and
 
   const res = await post(card.id, BODY);
   expect(res.status).toBe(200);
-  expect(await res.json()).toEqual({ ok: false, delivery: "drive", savedToBacklog: false, reason: NOTE_REASON });
+  expect(await res.json()).toEqual({
+    ok: false,
+    delivery: "drive",
+    savedToBacklog: false,
+    reason: `${NOTE_REASON}, and your answer couldn't be saved to the Messages tray`,
+    unsavedAnswer: 'Here are my answers: "Which layout?"="Red. Notes: use a darker shade".',
+  });
   expect(failed).toHaveLength(1);
   expect(dismiss).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();

@@ -4981,6 +4981,17 @@ function RunPanelBody({
                       setBacklogItems(fresh.backlog);
                     }).catch(() => {});
                   }}
+                  onAskAnswerUnsaved={(reason, text) => {
+                    // The tray write failed and the card is gone, so the words go to
+                    // this task's composer. With another task open by now, they stay
+                    // in a toast that waits to be dismissed.
+                    if (currentTaskIdRef.current === task.id) {
+                      toast.error(`${reason}. It is in the message box.`);
+                      setInput((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${text}` : text));
+                    } else {
+                      toast.error(reason, { description: text, duration: Infinity, closeButton: true });
+                    }
+                  }}
                 />
               </HandoffViewContext.Provider>
             </TranscriptContent>
@@ -6308,6 +6319,7 @@ const RunEventList = memo(function RunEventList({
   onOpenPlan,
   agentKind,
   onAskAnswerWithheld,
+  onAskAnswerUnsaved,
   pathRoots,
 }: {
   events: RunEvent[];
@@ -6382,6 +6394,9 @@ const RunEventList = memo(function RunEventList({
    *  outcome and refreshes the backlog tray exactly like the composer's own
    *  withheld branch. */
   onAskAnswerWithheld?: (reason: string) => void;
+  /** Forwarded to `AskQuestionsCard` — the answer was neither sent nor saved to the
+   *  Messages tray (the write failed); `text` is the answer, for the caller to keep. */
+  onAskAnswerUnsaved?: (reason: string, text: string) => void;
 }) {
   // Index tool_results by their tool_use_id so the tool-use card can show
   // Normalise legacy `[tool: Name] {...}` / `[thinking] ...` / `[result] ...`
@@ -6724,6 +6739,7 @@ const RunEventList = memo(function RunEventList({
               req={it}
               onResolved={onResolved}
               onWithheld={onAskAnswerWithheld}
+              onUnsaved={onAskAnswerUnsaved}
             />
           );
         case "tmux_prompt":
@@ -9538,6 +9554,7 @@ export function AskQuestionsCard({
   req,
   onResolved,
   onWithheld,
+  onUnsaved,
 }: {
   req: Extract<PendingInteraction, { kind: "ask_questions" }>;
   onResolved: (id: string) => void;
@@ -9547,6 +9564,8 @@ export function AskQuestionsCard({
    *  Claude's own notes field and saved the answer to the Messages tray instead
    *  of sending it. */
   onWithheld?: (reason: string) => void;
+  /** See `RunEventList`'s `onAskAnswerUnsaved` doc. */
+  onUnsaved?: (reason: string, text: string) => void;
 }) {
   // One entry per question. selected = picked option values; custom = the text
   // box (a note beside a pick, or a custom answer when nothing is picked).
@@ -9597,6 +9616,8 @@ export function AskQuestionsCard({
       // nothing sent.
       if (res.withheld && res.savedToBacklog) {
         onWithheld?.(res.reason ?? "Your answer was saved to the Messages tray");
+      } else if (res.unsavedAnswer && onUnsaved) {
+        onUnsaved(res.reason ?? "Your answer was not sent", res.unsavedAnswer);
       } else if (!res.ok) {
         // The server's own `reason` is the most specific explanation; the
         // copy below is the fallback when it sent none. `delivery` says what

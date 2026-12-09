@@ -68,9 +68,10 @@ export function noteTargetIndexes(
 /** The line printed for an answer the core accepted the request for but did not
  *  deliver (`ok: false`): the server's own `reason` (or `error`), escaped, or
  *  `fallback` when it sent none. The reason may name a note the card saved to
- *  the Messages tray, so it is shown as written. */
-export function askAnswerFailureText(res: { reason?: string; error?: string }, fallback: string): string {
-  const text = res.reason ?? res.error;
+ *  the Messages tray, so it is shown as written. An answer that could not be saved
+ *  there (`unsavedAnswer`) follows it, so the words can be copied. */
+export function askAnswerFailureText(res: { reason?: string; error?: string; unsavedAnswer?: string }, fallback: string): string {
+  const text = res.unsavedAnswer ? `${res.reason ?? fallback}: ${res.unsavedAnswer}` : res.reason ?? res.error;
   return text !== undefined && text.trim() !== "" ? escapeFreeText(text) : fallback;
 }
 

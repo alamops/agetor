@@ -165,6 +165,7 @@ export class ApiError extends Error {
 /** The answer route's reply for a question card (`POST /ask-questions/:id/answer`).
  *  On `ok: false` the core says why in `reason`; `withheld` + `savedToBacklog`
  *  mean nothing was sent and the answer text is saved in the Messages tray.
+ *  `unsavedAnswer` is the answer text when saving it there failed.
  *  `delivery` says whether keys were driven or a follow-up message was sent. */
 export interface AnswerAskQuestionsResult {
   ok: boolean;
@@ -172,6 +173,7 @@ export interface AnswerAskQuestionsResult {
   withheld?: boolean;
   savedToBacklog?: boolean;
   reason?: string;
+  unsavedAnswer?: string;
   delivery?: "drive" | "message";
 }
 

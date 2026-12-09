@@ -8617,6 +8617,10 @@ export function startApiServer(
               let withheld: true | undefined;
               let savedToBacklog: boolean | undefined;
               let reason: string | undefined;
+              // The answer text when the Messages tray write itself failed. The card is
+              // dropped all the same (its modal may be past the first question), so the
+              // client keeps the words.
+              let unsavedAnswer: string | undefined;
               // Which path actually delivered (or attempted) the answer — lets
               // the UI word a failure toast accurately.
               let delivery: "drive" | "message" = "drive";
@@ -8657,10 +8661,12 @@ export function startApiServer(
               // sent to Claude (no Escape, no message): the answer text goes to the task's
               // Messages tray so the user's words are not lost, and the response says so.
               const saveWithheldNotes = async (): Promise<void> => {
+                const text = formatAnswersMessage(specs, sanitised);
                 let saved = false;
                 try {
-                  saved = (await dbOp("orchestrator.restashText", [pending.taskId, formatAnswersMessage(specs, sanitised)])) === "saved";
+                  saved = (await dbOp("orchestrator.restashText", [pending.taskId, text])) === "saved";
                 } catch (err) {
+                  unsavedAnswer = text;
                   // Unknown is not "saved": never claim a save the tray did not confirm.
                   console.warn("[agetor] notes-abort: could not save the answer to the Messages tray:", err);
                 }
@@ -8672,6 +8678,7 @@ export function startApiServer(
                 } else {
                   savedToBacklog = false;
                   reason = "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent";
+                  if (unsavedAnswer !== undefined) reason += ", and your answer couldn't be saved to the Messages tray";
                 }
               };
               if (plan.mode === "drive") {
@@ -8697,7 +8704,7 @@ export function startApiServer(
               // its next tick (without clearing it, the `!askCardId` gate would
               // block re-registration and strand the modal with no card).
               resolveAskCard(req.params.id, pending.taskId);
-              return json({ ok, withheld, savedToBacklog, reason, delivery }, { headers: corsHeaders(req) });
+              return json({ ok, withheld, savedToBacklog, reason, unsavedAnswer, delivery }, { headers: corsHeaders(req) });
             } finally {
               askAnswersInFlight.delete(req.params.id);
             }

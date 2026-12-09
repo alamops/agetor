@@ -76,6 +76,8 @@ test("askAnswerFailureText: the server's reason is escaped; the error or the fal
   expect(askAnswerFailureText({ error: "run gone" }, "failed")).toBe("run gone");
   expect(askAnswerFailureText({ reason: "   " }, "failed")).toBe("failed");
   expect(askAnswerFailureText({}, "failed")).toBe("failed");
+  expect(askAnswerFailureText({ reason: "not saved", unsavedAnswer: "Red.\u001b[31m Notes: x" }, "failed")).toMatch(/^not saved: Red\./);
+  expect(askAnswerFailureText({ reason: "not saved", unsavedAnswer: "\u001b[31m" }, "failed")).not.toContain("\u001b");
 });
 
 // ── OpenCode cards ───────────────────────────────────────────────────────

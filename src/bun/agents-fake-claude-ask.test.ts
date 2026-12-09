@@ -1,7 +1,7 @@
 // POSIX-only test suite (a /bin/echo stub): skipped on win32.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -16,27 +16,33 @@ import { rmTestDataDir } from "./test-data-dir.ts";
  * AGETOR_CLAUDE_DRIVER=fake.
  * ────────────────────────────────────────────────────────────────────────── */
 
+// `bun test` runs every file in one process: all three are restored in afterAll.
+const ENV_KEYS = ["AGETOR_DATA_DIR", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN"] as const;
+const savedEnv = ENV_KEYS.map((key) => [key, process.env[key]] as const);
+// Set here, not in beforeAll: db.ts opens on the imports below.
 const testDataDir = mkdtempSync(path.join(tmpdir(), "agetor-fake-claude-ask-"));
 process.env.AGETOR_DATA_DIR = testDataDir;
-// `bun test` runs every file in one process: both restored in afterAll.
-const savedDriver = process.env.AGETOR_CLAUDE_DRIVER;
-const savedClaudeBin = process.env.AGETOR_CLAUDE_BIN;
-process.env.AGETOR_CLAUDE_DRIVER = "fake";
-process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 
 const { spawnAgent, FAKE_CLAUDE_ASK_PROMPT_MARKER } = await import("./agents.ts");
-const { driveAskAnswers } = await import("./claude-tmux.ts");
+const { driveAskAnswers, registerFakeAskQuestions } = await import("./claude-tmux.ts");
 const { planAskAnswers, formatAnswersMessage } = await import("./claude-questions.ts");
 const { activeAskQuestionsForTask, resolveScrapedAskQuestions } = await import("./interactions.ts");
 const { tasks, runs } = await import("./db.ts");
 const { makeTask } = await import("../cli/test-fixtures.ts");
 
-if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
-  if (savedDriver === undefined) delete process.env.AGETOR_CLAUDE_DRIVER;
-  else process.env.AGETOR_CLAUDE_DRIVER = savedDriver;
-  if (savedClaudeBin === undefined) delete process.env.AGETOR_CLAUDE_BIN;
-  else process.env.AGETOR_CLAUDE_BIN = savedClaudeBin;
-  rmTestDataDir(testDataDir);
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
+  process.env.AGETOR_CLAUDE_DRIVER = "fake";
+  process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
+});
+
+// The restore is not guarded: AGETOR_DATA_DIR is set on every platform, and restoring a value that
+// never changed is a no-op.
+afterAll(() => {
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  if (!AGETOR_WINDOWS_SKIP) rmTestDataDir(testDataDir);
 });
 
 const HARNESS = { id: "claude-code", kind: "claude-code", label: "Claude Code", isBuiltin: true, home: null, bin: null, env: {}, enabled: true } as never;
@@ -59,7 +65,12 @@ async function start(marker: string) {
   });
   const deadline = Date.now() + 5_000;
   while (activeAskQuestionsForTask(taskId).length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
-  return { taskId, agent, chunks, cleanup: () => { try { tasks.delete(taskId); } catch { /* gone */ } } };
+  const cleanup = (): void => {
+    agent.kill();
+    for (const card of activeAskQuestionsForTask(taskId)) resolveScrapedAskQuestions(card.id);
+    try { tasks.delete(taskId); } catch { /* gone */ }
+  };
+  return { taskId, agent, chunks, cleanup };
 }
 
 const stepsOf = (chunks: Array<{ stream: string; data: string }>): unknown => {
@@ -112,14 +123,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fake Claude question card", () => {
     try {
       const [card] = activeAskQuestionsForTask(two.taskId);
       expect(card!.questions.map((q) => q.hasTypeRow)).toEqual([false, true]);
-      two.agent.kill();
     } finally {
       two.cleanup();
     }
     const multi = await start(`${FAKE_CLAUDE_ASK_PROMPT_MARKER}:multi`);
     try {
       expect(activeAskQuestionsForTask(multi.taskId)[0]!.questions[0]!.multiSelect).toBe(true);
-      multi.agent.kill();
     } finally {
       multi.cleanup();
     }
@@ -149,6 +158,25 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("fake Claude question card", () => {
       await t.agent.done;
       expect(stepsOf(t.chunks)).toEqual([{ type: "notes-settle" }, "Down", "Up", { type: "note", text: "a note", index: 0 }, "Enter"]);
       resolveScrapedAskQuestions(again!.id);
+    } finally {
+      t.cleanup();
+    }
+  });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop during the registration's task read does not bring the card back", async () => {
+    const t = await start(FAKE_CLAUDE_ASK_PROMPT_MARKER);
+    try {
+      for (const card of activeAskQuestionsForTask(t.taskId)) resolveScrapedAskQuestions(card.id);
+      let stopped = false;
+      const registering = registerFakeAskQuestions(
+        t.taskId,
+        [{ question: "Which?", multiSelect: false, hasTypeRow: true, options: [{ label: "A" }] }],
+        () => true,
+        () => !stopped,
+      );
+      stopped = true; // lands while the task is being read
+      await registering;
+      expect(activeAskQuestionsForTask(t.taskId)).toEqual([]);
     } finally {
       t.cleanup();
     }

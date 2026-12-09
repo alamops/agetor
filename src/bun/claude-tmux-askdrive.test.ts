@@ -971,6 +971,14 @@ interface NotesSimOpts {
   deadClear?: boolean;
   /** `paste-buffer` exits 1 and pastes nothing. */
   failPaste?: boolean;
+  /** `load-buffer` takes this long, in ms. */
+  slowLoad?: number;
+  /** After each advancing `Enter`, the next N captures show only the bottom of the question left (its last option down). */
+  partialFrames?: number;
+  /** After the first `Enter` every `send-keys` fails, and the second question's notes field holds this text. */
+  deadAfterEnter?: string;
+  /** After an `Enter` every `capture-pane` fails. */
+  failCaptureAfterEnter?: boolean;
 }
 
 interface NotesSim {
@@ -999,7 +1007,13 @@ const st = JSON.parse(readFileSync(${JSON.stringify(statePath)}, "utf8"));
 const nOpts = cfg.options ?? 3;
 const cmd = a[0];
 const q2 = cfg.q2Type && st.enters >= 1 && !st.gone;
-if (cmd === "load-buffer") st.buf = readFileSync(0, "utf8");
+if (cfg.failCaptureAfterEnter && cmd === "capture-pane" && st.sentEnter) process.exit(1);
+if (cfg.deadAfterEnter !== undefined && cmd === "send-keys" && st.enters >= 1 && a[3] === "Down") process.exit(1);
+if (cmd === "send-keys" && a[a.length - 1] === "Enter") st.sentEnter = true;
+if (cmd === "load-buffer") {
+  st.buf = readFileSync(0, "utf8");
+  if (cfg.slowLoad) Bun.sleepSync(cfg.slowLoad);
+}
 else if (cmd === "paste-buffer") {
   if (cfg.failPaste) process.exit(1);
   if (q2) st.typed += st.buf;
@@ -1026,17 +1040,23 @@ else if (cmd === "paste-buffer") {
   } else if (last === "Enter" && !cfg.swallowEnter) {
     st.enterCursors.push(st.cursor);
     st.prev = { cursor: st.cursor, focused: st.focused, text: st.text, qn: st.enters + 1 };
-    st.stale = cfg.staleFrames ?? 0;
+    st.stale = cfg.staleFrames ?? cfg.partialFrames ?? 0;
     st.enters++;
     if (cfg.reviewAt === undefined || st.enters > cfg.reviewAt) st.gone = true;
-    else { st.focused = false; st.text = ""; st.cursor = 0; }
+    else { st.focused = false; st.text = cfg.deadAfterEnter ?? ""; st.cursor = 0; }
   }
 }
 let view = { cursor: st.cursor, focused: st.focused, text: st.text, qn: st.enters + 1 };
 if (cmd === "capture-pane" && st.sinceText !== undefined) st.sinceText++;
 if (cmd === "capture-pane" && cfg.slowCapture) Bun.sleepSync(cfg.slowCapture);
 const hideCursor = cfg.hideCursorLater && st.text !== "" && st.sinceText > 2;
-if (cmd === "capture-pane" && st.stale > 0 && st.prev) { view = st.prev; st.stale--; }
+let partial = false;
+if (cmd === "capture-pane" && st.stale > 0 && st.prev) {
+  view = st.prev;
+  st.stale--;
+  // The last old frame is a complete one again.
+  partial = !!cfg.partialFrames && st.stale > 0;
+}
 writeFileSync(${JSON.stringify(statePath)}, JSON.stringify(st));
 if (cmd === "capture-pane") {
   const rule = "─".repeat(80);
@@ -1068,6 +1088,7 @@ if (cmd === "capture-pane") {
     if (!cfg.noNotesRow) rows.push("to cancel");
     pane = rows.join("\\n");
     if (cfg.paneRows) pane = pane.split("\\n").slice(-cfg.paneRows).join("\\n");
+    if (partial) pane = pane.slice(pane.indexOf("  " + nOpts + ". Option"));
   }
   process.stdout.write(pane);
 }
@@ -1604,6 +1625,49 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("driveAskAnswers — the session is replace
   }, 30_000);
 });
 
+describe.skipIf(AGETOR_WINDOWS_SKIP)("driveAskAnswers — a paste, a cleanup and a verify that must not trust the screen they started on", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a session replaced while the buffer loads: the note or typed answer is not pasted, the buffer is deleted, false", async () => {
+    const cases: Array<[NotesSimOpts, DriveStep[]]> = [
+      [{}, [noteStep("one\ntwo", 0), "Enter"]],
+      [{ q2Type: true, reviewAt: 2 }, ["Enter", "Down", "Down", { type: "text", text: "one\ntwo" }, "Enter"]],
+    ];
+    for (const [opts, steps] of cases) {
+      const sim = makeNotesSim({ ...opts, slowLoad: 500 });
+      await withSim(sim, async (id) => {
+        const drive = driveAskAnswers(id, FLAT(...steps));
+        const deadline = Date.now() + 20_000;
+        while (!sim.calls().some((c) => c[0] === "load-buffer")) {
+          if (Date.now() > deadline) throw new Error("the buffer was never loaded");
+          await realSleep(5);
+        }
+        __forTest.installSession(id, path.join(sim.dir, "respawned.jsonl"));
+        // Not "typed-abort": that would send the old answer to the new session as a message.
+        expect(await drive).toBe(false);
+      });
+      expect(sim.calls().some((c) => c[0] === "paste-buffer")).toBe(false);
+      expect(sim.calls().filter((c) => c[0] === "delete-buffer")).toHaveLength(1);
+    }
+  }, 60_000);
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a drive that fails after question 1's note was sent does not touch the notes field of question 2", async () => {
+    const sim = makeNotesSim({ reviewAt: 2, deadAfterEnter: "typed by hand" });
+    await withSim(sim, async (id) => {
+      const plan = { steps: [SETTLE, "Down", noteStep("n1", 1), "Enter", "Down", "Enter", "Enter"] as DriveStep[], confirmsReview: true };
+      expect(await driveAskAnswers(id, plan)).toBe(false);
+    });
+    expect(sim.keys()).toEqual(["Down", "n", "-l:n1", "Enter", "Down"]);
+    expect(sim.state().text).toBe("typed by hand");
+  }, 30_000);
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("captures that fail after the last Enter are not a closed modal: false", async () => {
+    const sim = makeNotesSim({ failCaptureAfterEnter: true });
+    await withSim(sim, async (id) => {
+      expect(await driveAskAnswers(id, FLAT("Down", "Enter"))).toBe(false);
+    });
+    expect(sim.keys()).toEqual(["Down", "Enter"]);
+  }, 30_000);
+});
+
 describe.skipIf(AGETOR_WINDOWS_SKIP)("driveAskAnswers — the planner's own multi-question plans", () => {
   function plan(specs: Parameters<typeof planAskAnswers>[0], answers: Parameters<typeof planAskAnswers>[1]) {
     const p = planAskAnswers(specs, answers);
@@ -1651,6 +1715,18 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("driveAskAnswers — the settle step waits 
     expect(sim.keys()).toEqual(["Down", "n", "-l:n1", "Enter", "Down", "n", "-l:n2", "Enter", "Enter"]);
     expect(sim.state().enterCursors).toEqual([1, 1, 0]);
   });
+
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a partial frame of question 1 (its bottom option rows only), then a complete one, is not question 2", async () => {
+    for (const partialFrames of [4, 1000]) {
+      const sim = makeNotesSim({ reviewAt: 2, partialFrames });
+      const plan = { steps: [SETTLE, "Down", noteStep("n1", 1), "Enter", SETTLE, "Down", noteStep("n2", 1), "Enter", "Enter"] as DriveStep[], confirmsReview: true };
+      await withSim(sim, async (id) => {
+        expect(await driveAskAnswers(id, plan)).toBe(partialFrames === 4 ? true : "notes-abort");
+      });
+      const first = ["Down", "n", "-l:n1", "Enter"];
+      expect(sim.keys()).toEqual(partialFrames === 4 ? [...first, "Down", "n", "-l:n2", "Enter", "Enter"] : first);
+    }
+  }, 60_000);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a second question that never appears is a notes-abort, not a settle of the old screen", async () => {
     const sim = makeNotesSim({ reviewAt: 2, staleFrames: 1000 });

@@ -3811,7 +3811,7 @@ async function makeFakeAgent(
           resolveDone(0);
         }
         return true;
-      }).catch((err: unknown) => console.warn("[agetor] fake ask card failed:", err));
+      }, () => !killed).catch((err: unknown) => console.warn("[agetor] fake ask card failed:", err));
     };
     after(20, register);
   } else if (prompt.includes(FAKE_CLAUDE_DONE_REJECT_PROMPT_MARKER)) {
