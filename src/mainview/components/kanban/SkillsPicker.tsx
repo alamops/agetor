@@ -1,3 +1,4 @@
+import { isImeKey } from "@/lib/ime-key";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, type AvailableExtension } from "@/lib/api";
@@ -144,6 +145,7 @@ export function SkillsPicker({ value, onChange, harnessId, disabled, className }
       setActive((i) => (i <= 0 ? filtered.length - 1 : i - 1));
       return;
     }
+    if (e.key === "Enter" && isImeKey(e)) return;
     if (e.key === "Enter" || e.key === "Tab" || e.key === ",") {
       // Shift+Tab must never commit — it's a backward focus move, not a
       // commit gesture, regardless of what's typed or highlighted.

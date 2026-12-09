@@ -1,3 +1,4 @@
+import { isImeKey } from "@/lib/ime-key";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Blocks, BookText, Bot, ChevronDown, Plug, Puzzle, Sparkles } from "lucide-react";
 import type { AvailableExtension } from "@/lib/api";
@@ -239,7 +240,7 @@ export function ExtensionPicker({
                 } else if (e.key === "ArrowUp") {
                   e.preventDefault();
                   setActive((i) => (i - 1 + flat.length) % flat.length);
-                } else if (e.key === "Enter") {
+                } else if (e.key === "Enter" && !isImeKey(e)) {
                   e.preventDefault();
                   const choice = flat[active];
                   if (choice) insert(choice);

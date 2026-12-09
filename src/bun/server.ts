@@ -334,6 +334,9 @@ import type {
 import { REMOTE_ACCESS_PREF_KEY, validateBranchName } from "../shared/types.ts";
 import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, subscribeAppEvents } from "./quit-guard.ts";
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
+import { DICTATION_MAX_BODY_BYTES, createDictationService, dictationFailure, type DictationService } from "./dictation/service.ts";
+import { DRAFT_TEXT_MAX_LENGTH, type DraftAppendRefused } from "./db-core/ops/backlog-ops.ts";
+import { isDictationPreferenceKey } from "../shared/dictation.ts";
 import {
   BackgroundStartError,
   getBackgroundStatus,
@@ -1257,6 +1260,46 @@ async function readBodyCapped(req: Request, maxBytes: number): Promise<string | 
 }
 
 /**
+ * The request body as bytes, or null once it passes `maxBytes`: from there the
+ * rest is drained and thrown away instead of buffered. A body that can't be
+ * read reads as empty. Voice dictation's audio is held only in this array.
+ */
+async function readBytesCapped(req: Request, maxBytes: number): Promise<Uint8Array | null> {
+  if (!req.body) return new Uint8Array(0);
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await drainRefusedBody(reader);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return new Uint8Array(0);
+  }
+  return chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
+}
+
+/** Every dictation service of this process (one per `startApiServer`; a test may start several). */
+const dictationServices = new Set<DictationService>();
+
+/**
+ * Quit path of both cores: stop the model downloads (their `.partial` files
+ * stay), then close the dictation helper so it frees its model and exits.
+ * Models first, helper second: a download waiting on the helper's `verify`
+ * is let go of before the helper goes. Safe to call when nothing started.
+ */
+export async function closeDictation(): Promise<void> {
+  await Promise.all([...dictationServices].map((service) => service.close()));
+}
+
+/**
  * Read and validate a `POST /bundle/import[/preview]` body — `{ text,
  * options?, planFingerprint? }` (docs/plans/agents-pipelines-import-export.md
  * K4; `planFingerprint`, the previewed plan's, only matters to the commit,
@@ -2087,6 +2130,38 @@ export function startApiServer(
       detachSocket(ws.data.terminalId, ws);
     },
   };
+
+  // Voice dictation: one helper client and one model manager for this core, built
+  // here but doing nothing until a route asks (no spawn, no download, no disk read
+  // at boot). Model progress goes out on the existing app-event stream. Both quit
+  // paths call `closeDictation()`.
+  const dictation = createDictationService({
+    dataDir,
+    emit: (event) => broadcastAppEvent(event),
+    prefs: preferences,
+  });
+  dictationServices.add(dictation);
+  /** A dictation route's failure is `{ error, code }` with a fixed text per code (never a message, transcript or word); a database worker failure keeps its own 503 mapping. */
+  const dictationGuard = async (req: Request, run: () => Promise<Response>): Promise<Response> => {
+    try {
+      return await run();
+    } catch (err) {
+      if (isDbWorkerError(err)) throw err;
+      const failure = dictationFailure(err);
+      return json(failure.body, { status: failure.status, headers: corsHeaders(req) });
+    }
+  };
+  /** The transcribe and detect body: bytes up to 20 MB, or null (already drained, answer 413). Checked against Content-Length before a byte is buffered, and again while streaming for a body that declares none. */
+  const readDictationBody = async (req: Request): Promise<Uint8Array | null> => {
+    const declared = Number(req.headers.get("content-length") ?? "");
+    if (Number.isFinite(declared) && declared > DICTATION_MAX_BODY_BYTES) {
+      if (req.body) await drainRefusedBody(req.body.getReader());
+      return null;
+    }
+    return readBytesCapped(req, DICTATION_MAX_BODY_BYTES);
+  };
+  const dictationTooLarge = (req: Request) =>
+    json({ error: "the recording is too large", code: "too-long" }, { status: 413, headers: corsHeaders(req) });
 
   // The routes object is built first and registered in route-table.ts, so the in-process remote router calls the very
   // handlers Bun serves (docs/specs/remote-readiness-spec.md "Remote router and route policy").
@@ -4574,9 +4649,15 @@ export function startApiServer(
         GET: authed(async (req) => {
           // `modelCatalog:*` rows are the core's own persisted discovery
           // catalogs (model-discovery.ts): server-managed, never listed.
+          // `dictation.*` rows hold the user's vocabulary (`dictation.words`
+          // may name clients and projects) and the CLI token is readable by
+          // an agent, so only the app caller lists them; the app itself reads
+          // its dictation settings through `GET /dictation`.
           const all = await preferences.list();
+          const app = callerOf(req) === "app";
           for (const key of Object.keys(all)) {
             if (key.startsWith(MODEL_CATALOG_PREF_PREFIX)) delete all[key];
+            else if (!app && isDictationPreferenceKey(key)) delete all[key];
           }
           return json(all, { headers: corsHeaders(req) });
         }),
@@ -4586,6 +4667,18 @@ export function startApiServer(
           const body = (await req.json().catch(() => ({}))) as { value?: unknown };
           if (typeof body.value !== "string") {
             return json({ error: "value (string) required" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (isDictationPreferenceKey(req.params.key)) {
+            // Dictation's settings (the model, the language, the expected
+            // words) are written only by `PUT /dictation/settings`, which is
+            // desktop-only and validates every field. This route is `app+cli`
+            // and the CLI token is readable by an agent, so it must not be a
+            // way to change what the helper loads or is primed with; refused
+            // for every caller so there is one writer.
+            return json(
+              { error: "this preference is managed by the server", code: "server-managed" },
+              { status: 403, headers: corsHeaders(req) },
+            );
           }
           if (req.params.key.startsWith(MODEL_CATALOG_PREF_PREFIX)) {
             // The discovered catalogs are written only by the core's own
@@ -9422,7 +9515,6 @@ export function startApiServer(
           // The draft rides the 2s /tasks poll, so an unbounded composer paste
           // would bloat every poll response — cap it well above any realistic
           // prompt length.
-          const DRAFT_TEXT_MAX_LENGTH = 256 * 1024;
           if (text.length > DRAFT_TEXT_MAX_LENGTH) {
             return json(
               { error: `text exceeds ${DRAFT_TEXT_MAX_LENGTH} characters` },
@@ -9443,6 +9535,129 @@ export function startApiServer(
           return updated
             ? json(updated, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+        }),
+      },
+
+      // Append dictated text to a task's draft in one worker transaction
+      // (`drafts.append`), so a late dictation can't overwrite what the composer
+      // saved meanwhile. Same 256 K cap as `PUT` above, from one constant.
+      // Desktop-only: only the webview's dictation controller calls it.
+      "/tasks/:id/draft/append": {
+        POST: authed(async (req) => {
+          // A character is at most 4 bytes of UTF-8; the rest is JSON framing.
+          const raw = await readBodyCapped(req, DRAFT_TEXT_MAX_LENGTH * 4 + 1024);
+          if (raw === null) {
+            return json({ error: "text is too large", code: "too-large" }, { status: 413, headers: corsHeaders(req) });
+          }
+          let body: { text?: unknown } = {};
+          try {
+            const parsed: unknown = JSON.parse(raw);
+            if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) body = parsed as { text?: unknown };
+          } catch {
+            return json({ error: "a JSON body is required" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (typeof body.text !== "string") {
+            return json({ error: "text (string) required" }, { status: 400, headers: corsHeaders(req) });
+          }
+          if (body.text.length > DRAFT_TEXT_MAX_LENGTH) {
+            return json({ error: "text is too large", code: "too-large" }, { status: 413, headers: corsHeaders(req) });
+          }
+          const result: Task | DraftAppendRefused | null = await dbOp("drafts.append", [req.params.id, body.text]);
+          if (result === null) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          if ("ok" in result) {
+            return json({ error: "the draft would be too large", code: "too-large" }, { status: 413, headers: corsHeaders(req) });
+          }
+          return json(result, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Voice dictation (docs/plans/agetor-whisper.md §3.11). Every route is
+      // desktop-only (`callers: "app"`, no `remote` entry): the CLI token gets
+      // 403 and a phone gets 403. Logic lives in dictation/service.ts.
+      "/dictation": {
+        GET: authed((req) => dictationGuard(req, async () => json(await dictation.status(), { headers: corsHeaders(req) }))),
+      },
+      "/dictation/settings": {
+        PUT: authed((req) =>
+          dictationGuard(req, async () => {
+            const raw = await readBodyCapped(req, 256 * 1024);
+            let body: unknown = null;
+            try {
+              body = raw === null ? null : JSON.parse(raw);
+            } catch {
+              body = null;
+            }
+            return json(await dictation.putSettings(body), { headers: corsHeaders(req) });
+          }),
+        ),
+      },
+      // Start or resume a model download. The only caller of `models.start`: nothing downloads without this press.
+      "/dictation/models/:id/download": {
+        POST: authed((req) =>
+          dictationGuard(req, async () => {
+            await dictation.startDownload(req.params.id);
+            return json({ ok: true }, { headers: corsHeaders(req) });
+          }),
+        ),
+        DELETE: authed((req) =>
+          dictationGuard(req, async () => {
+            await dictation.cancelDownload(req.params.id);
+            return new Response(null, { status: 204, headers: corsHeaders(req) });
+          }),
+        ),
+      },
+      "/dictation/models/:id": {
+        DELETE: authed((req) =>
+          dictationGuard(req, async () => {
+            await dictation.removeModel(req.params.id);
+            return new Response(null, { status: 204, headers: corsHeaders(req) });
+          }),
+        ),
+      },
+      // Answers as soon as the quick checks pass (the load itself runs in the background): nobody uses the answer, and a held
+      // request here counts against the webview's six connections to the core while a model loads (docs/architecture/dictation.md).
+      "/dictation/warm": {
+        POST: authed((req) =>
+          dictationGuard(req, async () => {
+            await dictation.warm();
+            return json({ ok: true }, { headers: corsHeaders(req) });
+          }),
+        ),
+      },
+      // Never an error the user sees: any failure answers `{ language: null }`. Takes no transcribe slot. `req.signal` aborts when the
+      // client goes away: the detect then stops waiting for the model load and never reaches the helper.
+      "/dictation/detect": {
+        POST: authed(async (req) => {
+          const body = await readDictationBody(req);
+          if (body === null) return dictationTooLarge(req);
+          return json(await dictation.detect(body, req.signal), { headers: corsHeaders(req) });
+        }),
+      },
+      "/dictation/transcribe": {
+        POST: authed((req) =>
+          dictationGuard(req, async () => {
+            // A long recording on a loaded machine can decode for longer than Bun's 255 s idle timeout with no byte on the wire,
+            // which would close the socket and lose the transcript: disable it, like /projects/clone does.
+            server.timeout(req, 0);
+            const body = await readDictationBody(req);
+            if (body === null) return dictationTooLarge(req);
+            // `req.signal` aborts when the client goes away (the webview closed or cancelled its fetch): the helper stops decoding.
+            return json(await dictation.transcribe(body, req.signal), { headers: corsHeaders(req) });
+          }),
+        ),
+      },
+      "/dictation/transcribe/:requestId": {
+        DELETE: authed((req) => {
+          dictation.cancel(req.params.requestId);
+          return new Response(null, { status: 204, headers: corsHeaders(req) });
+        }),
+      },
+      // System Settings → Privacy & Security → Microphone, for a denied permission.
+      "/dictation/open-mic-settings": {
+        POST: authed((req) => {
+          if (!native) return notAvailableHeadless(req);
+          const opened = native.openExternal("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+          return json({ opened }, { headers: corsHeaders(req) });
         }),
       },
 

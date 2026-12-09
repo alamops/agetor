@@ -1,3 +1,4 @@
+import { isImeKey } from "@/lib/ime-key";
 import * as React from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown, Search } from "lucide-react";
@@ -292,6 +293,8 @@ export function Picker({
     // focused control (a button's own Enter/Space activation).
     if (footerRef.current?.contains(e.target as Node)) return;
     if (e.key === "Enter") {
+      // The Enter that confirms an input-method word is the method's (R7-S4).
+      if (isImeKey(e)) return;
       // Cmd/Ctrl+Enter is the form's "run it" chord: while a picker is open it is
       // inert (it must neither pick a row nor reach the form), so leave it alone.
       if (e.metaKey || e.ctrlKey) return;

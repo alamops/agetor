@@ -13,7 +13,7 @@ import {
   type EdgeChange,
   type NodeChange,
 } from "@xyflow/react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { ArrowLeft, LayoutGrid, Maximize2, Plus, Save, UserCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -49,6 +49,7 @@ import { StepNode } from "./StepNode";
 import { StepPanel } from "./StepPanel";
 import { SubagentDetailsDialog } from "./SubagentDetailsDialog";
 import { SubagentEdge } from "./SubagentEdge";
+import { useSubmitScope } from "../../lib/dictation/submit-scope.ts";
 import { SubagentNode } from "./SubagentNode";
 
 const NODE_TYPES = { step: StepNode, subagent: SubagentNode };
@@ -651,7 +652,20 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
     onBack();
   }, [isDirty, confirm, onBack]);
 
-  const handleSave = useCallback(async () => {
+  // Save puts the normalized name, description and graph back into the editor
+  // after the request, which overwrites a box that was dictated into meanwhile
+  // (the description here, a step's fields in the panel beside the canvas). A
+  // transcript that lands while it is in flight waits for it (R-M2) and is then
+  // appended to what the editor now shows.
+  const submitScope = useSubmitScope();
+  const handleSave = (): Promise<void> => submitScope.track(handleSaveNow);
+  // A successful Save navigates away, and App.tsx's page plays a 0.18 s exit fade with this whole editor still mounted and
+  // connected. Held words that were placed after the commit would land in a page that is leaving and be lost without a
+  // word, so while the page leaves (`!present`) its dictated fields stop taking dictation, which sends the words behind
+  // Copy (R4-S1; AdvanceForm's rule, R2-M1). Read here, above the step panel's own AnimatePresence, and passed down.
+  const present = useIsPresent();
+
+  const handleSaveNow = useCallback(async () => {
     const trimmedName = name.trim();
     if (!trimmedName) {
       setValidationError("Pipeline name is required.");
@@ -725,7 +739,14 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
   }
 
   return (
-    <div data-testid="pipeline-editor" className="flex h-full min-h-0 w-full flex-col">
+    <div
+      ref={submitScope.ref}
+      data-testid="pipeline-editor"
+      // While a step is selected an Escape anywhere deselects it (the keydown effect above). A recording in a field outside the
+      // editor (New Task) yields that key to it; a recording inside the editor keeps it (lib/dictation/escape-layer.ts, R6-M1).
+      data-escape-region={selectedStepId !== null && present ? "" : undefined}
+      className="flex h-full min-h-0 w-full flex-col"
+    >
       <div
         data-testid="pipeline-editor-toolbar"
         className="flex flex-wrap items-center gap-2 border-b border-border bg-card px-4 py-2.5"
@@ -748,7 +769,9 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
           onChange={(e) => setDescription(e.target.value)}
           placeholder="Description (optional)"
           maxLength={PIPELINE_LIMITS.description}
-          className="h-8 min-w-[160px] flex-1"
+          className="h-8"
+          wrapperClassName="min-w-[160px] flex-1"
+          dictate={present ? "title" : null}
         />
         <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
           Max steps
@@ -902,6 +925,7 @@ function PipelineEditorInner({ pipelineId, onBack, onSaved, onDirtyChange, onOpe
                 onSetStart={() => setStart(selectedStep.id)}
                 onDelete={() => deleteStep(selectedStep.id)}
                 onProfilesChanged={refreshProfiles}
+                present={present}
               />
             </motion.aside>
           )}
