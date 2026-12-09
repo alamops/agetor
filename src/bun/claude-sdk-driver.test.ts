@@ -1926,14 +1926,19 @@ describe.skipIf(WINDOWS_SKIP)("T60a: runs an earlier build started in a terminal
     }
   }, 60_000);
 
-  test("boot row 9 belongs to the kinds the table names: a Codex run in a terminal session is not handed to the follower (its own reattach stays until T60b)", async () => {
-    const old = await seedOldRun({ agent: "codex", sessionId: null });
-    let asked = 0;
-    const restore = orchestrator.__testing.setLegacyForTest({ follow: (async () => { asked += 1; return { kind: "orphan", reason: "gone-no-end" }; }) as never });
+  test("boot row 9 belongs to the kinds the table names: Codex, Gemini, Copilot and OpenCode runs in a terminal session are handed to the follower; a Cursor run (T60b-2's) is not", async () => {
+    const handed: string[] = [];
+    const restore = orchestrator.__testing.setLegacyForTest({ follow: (async (run: { kind: string }) => { handed.push(run.kind); return { kind: "orphan", reason: "gone-no-end" }; }) as never });
     try {
+      const codex = await seedOldRun({ agent: "codex", sessionId: null });
+      const gemini = await seedOldRun({ agent: "gemini", sessionId: null });
+      const copilot = await seedOldRun({ agent: "copilot", sessionId: null });
+      const opencode = await seedOldRun({ agent: "opencode", sessionId: null });
+      const cursor = await seedOldRun({ agent: "cursor", sessionId: null });
       await orchestrator.reconcileOrphans();
-      expect(asked).toBe(0);
-      expect((await runs.get(old.runId))?.status).not.toBe("running");
+      for (const kind of ["codex", "gemini", "copilot", "opencode"]) expect(handed.filter((k) => k === kind)).toEqual([kind]);
+      expect(handed).not.toContain("cursor");
+      for (const old of [codex, gemini, copilot, opencode, cursor]) expect((await runs.get(old.runId))?.status).not.toBe("running");
     } finally {
       restore();
     }

@@ -716,6 +716,8 @@ export interface OpencodeServerReconcile {
    * run of the task was reattached already), for the caller's other paths.
    */
   reattach(row: OpencodeBootRunRow, task: Task | null, alreadyReattached: boolean): boolean | null;
+  /** Whether the run is a turn on the agetor-owned server, whatever `reattach` answered: such a run never starts on an agent host. */
+  isServerRun(row: OpencodeBootRunRow): boolean;
   /**
    * After the run pass: listen again for the background subagents of the
    * tasks whose last turn is over (a held task). Returns the task ids that got
@@ -750,6 +752,7 @@ export async function reconcileOpencodeServerRuns(stale: OpencodeBootRunRow[]): 
     ...lingerCandidates.map((c) => ({ key: `task:${c.taskId}`, harnessId: c.harnessId, sessionId: c.sessionId })),
   ]);
   return {
+    isServerRun,
     reattach(row, task, alreadyReattached) {
       // The turn lives in the server's own tmux session, not a per-run one
       // (plan D9), so it reattaches over HTTP. `shared`/`standalone` runs (a v2

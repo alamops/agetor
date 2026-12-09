@@ -201,7 +201,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("follow-ups sent while a turn is busy queue and
   expect(list.every((r) => r.status === "succeeded")).toBe(true);
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("delete clears the queue and tears the session down gracefully (C-c, then kill)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("delete clears the queue and ends the agent host without touching tmux", async () => {
   setTmux("once");
   const task = await newTask({ prompt: "first" });
   const started = await orch.startTask(task.id);
@@ -212,13 +212,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("delete clears the queue and tears the session 
   await settle(300);
   expect(db.tasks.get(task.id)).toBeNull();
   expect(db.runs.listForTask(task.id)).toHaveLength(0);
-  const { opencodeSessionNameFor } = await import("./opencode-tmux.ts");
-  const name = opencodeSessionNameFor(task.id);
-  const calls = tmuxCalls();
-  const ctrlC = calls.findIndex((c) => c.includes("send-keys") && c.includes(`=${name}:`) && c.endsWith("C-c"));
-  const kill = calls.findIndex((c) => c.includes("kill-session") && c.includes(`=${name}`));
-  expect(ctrlC).toBeGreaterThanOrEqual(0);
-  expect(kill).toBeGreaterThan(ctrlC);
+  // A run lives on an agent host: ending it is a host stop, never a tmux call.
+  expect(tmuxCalls().filter((c) => c.includes("send-keys") || c.includes("kill-session"))).toEqual([]);
   setTmux("absent");
 });
 
@@ -237,15 +232,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("archive (stopRun) clears the queue — no queu
   const list = db.runs.listForTask(task.id);
   expect(list).toHaveLength(1);
   expect(list[0]?.status).toBe("cancelled");
-  const { opencodeSessionNameFor } = await import("./opencode-tmux.ts");
-  const name = opencodeSessionNameFor(task.id);
-  const calls = tmuxCalls();
-  expect(calls.some((c) => c.includes("send-keys") && c.includes(`=${name}:`) && c.endsWith("C-c"))).toBe(true);
-  expect(calls.some((c) => c.includes("kill-session") && c.includes(`=${name}`))).toBe(true);
+  expect(tmuxCalls().filter((c) => c.includes("send-keys") || c.includes("kill-session"))).toEqual([]);
   setTmux("absent");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("a same-kind agent switch drops the session gracefully, clears the queue, and keeps the server option", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a same-kind agent switch ends the agent host without touching tmux, clears the queue, and keeps the server option", async () => {
   db.harnesses.insert({ id: "opencode-switch-alt", kind: "opencode", label: "OpenCode (alt)" });
   db.harnesses.setEnabled("opencode-switch-alt", true);
   setTmux("once");
@@ -262,12 +253,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a same-kind agent switch drops the session gra
   // The in-flight turn finished on its own; the queued line was dropped
   // instead of spawning against the new harness.
   expect(db.runs.listForTask(task.id)).toHaveLength(1);
-  const { opencodeSessionNameFor } = await import("./opencode-tmux.ts");
-  const name = opencodeSessionNameFor(task.id);
-  const calls = tmuxCalls();
-  const ctrlC = calls.findIndex((c) => c.includes("send-keys") && c.includes(`=${name}:`) && c.endsWith("C-c"));
-  expect(ctrlC).toBeGreaterThanOrEqual(0);
-  expect(calls.findIndex((c) => c.includes("kill-session") && c.includes(`=${name}`))).toBeGreaterThan(ctrlC);
+  expect(tmuxCalls().filter((c) => c.includes("send-keys") || c.includes("kill-session"))).toEqual([]);
   // Same-kind switch: the picks (server option included) stay valid.
   expect(db.tasks.get(task.id)?.opencodeServer).toBe("standalone");
   setTmux("absent");
@@ -532,7 +518,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Stop records the run cancelled from the handle
   expect(db.tasks.get(task.id)?.column).toBe("ready");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("boot reconcile reattaches a running opencode run with the subagent hooks wired", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot reconcile follows a legacy tmux opencode run with the subagent hooks wired", async () => {
   setTmux("live");
   const { opencodeLogPath, opencodeExitPath, opencodeSessionNameFor } = await import("./opencode-tmux.ts");
   const { opencodeSubagentId } = await import("./opencode-subagents.ts");
@@ -625,7 +611,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot reconcile reattaches a running opencode r
   await orch.reconcileOrphans();
   await waitFor(() => db.runs.get(runId)?.status !== "running");
   expect(db.runs.get(runId)?.status).toBe("succeeded");
-  expect(statusLines(runId)).toContain("reconnected to live session after agetor restart");
+  // The session predates the agent host: it is followed to its end, not reattached.
+  expect(statusLines(runId)).toContain("following a session an earlier version of Agetor started — it is ended when it is done");
   expect(db.runs.events(runId).some((e) => e.stream === "assistant" && e.data.includes("reattached reply"))).toBe(true);
   // onSubagent registered the child; beforeSettle exported it (the fake's
   // canned complete child export) and settled the row.

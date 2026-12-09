@@ -30,10 +30,10 @@ async function settle(ms = 80) {
   await new Promise((r) => setTimeout(r, ms));
 }
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (codex) sets tmux_session + persists the thread id as codex_session_id", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (codex) runs on an agent host (no terminal session), saves the first prompt and persists the thread id as codex_session_id", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { runs, harnesses } = await import("./db.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
+  const { listAllForTask } = await import("./queued-inputs.ts");
   harnesses.setEnabled("codex", true);
 
   const created = await createTask({
@@ -53,8 +53,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("startTask (codex) sets tmux_session + persists
   await settle();
   const list = runs.listForTask(taskId);
   expect(list.length).toBe(1);
-  // Both kinds now host their run in a per-task tmux session.
-  expect(list[0]?.tmuxSession).toBe(sessionNameFor(taskId));
+  // A run on an agent host names no terminal session; its first prompt was saved before the launch (P20), moved to
+  // `sending` with the run, and delivered once the host launched the agent.
+  expect(list[0]?.tmuxSession).toBeNull();
+  const saved = (await listAllForTask(taskId)).filter((m) => m.source === "launch");
+  expect(saved.map((m) => [m.raw, m.state, m.deliveredRunId])).toEqual([["do a thing", "delivered", list[0]?.id ?? null]]);
   // The fake delivers a synthetic thread id via onSessionId → codex_session_id.
   expect(list[0]?.codexSessionId).toBe(`fake-codex-thread-${taskId}`);
   expect(list[0]?.claudeSessionId).toBeNull();
@@ -95,6 +98,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (codex, idle) spawns a NEW run row t
   // The resumed turn carries the same thread id forward.
   const newRun = list.find((r) => r.id === newRunId);
   expect(newRun?.codexSessionId).toBe(`fake-codex-thread-${taskId}`);
+  // The follow-up was saved before its run started (P20) and delivered once the host launched the agent.
+  const { listAllForTask } = await import("./queued-inputs.ts");
+  const turns = (await listAllForTask(taskId)).filter((m) => m.source === "turn");
+  expect(turns.map((m) => [m.raw, m.state, m.deliveredRunId])).toEqual([["turn two", "delivered", newRunId || null]]);
+  expect(newRun?.tmuxSession).toBeNull();
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (codex, busy) queues the follow-up; it spawns after the active turn resolves", async () => {

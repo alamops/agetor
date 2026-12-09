@@ -226,18 +226,12 @@ import {
   describeUnrepresentableLocalSetting,
   describeKeptModelNotSynced,
 } from "./claude-local-setting.ts";
-import {
-  dropCodexSession,
-  reattachCodexSession,
-} from "./codex-tmux.ts";
+import { reattachCodexOnHost } from "./codex-exec.ts";
 import {
   dropCursorSession,
 } from "./cursor-tmux.ts";
 import { rebuildOpenCursorAsks } from "./cursor-acp.ts";
-import {
-  dropGeminiSession,
-  reattachGeminiSession,
-} from "./gemini-tmux.ts";
+import { reattachGeminiOnHost } from "./gemini-exec.ts";
 import {
   dropAntigravitySession,
   sweepAntigravityLogs,
@@ -246,11 +240,7 @@ import {
 import { noteAntigravityTier } from "./usage/antigravity-usage.ts";
 import { noteRateLimitEvent, refreshOne } from "./usage/poller.ts";
 import { claudeLimits } from "./claude-sdk-options.ts";
-import {
-  dropOpencodeSession,
-  opencodeSessionActive,
-  reattachOpencodeSession,
-} from "./opencode-tmux.ts";
+import { reattachOpencodeOnHost } from "./opencode-run.ts";
 import {
   disposeLingeringOpencodeTurns,
   dropDeferredOpencodeWake,
@@ -286,12 +276,19 @@ import {
   setOpencodeSubagentEmitter,
   setOpencodeSubagentSettleHook,
 } from "./opencode-subagents.ts";
+import { COPILOT_PLAN_TOOL_NAME, type CopilotSubagentSink } from "./copilot-tmux.ts";
+import { reattachCopilotOnHost } from "./copilot-exec.ts";
 import {
-  COPILOT_PLAN_TOOL_NAME,
-  dropCopilotSession,
-  reattachCopilotSession,
-  type CopilotSubagentSink,
-} from "./copilot-tmux.ts";
+  detachLiveOneshotHosts,
+  isSupervisedOneshot,
+  oneshotTaskActive,
+  stopLiveOneshotHosts,
+  stopOneshotHostOfTask,
+  superviseOneshot,
+  deliveredHook,
+  type OneshotHandle,
+  type SupervisedOneshot,
+} from "./oneshot-turn.ts";
 import { copilotHome } from "./copilot-home.ts";
 import {
   dropFxSession,
@@ -410,6 +407,7 @@ import {
   setSdkDriverHooks,
   startRunOnLiveHost,
   stopSdkTask,
+  cleanupHostFilesWhenDead,
 } from "./claude-sdk-driver.ts";
 import {
   dropLegacyTask,
@@ -420,11 +418,14 @@ import {
   type LegacyFollow,
 } from "./legacy-tmux/index.ts";
 import { endHostLeftovers, findHostsOfTask, listHosts, readHostState, stopHost, cleanupHostFiles, hostLiveness } from "./host/registry.ts";
+import { forEachLogFromAsync } from "./host/client.ts";
 import { hostPaths } from "./host/paths.ts";
 import type { HostMode } from "./host/protocol.ts";
 import { readTextNoFollow } from "./no-follow.ts";
-import { claimForRun, enqueueMessage, listForTask, moveToTray, removeQueued, requeue, startRunForMessage } from "./queued-inputs.ts";
-import type { RunStartWrite } from "./db-core/ops/orchestrator-ops.ts";
+import { isOpencodeServerHostState } from "./opencode-server.ts";
+import type { OpencodeFollowDeps } from "./legacy-tmux/logs.ts";
+import { claimForRun, enqueueMessage, listForTask, markDelivered, moveToTray, removeQueued, requeue, startRunForMessage } from "./queued-inputs.ts";
+import type { RunStartWrite, StaleRunningRun } from "./db-core/ops/orchestrator-ops.ts";
 import { CLAUDE_AUTO_TRUST_PREF, isClaudeAutoTrustOn } from "../shared/claude-auto-trust.ts";
 import type { AutoTrustDirectory } from "./claude-prompt-screens.ts";
 import {
@@ -1766,6 +1767,26 @@ export async function reconcileOrphans(): Promise<number> {
       orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind, ...(followed ? { statusText: LEGACY_ORPHAN_TEXT[followed.reason] } : {}) });
       continue;
     }
+    // OpenCode 2.x on the agetor-owned server (plan D9, breadcrumb `server=agetor`): reattached over HTTP, or orphaned.
+    // It runs before the host boot below: a server turn has no terminal session and no host of its own, so the host
+    // boot would take it for a run that never started and start it again.
+    if (kind === "opencode") {
+      const serverReattach = opencodeServer.reattach(row, task, reattachedTaskIds.has(row.task_id));
+      if (serverReattach === true) {
+        reattachedTaskIds.add(row.task_id);
+        continue;
+      }
+      if (serverReattach === false || (serverReattach === null && hostRow === undefined && opencodeServer.isServerRun(row))) {
+        orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
+        continue;
+      }
+    }
+    // At most one run of a task follows its host: an older `running` row of a task a newer row already took over
+    // (the core ended between one turn's row and the previous turn's settle) is orphaned, never followed twice.
+    if (kind !== null && ONESHOT_HOST_KINDS.has(kind) && reattachedTaskIds.has(row.task_id)) {
+      orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
+      continue;
+    }
     // Rows 2 and 4 to 8: a run an agent host serves, or one that never got to name its host (the core ended between the
     // run's row and its host's id): replayed from the host's log, or started again, or orphaned. One boot function per
     // kind that starts on a host.
@@ -1775,35 +1796,23 @@ export async function reconcileOrphans(): Promise<number> {
       try {
         // A run that waited for the folder-trust card has no host yet: its flag is on the run's own row.
         const awaiting = hostRow !== undefined ? hostRow.awaitingTrust === true : ((await runs.get(row.id)) as { awaitingTrust?: boolean } | null)?.awaitingTrust === true;
-        handled = await hostBoot(row, hostRow?.hostId ?? null, awaiting, task, (r) => orphanSdkRun(r, prevColumn));
+        handled = await hostBoot(row, hostRow?.hostId ?? null, awaiting, task, (r) => orphanSdkRun(r, prevColumn, kind));
       } catch (err) {
         console.warn(`[agetor] reconnecting run ${row.id} to its agent host failed:`, err);
       }
       if (handled) {
         reattachedTaskIds.add(row.task_id);
         hostTaskIds.add(row.task_id);
-        const id = sdkHostIdOfTask(row.task_id);
+        const id = kind === "claude-code" ? sdkHostIdOfTask(row.task_id) : null;
         if (id) claimedHosts.add(id);
         continue;
       }
       orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
       continue;
     }
-    // claude-code, codex, gemini, opencode and copilot runs can be reattached
-    // when their detached tmux session is still alive. Cursor, antigravity and
-    // fx are ACP over stdio: a `running` row is orphaned (cursor also kills a
-    // leftover tmux name from the old driver, then rebuilds open questions from
-    // `cursor_asks`; antigravity kills the `agy -p` session of an older build
-    // the same way, keyed to the task id). The reattach key differs by kind:
-    // claude needs its JSONL session uuid (`claude_session_id`), codex needs
-    // its thread id (`codex_session_id`), gemini needs its self-issued uuid
-    // (`gemini_session_id`), opencode needs its discovered `ses_…` id
-    // (`opencode_session_id`), copilot needs its self-issued uuid
-    // (`copilot_session_id`). Codex, gemini, opencode and copilot
-    // sessions only live while their turn is in flight, so a reattachable one
-    // was still running when agetor restarted. If we already reattached a
-    // newer sibling for this task, orphan the older one — only one
-    // SessionState can drive a given tmux session at a time.
+    // Cursor, antigravity and fx are ACP over stdio: a `running` row is orphaned (cursor also kills a leftover tmux name
+    // from the old driver, then rebuilds open questions from `cursor_asks`; antigravity kills the `agy -p` session of
+    // an older build the same way, keyed to the task id). T60b-2 moves them.
     if (kind === "cursor") {
       // ACP has no mid-turn reattach. A name left from the old tmux driver
       // is this task's own session; kill that one, then orphan the row.
@@ -1832,120 +1841,7 @@ export async function reconcileOrphans(): Promise<number> {
       continue;
     }
 
-    // OpenCode 2.x on the agetor-owned server (plan D9, breadcrumb
-    // `server=agetor`): reattached over HTTP, or orphaned. Any other run
-    // (`shared`/`standalone`, or not OpenCode) gets null and the paths below.
-    const serverReattach = kind === "opencode" ? opencodeServer.reattach(row, task, reattachedTaskIds.has(row.task_id)) : null;
-    if (serverReattach === true) {
-      reattachedTaskIds.add(row.task_id);
-      continue;
-    }
-    if (serverReattach === false) {
-      orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
-      continue;
-    }
-
-    const reattachKey =
-      kind === "codex" ? row.codex_session_id
-      : kind === "gemini" ? row.gemini_session_id
-      : kind === "opencode" ? row.opencode_session_id
-      : kind === "copilot" ? row.copilot_session_id
-      : null;
-    // fx is driven over ACP/stdio, not tmux — nothing to reattach to, so a
-    // `running` fx row at boot always takes the orphaned→ready path.
-    // Split into a cheap sync pre-check and a separate async liveness probe
-    // (rather than one `&&` chain) — `sessionExistsByName` is genuinely async
-    // now (wave 1), and a boolean-context `&&` with an un-awaited Promise
-    // operand would evaluate to always-truthy (the Promise object itself),
-    // silently skipping the actual liveness check. The `if` guard preserves
-    // the original short-circuit (never probes tmux for a row that can't
-    // possibly reattach) and keeps TS's narrowing of `row.tmux_session` to
-    // `string` for everything below.
-    let canTryReattach = false;
-    if (
-      (kind === "codex" || kind === "gemini" || kind === "opencode" || kind === "copilot")
-      && task !== null
-      && row.tmux_session !== null
-      && reattachKey !== null
-      && !reattachedTaskIds.has(row.task_id)
-    ) {
-      canTryReattach = await sessionExistsByName(row.tmux_session);
-    }
-
-    if (canTryReattach && task) {
-      // Attribute any event-loop stall during this reattach (JSONL re-tail,
-      // tmux probes, DB seeding) to the task, so the lag monitor names it in
-      // the log and on the run instead of reporting an anonymous stall.
-      const endLag = beginLagLabel(`boot reattach · task ${row.task_id}`, { taskId: row.task_id, runId: row.id });
-      try {
-        const cwd = task.worktreePath ?? task.workdir;
-        const harness = await resolveHarness(task.agent);
-        const onChunk = makeChunkHandler(row.id, row.task_id, kind as AgentKind, task.mode);
-        const spawned = kind === "codex"
-          ? await reattachCodexSession({
-              taskId: row.task_id,
-              runId: row.id,
-              sessionName: row.tmux_session as string,
-              onChunk,
-              seenLineUuids: await runs.seenLineUuidsForTask(row.task_id),
-            })
-          : kind === "gemini"
-          ? await reattachGeminiSession({
-              taskId: row.task_id,
-              runId: row.id,
-              sessionName: row.tmux_session as string,
-              onChunk,
-              seenLineUuids: await runs.seenLineUuidsForTask(row.task_id),
-            })
-          : kind === "opencode"
-          ? await reattachOpencodeTurn(row.id, row.task_id, row.agent, row.tmux_session as string, cwd, onChunk)
-          : await reattachCopilotSession({
-              taskId: row.task_id,
-              runId: row.id,
-              sessionName: row.tmux_session as string,
-              onChunk,
-              seenLineUuids: await runs.seenLineUuidsForTask(row.task_id),
-              sessionId: row.copilot_session_id as string,
-              copilotHome: copilotHome({ harnessHome: harness?.home ?? null, harnessEnv: harness?.env ?? null }),
-              mode: task.mode ?? defaultModeFor("copilot"),
-              model: task.model ?? DEFAULT_MODEL.copilot,
-              onSubagent: makeCopilotSubagentSink(row.id, row.task_id),
-            });
-        if (spawned) {
-          // Pre-seed `handle.apiError` when the prior process had already
-          // emitted the api-error status to run_events for this run. The
-          // reattach replay can't re-emit it — the assistant-line uuid is in
-          // seenLineUuids, so `dispatchLine` short-circuits before the
-          // mapper runs — so without this seed `attachDoneHandler` would
-          // resolve with `wasApiError=false` and bounce the column from the
-          // (correctly-persisted) `blocked` back to `review` on the first
-          // pending-end-turn fire. `hasPriorApiErrorStatus` pins the
-          // `(run_id)` index (a bare EXISTS let the planner walk the whole
-          // `status` stream) and ignores subagent tailers' own transient
-          // api-error rows (`subagent_id IS NULL`, since #81), which must not
-          // seed the main run's apiError. Read before the run registers, so
-          // registering, seeding and attaching the done handler happen with
-          // nothing awaited in between.
-          const priorApiError = await runs.hasPriorApiErrorStatus(row.id, CLAUDE_API_ERROR_STATUS_PREFIX);
-          registerActiveRun(row.id, row.task_id, task, spawned);
-          if (priorApiError) {
-            const handle = active.get(row.id);
-            if (handle) handle.apiError = true;
-          }
-          attachDoneHandler(row.id, row.task_id, spawned);
-          reattachedTaskIds.add(row.task_id);
-          // Visible seam in the run panel so the user can tell where the
-          // process boundary is. Non-JSONL chunk → no dedup key needed.
-          onChunk("status", "reconnected to live session after agetor restart");
-          continue;
-        }
-        // JSONL missing despite live tmux — can't safely resume; kill the
-        // session and fall through to orphan marking.
-        await killSessionByName(row.tmux_session as string);
-      } finally {
-        endLag();
-      }
-    }
+    // Any other row (fx, a retired kind, a harness that is gone): nothing to follow.
     orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind });
   }
 
@@ -2057,7 +1953,7 @@ export async function reconcileOrphans(): Promise<number> {
     // the claude branch so a claude task's leftover OpenCode rows can't hold it
     // either.
     const openCodeTailLive =
-      heldKind === "opencode" && (opencodeSessionActive(heldId) || hasOpencodeServerTurn(heldId) || lingeredTaskIds.has(heldId));
+      heldKind === "opencode" && (oneshotTaskActive(heldId) || hasOpencodeServerTurn(heldId) || lingeredTaskIds.has(heldId));
     if (!openCodeTailLive) {
       released += await orphanRunningOpencodeSubagents(heldId, "agetor restarted while it was running");
     }
@@ -2395,6 +2291,10 @@ async function spawnAgentOrFail(
     }
     const message = err instanceof Error ? err.message : String(err);
     onChunk("stderr", `failed to start agent: ${message}`);
+    // A one-shot run on an agent host that never started: its message was not read, so it does not stay `sending`.
+    if (args.messageId !== undefined && ONESHOT_HOST_KINDS.has(args.harness.kind)) {
+      await settleUnlaunchedOneshotMessage(taskId, args.messageId).catch(() => undefined);
+    }
     // H1: capture "was this the task's current run" BEFORE the row update
     // below clears `runId`, so the terminal `run-status` emit can be gated on
     // exactly the condition the done handler's own `isTerminalRun` uses. No
@@ -3400,7 +3300,7 @@ async function startTaskInner(
   // record — keep whatever was recorded rather than erasing it
   // (`recordableCheckout`).
   // A run on an agent host starts through its first message (P20).
-  const sdkRun = HOST_BACKED_KINDS.has(harness.kind);
+  const sdkRun = runsOnOneshotHost(harness.kind, harness.kind === "opencode" ? opencodeTransportOfTurn(status.version) : undefined);
   const promptWithRefs = appendReferences(composeForRun(expandedPrompt), task.references);
   let launchMessageId: string | null = null;
   const runStartWrite: RunStartWrite = {
@@ -6205,7 +6105,7 @@ async function dropSessionAfterAccountMove(taskId: string, fromHarnessId: string
   const kind = (await resolveHarness(fromHarnessId))?.kind;
   try {
     if (kind === "claude-code") await dropSession(taskId);
-    else if (kind === "codex") await dropCodexSession(taskId);
+    else if (kind === "codex") await dropOneshotHost(taskId);
   } catch (err) {
     console.warn(`[agetor] dropping the previous account's session for ${taskId} failed:`, err);
   }
@@ -6416,7 +6316,7 @@ async function settleHarnessLimitInClaim(
   }
   try {
     if (fromKind === "claude-code") await dropSession(taskId);
-    else if (fromKind === "codex") await dropCodexSession(taskId);
+    else if (fromKind === "codex") await dropOneshotHost(taskId);
   } catch (err) {
     console.warn(`[agetor] dropping the limited session for ${taskId} failed:`, err);
   }
@@ -6913,7 +6813,7 @@ async function spawnSwapContinuation(args: {
     startedAt: now,
     endedAt: null,
     exitCode: null,
-    tmuxSession: kind === "opencode" ? null : sessionNameFor(taskId),
+    tmuxSession: ONESHOT_HOST_KINDS.has(kind) ? null : sessionNameFor(taskId),
     // Keeps its pre-stamp (docs/plans/claude-enter-to-confirm-prompts.md T7/P-3):
     // `resumeSessionId` is the destination account's TRANSFERRED session, whose
     // file was copied before this insert, so it names a real session; boot
@@ -6971,7 +6871,7 @@ async function spawnSwapContinuation(args: {
     agentHandle?.done.catch(() => {});
     agentHandle?.kill();
     if (kind === "claude-code") await dropSession(taskId);
-    else if (kind === "codex") await dropCodexSession(taskId);
+    else if (kind === "codex") await dropOneshotHost(taskId);
     await runs.update(newRunId, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
     await saveStatusLineQuietly(newRunId, taskId, statusLine);
     // The successor never ran: the retry's follow-ups and everything queued or
@@ -7110,7 +7010,7 @@ async function spawnSwapContinuation(args: {
     swapCancelRequested.delete(taskId);
     agent.kill();
     if (kind === "claude-code") await dropSession(taskId);
-    else if (kind === "codex") await dropCodexSession(taskId);
+    else if (kind === "codex") await dropOneshotHost(taskId);
     await runs.update(newRunId, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
     // A replacement run that is live owns the queues; otherwise nothing will
     // drain what was queued or held for this successor.
@@ -7936,9 +7836,9 @@ async function reconcileTaskSessionNow(
       copilotTurnQueue.delete(taskId);
       fxTurnQueue.delete(taskId);
       if (beforeKind === "claude-code") await dropSession(taskId);
-      else if (beforeKind === "codex") await dropCodexSession(taskId);
+      else if (beforeKind === "codex") await dropOneshotHost(taskId);
       else if (beforeKind === "cursor") await dropCursorSession(taskId);
-      else if (beforeKind === "gemini") await dropGeminiSession(taskId);
+      else if (beforeKind === "gemini") await dropOneshotHost(taskId);
       else if (beforeKind === "antigravity") {
         await dropAntigravitySession(taskId);
         // As for copilot below: only this driver settles its subagent rows.
@@ -7946,7 +7846,7 @@ async function reconcileTaskSessionNow(
       }
       else if (beforeKind === "opencode") await dropOpencodeTask(taskId, "the task switched harness"); // graceful C-c, then kill (D-10)
       else if (beforeKind === "copilot") {
-        await dropCopilotSession(taskId);
+        await dropOneshotHost(taskId);
         // Copilot subagent rows are settled only by the copilot driver's own
         // sink. A row left `running` (e.g. by a run whose in-turn settleAll
         // never landed) would otherwise hold the card forever under the next
@@ -10096,6 +9996,12 @@ async function sendInputInner(
       ...(result.pending ? { pending: true as const } : {}),
     };
   }
+  // A one-shot kind whose earlier-build process (§7.5) is still followed with no run of the task registered: nothing can
+  // be typed into it and no host may start beside it, so the message is saved and goes through a host once it is gone.
+  // (While a followed run IS registered the message joins the in-memory turn queue like any other busy send.)
+  if (kind && ONESHOT_HOST_KINDS.has(kind) && legacy.busy(row.task_id) && !(readyToSpawn.runId && active.has(readyToSpawn.runId))) {
+    return await queueBehindLegacyOneshot(readyToSpawn, harness!, line, rawLine, onlyIfIdle, unresolvedRefs);
+  }
   // The four `send*Turn` helpers below return `null` in two cases: the task
   // vanished between `sendInput`'s own lookup above and their internal
   // re-fetch (a genuine, rare lookup race), or their `spawn*TurnNow` call
@@ -10185,6 +10091,49 @@ async function sendInputInner(
 }
 
 /**
+ * The run row of a one-shot turn, and the task's move to `running` with it. A turn on an agent host is saved first (P20):
+ * the message is enqueued and its move to `sending` is the same write as the run row, so a crash leaves it `queued` (no
+ * run) or `sending` with its run (boot decides), never lost. Anything else (a harness that is gone, an OpenCode turn on
+ * the agetor-owned server) is the plain insert. Null when the task is gone.
+ */
+async function startOneshotTurnRun(
+  task: Task,
+  harness: Harness | null,
+  line: string,
+  rawLine: string,
+  run: Run,
+  hostBacked: boolean,
+): Promise<{ messageId: string | null } | null> {
+  const write: RunStartWrite = { taskId: task.id, taskPatch: { column: "running", runId: run.id }, run };
+  if (!hostBacked || harness === null) {
+    await runs.insert(run);
+    await tasks.update(task.id, { column: "running", runId: run.id });
+    return { messageId: null };
+  }
+  // A message a held send saved already starts this run; any other turn is saved here.
+  const held = legacyHeldMessages.get(task.id);
+  legacyHeldMessages.delete(task.id);
+  const row = held ? await queuedInputs.get(held) : await enqueueMessage({ taskId: task.id, harnessId: harness.id, source: "turn", raw: rawLine, expanded: line });
+  if (!row) return null;
+  const started = await startRunForMessage(row.id, write);
+  if (!started.started) throw new Error(`the message could not start a run (${started.reason})`);
+  return { messageId: row.id };
+}
+
+/**
+ * A one-shot run that could not be launched (the spawn threw before an agent host took the message): the message was
+ * never read, so it does not stay `sending` for a failed run. A first prompt is the task's own prompt and is dropped; a
+ * follow-up goes to the backlog tray, where the user can send it again.
+ */
+async function settleUnlaunchedOneshotMessage(taskId: string, messageId: string): Promise<void> {
+  const row = await queuedInputs.get(messageId).catch(() => null);
+  if (!row || row.state === "delivered") return;
+  await requeue(messageId).catch(() => undefined);
+  if (row.source === "launch") await removeQueued(messageId).catch(() => undefined);
+  else await queuedInputs.moveToBacklog(taskId, [messageId]).catch(() => undefined);
+}
+
+/**
  * Per-task queue of follow-up lines received while a codex turn is in flight.
  * codex `exec` can't take conversational input mid-turn (it's not a REPL), so
  * we hold the message and spawn a fresh `codex exec resume` turn for it once
@@ -10256,7 +10205,7 @@ async function sendCodexTurn(
     await saveAndEmit({ runId, taskId, stream: "user", data });
     return runId;
   }
-  return spawnCodexTurnNow(task, taskId, line);
+  return spawnCodexTurnNow(task, taskId, line, undefined, rawLine);
 }
 
 /** Env escape hatch for `minCliVersionError` — see its doc. */
@@ -10388,7 +10337,9 @@ async function spawnCodexTurnNow(
   taskId: string,
   line: string,
   drained?: QueuedCodexLine,
+  rawText?: string,
 ): Promise<string | CodexTurnDecline | null> {
+  const rawLine = rawText ?? drained?.raw ?? line;
   // Claim the unified "starting" slot before touching the DB — see
   // `startingTaskIds`'s doc (near `startTask`) for the double-mint race this
   // closes: a second overlapping call could otherwise race in behind
@@ -10415,7 +10366,8 @@ async function spawnCodexTurnNow(
 
     const newRunId = randomUUID();
     const now = Date.now();
-    await runs.insert({
+    const hostBacked = harness !== null && runsOnOneshotHost(harness.kind);
+    const turnRun: Run = {
       id: newRunId,
       taskId,
       agent: task.agent,
@@ -10423,7 +10375,7 @@ async function spawnCodexTurnNow(
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      tmuxSession: sessionNameFor(taskId),
+      tmuxSession: hostBacked ? null : sessionNameFor(taskId),
       claudeSessionId: null,
       // Carry the thread id forward up front so a reattach mid-turn finds it even
       // before this run's own `thread.started` re-emits it. onSessionId below
@@ -10433,9 +10385,11 @@ async function spawnCodexTurnNow(
       geminiSessionId: null,
       fxSessionId: null,
       antigravitySessionId: null,
-    });
+    };
+    const started = await startOneshotTurnRun(task, harness, line, rawLine, turnRun, hostBacked);
+    if (started === null) return null; // the task is gone
+    const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
-    await tasks.update(taskId, { column: "running", runId: newRunId });
     const stoppedDuringClaim = adoptPendingTaskCancel(taskId, newRunId);
     if (prevColumn !== "running") {
       await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
@@ -10443,7 +10397,7 @@ async function spawnCodexTurnNow(
 
     const kind: AgentKind = harness?.kind ?? "codex";
     const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
-    onChunk("user", normalizeUserText(line));
+    onChunk("user", normalizeUserText(line), launchMessageId ?? undefined);
     onChunk(
       "status",
       priorThreadId
@@ -10464,6 +10418,7 @@ async function spawnCodexTurnNow(
       runId: newRunId,
       harness,
       prompt: line,
+      ...(launchMessageId ? { messageId: launchMessageId } : {}),
       cwd,
       onChunk,
       onSessionId: (sessionId) => queueRunPatch(newRunId, { codexSessionId: sessionId }),
@@ -10824,6 +10779,7 @@ async function sendGeminiTurn(
  * row directly rather than via an `onSessionId` re-stamp.
  */
 async function spawnGeminiTurnNow(task: Task, taskId: string, line: string): Promise<string | null> {
+  const rawLine = line;
   // Claim the unified "starting" slot before touching the DB — see
   // `startingTaskIds`'s doc (near `startTask`) and the matching comment in
   // `spawnCodexTurnNow` for the double-mint race this closes. `null` is
@@ -10837,7 +10793,8 @@ async function spawnGeminiTurnNow(task: Task, taskId: string, line: string): Pro
 
     const newRunId = randomUUID();
     const now = Date.now();
-    await runs.insert({
+    const hostBacked = harness !== null && runsOnOneshotHost(harness.kind);
+    const turnRun: Run = {
       id: newRunId,
       taskId,
       agent: task.agent,
@@ -10845,16 +10802,18 @@ async function spawnGeminiTurnNow(task: Task, taskId: string, line: string): Pro
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      tmuxSession: sessionNameFor(taskId),
+      tmuxSession: hostBacked ? null : sessionNameFor(taskId),
       claudeSessionId: null,
       codexSessionId: null,
       cursorSessionId: null,
       geminiSessionId: priorSessionId,
       fxSessionId: null,
       antigravitySessionId: null,
-    });
+    };
+    const started = await startOneshotTurnRun(task, harness, line, rawLine, turnRun, hostBacked);
+    if (started === null) return null; // the task is gone
+    const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
-    await tasks.update(taskId, { column: "running", runId: newRunId });
     adoptPendingTaskCancel(taskId, newRunId);
     if (prevColumn !== "running") {
       await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
@@ -10862,7 +10821,7 @@ async function spawnGeminiTurnNow(task: Task, taskId: string, line: string): Pro
 
     const kind: AgentKind = harness?.kind ?? "gemini";
     const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
-    onChunk("user", normalizeUserText(line));
+    onChunk("user", normalizeUserText(line), launchMessageId ?? undefined);
     onChunk(
       "status",
       priorSessionId
@@ -10883,6 +10842,7 @@ async function spawnGeminiTurnNow(task: Task, taskId: string, line: string): Pro
       runId: newRunId,
       harness,
       prompt: line,
+      ...(launchMessageId ? { messageId: launchMessageId } : {}),
       cwd,
       onChunk,
       // Normally re-stamps the same `priorSessionId` already written above
@@ -11259,15 +11219,14 @@ async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, al
     const priorSessionId = await lastSessionIdForTask(task, "opencode_session_id");
     const cwd = task.worktreePath ?? task.workdir;
     const harness = await resolveHarness(task.agent);
-    // A server-transport turn has no tmux session of its own. The transport is
-    // only certain once the version below is in; the last one known decides
-    // the row now, and a different answer corrects it.
-    const tmuxNameFor = (transport: OpencodeTransport): string | null => (transport === "server" ? null : sessionNameFor(taskId));
-    const guessedTmux = tmuxNameFor(opencodeTransportOfTurn(harness ? peekCachedCliVersion(harness) : null));
+    // The transport is only certain once the version below is in; the last one known decides whether this turn is
+    // saved as a message on an agent host (an `opencode run` turn) or runs on the agetor-owned server (its own driver
+    // saves and settles it), and a different answer corrects it.
+    const guessedHostBacked = harness !== null && runsOnOneshotHost(harness.kind, opencodeTransportOfTurn(peekCachedCliVersion(harness)));
 
     const newRunId = randomUUID();
     const now = Date.now();
-    await runs.insert({
+    const turnRun: Run = {
       id: newRunId,
       taskId,
       agent: task.agent,
@@ -11275,7 +11234,8 @@ async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, al
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      tmuxSession: guessedTmux,
+      // Neither transport has a terminal session of its own now: `run` is an agent host, the server is its own host.
+      tmuxSession: null,
       claudeSessionId: null,
       codexSessionId: null,
       cursorSessionId: null,
@@ -11283,9 +11243,11 @@ async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, al
       fxSessionId: null,
       antigravitySessionId: null,
       opencodeSessionId: priorSessionId,
-    });
+    };
+    const started = await startOneshotTurnRun(task, harness, line, line, turnRun, guessedHostBacked);
+    if (started === null) return null; // the task is gone
+    const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
-    await tasks.update(taskId, { column: "running", runId: newRunId });
     adoptPendingTaskCancel(taskId, newRunId);
     if (prevColumn !== "running") {
       await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
@@ -11294,7 +11256,7 @@ async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, al
     const kind: AgentKind = harness?.kind ?? "opencode";
     const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
     // A steer that found the turn gone already left its bubble on that run.
-    if (!alreadyEchoed) onChunk("user", normalizeUserText(line));
+    if (!alreadyEchoed) onChunk("user", normalizeUserText(line), launchMessageId ?? undefined);
 
     if (!harness) {
       onChunk("stderr", `harness "${task.agent}" not found — cannot resume`);
@@ -11306,7 +11268,10 @@ async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, al
 
     const cliVersion = await cachedCliVersion(harness);
     const transport = writeOpencodeTurnOpening(onChunk, harness, task, cliVersion);
-    if (tmuxNameFor(transport) !== guessedTmux) await runs.setTmuxSession(newRunId, tmuxNameFor(transport));
+    // A guess that said `run` for a turn the server takes: its message is the server driver's concern, not a host's.
+    if (transport === "server" && launchMessageId !== null) {
+      await markDelivered(launchMessageId, newRunId).catch(() => undefined);
+    }
     onChunk(
       "status",
       priorSessionId
@@ -11319,6 +11284,7 @@ async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, al
       runId: newRunId,
       harness,
       prompt: line,
+      ...(launchMessageId && transport !== "server" ? { messageId: launchMessageId } : {}),
       cwd,
       onChunk,
       onSessionId: (sessionId) => queueRunPatch(newRunId, { opencodeSessionId: sessionId }, scheduleOpencodeWatchRefresh),
@@ -11455,7 +11421,7 @@ initOpencodeServerOrchestrator({
  * `running` row would hold the task's next turn — on any harness — in
  * `running` forever (`isTaskHeldByBackgroundAgents`).
  */
-async function dropOpencodeTask(taskId: string, reason: string): Promise<void> {
+async function dropOpencodeTask(taskId: string, reason: string, opts: { withTask?: boolean } = {}): Promise<void> {
   // A server-transport turn has no tmux session: it is stopped over HTTP
   // (the driver's `kill` interrupts the session) and its open cards cancelled.
   // Delete, archive and an agent switch leave no card for this session: an
@@ -11469,44 +11435,10 @@ async function dropOpencodeTask(taskId: string, reason: string): Promise<void> {
   // With or without a local handle: what the server still runs for the task
   // (its sessions, then their executing subagents) is interrupted over HTTP.
   await interruptOpencodeSessionsOfDroppedTask(taskId);
-  await dropOpencodeSession(taskId);
+  // Its `opencode run` host (1.x, or the kill switch), ended and confirmed; the server's own host is not touched here.
+  await dropOneshotHost(taskId, opts);
   await orphanRunningOpencodeSubagents(taskId, reason);
   scheduleOpencodeWatchRefresh();
-}
-
-/**
- * Reattach to an OpenCode turn whose tmux session survived an agetor restart
- * (boot reconcile). Wires the same subagent hooks `spawnAgent` does, with the
- * CLI line and server mode the turn launched with, read back from its own
- * D-19 status line (`task.opencodeServer` may have changed since, and the
- * installed CLI may have been upgraded under the live turn). With no such
- * line the turn is treated as v2 Shared: a child left unfinished at settle
- * is then orphaned and re-checked (spike A6), never called stopped.
- */
-async function reattachOpencodeTurn(
-  runId: string,
-  taskId: string,
-  harnessId: string,
-  sessionName: string,
-  cwd: string,
-  onChunk: ReturnType<typeof makeChunkHandler>,
-): Promise<SpawnedAgent | null> {
-  const harness = await resolveHarness(harnessId);
-  if (!harness) return null;
-  const turn = await opencodeTurnOfRun(runId);
-  const major = turn?.major ?? opencodeMajor(await cachedCliVersion(harness));
-  const standalone = turn?.server === "standalone";
-  const { onSubagent, beforeSettle } = opencodeDriverHooks({ taskId, runId, harness, cwd, major, standalone });
-  return reattachOpencodeSession({
-    taskId,
-    runId,
-    sessionName,
-    onChunk,
-    seenLineUuids: await runs.seenLineUuidsForTask(taskId),
-    major,
-    onSubagent,
-    beforeSettle,
-  });
 }
 
 /** Display label for an OpenCode model id: the sentinel's "OpenCode
@@ -11669,7 +11601,7 @@ async function sendCopilotTurn(
     await saveAndEmit({ runId, taskId, stream: "user", data });
     return runId;
   }
-  return spawnCopilotTurnNow(task, taskId, line);
+  return spawnCopilotTurnNow(task, taskId, line, rawLine);
 }
 
 /** Most-recent copilot session id the task has on THIS harness (a different
@@ -11742,7 +11674,8 @@ async function resolveCopilotResume(taskId: string, harness: Harness): Promise<{
  * the run row — the model is PATCH-able between turns — and returns a
  * `CopilotTurnDecline` with nothing written on a refusal.
  */
-async function spawnCopilotTurnNow(task: Task, taskId: string, line: string): Promise<string | CopilotTurnDecline | null> {
+async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, rawText?: string): Promise<string | CopilotTurnDecline | null> {
+  const rawLine = rawText ?? line;
   // Claim the unified "starting" slot — see `spawnCodexTurnNow`.
   if (startingTaskIds.has(taskId)) return null;
   startingTaskIds.add(taskId);
@@ -11761,7 +11694,8 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string): Pr
 
     const newRunId = randomUUID();
     const now = Date.now();
-    await runs.insert({
+    const hostBacked = harness !== null && runsOnOneshotHost(harness.kind);
+    const turnRun: Run = {
       id: newRunId,
       taskId,
       agent: task.agent,
@@ -11769,7 +11703,7 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string): Pr
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      tmuxSession: sessionNameFor(taskId),
+      tmuxSession: hostBacked ? null : sessionNameFor(taskId),
       claudeSessionId: null,
       codexSessionId: null,
       cursorSessionId: null,
@@ -11780,9 +11714,11 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string): Pr
       // the driver's own `onSessionId` re-stamps it (idempotent). Null when
       // this turn starts fresh — `onSessionId` fills in the minted uuid.
       copilotSessionId: priorSessionId,
-    });
+    };
+    const started = await startOneshotTurnRun(task, harness, line, rawLine, turnRun, hostBacked);
+    if (started === null) return null; // the task is gone
+    const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
-    await tasks.update(taskId, { column: "running", runId: newRunId });
     adoptPendingTaskCancel(taskId, newRunId);
     if (prevColumn !== "running") {
       await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
@@ -11790,7 +11726,7 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string): Pr
 
     const kind: AgentKind = harness?.kind ?? "copilot";
     const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
-    onChunk("user", normalizeUserText(line));
+    onChunk("user", normalizeUserText(line), launchMessageId ?? undefined);
     onChunk("status", resume.note);
 
     if (!harness) {
@@ -11806,6 +11742,7 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string): Pr
       runId: newRunId,
       harness,
       prompt: line,
+      ...(launchMessageId ? { messageId: launchMessageId } : {}),
       cwd,
       onChunk,
       onSessionId: (sessionId) => queueRunPatch(newRunId, sessionIdPatchFor(harness.kind, sessionId)),
@@ -11861,7 +11798,7 @@ async function drainCopilotQueue(taskId: string): Promise<void> {
   const next = q.shift();
   if (q.length === 0) copilotTurnQueue.delete(taskId);
   if (next === undefined) return;
-  const result = await spawnCopilotTurnNow(task, taskId, next.expanded);
+  const result = await spawnCopilotTurnNow(task, taskId, next.expanded, next.raw);
   if (result === null) {
     // Another spawn holds the `startingTaskIds` claim; its own done handler
     // drains the queue, so put the line back at the front instead of losing it.
@@ -13093,6 +13030,59 @@ async function sendClaudeTurn(
   }
 }
 
+/** The message a held send (`queueBehindLegacyOneshot`) starts: its run is written for this id instead of a new message. */
+const legacyHeldMessages = new Map<string, string>();
+
+/**
+ * `queueBehindLegacySession` for the one-shot kinds: the message is saved (`queued`), and once the earlier build's
+ * process for the task is gone (`whenLegacyGone`) the turn starts for that same message. An idle-only send is refused as
+ * busy: the old process is working.
+ */
+async function queueBehindLegacyOneshot(
+  task: Task,
+  harness: Harness,
+  line: string,
+  rawLine: string,
+  onlyIfIdle: boolean,
+  unresolvedRefs: readonly string[],
+): Promise<SendInputResult> {
+  if (onlyIfIdle) return idleOnlyBusyResult();
+  const taskId = task.id;
+  const row = await enqueueMessage({ taskId, harnessId: harness.id, source: "turn", raw: rawLine, expanded: line });
+  if (!row) return { delivered: false, reason: "task not found" };
+  const kind = harness.kind;
+  void legacy.whenGone(taskId)
+    .then(async () => {
+      const waiting = await queuedInputs.get(row.id);
+      if (!waiting || waiting.state !== "queued") return;
+      const current = await tasks.get(taskId);
+      if (!current || current.archivedAt != null || (current.runId && active.has(current.runId))) {
+        // Nothing can start it now: a turn that is running takes the text as a queued line, a gone task drops it.
+        await removeQueued(row.id).catch(() => undefined);
+        if (current && current.archivedAt == null) await dispatchOneshotTurn(kind, taskId, line, rawLine);
+        return;
+      }
+      legacyHeldMessages.set(taskId, row.id);
+      try {
+        await dispatchOneshotTurn(kind, taskId, line, rawLine);
+      } finally {
+        legacyHeldMessages.delete(taskId);
+      }
+    })
+    .catch((err: unknown) => console.warn(`[agetor] sending the message that waited for task ${taskId}'s earlier session failed:`, err));
+  return { delivered: true, runId: task.runId ?? "", pending: true, ...(unresolvedRefs.length ? { unresolvedRefs: [...unresolvedRefs] } : {}) };
+}
+
+function dispatchOneshotTurn(kind: AgentKind, taskId: string, line: string, rawLine: string): Promise<unknown> {
+  switch (kind) {
+    case "codex": return sendCodexTurn(taskId, line, rawLine);
+    case "gemini": return sendGeminiTurn(taskId, line);
+    case "opencode": return sendOpencodeTurn(taskId, line);
+    case "copilot": return sendCopilotTurn(taskId, line, rawLine);
+    default: return Promise.resolve(null);
+  }
+}
+
 /**
  * A message for a task whose earlier-build session is still followed (`legacyBusy`): nothing can be typed into it, so the
  * message is saved and goes through a host once the old session has ended (`whenLegacyGone`, §7.5). An idle-only send is
@@ -14301,12 +14291,12 @@ function enqueueArchiveTeardown(
     // "complete" means "the awaited promise settled" rather than "the
     // synchronous call returned".
     if (kind === "claude-code") await dropSession(cur.id);
-    else if (kind === "codex") await dropCodexSession(cur.id);
+    else if (kind === "codex") await dropOneshotHost(cur.id);
     else if (kind === "cursor") await dropCursorSession(cur.id);
-    else if (kind === "gemini") await dropGeminiSession(cur.id);
+    else if (kind === "gemini") await dropOneshotHost(cur.id);
     else if (kind === "antigravity") await dropAntigravitySession(cur.id);
     else if (kind === "opencode") await dropOpencodeTask(cur.id, "the task was archived"); // graceful C-c, then kill (D-10)
-    else if (kind === "copilot") await dropCopilotSession(cur.id);
+    else if (kind === "copilot") await dropOneshotHost(cur.id);
     else if (kind === "fx") dropFxSession(cur.id); // fx has no tmux session — stays sync
     // After the session is gone: nothing is left to read the step's token files.
     if (cur.pipelineStepId) await releasePipelineMcp(cur.id);
@@ -15206,12 +15196,12 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     await killTerminalsForTask(taskId);
     // An agent host: ended and confirmed before the worktree goes; its files go with the task (P18).
     if (deleteKind === "claude-code") await dropSession(taskId, { withTask: true });
-    else if (deleteKind === "codex") await dropCodexSession(taskId);
+    else if (deleteKind === "codex") await dropOneshotHost(taskId, { withTask: true });
     else if (deleteKind === "cursor") await dropCursorSession(taskId);
-    else if (deleteKind === "gemini") await dropGeminiSession(taskId);
+    else if (deleteKind === "gemini") await dropOneshotHost(taskId, { withTask: true });
     else if (deleteKind === "antigravity") await dropAntigravitySession(taskId);
-    else if (deleteKind === "opencode") await dropOpencodeTask(taskId, "the task was deleted"); // graceful C-c, then kill (D-10)
-    else if (deleteKind === "copilot") await dropCopilotSession(taskId);
+    else if (deleteKind === "opencode") await dropOpencodeTask(taskId, "the task was deleted", { withTask: true }); // graceful C-c, then kill (D-10)
+    else if (deleteKind === "copilot") await dropOneshotHost(taskId, { withTask: true });
     else if (deleteKind === "fx") dropFxSession(taskId); // fx has no tmux session — stays sync
     if (task.pipelineStepId) await releasePipelineMcp(taskId);
     // A step task's worktree is the shared parent's (D2) — never remove it
@@ -15818,6 +15808,43 @@ async function dropSession(taskId: string, opts?: { skipIfAttached?: boolean; wi
   return true;
 }
 
+/**
+ * Ends a one-shot task's agent host (Codex, Gemini, Copilot, OpenCode `run`): the host this core follows is asked to stop
+ * and waited for, any other host of the task that is a one-shot host is stopped (by force when it does not answer), and
+ * what each agent left running is ended, verified. A host's files are removed when its runs have settled, or with the
+ * task when `withTask`. An OpenCode server's host belongs to `opencode-server.ts` and is left alone. The processes of an
+ * earlier, tmux-based build for the task are ended too (verified, never by name). Never throws.
+ */
+async function dropOneshotHost(taskId: string, opts: { withTask?: boolean } = {}): Promise<void> {
+  await stopOneshotHostOfTask(taskId, 5000).catch(() => false);
+  const taskRuns = await runs.listForTask(taskId).catch(() => [] as Awaited<ReturnType<typeof runs.listForTask>>);
+  const { owned } = await findHostsOfTask(dataDir, taskId).catch(() => ({ owned: [] as string[] }));
+  for (const id of owned) {
+    try {
+      const st = readHostState(dataDir, id);
+      if (st.kind !== "ok" || st.state.mode !== "oneshot" || isOpencodeServerHostState(st.state)) continue;
+      const res = await stopHost(dataDir, id, { force: false, exitWaitMs: 5000 }).catch(() => null);
+      if (res && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
+      await endHostLeftovers(dataDir, id).catch(() => undefined);
+      const open = taskRuns.some((r) => r.id === st.state.runId && r.status === "running");
+      await cleanupHostFilesWhenDead(id, { withTask: opts.withTask === true, allRunsSettled: opts.withTask === true || !open, waitMs: 5000 });
+    } catch (err) {
+      console.warn(`[agetor] ending agent host ${id} of task ${taskId} failed:`, err);
+    }
+  }
+  await dropLegacyTask(taskId).catch((err: unknown) => console.warn(`[agetor] ending the earlier-version session of task ${taskId} failed:`, err));
+}
+
+/** Quit, "Stop all": every agent host of a one-shot run this core follows is asked to stop (T62 sequences it with the others). */
+export function stopOneshotHostsOnQuit(timeoutMs = 5000): Promise<{ stopped: number; unconfirmed: number }> {
+  return stopLiveOneshotHosts(timeoutMs);
+}
+
+/** Quit that keeps the agents: the connections to one-shot hosts close and nothing else; the runs go on in their hosts. */
+export function detachOneshotHostsOnQuit(): number {
+  return detachLiveOneshotHosts();
+}
+
 /** Test seam: take the task's start claim (as a start in flight would); the returned function gives it back. */
 export function __holdStartClaimForTest(taskId: string): () => Promise<void> {
   startingTaskIds.add(taskId);
@@ -16253,15 +16280,24 @@ async function startRunOnLiveSdkHost(task: Task, row: { id: string; expanded: st
 }
 
 /** §3.3 row 8: the host is dead and its log has no end for the run: orphaned, the card to Ready. */
-function orphanSdkRun(row: { id: string; task_id: string }, prevColumn: ColumnId | null): void {
+function orphanSdkRun(row: { id: string; task_id: string }, prevColumn: ColumnId | null, kind: AgentKind | null = "claude-code"): void {
   active.delete(row.id);
   void (async () => {
     const now = Date.now();
-    await op("orchestrator.orphanRuns", [[{ id: row.id, task_id: row.task_id, copilot: false }], now, "orphaned — the agent host stopped while Agetor was closed"]);
+    await op("orchestrator.orphanRuns", [[{ id: row.id, task_id: row.task_id, copilot: kind === "copilot" }], now, "orphaned — the agent host stopped while Agetor was closed"]);
     await emitGlobal({ kind: "run-status", taskId: row.task_id, runId: row.id, status: "orphaned", ts: now });
     if (prevColumn === "running") await emitGlobal({ kind: "column", taskId: row.task_id, runId: null, column: "ready", prev: prevColumn, ts: now });
     await moveToTray(row.task_id, { hostMayRead: false });
   })().catch((err: unknown) => console.warn(`[agetor] orphaning run ${row.id} failed:`, err));
+}
+
+/** What the follower of an OpenCode run an earlier build started needs: the CLI line and the subagent hooks its turn had. */
+async function legacyOpencodeDeps(row: StaleRunRow, task: Task, harness: Harness): Promise<OpencodeFollowDeps> {
+  const turn = await opencodeTurnOfRun(row.id);
+  const major = turn?.major ?? opencodeMajor(await cachedCliVersion(harness));
+  const standalone = turn?.server === "standalone";
+  const { onSubagent, beforeSettle } = opencodeDriverHooks({ taskId: row.task_id, runId: row.id, harness, cwd: task.worktreePath ?? task.workdir, major, standalone });
+  return { major, onSubagent, beforeSettle };
 }
 
 type StaleRunRow = Awaited<ReturnType<typeof runningRunRows>>[number];
@@ -16274,7 +16310,23 @@ type StaleRunRow = Awaited<ReturnType<typeof runningRunRows>>[number];
 type HostBootFn = (row: StaleRunRow, hostId: string | null, awaitingTrust: boolean, task: Task | null, orphan: (row: StaleRunRow) => void) => Promise<boolean>;
 const HOST_BOOT: Partial<Record<AgentKind, HostBootFn>> = {
   "claude-code": (row, hostId, awaitingTrust, task, orphan) => bootSdkRun(row, hostId, awaitingTrust, task, orphan),
+  codex: (row, hostId, _awaitingTrust, task, orphan) => bootOneshotRun(row, hostId, task, orphan),
+  gemini: (row, hostId, _awaitingTrust, task, orphan) => bootOneshotRun(row, hostId, task, orphan),
+  copilot: (row, hostId, _awaitingTrust, task, orphan) => bootOneshotRun(row, hostId, task, orphan),
+  opencode: (row, hostId, _awaitingTrust, task, orphan) => bootOneshotRun(row, hostId, task, orphan),
 };
+
+/** The kinds whose turns are one-shot processes on an agent host (`oneshot` mode); each turn is its own run and host. */
+const ONESHOT_HOST_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["codex", "gemini", "copilot", "opencode"]);
+
+/**
+ * Whether a run of this kind starts on an agent host. An OpenCode turn on the agetor-owned server (2.x) runs on the
+ * server's own host: it is saved and settled by its own driver, not through this path.
+ */
+function runsOnOneshotHost(kind: AgentKind, opencodeTransport?: OpencodeTransport): boolean {
+  if (!HOST_BACKED_KINDS.has(kind)) return false;
+  return !(kind === "opencode" && opencodeTransport === "server");
+}
 
 /**
  * The kinds whose runs start on a host: their first prompt is saved in `queued_inputs` before anything is launched
@@ -16287,7 +16339,7 @@ const HOST_BACKED_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(Object.keys
  * `legacy-tmux/`. A kind that still starts in a terminal session (T60b switches them) keeps its own reattach until it is
  * added here.
  */
-const LEGACY_FOLLOWED_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["claude-code"]);
+const LEGACY_FOLLOWED_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["claude-code", "codex", "gemini", "copilot", "opencode"]);
 
 /** The status line of a run an earlier build started and that could not be followed, by the follower's reason. */
 const LEGACY_ORPHAN_TEXT: Record<Extract<LegacyFollow, { kind: "orphan" }>["reason"], string> = {
@@ -16315,6 +16367,21 @@ async function followLegacyRunOf(row: StaleRunRow, task: Task, kind: AgentKind, 
       claudeSessionId: row.claude_session_id,
       configDir: harness ? claudeConfigDirFor(harness) : null,
       onSessionId: (sessionId) => recordRunSessionId(row.id, kind, sessionId),
+      ...(kind === "copilot"
+        ? {
+            copilot: {
+              sessionId: row.copilot_session_id ?? "",
+              copilotHome: copilotHome({ harnessHome: harness?.home ?? null, harnessEnv: harness?.env ?? null }),
+              mode: task.mode ?? defaultModeFor("copilot"),
+              model: task.model ?? DEFAULT_MODEL.copilot,
+              turnStartedAt: row.started_at,
+              sink: makeCopilotSubagentSink(row.id, row.task_id),
+            },
+          }
+        : {}),
+      ...(kind === "opencode" && harness
+        ? { opencode: await legacyOpencodeDeps(row, task, harness) }
+        : {}),
     });
   } finally {
     endLag();
@@ -16323,7 +16390,7 @@ async function followLegacyRunOf(row: StaleRunRow, task: Task, kind: AgentKind, 
 /** The earlier-build follower (T54) behind one object, so a test can stand in for the processes it reads. */
 const legacy = { follow: followLegacyRun, busy: realLegacyBusy, whenGone: realWhenLegacyGone, sweep: sweepLegacyTmux };
 
-function runningRunRows(): Promise<Array<{ id: string; task_id: string; tmux_session: string | null; claude_session_id: string | null; agent: string; started_at: number }>> {
+function runningRunRows(): Promise<StaleRunningRun[]> {
   return op("orchestrator.runningRuns", []);
 }
 
@@ -16398,6 +16465,202 @@ async function bootSdkRun(
     hostId = found.hostId;
   }
   return await attach(hostId, false);
+}
+
+// -- one-shot kinds on an agent host: Codex, Gemini, Copilot, OpenCode `run` (T60b-1) -------------------------------------
+
+/** The run-row column that holds a one-shot kind's conversation id, per kind. */
+function sessionColumnOf(kind: AgentKind): "codex_session_id" | "gemini_session_id" | "opencode_session_id" | "copilot_session_id" | null {
+  switch (kind) {
+    case "codex": return "codex_session_id";
+    case "gemini": return "gemini_session_id";
+    case "opencode": return "opencode_session_id";
+    case "copilot": return "copilot_session_id";
+    default: return null;
+  }
+}
+
+/**
+ * The conversation id a run that is started again resumes: what the task's earlier runs of this harness recorded. The
+ * id on the run's own row is only that when another run holds it too (a fresh Gemini or Copilot turn stamps the id it
+ * minted at its spawn, a conversation that does not exist until the agent starts).
+ */
+async function priorSessionIdForRelaunch(task: Task, row: StaleRunRow, kind: AgentKind): Promise<string | null> {
+  const column = sessionColumnOf(kind);
+  if (column === null) return null;
+  const last = await lastSessionIdForTask(task, column);
+  const own = (row as unknown as Record<string, string | null | undefined>)[column] ?? null;
+  if (last === null || last !== own) return last;
+  const others = (await runs.listForTask(task.id)).filter((r) => r.id !== row.id);
+  const field = column === "codex_session_id" ? "codexSessionId" : column === "gemini_session_id" ? "geminiSessionId" : column === "opencode_session_id" ? "opencodeSessionId" : "copilotSessionId";
+  return others.some((r) => (r as unknown as Record<string, string | null | undefined>)[field] === last) ? last : null;
+}
+
+/**
+ * §3.3 row 6 for a one-shot run: start the same run again through a new host with the same message, once. The message's
+ * launch count is stored before the launch; a second failure is not retried (the run is orphaned by the caller). Returns
+ * the agent to register, or null when the message may not be sent again.
+ */
+async function relaunchOneshotRun(task: Task, row: StaleRunRow, kind: AgentKind, messageId: string): Promise<SupervisedOneshot | null> {
+  const harness = await resolveHarness(task.agent);
+  if (!harness || harness.kind !== kind) return null;
+  const sent = await queuedInputs.markSending(messageId, row.id);
+  if (!sent || sent.attempts > 2) return null;
+  const onChunk = makeChunkHandler(row.id, row.task_id, kind, task.mode);
+  onChunk("status", "the agent host ended before it read the message — starting it again");
+  const priorSessionId = await priorSessionIdForRelaunch(task, row, kind);
+  const args: SpawnAgentArgs = {
+    taskId: row.task_id,
+    runId: row.id,
+    harness,
+    prompt: sent.expanded,
+    messageId,
+    cwd: task.worktreePath ?? task.workdir,
+    onChunk,
+    onSessionId: (sessionId) => recordRunSessionId(row.id, kind, sessionId),
+    ...(kind === "copilot" ? { copilotSubagents: makeCopilotSubagentSink(row.id, row.task_id) } : {}),
+    opts: {
+      mode: task.mode,
+      model: task.model ?? DEFAULT_MODEL[kind],
+      effort: task.effort,
+      speed: task.speed,
+      maxMode: task.maxMode,
+      resumeSessionId: priorSessionId,
+      ...(kind === "opencode" ? { cliVersion: await cachedCliVersion(harness), opencodeServer: task.opencodeServer, title: task.title } : {}),
+    },
+  };
+  const rootedOpts = await withTaskRepositoryRoots(row.task_id, args.opts);
+  const pipelineMcp = await pipelineMcpFor(args);
+  const agent = await spawnAgent({ ...args, opts: pipelineMcp ? { ...rootedOpts, pipelineMcp } : rootedOpts });
+  return isSupervisedOneshot(agent) ? agent : null;
+}
+
+/** What the first read of a host's log says: the three facts §3.3 rows 6 and 8 turn on. */
+async function readOneshotHostFacts(hostId: string): Promise<{ starting: boolean; launched: boolean; ended: boolean }> {
+  const facts = { starting: false, launched: false, ended: false };
+  try {
+    await forEachLogFromAsync(dataDir, hostId, 0, (rec) => {
+      if (rec.k === "starting") facts.starting = true;
+      else if (rec.k === "launched") facts.launched = true;
+      else if (rec.k === "exit" || rec.k === "fail") facts.ended = true;
+    });
+  } catch {
+    /* no log: nothing was written */
+  }
+  return facts;
+}
+
+/**
+ * §3.3, first pass, for a `running` one-shot run (Codex, Gemini, Copilot, OpenCode `run`) whose row names a host, or names
+ * no host and no terminal session. The host's log is replayed through the driver's parser, so the rows and the
+ * conversation id come out as in an uninterrupted run, then the run goes live. A run whose host never started its agent
+ * (no `starting` record) is started again once with the same message (row 6); one whose host logged `starting` but never
+ * `launched` and is gone is orphaned with its message `uncertain` (a one-shot agent may have taken the prompt); one whose
+ * host is gone with no end in the log is orphaned (row 8). A host that is alive or not verified either way is followed:
+ * a liveness of "unknown" never settles a run.
+ */
+async function bootOneshotRun(
+  row: StaleRunRow,
+  hostId: string | null,
+  task: Task | null,
+  orphan: (row: StaleRunRow) => void,
+): Promise<boolean> {
+  if (!task) return false;
+  const harness = await resolveHarness(task.agent);
+  if (!harness || !ONESHOT_HOST_KINDS.has(harness.kind)) return false;
+  const kind = harness.kind;
+  const sent = (await queuedInputs.listByState(["sending"])).filter((m) => m.taskId === row.task_id && m.echoedRunId === row.id);
+  const first = sent.find((m) => m.source === "launch") ?? sent[0] ?? null;
+  const onChunk = makeChunkHandler(row.id, row.task_id, kind, task.mode);
+  /** Row 6: nothing was logged for the message. Register a new launch of the same run. */
+  const restart = async (): Promise<boolean> => {
+    if (!first || first.attempts >= 2) return false;
+    const agent = await relaunchOneshotRun(task, row, kind, first.id);
+    if (!agent) return false;
+    registerActiveRun(row.id, row.task_id, task, agent);
+    attachDoneHandler(row.id, row.task_id, agent);
+    return true;
+  };
+  const attach = async (id: string, late: boolean): Promise<boolean> => {
+    const facts = await readOneshotHostFacts(id);
+    const live = (await hostLiveness(dataDir, id)).kind;
+    if (!facts.starting && !facts.ended && live === "dead") {
+      await endHostLeftovers(dataDir, id).catch(() => undefined);
+      await cleanupHostFiles(dataDir, id, { allRunsSettled: true }).catch(() => undefined);
+      return await restart();
+    }
+    const handle = await reattachOneshotKind(row, task, harness, id, onChunk, deliveredHook(first?.id ?? null, row.id));
+    if (!handle) return await restart();
+    const agent = superviseOneshot({
+      kind,
+      dataDir,
+      taskId: row.task_id,
+      runId: row.id,
+      messageId: first?.id ?? null,
+      first: handle,
+      onChunk,
+      restart: first
+        ? async () => {
+            const next = await relaunchOneshotRun(task, row, kind, first.id).catch(() => null);
+            return next;
+          }
+        : undefined,
+      onOrphan: () => orphan(row),
+    });
+    // Registered in `active` BEFORE the replay settles anything (attachDoneHandler begins it).
+    registerActiveRun(row.id, row.task_id, task, agent);
+    attachDoneHandler(row.id, row.task_id, agent);
+    onChunk("status", live === "dead" ? "reading what the agent host logged while agetor was away" : live === "unknown" && late ? "the agent host is still starting — reconnecting" : "reconnected to the agent host after agetor restart");
+    return true;
+  };
+  if (hostId === null) {
+    const found = await followHostlessRun({ row, task, modes: ["oneshot"], first, awaitingTrust: false, onChunk, attach, restart, orphan });
+    if (found.kind === "done") return found.handled;
+    hostId = found.hostId;
+  }
+  return await attach(hostId, false);
+}
+
+/** Follow a one-shot run's host again with the driver of its kind (a log replay from record 1, then live); null when the run has no host. */
+async function reattachOneshotKind(
+  row: StaleRunRow,
+  task: Task,
+  harness: Harness,
+  hostId: string,
+  onChunk: ReturnType<typeof makeChunkHandler>,
+  onLaunched: () => void,
+): Promise<OneshotHandle | null> {
+  const common = {
+    dataDir,
+    runId: row.id,
+    hostId,
+    onChunk,
+    onSessionId: (id: string) => recordRunSessionId(row.id, harness.kind, id),
+    onLaunched,
+  };
+  switch (harness.kind) {
+    case "codex": return await reattachCodexOnHost(common);
+    case "gemini": return await reattachGeminiOnHost(common);
+    case "copilot":
+      return await reattachCopilotOnHost({
+        ...common,
+        sessionId: row.copilot_session_id ?? "",
+        copilotHome: copilotHome({ harnessHome: harness.home, harnessEnv: harness.env }),
+        mode: task.mode ?? defaultModeFor("copilot"),
+        model: task.model ?? DEFAULT_MODEL.copilot,
+        turnStartedAt: row.started_at,
+        onSubagent: makeCopilotSubagentSink(row.id, row.task_id),
+      });
+    case "opencode": {
+      const turn = await opencodeTurnOfRun(row.id);
+      const major = turn?.major ?? opencodeMajor(await cachedCliVersion(harness));
+      const standalone = turn?.server === "standalone";
+      const { onSubagent, beforeSettle } = opencodeDriverHooks({ taskId: row.task_id, runId: row.id, harness, cwd: task.worktreePath ?? task.workdir, major, standalone });
+      return await reattachOpencodeOnHost({ ...common, major, onSubagent, beforeSettle });
+    }
+    default:
+      return null;
+  }
 }
 
 /**
@@ -16531,6 +16794,23 @@ function retryHeldHostAttach(taskId: string, attempt: number): void {
 }
 
 /**
+ * §3.3, second pass, for a one-shot host no `running` run claimed: its run settled (the host is dead, or lingering after
+ * its agent left) or its task is gone. A host whose run is still `running` is the first pass's, never this one's. What is
+ * left is ended and its files removed; a host that cannot be told dead is left alone (nothing is deleted on a guess).
+ */
+async function reconcileOneshotHostFile(hostId: string, taskId: string | null, runId: string | null): Promise<void> {
+  const run = runId ? await runs.get(runId).catch(() => null) : null;
+  if (run?.status === "running") return;
+  const task = taskId ? await tasks.get(taskId).catch(() => null) : null;
+  const gone = task == null || task.archivedAt != null;
+  const live = (await hostLiveness(dataDir, hostId)).kind;
+  if (live === "unknown") return;
+  if (live === "alive") await stopHost(dataDir, hostId, { force: gone, exitWaitMs: 5000 }).catch(() => undefined);
+  await endHostLeftovers(dataDir, hostId).catch(() => undefined);
+  await cleanupHostFilesWhenDead(hostId, { withTask: gone, allRunsSettled: true, waitMs: 5000 });
+}
+
+/**
  * §3.3, second pass: every host file no `running` run claimed. A Claude task's host is replayed (the turns after the
  * last settled run open continuation runs, settled in order) and, when alive, stays connected; a stray file, or a
  * host whose task is gone, is ended and deleted. Other host kinds are theirs to reconcile.
@@ -16546,6 +16826,12 @@ async function reconcileSdkHostFiles(claimed: ReadonlySet<string>, onlyTask?: st
         if (!h.hasState && (h.hasLog || h.hasLaunch) && (await hostLiveness(dataDir, h.id)).kind === "dead") {
           await cleanupHostFiles(dataDir, h.id, { allRunsSettled: true, withTask: true });
         }
+        continue;
+      }
+      // An OpenCode server's host is the server module's (it adopts and ends its own), never this pass's.
+      if (isOpencodeServerHostState(st.state)) continue;
+      if (st.state.mode === "oneshot") {
+        await reconcileOneshotHostFile(h.id, st.state.taskId, st.state.runId);
         continue;
       }
       if (st.state.mode !== "claude-sdk") continue;

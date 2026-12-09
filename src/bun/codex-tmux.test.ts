@@ -306,23 +306,26 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("spawnCodexViaTmux: a launch tmux refuses delet
   expect(existsSync(envFile)).toBe(false);
 });
 
-// The launch as production reaches it: `spawnAgent` with a pipeline step's
-// registration, the real codex driver (no fake) and a fake tmux that runs the
-// launching sh. A spawn that dropped the env file would start codex without
-// the token, and leave the file behind.
-test.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent hands a codex step's env file to the launch: argv names only the variable, codex reads the token, and the file is gone before it starts", async () => {
+// A pipeline step's token reaches codex through an env file the registry wrote: spawnAgent hands it to the agent host,
+// whose launch reads it into codex's environment, keeps it out of argv and deletes it before codex starts. Covers the
+// whole path: registration, the real codex driver (no fake), a real agent host and a stand-in for codex.
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent hands a codex step's env file to the agent host: argv names only the variable, codex reads the token, and the file is gone before it starts", async () => {
   const { spawnAgent } = await import("./agents.ts");
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-codex-spawn-env-"));
   const envFile = path.join(dir, "pipeline-mcp.step-1.codex.env");
   writeFileSync(envFile, `export PIPELINE_MCP_TOKEN='${STEP_TOKEN}'\n`, { mode: 0o600 });
-  // Stands in for codex, as above.
+  const seen = path.join(dir, "seen");
+  const argvSeen = path.join(dir, "argv");
+  // Stands in for codex, as above: records what it was given.
   const codex = path.join(dir, "codex");
-  writeFileSync(codex, `#!/bin/sh\nprintf "%s " "$PIPELINE_MCP_TOKEN"; test -e '${envFile}' && printf present || printf gone\n`);
+  writeFileSync(
+    codex,
+    `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "codex-cli 0.166.0"; exit 0; fi\n`
+      + `cat >/dev/null\nprintf '%s ' "$*" > '${argvSeen}'\n`
+      + `printf "%s " "$PIPELINE_MCP_TOKEN" > '${seen}'; test -e '${envFile}' && printf present >> '${seen}' || printf gone >> '${seen}'\n`,
+  );
   chmodSync(codex, 0o755);
-  const { bin, logPath } = fakeEnvTmuxBin(envFile, true);
-  const prevBin = process.env.AGETOR_TMUX_BIN;
   const prevDriver = process.env.AGETOR_CODEX_DRIVER;
-  process.env.AGETOR_TMUX_BIN = bin;
   delete process.env.AGETOR_CODEX_DRIVER;
   const runId = `run-codexspawn-${randomUUID()}`;
   try {
@@ -339,22 +342,16 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("spawnAgent hands a codex step's env file to th
         pipelineMcp: { url: "http://127.0.0.1:4317/mcp/pipeline/step-1", token: STEP_TOKEN, stepTaskId: "step-1", envFile },
       },
     });
-    // The fake tmux runs the script, then refuses the session.
-    expect(await agent.done).toBe(1);
+    await agent.done;
   } finally {
-    if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
-    else process.env.AGETOR_TMUX_BIN = prevBin;
     if (prevDriver !== undefined) process.env.AGETOR_CODEX_DRIVER = prevDriver;
   }
   try {
-    const entry = JSON.parse(readFileSync(logPath, "utf8").split("\n").filter(Boolean)[0]!) as { argv: string[]; mode: number };
-    expect(entry.mode).toBe(0o600);
-    const script = entry.argv[entry.argv.length - 1]!;
-    expect(script).toContain(`mcp_servers.pipeline.bearer_token_env_var="PIPELINE_MCP_TOKEN"`);
-    expect(entry.argv.join("\u0000")).not.toContain(STEP_TOKEN);
-    expect(readFileSync(codexLogPath(runId), "utf8")).toBe(`${STEP_TOKEN} gone`);
+    expect(readFileSync(argvSeen, "utf8")).toContain(`mcp_servers.pipeline.bearer_token_env_var="PIPELINE_MCP_TOKEN"`);
+    expect(readFileSync(argvSeen, "utf8")).not.toContain(STEP_TOKEN);
+    expect(readFileSync(seen, "utf8")).toBe(`${STEP_TOKEN} gone`);
     expect(existsSync(envFile)).toBe(false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}, 30_000);

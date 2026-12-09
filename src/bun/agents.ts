@@ -40,12 +40,12 @@ import { CLAUDE_API_ERROR_STATUS_PREFIX, CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } 
 import { encodeProjectPath, jsonlPathFor } from "./claude-session-path.ts";
 import { toClaudeModeString } from "./claude-modes.ts";
 import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
-import { spawnCodexViaTmux } from "./codex-tmux.ts";
+import { spawnCodexOnHost } from "./codex-exec.ts";
 import { createCursorMapCtx, flushCursorThinking, mapCursorEvent } from "./cursor-tmux.ts";
 import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorViaAcp, spawnFakeCursorAsk } from "./cursor-acp.ts";
-import { dataDir, subagents as subagentsDb, tasks } from "./db-async.ts";
+import { dataDir, queuedInputs, subagents as subagentsDb, tasks } from "./db-async.ts";
 import { FX_STEER_DROPPED_STATUS, fxRefusedStatusLine, fxSpeedNotOfferedLine, mapFxUpdate, spawnFxViaAcp, type FxLaunchOptions, type FxMode, type FxUpdateCtx } from "./fx-acp.ts";
-import { spawnGeminiViaTmux } from "./gemini-tmux.ts";
+import { spawnGeminiOnHost } from "./gemini-exec.ts";
 import {
   FAKE_ANTIGRAVITY_PERMISSION_PROMPT_MARKER,
   spawnAntigravityViaAcp,
@@ -60,7 +60,6 @@ import {
 } from "../shared/antigravity-gate.ts";
 import {
   createOpencodeLineProcessor,
-  spawnOpencodeViaTmux,
   type OpencodeLaunchOptions,
   type OpencodeSubagentNotice,
 } from "./opencode-tmux.ts";
@@ -69,7 +68,10 @@ import { attachOpencodeServerLinger, attachOpencodeServerTurn, spawnOpencodeServ
 import { copilotHome } from "./copilot-home.ts";
 import { claudeConfigDirFor, claudeConfigDirOverrideFor, claudeRootFor, ROOT_ENV_KEYS } from "./harness-config-root.ts";
 import { fakeCopilotScript, playFakeCopilotTurn } from "./copilot-fake.ts";
-import { copilotUsagePath, spawnCopilotViaTmux, type CopilotSubagentSink } from "./copilot-tmux.ts";
+import { copilotUsagePath, type CopilotSubagentSink } from "./copilot-tmux.ts";
+import { spawnCopilotOnHost } from "./copilot-exec.ts";
+import { spawnOpencodeOnHost } from "./opencode-run.ts";
+import { deliveredHook, hostIdHook, launchWhenFree, superviseOneshot, type OneshotHandle } from "./oneshot-turn.ts";
 import { answerFxPermission, registerFxPermission, type AskQuestion } from "./interactions.ts";
 import { gitWritableRoots } from "./worktree.ts";
 import { antigravityFallbackBin } from "./antigravity-bin.ts";
@@ -94,7 +96,7 @@ export interface AgentCommand {
    * Set only by the opencode branch of `buildCommand`, and only when the turn
    * resumes a session (`opts.resumeSessionId`): the same argv without
    * `-s <id>`, plus `--title=<t>` when a title was given. `spawnAgent` forwards
-   * it to `spawnOpencodeViaTmux` as `OpencodeLaunchOptions.freshArgv`, which
+   * it to `spawnOpencodeOnHost` as `OpencodeHostLaunchOptions.freshArgv`, which
    * relaunches with it once when a v1 resume fails with "Session not found"
    * before any line carried a session id (D-9, spike A5). Undefined for every
    * other kind.
@@ -111,7 +113,7 @@ export interface AgentCommand {
    * variables (`GH_TOKEN` / `GITHUB_TOKEN`) the launch shell must drop when
    * the pane's real env holds a `ghp_` classic token — Copilot CLI rejects
    * those — minus any the harness env map sets itself. Forwarded to
-   * `spawnCopilotViaTmux` as `stripClassicTokens`.
+   * `spawnCopilotOnHost` as `stripClassicTokens`.
    */
   stripClassicTokens?: string[];
   /**
@@ -4769,26 +4771,73 @@ async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand;
   });
 }
 
+function isFakeOneshotDriver(kind: AgentKind): boolean {
+  switch (kind) {
+    case "codex": return process.env.AGETOR_CODEX_DRIVER === "fake";
+    case "gemini": return process.env.AGETOR_GEMINI_DRIVER === "fake";
+    case "copilot": return process.env.AGETOR_COPILOT_DRIVER === "fake";
+    case "opencode": return process.env.AGETOR_OPENCODE_DRIVER === "fake";
+    default: return false;
+  }
+}
+
 /**
- * Start a new agent run. For claude-code this launches (or resumes) the task's
- * agent host (`claude-sdk-driver.ts`); no terminal is involved. For codex this is
- * a fresh `Bun.spawn`.
+ * One turn of a one-shot kind on a host (Codex, Gemini, Copilot, OpenCode `run`): `start` makes one launch with the
+ * message's id and the hooks that save the host on the run and mark the message delivered once the agent has it (P20).
+ * A launch the registry refuses because the last turn's host is still leaving is tried again; a host that ends before it
+ * started its agent is started again once, with the same message (§3.3 row 6, `superviseOneshot`).
+ */
+async function spawnOneshotOnHost(
+  args: SpawnAgentArgs,
+  start: (hooks: { messageId: string; onLaunched: () => void; onHostId: (hostId: string) => void }) => Promise<OneshotHandle>,
+  o: { restartable?: boolean } = {},
+): Promise<LaunchedAgent> {
+  const { taskId, runId, harness, onChunk } = args;
+  // A turn that has no saved message (a successor an account switch starts) gets an id of its own for the host's log.
+  const messageId = args.messageId ?? crypto.randomUUID();
+  const saved = args.messageId !== undefined;
+  const hooks = { messageId, onLaunched: deliveredHook(saved ? messageId : null, runId), onHostId: hostIdHook(runId) };
+  const begin = (): Promise<OneshotHandle> => launchWhenFree(() => start(hooks));
+  const first = await begin();
+  return superviseOneshot({
+    kind: harness.kind,
+    dataDir,
+    taskId,
+    runId,
+    messageId: saved ? messageId : null,
+    first,
+    onChunk,
+    ...(saved && o.restartable !== false
+      ? {
+          restart: async (): Promise<OneshotHandle | null> => {
+            const sent = await queuedInputs.markSending(messageId, runId);
+            if (!sent || sent.attempts > 2) return null;
+            onChunk("status", "the agent host ended before it took the message — starting it again");
+            return await begin();
+          },
+        }
+      : {}),
+  });
+}
+
+/**
+ * Start a new agent run. Claude Code, Codex, Gemini, Copilot and OpenCode `run` start an agent host
+ * (`claude-sdk-driver.ts`, `codex-exec.ts`, `gemini-exec.ts`, `copilot-exec.ts`, `opencode-run.ts`); no terminal is
+ * involved. Cursor, fx and Antigravity are ACP children of the core.
  *
  * Returns a unified `SpawnedAgent` so the orchestrator's bookkeeping is the
- * same for both agents.
+ * same for every kind.
  *
- * Async: `spawnClaudeViaTmux`/`spawnCodexViaTmux`/`spawnGeminiViaTmux` are
- * `Bun.spawn`-backed tmux drivers (wave 1 of
- * docs/plans/fix-task-details-load-delay.md — no more `Bun.spawnSync` on the
- * warm-up path), so those dispatch branches await their driver spawn.
- * `spawnFxViaAcp` and `spawnCursorViaAcp` stay synchronous (neither uses
- * tmux — see fx-acp.ts and cursor-acp.ts) and the fake-driver branches stay
- * synchronous too (`makeFakeAgent` / `makeFakeCursorPlanAgent` /
+ * Async: the host launches await their start; `spawnFxViaAcp` and `spawnCursorViaAcp` stay synchronous
+ * and the fake-driver branches stay synchronous too (`makeFakeAgent` / `makeFakeCursorPlanAgent` /
  * `spawnFakeCursorAsk`); both are still valid returns from this `async`
  * function, just resolved immediately.
  */
 export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
   const { taskId, runId, harness, prompt, cwd, onChunk, onSessionId, opts = {} } = args;
+
+  // A fake one-shot driver reads its message at once: no host takes it, so nothing else would mark it delivered.
+  if (args.messageId !== undefined && isFakeOneshotDriver(harness.kind)) deliveredHook(args.messageId, runId)();
 
   if (harness.kind === "claude-code") {
     if (process.env.AGETOR_CLAUDE_DRIVER === "fake") {
@@ -4912,14 +4961,18 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       sessionId: opts.resumeSessionId ? null : sessionId,
     });
     onSessionId?.(sessionId);
-    return await spawnGeminiViaTmux({
+    return await spawnOneshotOnHost(args, (h) => spawnGeminiOnHost({
+      dataDir,
       taskId,
       runId,
       argv: built.cmd,
       env: built.env ?? {},
       cwd,
       onChunk,
-    });
+      onSessionId,
+      onLaunched: h.onLaunched,
+      onHostId: h.onHostId,
+    }));
   }
 
   if (harness.kind === "antigravity") {
@@ -4980,13 +5033,15 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
         sink: args.copilotSubagents,
       });
     }
-    return await spawnCopilotViaTmux({
+    return await spawnOneshotOnHost(args, (h) => spawnCopilotOnHost({
+      dataDir,
       taskId,
       runId,
       argv: built.cmd,
       env: built.env ?? {},
       cwd,
       promptText: prompt,
+      messageId: h.messageId,
       onChunk,
       sessionId,
       copilotHome: home,
@@ -4995,7 +5050,9 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       stripClassicTokens: built.stripClassicTokens ?? [],
       onSubagent: args.copilotSubagents,
       onSessionId,
-    });
+      onLaunched: h.onLaunched,
+      onHostId: h.onHostId,
+    }));
   }
 
   if (harness.kind === "fx") {
@@ -5059,7 +5116,8 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       });
     }
     const built = buildCommand(harness, prompt, opts);
-    return await spawnOpencodeViaTmux({
+    return await spawnOneshotOnHost(args, (h) => spawnOpencodeOnHost({
+      dataDir,
       taskId,
       runId,
       argv: built.cmd,
@@ -5067,11 +5125,14 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       env: built.env ?? {},
       cwd,
       promptText: prompt,
+      messageId: h.messageId,
       major,
       onChunk,
       onSessionId,
+      onLaunched: h.onLaunched,
+      onHostId: h.onHostId,
       ...hooks,
-    });
+    }));
   }
 
   if (harness.kind === "codex") {
@@ -5107,17 +5168,24 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
     // for this wiring (async — it awaits `gitWritableRoots`, which now shells
     // out via `Bun.spawn`).
     const built = await buildCodexCommand(harness, prompt, opts, cwd);
-    return await spawnCodexViaTmux({
+    const envFile = opts.pipelineMcp?.envFile;
+    // The step token's file is read and deleted by the first launch: a second launch of this turn (the host ended before
+    // the agent started) is the orchestrator's, which makes the file again.
+    return await spawnOneshotOnHost(args, (h) => spawnCodexOnHost({
+      dataDir,
       taskId,
       runId,
       argv: built.cmd,
       env: built.env ?? {},
       cwd,
       promptText: prompt,
+      messageId: h.messageId,
       onChunk,
       onSessionId,
-      ...(opts.pipelineMcp?.envFile ? { envFile: opts.pipelineMcp.envFile } : {}),
-    });
+      onLaunched: h.onLaunched,
+      onHostId: h.onHostId,
+      ...(envFile ? { envFile } : {}),
+    }), { restartable: envFile === undefined });
   }
 
   // Exhaustive: a new AgentKind must get its own dispatch branch above
