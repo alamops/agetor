@@ -36,9 +36,7 @@ import {
   releaseBootLimitSettlements,
   rearmFxAutoResumes,
   sweepArchivedTeardowns,
-  reapIdleSessions,
   stopFxAutoResumeTimers,
-  stopPostTurnHibernateTimers,
   subscribeGlobal,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
@@ -60,7 +58,7 @@ import { closeTmuxControlClient, terminateTmuxControlClientSync } from "./tmux-c
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { coreSpawn } from "./core-spawn.ts";
-import { SESSION_REAP_SWEEP_MS, USAGE_POLL_SWEEP_MS, FONT_SIZE_DEFAULT, FONT_SIZE_BASE_PX } from "../shared/types.ts";
+import { USAGE_POLL_SWEEP_MS, FONT_SIZE_DEFAULT, FONT_SIZE_BASE_PX } from "../shared/types.ts";
 import { pollAllUsage } from "./usage/poller.ts";
 import { resolveThemePreference, resolveFontSizePreference, buildWindowHash } from "./window-url.ts";
 import {
@@ -532,25 +530,6 @@ try {
 // only enqueues jobs onto that queue, keyed to this instance's own task ids.
 await sweepArchivedTeardowns();
 
-// Idle-session reaper (docs/plans/reduce-cpu-and-memory.md §3.1, T4): kills
-// claude REPL tmux sessions that have sat idle (no turn in flight, nothing
-// pending, no activity) for IDLE_SESSION_REAP_MS, reclaiming their ~300–500MB
-// "node" process and per-session timers. A 30s delay before the first sweep
-// lets `reconcileOrphans` above finish reattaching live sessions first, so a
-// task that's mid-reattach isn't mistaken for idle. Errors are swallowed —
-// this is best-effort background hygiene, never something that should crash
-// the app.
-setTimeout(() => {
-  reapIdleSessions().catch((err) => {
-    console.error("[agetor] idle-session reap (post-boot) failed:", err);
-  });
-}, 30_000);
-setInterval(() => {
-  reapIdleSessions().catch((err) => {
-    console.error("[agetor] idle-session reap (interval) failed:", err);
-  });
-}, SESSION_REAP_SWEEP_MS);
-
 // Per-harness usage poller (docs/plans/harness-usage-tracker.md §7): fetches
 // quota/usage snapshots for every enabled harness on a background cadence, so
 // the topbar meters stay fresh without the webview driving the fetches. A
@@ -898,7 +877,6 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
 process.on("exit", stopFxAutoResumeTimers);
 // A direct `fx acp` child dies with the core (an fx on an agent host is not touched).
 process.on("exit", reapLiveFxProcs);
-process.on("exit", stopPostTurnHibernateTimers);
 // Same for the harness-stack all-exhausted retry timers: the persisted
 // schedules stay, and the next boot re-arms them.
 process.on("exit", () => {

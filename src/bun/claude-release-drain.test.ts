@@ -162,47 +162,6 @@ async function cleanup(f: HeldFixture): Promise<void> {
   __forTest.uninstallSession(f.taskId);
 }
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("RC1: a task-notification line already on disk is adopted by the release drain — the card stays running and the pre-continuation run is not settled", async () => {
-  const f = await heldTask();
-  const { runs, tasks, subagents } = await import("./db.ts");
-  const { settleSubagentById } = await import("./claude-subagents.ts");
-  const { subscribeGlobal } = await import("./orchestrator.ts");
-
-  const events: GlobalEvent[] = [];
-  const unsubscribe = subscribeGlobal((e) => {
-    if ("taskId" in e && e.taskId === f.taskId) events.push(e);
-  });
-  try {
-    // The notification line is on disk, but the tailer has not read it yet.
-    appendFileSync(f.jsonlPath, taskNotificationLine("agent-rc1", "uuid-notif-rc1"));
-    expect(f.state.offset).toBe(0);
-    expect(tasks.get(f.taskId)?.runId).toBe(f.runId);
-
-    // The subagent watcher wins the race: it settles the last running
-    // subagent, which reaches `maybeReleaseHeldTask` via the settle hook.
-    expect(await settleSubagentById(f.subagentId, "completed", "receipt")).toBe(true);
-    expect(subagents.hasRunning(f.taskId)).toBe(false);
-
-    // The drain dispatched the line first: the continuation is adopted and is
-    // the task's current run, `running`.
-    const task = tasks.get(f.taskId)!;
-    expect(task.runId).not.toBe(f.runId);
-    const continuation = runs.get(task.runId!)!;
-    expect(continuation.origin).toBe("continuation");
-    expect(continuation.status).toBe("running");
-    expect(task.column).toBe("running");
-
-    // Nothing released the card, and nothing settled the old run for anyone
-    // listening (no `review` column move, no run-status).
-    expect(events.filter((e) => e.kind === "column" && e.column === "review")).toEqual([]);
-    expect(events.filter((e) => e.kind === "run-status")).toEqual([]);
-    expect(runs.get(f.runId)?.status).toBe("succeeded");
-  } finally {
-    unsubscribe();
-    await cleanup(f);
-  }
-});
-
 test.skipIf(AGETOR_WINDOWS_SKIP)("RC1 negative: with no notification line on disk the release still goes to review, exactly as before", async () => {
   const f = await heldTask();
   const { tasks, subagents } = await import("./db.ts");

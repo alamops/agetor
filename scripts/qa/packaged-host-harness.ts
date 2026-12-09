@@ -216,7 +216,6 @@ export function agentEnv(ws: Workspace, opts: { codex: boolean; notifier: boolea
   const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
   env[pathKey] = `${path.dirname(process.execPath)}${path.delimiter}${env[pathKey] ?? ""}`; // the stubs run with `bun`
   Object.assign(env, {
-    AGETOR_CLAUDE_DRIVER: "sdk",
     AGETOR_CLAUDE_BIN: ws.claudeBin,
     AGETOR_CLAUDE_ARGS: "",
     CLAUDE_CONFIG_DIR: ws.claudeConfig,

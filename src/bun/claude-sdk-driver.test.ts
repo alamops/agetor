@@ -3,14 +3,14 @@
 // orchestrator and database. A core restart is simulated by disposing the driver's clients and calling the boot
 // path again against the same hosts folder and database.
 //
-// AGETOR_CLAUDE_DRIVER=sdk is the test-only switch (T60 removes it); the data folder is a temp one, never ~/.agetor.
+// Every Claude run is on a host (no switch); the data folder is a temp one, never ~/.agetor.
 
 const WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { CLAUDE_REJECT_MESSAGE } from "./claude-sdk-options.ts";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, existsSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, existsSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "csd-")));
@@ -30,7 +30,7 @@ process.env.CLAUDE_CONFIG_DIR = CONFIG;
 writeFileSync(path.join(CONFIG, ".claude.json"), "{}");
 process.env.CLAUDE_STUB_LOG = STUB_LOG;
 process.env.CLAUDE_STUB_STEP_MS = "60";
-process.env.AGETOR_CLAUDE_DRIVER = "sdk";
+delete process.env.AGETOR_CLAUDE_DRIVER; // every Claude run is on a host; only "fake" is a different driver
 process.env.AGETOR_CLAUDE_ARGS = "";
 process.env.AGETOR_HARNESS_AUTO_ENABLE = "0";
 process.env.AGETOR_API_PORT = "4467";
@@ -687,6 +687,26 @@ describe.skipIf(WINDOWS_SKIP)("§7.4: when a message waits", () => {
     await orchestrator.deleteTask(id);
   }, 60_000);
 
+  test("an idle-only send (a reminder) is refused busy while a question is open, and saves nothing; the same reminder goes once the task is idle", async () => {
+    const id = await newTask("idleonly", "ask me __stub_ask__", "ask");
+    const runId = await start(id);
+    await until(async () => interactions.activeAskQuestionsForTask(id).length === 1, 15_000, "the question card");
+    const before = (await messagesOf(id)).length;
+    const refused = await orchestrator.sendInput(runId, "idle-only reminder", { onlyIfIdle: true });
+    expect(refused.delivered).toBe(false);
+    if (!refused.delivered) expect(refused.busy).toBe(true);
+    expect((await messagesOf(id)).length).toBe(before); // nothing queued for a refused reminder
+    expect((await trayTexts(id)).length).toBe(0);
+    const card = interactions.activeAskQuestionsForTask(id)[0]!;
+    expect((await post(`/ask-questions/${card.id}/answer`, { answers: card.questions.map((q) => ({ selected: [q.options[0]!.label] })) })).status).toBe(200);
+    await waitColumn(id, "review");
+    // idle now: the same reminder goes
+    const sent = await orchestrator.sendInput(runId, "idle-only reminder", { onlyIfIdle: true });
+    expect(sent.delivered).toBe(true);
+    await waitColumn(id, "review");
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+
   test("messages go in queue order: an earlier waiting message is sent before the new one", async () => {
     const id = await newTask("order", "work __stub_sleep_1500__");
     const runId = await start(id);
@@ -890,36 +910,6 @@ describe.skipIf(WINDOWS_SKIP)("boot: the second pass, a limit found by the repla
 });
 
 describe.skipIf(WINDOWS_SKIP)("the switch, delete and archive", () => {
-  test("S8: the switch refuses the real ~/.agetor by any name", async () => {
-    const real = path.join(userInfo().homedir, ".agetor");
-    const tmp = realpathSync(mkdtempSync(path.join(ROOT, "guard-")));
-    expect(driver.sdkDriverEnabled(tmp)).toBe(true);
-    expect(driver.sdkDriverEnabled(path.join(tmp, "missing"))).toBe(false); // unresolvable: refused
-    if (!existsSync(real)) return; // the user's folder does not exist here: nothing to alias
-    const link = path.join(tmp, "link");
-    symlinkSync(real, link);
-    expect(driver.sdkDriverEnabled(real)).toBe(false);
-    expect(driver.sdkDriverEnabled(`${real}/`)).toBe(false);
-    expect(driver.sdkDriverEnabled(path.join(real, "sub", ".."))).toBe(false);
-    expect(driver.sdkDriverEnabled(link)).toBe(false);
-    expect(driver.sdkDriverEnabled(path.relative(process.cwd(), real))).toBe(false);
-    if (process.platform === "darwin") expect(driver.sdkDriverEnabled(path.join(userInfo().homedir, ".AGETOR"))).toBe(false);
-    const home = process.env.HOME;
-    process.env.HOME = tmp; // an overridden $HOME does not move the guard
-    try {
-      expect(driver.sdkDriverEnabled(real)).toBe(false);
-    } finally {
-      process.env.HOME = home;
-    }
-    const was = process.env.AGETOR_CLAUDE_DRIVER;
-    process.env.AGETOR_CLAUDE_DRIVER = "tmux";
-    try {
-      expect(driver.sdkDriverEnabled(tmp)).toBe(false);
-    } finally {
-      process.env.AGETOR_CLAUDE_DRIVER = was;
-    }
-  });
-
   test("S9: an unreachable host is not waited for, and the cleanup loops of one host are one", async () => {
     const id = await newTask("s9", "hang here __stub_hang__");
     const runId = await start(id);
@@ -1585,17 +1575,23 @@ describe.skipIf(WINDOWS_SKIP)("T42 review 8: after a replay the cards come befor
     const runId = await start(id);
     await until(async () => interactions.activeAskQuestionsForTask(id).length === 1, 15_000, "the question card");
     const hostId = await hostIdOf(runId);
-    await restartCore({ release: false });
-    const session = driver.__sdkSessionForTest(id)!;
+    // Boot now waits for the replays (§3.3), so the spy goes on the session class before the restart: a session of the
+    // restarted core reads the gate the first time it lets waiting messages go.
+    const proto = Object.getPrototypeOf(driver.__sdkSessionForTest(id)!) as { kick: () => void };
+    const realKick = proto.kick;
     const gateAtKick: string[] = [];
-    const kick = (session as unknown as { kick: () => void }).kick.bind(session);
-    (session as unknown as { kick: () => void }).kick = () => {
-      gateAtKick.push(driver.sdkSendGate(id));
-      kick();
+    proto.kick = function (this: { taskId: string }) {
+      if (this.taskId === id) gateAtKick.push(driver.sdkSendGate(id));
+      realKick.call(this);
     };
-    orchestrator.releaseBootLimitSettlements();
-    await until(async () => interactions.activeAskQuestionsForTask(id).length === 1, 20_000, "the card again");
-    await until(async () => gateAtKick.length > 0, 10_000, "the first drain after the replay");
+    try {
+      await restartCore({ release: false });
+      orchestrator.releaseBootLimitSettlements();
+      await until(async () => interactions.activeAskQuestionsForTask(id).length === 1, 20_000, "the card again");
+      await until(async () => gateAtKick.length > 0, 10_000, "the first drain after the replay");
+    } finally {
+      proto.kick = realKick;
+    }
     expect(gateAtKick[0]).toBe("card");
     expect(hostId.length).toBeGreaterThan(0);
     const card = interactions.activeAskQuestionsForTask(id)[0]!;
@@ -1849,4 +1845,297 @@ describe.skipIf(WINDOWS_SKIP)("T42 review 12: the host's answer to a stop of one
     expect(calls[1]! - calls[0]!).toBeGreaterThanOrEqual(240);
     expect(calls[2]! - calls[1]!).toBeGreaterThanOrEqual(490);
   });
+});
+
+/* ────────────────────────────────────────────────────────────────────────── *
+ * T60a: the runs an earlier, tmux-based build left behind (§3.3 row 9, §7.5). The follower itself (`legacy-tmux/`, T54) is
+ * tested with a fake process table; here its seam in the orchestrator is stood in for (`setLegacyForTest`), so the tests
+ * pin what the orchestrator does with each answer: the boot's hand-over, the queue behind a session still working, and
+ * the held-task rule for a task that was never on a host.
+ * ────────────────────────────────────────────────────────────────────────── */
+describe.skipIf(WINDOWS_SKIP)("T60a: runs an earlier build started in a terminal session", () => {
+  type LegacyAnswer = Awaited<ReturnType<Parameters<typeof orchestrator.__testing.setLegacyForTest>[0]["follow"] & ((...a: never[]) => unknown)>>;
+  const taskIds: string[] = [];
+  afterAll(async () => {
+    const { db } = await import("./db.ts");
+    for (const id of taskIds) db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
+  });
+
+  /** A task an earlier build left `running`, its run `running` in a terminal session and with no host id. */
+  async function seedOldRun(opts: { agent?: string; sessionId?: string | null } = {}): Promise<{ taskId: string; runId: string; cwd: string }> {
+    const { tasks: syncTasks, runs: syncRuns } = await import("./db.ts");
+    const taskId = crypto.randomUUID();
+    const runId = crypto.randomUUID();
+    const cwd = workdir("legacy");
+    const now = Date.now();
+    taskIds.push(taskId);
+    syncTasks.insert({
+      id: taskId, title: "old", prompt: "p", column: "running", agent: opts.agent ?? "claude-code", workdir: cwd, isolation: "none", taskType: "task",
+      branch: null, branchSource: "created", worktreePath: null, baseRef: null, prUrl: null, mode: null, model: null, effort: null,
+      speed: "off", maxMode: false, opencodeServer: "shared", references: [], backlog: [], plans: [], draft: null, runId, hasOpenableRun: false,
+      pendingInteractionCount: 0, openTerminalCount: 0, archivedAt: null, createdAt: now, updatedAt: now,
+    });
+    syncRuns.insert({
+      id: runId, taskId, agent: opts.agent ?? "claude-code", status: "running", startedAt: now, endedAt: null, exitCode: null,
+      tmuxSession: "agetor-old-session", claudeSessionId: opts.sessionId === undefined ? crypto.randomUUID() : opts.sessionId,
+      codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
+    });
+    return { taskId, runId, cwd };
+  }
+
+  test("boot row 9: a Claude run in an old terminal session is handed to the follower, stays running, and settles with the old process", async () => {
+    const old = await seedOldRun();
+    let seen: { runId?: string; taskId?: string; kind?: string; cwd?: string; claudeSessionId?: string | null } = {};
+    let finish!: (code: number) => void;
+    const done = new Promise<number>((res) => { finish = res; });
+    const restore = orchestrator.__testing.setLegacyForTest({
+      follow: (async (run: typeof seen) => {
+        seen = run;
+        return { kind: "follow", note: "Started before the update.", agent: { kill: () => {}, writeInput: () => false, done } } as LegacyAnswer;
+      }) as never,
+    });
+    try {
+      await orchestrator.reconcileOrphans();
+      expect(seen).toMatchObject({ runId: old.runId, taskId: old.taskId, kind: "claude-code", cwd: old.cwd });
+      expect(seen.claudeSessionId).toBeTruthy();
+      // followed, not orphaned: nothing launched a host for it, and the run is still `running`
+      expect((await runs.get(old.runId))?.status).toBe("running");
+      expect(await columnOf(old.taskId)).toBe("running");
+      expect((await runs.get(old.runId) as { hostId?: string | null }).hostId ?? null).toBeNull();
+      expect(driver.hasSdkSession(old.taskId)).toBe(false);
+      expect((await eventsOf(old.taskId, "status")).some((s) => s.includes("following a session an earlier version of Agetor started"))).toBe(true);
+      // the old process ends: the run settles through the ordinary done handler
+      finish(0);
+      await until(async () => (await runs.get(old.runId))?.status !== "running", 10_000, "the followed run to settle");
+      expect((await runs.get(old.runId))?.status).toBe("succeeded");
+    } finally {
+      restore();
+    }
+  }, 60_000);
+
+  test("boot row 9: a run the follower cannot follow is orphaned with the reason it gives, and the task goes back to ready", async () => {
+    const old = await seedOldRun({ sessionId: null });
+    const restore = orchestrator.__testing.setLegacyForTest({ follow: (async () => ({ kind: "orphan", reason: "no-transcript" })) as never });
+    try {
+      await orchestrator.reconcileOrphans();
+      expect((await runs.get(old.runId))?.status).toBe("orphaned");
+      expect(await columnOf(old.taskId)).toBe("ready");
+      expect((await eventsOf(old.taskId, "status")).some((s) => s === "orphaned — the session started by an earlier version has no transcript Agetor can follow")).toBe(true);
+    } finally {
+      restore();
+    }
+  }, 60_000);
+
+  test("boot row 9 belongs to the kinds the table names: a Codex run in a terminal session is not handed to the follower (its own reattach stays until T60b)", async () => {
+    const old = await seedOldRun({ agent: "codex", sessionId: null });
+    let asked = 0;
+    const restore = orchestrator.__testing.setLegacyForTest({ follow: (async () => { asked += 1; return { kind: "orphan", reason: "gone-no-end" }; }) as never });
+    try {
+      await orchestrator.reconcileOrphans();
+      expect(asked).toBe(0);
+      expect((await runs.get(old.runId))?.status).not.toBe("running");
+    } finally {
+      restore();
+    }
+  }, 60_000);
+
+  test("a message for a task whose old session still works is saved with its raw text and waits; an idle-only send is refused; it goes through a host when the old session is gone", async () => {
+    const id = await newTask("legacy-queue", "first turn");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    const task = (await tasks.get(id))!;
+    writeFileSync(path.join(task.workdir, "notes.txt"), "n");
+    let release!: () => void;
+    const gone = new Promise<void>((res) => { release = res; });
+    let busy = true;
+    const restore = orchestrator.__testing.setLegacyForTest({ busy: () => busy, whenGone: () => gone });
+    try {
+      const runsBefore = (await runs.listForTask(id)).length;
+      const launchesBefore = stubLaunches().length;
+      const idleOnly = await orchestrator.sendInput(runId, "idle only", { onlyIfIdle: true });
+      expect(idleOnly).toMatchObject({ delivered: false, busy: true });
+      expect((await messagesOf(id)).filter((m) => m.state === "queued")).toEqual([]);
+
+      const raw = "read @notes.txt then continue with legacy-queue-marker";
+      const sent = await orchestrator.sendInput(runId, raw);
+      expect(sent).toMatchObject({ delivered: true, pending: true });
+      const waiting = (await messagesOf(id)).filter((m) => m.state === "queued");
+      expect(waiting.map((m) => m.raw)).toEqual([raw]); // the form the user typed, not the expanded path
+      await Bun.sleep(300);
+      expect((await runs.listForTask(id)).length).toBe(runsBefore);
+      expect(stubLaunches().length).toBe(launchesBefore);
+
+      busy = false;
+      release();
+      await until(async () => (await messagesOf(id)).some((m) => m.id === waiting[0]!.id && (m.state === "delivered" || m.state === "sending")), 20_000, "the waiting message to go through a host");
+      await until(async () => stubTexts().includes("legacy-queue-marker"), 20_000, "the host to receive the message");
+      expect(stubTexts()).toContain(path.join(task.workdir, "notes.txt")); // the host got the expanded form
+      await waitColumn(id, "review");
+    } finally {
+      busy = false;
+      release();
+      restore();
+    }
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+
+  test("a run the follower still follows carries its note on GET /tasks/:id/runs; a run it does not follow carries none", async () => {
+    const legacy = await import("./legacy-tmux/index.ts");
+    const { FakeProcs } = await import("./legacy-tmux/test-table.ts");
+    const { jsonlPathFor } = await import("./claude-session-path.ts");
+    const old = await seedOldRun();
+    const sessionId = (await runs.get(old.runId))!.claudeSessionId!;
+    const file = jsonlPathFor(old.cwd, sessionId, CONFIG);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const stamp = new Date().toISOString();
+    writeFileSync(file, [
+      { type: "user", uuid: "u1", timestamp: stamp, message: { role: "user", content: "go" } },
+      { type: "assistant", uuid: "a1", timestamp: stamp, message: { id: "m1", role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text: "working" }] } },
+    ].map((l) => JSON.stringify(l) + "\n").join(""));
+    const procs = new FakeProcs();
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    procs.add(200, 100, `claude --session-id ${sessionId}`);
+    const followed = await legacy.followLegacyRun(
+      { runId: old.runId, taskId: old.taskId, kind: "claude-code", harnessId: "claude-code", cwd: old.cwd, mode: null, onChunk: () => {}, seenLineUuids: new Set<string>(), claudeSessionId: sessionId, configDir: CONFIG },
+      { process: procs.deps(), dataDirPath: DATA, hasRunningSubagents: async () => false, taskIdsForSession: async () => [], runLineUuids: async () => new Set(), transcriptsOf: async () => [file] },
+    );
+    expect(followed.kind).toBe("follow");
+    try {
+      const res = await authedFetch("GET", `/tasks/${old.taskId}/runs`);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as Array<{ id: string; legacyNote?: string }>;
+      expect(body.find((r) => r.id === old.runId)?.legacyNote).toBe("Started before the update. If it looks stuck, press Stop; your next message continues it.");
+      // the note is never stored: the row itself has no such column
+      expect(Object.keys((await runs.get(old.runId)) as object)).not.toContain("legacyNote");
+      // a run no follower holds has no note
+      const ours = await newTask("no-note", "p");
+      const ourRun = await start(ours);
+      await waitColumn(ours, "review");
+      const other = (await (await authedFetch("GET", `/tasks/${ours}/runs`)).json()) as Array<{ id: string; legacyNote?: string }>;
+      expect(other.find((r) => r.id === ourRun)).toBeDefined();
+      expect(other.every((r) => r.legacyNote === undefined)).toBe(true);
+      await orchestrator.deleteTask(ours);
+    } finally {
+      if (followed.kind === "follow") {
+        followed.agent.kill();
+        await followed.agent.done.catch(() => {});
+      }
+    }
+  }, 60_000);
+
+  test("the old build's idle sessions are swept once, after every run of the old build was handed to the follower", async () => {
+    const old = await seedOldRun();
+    const order: string[] = [];
+    const restore = orchestrator.__testing.setLegacyForTest({
+      follow: (async () => { order.push("follow"); return { kind: "orphan", reason: "gone-no-end" }; }) as never,
+      sweep: (async () => { order.push("sweep"); return { claude: { ended: [], kept: [] }, servers: { ended: [], kept: [] } }; }) as never,
+    });
+    try {
+      await orchestrator.reconcileOrphans();
+      expect(order.filter((o) => o === "sweep")).toEqual(["sweep"]);
+      expect(order.indexOf("follow")).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf("follow")).toBeLessThan(order.indexOf("sweep"));
+      expect((await runs.get(old.runId))?.status).toBe("orphaned");
+    } finally {
+      restore();
+    }
+  }, 60_000);
+
+  test("deleting a task ends the old process the follower holds for it, verified through the follower's own table", async () => {
+    const legacy = await import("./legacy-tmux/index.ts");
+    const { FakeProcs } = await import("./legacy-tmux/test-table.ts");
+    const { jsonlPathFor } = await import("./claude-session-path.ts");
+    const old = await seedOldRun();
+    const sessionId = (await runs.get(old.runId))!.claudeSessionId!;
+    const file = jsonlPathFor(old.cwd, sessionId, CONFIG);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const stamp = new Date().toISOString();
+    writeFileSync(file, [
+      { type: "user", uuid: "u1", timestamp: stamp, message: { role: "user", content: "go" } },
+      { type: "assistant", uuid: "a1", timestamp: stamp, message: { id: "m1", role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text: "working" }] } },
+    ].map((l) => JSON.stringify(l) + "\n").join(""));
+    const procs = new FakeProcs();
+    procs.add(100, 1, "tmux -L agetor-test new-session -d -s agetor-old1 sh -c claude");
+    procs.add(200, 100, `claude --session-id ${sessionId}`);
+    const followed = await legacy.followLegacyRun(
+      { runId: old.runId, taskId: old.taskId, kind: "claude-code", harnessId: "claude-code", cwd: old.cwd, mode: null, onChunk: () => {}, seenLineUuids: new Set<string>(), claudeSessionId: sessionId, configDir: CONFIG },
+      { process: procs.deps(), dataDirPath: DATA, hasRunningSubagents: async () => false, taskIdsForSession: async () => [], runLineUuids: async () => new Set(), transcriptsOf: async () => [file] },
+    );
+    expect(followed.kind).toBe("follow");
+    expect(procs.signalled(200)).toBe(false);
+    await orchestrator.deleteTask(old.taskId);
+    expect(procs.signalled(200)).toBe(true);
+    expect(legacy.legacyBusy(old.taskId)).toBe(false);
+    if (followed.kind === "follow") await followed.agent.done.catch(() => {});
+  }, 60_000);
+
+  test("what holds a card: a task that ran on a host is decided by its host alone (a transcript row left running holds nothing once the host's session is gone); a task that never ran on one by its rows", async () => {
+    const { subagents } = await import("./db.ts");
+    const id = await newTask("hold-semantics", "first turn");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    const now = Date.now();
+    const row = (taskId: string, rid: string | null) => ({ id: crypto.randomUUID(), taskId, runId: rid, parentKind: "subagent" as const, agentType: "Explore", description: "bg", spawnDepth: 1, sourcePath: "/tmp/a.jsonl", status: "running" as const, startedAt: now, endedAt: null });
+    subagents.insertIfAbsent(row(id, runId));
+    await tasks.update(id, { column: "running" }); // the column a held card is in
+    driver.__disposeSdkDriverForTest(); // this process holds no session of the task any more
+    expect(driver.hasSdkSession(id)).toBe(false);
+    expect(await orchestrator.backgroundAgentsHoldTask(id)).toBe(false);
+
+    // the same rows on a task that was never on a host hold it (the clocks of the transcript rules decide their end)
+    const { tasks: syncTasks, runs: syncRuns } = await import("./db.ts");
+    const taskId = crypto.randomUUID();
+    const rid = crypto.randomUUID();
+    taskIds.push(taskId);
+    syncTasks.insert({
+      id: taskId, title: "rows", prompt: "p", column: "running", agent: "claude-code", workdir: workdir("rows"), isolation: "none", taskType: "task",
+      branch: null, branchSource: "created", worktreePath: null, baseRef: null, prUrl: null, mode: null, model: null, effort: null,
+      speed: "off", maxMode: false, opencodeServer: "shared", references: [], backlog: [], plans: [], draft: null, runId: rid, hasOpenableRun: false,
+      pendingInteractionCount: 0, openTerminalCount: 0, archivedAt: null, createdAt: now, updatedAt: now,
+    });
+    syncRuns.insert({ id: rid, taskId, agent: "claude-code", status: "succeeded", startedAt: now, endedAt: now, exitCode: 0, tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null });
+    subagents.insertIfAbsent(row(taskId, rid));
+    expect(await orchestrator.backgroundAgentsHoldTask(taskId)).toBe(true);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("the held-task rule: a Claude task that never ran on a host keeps its rows only while the follower holds its old session; a host task never asks the follower, and a host not verified dead settles nothing", async () => {
+    const { tasks: syncTasks, runs: syncRuns, subagents } = await import("./db.ts");
+    const mk = async (hostId: string | null): Promise<{ taskId: string; subId: string }> => {
+      const taskId = crypto.randomUUID();
+      const runId = crypto.randomUUID();
+      const subId = crypto.randomUUID();
+      const now = Date.now();
+      taskIds.push(taskId);
+      syncTasks.insert({
+        id: taskId, title: "held", prompt: "p", column: "running", agent: "claude-code", workdir: workdir("held"), isolation: "none", taskType: "task",
+        branch: null, branchSource: "created", worktreePath: null, baseRef: null, prUrl: null, mode: null, model: null, effort: null,
+        speed: "off", maxMode: false, opencodeServer: "shared", references: [], backlog: [], plans: [], draft: null, runId, hasOpenableRun: false,
+        pendingInteractionCount: 0, openTerminalCount: 0, archivedAt: null, createdAt: now, updatedAt: now,
+      });
+      syncRuns.insert({
+        id: runId, taskId, agent: "claude-code", status: "succeeded", startedAt: now, endedAt: now, exitCode: 0, tmuxSession: null,
+        claudeSessionId: crypto.randomUUID(), codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null, hostId,
+      } as never);
+      subagents.insertIfAbsent({ id: subId, taskId, runId, parentKind: "subagent", agentType: "Explore", description: "bg", spawnDepth: 1, sourcePath: "/tmp/a.jsonl", status: "running", startedAt: now, endedAt: null });
+      return { taskId, subId };
+    };
+    const never = await mk(null);
+    const onHost = await mk(`h-gone-${crypto.randomUUID().slice(0, 8)}`);
+    const asked: string[] = [];
+    const restore = orchestrator.__testing.setLegacyForTest({ busy: (taskId: string) => { asked.push(taskId); return true; } });
+    try {
+      await orchestrator.reconcileOrphans();
+      // the host's own task is decided by its host, never by the follower; a host whose liveness cannot be told (no state
+      // file for it) holds nothing over: its rows are not settled and the card stays until the attach is retried
+      expect(asked).not.toContain(onHost.taskId);
+      expect(subagents.get(onHost.subId)?.status).toBe("running");
+      expect(await columnOf(onHost.taskId)).toBe("running");
+      // the old-session task: the follower said "still working", so its rows are not orphaned by this rule
+      expect(asked).toContain(never.taskId);
+      expect(subagents.get(never.subId)?.status).toBe("running");
+    } finally {
+      restore();
+    }
+  }, 60_000);
 });

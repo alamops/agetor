@@ -60,6 +60,13 @@ function fakeTmux(code: number, stderr = "", logPath?: string) {
   };
 }
 
+/** An earlier build's session that this core follows for every task: the only thing that keeps a Claude task's
+ *  background-agent rows alive across a restart (no terminal session is asked about any more). Returns the restore. */
+async function legacySessionFollowed(): Promise<() => void> {
+  const { __testing } = await import("./orchestrator.ts");
+  return __testing.setLegacyForTest({ busy: () => true });
+}
+
 /** A task row shaped like the "held by background agents" state: parked in
  *  `running` with a run id already set. Callers override `column`/`agent`/etc.
  *  as needed per case. */
@@ -409,11 +416,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("startTask honors cancel — exit handler recor
  * added.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: dead tmux session → subagent orphaned, task released to review", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: no host and no followed session → subagent orphaned, task released to review", async () => {
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
-  const restoreTmux = fakeTmux(1, "can't find session"); // has-session always fails → "gone"
+  const restoreTmux = fakeTmux(1, "can't find session"); // no terminal session is asked about: it must not matter
   try {
     const taskId = `task-held-dead-${randomUUID()}`;
     const runId = `run-held-dead-${randomUUID()}`;
@@ -562,7 +569,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: a non-claude task's stray
   expect(task?.column).toBe("review");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: null claudeSessionId with a live tmux session is released, not stranded", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: null claudeSessionId with a followed earlier session is released, not stranded", async () => {
   // No JSONL session id means there's no watch directory to derive, so a
   // live tmux session can't help re-arm a watcher — orchestrator.ts's
   // `if (!run?.claudeSessionId)` branch treats this exactly like a dead
@@ -573,7 +580,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: null claudeSessionId with
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
-  const restoreTmux = fakeTmux(0, "");
+  const restoreTmux = await legacySessionFollowed();
   try {
     const taskId = `task-held-nosession-${randomUUID()}`;
     const runId = `run-held-nosession-${randomUUID()}`;
@@ -606,7 +613,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: null claudeSessionId with
  * asserted unchanged in each case, not just the subagent row's status.
  * ────────────────────────────────────────────────────────────────────────── */
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task with a dead-session subagent row is orphaned; column is left alone", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task with no host and no followed session has its subagent row orphaned; column is left alone", async () => {
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans, subscribeGlobal } = await import("./orchestrator.ts");
 
@@ -645,7 +652,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task wit
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task with a live session + recoverable claudeSessionId re-arms the watcher instead of orphaning", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task with a followed earlier session + recoverable claudeSessionId re-arms the watcher instead of orphaning", async () => {
   // Distinguishing observable from the dead-session and no-claudeSessionId
   // cases (both of which orphan the row synchronously, inside
   // `reconcileOrphans()` itself): a recoverable live session takes the
@@ -655,7 +662,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task wit
   const { reconcileOrphans } = await import("./orchestrator.ts");
   const { detachWatcherFor } = await import("./claude-subagents.ts");
 
-  const restoreTmux = fakeTmux(0, ""); // has-session always succeeds → "alive"
+  const restoreTmux = await legacySessionFollowed();
   const taskId = `task-review-live-${randomUUID()}`;
   try {
     const runId = `run-review-live-${randomUUID()}`;
@@ -681,11 +688,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task wit
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task with a live session but no claudeSessionId is released, not stranded (mirrors the running-column case)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task with a followed session but no claudeSessionId is released, not stranded (mirrors the running-column case)", async () => {
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
-  const restoreTmux = fakeTmux(0, "");
+  const restoreTmux = await legacySessionFollowed();
   try {
     const taskId = `task-review-nosession-${randomUUID()}`;
     const runId = `run-review-nosession-${randomUUID()}`;
@@ -784,7 +791,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass: never issues a tmux kill — dead a
   runs.insert(succeededRun(liveRunId, liveTaskId));
   subagents.insertIfAbsent(subagentRow(liveSubId, liveTaskId, liveRunId));
 
-  restoreTmux = fakeTmux(0, "", logPath);
+  restoreTmux = await legacySessionFollowed();
   try {
     await reconcileOrphans();
   } finally {

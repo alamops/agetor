@@ -9,15 +9,15 @@
  * host's records drive control: when a turn ends, which message was read, a question or permission
  * request, a limit, the end of the agent.
  *
- * Only `AGETOR_CLAUDE_DRIVER=sdk` reaches this module, and only for a data folder that is not the real
- * `~/.agetor` (`sdkDriverEnabled`). T60 removes this switch.
+ * Every Claude Code run goes through this module: there is no switch and no terminal driver (T60). The one
+ * exception is `AGETOR_CLAUDE_DRIVER=fake` (tests and e2e), which `spawnAgent` answers in-process and which never
+ * reaches a host.
  *
  * The module imports no orchestrator code (the orchestrator imports it): what it needs from there comes
  * through `setSdkDriverHooks`.
  */
 
-import { existsSync, realpathSync } from "node:fs";
-import { userInfo } from "node:os";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { dataDir } from "./db-path.ts";
 import { queuedInputs, runs } from "./db-async.ts";
@@ -72,44 +72,6 @@ import {
 import { listAllForTask as listQueuedInputs, markDelivered, moveToTray, requeue, withTaskQueue } from "./queued-inputs.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
 import { CLAUDE_SIGN_IN_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX, type ClaudeSignInStatus } from "../shared/types.ts";
-
-// -- the test switch (T60 removes this switch) -----------------------------------------------------------------------
-
-/** The variable that sends Claude tasks through an agent host. T60 removes this switch. */
-export const SDK_DRIVER_ENV = "AGETOR_CLAUDE_DRIVER";
-
-/**
- * Whether Claude runs go through an agent host: `AGETOR_CLAUDE_DRIVER=sdk` and a data folder that is not the
- * real `~/.agetor`. The refusal is silent on purpose: a user who has the variable set in a shell keeps the
- * terminal driver for their real data. T60 removes this switch.
- */
-export function sdkDriverEnabled(dir: string = dataDir): boolean {
-  if (process.env[SDK_DRIVER_ENV] !== "sdk") return false;
-  // The user's real folder is where the account's database lives, whatever name reaches it: a symlink, a relative
-  // path, a trailing slash, `x/..`, a case variant on a case-insensitive disk. The home comes from the account
-  // database, not `$HOME` (which a test or a shell may set to anything). A folder that cannot be resolved is refused.
-  let home: string;
-  try {
-    home = userInfo().homedir;
-  } catch {
-    return false;
-  }
-  const real = canonicalFolder(path.join(home, ".agetor"), true);
-  const given = canonicalFolder(dir, false);
-  if (given === null || real === null) return false;
-  return given !== real;
-}
-
-function canonicalFolder(p: string, fallbackToResolved: boolean): string | null {
-  let out: string;
-  try {
-    out = realpathSync(path.resolve(p));
-  } catch {
-    if (!fallbackToResolved) return null;
-    out = path.resolve(p);
-  }
-  return process.platform === "darwin" || process.platform === "win32" ? out.toLowerCase() : out;
-}
 
 // -- hooks the orchestrator lends ------------------------------------------------------------------------------------
 

@@ -216,7 +216,6 @@ import {
   setLocalSettingChangedHandler,
   claudeBootsInFlight,
   claudeTmuxOpsInFlight,
-  CLAUDE_BOOT_TIMEOUT_MS,
 } from "./claude-tmux.ts";
 import { CLAUDE_API_ERROR_STATUS_PREFIX, CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } from "./claude-transcript.ts";
 import { type ContinuationHooks, type LocalSettingInfo } from "./agent-types.ts";
@@ -398,13 +397,13 @@ import {
   stopSdkBackgroundTask,
   stopSdkHeldWork,
   beginSdkAgent,
+  isSdkAgent,
   foldIntoSdkRun,
   hasSdkSession,
   holdSdkBegins,
   liveSdkSession,
   openSdkRunOf,
   releaseSdkBegins,
-  sdkDriverEnabled,
   sdkHostIdOfTask,
   sdkSendGate,
   sdkSessionOpen,
@@ -412,8 +411,17 @@ import {
   startRunOnLiveHost,
   stopSdkTask,
 } from "./claude-sdk-driver.ts";
+import {
+  dropLegacyTask,
+  followLegacyRun,
+  sweepLegacyTmux,
+  legacyBusy as realLegacyBusy,
+  whenLegacyGone as realWhenLegacyGone,
+  type LegacyFollow,
+} from "./legacy-tmux/index.ts";
 import { endHostLeftovers, findHostsOfTask, listHosts, readHostState, stopHost, cleanupHostFiles, hostLiveness } from "./host/registry.ts";
 import { hostPaths } from "./host/paths.ts";
+import type { HostMode } from "./host/protocol.ts";
 import { readTextNoFollow } from "./no-follow.ts";
 import { claimForRun, enqueueMessage, listForTask, moveToTray, removeQueued, requeue, startRunForMessage } from "./queued-inputs.ts";
 import type { RunStartWrite } from "./db-core/ops/orchestrator-ops.ts";
@@ -533,14 +541,6 @@ function queueChunkWork(handle: ActiveRun, what: string, work: () => Promise<voi
 async function settleChunkWork(handle: ActiveRun | undefined): Promise<void> {
   if (handle && handle.chunkWorkPending > 0) await handle.chunkWork;
 }
-
-// Guards `reapIdleSessions` against overlapping sweeps — the boot one-shot
-// and the recurring `setInterval` in index.ts could otherwise both be
-// in-flight if a sweep ever ran long (many candidate tasks, a slow tmux
-// probe). A simple boolean is enough: sweeps are infrequent (every
-// `SESSION_REAP_SWEEP_MS`) and idempotent, so skipping one entirely when
-// another is still running just means its candidates get picked up next tick.
-let reapInFlight = false;
 
 // Archive/delete teardown (tmux session kill, terminal teardown, worktree
 // detach/remove) is deferred onto a per-source-workdir FIFO queue so
@@ -918,7 +918,7 @@ setOpencodeSubagentSettleHook(maybeReleaseHeldTask);
 setParkedDiscoveryHandler(pullBackParkedTask);
 // A task on an agent host is held by the host's own task list: none of the watcher's quiet-period or ceiling clocks
 // (10, 30 or 60 minutes) may end a row for it (§7.8, P21).
-setSdkOwnedTaskPredicate((taskId) => sdkDriverEnabled() && sdkHoldOf(taskId) !== null);
+setSdkOwnedTaskPredicate((taskId) => sdkHoldOf(taskId) !== null);
 
 // Continuation-run adoption: claude-tmux calls this when a genuinely-new
 // content line arrives on a task's session with no turn in flight — the case
@@ -1390,17 +1390,32 @@ async function isTaskHeldByBackgroundAgents(task: Task): Promise<boolean> {
 
 /**
  * What an agent host says about a task's background work: `true` when it holds some (a task of its own `tasks` list
- * that is not ambient, or a wake-up Claude scheduled), `false` when it holds none, `undefined` when no host serves the
- * task in this process, so the transcript's subagent rows answer as they do for every other driver (P21: a host's own
- * list is the whole truth of its task, and no clock decides).
+ * that is not ambient, or a wake-up Claude scheduled), `false` when it holds none, `undefined` for a task that never ran
+ * on a host (a legacy terminal run a follower is finishing, the in-process fake driver, every harness that is not on a
+ * host yet), so the transcript's subagent rows answer as they do for those drivers (P21: a host's own list is the whole
+ * truth of its task, and no clock decides).
+ *
+ * A task whose runs were on a host answers definitely, session or none: without a session in this process nothing is
+ * running (its host ended or was ended), so a transcript row left `running` must not hold the card and bring the
+ * 10, 30 and 60-minute clocks back. The one exception is a host the boot could not attach yet (alive, or not verified
+ * dead): its work is still going, so the card stays held until the retry attaches it or finds it dead.
  */
 function hostHoldOf(taskId: string): boolean | undefined {
-  if (!sdkDriverEnabled()) return undefined;
   const hold = sdkHoldOf(taskId);
-  if (!hold) return undefined;
-  // The log of a host is still being replayed after a restart: until it is read to its end nothing is known to be over.
-  return hold.known ? hold.holding : true;
+  if (hold) {
+    // The log of a host is still being replayed after a restart: until it is read to its end nothing is known to be over.
+    return hold.known ? hold.holding : true;
+  }
+  if (heldHostRetries.has(taskId)) return true;
+  return hostBackedTasks.has(taskId) ? false : undefined;
 }
+
+/**
+ * Tasks a run of which was served by an agent host in this process: attached at boot, started, or found by the boot's
+ * held-task pass. Memory only and read synchronously, so the hold probe stays one database call per question; a task
+ * of an earlier build, a fake or another harness is not in it.
+ */
+const hostBackedTasks = new Set<string>();
 
 /** Exported for `pipeline-runner.ts` (M-R3): a step task whose turn
  *  succeeded but whose background subagents are still running has NOT
@@ -1473,8 +1488,7 @@ async function maybeReleaseHeldTask(taskId: string, optsIn: { stopped?: boolean 
   // event, a toast, an OS notification and the pipeline runner's column
   // listener for a task that is going away (or already frozen).
   if (deletingTaskIds.has(taskId)) return;
-  drainSessionJsonl(taskId);
-  if (sdkDriverEnabled()) drainSdkTranscript(taskId);
+  drainSdkTranscript(taskId);
   // A continuation the drain just adopted writes its run row and points
   // `task.runId` at it through the run's queue: wait for that write, so the
   // read below sees the new running run (and releases nothing), as it did when
@@ -1515,9 +1529,6 @@ async function maybeReleaseHeldTask(taskId: string, optsIn: { stopped?: boolean 
   // still running (an API error) is never held in `running`, yet its switch
   // waited for the same agents, and this edge is the only one left to apply it.
   settleWaitingScheduledSwitch(taskId);
-  // Once background agents have settled and no new turn took over, schedule
-  // post-turn hibernation so the idle Claude REPL + MCP tree isn't left resident.
-  if (hasSessionState(taskId)) schedulePostTurnHibernate(taskId);
 }
 
 /**
@@ -1540,7 +1551,7 @@ async function pullBackParkedTask(taskId: string): Promise<void> {
   if (!task || task.column !== "review" || task.runId == null) return;
   // A task on an agent host is pulled back by its host's task list alone: a transcript row that says running while the
   // host reports nothing is not work (P21).
-  const hostHold = sdkDriverEnabled() ? sdkHoldOf(taskId) : null;
+  const hostHold = sdkHoldOf(taskId);
   if (hostHold && (!hostHold.known || !hostHold.holding)) return;
   const runId = task.runId;
   // Re-checked in the write's transaction, so a user move or a new run since
@@ -1689,18 +1700,6 @@ wireInteractionBroadcast();
  *
  * Called once at boot from `src/bun/index.ts`.
  */
-/** How long after a claude run started its session JSONL may still be missing
- *  without that meaning the session is broken: claude writes the file when it
- *  takes the first prompt, a few seconds after the spawn — or, on a big
- *  project, as late as the spawner's own boot timeout. Sized past
- *  `CLAUDE_BOOT_TIMEOUT_MS` so a slow boot whose previous owner handed off
- *  mid-launch is never killed as "JSONL missing" while it is still healthy.
- *  It does not cover the spawner's busy-pane extension
- *  (`CLAUDE_BOOT_WORKING_MAX_MS`): `reconcileOrphans` holds the boot gate while
- *  it waits, so a session still inside slow startup hooks past this grace is
- *  orphaned on a restore. */
-export const CLAUDE_JSONL_APPEAR_GRACE_MS = CLAUDE_BOOT_TIMEOUT_MS + 5_000;
-
 export async function reconcileOrphans(): Promise<number> {
   // Sort newest-first so the at-most-one-reattach-per-task rule below keeps
   // the latest run row. If agetor crashed in the narrow window between
@@ -1712,7 +1711,7 @@ export async function reconcileOrphans(): Promise<number> {
   const stale = await op("orchestrator.runningRuns", []);
 
   const reattachedTaskIds = new Set<string>();
-  const orphaned: { id: string; task_id: string; prevColumn: ColumnId | null; kind: AgentKind | null }[] = [];
+  const orphaned: { id: string; task_id: string; prevColumn: ColumnId | null; kind: AgentKind | null; statusText?: string }[] = [];
   // Runs whose limit settlement had already persisted an automatic
   // `pendingSwap` before the crash: the swap is resumed by the boot swap
   // reconcile, so these are recorded `failed` (reason `harness-swap`) and the
@@ -1746,15 +1745,37 @@ export async function reconcileOrphans(): Promise<number> {
       swapInterrupted.push({ id: row.id, task_id: row.task_id });
       continue;
     }
-    // A run an agent host serves, or a Claude run of this switch that never got to name its host (T60 removes the
-    // switch): replayed from the host's log, or started again, or orphaned (§3.3 rows 2 and 4 to 8).
+    // Row 9 (§3.3): a run an earlier, tmux-based build started: no host id, a terminal session on the row. The old
+    // process is followed from its files and ended once it is done (`legacy-tmux/`); nothing here starts or asks tmux.
     const hostRow = hostRows.get(row.id);
-    if (kind === "claude-code" && (hostRow !== undefined || (sdkDriverEnabled() && row.tmux_session === null))) {
+    if (kind !== null && LEGACY_FOLLOWED_KINDS.has(kind) && hostRow === undefined && row.tmux_session !== null) {
+      const followed = task ? await followLegacyRunOf(row, task, kind, makeChunkHandler(row.id, row.task_id, kind, task.mode)) : null;
+      if (followed && followed.kind === "follow") {
+        // The reattach replay cannot re-emit an api-error status the earlier process already saved: seed the handle.
+        const priorApiError = await runs.hasPriorApiErrorStatus(row.id, CLAUDE_API_ERROR_STATUS_PREFIX);
+        registerActiveRun(row.id, row.task_id, task!, followed.agent as LaunchedAgent);
+        if (priorApiError) {
+          const handle = active.get(row.id);
+          if (handle) handle.apiError = true;
+        }
+        attachDoneHandler(row.id, row.task_id, followed.agent as SpawnedAgent);
+        reattachedTaskIds.add(row.task_id);
+        makeChunkHandler(row.id, row.task_id, kind, task!.mode)("status", "following a session an earlier version of Agetor started — it is ended when it is done");
+        continue;
+      }
+      orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind, ...(followed ? { statusText: LEGACY_ORPHAN_TEXT[followed.reason] } : {}) });
+      continue;
+    }
+    // Rows 2 and 4 to 8: a run an agent host serves, or one that never got to name its host (the core ended between the
+    // run's row and its host's id): replayed from the host's log, or started again, or orphaned. One boot function per
+    // kind that starts on a host.
+    const hostBoot = kind !== null ? HOST_BOOT[kind] : undefined;
+    if (hostBoot && (hostRow !== undefined || row.tmux_session === null)) {
       let handled = false;
       try {
         // A run that waited for the folder-trust card has no host yet: its flag is on the run's own row.
         const awaiting = hostRow !== undefined ? hostRow.awaitingTrust === true : ((await runs.get(row.id)) as { awaitingTrust?: boolean } | null)?.awaitingTrust === true;
-        handled = await bootSdkRun(row, hostRow?.hostId ?? null, awaiting, task, (r) => orphanSdkRun(r, prevColumn));
+        handled = await hostBoot(row, hostRow?.hostId ?? null, awaiting, task, (r) => orphanSdkRun(r, prevColumn));
       } catch (err) {
         console.warn(`[agetor] reconnecting run ${row.id} to its agent host failed:`, err);
       }
@@ -1825,8 +1846,7 @@ export async function reconcileOrphans(): Promise<number> {
     }
 
     const reattachKey =
-      kind === "claude-code" ? row.claude_session_id
-      : kind === "codex" ? row.codex_session_id
+      kind === "codex" ? row.codex_session_id
       : kind === "gemini" ? row.gemini_session_id
       : kind === "opencode" ? row.opencode_session_id
       : kind === "copilot" ? row.copilot_session_id
@@ -1843,7 +1863,7 @@ export async function reconcileOrphans(): Promise<number> {
     // `string` for everything below.
     let canTryReattach = false;
     if (
-      (kind === "claude-code" || kind === "codex" || kind === "gemini" || kind === "opencode" || kind === "copilot")
+      (kind === "codex" || kind === "gemini" || kind === "opencode" || kind === "copilot")
       && task !== null
       && row.tmux_session !== null
       && reattachKey !== null
@@ -1861,27 +1881,7 @@ export async function reconcileOrphans(): Promise<number> {
         const cwd = task.worktreePath ?? task.workdir;
         const harness = await resolveHarness(task.agent);
         const onChunk = makeChunkHandler(row.id, row.task_id, kind as AgentKind, task.mode);
-        const spawned = kind === "claude-code"
-          ? await reattachSession({
-              taskId: row.task_id,
-              cwd,
-              sessionId: row.claude_session_id as string,
-              // Reattach only TAILS the JSONL (no spawn, no pin), so it reads
-              // where the live claude actually writes: an env-map-HOME-only
-              // account writes under `<HOME>/.claude`, which the spawn-pin
-              // value (null there) would miss (CR1).
-              configDir: harness ? claudeConfigDirFor(harness) : null,
-              onChunk,
-              seenLineUuids: await runs.seenLineUuidsForTask(row.task_id),
-              mode: task.mode,
-              harnessFailover: await harnessFailoverEnabledFor(task),
-              // A session spawned moments before the previous owner exited (an
-              // app taking the port over from a live background core) may not
-              // have written its JSONL yet: wait for it rather than killing a
-              // healthy session as "JSONL missing".
-              jsonlWaitUntil: row.started_at + CLAUDE_JSONL_APPEAR_GRACE_MS,
-            })
-          : kind === "codex"
+        const spawned = kind === "codex"
           ? await reattachCodexSession({
               taskId: row.task_id,
               runId: row.id,
@@ -1963,10 +1963,13 @@ export async function reconcileOrphans(): Promise<number> {
     // below): a dead copilot run can never settle its tabs, and a row left
     // `running` would read as a live background agent forever, so the op
     // settles them too.
-    await op("orchestrator.orphanRuns", [
-      orphaned.map((row) => ({ id: row.id, task_id: row.task_id, copilot: row.kind === "copilot" })),
-      now,
-    ]);
+    // One write per status text (a run an earlier build left carries the reason its follower found).
+    const byText = new Map<string | undefined, typeof orphaned>();
+    for (const row of orphaned) byText.set(row.statusText, [...(byText.get(row.statusText) ?? []), row]);
+    for (const [statusText, rows] of byText) {
+      const orphanRows = rows.map((row) => ({ id: row.id, task_id: row.task_id, copilot: row.kind === "copilot" }));
+      await (statusText !== undefined ? op("orchestrator.orphanRuns", [orphanRows, now, statusText]) : op("orchestrator.orphanRuns", [orphanRows, now]));
+    }
     for (const row of orphaned) {
       await emitGlobal({
         kind: "run-status",
@@ -1983,10 +1986,13 @@ export async function reconcileOrphans(): Promise<number> {
 
   // §3.3 second pass: the host files no running run claimed.
   try {
-    if (sdkDriverEnabled() || hostRows.size > 0) await reconcileSdkHostFiles(claimedHosts);
+    await reconcileSdkHostFiles(claimedHosts);
   } finally {
     releaseSdkBegins(); // the replays start now, every run registered
   }
+  // Every row of an earlier build has been handed over: the idle sessions of that build no run follows are ended, then
+  // its tmux server when only the control client is left in it (§7.5). Never starts tmux; never throws.
+  await legacy.sweep().catch((err: unknown) => console.warn("[agetor] sweeping the sessions of an earlier version failed:", err));
 
   // Deliberately NO straggler sweep here. Sessions live on the shared default
   // tmux socket, so enumerating + killing every un-reattached `agetor-*`
@@ -2089,7 +2095,8 @@ export async function reconcileOrphans(): Promise<number> {
     }
     // A task on an agent host: the host's own task list decides, and its log is replayed in a pass of its own
     // (`releaseSdkBegins`), after which `holdChanged` releases or keeps the card. No terminal session exists to look for.
-    if (sdkDriverEnabled() && await isHostTask(heldId)) {
+    if (await isHostTask(heldId)) {
+      hostBackedTasks.add(heldId);
       if (!hasSdkSession(heldId)) {
         // No session of the host in this process. Only a host that is DEAD holds nothing any more: one that is alive, or that
         // cannot be told from alive (its state unreadable, the attach failed), still runs the task's commands, so the card
@@ -2105,76 +2112,38 @@ export async function reconcileOrphans(): Promise<number> {
     }
     if (!await subagents.hasRunning(heldId)) continue;
 
-    if (task.column === "running") {
-      // Classic held-task path, unchanged: only proceed when the terminal run
-      // has actually succeeded (i.e. this is a genuinely stuck "held for
-      // background agents" task, not an ordinary run still legitimately in
-      // progress that just happens to also have live subagent rows).
-      if (!await isHeldByBackgroundAgents(heldId)) continue;
-      if (await sessionExistsByName(sessionNameFor(heldId))) {
-        const run = task.runId ? await runs.get(task.runId) : null;
-        // No JSONL session id means no watch directory to derive, so nothing will
-        // ever observe these agents finishing. Treat it exactly like a dead
-        // session and release, rather than leaving the card held forever.
-        if (!run?.claudeSessionId) {
-          await orphanRunningSubagents(heldId);
-          released++;
-          continue;
-        }
-        const cwd = task.worktreePath ?? task.workdir;
-        const harness = await resolveHarness(task.agent);
-        // `.ready` = the seed finished: the boot path waits for each watcher's
-        // seed (so the held-task decision below sees a consistent view) but
-        // the seed itself is cooperative and yields to the event loop.
-        await attachSubagentWatcher({
-          taskId: heldId,
-          runId: run.id,
-          jsonlPath: jsonlPathFor(cwd, run.claudeSessionId, harness ? claudeConfigDirFor(harness) : null),
-        }).ready;
-        reArmed++;
-      } else {
-        // Session gone: no watcher could ever observe these agents finishing, so
-        // flip the rows now. `orphanRunningSubagents` fires the settle hook →
-        // `maybeReleaseHeldTask` → the card advances to `review`.
-        await orphanRunningSubagents(heldId);
-        released++;
-      }
-      continue;
-    }
-
-    // Blind-spot path: any column other than `running` (review, done, ready,
-    // blocked, archived or not). `isHeldByBackgroundAgents` doesn't apply
-    // here — it only ever looks at `column === 'running'` rows — but the
-    // task's terminal run resolved normally (that's how the card got out of
-    // `running` before the crash), so `task.runId` still reliably points at
-    // that succeeded run and its `claudeSessionId`. Mirror the exact same
-    // session-alive / session-id-recoverable branch structure as above.
-    // HARD INVARIANT: never kill or create tmux sessions here — only re-arm
-    // watchers and flip DB rows.
-    if (await sessionExistsByName(sessionNameFor(heldId))) {
-      const run = task.runId ? await runs.get(task.runId) : null;
-      if (!run?.claudeSessionId) {
-        await orphanRunningSubagents(heldId);
-        released++;
-        continue;
-      }
-      const cwd = task.worktreePath ?? task.workdir;
-      const harness = await resolveHarness(task.agent);
-      await attachSubagentWatcher({
-        taskId: heldId,
-        runId: run.id,
-        jsonlPath: jsonlPathFor(cwd, run.claudeSessionId, harness ? claudeConfigDirFor(harness) : null),
-      }).ready;
-      reArmed++;
-    } else {
-      // Session gone: orphan the rows. Unlike the held-in-running case, the
-      // settle hook's `maybeReleaseHeldTask` safely bails here (task.column
-      // isn't `running`), so this only clears the stale subagent rows — it
-      // does not move the card, which is already sitting wherever the user
-      // (or the earlier normal completion) left it.
+    // A Claude task that never ran on a host: a session of an earlier build, or a fake. Only a session this core
+    // follows (`legacy.busy`) can still be working and show its end in the files, so only then is the watcher armed
+    // again from the run's session id. With no such session nothing will ever settle the rows (an earlier build's idle
+    // process is ended by the sweep below): they are orphaned and the card released. Nothing here asks tmux.
+    if (!legacy.busy(heldId)) {
       await orphanRunningSubagents(heldId);
       released++;
+      continue;
     }
+    if (task.column === "running" && !await isHeldByBackgroundAgents(heldId)) {
+      // The card is `running` but not held: an ordinary run still in progress that also has live subagent rows (the
+      // terminal run has not succeeded). Leave it alone.
+      continue;
+    }
+    const run = task.runId ? await runs.get(task.runId) : null;
+    // No JSONL session id means no watch directory to derive, so nothing will ever observe these agents finishing:
+    // release, rather than leaving the card held forever.
+    if (!run?.claudeSessionId) {
+      await orphanRunningSubagents(heldId);
+      released++;
+      continue;
+    }
+    const cwd = task.worktreePath ?? task.workdir;
+    const harness = await resolveHarness(task.agent);
+    // `.ready` = the seed finished: the boot path waits for each watcher's seed (so the held-task decision above sees a
+    // consistent view) but the seed itself is cooperative and yields to the event loop.
+    await attachSubagentWatcher({
+      taskId: heldId,
+      runId: run.id,
+      jsonlPath: jsonlPathFor(cwd, run.claudeSessionId, harness ? claudeConfigDirFor(harness) : null),
+    }).ready;
+    reArmed++;
   }
   if (reArmed > 0 || released > 0) {
     console.log(`[agetor] held tasks: re-armed ${reArmed} watcher(s), released ${released} background-agent row(s)`);
@@ -2403,7 +2372,7 @@ async function spawnAgentOrFail(
         }
       : { ...args, opts: baseOpts };
     // Claude on an agent host never starts in a folder the user has not trusted (§7.3): the grant is the proof.
-    if (args.harness.kind === "claude-code" && sdkDriverEnabled() && process.env.AGETOR_CLAUDE_DRIVER !== "fake") {
+    if (args.harness.kind === "claude-code" && process.env.AGETOR_CLAUDE_DRIVER !== "fake") {
       spawnArgs.trustGrant = await claudeTrustGrantFor(args.taskId, args.runId);
     }
     return { agent: await spawnAgent(spawnArgs) };
@@ -2642,7 +2611,6 @@ export async function freezeLaunches(): Promise<void> {
   } catch (err) {
     console.warn("[agetor] stopping fx auto-resume timers failed:", err);
   }
-  stopPostTurnHibernateTimers();
   try {
     stopAllAutoRetryTimers();
   } catch (err) {
@@ -2892,7 +2860,7 @@ export async function isTaskRunLive(taskId: string): Promise<boolean> {
 /** One consistent read of a task, its harness and its background-agent hold
  *  (op `orchestrator.taskSnapshot`): a busy/idle decision made from it and
  *  the in-memory run state with nothing awaited in between sees one view. */
-function readTaskSnapshot(taskId: string): Promise<TaskSnapshot> {
+async function readTaskSnapshot(taskId: string): Promise<TaskSnapshot> {
   return op("orchestrator.taskSnapshot", [taskId, hostHoldOf(taskId)]);
 }
 
@@ -3201,8 +3169,8 @@ async function startTaskInner(
     // header status dots is the only caller that tolerates the cached value.
     status = await checkHarness(harness, { freshAuth: true });
     let failure: string | null = null;
-    // An agent host runs a Claude task with no terminal (T60 removes this switch): a missing tmux is not a failure.
-    const tmuxOnlyMissing = harness.kind === "claude-code" && sdkDriverEnabled() && status.reason === TMUX_MISSING_REASON;
+    // An agent host runs a Claude task with no terminal: a missing tmux is not a failure.
+    const tmuxOnlyMissing = harness.kind === "claude-code" && status.reason === TMUX_MISSING_REASON;
     if (!status.available && !tmuxOnlyMissing) {
       const hint = status.installHint ? ` Install it with: ${status.installHint}` : "";
       failure = `${harness.label} is not available — ${status.reason}.${hint}`;
@@ -3431,8 +3399,8 @@ async function startTaskInner(
   // Isolation "none", or a reuse whose branch read failed, has nothing to
   // record — keep whatever was recorded rather than erasing it
   // (`recordableCheckout`).
-  // T60 removes this switch: a Claude run on an agent host starts through its first message (P20).
-  const sdkRun = harness.kind === "claude-code" && sdkDriverEnabled();
+  // A run on an agent host starts through its first message (P20).
+  const sdkRun = HOST_BACKED_KINDS.has(harness.kind);
   const promptWithRefs = appendReferences(composeForRun(expandedPrompt), task.references);
   let launchMessageId: string | null = null;
   const runStartWrite: RunStartWrite = {
@@ -3455,14 +3423,11 @@ async function startTaskInner(
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      // All four kinds now run in a per-task tmux session. fx is the
-      // exception — it's driven over ACP/stdio, not tmux — but it still
-      // gets a `tmuxSession` name here for symmetry with the run row shape;
-      // `spawnFxViaAcp` simply doesn't use it. An OpenCode 2.x turn on the
-      // agetor-owned server has no tmux session of its own (it runs inside
-      // the server's): null, so nothing offers to attach to one.
-      // OpenCode 2.x runs on its own server and Antigravity is `agy acp` over stdio:
-      // neither has a per-task tmux session to name.
+      // A run on an agent host names no terminal session. Of the kinds that still run in one (until they move to a host),
+      // fx is the exception — it's driven over ACP/stdio, not tmux — but it still gets a `tmuxSession` name here for
+      // symmetry with the run row shape; `spawnFxViaAcp` simply doesn't use it. An OpenCode 2.x turn on the
+      // agetor-owned server has no tmux session of its own (it runs inside the server's): null, so nothing offers to
+      // attach to one. Antigravity is `agy acp` over stdio: no per-task tmux session to name.
       tmuxSession:
         sdkRun ||
         harness.kind === "antigravity" || (harness.kind === "opencode" && opencodeTransportOfTurn(status.version) === "server")
@@ -4568,8 +4533,8 @@ function registerActiveRun(
   // used as if it were the resolved agent).
   agent: LaunchedAgent,
 ): void {
-  cancelPostTurnHibernate(taskId);
   registeredRunTasks.set(taskId, { agent: task.agent, mode: task.mode });
+  if (isSdkAgent(agent)) hostBackedTasks.add(taskId);
   active.set(runId, {
     taskId,
     agent: task.agent,
@@ -7358,7 +7323,7 @@ function attachDoneHandler(
         }
         // A task on an agent host answers from the host's own task list and wake-ups (P21, §7.8): no transcript row and no
         // clock has a say, so a command moved to the background after two minutes holds the card for as long as it runs.
-        const hostHold = sdkDriverEnabled() ? sdkHoldOf(taskId) : null;
+        const hostHold = sdkHoldOf(taskId);
         const hostHolding = hostHold !== null && (hostHold.known ? hostHold.holding : true);
         const cleanSuccess = newStatus === "succeeded" && !wasCancelled && !wasApiError && !wasSessionDied && !wasUnknownCommand;
         heldOnHost = cleanSuccess && hostHolding;
@@ -7543,7 +7508,6 @@ async function endTurnSettle(runId: string, taskId: string): Promise<void> {
   } catch (err) {
     console.warn(`[agetor] settling a waiting account switch for ${taskId} failed:`, err);
   }
-  if (hasSessionState(taskId)) schedulePostTurnHibernate(taskId);
 }
 
 /**
@@ -8008,99 +7972,9 @@ async function reconcileTaskSessionNow(
   }
   if (afterKind !== "claude-code") return;
   // A task on an agent host takes the change live: the host keeps its conversation and Claude Code applies the new mode,
-  // model or effort from its next step (§7.4). Nothing is typed into a terminal, so there is no picker or Shift+Tab.
-  if (sdkDriverEnabled() && sdkSessionOpen(taskId)) {
-    await applyLiveSettingsOnHost(taskId, before, after);
-    return;
-  }
-  if (!(await sessionExists(taskId))) return;
-
-  // `after.mode` guard: a PATCH that clears the mode (mode → null) leaves
-  // the live session alone — the UI doesn't expose a "clear mode" control
-  // and there's no canonical "unset" mode to dial claude back to, so
-  // silently keeping the current posture is the least-surprising option.
-  if (before.mode !== after.mode && after.mode) {
-    const result = await cycleToMode(taskId, after.mode);
-    await emitModeChangeStatus(taskId, after.mode, result);
-    // Only refresh the PreToolUse matcher when the mode change actually
-    // took effect. Otherwise we'd narrow the matcher (e.g. to bypass's
-    // narrow-no-mcp scope) while claude is still in the old mode — the
-    // hook stops firing for routine Bash but claude's own permission
-    // modal still pops inside tmux, deadlocking the run. The matcher is
-    // set at spawn-time by `ensureInstalledForCwd` (narrow for auto/
-    // bypass, full for everything else); leaving it in place on a
-    // failed cycle preserves the existing intercept-and-surface flow,
-    // which is the right fallback for "we couldn't switch modes."
-    if (result.ok) {
-      const cwd = after.worktreePath ?? after.workdir;
-      const refreshed = await ensureInstalledForCwd(cwd, after.mode);
-      if (!refreshed) await emitMatcherRefreshFailure(taskId, cwd);
-    }
-  }
-  // Model mirror: claude 2.1.246's `/model` PICKER, confirmed with `s`
-  // (session-only), not a typed `/model <id>` — that writes the user's
-  // GLOBAL claude default, which a card click inside agetor must never do
-  // (docs/plans/model-effort-local-command-turns.md §10, owner decision 2,
-  // smoke-tested on claude 2.1.246). `claudeModelPickerFamily` maps the
-  // agetor id to the coarse family the picker actually offers as a row
-  // (`Opus`/`Sonnet`/`Fable`/`Haiku`); an id the 2.1.246 picker can't select
-  // exactly (an older pinned version within a family the picker only offers
-  // the CURRENT release of — `fable-5.1` and `fable-5`, both demoted once
-  // claude 2.1.321's alias table took `fable` to `claude-fable-5-2`, and
-  // `opus-5`, demoted once
-  // `opus-5.5` took over the "Opus" row on claude 2.1.280 — `mythos-5.2`,
-  // `mythos-5.1`, `mythos-5`, or
-  // an unknown id) is a live-session no-op — the row already has the new id,
-  // only the mirror into the running session is skipped.
-  // `mirrorModelViaPicker`'s own resolved result already
-  // carries a `reason` for every `ok:false` outcome (no live session, a turn
-  // already in flight, a withheld keystroke, the picker never rendering, the
-  // target not being offered, or a keystroke itself failing), so
-  // `onPasteFailure` here has nothing further to report — a second
-  // breadcrumb from it would just duplicate the one below.
-  if (before.model !== after.model && after.model) {
-    const modelId = after.model;
-    const family = claudeModelPickerFamily(modelId);
-    if (!family) {
-      await emitModelMirrorUnsupportedStatus(taskId, modelId);
-    } else {
-      const result = await mirrorModelViaPicker(taskId, family, { onPasteFailure: () => {} });
-      if (!result.ok) {
-        // `"no live session"` and `"turn in flight"` are not failures — they
-        // mean the mirror never got a chance to run at all (there is no
-        // session to drive, or the picker can't be opened without stepping
-        // on an in-progress turn), not that it tried and something broke.
-        // Route those to the same next-run wording `emitModelMirrorUnsupportedStatus`
-        // uses for a picker-incompatible id, rather than the ⚠️ failure
-        // framing, which is reserved for a mirror that actually attempted
-        // and failed (a withheld keystroke, the picker not appearing, the
-        // target family not offered, or a keystroke itself failing) — see
-        // finding #4, §10 re-review. Checked via a membership test rather
-        // than `result.reason === "no live session" || result.reason ===
-        // "turn in flight"` directly so this compiles independent of
-        // whether claude-tmux.ts's `MirrorModelFailureReason` union has
-        // landed `"turn in flight"` yet — the two files are being edited
-        // concurrently.
-        if (MODEL_MIRROR_NEXT_RUN_REASONS.has(result.reason)) {
-          await emitModelMirrorNextRunStatus(taskId, modelId, result.reason);
-        } else {
-          await emitModelMirrorFailureStatus(taskId, modelId, result.reason);
-        }
-      }
-    }
-  }
-  // Effort mirror: NONE. A smoke test on claude 2.1.246 showed
-  // `CLAUDE_CODE_EFFORT_LEVEL` (the env var agetor pins on the spawned
-  // process — see agents.ts) takes precedence over every `/effort` form —
-  // the old slash-command mirror printed "Not applied:
-  // CLAUDE_CODE_EFFORT_LEVEL=high overrides effort this session…" and
-  // desynced the row from the (unchanged) live session. So unlike model,
-  // effort is never pushed into a live session at all; only a breadcrumb
-  // records that the new value takes effect on the NEXT run
-  // (docs/plans/model-effort-local-command-turns.md §10, owner decision 1).
-  if (before.effort !== after.effort && after.effort) {
-    await emitEffortPinnedStatus(taskId, after.effort, before.effort);
-  }
+  // model or effort from its next step (§7.4). Nothing is typed into a terminal, so there is no picker or Shift+Tab. A
+  // task with no session open has nothing to change: the next launch reads the row.
+  if (sdkSessionOpen(taskId)) await applyLiveSettingsOnHost(taskId, before, after);
 }
 
 /** `reconcileTaskSession` for a task an agent host serves: the changed mode, model and effort go to the host, and a breadcrumb says so. */
@@ -9423,26 +9297,21 @@ async function stopHeldTask(taskId: string, reason: string): Promise<void> {
     await orphanRunningOpencodeSubagents(taskId, reason);
     return;
   }
-  // Ordering rule (§7 of the async-warmup plan): the interrupt must complete
-  // — not fire-and-forget — before this returns, matching `deleteTask`'s and
-  // `enqueueArchiveTeardown`'s kill-before-teardown discipline. Awaited here
-  // rather than left as a bare call now that `interruptTaskSession` is async.
-  // A task on an agent host: Stop asks the host to stop its background tasks and end the session (P19), and waits for it.
-  // `interruptTaskSession` only knows the terminal's session and would leave the host and its commands running (T33 F-A).
-  if (sdkDriverEnabled()) {
-    userStoppedHeldTasks.add(taskId);
-    try {
-      if (await stopSdkHeldWork(taskId)) {
-        await orphanRunningSubagents(taskId);
-        // The host is gone, and so is its hold: release a held card now, whichever of its exit and this call came first.
-        await maybeReleaseHeldTask(taskId, { stopped: true });
-        return;
-      }
-    } finally {
-      userStoppedHeldTasks.delete(taskId);
+  // Stop asks the task's agent host to stop its background tasks and end the session (P19), and waits for it. A task
+  // with no host in this process (an earlier build's session a follower holds, or none at all) has nothing to interrupt:
+  // its rows are retired below and the follower ends its own process (`dropLegacyTask`).
+  userStoppedHeldTasks.add(taskId);
+  try {
+    if (await stopSdkHeldWork(taskId)) {
+      await orphanRunningSubagents(taskId);
+      // The host is gone, and so is its hold: release a held card now, whichever of its exit and this call came first.
+      await maybeReleaseHeldTask(taskId, { stopped: true });
+      return;
     }
+  } finally {
+    userStoppedHeldTasks.delete(taskId);
   }
-  await interruptTaskSession(taskId);
+  await dropLegacyTask(taskId);
   await orphanRunningSubagents(taskId);
 }
 
@@ -9460,7 +9329,7 @@ export async function cancelRun(runId: string): Promise<boolean> {
     const taskId = (await runs.get(runId))?.taskId;
     if (!taskId) return false;
     // A run still waiting for the user's answer about a folder (§7.3): its card goes and the spawn ends as cancelled.
-    if (sdkDriverEnabled() && await withdrawClaudeTrust(runId)) {
+    if (await withdrawClaudeTrust(runId)) {
       cancelPendingForTask(taskId, "cancelled by user");
       return true;
     }
@@ -10218,18 +10087,6 @@ async function sendInputInner(
     if (!result) return { delivered: false, reason: "internal: task lookup failed" };
     if (!result.delivered) {
       if ("busy" in result) return idleOnlyBusyResult();
-      if (result.withheld) {
-        return {
-          delivered: false,
-          withheld: true,
-          savedToBacklog: result.savedToBacklog,
-          reason: verbatim
-            ? "claude is waiting on a prompt"
-            : result.savedToBacklog
-            ? "claude is waiting on a prompt — your message was saved to the backlog tray"
-            : "claude is waiting on a prompt — your message was not delivered, and the task was archived or deleted before it could be saved to the backlog tray",
-        };
-      }
       return { delivered: false, reason: result.reason };
     }
     return {
@@ -13163,46 +13020,22 @@ export async function resumeFxRecovery(
 }
 
 /**
- * Outcome of dispatching one claude-code follow-up turn (`sendClaudeTurn` /
- * `sendTurnInExistingSession`). Both now AWAIT the paste's real
- * `PasteOutcome` before resolving (docs/plans/model-effort-local-command-
- * turns.md §10, "withheld sends surface at the HTTP layer") instead of
- * reporting success purely optimistically. `runId` always names the run the
- * message was recorded against — the folded run for a busy session, or the
- * freshly-created row for an idle send/respawn — even when the paste itself
- * never reached the pane: the optimistic "user" bubble (and, for an idle
- * send, the whole run-row-insert + column-flip) has already happened by the
- * time this resolves, and is never rolled back.
+ * Outcome of dispatching one claude-code follow-up turn (`sendClaudeTurn`). `runId` names the run the message was
+ * recorded against: the folded run of a busy session, or the new run of an idle send. The message is saved in
+ * `queued_inputs` before anything else happens (P20), so every answer below is about where it stands, never about
+ * whether it exists.
  *
- *   • `delivered: true` — the paste landed (or no `pasteOutcome` was offered
- *     to await, e.g. `spawnResumedSession`'s fresh-spawn path, which has no
- *     live modal to withhold against). `pending: true` rides along on this
- *     variant only, and only from `spawnResumedSession`'s fresh-spawn path:
- *     the message WAS recorded (run row inserted, task flipped to `running`,
- *     `user` event appended) but the actual `claude --resume` process spawn
- *     is still running detached past `SPAWN_RESPONSE_BUDGET_MS` — see that
- *     constant's doc. Omitted (never `false`) whenever the spawn settled
- *     within budget, so this result stays byte-identical to before the
- *     budget existed on the fast path.
- *   • `delivered: false; withheld: true` — the underlying `PasteOutcome` was
- *     specifically the modal-guard withhold (a blocking claude modal was
- *     still on the pane when the paste's grace window elapsed). This is the
- *     ONLY case `sendInput` reports as `{ withheld: true, savedToBacklog,
- *     ... }` rather than a plain failure — `handlePasteWithheld` (wired as
- *     `onPasteFailure` below) has already tried the backlog re-stash and left
- *     its own status breadcrumb on the run by the time this resolves;
- *     `savedToBacklog` is what that re-stash returned (`false` when the task
- *     was gone or archived).
- *   • `delivered: false; reason` — a genuine tmux subprocess failure
- *     (`load-buffer`/`paste-buffer`/`send-keys` exiting non-zero), not a
- *     modal withhold. `handlePasteWithheld` still re-stashes and leaves its
- *     own breadcrumb for this case too; this result just doesn't get the
- *     withheld/savedToBacklog framing.
+ *   - `delivered: true`: the message was handed to the task's agent host, or saved to go there. `pending: true` rides
+ *     along when the host is not up yet (a new host is still starting, or an earlier build's session still works and
+ *     the message waits for it to end): the run row and the `user` event are written and the send goes on past the
+ *     answer.
+ *   - `delivered: false; busy: true`: an idle-only send found the task working; nothing was written.
+ *   - `delivered: false; withheld: false; reason`: the send was refused (frozen launches, archived or deleted task,
+ *     a host that would not start). `reason` is shown to the sender.
  */
 type ClaudeTurnResult =
   | { runId: string; delivered: true; pending?: true }
   | { runId: string; delivered: false; busy: true }
-  | { runId: string; delivered: false; withheld: true; savedToBacklog: boolean }
   | { runId: string; delivered: false; withheld: false; reason: string };
 
 /**
@@ -13229,123 +13062,16 @@ function claudeSendRefusal(task: Task, onlyIfIdle: boolean): ClaudeTurnResult | 
 }
 
 /**
- * Bound how long `sendTurnInExistingSession` waits for a paste's real
- * `PasteOutcome` before treating it as delivered. This is a driver-bug
- * backstop, not a latency budget — a normal send resolves within the paste
- * guard's own grace window (`PASTE_MODAL_GRACE_MS`, 1.5s) plus at most one
- * poll tick, comfortably under even the old 5s bound. But the same per-task
- * tmux op chain (`queueTmuxOp`) can queue a `/model` picker mirror
- * (`mirrorModelViaPicker`) AHEAD of this paste — its own poll-for-the-picker
- * window plus arrow-walk plus confirm can run ~4.7s before this paste's op
- * even starts, and THEN this paste still has to clear its own 1.5s modal
- * grace on top of that. A 5s bound could time out on that ordinary
- * (non-buggy) queueing delay and report a real withhold as delivered — the
- * worst possible outcome, a lost message the user is told was sent. 15s
- * gives that queueing headroom while still bounding a genuinely stuck
- * driver. If a driver-side bug ever left it unsettled even past that,
- * hanging every claude follow-up send would be far worse than the rare case
- * of reporting an actually-withheld paste as delivered, so a timeout
- * resolves to `undefined` ("no answer") rather than rejecting —
- * `resolveClaudeTurnOutcome` treats that identically to a genuine
- * `{ ok: true }`.
- */
-const PASTE_OUTCOME_TIMEOUT_MS = 15_000;
-
-/**
- * Claude's idle/dead-session mint paths (`sendClaudeTurn`'s fresh-spawn
- * branch, via `spawnResumedSession`, and `sendTurnInExistingSession`'s idle
- * branch) claim the unified `startingTaskIds` set declared near `startTask`
- * above — see that doc comment for the full double-mint race this closes.
- * Before wave 1, `sendClaudeTurn` read `sessionLiveness` (and
- * `sessionExists`) SYNCHRONOUSLY, so the whole stretch from that read through
- * the new run row's `tasks.update` executed as one uninterrupted tick of JS;
- * `sessionLiveness` becoming genuinely async (a real tmux probe) opened a
- * real event-loop gap that made this claim necessary. Scoped to ONLY the
- * idle/dead-session paths — the fold-while-busy path (`pasteFollowUp`, above
- * the idle branch in `sendTurnInExistingSession`) is unaffected and still
- * allows any number of concurrent follow-ups to fold onto the one active
- * run. (This used to be a claude-only `startingClaudeIdleTurns` set; it was
- * folded into `startingTaskIds` so a `startTask` and a claude idle-send can't
- * each claim their own disjoint keyspace and both mint.)
- */
-
-/**
- * Await a paste's `pasteOutcome` (from `sendTurn`/`pasteFollowUp`, §10
- * "withheld sends surface at the HTTP layer") and translate it into the
- * `ClaudeTurnResult` `sendInput`'s caller sees. `handlePasteWithheld` (passed
- * as `onPasteFailure` at both `sendTurnInExistingSession` call sites) has
- * ALREADY done the backlog re-stash + run status breadcrumb by the time this
- * resolves — this helper only shapes the HTTP-facing result; it never
- * stashes anything itself, so there's no double-stash. `stashed` reads what
- * that re-stash returned: claude-tmux fires `onPasteOutcome` (which settles
- * `pasteOutcome`) and then `onPasteFailure` in the same synchronous call, so
- * the hook has started the re-stash by the time this `await` resumes, and its
- * promise is awaited here; `null` (it never ran) reads as not saved.
- */
-async function resolveClaudeTurnOutcome(
-  runId: string,
-  pasteOutcome: Promise<{ ok: boolean; op?: string; stderr?: string }> | undefined,
-  stashed: () => Promise<boolean> | null = () => null,
-): Promise<ClaudeTurnResult> {
-  if (!pasteOutcome) return { runId, delivered: true };
-  // `clearTimeout` once the race settles — whichever side wins, the loser's
-  // timer must not linger. Left running it would (a) hold the Bun test
-  // runner open for up to `PASTE_OUTCOME_TIMEOUT_MS` past the real outcome on
-  // every test that exercises this path, and (b) is simply wasted work once
-  // the real answer is already in hand.
-  let timer: ReturnType<typeof setTimeout>;
-  const timeout = new Promise<undefined>((resolve) => {
-    timer = setTimeout(() => resolve(undefined), PASTE_OUTCOME_TIMEOUT_MS);
-  });
-  const outcome = await Promise.race([pasteOutcome, timeout]);
-  clearTimeout(timer!);
-  if (!outcome || outcome.ok) return { runId, delivered: true };
-  if (outcome.op === "modal-guard") {
-    return { runId, delivered: false, withheld: true, savedToBacklog: (await stashed()) === true };
-  }
-  // Prefer the driver's own descriptive `stderr` (finding #5, §10 re-review)
-  // — e.g. "paste dropped: the session was torn down or replaced before the
-  // keystrokes went out" for a dropped queued op, which reads correctly
-  // rather than the generic `tmux <op>` framing implying a real tmux
-  // subprocess failure. Falls back to the op-based message for an older/
-  // synthesized outcome with no `stderr`.
-  return {
-    runId,
-    delivered: false,
-    withheld: false,
-    reason: outcome.stderr || `paste failed: tmux ${outcome.op ?? "unknown"}`,
-  };}
-
-/**
- * Send a follow-up prompt to a claude task. Always creates a new run row so
- * the run history shows each user message as its own entry.
+ * Send a follow-up prompt to a Claude task. Every message is saved in `queued_inputs` first (P20) and then goes through
+ * the task's agent host (`sendSdkTurn`): folded into the turn that is running, a new run on the live host, or a new host
+ * that resumes the conversation. While an earlier build's session still runs for the task (§7.5) the message waits in
+ * the queue and goes through a host once that session is gone.
  *
- *   • If we hold live in-memory session state AND the tmux session is not
- *     unambiguously gone, we paste the prompt into it as a fresh turn
- *     (`sendTurn`).
- *   • Otherwise (session gone, or a tmux session that outlived our process
- *     after a restart with no in-memory state) we spawn a brand-new session
- *     resuming via `claude --resume <sessionId>` so claude reloads the prior
- *     conversation from its JSONL and keeps going.
+ * `rawLine` is `line` BEFORE `sendInput` expanded its `@tokens` into absolute paths: the queue keeps it, so a message
+ * that goes back to the tray does so in the form a draft was saved with.
  *
- * Returns null only on internal lookup failure (missing task row). Sessions
- * are always recoverable as long as the task itself still exists.
- *
- * `rawLine` is `line` BEFORE `sendInput` expanded its `@tokens` into absolute
- * paths — threaded through so a withheld paste (see `sendTurnInExistingSession`
- * → `handlePasteWithheld`) re-stashes the RAW text into the task's backlog,
- * matching the `@token` form a draft/tray item was saved with (plan §3.2).
- * Optional and defaults to `line` for callers with nothing to distinguish
- * (there are none in production — `sendInput` always passes it — but keeping
- * it optional avoids forcing every test/helper caller to thread a value that
- * happens to equal `line` anyway).
- *
- * The dead/no-session mint branch (`spawnResumedSession`) may resolve before
- * its underlying `claude --resume` spawn has actually settled — bounded by
- * `SPAWN_RESPONSE_BUDGET_MS` — in which case the returned `ClaudeTurnResult`
- * carries `pending: true` alongside `delivered: true`. The fold-while-busy
- * paste path (`pasteFollowUp`, above) never does this — a live-session paste
- * is fast and has no comparable spawn to bound.
+ * Returns null only on internal lookup failure (missing task row). A send may resolve before the host has started:
+ * the result then carries `pending: true` alongside `delivered: true`.
  */
 async function sendClaudeTurn(
   taskId: string,
@@ -13357,12 +13083,9 @@ async function sendClaudeTurn(
   // Admission is marked before the first await (see `claudeSendsInFlight`).
   claudeSendsInFlight.set(taskId, (claudeSendsInFlight.get(taskId) ?? 0) + 1);
   try {
-    cancelPostTurnHibernate(taskId);
-    // A teardown that committed before this send was admitted finishes first;
-    // the route below then sees the session gone and resumes it.
-    const teardown = claudeSessionTeardowns.get(taskId);
-    if (teardown) await teardown.catch(() => {});
-    return await sendClaudeTurnAdmitted(taskId, line, rawLine, onlyIfIdle, verbatim);
+    if (!await tasks.get(taskId)) return null;
+    if (legacy.busy(taskId)) return await queueBehindLegacySession(taskId, line, rawLine, onlyIfIdle);
+    return await sendSdkTurn(taskId, line, rawLine, onlyIfIdle, verbatim);
   } finally {
     const n = (claudeSendsInFlight.get(taskId) ?? 1) - 1;
     if (n > 0) claudeSendsInFlight.set(taskId, n);
@@ -13370,419 +13093,24 @@ async function sendClaudeTurn(
   }
 }
 
-async function sendClaudeTurnAdmitted(
-  taskId: string,
-  line: string,
-  rawLine: string | undefined,
-  onlyIfIdle: boolean,
-  verbatim: boolean,
-): Promise<ClaudeTurnResult | null> {
-  if (!await tasks.get(taskId)) return null;
-
-  // A task an agent host serves (T60 removes this switch): the host takes the message, not a pasted pane.
-  if (sdkDriverEnabled() && await isHostTask(taskId)) return sendSdkTurn(taskId, line, rawLine, onlyIfIdle, verbatim);
-
-  // Route to the live-session paste path unless we're SURE the session is
-  // dead. `sessionLiveness` (not the raw `sessionExists` boolean it replaces
-  // here) distinguishes an unambiguous `gone` from an `unreachable` probe —
-  // the same tri-state #88 introduced for the death watch, because a bare
-  // `.ok` boolean conflates "session absent" with "tmux hiccuped" (busy-server
-  // EAGAIN under load). Boot reconciliation no longer sweeps idle sessions, so
-  // a tmux session can outlive our process with no SessionState — in which
-  // case `sendTurn` would reject with "no live session" — so we also require
-  // in-memory state. `unreachable` (inconclusive) deliberately still takes the
-  // non-destructive paste path: if the session really is dead the paste fails
-  // gracefully and the death-watch/boot-reconcile recovers it later; routing
-  // it to `spawnResumedSession` instead would risk its unconditional
-  // pre-kill (`spawnClaudeViaTmux`) tearing down a live, possibly mid-turn
-  // session over a transient probe failure. Only an unambiguous `gone` (or no
-  // in-memory state at all) reaches the destructive respawn path.
-  //
-  // No task snapshot crosses that await (docs/plans/handoff-identification-
-  // fix.md RC2): `sendTurnInExistingSession` drains the JSONL and re-reads the
-  // task itself, in the same synchronous section as its fold/mint decision,
-  // so a continuation adopted DURING the `has-session` fork is seen.
-  if (hasSessionState(taskId) && (await sessionLiveness(sessionNameFor(taskId))) !== "gone") {
-    return sendTurnInExistingSession(taskId, line, rawLine, { onlyIfIdle, verbatim });
-  }
-  // Dead/no session: about to mint a brand-new run. Re-read the task (the
-  // liveness await above may have let it change) and claim the unified
-  // per-task "starting" slot first — see `startingTaskIds`'s doc (near
-  // `startTask`) for why this is needed now that `sessionLiveness` above is
-  // a genuine await.
-  // One read, then the refusals, the idle-only check and the claim with
-  // nothing awaited in between.
-  const snap = await readTaskSnapshot(taskId);
-  const task = snap.task;
+/**
+ * A message for a task whose earlier-build session is still followed (`legacyBusy`): nothing can be typed into it, so the
+ * message is saved and goes through a host once the old session has ended (`whenLegacyGone`, §7.5). An idle-only send is
+ * refused as busy: the old session is working.
+ */
+async function queueBehindLegacySession(taskId: string, line: string, rawLine: string | undefined, onlyIfIdle: boolean): Promise<ClaudeTurnResult | null> {
+  const task = await tasks.get(taskId);
   if (!task) return null;
-  // The `has-session` await above is where a freeze or an archive can land.
   const refusal = claudeSendRefusal(task, onlyIfIdle);
   if (refusal) return refusal;
-  // Idle-only send: a fake-driver or no-state task can still have an active
-  // run here (`hasSessionState` is false for it), and minting would create a
-  // second concurrent run. Refuse before the claim and any run-row insert.
-  if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) {
-    return { runId: task.runId ?? "", delivered: false, busy: true };
-  }
-  if (startingTaskIds.has(taskId)) {
-    return {
-      runId: task.runId ?? "",
-      delivered: false,
-      withheld: false,
-      reason: "another message is already starting a new turn for this task — try again in a moment",
-    };
-  }
-  startingTaskIds.add(taskId);
-  // A fresh spawn has no live modal to withhold a keystroke against, so
-  // there's no `pasteOutcome` to await here — always delivered. Unlike
-  // before `SPAWN_RESPONSE_BUDGET_MS` existed, this call is NOT wrapped in a
-  // `try/finally` that releases the `startingTaskIds` claim once it returns:
-  // `spawnResumedSession` may now return before its underlying spawn has
-  // settled (see `pending` below), and releasing the claim here would let a
-  // second overlapping send start racing behind a spawn that's still in
-  // flight. `spawnResumedSession` itself owns releasing the claim — via its
-  // detached continuation's own `finally` on the slow path, or synchronously
-  // before returning on every path that never reaches that continuation
-  // (missing harness, a synchronous throw during its own setup).
-  const { runId, pending } = await spawnResumedSession(task, taskId, line);
-  return { runId, delivered: true, ...(pending ? { pending: true as const } : {}) };
-}
-
-/**
- * `rawLine` is `line` before `@token` expansion — see `sendClaudeTurn`'s doc
- * for why a withheld paste must re-stash that raw form, not the expanded one.
- */
-async function sendTurnInExistingSession(
-  taskId: string,
-  line: string,
-  rawLine?: string,
-  opts: { onlyIfIdle?: boolean; verbatim?: boolean } = {},
-): Promise<ClaudeTurnResult> {
-  // What a withheld paste puts in the backlog tray; a verbatim send keeps nothing.
-  const stashText = opts.verbatim ? null : rawLine ?? line;
-  // The fold-vs-mint decision below is ONE synchronous section (no `await`
-  // until `pasteFollowUp` / the claim + run insert): drain whatever the
-  // session's JSONL has gained that the tailer hasn't dispatched yet, THEN
-  // read the task fresh. Draining first matters because a
-  // `<task-notification>` line that is already on disk but untailed would
-  // otherwise be adopted as a continuation only after this send had decided
-  // "idle" and minted a second concurrent run (RC2); reading fresh matters
-  // because `sendClaudeTurn` awaits a `has-session` fork before getting here
-  // and a continuation adopted during it (`startContinuationRun` sets
-  // `task.runId` and registers `active` synchronously) is invisible to any
-  // snapshot taken before the await. `drainSessionJsonl` is a no-op without a
-  // live session and never fires a staged end_turn.
-  //
-  // With the database on another thread the task row is one read; the
-  // decision below runs synchronously after it. A continuation the drain
-  // just adopted registers in `active` at once, but its run row and the
-  // task's `run_id` are written through the run's queue, so the read can
-  // still name the previous run: `currentClaudeRunOf` falls back to that
-  // adopted run, and the message folds into it as before.
-  drainSessionJsonl(taskId);
-  await awaitContinuationOpen(taskId);
-  const snap = await readTaskSnapshot(taskId);
-  const task = snap.task;
-  if (!task) {
-    return { runId: "", delivered: false, withheld: false, reason: "internal: task lookup failed" };
-  }
-  // Same section as the paste/claim below, after `sendClaudeTurn`'s await.
-  const refusal = claudeSendRefusal(task, opts.onlyIfIdle === true);
-  if (refusal) return refusal;
-  // Fold-while-busy: if a turn is already in flight, paste the message into
-  // the live session and record it on the ACTIVE run — no new run row, no new
-  // turn slot. Claude's TUI queues the keystrokes and replays them as part of
-  // the current response. This keeps at most one in-flight run per task, which
-  // is what prevents the stranding bug: claude can coalesce several queued
-  // messages into fewer `end_turn` events than messages, and one slot per
-  // message would leave the surplus slots (and their run rows) stuck `running`
-  // forever. `active.has(task.runId)` is true iff the latest run hasn't
-  // resolved yet (registerActiveRun adds; attachDoneHandler deletes on done) —
-  // a more reliable "in flight" signal than the polled `task.column`.
-  const currentRunId = currentClaudeRunOf(task);
-  const busy = currentRunId !== null;
-  // Idle-only send (the pipeline handoff reminder): never fold into, queue
-  // behind or interleave with a working session. Any live run of the task
-  // (including one displaced as `task.runId`), or turn activity the session
-  // itself still tracks (in flight, a queued slot, a continuation awaiting
-  // content), refuses with no side effects — nothing below has run yet.
-  if (opts.onlyIfIdle && (anyRunOfTaskLiveFrom(taskId, snap) || sessionHasTurn(taskId))) {
-    return { runId: task.runId ?? "", delivered: false, busy: true };
-  }
-  if (busy && currentRunId) {
-    const activeRunId = currentRunId;
-    // What `handlePasteWithheld` reported, for `savedToBacklog`.
-    let stashed: Promise<boolean> | null = null;
-    // `onPasteFailure` covers T7's paste guard (docs/plans/model-effort-
-    // local-command-turns.md §10): a blocking claude modal was still on the
-    // pane when the queued paste's grace window elapsed, so this follow-up
-    // was never actually delivered to the live session — re-stash it into
-    // the task's backlog tray (rather than lose it outright) and say so on
-    // the run, since the "user" bubble below is appended optimistically
-    // before the paste's real outcome is known.
-    const pasted = await pasteFollowUp(taskId, line, {
-      onPasteFailure: (outcome) => {
-        stashed = handlePasteWithheldQuietly(taskId, activeRunId, stashText, outcome);
-      },
-    });
-    // `pasteFollowUp` returns `false` only when no live session exists (falls
-    // through to the idle/respawn path below); otherwise `{ delivered: true;
-    // pasteOutcome }` — `pasted` is truthy in that branch, so a plain
-    // truthiness check narrows away the `false` case without needing to read
-    // a `.delivered` field off it.
-    if (pasted) {
-      const data = normalizeUserText(line);
-      // A mid-turn paste Claude has not processed yet lives only in its input
-      // box: remember it so a transfer swap can hand it to the successor
-      // (review S16).
-      noteMidTurnFollowUp(activeRunId, data);
-      // Record the user bubble optimistically — `pasteFollowUp` only confirms a
-      // live session exists, not that claude consumed the keystrokes. If the
-      // user hits Stop before claude drains its input buffer, Ctrl+C clears the
-      // queued message (see `cancelRun`) and this bubble has no reply. That's the
-      // same optimism `sendTurn` already runs with; the bubble correctly reflects
-      // that the user did send the message.
-      await saveAndEmit({ runId: activeRunId, taskId, stream: "user", data });
-      return resolveClaudeTurnOutcome(activeRunId, pasted.pasteOutcome, () => stashed);
-    }
-  }
-
-  // Idle (or the paste raced a vanishing session): about to mint a brand-new
-  // run row. Claim the unified per-task "starting" slot first — see
-  // `startingTaskIds`'s doc (near `startTask`) for why this is needed now
-  // that `sendClaudeTurn`'s `sessionLiveness` read is a genuine await: two
-  // overlapping sends can both arrive here having each independently
-  // observed "idle" from their own stale snapshot.
-  //
-  // When the busy branch above fell through, `pasteFollowUp` was awaited: a
-  // freeze or an archive may have landed during it, so look again — freshly —
-  // before claiming. (With no await since the check at the top this is the
-  // same answer, read again.)
-  const latest = await tasks.get(taskId);
-  if (!latest) {
-    return { runId: task.runId ?? "", delivered: false, withheld: false, reason: "internal: task lookup failed" };
-  }
-  const lateRefusal = claudeSendRefusal(latest, opts.onlyIfIdle === true);
-  if (lateRefusal) return lateRefusal;
-  if (startingTaskIds.has(taskId)) {
-    return {
-      runId: task.runId ?? "",
-      delivered: false,
-      withheld: false,
-      reason: "another message is already starting a new turn for this task — try again in a moment",
-    };
-  }
-  startingTaskIds.add(taskId);
-  try {
-    // One run row per user turn — the runs list mirrors the conversation
-    // history at turn granularity. The race that used to make a fast claude
-    // reply land the new row as "succeeded" before the UI ever observed the
-    // "running" transition no longer matters: the unified task-level event
-    // stream surfaces the new user/assistant messages live regardless of
-    // which run row they belong to.
-    const newRunId = randomUUID();
-    const now = Date.now();
-    const inheritedSessionId = await lastSessionIdForTask(task, "claude_session_id");
-    await runs.insert({
-      id: newRunId,
-      taskId,
-      agent: task.agent,
-      status: "running",
-      startedAt: now,
-      endedAt: null,
-      exitCode: null,
-      tmuxSession: sessionNameFor(taskId),
-      // Keeps its pre-stamp (T7/P-3): the inherited id was recorded only once its
-      // session file existed (`onSessionFileReady`), so it names a real session, and
-      // the reattach key / `lastSessionIdForTask` read it from the start. A legacy id
-      // with no file heals in `spawnAgent` (`resolveClaudeResume`).
-      claudeSessionId: inheritedSessionId,
-      codexSessionId: null,
-      cursorSessionId: null,
-      geminiSessionId: null,
-      fxSessionId: null,
-      antigravitySessionId: null,
-    });
-    const prevColumn: ColumnId = task.column;
-    await tasks.update(taskId, { column: "running", runId: newRunId });
-    adoptPendingTaskCancel(taskId, newRunId);
-    if (prevColumn !== "running") {
-      await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
-    }
-
-    const harness = await resolveHarness(task.agent);
-    const kind: AgentKind = harness?.kind ?? "claude-code";
-    const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
-    onChunk("user", normalizeUserText(line));
-
-    // What `handlePasteWithheld` reported, for `savedToBacklog`.
-    let stashed: Promise<boolean> | null = null;
-    const agent = await sendTurn(taskId, line, onChunk, {
-      onPasteFailure: (outcome) => {
-        stashed = handlePasteWithheldQuietly(taskId, newRunId, stashText, outcome);
-      },
-      harnessFailover: await harnessFailoverEnabledFor(await tasks.get(taskId)),
-    });
-    // Stop landed while the paste was in flight (see `pendingCancelRunIds`):
-    // interrupt the turn (Ctrl+C, the session stays alive — same as a normal
-    // Stop) and settle the run `cancelled` instead of registering it. The
-    // message was already pasted, so `delivered` stays truthful.
-    if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
-      return { runId: newRunId, delivered: true };
-    }
-    registerActiveRun(newRunId, taskId, task, agent);
-    attachDoneHandler(newRunId, taskId, agent);
-    return resolveClaudeTurnOutcome(newRunId, agent.pasteOutcome, () => stashed);
-  } finally {
-    await releaseStartingClaim(taskId);
-  }
-}
-
-/**
- * Shared `onPasteFailure` hook for BOTH claude paste paths in
- * `sendTurnInExistingSession` above — the fold-while-busy follow-up (via
- * `pasteFollowUp`) and a fresh idle turn (via `sendTurn`): a blocking claude
- * modal (T7's paste guard, docs/plans/model-effort-local-command-turns.md
- * §10) was still on the pane when the queued paste's grace window elapsed,
- * so `text` was never actually delivered to the live session as intended.
- * The optimistic "user" bubble the caller already appended stays in the
- * transcript (matching every other optimistic-paste case), but `text` itself
- * would otherwise be lost. `outcome.op`/`outcome.phase` say WHERE the
- * withhold happened:
- *
- *   - `outcome.op !== "modal-guard"` (finding #5, §10 re-review): a REAL
- *     tmux subprocess failure — `load-buffer`/`paste-buffer`/`send-keys`
- *     exited non-zero (dead server, socket gone, session vanished mid-op) —
- *     forwarded verbatim by `sendTurn`/`pasteFollowUp` with no `phase` at
- *     all (only the driver's own synthesized `"modal-guard"` outcomes carry
- *     one). Falling through to the phase-based branches below used to
- *     mislabel this as "claude is waiting on a prompt", which it isn't. The
- *     driver's `reportPasteFailure` already emitted a `"paste failed: tmux
- *     <op> — …"` status chunk on this run before calling `onPasteFailure`,
- *     so this branch does NOT repeat that wording — it re-stashes `text`
- *     and adds a separate, backlog-focused status.
- *   - `"pre-enter"`: the bracketed paste itself landed — `text` is already
- *     sitting in claude's input box, just missing its trailing Enter. Also
- *     re-stashed (finding #3, §10 re-review): the driver's composer-clear
- *     flow now actively CLEARS this leftover text with `Escape Escape`
- *     before the session's next paste (finding #2, §10 re-review), so
- *     leaving it un-stashed here would mean it's silently wiped with no
- *     record once that clear runs. `restashPasteWithheldText`'s dedupe
- *     (a scan of the WHOLE backlog, not just its most-recent item — finding
- *     #3, §10 re-review) still prevents pile-up across repeated pre-enter
- *     withholds of the same message.
- *   - `"composer-dirty"`: an EARLIER withheld message is still sitting in
- *     claude's input box (mid-turn there's no safe way to clear it), so this
- *     NEW paste was withheld before ever reaching the pane. Re-stashed like
- *     `"pre-paste"`, with its own status wording naming the earlier message.
- *   - `"pre-paste"` (or a missing `phase` on an otherwise-`"modal-guard"`
- *     outcome, which shouldn't happen in practice): nothing reached the pane
- *     at all — re-stash `text` into the task's backlog tray so it isn't
- *     lost outright.
- *
- * Re-stashing dedupes against every existing backlog item (not just the
- * most-recently-added one at `task.backlog[0]` — items are unshifted onto
- * the front, see `backlog.add` in db.ts), so a paste that keeps failing
- * across retries with the same text doesn't pile up duplicate drafts, AND so
- * resending a withheld message straight from the tray (`sendBacklogItem` in
- * RunPanel.tsx) doesn't leave a duplicate sitting behind the original
- * (finding #3, §10 re-review) — that item is very often NOT at index 0 by
- * the time its resend is withheld again, since other drafts may have been
- * added or reordered since.
- *
- * `backlog.add` is called directly rather than through the server's
- * `backlogGuard` (an HTTP-route-level check, not something this internal
- * plumbing goes through) — that's safe ONLY because every caller of this
- * function is reachable exclusively through `sendInput`, which auto-
- * unarchives the task before dispatching a turn. This function still
- * re-checks `tasks.get(taskId)?.archivedAt == null` immediately before
- * adding, in case a concurrent `archiveTask` raced the unarchive between
- * `sendInput`'s check and this callback (`onPasteFailure` fires
- * synchronously inside the tmux call chain, not on the same tick as
- * `sendInput`'s own unarchive) — skip + log rather than resurrect an
- * archived task's backlog out from under an in-flight archive.
- *
- * `text` is already the fully-composed message (references, if any, are
- * flattened into it client-side before it ever reaches `sendInput` — see
- * the `/runs/:id/input` route), so there's nothing further to pass through —
- * except that both call sites in `sendTurnInExistingSession` deliberately
- * pass the PRE-expansion (`rawLine ?? line`) text, not the `@token`-expanded
- * one `sendInput` actually hands to claude (R2, code review): a draft/tray
- * backlog item is saved with the raw `@token` form, and this function's own
- * dedupe (`restashPasteWithheldText`'s `item.text === text` scan) would never
- * match an expanded absolute-path re-stash against it, producing a duplicate
- * entry every time the same withheld message is retried.
- *
- * A null `text` (a verbatim send, {@link SendInputOptions}) is never stashed:
- * the run only says the message wasn't delivered.
- *
- * Returns whether the text is now in the backlog tray (`false` for a null
- * `text`, or when the re-stash was skipped for a gone/archived task) —
- * threaded into `SendInputResult.savedToBacklog` so no surface claims a save
- * that didn't happen.
- */
-/** {@link handlePasteWithheld} from claude-tmux's synchronous `onPasteFailure`
- *  hook: the re-stash starts at once, its promise is what the send's outcome
- *  awaits, and a failure is logged and reads as not saved. */
-function handlePasteWithheldQuietly(
-  taskId: string,
-  runId: string,
-  text: string | null,
-  outcome: { ok: false; op: string; phase?: "pre-paste" | "pre-enter" | "composer-dirty"; stderr: string },
-): Promise<boolean> {
-  return handlePasteWithheld(taskId, runId, text, outcome).catch((err: unknown) => {
-    console.warn(`[agetor] re-stashing a withheld paste for task ${taskId} failed:`, err);
-    return false;
-  });
-}
-
-async function handlePasteWithheld(
-  taskId: string,
-  runId: string,
-  text: string | null,
-  outcome: { ok: false; op: string; phase?: "pre-paste" | "pre-enter" | "composer-dirty"; stderr: string },
-): Promise<boolean> {
-  if (text === null) {
-    const why = outcome.op !== "modal-guard"
-      ? outcome.stderr || "the paste to claude's session failed"
-      : outcome.phase === "composer-dirty"
-      ? "claude's input box still holds an earlier message"
-      : "claude is waiting on a prompt";
-    await saveAndEmit({ runId, taskId, stream: "status", data: `message not delivered — ${why}` });
-    return false;
-  }
-  let data: string;
-  let saved: boolean;
-  if (outcome.op !== "modal-guard") {
-    // A genuine tmux subprocess failure, not a modal withhold (finding #5,
-    // §10 re-review) — see this function's doc for why this must be checked
-    // BEFORE the phase-based branches below. Prefers the driver's own
-    // descriptive `stderr` — e.g. "paste dropped: the session was torn down
-    // or replaced before the keystrokes went out" for a dropped queued op —
-    // over a generic "the paste … failed" line that would otherwise misread
-    // a dropped op (session disposed/respawned mid-flight) as an ordinary
-    // tmux subprocess failure.
-    saved = await restashPasteWithheldText(taskId, text);
-    data = `message saved to your backlog — ${outcome.stderr || "the paste to claude's session failed"}; resend from the tray`;
-  } else if (outcome.phase === "pre-enter") {
-    // Re-stashed (finding #3, §10 re-review) — see this function's doc.
-    saved = await restashPasteWithheldText(taskId, text);
-    data =
-      "paste withheld: claude opened a prompt before your message was sent — it's saved to your backlog (claude's input box will be cleared before your next send); resend from the tray";
-  } else if (outcome.phase === "composer-dirty") {
-    saved = await restashPasteWithheldText(taskId, text);
-    data = "paste withheld: claude's input box still holds an earlier message — saved this one to your backlog; resend from the tray once claude is idle";
-  } else {
-    // "pre-paste", or a missing phase (an older/synthesized outcome) —
-    // nothing reached the pane at all.
-    saved = await restashPasteWithheldText(taskId, text);
-    data = "message saved to your backlog — claude is waiting on a prompt; answer it and send the message from the tray";
-  }
-  // The re-stash is skipped for a task archived (or deleted) underneath the
-  // send — never claim a save that didn't happen.
-  if (!saved) data = "message not delivered — the task was archived before it could be saved to your backlog";
-  await saveAndEmit({ runId, taskId, stream: "status", data });
-  return saved;
+  if (onlyIfIdle) return { runId: task.runId ?? "", delivered: false, busy: true };
+  const harness = await resolveHarness(task.agent);
+  const row = await enqueueMessage({ taskId, harnessId: harness?.id ?? null, source: "turn", raw: rawLine ?? line, expanded: line });
+  if (!row) return { runId: task.runId ?? "", delivered: false, withheld: false, reason: "the task no longer exists" };
+  void legacy.whenGone(taskId)
+    .then(() => pumpSdkQueue(taskId))
+    .catch((err: unknown) => console.warn(`[agetor] sending the message that waited for task ${taskId}'s earlier session failed:`, err));
+  return { runId: task.runId ?? "", delivered: true, pending: true };
 }
 
 /** Re-stash a withheld paste's text into the task's backlog tray, deduping
@@ -13821,18 +13149,6 @@ async function stashFollowUpBatch(taskId: string, textsInAddOrder: readonly stri
   // The dedupe read and the writes are one transaction (op
   // `orchestrator.stashBatch`), so two overlapping stashes can't both add.
   return await op("orchestrator.stashBatch", [taskId, [...textsInAddOrder]]);
-}
-
-/** Test hook: exercise `handlePasteWithheld` directly against a real task
- *  row without driving a full tmux paste-failure scenario. Not part of the
- *  public surface. */
-export async function __handlePasteWithheldForTest(
-  taskId: string,
-  runId: string,
-  text: string,
-  outcome: { ok: false; op: string; phase?: "pre-paste" | "pre-enter" | "composer-dirty"; stderr: string },
-): Promise<boolean> {
-  return await handlePasteWithheld(taskId, runId, text, outcome);
 }
 
 /**
@@ -13905,8 +13221,8 @@ function startContinuationRun(
 
   const newRunId = randomUUID();
   const now = Date.now();
-  // A continuation of a task an agent host serves belongs to that host (T60 removes this switch).
-  const sdkHostId = sdkDriverEnabled() ? sdkHostIdOfTask(taskId) : null;
+  // A continuation of a task an agent host serves belongs to that host.
+  const sdkHostId = sdkHostIdOfTask(taskId);
   openingContinuationRuns.set(taskId, newRunId);
   const onChunk = makeChunkHandler(newRunId, taskId, "claude-code", known.mode);
   // The run row and the column flip are the first entry on the run's queue,
@@ -14060,7 +13376,7 @@ async function spawnResumedSessionInner(
     antigravitySessionId: null,
   };
   if (messageId) {
-    // An agent host (T60 removes this switch): the run row and the message's move to `sending` are one write (P20).
+    // An agent host: the run row and the message's move to `sending` are one write (P20).
     const started = await startRunForMessage(messageId, { taskId, taskPatch: { column: "running", runId: newRunId }, run: resumedRun });
     if (!started.started) {
       await releaseStartingClaim(taskId);
@@ -14984,7 +14300,6 @@ function enqueueArchiveTeardown(
     // docs/plans/fix-archive-teardown-queue.md, still load-bearing now that
     // "complete" means "the awaited promise settled" rather than "the
     // synchronous call returned".
-    cancelPostTurnHibernate(cur.id);
     if (kind === "claude-code") await dropSession(cur.id);
     else if (kind === "codex") await dropCodexSession(cur.id);
     else if (kind === "cursor") await dropCursorSession(cur.id);
@@ -15212,6 +14527,7 @@ export async function archiveTask(
   clearStalled(taskId);
   heldProbeAnswers.delete(taskId);
   heldProbeFalseAt.delete(taskId);
+  hostBackedTasks.delete(taskId);
   // An archived step's cards are cancelled above, so drop its cached parent
   // (interactions.ts); an unarchived step re-learns it through the fallback
   // lookup, which also nudges the parent's badge.
@@ -15852,6 +15168,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   clearStalled(taskId);
   heldProbeAnswers.delete(taskId);
   heldProbeFalseAt.delete(taskId);
+  hostBackedTasks.delete(taskId);
   // Kill the task's tmux session before tearing down the worktree so we don't
   // leave an orphaned session behind. For claude it outlives individual runs;
   // for codex/cursor/gemini it only exists during an in-flight turn —
@@ -15887,10 +15204,8 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     // the worktree. A live shell still sitting in the worktree dir would
     // block `git worktree remove`, so both kills must land before it.
     await killTerminalsForTask(taskId);
-    cancelPostTurnHibernate(taskId);
-    // An agent host (T60 removes this switch): ended and confirmed before the worktree goes; its files go with the task (P18).
-    if (sdkDriverEnabled()) await stopSdkTask(taskId, { withTask: true });
-    if (deleteKind === "claude-code") await dropSession(taskId);
+    // An agent host: ended and confirmed before the worktree goes; its files go with the task (P18).
+    if (deleteKind === "claude-code") await dropSession(taskId, { withTask: true });
     else if (deleteKind === "codex") await dropCodexSession(taskId);
     else if (deleteKind === "cursor") await dropCursorSession(taskId);
     else if (deleteKind === "gemini") await dropGeminiSession(taskId);
@@ -16076,412 +15391,9 @@ export async function sweepArchivedTeardowns(): Promise<number> {
   return enqueued;
 }
 
-/**
- * Idle-session reaper (T4, `docs/plans/reduce-cpu-and-memory.md` §3.1). Kills
- * the tmux session backing a claude-code task's REPL once it's sat idle —
- * no turn in flight, nothing waiting on the user, no session activity, no
- * live tool shell under its claude process (`claude-tool-shells.ts`) — for
- * `IDLE_SESSION_REAP_MS` (30min), reclaiming the ~300–500MB "node" process
- * and every per-session timer (`disposeSessionState`, invoked via
- * `dropSession`). A follow-up sent afterward still works: `sendClaudeTurn`
- * falls back to `spawnResumedSession` (`claude --resume <id>`) whenever
- * `hasSessionState` is false, so this is invisible to the user beyond a
- * slightly slower first reply.
- *
- * Candidates come ONLY from this instance's own DB — this must never
- * enumerate-and-kill tmux sessions (the shared-socket rule documented on
- * `reconcileOrphans` above applies here identically: a blind sweep would
- * reap a sibling agetor instance's or a `bun test` run's sessions). Probing
- * a specific candidate task id we already own (`probeSessionActivity`,
- * `sessionIdleInfo`) is fine — that's a keyed lookup, not a sweep. Codex and
- * gemini are never candidates: their sessions are one-shot per turn and
- * self-dispose (`codex-tmux.ts`, `gemini-tmux.ts`), so there's nothing to
- * reap.
- *
- * Two performance properties keep a sweep from becoming a synchronous burst
- * that stalls the main process for the duration of the scan (previously: N
- * non-archived claude tasks × ~5 DB queries + a blocking tmux probe each, all
- * in one event-loop turn):
- *  - **Cheap pre-filter.** `candidateIds` is derived entirely from the rows
- *    `tasks.list()` already fetched (no per-candidate `tasks.get` yet) and
- *    excludes any task that plainly can't own a session: archived, non-claude,
- *    or — the key trim — neither holding in-memory `SessionState` nor ever
- *    having started a run (`hasSessionState(t.id) || t.runId != null`). A
- *    never-started task fails both and drops out before it costs anything
- *    more than an array filter.
- *  - **Per-candidate yield.** `await Bun.sleep(0)` at the top of every loop
- *    iteration hands control back to the event loop between candidates, so
- *    HTTP requests, SSE pushes, and session tailers keep running throughout a
- *    sweep instead of queuing up behind it. This is what makes the pre-kill
- *    re-check below load-bearing rather than defensive-only: with real
- *    yields between iterations, a message that lands mid-sweep (starts a
- *    turn, opens a pending interaction) MUST be caught by a guard re-read
- *    immediately before the kill, not just the one the loop started with.
- *
- * Every guard is re-checked against a freshly-read task row immediately
- * before the kill, not from the snapshot the loop started with. Guard work
- * itself is hoisted to avoid redundant reads: `isReapable` takes the already
- * -fetched `Task` row and calls the pure `isTaskHeldByBackgroundAgents(task)`
- * predicate directly rather than the taskId-keyed `isHeldByBackgroundAgents`
- * wrapper, which would otherwise re-fetch the same row internally.
- *
- * Called once ~30s after boot (letting boot reattach settle first) and then
- * on a `SESSION_REAP_SWEEP_MS` interval from `src/bun/index.ts` and
- * `src/bun/headless.ts`.
- */
-export async function reapIdleSessions(): Promise<{ reaped: string[] }> {
-  if (reapInFlight) return { reaped: [] };
-  reapInFlight = true;
-  try {
-    const reaped: string[] = [];
-    const all = await tasks.list({ archived: "exclude" });
-    // Every distinct harness of the board resolved in one hop, not one per task.
-    const agents = [...new Set(all.map((t) => t.agent))];
-    const kinds = new Map(
-      (await op("orchestrator.resolveHarnesses", [agents])).map((h, i) => [agents[i]!, h?.kind ?? null] as const),
-    );
-    const candidateIds = all
-      .filter(
-        (t) =>
-          kinds.get(t.agent) === "claude-code"
-          && (hasSessionState(t.id) || t.runId != null),
-      )
-      .map((t) => t.id);
-
-    // One batched `tmux list-sessions` spawn for all candidates without an
-    // in-memory SessionState, instead of spawning tmux once per past task.
-    const needsTmuxSnapshot = candidateIds.some((id) => !hasSessionState(id));
-    const allActivities = needsTmuxSnapshot ? await probeAllSessionActivities() : null;
-
-    // Decided from one read of the task (its hold included) plus the
-    // in-memory run and interaction state, with nothing awaited in between.
-    const isReapable = (snap: TaskSnapshot): snap is TaskSnapshot & { task: Task } => {
-      const task = snap.task;
-      if (!task) return false;
-      if (task.runId && active.has(task.runId)) return false;
-      if (snap.held) return false;
-      // `isTaskHeldByBackgroundAgents` only covers the `running`-column
-      // #92 hold (main run succeeded, subagents still finishing) — it
-      // requires `task.column === "running"`. Since #93
-      // (`signalSubagentApiError`), a task can leave the `active` map via
-      // `blocked` instead: one subagent's API error aborts the main turn
-      // while SIBLING subagents are still legitimately running and tailed.
-      // That case slips past the check above (column is `blocked`, not
-      // `running`), so re-check independently of column/hold state — a
-      // task with any running subagent row must never have its tmux
-      // session reaped out from under agents still writing to it.
-      if (snap.runningSubagents) return false;
-      if (countPendingForTask(task.id) > 0) return false;
-      return true;
-    };
-
-    const toReap: Array<{ taskId: string; reason: "idle" | "lru" }> = [];
-    const warmIdle: Array<{ taskId: string; idleMs: number }> = [];
-    const now = Date.now();
-
-    for (const taskId of candidateIds) {
-      const idleInfo = sessionIdleInfo(taskId);
-      const tmuxActivity = idleInfo ? null : allActivities?.get(sessionNameFor(taskId)) ?? null;
-      // No in-memory SessionState and no live tmux session on our socket:
-      // skip before even hitting the DB worker for a snapshot.
-      if (!idleInfo && !tmuxActivity) continue;
-      if (tmuxActivity?.attached) continue;
-
-      // Yield between candidates — see the perf-properties doc above. Safe
-      // because every guard is re-checked against a fresh row immediately
-      // before the kill below.
-      await Bun.sleep(0);
-
-      const snap = await readTaskSnapshot(taskId);
-      if (!isReapable(snap)) continue;
-      const task = snap.task;
-
-      let idleMs: number;
-      let idleLongEnough: boolean;
-      if (idleInfo) {
-        idleMs = idleInfo.idleMs;
-        idleLongEnough = idleMs >= IDLE_SESSION_REAP_MS;
-      } else {
-        // No in-memory SessionState — e.g. a done/review task whose session
-        // survived a restart. Require BOTH tmux's activity clock AND the task
-        // row's `updatedAt` past the threshold before reaping.
-        const tmuxIdleMs = now - tmuxActivity!.activityAt;
-        const dbIdleMs = now - task.updatedAt;
-        idleMs = Math.min(tmuxIdleMs, dbIdleMs);
-        idleLongEnough =
-          tmuxIdleMs >= IDLE_SESSION_REAP_MS
-          && dbIdleMs >= IDLE_SESSION_REAP_MS;
-      }
-      if (idleLongEnough) {
-        toReap.push({ taskId, reason: "idle" });
-      } else {
-        warmIdle.push({ taskId, idleMs });
-      }
-    }
-
-    // Enforce the warm idle REPL cap (LRU): keep the `MAX_WARM_IDLE_CLAUDE_SESSIONS`
-    // most recently active idle sessions warm and hibernate older excess ones
-    // once they pass `WARM_IDLE_MIN_AGE_MS`.
-    if (warmIdle.length > MAX_WARM_IDLE_CLAUDE_SESSIONS) {
-      warmIdle.sort((a, b) => a.idleMs - b.idleMs);
-      for (let i = MAX_WARM_IDLE_CLAUDE_SESSIONS; i < warmIdle.length; i++) {
-        const entry = warmIdle[i]!;
-        if (entry.idleMs >= WARM_IDLE_MIN_AGE_MS) {
-          toReap.push({ taskId: entry.taskId, reason: "lru" });
-        }
-      }
-    }
-
-    const idleMins = Math.round(IDLE_SESSION_REAP_MS / 60_000);
-    for (const { taskId, reason } of toReap) {
-      // A quiet session is not an idle one while its claude still runs a
-      // tool shell: a background test suite writing to its own log, or a
-      // subagent blocked on a long command, shows no transcript or pane
-      // activity, and its subagent row may already have been settled by an
-      // inferred backstop. Killing the session kills that shell with it, so
-      // ask the process table (`claude-tool-shells.ts`). `null` (no pane, or
-      // `ps` unreadable) keeps the clock-only decision.
-      if (hasLiveToolShells(await probeClaudeToolShells(taskId))) continue;
-
-      // Re-check immediately before the kill against a fresh row AND a fresh
-      // keyed tmux activity probe — closes the window between the batched
-      // discovery snapshot above (and the yields/tool-shell probe) and the
-      // kill below, protecting attached terminals for BOTH in-memory and
-      // non-in-memory sessions.
-      const freshActivity = await probeSessionActivity(taskId);
-      if (freshActivity?.attached) continue;
-      const freshNow = Date.now();
-      const freshIdleInfo = sessionIdleInfo(taskId);
-      if (!freshIdleInfo) {
-        if (!freshActivity) continue;
-        const freshTmuxIdleMs = freshNow - freshActivity.activityAt;
-        if (reason === "idle" && freshTmuxIdleMs < IDLE_SESSION_REAP_MS) continue;
-        if (reason === "lru" && freshTmuxIdleMs < WARM_IDLE_MIN_AGE_MS) continue;
-      }
-
-      const freshSnap = await readTaskSnapshot(taskId);
-      if (!isReapable(freshSnap)) continue;
-      const fresh = freshSnap.task;
-      if (!freshIdleInfo) {
-        const freshDbIdleMs = freshNow - fresh.updatedAt;
-        if (reason === "idle" && freshDbIdleMs < IDLE_SESSION_REAP_MS) continue;
-      }
-      // In-memory session: its idle clock is re-read here, after the last
-      // await, so activity that landed during the probes above (a new turn, a
-      // keystroke) keeps it warm. Synchronous with the teardown below.
-      const lastIdleInfo = sessionIdleInfo(taskId);
-      if (lastIdleInfo) {
-        const threshold = reason === "idle" ? IDLE_SESSION_REAP_MS : WARM_IDLE_MIN_AGE_MS;
-        if (lastIdleInfo.idleMs < threshold) continue;
-      } else if (freshIdleInfo) {
-        continue; // its in-memory state was torn down meanwhile
-      }
-      if (claudeSendsInFlight.has(taskId) || claudeSessionTeardowns.has(taskId)) continue;
-
-      cancelPostTurnHibernate(taskId);
-      const dropped = await runClaudeSessionTeardown(
-        taskId,
-        () => dropSession(taskId, { skipIfAttached: true }),
-      );
-      if (!dropped) continue;
-      reaped.push(taskId);
-
-      const recent = (await runs.listForTask(taskId))[0];
-      if (recent) {
-        const hasSavedId = Boolean(await lastSessionIdForTask(fresh, "claude_session_id"));
-        const prefix =
-          reason === "idle"
-            ? `session hibernated after ${idleMins}m idle`
-            : `session hibernated to free memory (more than ${MAX_WARM_IDLE_CLAUDE_SESSIONS} idle sessions)`;
-        const data = hasSavedId
-          ? `${prefix} — next message will resume it`
-          : `${prefix} — no saved session id, next message starts a fresh context`;
-        // Idempotence backstop: a re-reap regression (e.g. the tmux 3.6a
-        // `display-message` exact-match bug worked around in
-        // `probeSessionActivity`, which made every probe look like "never
-        // attached, idle since 1970" and re-reaped every candidate on every
-        // sweep) must not re-spam the run with duplicate hibernate
-        // breadcrumbs. A legitimate later hibernate always has intervening
-        // events (resuming creates a new run / new events), so "the last
-        // persisted event for this run is this exact breadcrumb" is safe to
-        // treat as "already reaped, skip" — both the append AND the emit,
-        // since an emit without persistence would still paint a new chip
-        // client-side on every sweep.
-        if (await runs.lastEventData(recent.id) !== data) {
-          await saveAndEmit({ runId: recent.id, taskId, stream: "status", data });
-        }
-      }
-    }
-
-    if (reaped.length > 0) {
-      console.log(`[agetor] reaped ${reaped.length} idle claude session(s)`);
-    }
-    return { reaped };
-  } finally {
-    reapInFlight = false;
-  }
-}
-
-/* ────────────────────────────────────────────────────────────────────────── *
- * Automatic post-turn Claude session hibernation.
- *
- * Interactive Claude Code REPLs (+ their MCP node servers) hold 300–600 MB
- * each while sitting idle between turns. Once a turn settles (or its last
- * background agent finishes), we arm a short grace timer
- * (`POST_TURN_HIBERNATE_DELAY_MS`, 30s) and then drop the idle tmux session
- * — ONLY when a resumable `claudeSessionId` is persisted in SQLite and no
- * turn, subagent, tool shell, pending prompt, or attached terminal is active.
- * The next user follow-up transparently relaunches interactive
- * `claude --resume <sessionId>` through `sendClaudeTurn` -> `spawnResumedSession`.
- * ────────────────────────────────────────────────────────────────────────── */
-
-const postTurnHibernateTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const postTurnHibernateInFlight = new Set<string>();
-/** Claude follow-ups between entry and settle, per task (a count: two can
- *  overlap). Set synchronously on entry to `sendClaudeTurn`, before its first
- *  await, so a hibernation or reap whose final check runs after a send was
- *  admitted never kills the session that send is pasting into. */
+/** Claude follow-ups between entry and settle, per task (a count: two can overlap). Set synchronously on entry to
+ *  `sendClaudeTurn`, before its first await, so a start-in-flight check made after a send was admitted sees it. */
 const claudeSendsInFlight = new Map<string, number>();
-/** A committed idle-session teardown (post-turn hibernation or the reaper),
- *  registered synchronously right after its final check and before
- *  `dropSession`'s first await. `sendClaudeTurn` waits for it before choosing
- *  a route, so a follow-up that arrives mid-teardown resumes the session
- *  (`--resume`) instead of pasting into one that is being killed. */
-const claudeSessionTeardowns = new Map<string, Promise<unknown>>();
-
-/** Run `teardown` as the task's registered session teardown (see
- *  `claudeSessionTeardowns`). Call synchronously after the final check. */
-function runClaudeSessionTeardown<T>(taskId: string, teardown: () => Promise<T>): Promise<T> {
-  const p = teardown();
-  const tracked = p.finally(() => {
-    if (claudeSessionTeardowns.get(taskId) === tracked) claudeSessionTeardowns.delete(taskId);
-  });
-  claudeSessionTeardowns.set(taskId, tracked);
-  return p;
-}
-let postTurnHibernateDelayMs = POST_TURN_HIBERNATE_DELAY_MS;
-
-function cancelPostTurnHibernate(taskId: string): void {
-  const t = postTurnHibernateTimers.get(taskId);
-  if (t) {
-    clearTimeout(t);
-    postTurnHibernateTimers.delete(taskId);
-  }
-}
-
-/** Clear every pending post-turn hibernation timer (called on shutdown / handoff). */
-export function stopPostTurnHibernateTimers(): void {
-  for (const t of postTurnHibernateTimers.values()) clearTimeout(t);
-  postTurnHibernateTimers.clear();
-}
-
-function schedulePostTurnHibernate(taskId: string, delayOverrideMs?: number): void {
-  cancelPostTurnHibernate(taskId);
-  if (launchesFrozenFlag || deletingTaskIds.has(taskId)) return;
-  const delayMs = delayOverrideMs ?? postTurnHibernateDelayMs;
-  const timer = setTimeout(() => {
-    postTurnHibernateTimers.delete(taskId);
-    void tryPostTurnHibernate(taskId).catch((err) => {
-      console.warn(`[agetor] post-turn hibernate failed for task ${taskId}:`, err);
-    });
-  }, delayMs);
-  timer.unref?.();
-  postTurnHibernateTimers.set(taskId, timer);
-}
-
-async function tryPostTurnHibernate(taskId: string): Promise<boolean> {
-  if (postTurnHibernateInFlight.has(taskId)) return false;
-  if (launchesFrozenFlag || deletingTaskIds.has(taskId)) return false;
-  if (!hasSessionState(taskId)) return false;
-  if (
-    startingTaskIds.has(taskId)
-    || isTurnSettling(taskId)
-    || accountSwitchTaskIds.has(taskId)
-    || swapWindowTaskIds.has(taskId)
-    || harnessRetriesInFlight.has(taskId)
-  ) {
-    return false;
-  }
-
-  // If the session showed fresh activity (e.g. terminal typing, modal answer,
-  // or JSONL append) inside the grace window, defer for the remainder instead
-  // of cutting off active work.
-  const idleInfo = sessionIdleInfo(taskId);
-  if (!idleInfo) return false;
-  if (idleInfo.idleMs < postTurnHibernateDelayMs) {
-    schedulePostTurnHibernate(taskId, Math.max(50, postTurnHibernateDelayMs - idleInfo.idleMs));
-    return false;
-  }
-
-  postTurnHibernateInFlight.add(taskId);
-  try {
-    const snap = await readTaskSnapshot(taskId);
-    const task = snap.task;
-    if (!task || task.archivedAt != null) return false;
-    const harness = await resolveHarness(task.agent);
-    if (harness?.kind !== "claude-code") return false;
-    if (task.runId && active.has(task.runId)) return false;
-    if (snap.held || snap.runningSubagents) return false;
-    if (countPendingForTask(taskId) > 0) return false;
-
-    // Never auto-hibernate after a turn without a saved `claudeSessionId` in
-    // SQLite — guaranteeing the next follow-up transparently resumes context.
-    const savedSessionId = await lastSessionIdForTask(task, "claude_session_id");
-    if (!savedSessionId) return false;
-
-    // Do not kill background commands/tests running under Claude's pane.
-    if (hasLiveToolShells(await probeClaudeToolShells(taskId))) return false;
-
-    // Do not tear down a session a user is actively attached to (Terminal.app
-    // or Companion phone terminal). Checked right before the final snapshot +
-    // atomic unattached kill (`dropSession(..., { skipIfAttached: true })`).
-    const activity = await probeSessionActivity(taskId);
-    if (activity?.attached) return false;
-
-    const freshSnap = await readTaskSnapshot(taskId);
-    const fresh = freshSnap.task;
-    // Final synchronous re-check AFTER every await, immediately before
-    // `dropSession`, so a follow-up claim (`startingTaskIds`) or state flip
-    // that landed during `readTaskSnapshot` prevents hibernation.
-    if (
-      launchesFrozenFlag
-      || deletingTaskIds.has(taskId)
-      || !hasSessionState(taskId)
-      || startingTaskIds.has(taskId)
-      || isTurnSettling(taskId)
-      || accountSwitchTaskIds.has(taskId)
-      || swapWindowTaskIds.has(taskId)
-      || harnessRetriesInFlight.has(taskId)
-      || !fresh
-      || fresh.archivedAt != null
-      || (fresh.runId && active.has(fresh.runId))
-      || freshSnap.held
-      || freshSnap.runningSubagents
-      || countPendingForTask(taskId) > 0
-      || claudeSendsInFlight.has(taskId)
-      || claudeSessionTeardowns.has(taskId)
-    ) {
-      return false;
-    }
-
-    const dropped = await runClaudeSessionTeardown(
-      taskId,
-      () => dropSession(taskId, { skipIfAttached: true }),
-    );
-    if (!dropped) return false;
-
-    const recent = (await runs.listForTask(taskId))[0];
-    if (recent) {
-      const data = "session hibernated after turn — next message will resume it";
-      if (await runs.lastEventData(recent.id) !== data) {
-        await saveAndEmit({ runId: recent.id, taskId, stream: "status", data });
-      }
-    }
-    return true;
-  } finally {
-    postTurnHibernateInFlight.delete(taskId);
-  }
-}
 
 /**
  * Enumerate every git worktree materialized on disk under `WORKTREES_DIR` and
@@ -16866,15 +15778,14 @@ function holdSendsForTest(taskId: string, mark: "swap-window" | "switch-now"): (
     return held;
   };
 }
-function setPostTurnHibernateDelayMsForTest(ms: number): number {
-  const prev = postTurnHibernateDelayMs;
-  postTurnHibernateDelayMs = ms;
-  return prev;
-}
-function hasPendingPostTurnHibernateForTest(taskId: string): boolean {
-  return postTurnHibernateTimers.has(taskId);
+/** Test seam: stand in for the earlier-build follower (its process table and files); returns the restore. */
+function setLegacyForTest(over: Partial<typeof legacy>): () => void {
+  const prev = { ...legacy };
+  Object.assign(legacy, over);
+  return () => { Object.assign(legacy, prev); };
 }
 export const __testing = {
+  setLegacyForTest,
   spawnFxRun,
   pendingFxAutoResume,
   noteFxRunSettled,
@@ -16886,27 +15797,25 @@ export const __testing = {
   reconcilesSettledForTest,
   replayLeftoverWindowStop,
   pipelineMcpFor,
-  setPostTurnHibernateDelayMsForTest,
-  hasPendingPostTurnHibernateForTest,
-  schedulePostTurnHibernateForTest: schedulePostTurnHibernate,
-  tryPostTurnHibernateForTest: tryPostTurnHibernate,
-  /** True once a claude follow-up for `taskId` has been admitted by
-   *  `sendClaudeTurn` (and, if a teardown is registered, is waiting on it). */
+  /** True once a claude follow-up for `taskId` has been admitted by `sendClaudeTurn`. */
   claudeSendAdmittedForTest: (taskId: string): boolean => claudeSendsInFlight.has(taskId),
 };
 
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Claude on an agent host (docs/plans/agent-host-claude-sdk.md; T60 removes the switch that reaches this)
+// Claude on an agent host (docs/plans/agent-host-claude-sdk.md)
 // ---------------------------------------------------------------------------------------------------------------------
 
 /**
- * Ends a task's host before anything else of the session is torn down, then the terminal's own drop (a task with
- * no terminal session has nothing for it to do). T60 removes this switch.
+ * Ends a Claude task's session: its agent host (stopped and confirmed, its files removed with the task when `withTask`),
+ * and the processes of an earlier build a follower still holds for it (verified, never by name). Safe with neither.
+ * `skipIfAttached` leaves a task that still has a session on a host alone.
  */
-async function dropSession(taskId: string, opts?: { skipIfAttached?: boolean }): Promise<boolean> {
-  if (!opts?.skipIfAttached && sdkDriverEnabled()) await stopSdkTask(taskId, { withTask: false });
-  return dropTmuxSession(taskId, opts);
+async function dropSession(taskId: string, opts?: { skipIfAttached?: boolean; withTask?: boolean }): Promise<boolean> {
+  if (opts?.skipIfAttached && hasSdkSession(taskId)) return false;
+  await stopSdkTask(taskId, { withTask: opts?.withTask === true });
+  await dropLegacyTask(taskId);
+  return true;
 }
 
 /** Test seam: take the task's start claim (as a start in flight would); the returned function gives it back. */
@@ -17044,7 +15953,6 @@ export async function answerTrustCard(cardId: string, a: { key?: string; reject?
 
 /** The background work an agent host reports for a task (`GET /tasks/:id/background-tasks`); null when no host serves it here. */
 export function backgroundTasksOf(taskId: string): { tasks: Array<{ id: string; type: string; description: string; runId?: string; subagentType?: string; parentId?: string; ambient: boolean }>; wakeups: number } | null {
-  if (!sdkDriverEnabled()) return null;
   const list = sdkBackgroundTasks(taskId);
   if (!list) return null;
   return {
@@ -17357,13 +16265,71 @@ function orphanSdkRun(row: { id: string; task_id: string }, prevColumn: ColumnId
 }
 
 type StaleRunRow = Awaited<ReturnType<typeof runningRunRows>>[number];
+
+/**
+ * Boot, first pass, rows 2 and 4 to 8 of §3.3: the function that follows (or restarts, or orphans) a run whose agent a
+ * host serves, one per kind that starts on a host. A kind that is not in this table still starts and reattaches the old
+ * way (T60b moves each one here, with `HOST_BACKED_KINDS`).
+ */
+type HostBootFn = (row: StaleRunRow, hostId: string | null, awaitingTrust: boolean, task: Task | null, orphan: (row: StaleRunRow) => void) => Promise<boolean>;
+const HOST_BOOT: Partial<Record<AgentKind, HostBootFn>> = {
+  "claude-code": (row, hostId, awaitingTrust, task, orphan) => bootSdkRun(row, hostId, awaitingTrust, task, orphan),
+};
+
+/**
+ * The kinds whose runs start on a host: their first prompt is saved in `queued_inputs` before anything is launched
+ * (P20) and their run row never names a terminal session.
+ */
+const HOST_BACKED_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(Object.keys(HOST_BOOT) as AgentKind[]);
+
+/**
+ * Boot, row 9: the kinds whose `running` row with a terminal session and no host id is an earlier build's, followed by
+ * `legacy-tmux/`. A kind that still starts in a terminal session (T60b switches them) keeps its own reattach until it is
+ * added here.
+ */
+const LEGACY_FOLLOWED_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["claude-code"]);
+
+/** The status line of a run an earlier build started and that could not be followed, by the follower's reason. */
+const LEGACY_ORPHAN_TEXT: Record<Extract<LegacyFollow, { kind: "orphan" }>["reason"], string> = {
+  "gone-no-end": "orphaned — the session ended while Agetor was updating, and its files hold no result",
+  "no-transcript": "orphaned — the session started by an earlier version has no transcript Agetor can follow",
+  unreadable: "orphaned — the transcript of the session started by an earlier version could not be read",
+  "retired-driver": "orphaned — agetor restarted while this run was active",
+};
+
+/** Hand one run of an earlier, tmux-based build to the follower (§3.3 row 9, §7.5). */
+async function followLegacyRunOf(row: StaleRunRow, task: Task, kind: AgentKind, onChunk: ReturnType<typeof makeChunkHandler>): Promise<LegacyFollow> {
+  const harness = await resolveHarness(task.agent);
+  // Attribute any event-loop stall during this hand-over (transcript re-tail, process table) to the task.
+  const endLag = beginLagLabel(`boot reattach · task ${row.task_id}`, { taskId: row.task_id, runId: row.id });
+  try {
+    return await legacy.follow({
+      runId: row.id,
+      taskId: row.task_id,
+      kind,
+      harnessId: row.agent,
+      cwd: task.worktreePath ?? task.workdir,
+      mode: task.mode,
+      onChunk,
+      seenLineUuids: await runs.seenLineUuidsForTask(row.task_id),
+      claudeSessionId: row.claude_session_id,
+      configDir: harness ? claudeConfigDirFor(harness) : null,
+      onSessionId: (sessionId) => recordRunSessionId(row.id, kind, sessionId),
+    });
+  } finally {
+    endLag();
+  }
+}
+/** The earlier-build follower (T54) behind one object, so a test can stand in for the processes it reads. */
+const legacy = { follow: followLegacyRun, busy: realLegacyBusy, whenGone: realWhenLegacyGone, sweep: sweepLegacyTmux };
+
 function runningRunRows(): Promise<Array<{ id: string; task_id: string; tmux_session: string | null; claude_session_id: string | null; agent: string; started_at: number }>> {
   return op("orchestrator.runningRuns", []);
 }
 
 /**
- * §3.3, first pass, for a `running` run whose row names a host (or, with the switch on, a run with neither a host nor
- * a terminal session). Returns whether the run is handled (registered, or restarted); false means orphan it.
+ * §3.3, first pass, for a `running` Claude run whose row names a host, or names neither a host nor a terminal session
+ * (rows 2 and 4 to 8). Returns whether the run is handled (registered, or restarted); false means orphan it.
  */
 async function bootSdkRun(
   row: StaleRunRow,
@@ -17397,18 +16363,6 @@ async function bootSdkRun(
     }
     return relaunchSdkRun(task, row.id, first.id, first.expanded, { claimed: false });
   };
-  /** The host this run started, if one exists: by its state file, or (not up yet) by the `.launch` that names the run. */
-  const hostOfRun = async (): Promise<string | null> => {
-    for (const h of await listHosts(dataDir)) {
-      if (h.hasState) {
-        const st = readHostState(dataDir, h.id);
-        if (st.kind === "ok" && st.state.mode === "claude-sdk" && st.state.runId === row.id) return h.id;
-      } else if (h.hasLaunch && launchFileRunId(h.id) === row.id) {
-        return h.id;
-      }
-    }
-    return null;
-  };
   const cwd = task.worktreePath ?? task.workdir;
   const onChunk = makeChunkHandler(row.id, row.task_id, "claude-code", task.mode);
   /** Follow the run's host (alive, unknown or dead with a log): the session settles it from the host's records alone. */
@@ -17439,42 +16393,72 @@ async function bootSdkRun(
     return true;
   };
   if (hostId === null) {
-    // The core ended between the run's write and the host's id being recorded: a host this run started, if any, is
-    // adopted by its state file or its `.launch` (a host not up yet is row 5, "unknown (starting)": followed, and
-    // the registry decides when it is dead); otherwise the run starts again.
-    const found = await hostOfRun();
-    if (found !== null) {
-      hostId = found;
-      await runs.setHostId(row.id, found);
-    } else {
-      if (!sdkDriverEnabled()) return false;
-      if (!first || (!awaitingTrust && first.attempts >= 2)) return false;
-      if (!(await taskHasUnverifiedHost(task.id))) return await restart();
-      // A host of this task whose state is not known yet (row 5): the run stays; the registry is asked again, with a
-      // bounded backoff, until that host is dead (start the run again, once) or has started (follow it). Never a failed run.
-      void (async () => {
-        let delay = 200;
-        for (;;) {
-          await new Promise((r) => setTimeout(r, delay));
-          delay = Math.min(delay * 2, 2000);
-          const current = await runs.get(row.id).catch(() => null);
-          if (!current || current.status !== "running" || (await tasks.get(row.task_id).catch(() => null)) == null) return;
-          const started = await hostOfRun();
-          if (started !== null) {
-            await runs.setHostId(row.id, started);
-            if (!(await attach(started, true))) orphan(row);
-            return;
-          }
-          if (await taskHasUnverifiedHost(task.id)) continue;
-          if (!(await restart())) orphan(row);
-          return;
-        }
-      })().catch((err: unknown) => console.warn(`[agetor] following the agent host of run ${row.id} failed:`, err));
-      onChunk("status", "the agent host is still starting — reconnecting");
-      return true;
-    }
+    const found = await followHostlessRun({ row, task, modes: ["claude-sdk"], first, awaitingTrust, onChunk, attach, restart, orphan });
+    if (found.kind === "done") return found.handled;
+    hostId = found.hostId;
   }
   return await attach(hostId, false);
+}
+
+/**
+ * §3.3 rows 5 and 6 for any kind of host, for a `running` run whose row names no host: the core ended between the run's
+ * write and the host's id being recorded, or the host is only `.launch` yet. A host this run started is found by its
+ * state file or its `.launch` and adopted (`kind: "found"`, the caller attaches it). With none, the run starts again
+ * once (`restart`), unless a host of the task is not verified dead: then the run stays, the registry is asked again with
+ * a bounded backoff until that host is dead (start the run again, once) or has started (attach it), and nothing is ever
+ * failed on a timeout (`kind: "done"`).
+ */
+async function followHostlessRun(o: {
+  row: StaleRunRow;
+  task: Task;
+  modes: ReadonlyArray<HostMode>;
+  first: { attempts: number } | null;
+  awaitingTrust: boolean;
+  onChunk: ReturnType<typeof makeChunkHandler>;
+  attach: (hostId: string, late: boolean) => Promise<boolean>;
+  restart: () => Promise<boolean>;
+  orphan: (row: StaleRunRow) => void;
+}): Promise<{ kind: "found"; hostId: string } | { kind: "done"; handled: boolean }> {
+  const { row, task, first, awaitingTrust, onChunk, attach, restart, orphan } = o;
+  /** The host this run started, if one exists: by its state file, or (not up yet) by the `.launch` that names the run. */
+  const hostOfRun = async (): Promise<string | null> => {
+    for (const h of await listHosts(dataDir)) {
+      if (h.hasState) {
+        const st = readHostState(dataDir, h.id);
+        if (st.kind === "ok" && o.modes.includes(st.state.mode) && st.state.runId === row.id) return h.id;
+      } else if (h.hasLaunch && launchFileRunId(h.id) === row.id) {
+        return h.id;
+      }
+    }
+    return null;
+  };
+  const found = await hostOfRun();
+  if (found !== null) {
+    await runs.setHostId(row.id, found);
+    return { kind: "found", hostId: found };
+  }
+  if (!first || (!awaitingTrust && first.attempts >= 2)) return { kind: "done", handled: false };
+  if (!(await taskHasUnverifiedHost(task.id))) return { kind: "done", handled: await restart() };
+  void (async () => {
+    let delay = 200;
+    for (;;) {
+      await new Promise((r) => setTimeout(r, delay));
+      delay = Math.min(delay * 2, 2000);
+      const current = await runs.get(row.id).catch(() => null);
+      if (!current || current.status !== "running" || (await tasks.get(row.task_id).catch(() => null)) == null) return;
+      const started = await hostOfRun();
+      if (started !== null) {
+        await runs.setHostId(row.id, started);
+        if (!(await attach(started, true))) orphan(row);
+        return;
+      }
+      if (await taskHasUnverifiedHost(task.id)) continue;
+      if (!(await restart())) orphan(row);
+      return;
+    }
+  })().catch((err: unknown) => console.warn(`[agetor] following the agent host of run ${row.id} failed:`, err));
+  onChunk("status", "the agent host is still starting — reconnecting");
+  return { kind: "done", handled: true };
 }
 
 /** The run id a host's `.launch` names; null when there is no such file or it can't be read. */
@@ -17582,6 +16566,7 @@ async function reconcileSdkHostFiles(claimed: ReadonlySet<string>, onlyTask?: st
         sessionId: last?.claudeSessionId ?? "",
         readConfigDir: claudeConfigDirFor(harness),
       });
+      hostBackedTasks.add(task.id);
       idle.begin();
     } catch (err) {
       console.warn(`[agetor] reconciling agent host ${h.id} failed:`, err);

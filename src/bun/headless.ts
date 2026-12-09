@@ -13,9 +13,7 @@ import {
   reconcilePendingHarnessSwaps,
   releaseBootLimitSettlements,
   rearmFxAutoResumes,
-  reapIdleSessions,
   stopFxAutoResumeTimers,
-  stopPostTurnHibernateTimers,
   waitForLaunchesToSettle,
 } from "./orchestrator.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
@@ -53,7 +51,7 @@ import {
   shouldPostHeadlessNotifications,
   type HeadlessNotificationSink,
 } from "./headless-notifications.ts";
-import { SESSION_REAP_SWEEP_MS, USAGE_POLL_SWEEP_MS } from "../shared/types.ts";
+import { USAGE_POLL_SWEEP_MS } from "../shared/types.ts";
 import { pollAllUsage } from "./usage/poller.ts";
 import { resumeIncompleteImports } from "./claude-session-import.ts";
 import { resumeIncompleteOpencodeImports } from "./opencode-session-import.ts";
@@ -194,7 +192,6 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   // not touch any persisted `fxRecovery` row — `rearmFxAutoResumes()` re-arms
   // them from the DB on the next boot.
   stopFxAutoResumeTimers();
-  stopPostTurnHibernateTimers();
   // Harness-stack all-exhausted retry timers likewise (`freezeLaunches` above
   // already stopped them; this keeps the teardown explicit). The persisted
   // schedules stay; the next boot re-arms them.
@@ -389,6 +386,21 @@ export async function runDaemon(): Promise<void> {
   );
   ownsCreds = true;
 
+  // The notification policy goes in first of all that follows (§3.3): the boot replay of the agent hosts settles runs and
+  // raises "done", "needs input" and "limit" events, and a policy installed after it would never see them. Installed only
+  // after the bind (a core that loses the port must not post), and before the database is ready: it reads task rows
+  // only when an event arrives, and a row it cannot read posts nothing.
+  let headlessPolicy: ReturnType<typeof installHeadlessNotifications>["policy"] | undefined;
+  if (notifications) {
+    try {
+      const installed = installHeadlessNotifications();
+      notificationSink = installed.sink;
+      headlessPolicy = installed.policy;
+    } catch (err) {
+      daemonLog(`headless notifications unavailable: ${(err as Error)?.message ?? String(err)}`);
+    }
+  }
+
   // The db worker opens the database and runs migrations while the rest of
   // boot proceeds; the gate stays shut until it is ready. /health and /info
   // answer meanwhile. A failure is logged and retried, never skipped.
@@ -457,27 +469,6 @@ export async function runDaemon(): Promise<void> {
   // idle-shutdown path.
   void refreshAllModels();
   startPeriodicDiscovery();
-
-  // Idle-session reaper (docs/plans/reduce-cpu-and-memory.md §3.1, T4):
-  // mirrors index.ts's wiring so the headless daemon doesn't accumulate the
-  // same idle claude REPLs the desktop app now reaps. A 30s delay before the
-  // first sweep lets `reconcileOrphans` above finish reattaching live
-  // sessions first. Both timers are `.unref()`'d — like the idle-shutdown
-  // timer below, a reap timer must never be what keeps this process alive;
-  // the daemon's own idle-shutdown path (and its resulting `process.exit`)
-  // has to remain reachable regardless of these firing.
-  const reapPostBootTimer = setTimeout(() => {
-    reapIdleSessions().catch((err) => {
-      daemonLog(`idle-session reap (post-boot) failed: ${(err as Error)?.message ?? String(err)}`);
-    });
-  }, 30_000);
-  reapPostBootTimer.unref();
-  const reapIntervalTimer = setInterval(() => {
-    reapIdleSessions().catch((err) => {
-      daemonLog(`idle-session reap (interval) failed: ${(err as Error)?.message ?? String(err)}`);
-    });
-  }, SESSION_REAP_SWEEP_MS);
-  reapIntervalTimer.unref();
 
   // Per-harness usage poller (docs/plans/harness-usage-tracker.md §7): mirrors
   // index.ts's wiring so the headless daemon also keeps quota snapshots fresh.
@@ -561,17 +552,6 @@ export async function runDaemon(): Promise<void> {
   // A non-loopback bind's warning is printed once by startApiServer, to
   // stderr — which `spawnDaemon` points at this same daemon.log.
   daemonLog(`cli-daemon listening on http://${formatHostForUrl(apiHost.host)}:${server.port}`);
-
-  let headlessPolicy: ReturnType<typeof installHeadlessNotifications>["policy"] | undefined;
-  if (notifications) {
-    try {
-      const installed = installHeadlessNotifications();
-      notificationSink = installed.sink;
-      headlessPolicy = installed.policy;
-    } catch (err) {
-      daemonLog(`headless notifications unavailable: ${(err as Error)?.message ?? String(err)}`);
-    }
-  }
 
   // The Companion gateway follows the port owner. A login-item core is the "background" core; the CLI daemon is "headless". Neither pairs:
   // the key helper's window needs a screen, so only the app's core opens one.

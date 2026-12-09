@@ -5817,6 +5817,15 @@ export interface Run {
    * value.
    */
   origin?: "continuation" | "imported" | "auto-resume" | "agent" | "harness-swap" | null;
+  /** The agent host process serving the run (docs/plans/agent-host-claude-sdk.md); null or absent: no host owns it. */
+  hostId?: string | null;
+  /** True while the run waits for the user's answer to a folder-trust card. */
+  awaitingTrust?: boolean;
+  /**
+   * Set only on a run an earlier build started that this core still follows from its process (it runs in a terminal
+   * session no host serves): the note the panel shows beside it. Gone once the run settles. Never stored.
+   */
+  legacyNote?: string;
 }
 
 /** One changed file in a task's git diff (worktree vs its pinned base). */

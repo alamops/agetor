@@ -323,14 +323,16 @@ test.skipIf(AGETOR_WINDOWS_SKIP)(
   "boot re-arm of a review-column task with a running subagent (reconcileOrphans) awaits the cooperative seed without blocking the loop",
   async () => {
     const { subagents } = await import("./db.ts");
-    const { reconcileOrphans } = await import("./orchestrator.ts");
+    const { reconcileOrphans, __testing } = await import("./orchestrator.ts");
     const { detachWatcherFor } = await import("./claude-subagents.ts");
+    const restoreLegacy = __testing.setLegacyForTest({ busy: () => true });
 
     // The fixture task is already `review` with run 0 (a succeeded claude run
     // carrying a claudeSessionId) as `task.runId`; flip ONE subagent back to
     // `running` — the shape `reconcileOrphans`'s "any column" held-task pass
-    // looks for. `AGETOR_TMUX_BIN=/bin/echo` (beforeAll) makes `has-session`
-    // exit 0, so the session reads as alive and the pass re-arms the watcher
+    // looks for. The task never ran on an agent host, so only a session of an
+    // earlier build that the follower still holds (`legacy.busy`, stood in for
+    // here) can still be working: the pass then re-arms the watcher
     // (`await attachSubagentWatcher(...).ready`) instead of orphaning the row.
     // The watcher it attaches points at a non-existent main JSONL under the
     // real ~/.claude (nothing is ever written there); the heavy part is the
@@ -351,6 +353,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)(
         `[drift] reconcileOrphans (re-arm) took ${(performance.now() - t0).toFixed(0)} ms, ` +
           `baseline ${baseline.toFixed(1)} ms, max loop gap ${maxGap.toFixed(1)} ms on-CPU / ${sampler.wallMax.toFixed(1)} ms wall (budget ${budget.toFixed(1)} ms)`,
       );
+      restoreLegacy();
       expect(maxGap).toBeLessThanOrEqual(budget);
     }
 

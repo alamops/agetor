@@ -459,8 +459,8 @@ async function formatLogTails(logFile: string, daemonLogFile: string): Promise<s
 
 /**
  * The environment of a backend whose Claude tasks run through a REAL agent host on the T24 `claude` stub
- * (`backendEnv: { AGETOR_E2E_AGENT_HOST: "1" }`, docs/plans/agent-host-claude-sdk.md T30/T31): the SDK driver
- * (`AGETOR_CLAUDE_DRIVER=sdk`, refused for ~/.agetor), the stub as `claude`, and account folders inside the data
+ * (`backendEnv: { AGETOR_E2E_AGENT_HOST: "1" }`, docs/plans/agent-host-claude-sdk.md T30/T31): the fake driver
+ * switched off (every other Claude run is on a host; only `AGETOR_CLAUDE_DRIVER=fake` is a different driver), the stub as `claude`, and account folders inside the data
  * dir so HOME, CLAUDE_CONFIG_DIR and CODEX_HOME never reach the machine's own. The host's short clocks (its own
  * test seams, honoured because the backend sets AGETOR_E2E_HARNESS_SEAMS) keep a stop quick. The sockets live in
  * a short folder of their own (a unix socket path is at most ~100 bytes and the data dir is long); the caller
@@ -502,7 +502,7 @@ function writeAgentHostEnv(dataDir: string): { env: Record<string, string>; sock
   return {
     socketBase,
     env: {
-      AGETOR_CLAUDE_DRIVER: "sdk",
+      AGETOR_CLAUDE_DRIVER: "",
       AGETOR_CLAUDE_BIN: stub,
       AGETOR_CLAUDE_ARGS: "",
       HOME: home,

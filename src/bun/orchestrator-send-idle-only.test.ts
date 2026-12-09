@@ -193,7 +193,7 @@ function userBubbles(
 
 // ── claude ───────────────────────────────────────────────────────────────────
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle while a continuation run is live is refused busy with no side effects; the plain send still folds", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle while a continuation run is live is refused busy with no side effects; the plain send is delivered", async () => {
   const taskId = await createTaskOf("claude-code", "idle-only-claude-busy");
   const priorRunId = await seedPriorClaudeRun(taskId);
   const { runs, tasks } = await import("./db.ts");
@@ -203,9 +203,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle while a continuation run is
   const hooks = (await openFactory(taskId))!;
   const contRunId = tasks.get(taskId)!.runId!;
   adoptLive(hooks);
-  const state = await installSession(taskId);
-  const { __forTest } = await import("./claude-tmux.ts");
-  try {
+  {
     const rowsBefore = runs.listForTask(taskId).length;
     const eventsBefore = runs.eventsForTask(taskId).length;
 
@@ -221,38 +219,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle while a continuation run is
     expect(userBubbles(runs, taskId, "idle-only reminder")).toEqual([]);
     expect(tasks.get(taskId)!.backlog).toEqual([]);
     expect(tasks.get(taskId)!.runId).toBe(contRunId);
-    expect(state.turnQueue.length).toBe(0);
 
-    // Control: the SAME send without the option folds into the live run.
-    const folded = await sendInput(priorRunId, "plain follow-up");
-    expect(folded.delivered).toBe(true);
-    if (folded.delivered) expect(folded.runId).toBe(contRunId);
+    // Control: the SAME send without the option is delivered (a run of its own on the fake: nothing is typed into a terminal).
+    const plain = await sendInput(priorRunId, "plain follow-up");
+    expect(plain.delivered).toBe(true);
     expect(userBubbles(runs, taskId, "plain follow-up").length).toBe(1);
-  } finally {
-    __forTest.uninstallSession(taskId);
-  }
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle is refused when the SESSION still has turn state (a queued slot) even with no active run", async () => {
-  const taskId = await createTaskOf("claude-code", "idle-only-claude-session-turn");
-  const priorRunId = await seedPriorClaudeRun(taskId);
-  const { runs } = await import("./db.ts");
-  const { sendInput } = await import("./orchestrator.ts");
-  const { __forTest } = await import("./claude-tmux.ts");
-  const state = await installSession(taskId);
-  // A turn slot the tailer still owns, with no matching `active` run.
-  const pending = __forTest.pushTurnSlot(state, () => {});
-  pending.catch(() => {});
-  try {
-    const rowsBefore = runs.listForTask(taskId).length;
-    const refused = await sendInput(priorRunId, "reminder into a busy session", { onlyIfIdle: true });
-    expect(refused.delivered).toBe(false);
-    if (!refused.delivered) expect(refused.busy).toBe(true);
-    expect(runs.listForTask(taskId).length).toBe(rowsBefore);
-    expect(userBubbles(runs, taskId, "reminder into a busy session")).toEqual([]);
-    expect(state.turnQueue.length).toBe(1); // untouched: no second slot pushed
-  } finally {
-    __forTest.uninstallSession(taskId);
   }
 });
 

@@ -364,54 +364,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("attachDoneHandler + a running subagent: the #9
   expect(tasks.get(taskId)?.column).toBe("running");
 });
 
-// ── 4. Fold-while-busy for a continuation run ───────────────────────────────
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up sent while the continuation run is in flight folds into it (busy branch), not a new row", async () => {
-  // sendClaudeTurn's fold path requires BOTH `hasSessionState(taskId)` (a
-  // real, in-memory claude-tmux SessionState — NOT something
-  // startContinuationRun touches) AND `active.has(task.runId)` (populated by
-  // onAdopted above). claude-tmux.ts exposes `__forTest.installSession` for
-  // exactly this — the same seam orchestrator.test.ts's own
-  // "sendInput folds a follow-up into the in-flight run" test uses — so this
-  // IS cheap to drive with the fake driver + /bin/echo tmux stub; no skip
-  // needed.
-  const taskId = await createTaskWithAgent("continuation-fold", "claude-code");
-  await seedPriorRun(taskId, { claudeSessionId: `sess-${randomUUID()}` });
-
-  const hooks = (await openFactory(taskId))!;
-  const { tasks, runs } = await import("./db.ts");
-  const newRunId = tasks.get(taskId)!.runId!;
-
-  const donePromise = neverDone(); // stays "in flight" for the whole test
-  hooks.onAdopted({ kill: () => {}, writeInput: () => true, done: donePromise });
-
-  const claudeTmux = await import("./claude-tmux.ts");
-  const dir = mkdtempSync(path.join(tmpdir(), "agetor-cont-fold-"));
-  const jsonlPath = path.join(dir, `${randomUUID()}.jsonl`);
-  writeFileSync(jsonlPath, "");
-  claudeTmux.__forTest.installSession(taskId, jsonlPath);
-  try {
-    const { sendInput } = await import("./orchestrator.ts");
-    const sent = await sendInput(newRunId, "follow-up while continuation is in flight");
-    expect(sent.delivered).toBe(true);
-    if (sent.delivered) expect(sent.runId).toBe(newRunId);
-
-    // No third run row: exactly the seeded prior run + the continuation run.
-    const rows = runs.listForTask(taskId);
-    expect(rows.length).toBe(2);
-    expect(rows.some((r) => r.id === newRunId)).toBe(true);
-
-    const events = runs.eventsForTask(taskId);
-    expect(
-      events.some(
-        (e) => e.stream === "user" && e.data.includes("follow-up while continuation is in flight"),
-      ),
-    ).toBe(true);
-  } finally {
-    claudeTmux.__forTest.uninstallSession(taskId);
-  }
-});
-
 // ── 5. Codex — is the factory actually agent-kind-guarded? ─────────────────
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("codex task → no continuation run is adopted (agent-kind guard)", async () => {

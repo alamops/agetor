@@ -33,7 +33,7 @@ import {
   claudeReadRootsForLaunch,
   pinClaudeConfigDir,
 } from "./claude-tmux.ts";
-import { sdkDriverEnabled, spawnClaudeSdk } from "./claude-sdk-driver.ts";
+import { spawnClaudeSdk } from "./claude-sdk-driver.ts";
 import { assertClaudeTrustGrant, type ClaudeTrustGrant } from "./claude-trust.ts";
 import { childEnv } from "./core-spawn.ts";
 import { CLAUDE_API_ERROR_STATUS_PREFIX, CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } from "./claude-transcript.ts";
@@ -4487,7 +4487,7 @@ export interface SpawnAgentArgs {
   cwd: string;
   onChunk: ChunkHandler;
   /**
-   * claude-code on an agent host only (`AGETOR_CLAUDE_DRIVER=sdk`; T60 removes this switch): the
+   * claude-code on an agent host only (every Claude Code run): the
    * `queued_inputs` id of `prompt`, which is also the SDK message `uuid` (P10). Every other path ignores it.
    */
   messageId?: string;
@@ -4718,7 +4718,7 @@ export function resolveClaudeResume(a: {
 /**
  * Launch a claude-code run on an agent host (`claude-sdk-driver.ts`). The environment is the terminal driver's, built
  * by the same functions, without the pipeline step token or Agetor's API tokens (`childEnv` scrubs the tokens; the step
- * token only ever rides in the 0600 MCP file). T60 removes this switch.
+ * token only ever rides in the 0600 MCP file).
  */
 async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand; sessionId: string; resume: boolean }): Promise<LaunchedAgent> {
   const { args, built, sessionId, resume } = a;
@@ -4770,8 +4770,8 @@ async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand;
 }
 
 /**
- * Start a new agent run. For claude-code this creates the per-task tmux
- * session (or reuses one that survived a previous run). For codex this is
+ * Start a new agent run. For claude-code this launches (or resumes) the task's
+ * agent host (`claude-sdk-driver.ts`); no terminal is involved. For codex this is
  * a fresh `Bun.spawn`.
  *
  * Returns a unified `SpawnedAgent` so the orchestrator's bookkeeping is the
@@ -4838,27 +4838,9 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       resumeSessionId: resume.resume ? sessionId : null,
       sessionId: resume.resume ? null : sessionId,
     });
-    if (sdkDriverEnabled()) {
-      // T60 removes this switch. An agent host, not a terminal, runs this task: no tmux, no preflight for it.
-      return await spawnClaudeOnHost({ args, built, sessionId, resume: resume.resume });
-    }
-    // NOT stamped here: the id is recorded only once claude's session file
-    // exists (`onSessionFileReady`), so a boot that never gets that far leaves
-    // no id behind for the next turn to `--resume`.
-    return await spawnClaudeViaTmux({
-      taskId,
-      argv: built.cmd,
-      env: built.env ?? {},
-      cwd,
-      onChunk,
-      sessionId,
-      configDir: claudeConfigDirOverrideFor(harness),
-      mode: opts.mode ?? null,
-      deferredPrompt: built.deferredPrompt,
-      harnessFailover: opts.harnessFailover === true,
-      autoTrustDirectories: opts.autoTrustDirectories,
-      onSessionFileReady: onSessionId,
-    });
+    // An agent host, not a terminal, runs this task (T60): the first prompt is already saved in `queued_inputs` (P20)
+    // and `args.trustGrant` is the proof that every folder of the run is trusted (§7.3).
+    return await spawnClaudeOnHost({ args, built, sessionId, resume: resume.resume });
   }
 
   if (harness.kind === "cursor") {

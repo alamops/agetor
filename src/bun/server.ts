@@ -57,6 +57,7 @@ import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, detachPhoneTerminal, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
+import { legacyNoteFor } from "./legacy-tmux/index.ts";
 import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, answerTrustCard, backgroundTasksOf, stopBackgroundTask, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
@@ -695,6 +696,14 @@ function unauthorized(req: Request): Response {
     { error: "unauthorized" },
     { status: 401, headers: corsHeaders(req) },
   );
+}
+
+/** `runs` with the note of any run an earlier build started that this core still follows (`legacyNote`, never stored). */
+export function withLegacyNotes<T extends { id: string }>(list: T[]): Array<T & { legacyNote?: string }> {
+  return list.map((r) => {
+    const note = legacyNoteFor(r.id);
+    return note === null ? r : { ...r, legacyNote: note };
+  });
 }
 
 // Who may call what is decided ONCE, before any handler runs, by the route
@@ -7670,7 +7679,8 @@ export function startApiServer(
       },
 
       "/tasks/:id/runs": {
-        GET: authed(async (req) => json(await runs.listForTask(req.params.id), { headers: corsHeaders(req) })),
+        // A run an earlier build started (followed from its process, §7.5) carries `legacyNote`: the panel shows it.
+        GET: authed(async (req) => json(withLegacyNotes(await runs.listForTask(req.params.id)), { headers: corsHeaders(req) })),
       },
 
       // Snapshot of the background/sub agents tracked for a task — drives the
@@ -8436,7 +8446,7 @@ export function startApiServer(
           }));
           const pending = getAskQuestionsById(req.params.id);
           if (pending && pending.source === "claude-host") {
-            // A question an agent host holds open (T60 removes the switch that reaches it): the host gets an
+            // A question an agent host holds open: the host gets an
             // `answer` command and writes the `answered` record itself, which withdraws the card.
             const sent = await answerHostQuestions(req.params.id, { answers: sanitised, skip: body.skip === true });
             if (!sent) return json({ ok: false }, { headers: corsHeaders(req) });
@@ -8742,6 +8752,10 @@ export function startApiServer(
       },
 
       // ─── Interactions: tmux pane scraper (catch-all REPL prompts) ────
+      // No real Claude run is in a terminal pane any more (every one is on an agent host; a card of a host goes through the
+      // host branch of the routes here). The cards that reach the pane path come from the in-process `AGETOR_CLAUDE_DRIVER=fake`
+      // pane (`registerFakePromptPane`, e2e), which `answerTmuxPromptInPane` answers without a terminal. T70 moves that
+      // seam out of claude-tmux.ts together with this path.
       // The scraper detects modals the PreToolUse hook never sees
       // (plan-mode safety dialogs that bypass hooks, `/login`, model
       // picker, …). Answering ships the chosen key — typically a single
@@ -8792,7 +8806,7 @@ export function startApiServer(
               }
             }
             if (hostCardOf(pending.id)) {
-              // A card an agent host holds open (T60 removes the switch that reaches it): an `answer` command with
+              // A card an agent host holds open: an `answer` command with
               // a fixed id, so a second click is the same command. No pane is driven; the host's `answered` record
               // withdraws the card.
               if (body.enter !== undefined || body.code !== undefined) {

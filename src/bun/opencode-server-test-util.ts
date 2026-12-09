@@ -1514,16 +1514,51 @@ function suite(host: "direct" | "host", skip: boolean): void {
         expect(launches()).toBe(1);
       });
 
-      test("stop and the idle sweep never signal it: they release the record and remove the state, and the process runs on", async () => {
+      test("the idle sweep never signals it itself: the legacy follower ends it (by the log it holds open), and the record and state go once that is confirmed", async () => {
         const id = newId();
         const { h, pid } = await legacyServer(id);
         await adoptOpencodeServers();
+        const asked: Array<{ harnessId: string; logPath: string }> = [];
+        __forTest.setLegacyEnder(async (server) => {
+          asked.push(server);
+          return "ended";
+        });
         __forTest.setIdleMs(0);
         expect(await opencodeIdleSweep(Date.now() + 1_000, () => false)).toEqual([id]);
-        expect(alive(pid)).toBe(true); // ending its tmux session is the legacy follower's job, never this module's
+        expect(asked).toEqual([{ harnessId: id, logPath: __forTest.logPath(id) }]); // `<dataDir>/opencode-servers/<safeId>.log`
+        expect(alive(pid)).toBe(true); // this module signalled nothing: the follower (stood in for here) owns the end
         expect(existsSync(__forTest.statePath(id))).toBe(false);
         expect(getOpencodeServer(id)).toBeNull();
         expect(await checkOpencodeServerHealth(h)).toBe(true);
+      });
+
+      test("a process the follower could not verify is left alone: the server stays registered and its state stays for the next check", async () => {
+        const id = newId();
+        const { pid } = await legacyServer(id);
+        await adoptOpencodeServers();
+        __forTest.setLegacyEnder(async () => "left-alone");
+        __forTest.setIdleMs(0);
+        expect(await opencodeIdleSweep(Date.now() + 1_000, () => false)).toEqual([]);
+        expect(alive(pid)).toBe(true);
+        expect(existsSync(__forTest.statePath(id))).toBe(true);
+        expect(getOpencodeServer(id)).not.toBeNull();
+      });
+
+      test("a busy legacy server is never ended, and a quit's synchronous stop leaves it alone", async () => {
+        const id = newId();
+        const { pid } = await legacyServer(id);
+        await adoptOpencodeServers();
+        let asked = 0;
+        __forTest.setLegacyEnder(async () => {
+          asked += 1;
+          return "ended";
+        });
+        __forTest.setIdleMs(0);
+        expect(await opencodeIdleSweep(Date.now() + 1_000, () => true)).toEqual([]); // something runs on it
+        expect(stopIdleOpencodeServersSync(() => false)).toEqual([]);
+        expect(asked).toBe(0);
+        expect(alive(pid)).toBe(true);
+        expect(existsSync(__forTest.statePath(id))).toBe(true);
       });
 
       test("a tmux session of any other name is planted: refused, and removed", async () => {

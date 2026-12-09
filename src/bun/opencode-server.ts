@@ -24,6 +24,7 @@ import { SCRUBBED_ENV_KEYS, childEnv, coreSpawn, coreSpawnSync } from "./core-sp
 import { openReadNoFollow } from "./no-follow.ts";
 import { forEachLogFromAsync } from "./host/client.ts";
 import { launchHost } from "./host/launcher.ts";
+import { endLegacyOpencodeServer } from "./legacy-tmux/index.ts";
 import { hostPaths } from "./host/paths.ts";
 import { isHostId, type HostRecord, type HostState as AgentHostState } from "./host/protocol.ts";
 import { cleanupHostFiles, endHostLeftovers, hostLiveness, listHosts, readHostState, stopHost } from "./host/registry.ts";
@@ -217,12 +218,15 @@ interface TerminateTarget {
   harnessId: string;
   /** Absent for a start that never learned its host id: the harness's server hosts are looked up instead. */
   hostId?: string;
-  /** A server of an earlier Agetor: not ours to stop. */
+  /** A server an earlier Agetor started in tmux: ended by `endLegacyOpencodeServer`, never signalled here. */
   legacy?: boolean;
   hostPid?: number;
   /** The `direct` test host. */
   direct?: boolean;
 }
+
+/** Ends a server an earlier Agetor started in tmux (a test stands in for the process table). */
+let legacyEnder: typeof endLegacyOpencodeServer = endLegacyOpencodeServer;
 
 const servers = new Map<string, ServerRecord>();
 const starting = new Map<string, Promise<OpencodeServerHandle>>();
@@ -699,9 +703,10 @@ async function waitUntil(cond: () => Promise<boolean>, ms: number): Promise<bool
 }
 
 /** Stop the server: its host through `stopHost` (the host ends the server with SIGTERM, then SIGKILL, after
- *  checking the process's identity), or the child this core spawned (`direct`). A server of an earlier Agetor is
- *  not ours to stop: nothing is signalled and it counts as stopped here (T54 ends its tmux session).
- *  Never throws.
+ *  checking the process's identity), or the child this core spawned (`direct`). A server an earlier Agetor started in
+ *  tmux is ended by the legacy follower (`endLegacyOpencodeServer`: the process is found by the log it holds open
+ *  and ended verified, never by name); only a caller that has judged it idle gets here, and a process it could not
+ *  verify is left alone and does not count as stopped. Never throws.
  *
  *  Resolves true only when the stop is confirmed. A host that does not answer, or that has not left in time,
  *  is "unknown" and never a confirmation (I3), so the caller must keep the server's record and state (its
@@ -709,7 +714,7 @@ async function waitUntil(cond: () => Promise<boolean>, ms: number): Promise<bool
  *  signal there is nothing this core may stop, which counts as done. */
 async function terminate(t: TerminateTarget): Promise<boolean> {
   try {
-    if (t.legacy) return true;
+    if (t.legacy) return (await legacyEnder({ harnessId: t.harnessId, logPath: logPath(t.harnessId) })) !== "left-alone";
     if (t.direct) {
       const child = t.hostPid === undefined ? undefined : directProcs.get(t.hostPid);
       const auth = !child || child.exitCode !== null || child.pid === process.pid ? [] : [child.pid];
@@ -1476,7 +1481,7 @@ export function stopIdleOpencodeServersSync(isBusy: (harnessId: string) => boole
   for (const [id, rec] of [...servers]) {
     try {
       if (starting.has(id) || busy(isBusy, id)) continue;
-      if (rec.kind === "legacy") continue; // an earlier Agetor's tmux session: T54 ends it, never this module
+      if (rec.kind === "legacy") continue; // an earlier Agetor's tmux session: the quit cannot wait on the follower; the idle sweep ends it (`terminate`)
       if (rec.kind === "host") {
         const hostId = rec.handle.hostId;
         if (!hostId) continue;
@@ -1622,6 +1627,11 @@ export const __forTest = {
     psBin = "/bin/ps";
     fetchImpl = null;
     serverDirOverride = null;
+    legacyEnder = endLegacyOpencodeServer;
+  },
+  /** Stand in for the legacy follower's end of a tmux-hosted server (restored by `reset`). */
+  setLegacyEnder(fn: typeof endLegacyOpencodeServer | null): void {
+    legacyEnder = fn ?? endLegacyOpencodeServer;
   },
   statePath,
   logPath,
