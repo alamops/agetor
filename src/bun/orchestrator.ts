@@ -1462,7 +1462,12 @@ export async function backgroundAgentsHoldTask(taskId: string): Promise<boolean>
  * not on disk yet (the `checkDone`/`checkStale` paths) still releases; the
  * pipeline runner's release grace covers that case.
  */
-async function maybeReleaseHeldTask(taskId: string): Promise<void> {
+/** Held tasks whose Stop is being carried out: the host's own exit can release the card before `stopHeldTask` does, and that
+ *  release is as much "the user's Stop" as the other one (no "succeeded" for work they stopped). */
+const userStoppedHeldTasks = new Set<string>();
+
+async function maybeReleaseHeldTask(taskId: string, optsIn: { stopped?: boolean } = {}): Promise<void> {
+  const opts = { stopped: optsIn.stopped === true || userStoppedHeldTasks.has(taskId) };
   // A delete or archive tearing the task's session down settles its subagent
   // rows on the way out; moving the card to `review` then would fire a column
   // event, a toast, an OS notification and the pipeline runner's column
@@ -1495,7 +1500,13 @@ async function maybeReleaseHeldTask(taskId: string): Promise<void> {
     });
     // A task on an agent host posted its turn's "succeeded" as `held` (nothing says done while work goes on): this is the
     // moment the work ended with no continuation turn to say so, so the notification is posted now, once.
-    if (released && hostHolds !== undefined) {
+    if (released && hostHolds === false && hostHoldOf(taskId) === true) {
+      // The host's list grew between the read above and the write: the `tasks` event that said so pulled back a card that was
+      // still Running (nothing to do), and this release landed after it. Work is running, so the card goes back and nothing
+      // says "succeeded".
+      await pullBackParkedTask(taskId);
+    } else if (released && hostHolds !== undefined && opts.stopped !== true) {
+      // Not after the user's own Stop: they asked for it to end, and a "succeeded" for work they stopped is no news.
       await emitGlobal({ kind: "run-status", taskId, runId: releasedRunId, status: "succeeded", ts: Date.now() });
     }
   }
@@ -2079,10 +2090,16 @@ export async function reconcileOrphans(): Promise<number> {
     // A task on an agent host: the host's own task list decides, and its log is replayed in a pass of its own
     // (`releaseSdkBegins`), after which `holdChanged` releases or keeps the card. No terminal session exists to look for.
     if (sdkDriverEnabled() && await isHostTask(heldId)) {
-      // The host is gone altogether (no session in this process): nothing holds the task any more.
       if (!hasSdkSession(heldId)) {
-        await orphanRunningSubagents(heldId);
-        released++;
+        // No session of the host in this process. Only a host that is DEAD holds nothing any more: one that is alive, or that
+        // cannot be told from alive (its state unreadable, the attach failed), still runs the task's commands, so the card
+        // stays held and the host is attached again with a growing pause (`retryHeldHostAttach`).
+        if (await taskHostIsDead(heldId)) {
+          await orphanRunningSubagents(heldId);
+          released++;
+        } else {
+          retryHeldHostAttach(heldId, 1);
+        }
       }
       continue;
     }
@@ -2398,7 +2415,12 @@ async function spawnAgentOrFail(
       onChunk("status", err.message);
       const wasCurrent = (await tasks.get(taskId))?.runId === runId;
       await runs.update(runId, { status: "cancelled", endedAt: Date.now(), exitCode: 130 });
-      await tasks.update(taskId, { column: "ready", runId: null });
+      // Only a card this run still owns goes back to Ready: a run started meanwhile (the user moved on while the card was
+      // open) is not undone by the end of this one.
+      if (wasCurrent) await tasks.update(taskId, { column: "ready", runId: null });
+      // The message that waited to start is not delivered and nothing will read it: it goes to the tray with the rest (what
+      // a newer run of the task has queued is not this run's to move).
+      if (wasCurrent) await moveToTray(taskId, { hostMayRead: false }).catch(() => undefined);
       if (wasCurrent && !opts.suppressFailureStatus) await emitGlobal({ kind: "run-status", taskId, runId, status: "cancelled", ts: Date.now() });
       return { agent: null, message: err.message };
     }
@@ -8095,12 +8117,23 @@ async function applyLiveSettingsOnHost(taskId: string, before: Task, after: Task
   try {
     const res = await applySdkSettings(taskId, change);
     if (res === "no-session") return;
-    const parts = [
-      ...(change.mode ? [`mode → ${after.mode}`] : []),
-      ...(change.model ? [`model → ${after.model}`] : []),
-      ...(change.effort ? [`effort → ${after.effort}`] : []),
-    ];
-    await note(`${parts.join(", ")} (applied to the running session)`);
+    // What the host said of each setting, not what it acknowledged: a refused mode (bypass in a session not launched in it) or
+    // an unknown model comes back as a record after the acknowledgement, and a partial failure is told as one.
+    const applied: string[] = [];
+    const refused: string[] = [];
+    const unconfirmed: string[] = [];
+    for (const [which, value] of [["mode", after.mode], ["model", after.model], ["effort", after.effort]] as const) {
+      const r = res[which];
+      if (!r) continue;
+      if (r.state === "applied") applied.push(`${which} → ${value}`);
+      else if (r.state === "refused") refused.push(`${which} → ${value}: ${r.reason}`);
+      else unconfirmed.push(`${which} → ${value}`);
+    }
+    const sentences: string[] = [];
+    if (applied.length > 0) sentences.push(`${applied.join(", ")} (applied to the running session)`);
+    if (unconfirmed.length > 0) sentences.push(`${unconfirmed.join(", ")} (sent to the running session; Claude has not confirmed it)`);
+    if (refused.length > 0) sentences.push(`could not apply ${refused.join("; ")} — it takes effect on the next run`);
+    await note(sentences.join("; "));
   } catch (err) {
     await note(`could not apply the change to the running session: ${err instanceof Error ? err.message : String(err)} — it takes effect on the next run`);
   }
@@ -9396,11 +9429,18 @@ async function stopHeldTask(taskId: string, reason: string): Promise<void> {
   // rather than left as a bare call now that `interruptTaskSession` is async.
   // A task on an agent host: Stop asks the host to stop its background tasks and end the session (P19), and waits for it.
   // `interruptTaskSession` only knows the terminal's session and would leave the host and its commands running (T33 F-A).
-  if (sdkDriverEnabled() && await stopSdkHeldWork(taskId)) {
-    await orphanRunningSubagents(taskId);
-    // The host is gone, and so is its hold: release a held card now, whichever of its exit and this call came first.
-    await maybeReleaseHeldTask(taskId);
-    return;
+  if (sdkDriverEnabled()) {
+    userStoppedHeldTasks.add(taskId);
+    try {
+      if (await stopSdkHeldWork(taskId)) {
+        await orphanRunningSubagents(taskId);
+        // The host is gone, and so is its hold: release a held card now, whichever of its exit and this call came first.
+        await maybeReleaseHeldTask(taskId, { stopped: true });
+        return;
+      }
+    } finally {
+      userStoppedHeldTasks.delete(taskId);
+    }
   }
   await interruptTaskSession(taskId);
   await orphanRunningSubagents(taskId);
@@ -16959,6 +16999,8 @@ const trustCards = new Map<string, string>();
  * delete, archive, harness switch) withdraws the card and cancels the run.
  */
 async function claudeTrustGrantFor(taskId: string, runId: string): Promise<ClaudeTrustGrant> {
+  // A Stop recorded before this card existed (the run was between its row and its card): nothing is asked, nothing starts.
+  if (pendingCancelRunIds.has(runId)) throw new ClaudeTrustWithdrawnError();
   const task = await tasks.get(taskId);
   if (!task) throw new Error("the task no longer exists");
   const repositories = isMultiRepoTask(task) ? (task.repositories ?? []).map((r) => r.path) : [];
@@ -17099,6 +17141,11 @@ async function relaunchSdkRunInClaim(task: Task, runId: string, messageId: strin
     },
   });
   if (!agent) return true; // spawnAgentOrFail already failed the run
+  // A Stop that came while the host was being launched: the host is ended and the run is cancelled, not registered.
+  if (await consumePendingCancel(runId, taskId, agent, onChunk, { dropClaudeSession: false })) {
+    await moveToTray(taskId, { hostMayRead: false }).catch(() => undefined);
+    return true;
+  }
   registerActiveRun(runId, taskId, task, agent);
   attachDoneHandler(runId, taskId, agent);
   return true;
@@ -17452,16 +17499,64 @@ async function taskHasUnverifiedHost(taskId: string): Promise<boolean> {
   return false;
 }
 
+/** Whether every host of the task is verified dead (none left counts as dead). A host alive, or not verified either way, is not. */
+async function taskHostIsDead(taskId: string): Promise<boolean> {
+  const { owned, ambiguous } = await findHostsOfTask(dataDir, taskId).catch(() => ({ owned: [] as string[], ambiguous: [] as string[] }));
+  const latest = (await runs.latestForTask(taskId).catch(() => null)) as (Run & { hostId?: string | null }) | null;
+  const ids = new Set([...owned, ...ambiguous, ...(latest?.hostId ? [latest.hostId] : [])]);
+  for (const id of ids) {
+    const l = await hostLiveness(dataDir, id, { startingGraceMs: 0 }).catch(() => null);
+    if (l === null || l.kind !== "dead") return false;
+  }
+  return true;
+}
+
+/** Pending attaches of held hosts the boot pass could not reach, per task. */
+const heldHostRetries = new Map<string, ReturnType<typeof setTimeout>>();
+
+/** The fixed steps of the pause between two attach attempts of a held host (the last one repeats). */
+const HELD_HOST_RETRY_STEPS_MS = [1_000, 2_000, 5_000, 10_000, 30_000];
+
+/**
+ * A held task whose host is alive but was not attached at boot: try again, pausing longer each time, until the host is
+ * attached (its log is replayed and `holdChanged` decides the card), the host is verified dead (then the hold is over and
+ * the card is released) or the task is no longer held. No attempt count ends the wait: the host's commands still run.
+ */
+function retryHeldHostAttach(taskId: string, attempt: number): void {
+  if (heldHostRetries.has(taskId)) return;
+  const pause = HELD_HOST_RETRY_STEPS_MS[Math.min(attempt, HELD_HOST_RETRY_STEPS_MS.length) - 1]!;
+  const timer = setTimeout(() => {
+    heldHostRetries.delete(taskId);
+    void (async () => {
+      if (hasSdkSession(taskId) || deletingTaskIds.has(taskId)) return;
+      const task = await tasks.get(taskId);
+      if (!task || task.archivedAt != null || task.column !== "running") return;
+      if (await taskHostIsDead(taskId)) {
+        await orphanRunningSubagents(taskId);
+        return;
+      }
+      await reconcileSdkHostFiles(new Set(), taskId);
+      if (!hasSdkSession(taskId)) retryHeldHostAttach(taskId, attempt + 1);
+    })().catch((err: unknown) => {
+      console.warn(`[agetor] attaching the host of held task ${taskId} again failed:`, err);
+      retryHeldHostAttach(taskId, attempt + 1);
+    });
+  }, pause);
+  timer.unref?.();
+  heldHostRetries.set(taskId, timer);
+}
+
 /**
  * §3.3, second pass: every host file no `running` run claimed. A Claude task's host is replayed (the turns after the
  * last settled run open continuation runs, settled in order) and, when alive, stays connected; a stray file, or a
  * host whose task is gone, is ended and deleted. Other host kinds are theirs to reconcile.
  */
-async function reconcileSdkHostFiles(claimed: ReadonlySet<string>): Promise<void> {
+async function reconcileSdkHostFiles(claimed: ReadonlySet<string>, onlyTask?: string): Promise<void> {
   for (const h of await listHosts(dataDir).catch(() => [])) {
     if (claimed.has(h.id)) continue;
     try {
       const st = readHostState(dataDir, h.id);
+      if (onlyTask !== undefined && (st.kind !== "ok" || st.state.taskId !== onlyTask)) continue;
       if (st.kind !== "ok") {
         // A log or a launch file (it holds the agent's environment) with no state file, of a host that is dead: a stray (F25).
         if (!h.hasState && (h.hasLog || h.hasLaunch) && (await hostLiveness(dataDir, h.id)).kind === "dead") {
@@ -17490,6 +17585,9 @@ async function reconcileSdkHostFiles(claimed: ReadonlySet<string>): Promise<void
       idle.begin();
     } catch (err) {
       console.warn(`[agetor] reconciling agent host ${h.id} failed:`, err);
+      // The host may be alive with work of a held card: attach it again later (this is a no-op unless the task is held).
+      const st = readHostState(dataDir, h.id);
+      if (st.kind === "ok" && st.state.taskId && onlyTask === undefined) retryHeldHostAttach(st.state.taskId, 1);
     }
   }
 }

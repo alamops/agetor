@@ -337,6 +337,14 @@ export function listForTask(taskId: string): Promise<QueuedInput[]> {
   return withTaskQueue(taskId, (q) => q.list());
 }
 
+/**
+ * Every message the task ever queued, delivered ones included: the ids of the messages that are ours. A plain read, so
+ * it takes no queue turn (`listForTask` leaves the delivered rows out, and those are the ones a transcript re-read finds).
+ */
+export function listAllForTask(taskId: string): Promise<QueuedInput[]> {
+  return queuedInputs.list(taskId, { includeDelivered: true });
+}
+
 /** Reorder the waiting messages. */
 export function reorderQueue(taskId: string, ids: string[]): Promise<QueuedInput[]> {
   return withTaskQueue(taskId, (q) => q.reorder(ids));

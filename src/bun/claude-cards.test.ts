@@ -100,6 +100,39 @@ describe("link and form cards", () => {
   });
 });
 
+describe("a form's required fields and list fields (review)", () => {
+  const payload = {
+    serverName: "db",
+    requestedSchema: {
+      required: ["name", "tags"],
+      properties: {
+        name: { type: "string", title: "Name" },
+        note: { type: "string" },
+        tags: { type: "array", title: "Tags", items: { type: "string", enum: ["a", "b", "c"], enumNames: ["Alpha", "Beta", "Gamma"] } },
+      },
+    },
+  };
+
+  test("an empty required field is never sent: the answer is refused so the card stays open; an optional one is left out", () => {
+    const card = cards.buildFormCard(payload);
+    const empty = cards.formAnswer(card, payload, { answers: [{ selected: [], custom: "  " }, { selected: [], custom: "" }, { selected: ["Alpha"] }] });
+    expect(empty.ok).toBe(false);
+    expect(empty.ok === false ? empty.error : "").toContain("Name");
+    const ok = cards.formAnswer(card, payload, { answers: [{ selected: [], custom: "x" }, { selected: [], custom: "" }, { selected: ["Alpha"] }] });
+    expect(ok).toEqual({ ok: true, answer: { action: "accept", content: { name: "x", tags: ["a"] } } }); // `note` is optional: out
+    const noTags = cards.formAnswer(card, payload, { answers: [{ selected: [], custom: "x" }, { selected: [], custom: "" }, { selected: [] }] });
+    expect(noTags.ok).toBe(false); // a required list with no pick
+  });
+
+  test("a list field is a multi-select and keeps its type: a list of the items' values", () => {
+    const card = cards.buildFormCard(payload);
+    expect(card.questions[2]!.multiSelect).toBe(true);
+    expect(card.questions[2]!.options.map((o) => o.label)).toEqual(["Alpha", "Beta", "Gamma"]);
+    const res = cards.formAnswer(card, payload, { answers: [{ selected: [], custom: "x" }, { selected: [], custom: "" }, { selected: ["Alpha", "Gamma"] }] });
+    expect(res).toEqual({ ok: true, answer: { action: "accept", content: { name: "x", tags: ["a", "c"] } } });
+  });
+});
+
 describe("card ids", () => {
   test("the same on every restart, and different per host, request and run", () => {
     expect(cards.hostCardId("h1", "r1")).toBe(cards.hostCardId("h1", "r1"));

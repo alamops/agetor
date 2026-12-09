@@ -183,17 +183,23 @@ export function buildFormCard(payload: Record<string, unknown>): FormCard {
     const type = str(p.type) ?? "string";
     const enumValues = Array.isArray(p.enum) ? p.enum.map((v) => String(v)) : null;
     const names = Array.isArray(p.enumNames) ? p.enumNames.map((v) => String(v)) : null;
+    // A list field of fixed choices (`items.enum`) is a multi-select; the picks come back as a list.
+    const items = rec(p.items) ?? {};
+    const itemValues = type === "array" && Array.isArray(items.enum) ? items.enum.map((v) => String(v)) : null;
+    const itemNames = type === "array" && Array.isArray(items.enumNames) ? items.enumNames.map((v) => String(v)) : null;
     const options = type === "boolean"
       ? [{ label: "Yes" }, { label: "No" }]
       : enumValues
         ? enumValues.map((v, i) => ({ label: names?.[i] ?? v }))
-        : [];
+        : itemValues
+          ? itemValues.map((v, i) => ({ label: itemNames?.[i] ?? v }))
+          : [];
     fields.push(name);
     types.push(type);
     questions.push({
       question: str(p.title) ?? name,
       ...(str(p.description) ? { header: str(p.description) } : {}),
-      multiSelect: false,
+      multiSelect: itemValues !== null,
       options,
       allowCustom: options.length === 0,
     });
@@ -206,18 +212,40 @@ export function buildFormCard(payload: Record<string, unknown>): FormCard {
 export function formAnswer(card: FormCard, payload: Record<string, unknown>, body: { answers?: AskQuestionsAnswer["answers"]; skip?: boolean }): QuestionAnswerResult {
   if (body.skip === true) return { ok: true, answer: { action: "decline" } };
   const props = rec(rec(payload.requestedSchema)?.properties) ?? {};
+  const required = new Set(Array.isArray(rec(payload.requestedSchema)?.required) ? (rec(payload.requestedSchema)!.required as unknown[]).map((v) => String(v)) : []);
   const content: Record<string, unknown> = {};
   const given = body.answers ?? [];
   for (let i = 0; i < card.fields.length; i += 1) {
     const name = card.fields[i]!;
     const a = given[i];
     if (!a) return { ok: false, error: "answers required" };
-    const text = a.selected.length > 0 ? a.selected[0]! : (a.custom ?? "").trim();
-    if (text === "") continue; // an optional field left empty stays out of the content
+    const type = card.types[i];
     const p = rec(props[name]) ?? {};
+    if (type === "array") {
+      // A list keeps its type: each pick (or each comma-separated typed entry) is one item, mapped back through the item enum.
+      const items = rec(p.items) ?? {};
+      const values = Array.isArray(items.enum) ? items.enum : null;
+      const itemNames = Array.isArray(items.enumNames) ? items.enumNames.map((v) => String(v)) : null;
+      const picks = a.selected.length > 0 ? a.selected : (a.custom ?? "").split(",").map((v) => v.trim()).filter((v) => v !== "");
+      if (picks.length === 0) {
+        if (required.has(name)) return { ok: false, error: `"${card.questions[i]?.question ?? name}" is required` };
+        continue;
+      }
+      content[name] = picks.map((v) => {
+        if (!values) return v;
+        const at = itemNames ? itemNames.indexOf(v) : -1;
+        return at >= 0 ? values[at] : (values.find((x) => String(x) === v) ?? v);
+      });
+      continue;
+    }
+    const text = a.selected.length > 0 ? a.selected[0]! : (a.custom ?? "").trim();
+    if (text === "") {
+      // An optional field left empty stays out of the content; a required one is never sent empty (the card stays open).
+      if (required.has(name)) return { ok: false, error: `"${card.questions[i]?.question ?? name}" is required` };
+      continue;
+    }
     const enumValues = Array.isArray(p.enum) ? p.enum : null;
     const names = Array.isArray(p.enumNames) ? p.enumNames.map((v) => String(v)) : null;
-    const type = card.types[i];
     if (enumValues) {
       const at = names ? names.indexOf(text) : -1;
       content[name] = at >= 0 ? enumValues[at] : (enumValues.find((v) => String(v) === text) ?? text);

@@ -608,6 +608,36 @@ test("review fix R1/R3 — a lost notification settles via the ceiling, and outp
   w.detach();
 });
 
+test("T42 (P21): no ceiling settles a shell of a task an agent host serves, however long it ran; the same shell of any other task is settled", async () => {
+  const { subagents } = await import("./db.ts");
+  const { attachSubagentWatcher, setSubagentEmitter, setSdkOwnedTaskPredicate } = await import("./claude-subagents.ts");
+  setSubagentEmitter(() => { /* drain */ });
+  const THREE_HOURS = 3 * 3_600_000;
+
+  async function runShell(label: string, owned: boolean): Promise<string> {
+    const { taskId, jsonlPath } = await seed();
+    const toolUseId = `toolu_${label}`;
+    const id = `bg-${label}`;
+    writeFileSync(jsonlPath, launchLine({ toolUseId, timeoutMs: 1_000 }) + stubLine({ toolUseId, backgroundTaskId: id, outputPath: bgOutputPath(id) }));
+    const prev = setSdkOwnedTaskPredicate(owned ? (t) => t === taskId : null);
+    const w = attachSubagentWatcher({ taskId, jsonlPath, manual: true });
+    try {
+      await w.ready;
+      const t0 = Date.now();
+      await w.pump(t0);
+      expect(subagents.get(id)!.status).toBe("running");
+      await w.pump(t0 + THREE_HOURS); // three hours of silence: far past every ceiling
+      return subagents.get(id)!.status;
+    } finally {
+      setSdkOwnedTaskPredicate(prev);
+      w.detach();
+    }
+  }
+
+  expect(await runShell("own", true)).toBe("running"); // the host's task list ends it, no clock does
+  expect(await runShell("tmux", false)).toBe("completed"); // positive control: the terminal path still has its ceiling
+});
+
 test("a quiet shell that still holds its output file open is not settled at the ceiling; it settles once the process is gone", async () => {
   const { subagents } = await import("./db.ts");
   const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");

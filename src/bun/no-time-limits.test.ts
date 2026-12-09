@@ -5,7 +5,7 @@
 // Source scans only: nothing is launched, so the data folders are pinned to a temp folder for the one import it needs.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { appendFileSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import ts from "typescript";
@@ -137,10 +137,12 @@ describe("no clock of an hour or more on the host path", () => {
 describe("no clock that ends working work", () => {
   /** Every timer of claude-sdk-driver.ts, with what it is for. A new one fails this test until it is listed here with its reason. */
   const DRIVER_TIMERS: Array<{ ms: number | null; why: string }> = [
+    { ms: null, why: "the wait for the host's own result of a command (claudeLimits.commandResultMs, 10 s): the answer is 'unconfirmed', nothing is ended" },
     { ms: 100, why: "polls for the transcript file to appear: no deadline, it ends only when the file is there or the session is disposed" },
     { ms: 15_000, why: "the wait for a host's answer to one command (sendTimeoutMs): the command fails, the run is not touched" },
     { ms: null, why: "stopAndConfirm's wait (its own argument, 5 s) for the host to exit after Stop: the run already ended" },
-    { ms: 100, why: "a short retry pause between two launch attempts of the same host" },
+    { ms: 250, why: "launchHostWhenFree's fixed step (250 ms x attempt; the scan reads attempt as its first value) between two attempts to start a host the registry has not yet verified dead: the start waits, it does not fail" },
+    { ms: 100, why: "cleanupHostFilesWhenDead: the pause between two looks at whether an exited host's process is gone (its own waitMs bounds the loop; it deletes files, it ends no work)" },
   ];
 
   test("the driver's timers are exactly the listed ones, none longer than a minute", () => {
@@ -149,23 +151,40 @@ describe("no clock that ends working work", () => {
     for (const t of found) expect(t.ms === null || t.ms <= 60_000).toBe(true);
   });
 
-  test("the transcript watcher's quiet-period and ceiling clocks do nothing for a task a host serves", () => {
-    const text = readFileSync(path.join(HERE, "claude-subagents.ts"), "utf8");
-    for (const fn of ["checkStale", "checkBgShellCeiling", "checkMonitorCeiling"]) {
-      const at = text.indexOf(`async function ${fn}(now: number)`);
-      expect(at).toBeGreaterThan(0);
-      const body = text.slice(at, at + 400);
-      expect(body).toContain("if (sdkOwned(taskId)) return;");
-    }
+  test("the timers of the SDK paths in claude-session-tailer.ts and orchestrator.ts are the listed ones, none that ends a turn on a host", () => {
+    // tailer: the only long timer is the continuation watchdog; it is armed for a terminal session and never for a host (the
+    // runtime test below proves it). Here: nothing else of the tailer is as long.
+    const tailer = timersIn("claude-session-tailer.ts");
+    expect(tailer.filter((t) => t.ms !== null && t.ms >= 60_000).map((t) => t.ms)).toEqual([600_000]); // the continuation watchdog, and only that
+    // orchestrator: the timers inside the functions of the SDK path
+    const sf = source("orchestrator.ts");
+    const inside = new Map<string, number[]>();
+    const SDK_FUNCTIONS = new Set(["retryHeldHostAttach", "taskHostIsDead", "relaunchSdkRun", "relaunchSdkRunInClaim", "claudeTrustGrantFor", "applyLiveSettingsOnHost", "maybeReleaseHeldTask", "pullBackParkedTask", "failSdkRunStart", "sendSdkTurn", "pumpSdkQueueOnce"]);
+    const consts = constantsOf(sf);
+    const visit = (n: ts.Node, fn: string | null): void => {
+      const here = ts.isFunctionDeclaration(n) && n.name && SDK_FUNCTIONS.has(n.name.text) ? n.name.text : fn;
+      if (ts.isCallExpression(n) && here !== null) {
+        const callee = n.expression.getText(sf);
+        if (/(?:^|\.)(setTimeout|setInterval)$/.test(callee) && n.arguments[1]) {
+          const list = inside.get(here) ?? [];
+          list.push(evalNumber(n.arguments[1], consts) ?? -1);
+          inside.set(here, list);
+        }
+      }
+      ts.forEachChild(n, (c) => visit(c, here));
+    };
+    visit(sf, null);
+    // `retryHeldHostAttach` pauses by a table (its largest step is 30 s); `relaunchSdkRun` polls 25 ms for a start claim, bounded by its own 5 s
+    expect([...inside.entries()].sort()).toEqual([["relaunchSdkRun", [25]], ["retryHeldHostAttach", [-1]]]);
+    const steps = /const HELD_HOST_RETRY_STEPS_MS = \[([^\]]+)\]/.exec(readFileSync(path.join(HERE, "orchestrator.ts"), "utf8"))?.[1]?.split(",").map((x) => Number(x.trim().replace(/_/g, "")));
+    expect(steps && Math.max(...steps)).toBeLessThanOrEqual(60_000);
   });
 
-  test("the hold of a task on a host is decided by the host's list: the orchestrator passes it to every hold check", () => {
-    const text = readFileSync(path.join(HERE, "orchestrator.ts"), "utf8");
-    expect(text).toContain("setSdkOwnedTaskPredicate((taskId) => sdkDriverEnabled() && sdkHoldOf(taskId) !== null)");
-    expect(text).toContain("function hostHoldOf(");
-    // the hold check, the release and the settle path all read the host's answer
-    expect((text.match(/hostHoldOf\(/g) ?? []).length).toBeGreaterThanOrEqual(4);
-  });
+  // The watcher's clocks (a quiet period, a bg-shell ceiling, a monitor ceiling) are off for a task a host serves: proved at
+  // runtime by "no ceiling settles a shell of a task an agent host serves" in claude-subagents-bgshell.test.ts (three hours of
+  // silence, with the terminal path as the positive control). The hold of such a task is decided by the host's list: proved by
+  // the F-D tests of claude-sdk-driver.test.ts (a held card stays Running across a restart and is released only by the host's
+  // list; the predicate of `setSdkOwnedTaskPredicate` is the one the orchestrator injected).
 
   test("the host never ends itself while it has work: its idle exit asks isBusy, which counts tasks, wake-ups, questions and a running turn", () => {
     const main = readFileSync(path.join(HERE, "host", "main.ts"), "utf8");
@@ -173,5 +192,85 @@ describe("no clock that ends working work", () => {
     const mode = readFileSync(path.join(HERE, "host", "claude-sdk-mode.ts"), "utf8");
     const busy = mode.slice(mode.indexOf("isBusy(): boolean {"), mode.indexOf("async stop(): Promise<void> {"));
     for (const part of ["this.asks.size > 0", 'this.state !== "idle"', "this.outstanding.size > 0", "live", "this.wakeups.ids.length > 0"]) expect(busy).toContain(part);
+  });
+});
+
+describe("no clock ends a turn that is open on a host (runtime: every long timer fires)", () => {
+  /**
+   * A clock that never advances on its own: every `setTimeout` of a minute or more is kept, not scheduled, and `fireLong()`
+   * runs them all at once, as a very long wait would. Shorter timers run as usual.
+   */
+  function withLongTimersHeld<T>(body: (held: Array<{ cb: () => void; ms: number }>) => Promise<T> | T): Promise<T> {
+    const real = globalThis.setTimeout;
+    const held: Array<{ cb: () => void; ms: number }> = [];
+    (globalThis as { setTimeout: unknown }).setTimeout = ((cb: () => void, ms?: number, ...rest: unknown[]) => {
+      if (typeof ms === "number" && ms >= 60_000) {
+        held.push({ cb, ms });
+        return { unref() {}, ref() {}, hasRef: () => false } as unknown as ReturnType<typeof setTimeout>;
+      }
+      return real(cb, ms, ...rest);
+    }) as typeof setTimeout;
+    return Promise.resolve()
+      .then(() => body(held))
+      .finally(() => {
+        (globalThis as { setTimeout: unknown }).setTimeout = real;
+      });
+  }
+
+  const notification = (id: string): string =>
+    JSON.stringify({ type: "queue-operation", operation: "enqueue", content: `<task-notification><task-id>${id}</task-id><summary>done</summary></task-notification>` }) + "\n";
+
+  async function openContinuation(kind: "sdk-host" | "tmux"): Promise<{ chunks: string[]; slotStillOpen: () => boolean; held: Array<{ cb: () => void; ms: number }>; cleanup: () => void }> {
+    const tailer = await import("./claude-session-tailer.ts");
+    const dir = mkdtempSync(path.join(ROOT, "tail-"));
+    const jsonlPath = path.join(dir, "s.jsonl");
+    writeFileSync(jsonlPath, "");
+    const backend = { ...tailer.DETACHED_BACKEND, kind };
+    const state = tailer.makeTailerState({ taskId: `ntl-${kind}`, jsonlPath, backend });
+    const chunks: string[] = [];
+    const prevMs = tailer.setContinuationWatchdogMs(null); // the real default, 10 minutes
+    const prevFactory = tailer.setContinuationRunFactory(() => ({ onChunk: (_s, d) => void chunks.push(d), onAdopted: () => {} }));
+    const held: Array<{ cb: () => void; ms: number }> = [];
+    const heldRef = held;
+    await withLongTimersHeld(async (h) => {
+      appendFileSync(jsonlPath, notification(`t-${kind}`));
+      tailer.dispatchLine(state, notification(`t-${kind}`).trim());
+      heldRef.push(...h);
+    });
+    return {
+      chunks,
+      slotStillOpen: () => state.turnQueue.length === 1,
+      held,
+      cleanup: () => {
+        tailer.clearContinuationWatchdog(state);
+        tailer.setContinuationRunFactory(prevFactory);
+        tailer.setContinuationWatchdogMs(prevMs);
+      },
+    };
+  }
+
+  test("positive control: on a terminal session the adopted turn arms a 10-minute watchdog, and firing it settles the run (that clock exists)", async () => {
+    const o = await openContinuation("tmux");
+    try {
+      expect(o.held.map((h) => h.ms)).toEqual([600_000]);
+      expect(o.slotStillOpen()).toBe(true);
+      for (const h of o.held) h.cb();
+      expect(o.chunks.join("\n")).toContain("no continuation followed the background task");
+    } finally {
+      o.cleanup();
+    }
+  });
+
+  test("on an agent host the same adopted turn arms no long timer at all, and nothing a clock fires ends it: the host's `turn` record does", async () => {
+    const o = await openContinuation("sdk-host");
+    try {
+      expect(o.held).toEqual([]);
+      expect(o.slotStillOpen()).toBe(true);
+      for (const h of o.held) h.cb();
+      expect(o.chunks.join("\n")).not.toContain("no continuation followed the background task");
+      expect(o.slotStillOpen()).toBe(true);
+    } finally {
+      o.cleanup();
+    }
   });
 });

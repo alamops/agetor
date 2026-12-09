@@ -27,6 +27,7 @@ import {
   attachTailer,
   clearContinuationWatchdog,
   disposeTailerState,
+  untagLineUuid,
   drainForTurnEnd,
   drainSessionFileSync,
   drainUntil,
@@ -68,7 +69,7 @@ import {
   rec,
   type FormCard,
 } from "./claude-cards.ts";
-import { listForTask as listQueuedInputs, markDelivered, moveToTray, requeue, withTaskQueue } from "./queued-inputs.ts";
+import { listAllForTask as listQueuedInputs, markDelivered, moveToTray, requeue, withTaskQueue } from "./queued-inputs.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
 import { CLAUDE_SIGN_IN_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX, type ClaudeSignInStatus } from "../shared/types.ts";
 
@@ -325,11 +326,17 @@ export class SdkSession {
   /** The host's last record when the client connected: records up to it are a replay. Null until known. */
   private replayUntil: number | null = null;
   private replayFinished: boolean;
-  /** `ask` records replayed and not yet answered or withdrawn: cards are made for these once the replay is over. */
-  private readonly replayAsks = new Map<string, Extract<HostRecord, { k: "ask" }>>();
+  /**
+   * `ask` records the host wrote that no card was made for yet: one replayed from the log (cards are made once the replay
+   * is over), or one that arrived while no run of ours was open (a continuation turn the transcript has not opened yet).
+   * Each waits here, keyed by the request id, until a run is open; the host's `answered` or `ask-gone` takes it out.
+   */
+  private readonly parkedAsks = new Map<string, Extract<HostRecord, { k: "ask" }>>();
   /** A replayed `turn` that no open run could take yet: kept so a run the transcript opens later can take it. */
   private readonly onSessionId?: (id: string) => void;
   private fileWait: ReturnType<typeof setTimeout> | null = null;
+  /** The tailer is attached to the transcript file: it can be read on demand (an ask that waits for a run). */
+  private tailerAttached = false;
   private unsubscribers: Array<() => void> = [];
   private goneListeners = new Set<() => void>();
   disposed = false;
@@ -355,11 +362,18 @@ export class SdkSession {
       offset: init.parkAtEnd ? resumeJsonlOffset(jsonlPath) : 0,
       seenLineUuids: init.seen,
       backend: this.makeBackend(),
-      driver: { agentFor: (done) => this.agentForAdopted(done), ownsLine: (evt) => this.stopping || (typeof evt.uuid === "string" && this.ownMessageIds.has(evt.uuid)) },
+      driver: {
+        agentFor: (done) => this.agentForAdopted(done),
+        ownsLine: (evt) => this.stopping || (typeof evt.uuid === "string" && this.ownMessageIds.has(untagLineUuid(evt.uuid))),
+        ownsMessageId: (uuid) => this.ownMessageIds.has(untagLineUuid(uuid)),
+      },
     });
   }
 
-  /** Remember the ids of the messages this task has sent, so an idle host re-read from its start opens no run for them. */
+  /**
+   * Remember the ids of every message this task has sent, so an idle host re-read from its start opens no run for them.
+   * Delivered ones too: a delivered message is exactly the one a re-read of the transcript finds.
+   */
   async loadOwnMessageIds(): Promise<void> {
     for (const m of await listQueuedInputs(this.taskId).catch(() => [])) this.ownMessageIds.add(m.id);
   }
@@ -392,6 +406,43 @@ export class SdkSession {
         return () => this.goneListeners.delete(onGone);
       },
     };
+  }
+
+  // -- the host's answer to a command -------------------------------------------------------------------------------
+
+  /** Open watches for the result of a command: each looks at every record and settles when one answers it. */
+  private readonly resultWatchers = new Set<(r: HostRecord) => void>();
+
+  /**
+   * Watch for the host's own result of a command, started BEFORE the command is sent. A host acknowledges a command when
+   * it takes it; whether claude accepted it (a refused mode, an unknown model, a task already gone) comes later as a
+   * record: the `sdk` event of the success, or an `err` line naming the command. `match` reads one record and says
+   * whether it settles the watch. The wait is bounded by `claudeLimits.commandResultMs` (a command never holds anything
+   * longer; an answer that never comes is "unconfirmed", not a failure and not a success).
+   */
+  watchResult(match: (r: HostRecord) => CommandResult | null): { result: () => Promise<CommandResult>; cancel: () => void } {
+    let settle!: (c: CommandResult) => void;
+    const p = new Promise<CommandResult>((res) => {
+      settle = res;
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const watcher = (r: HostRecord): void => {
+      const got = match(r);
+      if (got) done(got);
+    };
+    const done = (c: CommandResult): void => {
+      clearTimeout(timer);
+      this.resultWatchers.delete(watcher);
+      settle(c);
+    };
+    this.resultWatchers.add(watcher);
+    timer = setTimeout(() => done({ state: "unconfirmed" }), claudeLimits.commandResultMs);
+    return { result: () => p, cancel: () => done({ state: "unconfirmed" }) };
+  }
+
+  private feedResultWatchers(r: HostRecord): void {
+    if (this.resultWatchers.size === 0 || !this.replayFinished) return;
+    for (const w of [...this.resultWatchers]) w(r);
   }
 
   private cmdCounter = 0;
@@ -447,16 +498,14 @@ export class SdkSession {
   private finishReplay(): void {
     if (this.replayFinished) return;
     this.replayFinished = true;
-    const asks = [...this.replayAsks.values()];
-    this.replayAsks.clear();
-    if (asks.length > 0) {
-      this.chain = this.chain.then(async () => {
-        for (const a of asks) await this.onAsk(a);
-      }).catch((e: unknown) => console.warn(`[claude-sdk-driver] re-creating a card failed:`, e));
-    }
+    // The cards of the open asks come first, and only then do waiting messages go: a message must not pass the gate
+    // (`gate` reads the cards) between the end of the replay and the card of a question that was open (§7.4).
+    this.chain = this.chain.then(async () => {
+      await this.flushParkedAsks();
+      this.kick();
+    }).catch((e: unknown) => console.warn(`[claude-sdk-driver] re-creating a card failed:`, e));
     if (!this.ended) this.watchForFile();
     this.noteHold(true);
-    this.kick();
   }
 
   /**
@@ -516,7 +565,12 @@ export class SdkSession {
   private watchForFile(): void {
     if (this.disposed) return;
     if (existsSync(this.tailer.jsonlPath)) {
-      void attachTailer(this.tailer).catch((e: unknown) => console.warn(`[claude-sdk-driver] attaching the transcript failed:`, e));
+      void attachTailer(this.tailer).then(
+        () => {
+          this.tailerAttached = true;
+        },
+        (e: unknown) => console.warn(`[claude-sdk-driver] attaching the transcript failed:`, e),
+      );
       return;
     }
     if (this.ended && this.runs.length === 0) return;
@@ -549,6 +603,10 @@ export class SdkSession {
     };
     this.runs.push(entry);
     for (const m of entry.msgIds) this.ownMessageIds.add(m);
+    // An ask that waited for a run gets its card now (a continuation the transcript just opened, a run started meanwhile).
+    if (this.parkedAsks.size > 0) {
+      this.chain = this.chain.then(() => this.flushParkedAsks()).catch((e: unknown) => console.warn(`[claude-sdk-driver] making a card failed:`, e));
+    }
     const slot: TurnSlot = { onChunk: a.onChunk, resolve: null, reject: null, slashCommand: null };
     this.guardSlot(entry, slot);
     entry.slot = slot;
@@ -686,6 +744,7 @@ export class SdkSession {
 
   private async handle(r: HostRecord): Promise<void> {
     if (this.disposed) return;
+    this.feedResultWatchers(r);
     try {
       await this.handleOne(r);
     } finally {
@@ -710,12 +769,12 @@ export class SdkSession {
         await this.onSession(r.id);
         return;
       case "ask":
-        if (this.isReplay(r)) this.replayAsks.set(r.req, r);
+        if (this.isReplay(r)) this.parkedAsks.set(r.req, r);
         else await this.onAsk(r);
         return;
       case "answered":
       case "ask-gone":
-        this.replayAsks.delete(r.req);
+        this.parkedAsks.delete(r.req);
         this.withdrawCard(r.req);
         return;
       case "sdk":
@@ -773,9 +832,15 @@ export class SdkSession {
           this.limitSignal = null;
         }
         return;
-      case "state":
+      case "state": {
+        const was = this.hostTurnRunning;
         this.hostTurnRunning = ev.state !== "idle";
+        // The turn is over on the host: whatever the release of a held card waited for it to settle is decided again now. A
+        // turn that opened no run of ours (the transcript said nothing, or the line was our own) would otherwise leave the
+        // card in Running with nothing left to end it.
+        if (was && !this.hostTurnRunning && this.replayFinished) this.noteHold(true);
         return;
+      }
       case "tasks":
         this.tasksNow = ev.tasks.map((t) => ({ ...t }));
         this.noteHold();
@@ -798,9 +863,27 @@ export class SdkSession {
 
   // -- cards -------------------------------------------------------------------------------------------------------------------
 
+  /** Make the cards of the asks that waited, once a run is open to own them. */
+  private async flushParkedAsks(): Promise<void> {
+    if (this.parkedAsks.size === 0 || !this.replayFinished || this.disposed || this.ended) return;
+    if (!this.currentRun()) return;
+    const asks = [...this.parkedAsks.values()];
+    this.parkedAsks.clear();
+    for (const a of asks) await this.onAsk(a);
+  }
+
   private async onAsk(r: Extract<HostRecord, { k: "ask" }>): Promise<void> {
-    const run = this.currentRun();
-    if (!run || !this.tailer) return;
+    let run = this.currentRun();
+    if (!run) {
+      // No run of ours is open: a continuation turn (a finished task, a wake-up) asking before the transcript opened its
+      // run. The ask waits, and the transcript is read now so the run opens if its first line is already on disk. The host
+      // waits for the user either way: the card is made the moment a run is there to own it.
+      this.parkedAsks.set(r.req, r);
+      if (this.tailerAttached) drainSessionFileSync(this.tailer);
+      run = this.currentRun();
+      if (!run) return;
+      this.parkedAsks.delete(r.req);
+    }
     const cardId = hostCardId(this.hostId, r.req);
     if (hostCards.has(cardId)) return;
     const payload = rec(r.payload) ?? {};
@@ -1173,22 +1256,38 @@ function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
   };
 }
 
+/** The text of one of the host's own `err` records (it writes them with a `[host] ` lead), or null for any other record. */
+function hostErrLine(r: HostRecord): string | null {
+  return r.k === "err" ? r.line.replace(/^\[host\]\s*/, "") : null;
+}
+
+/** What the host said of a command claude was given: it took it, refused it (with the reason), or said nothing in time. */
+export type CommandResult = { state: "applied" } | { state: "refused"; reason: string } | { state: "unconfirmed" };
+
 /** How many times a start waits again for a host that is not yet verified dead (each wait is the launcher's own bound). */
 const UNVERIFIED_HOST_ATTEMPTS = 3;
+/** A fixed step between those waits, so a registry that is still deciding is not asked again at once. No clock ends work. */
+const UNVERIFIED_HOST_STEP_MS = 250;
 
 /**
  * A start never fails because another host is between its `.launch` and its `.json` (a start of a sibling task in the
  * same instant) or is not yet verified dead: it waits for the registry to decide (T33 F-C). A live host of the task and
  * a launch in progress for it are real refusals and go up.
  */
-async function launchHostWhenFree(a: SdkSpawnArgs): ReturnType<typeof launchHost> {
+async function launchHostWhenFree(a: SdkSpawnArgs, launch: typeof launchHost = launchHost): ReturnType<typeof launchHost> {
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await launchHost(launchOptions(a));
+      return await launch(launchOptions(a));
     } catch (e) {
       if (!(e instanceof HostLaunchRefusedError) || e.reason !== "host-unverified" || attempt >= UNVERIFIED_HOST_ATTEMPTS) throw e;
     }
+    await new Promise((res) => setTimeout(res, UNVERIFIED_HOST_STEP_MS * attempt));
   }
+}
+
+/** Test seam: the retry loop of a start with a launcher of the test's own. */
+export function __launchHostWhenFreeForTest(a: SdkSpawnArgs, launch: typeof launchHost): ReturnType<typeof launchHost> {
+  return launchHostWhenFree(a, launch);
 }
 
 /**
@@ -1340,12 +1439,24 @@ export async function stopSdkBackgroundTask(taskId: string, backgroundTaskId: st
   if (!t) return { ok: false, status: 404, error: "that background task is not running" };
   if (t.ambient === true) return { ok: false, status: 409, error: "that is a background item Claude keeps for itself; it is not stopped here" };
   if (!s.client.connected) return { ok: false, status: 503, error: "reconnecting to the agent host — try again in a moment" };
+  // The host acknowledges the command when it takes it; claude's answer (a task already gone, a stop that failed) is a record
+  // after that: watched from before the send, so the answer is not missed.
+  const watch = s.watchResult((r) => {
+    const line = hostErrLine(r);
+    if (line !== null && /^stop-task\b/.test(line)) return { state: "refused", reason: line };
+    if (r.k === "sdk" && r.ev.ev === "tasks" && !r.ev.tasks.some((x) => x.taskId === backgroundTaskId)) return { state: "applied" };
+    if (r.k === "sdk" && r.ev.ev === "task" && r.ev.taskId === backgroundTaskId && r.ev.status === "ended") return { state: "applied" };
+    return null;
+  });
   try {
     await s.send("stop-task", { taskId: backgroundTaskId }, `stop-task-${backgroundTaskId}-${Date.now().toString(36)}`);
-    return { ok: true };
   } catch (e) {
+    watch.cancel();
     return { ok: false, status: 502, error: e instanceof Error ? e.message : String(e) };
   }
+  const res = await watch.result();
+  if (res.state === "refused") return { ok: false, status: 502, error: res.reason };
+  return { ok: true };
 }
 
 /**
@@ -1363,14 +1474,35 @@ export async function stopSdkHeldWork(taskId: string): Promise<boolean> {
 // -- live changes of mode, model and effort (§7.4) ---------------------------------------------------------------------------
 
 /** Apply a change of mode, model or effort to the task's live host: Claude Code keeps its conversation and takes the new value from its next step. */
-export async function applySdkSettings(taskId: string, change: { mode?: string; model?: string; effort?: string }): Promise<"applied" | "no-session"> {
+export async function applySdkSettings(
+  taskId: string,
+  change: { mode?: string; model?: string; effort?: string },
+): Promise<"no-session" | { mode?: CommandResult; model?: CommandResult; effort?: CommandResult }> {
   const s = liveSdkSession(taskId);
   if (!s) return "no-session";
   const tag = Date.now().toString(36);
-  if (change.mode) await s.send("set-mode", { value: change.mode }, `set-mode-${change.mode}-${tag}`);
-  if (change.model) await s.send("set-model", { value: change.model }, `set-model-${change.model}-${tag}`);
-  if (change.effort) await s.send("set-effort", { value: change.effort }, `set-effort-${change.effort}-${tag}`);
-  return "applied";
+  const out: { mode?: CommandResult; model?: CommandResult; effort?: CommandResult } = {};
+  // One at a time: the host's refusals carry the command's name, not its id, so two in flight could not be told apart.
+  const one = async (which: "mode" | "model" | "effort", value: string): Promise<CommandResult> => {
+    const type = `set-${which}`;
+    const watch = s.watchResult((r) => {
+      const line = hostErrLine(r);
+      if (line !== null && (line.startsWith(type) || (which === "mode" && line.startsWith("bypass applies")))) return { state: "refused", reason: line };
+      if (r.k === "sdk" && r.ev.ev === which) return { state: "applied" };
+      return null;
+    });
+    try {
+      await s.send(type, { value }, `${type}-${value}-${tag}`);
+    } catch (e) {
+      watch.cancel();
+      return { state: "refused", reason: e instanceof Error ? e.message : String(e) };
+    }
+    return watch.result();
+  };
+  if (change.mode) out.mode = await one("mode", change.mode);
+  if (change.model) out.model = await one("model", change.model);
+  if (change.effort) out.effort = await one("effort", change.effort);
+  return out;
 }
 
 // -- boot (§3.3) -----------------------------------------------------------------------------------------------------------

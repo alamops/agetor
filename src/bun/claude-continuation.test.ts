@@ -1529,3 +1529,13 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("setBeforeSendTurnFlush fires exactly once, wit
     else process.env.AGETOR_TMUX_BIN = prevBin;
   }
 });
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("review nit: a message of the user's that contains <summary>…</summary> is no 'background task' row; a real notification still is", () => {
+  const mapped = (content: string) => {
+    const rec = recorder();
+    __forTest.mapParsedEventToChunks({ type: "queue-operation", operation: "enqueue", content } as never, rec.onChunk);
+    return rec.out.map((r) => r.data);
+  };
+  expect(mapped("please keep <summary>the plan</summary> in mind")).toEqual([]);
+  expect(mapped("<task-notification><task-id>t1</task-id><summary>build done</summary></task-notification>")).toEqual(["background task: build done"]);
+});

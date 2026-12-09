@@ -993,7 +993,9 @@ export function mapParsedEventToChunks(
       // (`syntheticNotificationUuid`) so the breadcrumb's persisted
       // `line_uuid` still dedups a replay, mirroring the same substitution
       // `dispatchLine` makes for `seenLineUuids`/`maybeAdoptContinuation`.
-      if (evt.operation === "enqueue" && typeof evt.content === "string") {
+      if (evt.operation === "enqueue" && typeof evt.content === "string" && TASK_NOTIFICATION_OPEN.test(evt.content)) {
+        // Only a notification: in an SDK session every message of the user's is an `enqueue` line too, and one that happens to
+        // contain `<summary>…</summary>` is no background task (the same tag test `taskNotificationContent` makes).
         const notifUuid = uuid ?? syntheticNotificationUuid(evt.content);
         const summary = /<summary>([\s\S]*?)<\/summary>/.exec(evt.content)?.[1]?.trim();
         // Mirror the existing user/origin.kind handler's fallback: when a
@@ -1004,7 +1006,7 @@ export function mapParsedEventToChunks(
         // shouldn't go dark on it.
         if (summary) {
           onChunk("status", `background task: ${summary}`, notifUuid);
-        } else if (evt.content.startsWith("<task-notification>")) {
+        } else {
           onChunk("status", "background task completed", notifUuid);
         }
         return { endOfTurn: false, lineUuid: notifUuid };

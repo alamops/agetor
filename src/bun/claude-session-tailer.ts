@@ -355,6 +355,12 @@ export interface TailerDriver {
   /** Whether a line is the transcript's record of a message the driver itself sent (an SDK session writes every one of
    *  them). Such a line is never "claude continuing on its own": it opens no continuation run (T33 F-B). */
   ownsLine?(evt: ParsedJsonlEvent): boolean;
+  /**
+   * Whether this raw line uuid is the id of a message the driver itself sent. Such a line keeps its bare uuid after a
+   * `switchFile` (it is not tagged with the file): the driver saved the message's echo under that id, and the transcript's
+   * own line for it must be the same row, not a second one.
+   */
+  ownsMessageId?(uuid: string): boolean;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -1104,7 +1110,10 @@ function maybeAdoptContinuation(
   // adoption is a bet that claude will keep talking; arm the watchdog so a
   // continuation that never actually happens still settles instead of
   // holding the card in `running` forever.
-  if (isNotification) armContinuationWatchdog(state, adopted);
+  //
+  // Not on an agent host: there the host's own `turn` record ends the adopted run, and a quiet transcript says nothing
+  // about whether the host's turn is still working (a clock that ends work, §7.8).
+  if (isNotification && state.backend.kind !== "sdk-host") armContinuationWatchdog(state, adopted);
 }
 
 export function dispatchLine(state: TailerState, line: string): void {
@@ -1129,7 +1138,7 @@ export function dispatchLine(state: TailerState, line: string): void {
  *  timestamp. */
 function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
   // After a `switchFile`, a line's dedupe id carries the file it came from.
-  if (state.fileTag !== null) tagLineUuid(state, evt);
+  if (state.fileTag !== null && !(typeof evt.uuid === "string" && state.driver.ownsMessageId?.(evt.uuid))) tagLineUuid(state, evt);
   const rawUuid = typeof evt.uuid === "string" ? evt.uuid : undefined;
   // queue-operation notification lines carry `uuid: null` by design (claude
   // 2.1.x's PRIMARY shape for a background command/agent completion — see
@@ -2004,6 +2013,12 @@ export async function switchFile(
  *  A line with no uuid of its own keeps none, except a background-task
  *  notification, whose stand-in uuid is derived from its text and would
  *  otherwise collide with the same text in an older file. */
+/** A line uuid without the `@<file>` tag `tagLineUuid` adds after a `switchFile`. */
+export function untagLineUuid(uuid: string): string {
+  const at = uuid.indexOf("@");
+  return at < 0 ? uuid : uuid.slice(0, at);
+}
+
 function tagLineUuid(state: TailerState, evt: ParsedJsonlEvent): void {
   if (typeof evt.uuid === "string") {
     evt.uuid = `${evt.uuid}@${state.fileTag}`;

@@ -35,6 +35,10 @@ export const claudeLimits = {
   /** How long Stop waits for each control call to a wedged `claude` (`stopTask`, `interrupt`) before it goes on to
    *  close the session. A clock on a request the user made is allowed (§7.8). */
   stopCallDeadlineMs: 4_000,
+  /** How long the core waits for the host to say whether claude took a command it acknowledged (a mode, model or effort
+   *  change, a task stop): the answer comes as a record after the acknowledgement. Past it the result is "unconfirmed". It
+   *  bounds a request the user made; it never ends work (§7.8). */
+  commandResultMs: 10_000,
   /** `HostLaunch.idleMs` for a `claude-sdk` host (§3.1 rule 5). */
   idleMs: 30_000,
   /** After the last background task of a held card ended, how long the card waits for Claude's own answer to start (a
