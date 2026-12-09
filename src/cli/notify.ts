@@ -54,6 +54,8 @@ export function notifyFor(
   if (e.kind === "run-status" && e.taskId === taskId) {
     // A failover's old run is recorded failed while the task keeps running.
     if (e.reason === "harness-swap" || e.reason === "harness-exhausted") return null;
+    // The turn ended while the agent host still runs the task's background work: the end of the work says "succeeded".
+    if (e.reason === "held") return null;
     if (e.status === "succeeded") return { title: "Agetor — succeeded", body: short, kind: "succeeded" };
     if (e.status === "failed") return { title: "Agetor — failed", body: short, kind: "failed" };
     if (e.status === "orphaned") return { title: "Agetor — orphaned", body: short, kind: "failed" };

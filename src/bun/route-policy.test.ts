@@ -1511,3 +1511,21 @@ describe("tokens", () => {
     expect(CLI_TOKEN).not.toBe(API_TOKEN);
   });
 });
+
+describe("the background-task routes of an agent host (T42)", () => {
+  it("list and stop one subagent or command: app and CLI, never a phone", () => {
+    const list = ROUTE_POLICY["/tasks/:id/background-tasks"] as Record<string, RoutePolicy>;
+    const stop = ROUTE_POLICY["/tasks/:id/background-tasks/:bgId/stop"] as Record<string, RoutePolicy>;
+    expect(Object.keys(list)).toEqual(["GET"]);
+    expect(Object.keys(stop)).toEqual(["POST"]);
+    expect(list.GET!.callers).toBe("app+cli");
+    expect(stop.POST!.callers).toBe("app+cli");
+    expect(list.GET!.remote ?? "none").toBe("none");
+    expect(stop.POST!.remote ?? "none").toBe("none");
+  });
+
+  it("server.ts serves exactly those methods on both routes", () => {
+    expect(SERVER_ROUTES.find((r) => r.key === "/tasks/:id/background-tasks")?.methods).toEqual(["GET"]);
+    expect(SERVER_ROUTES.find((r) => r.key === "/tasks/:id/background-tasks/:bgId/stop")?.methods).toEqual(["POST"]);
+  });
+});

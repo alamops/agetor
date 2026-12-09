@@ -308,6 +308,14 @@ describe("harnessQuotaResetAt", () => {
   });
 });
 
+describe("the claude-sdk limit source (T42)", () => {
+  test("a signal from an agent host's rate_limit_event parses, and an unknown source still does not", () => {
+    const signal: HarnessLimitSignal = { reason: "rate_limit", resetAtMs: 99, message: "limit", source: "claude-sdk" };
+    expect(parseHarnessLimitSignal(signal)).toEqual(signal);
+    expect(parseHarnessLimitSignal({ ...signal, source: "claude-elsewhere" })).toBeNull();
+  });
+});
+
 describe("parseHarnessLimitSignal", () => {
   test("accepts a complete structured signal", () => {
     const signal: HarnessLimitSignal = { reason: "quota", resetAtMs: 12_345, message: "Usage limit reached", source: "claude-pane" };

@@ -14,6 +14,9 @@ export interface ColumnMoveGuard {
   runStatus?: RunStatus;
   /** No `running` subagent row for the task. */
   noRunningSubagents?: boolean;
+  /** What an agent host says about the task's background work (`true`: it holds some). With `noRunningSubagents`, this
+   *  answers instead of the transcript's subagent rows: a host's own task list is the whole truth of its task (P21). */
+  hostHolds?: boolean;
   /** The task is not archived. */
   notArchived?: boolean;
 }
@@ -33,7 +36,7 @@ function guardHolds(ctx: OpCtx, task: Task, guard: ColumnMoveGuard): boolean {
     if (!task.runId) return false;
     if (ctx.modules.runs.get(task.runId)?.status !== guard.runStatus) return false;
   }
-  if (guard.noRunningSubagents && ctx.modules.subagents.hasRunning(task.id)) return false;
+  if (guard.noRunningSubagents && (guard.hostHolds ?? ctx.modules.subagents.hasRunning(task.id))) return false;
   return true;
 }
 
@@ -60,8 +63,9 @@ export interface BackgroundHold {
 
 /** The hold predicate shared by `orchestrator.taskSnapshot` and
  *  `orchestrator.backgroundHold`, so the two never drift. */
-function holdFacts(ctx: OpCtx, taskId: string, column: string, runId: string | null): { held: boolean; runningSubagents: boolean } {
-  const runningSubagents = ctx.modules.subagents.hasRunning(taskId);
+function holdFacts(ctx: OpCtx, taskId: string, column: string, runId: string | null, hostHolds?: boolean): { held: boolean; runningSubagents: boolean } {
+  // A task served by an agent host answers from the host's task list, not from the transcript's subagent rows (P21).
+  const runningSubagents = hostHolds ?? ctx.modules.subagents.hasRunning(taskId);
   const held = runningSubagents
     && column === "running"
     && runId != null
@@ -202,11 +206,11 @@ export const orchestratorOps = {
    */
   "orchestrator.taskSnapshot": defineOp({
     tx: false,
-    run: (ctx, taskId: string): TaskSnapshot => {
+    run: (ctx, taskId: string, hostHolds?: boolean): TaskSnapshot => {
       const task = ctx.modules.tasks.get(taskId);
       if (!task) return { task: null, harness: null, held: false, runningSubagents: false };
       const harness = ctx.modules.harnesses.getByIdOrKind(task.agent);
-      const { held, runningSubagents } = holdFacts(ctx, task.id, task.column, task.runId ?? null);
+      const { held, runningSubagents } = holdFacts(ctx, task.id, task.column, task.runId ?? null, hostHolds);
       return { task, harness, held, runningSubagents };
     },
   }),
@@ -221,12 +225,12 @@ export const orchestratorOps = {
    */
   "orchestrator.backgroundHold": defineOp({
     tx: false,
-    run: (ctx, taskId: string): BackgroundHold => {
+    run: (ctx, taskId: string, hostHolds?: boolean): BackgroundHold => {
       const row = ctx.conn.query<{ column: string; run_id: string | null }, [string]>(
         `SELECT "column" AS "column", run_id FROM tasks WHERE id = ?`,
       ).get(taskId);
       if (!row) return { held: false, failedRunId: null };
-      const { held, runningSubagents } = holdFacts(ctx, taskId, row.column, row.run_id);
+      const { held, runningSubagents } = holdFacts(ctx, taskId, row.column, row.run_id, hostHolds);
       if (held) return { held: true, failedRunId: null };
       if (row.column !== "blocked" || row.run_id == null || !runningSubagents) return { held: false, failedRunId: null };
       if (ctx.modules.runs.get(row.run_id)?.status !== "failed") return { held: false, failedRunId: null };
@@ -393,15 +397,17 @@ export const orchestratorOps = {
    * Boot reconcile's orphan write, all or nothing: each run `orphaned` with
    * its status line, its task back to `ready` when it still sits in
    * `running`, and a copilot run's still-running subagent rows settled.
+   * `statusText` replaces the status line: a run whose agent host ended while Agetor was closed was not
+   * interrupted by the restart, so it says what happened to the host.
    */
   "orchestrator.orphanRuns": defineOp({
     tx: true,
-    run: (ctx, rows: { id: string; task_id: string; copilot: boolean }[], now: number): void => {
+    run: (ctx, rows: { id: string; task_id: string; copilot: boolean }[], now: number, statusText?: string): void => {
       for (const row of rows) {
         ctx.conn.run(`UPDATE runs SET status = 'orphaned', ended_at = ?, exit_code = -1 WHERE id = ?`, [now, row.id]);
         ctx.conn.run(
           `INSERT INTO run_events (run_id, stream, data, ts) VALUES (?, ?, ?, ?)`,
-          [row.id, "status", "orphaned — agetor restarted while this run was active", now],
+          [row.id, "status", statusText ?? "orphaned — agetor restarted while this run was active", now],
         );
         ctx.conn.run(`UPDATE tasks SET "column" = 'ready', run_id = NULL WHERE id = ? AND "column" = 'running'`, [row.task_id]);
         if (row.copilot) ctx.modules.subagents.settleRunningForRun(row.id, "orphaned", now);

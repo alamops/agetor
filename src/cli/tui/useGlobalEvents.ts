@@ -76,6 +76,8 @@ export function toastFor(e: GlobalEvent, hiddenTaskIds?: ReadonlySet<string>): T
     // the `harness-swap` event carries the good news, and the blocked-column
     // toast owns the all-exhausted case. Never paint "failed" for either.
     if (e.reason === "harness-swap" || e.reason === "harness-exhausted") return null;
+    // The turn ended while the agent host still runs the task's background work: the end of the work says "succeeded".
+    if (e.reason === "held") return null;
     if (e.status === "succeeded") return { text: `✓ ${short(e.taskId)} succeeded`, color: "green" };
     if (e.status === "failed") return { text: `✗ ${short(e.taskId)} failed`, color: "red" };
     if (e.status === "orphaned") return { text: `… ${short(e.taskId)} orphaned`, color: "yellow" };

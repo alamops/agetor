@@ -29,7 +29,7 @@ const {
   setLocalHostLink,
   stopHost,
 } = await import("./registry.ts");
-const { fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, startHostProcess, waitUntil, writeLaunchFile } =
+const { TestClient, fakeAgentArgv, makeDataDir, makeLaunch, newId, pidAlive, readState, startHostProcess, waitUntil, writeLaunchFile } =
   await import("./host-test-util.ts");
 type ProcInfo = import("./process-tree.ts").ProcInfo;
 type ProcessTable = import("./process-tree.ts").ProcessTable;
@@ -130,6 +130,18 @@ describe("§3.2 row 1: connects, key accepted -> alive", () => {
     expect(await probeHost(ep, h.key)).toBe(true);
     expect(await probeHost(ep, `wrong-${"k".repeat(24)}`, 800)).toBe(false); // the positive signal above is what makes this a real check
     expect(live.reason).toBe("connected");
+  }, 60_000);
+
+  test.skipIf(unixOnly)("a probe made while another core holds the connection does not take it (T33: two cores met on a host)", async () => {
+    const h = await startRealHost();
+    const ep = parseEndpoint(readState(h.dd, h.id).endpoint)!;
+    const core = await TestClient.connect(ep);
+    core.hello(h.key, 0);
+    await waitUntil(() => core.messages.some((m) => m.t === "ready"), 10_000, "the other core to be let in");
+    expect(await probeHost(ep, h.key)).toBe(true);
+    expect(await probeHost(ep, h.key)).toBe(true);
+    await Bun.sleep(200);
+    expect(core.closed).toBe(false);
   }, 60_000);
 
   test("a connection this process holds counts as alive without dialling again (a probe would replace it)", async () => {

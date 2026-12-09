@@ -254,7 +254,7 @@ export function parseHarnessLimitSignal(value: unknown): HarnessLimitSignal | nu
   const reason = o.reason;
   if (reason !== "quota" && reason !== "rate_limit" && reason !== "insufficient_credits") return null;
   const source = o.source;
-  if (source !== "claude-pane" && source !== "claude-api-error" && source !== "codex-error") return null;
+  if (source !== "claude-pane" && source !== "claude-api-error" && source !== "codex-error" && source !== "claude-sdk") return null;
   const resetAtMs = o.resetAtMs;
   if (resetAtMs !== null && (typeof resetAtMs !== "number" || !Number.isFinite(resetAtMs))) return null;
   const message = o.message;

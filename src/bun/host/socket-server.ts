@@ -1,7 +1,8 @@
 // The host's local socket (docs/plans/agent-host-claude-sdk.md §3.1 rules 1 to 3). One JSON
 // object per line.
 //
-//   core -> host   hello {v, key, afterSeq}    then   cmd {id, type, ...}
+//   core -> host   hello {v, key, afterSeq, probe?}    then   cmd {id, type, ...}
+//                  (a `probe` hello is answered `ready` and closed; it never replaces the connection a core holds)
 //   host -> core   ready {v, lastSeq}, ack {id}, record {rec}, error {id?, message}
 //
 // Rules this file keeps:
@@ -211,6 +212,25 @@ export function startHostServer(opts: HostServerOptions): HostServer {
     if (!keyMatches(msg.key, opts.key)) return dropConn(c, false);
     if (typeof afterSeq !== "number" || !Number.isInteger(afterSeq) || afterSeq < 0) return dropConn(c, false);
     if (closing) return dropConn(c, false);
+    // A probe asks only whether the key is accepted (`probeHost`): it is answered `ready` and closed, and it never
+    // replaces the connection a core holds, so two cores meeting on one host do not evict each other.
+    if (msg.probe === true) {
+      c.authed = true;
+      if (c.handshake) {
+        clearTimeout(c.handshake);
+        c.handshake = null;
+      }
+      sendControl(c, { t: "ready", v, lastSeq: log.lastSeq });
+      // `end()` lets the queued `ready` out first; a probe is not a connection of the host's.
+      conns.delete(c);
+      c.closed = true;
+      try {
+        c.socket.end();
+      } catch {
+        /* already closed */
+      }
+      return;
+    }
     // Newest valid connection wins.
     const older = active;
     const replacing = older !== null && older !== c;

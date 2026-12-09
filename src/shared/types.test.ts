@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { describe, test, expect } from "bun:test";
 import {
   AGENT_OPTIONS,
   AUTO_ENABLE_KINDS,
@@ -1007,4 +1007,17 @@ test("HARNESS_TEMPLATES has a copilot-additional entry isolating via COPILOT_HOM
   expect(t?.home).toBe("{dataDir}/harnesses/copilot-2");
   expect(t?.description).toContain("COPILOT_HOME");
   expect(t?.description).toContain("copilot login");
+});
+
+describe("the typed sign-in result of a Claude agent host (T42)", () => {
+  test("a status line round-trips; anything else is not one", async () => {
+    const { CLAUDE_SIGN_IN_STATUS_PREFIX, parseClaudeSignInStatus, isInternalStatusSentinel } = await import("./types.ts");
+    const line = `${CLAUDE_SIGN_IN_STATUS_PREFIX}${JSON.stringify({ state: "required", message: "Please run /login" })}`;
+    expect(parseClaudeSignInStatus(line)).toEqual({ state: "required", message: "Please run /login" });
+    expect(isInternalStatusSentinel(line)).toBe(true); // never shown as transcript text
+    expect(parseClaudeSignInStatus(`${CLAUDE_SIGN_IN_STATUS_PREFIX}{"state":"fine","message":"x"}`)).toBeNull();
+    expect(parseClaudeSignInStatus(`${CLAUDE_SIGN_IN_STATUS_PREFIX}not json`)).toBeNull();
+    expect(parseClaudeSignInStatus("signed out")).toBeNull();
+    expect(parseClaudeSignInStatus(`${CLAUDE_SIGN_IN_STATUS_PREFIX}${JSON.stringify({ state: "error", message: "x".repeat(900) })}`)?.message.length).toBe(500);
+  });
 });

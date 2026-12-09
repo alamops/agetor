@@ -24,6 +24,7 @@ const { hostLiveness } = await import("./registry.ts");
 const { fakeAgentArgv, makeDataDir, newId, pidAlive, readRecords, readState, waitUntil } = await import("./host-test-util.ts");
 type HostRecord = import("./protocol.ts").HostRecord;
 type HostLaunch = import("./protocol.ts").HostLaunch;
+type HostState = import("./protocol.ts").HostState;
 type LaunchHostOptions = import("./launcher.ts").LaunchHostOptions;
 
 const dirs: string[] = [ROOT];
@@ -426,7 +427,7 @@ describe("one agent per conversation (§7.1)", () => {
       const deadline = Date.now() + 5000;
       while (!(await sawIt()) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
       expect(await sawIt()).toBe(true);
-      await expect(launchHost(baseOptions(dd, { spawn: s.fn, taskId: "amb-task" }))).rejects.toMatchObject({ name: "HostLaunchRefusedError", reason: "host-unverified", hostId: id });
+      await expect(launchHost(baseOptions(dd, { spawn: s.fn, taskId: "amb-task", launchWaitMs: 300 }))).rejects.toMatchObject({ name: "HostLaunchRefusedError", reason: "host-unverified", hostId: id });
       expect(s.calls).toHaveLength(0);
       // positive control: with that process gone, nothing holds the id and the launch goes ahead
       process.kill(holder.pid, "SIGKILL");
@@ -434,6 +435,45 @@ describe("one agent per conversation (§7.1)", () => {
       expect((await launchHost(baseOptions(dd, { spawn: s.fn, taskId: "amb-task" }))).outcome).toBe("launched");
     });
   }
+
+  test.skipIf(unixOnly)("a sibling task's host that is between its .launch and its .json does not refuse a launch: the launch waits for the state file (F-C)", async () => {
+    const dd = makeDataDir("lsib-");
+    dirs.push(dd);
+    const s = spy(dd, (c) => writeRecords(dd, c.id, [{ k: "launched", agent: agentId }]));
+    // The sibling: a fresh log, no .json and no .launch, and a process that carries its id.
+    const sibling = newId();
+    writeFileSync(hostPaths(dd, sibling).log, "", { mode: 0o600 });
+    const holder = coreSpawn([process.execPath, "-e", "setInterval(() => {}, 1000)", "--id", sibling], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv() });
+    pids.push(holder.pid);
+    const sawIt = async (): Promise<boolean> => {
+      const list = await systemProcessTable().list();
+      return list !== "lookup-failed" && list.some((p) => p.pid === holder.pid && p.cmd.includes(sibling));
+    };
+    const until = Date.now() + 5000;
+    while (!(await sawIt()) && Date.now() < until) await new Promise((r) => setTimeout(r, 20));
+    expect(await sawIt()).toBe(true);
+    // 300 ms later the sibling's host writes its state file, which names ANOTHER task.
+    setTimeout(() => {
+      const st: HostState = {
+        v: 1,
+        id: sibling,
+        key: "k".repeat(64),
+        mode: "claude-sdk",
+        endpoint: `unix:${path.join(dd, "sib.sock")}`,
+        taskId: "sibling-task",
+        runId: "sibling-run",
+        host: { pid: holder.pid, start: T0, cmd: "sibling" },
+        agent: null,
+        driver: { v: 1 },
+      };
+      writeFileSync(hostPaths(dd, sibling).state, JSON.stringify(st), { mode: 0o600 });
+    }, 300);
+    const t0 = Date.now();
+    const res = await launchHost(baseOptions(dd, { spawn: s.fn, taskId: "mine", launchWaitMs: 8000 }));
+    expect(res.outcome).toBe("launched");
+    expect(s.calls).toHaveLength(1);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(250); // it did wait for the state file
+  }, 30_000);
 
   test.skipIf(unixOnly)("a dead host's agent is ended (§3.5) before the new host is spawned, and the lock is held until then", async () => {
     const dd = makeDataDir("lleft-");

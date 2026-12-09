@@ -297,22 +297,41 @@ export async function launchHost(opts: LaunchHostOptions): Promise<LaunchHostRes
   }
 }
 
-/** §3.2 and §3.5 under the lock: refuse when a host of the task is alive or unverified; end the leftovers of its dead ones. */
+/**
+ * §3.2 and §3.5 under the lock: refuse when a host of the task is alive or unverified; end the leftovers of its dead ones.
+ *
+ * A host whose task can't be told yet (`ambiguous`) is most often a SIBLING task's host that is starting: between
+ * deleting its `.launch` and writing its `.json` (a few hundred milliseconds, longer under load) its log is fresh and
+ * its process is alive. Refusing on it made simultaneous starts fail (T33 F-C), so the launch waits for the question to
+ * answer itself (the state file appears and names its task, or the process goes), for at most `launchWaitMs`. Only a
+ * host that is still unreadable after that, with a process alive, refuses the launch.
+ */
 async function refuseOrEndLeftovers(opts: LaunchHostOptions, taskId: string): Promise<void> {
-  const hosts = await findHostsOfTask(opts.dataDir, taskId);
-  const dead: string[] = [];
-  for (const hostId of hosts.owned) {
-    const live = await hostLiveness(opts.dataDir, hostId, { table: opts.table });
-    if (live.kind === "alive") throw new HostLaunchRefusedError("host-alive", hostId);
-    if (live.kind === "unknown") throw new HostLaunchRefusedError("host-unverified", hostId);
-    dead.push(hostId);
+  const deadline = Date.now() + (opts.launchWaitMs ?? LAUNCH_WAIT_MS);
+  const poll = opts.pollMs ?? LAUNCH_POLL_MS;
+  for (;;) {
+    const hosts = await findHostsOfTask(opts.dataDir, taskId);
+    const dead: string[] = [];
+    for (const hostId of hosts.owned) {
+      const live = await hostLiveness(opts.dataDir, hostId, { table: opts.table });
+      if (live.kind === "alive") throw new HostLaunchRefusedError("host-alive", hostId);
+      if (live.kind === "unknown") throw new HostLaunchRefusedError("host-unverified", hostId);
+      dead.push(hostId);
+    }
+    // The process list is decisive for an ambiguous host, so the 30 s "starting" wait of §3.2 is not applied.
+    let undecided: string | null = null;
+    for (const hostId of hosts.ambiguous) {
+      const live = await hostLiveness(opts.dataDir, hostId, { table: opts.table, startingGraceMs: 0 });
+      if (live.kind !== "dead") {
+        undecided = hostId;
+        break;
+      }
+    }
+    if (undecided === null) {
+      for (const hostId of dead) await endHostLeftovers(opts.dataDir, hostId, { table: opts.table });
+      return;
+    }
+    if (Date.now() >= deadline) throw new HostLaunchRefusedError("host-unverified", undecided);
+    await sleepMs(Math.min(poll, Math.max(1, deadline - Date.now())));
   }
-  // A host whose task can't be told (its state is unreadable, or it is between deleting `.launch` and writing
-  // `.json`) might be this task's: refuse while any process still holds its id. The process list is decisive
-  // here, so the 30 s "starting" wait of §3.2 is not applied.
-  for (const hostId of hosts.ambiguous) {
-    const live = await hostLiveness(opts.dataDir, hostId, { table: opts.table, startingGraceMs: 0 });
-    if (live.kind !== "dead") throw new HostLaunchRefusedError("host-unverified", hostId);
-  }
-  for (const hostId of dead) await endHostLeftovers(opts.dataDir, hostId, { table: opts.table });
 }

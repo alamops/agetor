@@ -352,6 +352,9 @@ export interface TailerDriver {
   /** The control handle of a continuation run the tailer adopts. Default:
    *  `backend.interrupt()` for kill, no input. */
   agentFor?(done: Promise<number>): SpawnedAgent;
+  /** Whether a line is the transcript's record of a message the driver itself sent (an SDK session writes every one of
+   *  them). Such a line is never "claude continuing on its own": it opens no continuation run (T33 F-B). */
+  ownsLine?(evt: ParsedJsonlEvent): boolean;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
@@ -1042,6 +1045,8 @@ function maybeAdoptContinuation(
   notifContent: string | null,
 ): void {
   if (uuid && state.seenLineUuids.has(uuid)) return;
+  // The record of a message WE sent (an idle host re-read from its start, a folded follow-up) is no continuation.
+  if (state.driver.ownsLine?.(evt)) return;
 
   // A second (or later) task-notification while a notification-adopted turn
   // is still waiting for real content is itself a fresh "claude noticed

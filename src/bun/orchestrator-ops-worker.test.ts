@@ -100,6 +100,24 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("orchestrator.setColumn", () => {
     expect((await getTask(task.id))?.column).toBe("review");
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("T33 F-D: for a task on an agent host the host's answer replaces the subagent rows in the hold guard", async () => {
+    const task = await insertTask({ column: "running" });
+    const run = await insertRun(task.id, { status: "succeeded" });
+    await rpc.call("tasks", "update", [task.id, { runId: run.id }]);
+    // a transcript row that still says "running" (nothing ends it for a host task: no clock, no tail)
+    await rpc.call("subagents", "insertIfAbsent", [{
+      id: `sa-${randomUUID()}`, taskId: task.id, runId: run.id, parentKind: "subagent", agentType: null,
+      description: null, spawnDepth: 1, sourcePath: "", status: "running", startedAt: Date.now(), endedAt: null,
+    }]);
+    const guard = { columnIn: ["running" as const], runId: run.id, runStatus: "succeeded" as const, noRunningSubagents: true, notArchived: true };
+    // the host still holds work: the card stays, whatever the rows say
+    expect((await rpc.op("orchestrator.setColumn", [task.id, "review", { ...guard, hostHolds: true }])).applied).toBe(false);
+    expect((await getTask(task.id))?.column).toBe("running");
+    // the host holds nothing: the card is released although a stale row says running
+    expect((await rpc.op("orchestrator.setColumn", [task.id, "review", { ...guard, hostHolds: false }])).applied).toBe(true);
+    expect((await getTask(task.id))?.column).toBe("review");
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("an unknown task reports prev null and writes nothing", async () => {
     expect(await rpc.op("orchestrator.setColumn", [randomUUID(), "done", null])).toEqual({ prev: null, applied: false });
   });

@@ -95,3 +95,8 @@ test("toastFor: the old run's failover/exhausted failure never paints a failed t
     kind: "run-status", taskId: ID, runId: "r", status: "failed", ts: 1,
   } as unknown as GlobalEvent)?.color).toBe("red");
 });
+
+test("toastFor: a turn held on its agent host's background work paints nothing, the release does (T33 F-D)", () => {
+  expect(toastFor({ kind: "run-status", taskId: ID, runId: "r", status: "succeeded", reason: "held", ts: 1 } as GlobalEvent)).toBeNull();
+  expect(toastFor({ kind: "run-status", taskId: ID, runId: "r", status: "succeeded", ts: 1 } as GlobalEvent)?.text).toContain("succeeded");
+});

@@ -57,7 +57,7 @@ import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, detachPhoneTerminal, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, answerTrustCard, backgroundTasksOf, stopBackgroundTask, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -7680,6 +7680,30 @@ export function startApiServer(
         GET: authed(async (req) => json(await subagents.listForTask(req.params.id), { headers: corsHeaders(req) })),
       },
 
+      // The background work an agent host reports for a Claude task: its `tasks` list (a subagent, a command, a monitor;
+      // ambient items marked) and the wake-ups Claude scheduled. This list, not the transcript, is what holds the card in
+      // Running (docs/architecture/harness-claude-code.md). 404: no such task; 409: no agent host serves it in this core.
+      "/tasks/:id/background-tasks": {
+        GET: authed(async (req) => {
+          if (!(await tasks.get(req.params.id))) return json({ error: "task not found" }, { status: 404, headers: corsHeaders(req) });
+          const list = backgroundTasksOf(req.params.id);
+          if (!list) return json({ error: "no agent host serves this task" }, { status: 409, headers: corsHeaders(req) });
+          return json(list, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Stop one subagent or command of a task's agent host (the host's `stop-task`); the main turn goes on. The id is one
+      // `GET /tasks/:id/background-tasks` lists now. 404: the task or that background task is not there; 409: no live host,
+      // or an ambient item; 503: the host is being reconnected; 502: the host did not take the command.
+      "/tasks/:id/background-tasks/:bgId/stop": {
+        POST: authed(async (req) => {
+          if (!(await tasks.get(req.params.id))) return json({ error: "task not found" }, { status: 404, headers: corsHeaders(req) });
+          const res = await stopBackgroundTask(req.params.id, req.params.bgId);
+          if (!res.ok) return json({ ok: false, error: res.error }, { status: res.status, headers: corsHeaders(req) });
+          return json({ ok: true }, { headers: corsHeaders(req) });
+        }),
+      },
+
       // Everything the task's worktree changed vs its pinned base ref. Returns
       // a friendly `note` (empty `files`) when there's no worktree or no diff.
       "/tasks/:id/diff": {
@@ -8756,6 +8780,17 @@ export function startApiServer(
           }
           tmuxAnswersInFlight.add(pending.id);
           try {
+            // The folder-trust question of a run that has no host yet: "Trust" or "Don't trust", by the row's label.
+            if (body.enter === undefined && body.code === undefined) {
+              const trusted = await answerTrustCard(pending.id, {
+                ...(typeof body.key === "string" ? { key: body.key } : {}),
+                ...(body.reject === true ? { reject: true } : {}),
+              });
+              if (trusted) {
+                if (!trusted.ok) return json({ ok: false, error: trusted.error }, { status: trusted.status, headers: corsHeaders(req) });
+                return json({ ok: true }, { headers: corsHeaders(req) });
+              }
+            }
             if (hostCardOf(pending.id)) {
               // A card an agent host holds open (T60 removes the switch that reaches it): an `answer` command with
               // a fixed id, so a second click is the same command. No pane is driven; the host's `answered` record

@@ -34,6 +34,7 @@ import {
   pinClaudeConfigDir,
 } from "./claude-tmux.ts";
 import { sdkDriverEnabled, spawnClaudeSdk } from "./claude-sdk-driver.ts";
+import { assertClaudeTrustGrant, type ClaudeTrustGrant } from "./claude-trust.ts";
 import { childEnv } from "./core-spawn.ts";
 import { CLAUDE_API_ERROR_STATUS_PREFIX, CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } from "./claude-transcript.ts";
 import { encodeProjectPath, jsonlPathFor } from "./claude-session-path.ts";
@@ -4491,6 +4492,11 @@ export interface SpawnAgentArgs {
    */
   messageId?: string;
   /**
+   * claude-code on an agent host only: proof that the run's folders are trusted (`ensureClaudeTrust`). Nothing launches
+   * Claude without it (`assertClaudeTrustGrant`).
+   */
+  trustGrant?: ClaudeTrustGrant;
+  /**
    * Fires with the agent's session uuid. For claude-code and gemini, both of
    * which take a self-issued `--session-id`, this fires synchronously before
    * the CLI has even written its first event — useful for persisting the id
@@ -4717,6 +4723,8 @@ export function resolveClaudeResume(a: {
 async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand; sessionId: string; resume: boolean }): Promise<LaunchedAgent> {
   const { args, built, sessionId, resume } = a;
   const { taskId, runId, harness, prompt, cwd, onChunk, onSessionId, opts = {} } = args;
+  const trustGrant = args.trustGrant;
+  assertClaudeTrustGrant(trustGrant, { taskId, runId });
   const launch = pinClaudeConfigDir(built.cmd, buildClaudeSessionEnv(built.env ?? {}), claudeConfigDirOverrideFor(harness));
   const unsetConfigDir = launch.argv[0] === "/usr/bin/env" && launch.argv[1] === "-u" && launch.argv[2] === "CLAUDE_CONFIG_DIR";
   const effort = launch.env.CLAUDE_CODE_EFFORT_LEVEL ?? null;
@@ -4738,6 +4746,7 @@ async function spawnClaudeOnHost(a: { args: SpawnAgentArgs; built: AgentCommand;
   return await spawnClaudeSdk({
     taskId,
     runId,
+    trustGrant,
     messageId: args.messageId ?? crypto.randomUUID(),
     prompt,
     cwd,

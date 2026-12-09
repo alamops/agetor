@@ -207,7 +207,15 @@ interface Pending {
 }
 
 async function createTask(title: string, prompt: string, mode = "bypass"): Promise<string> {
-  const workdir = mkdtempSync(path.join(ROOT, "w-"));
+  const workdir = realpathSync(mkdtempSync(path.join(ROOT, "w-")));
+  // A folder Claude was never trusted in asks first (a card, plan §7.3): these tests are about the host, so the folder is a trusted one.
+  const db = new Database(path.join(DATA, "agetor.sqlite"));
+  try {
+    db.run("PRAGMA busy_timeout = 10000");
+    db.query("INSERT OR IGNORE INTO trusted_repositories (path, source, created_at) VALUES (?, 'test', ?)").run(workdir, Date.now());
+  } finally {
+    db.close();
+  }
   const res = await api<{ id: string }>("POST", "/tasks", { title, prompt, agent: "claude-code", workdir, isolation: "none", model: "haiku-4.5", effort: "low", mode });
   expect(res.status).toBe(200);
   return res.json.id;

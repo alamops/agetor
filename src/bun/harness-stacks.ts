@@ -990,7 +990,7 @@ export const harnessStacks = {
 function toLimitState(row: LimitRow): HarnessLimitState {
   const reason: HarnessLimitReason =
     row.reason === "rate_limit" || row.reason === "insufficient_credits" ? row.reason : "quota";
-  const source = row.source === "claude-pane" || row.source === "codex-error" ? row.source : "claude-api-error";
+  const source = row.source === "claude-pane" || row.source === "codex-error" || row.source === "claude-sdk" ? row.source : "claude-api-error";
   return {
     harnessId: row.harness_id,
     reason,

@@ -260,3 +260,8 @@ test("notifyFor: a harness-stack block names its cause like the app and the head
   expect(unusable?.title).toBe("Agetor — No usable backup account");
   expect(unusable?.kind).toBe("blocked");
 });
+
+test("a turn held on its agent host's background work is silent; the release notifies once (T33 F-D)", () => {
+  expect(notifyFor({ kind: "run-status", taskId: T, runId: "r", status: "succeeded", reason: "held", ts: 1 }, T)).toBeNull();
+  expect(notifyFor({ kind: "run-status", taskId: T, runId: "r", status: "succeeded", ts: 1 }, T)?.title).toContain("succeeded");
+});

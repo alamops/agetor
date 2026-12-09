@@ -1,0 +1,112 @@
+// The cards of a Claude agent host (claude-cards.ts): pure builders, so no data folder is touched.
+// HOME and the data folders are pinned anyway, before anything is imported, as every test of this repo does.
+
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const ROOT = mkdtempSync(path.join(tmpdir(), "ccards-"));
+const SAVED = new Map(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR"].map((k) => [k, process.env[k]]));
+process.env.HOME = path.join(ROOT, "home");
+process.env.CLAUDE_CONFIG_DIR = path.join(ROOT, "claude");
+process.env.CODEX_HOME = path.join(ROOT, "codex");
+process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
+afterAll(() => {
+  for (const [k, v] of SAVED) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  rmSync(ROOT, { recursive: true, force: true });
+});
+
+const cards = await import("./claude-cards.ts");
+const { CLAUDE_REJECT_MESSAGE } = await import("./claude-sdk-options.ts");
+
+describe("permission cards", () => {
+  test("Yes and No; 'don't ask again' only when Claude offered a rule to remember", () => {
+    const plain = cards.buildPermissionCard({ toolName: "Bash", input: { command: "ls" } });
+    expect(plain.choices.map((c) => c.label)).toEqual(["Yes", "No"]);
+    const withRule = cards.buildPermissionCard({ toolName: "Bash", displayName: "Bash", input: { command: "ls" }, suggestions: [{ type: "addRules" }] });
+    expect(withRule.choices.map((c) => c.label)).toEqual(["Yes", "Yes, and don't ask again for Bash", "No"]);
+    expect(withRule.keys["2"]).toEqual({ decision: "allow", always: true });
+  });
+
+  test("No is Claude Code's own rejection sentence and ends the turn", () => {
+    const card = cards.buildPermissionCard({ toolName: "Bash" });
+    expect(card.keys["2"]).toEqual({ decision: "deny", message: CLAUDE_REJECT_MESSAGE, interrupt: true });
+  });
+
+  test("the card text names the command", () => {
+    expect(cards.buildPermissionCard({ toolName: "Bash", input: { command: "rm -rf build" } }).paneText).toContain("rm -rf build");
+  });
+});
+
+describe("plan cards", () => {
+  test("three rows, in order; approval picks the mode and the third row refuses the plan", () => {
+    const card = cards.buildPlanCard({ input: { plan: "1. do it" } });
+    expect(card.choices.map((c) => c.label)).toEqual(["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"]);
+    expect(card.keys["1"]).toEqual({ decision: "approve", mode: "auto" });
+    expect(card.keys["2"]).toEqual({ decision: "approve", mode: "default" });
+    expect(card.keys["3"]).toEqual({ decision: "deny", message: CLAUDE_REJECT_MESSAGE, interrupt: true });
+    expect(card.paneText).toContain("1. do it");
+  });
+});
+
+describe("question cards", () => {
+  const payload = { input: { questions: [{ question: "Which colour?", header: "Colour", multiSelect: false, options: [{ label: "Red", description: "warm" }, { label: "Blue" }] }] } };
+
+  test("the questions are the card's", () => {
+    const qs = cards.buildQuestions(payload);
+    expect(qs).toHaveLength(1);
+    expect(qs[0]!.options.map((o) => o.label)).toEqual(["Red", "Blue"]);
+    expect(qs[0]!.header).toBe("Colour");
+  });
+
+  test("an option with a note: the note rides as the answer's note (F7) and nothing is added to anyone's words", () => {
+    const res = cards.questionAnswer(["Which colour?"], { answers: [{ selected: ["Red"], custom: "a darker shade" }] });
+    expect(res).toEqual({ ok: true, answer: { answers: { "Which colour?": "Red" }, annotations: { "Which colour?": { notes: "a darker shade" } } } });
+  });
+
+  test("a typed answer alone is the answer; no answer is an error; Skip is the refusal", () => {
+    expect(cards.questionAnswer(["Q"], { answers: [{ selected: [], custom: "mauve" }] })).toEqual({ ok: true, answer: { answers: { Q: "mauve" } } });
+    expect(cards.questionAnswer(["Q"], { answers: [{ selected: [] }] }).ok).toBe(false);
+    expect(cards.questionAnswer(["Q"], {}).ok).toBe(false);
+    expect(cards.questionAnswer(["Q"], { skip: true })).toEqual({ ok: true, answer: { decision: "deny", message: CLAUDE_REJECT_MESSAGE, interrupt: true } });
+  });
+});
+
+describe("link and form cards", () => {
+  test("a link card carries the link and two rows", () => {
+    const card = cards.buildLinkCard({ serverName: "github", url: "https://example.test/login" });
+    expect(card.paneText).toContain("https://example.test/login");
+    expect(card.choices.map((c) => c.label)).toEqual(["I opened the link", "Decline"]);
+    expect(card.keys["1"]).toEqual({ action: "accept" });
+    expect(card.keys["2"]).toEqual({ action: "decline" });
+  });
+
+  test("a form is one question per field, typed back into the form's content", () => {
+    const payload = {
+      serverName: "db",
+      requestedSchema: { properties: { name: { type: "string", title: "Name" }, size: { type: "integer" }, ok: { type: "boolean" }, tier: { type: "string", enum: ["a", "b"], enumNames: ["Alpha", "Beta"] } } },
+    };
+    const card = cards.buildFormCard(payload);
+    expect(card.fields).toEqual(["name", "size", "ok", "tier"]);
+    expect(card.questions[3]!.options.map((o) => o.label)).toEqual(["Alpha", "Beta"]);
+    const res = cards.formAnswer(card, payload, { answers: [{ selected: [], custom: "x" }, { selected: [], custom: "3.7" }, { selected: ["Yes"] }, { selected: ["Beta"] }] });
+    expect(res).toEqual({ ok: true, answer: { action: "accept", content: { name: "x", size: 3, ok: true, tier: "b" } } });
+    expect(cards.formAnswer(card, payload, { answers: [{ selected: [], custom: "x" }, { selected: [], custom: "many" }, { selected: ["Yes"] }, { selected: ["Beta"] }] }).ok).toBe(false);
+    expect(cards.formAnswer(card, payload, { skip: true })).toEqual({ ok: true, answer: { action: "decline" } });
+  });
+});
+
+describe("card ids", () => {
+  test("the same on every restart, and different per host, request and run", () => {
+    expect(cards.hostCardId("h1", "r1")).toBe(cards.hostCardId("h1", "r1"));
+    expect(cards.hostCardId("h1", "r1")).not.toBe(cards.hostCardId("h2", "r1"));
+    expect(cards.hostCardId("h1", "r1")).not.toBe(cards.hostCardId("h1", "r2"));
+    expect(cards.trustCardId("run-1")).toBe(cards.trustCardId("run-1"));
+    expect(cards.trustCardId("run-1")).not.toBe(cards.trustCardId("run-2"));
+    expect(cards.hostCardId("h1", "r1")).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  });
+});

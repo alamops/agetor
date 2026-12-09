@@ -232,7 +232,7 @@ export interface HostCommand {
 
 /** core -> host */
 export type CoreMessage =
-  | { t: "hello"; v: number; key: string; afterSeq: number }
+  | { t: "hello"; v: number; key: string; afterSeq: number; probe?: true }
   | ({ t: "cmd" } & HostCommand);
 
 /** host -> core. `ready` answers a good `hello`, so the client knows the key was accepted;

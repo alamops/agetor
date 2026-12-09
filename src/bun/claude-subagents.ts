@@ -665,6 +665,28 @@ export function setSubagentSettleHook(
   return prev;
 }
 
+/**
+ * Whether the SDK's own background-task list decides when this task's background work has ended (a Claude task on an
+ * agent host: `claude-sdk-driver.ts`). Plan §3.4 / §7.8: for such a task NO clock of this module ends a row. The
+ * 10-minute quiet-subagent, 30-minute background-shell and 60-minute monitor guesses exist for a screen that has no
+ * better signal, and each one released a card whose command or agent was still working (T33 F-D). Rows stay as the
+ * transcript says; the hold itself comes from the host's list (`orchestrator.ts` `backgroundAgentsHoldTask`).
+ * Injected by the orchestrator (cycle avoidance, as for `emitFn`); null means no task is host-owned.
+ */
+let sdkOwnedTaskFn: ((taskId: string) => boolean) | null = null;
+export function setSdkOwnedTaskPredicate(fn: ((taskId: string) => boolean) | null): ((taskId: string) => boolean) | null {
+  const prev = sdkOwnedTaskFn;
+  sdkOwnedTaskFn = fn;
+  return prev;
+}
+function sdkOwned(taskId: string): boolean {
+  try {
+    return sdkOwnedTaskFn?.(taskId) === true;
+  } catch {
+    return false;
+  }
+}
+
 /** Call the settle hook, never letting a throwing hook reach the poll timer
  *  (or any other caller in this file) — the hook runs orchestrator logic we
  *  don't control, and a bad release predicate must not take the tail down. */
@@ -3252,6 +3274,7 @@ export function attachSubagentWatcher(opts: {
    * releases the card early.
    */
   async function checkStale(now: number): Promise<void> {
+    if (sdkOwned(taskId)) return; // the host's task list decides, never a quiet period (plan §7.8)
     // At most one process-table probe per pass, taken only for a stale row
     // blocked on a foreground command.
     let probe: ToolShellProbe | null | undefined;
@@ -3335,6 +3358,7 @@ export function attachSubagentWatcher(opts: {
    * `statSync` watch instead of paying it forever.
    */
   async function checkBgShellCeiling(now: number): Promise<void> {
+    if (sdkOwned(taskId)) return; // the host's task list decides, never a ceiling (plan §7.8)
     // One process-table probe per pass, taken only when a shell has crossed
     // its ceiling (see `claude-tool-shells.ts`).
     let probe: ToolShellProbe | null | undefined;
@@ -4170,6 +4194,7 @@ export function attachSubagentWatcher(opts: {
    * oscillation for good rather than just narrowing its window.
    */
   async function checkMonitorCeiling(now: number): Promise<void> {
+    if (sdkOwned(taskId)) return; // the host's task list decides, never a ceiling (plan §7.8)
     for (const m of monitors.values()) {
       if (m.status !== "running") continue;
       const timed = m.persistent === false && m.timeoutMs != null;

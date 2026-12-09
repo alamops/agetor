@@ -53,7 +53,10 @@ const { pidAlive, waitUntil, readRecords } = await import("./host/host-test-util
 const { dataDir: DATA } = await import("./db-path.ts");
 OURS.set("AGETOR_DATA_DIR", DATA); // the folder the shared db.ts singleton really uses
 const { tasks, runs, queuedInputs } = await import("./db-async.ts");
+const { trust: trustSync } = await import("./db.ts");
 const { startApiServer, API_TOKEN } = await import("./server.ts");
+const { parseClaudeSignInStatus } = await import("../shared/types.ts");
+const { claudeLimits: claudeLimitsForTest } = await import("./claude-sdk-options.ts");
 const orchestrator = await import("./orchestrator.ts");
 const driver = await import("./claude-sdk-driver.ts");
 const interactions = await import("./interactions.ts");
@@ -65,6 +68,8 @@ const workdirs: string[] = [];
 function workdir(name: string): string {
   const d = realpathSync(mkdtempSync(path.join(ROOT, `${name}-`)));
   workdirs.push(d);
+  // A folder Claude was already trusted in: a run in a new one waits for the user's answer (§7.3, claude-trust).
+  trustSync.add([d], "test");
   return d;
 }
 
@@ -613,6 +618,9 @@ describe.skipIf(WINDOWS_SKIP)("§3.4: which run a turn ends", () => {
     await s2.__injectRecordForTest(turnRecord({ ok: false, uuids: [(await messagesOf(id2))[0]!.id] }));
     await until(async () => (await runs.get(runId2))?.status !== "running", 10_000, "the run to settle");
     expect((await eventsOf(id2, "status")).some((e) => e.startsWith("api error: ") && e.includes("Please run /login"))).toBe(true);
+    // the typed result the "Sign in" action is shown for (the existing open-terminal route), not text to scrape
+    const typed = (await eventsOf(id2, "status")).map((e) => parseClaudeSignInStatus(e)).filter((x) => x !== null);
+    expect(typed).toEqual([{ state: "required", message: "Please run /login to sign in" }]);
     expect(await columnOf(id2)).toBe("blocked");
     await orchestrator.deleteTask(id2);
   }, 60_000);
@@ -924,6 +932,7 @@ describe.skipIf(WINDOWS_SKIP)("the switch, delete and archive", () => {
       const r = Bun.spawnSync(["git", ...args], { cwd: repo });
       expect(r.exitCode).toBe(0);
     }
+    trustSync.add([repo], "test");
     const created = await orchestrator.createTask({ title: "wt", prompt: "hang here __stub_hang__", agent: "claude-code", workdir: repo, isolation: "worktree", model: "haiku-4.5", effort: "low", mode: "bypass" });
     if ("error" in created) throw new Error(created.error);
     const id = created.task.id;
@@ -1075,4 +1084,392 @@ describe.skipIf(WINDOWS_SKIP)("K4: the core died between writing the .launch and
       delete process.env.CLAUDE_STUB_READ_DELAY_MS;
     }
   }, 120_000);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// T42: what T33 found. Each test names the finding it pins; each was shown red against a broken copy of the code.
+// ---------------------------------------------------------------------------------------------------------------------
+
+function authedFetch(method: string, p: string): Promise<Response> {
+  server ??= startApiServer() as unknown as { stop: () => void };
+  return fetch(`${BASE}${p}`, { method, headers: { authorization: `Bearer ${API_TOKEN}` } });
+}
+
+/** The app-wide run-status events of one task, collected until `stop()`. */
+function watchRunStatus(taskId: string): { seen: Array<{ status: string; reason?: string; runId: string }>; stop: () => void } {
+  const seen: Array<{ status: string; reason?: string; runId: string }> = [];
+  const off = orchestrator.subscribeGlobal((e) => {
+    if (e.kind === "run-status" && e.taskId === taskId) seen.push({ status: e.status, ...(e.reason ? { reason: e.reason } : {}), runId: e.runId });
+  });
+  return { seen, stop: off };
+}
+
+async function backgroundOf(taskId: string): Promise<{ tasks: Array<{ id: string; ambient: boolean; type: string }>; wakeups: number }> {
+  const res = await authedFetch("GET", `/tasks/${taskId}/background-tasks`);
+  expect(res.status).toBe(200);
+  return (await res.json()) as never;
+}
+
+describe.skipIf(WINDOWS_SKIP)("T42: the background hold follows the host's task list (F-D) and Stop stops the host (F-A, F-E)", () => {
+  test("F-D: a turn that ended with a command running stays in Running, says nothing is done, and one 'succeeded' follows the end of the command", async () => {
+    const id = await newTask("hold", "start a job __stub_bg_6000__");
+    const watch = watchRunStatus(id);
+    const columnMoves: string[] = [];
+    const stopColumns = orchestrator.subscribeGlobal((e) => {
+      if (e.kind === "column" && e.taskId === id) columnMoves.push(e.column);
+    });
+    const runId = await start(id);
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 20_000, "the turn to end");
+    expect(await columnOf(id)).toBe("running"); // held: the host still has a task
+    const bg = await backgroundOf(id);
+    expect(bg.tasks.filter((t) => !t.ambient).length).toBeGreaterThan(0);
+    // the turn's own notification is the silent one, and nothing said done yet
+    expect(watch.seen.filter((s) => s.status === "succeeded" && s.reason !== "held")).toEqual([]);
+    expect(watch.seen.some((s) => s.status === "succeeded" && s.reason === "held")).toBe(true);
+    // the command ends, a continuation turn answers, the card goes to Review
+    await until(async () => (await columnOf(id)) === "review" && !(await runs.listForTask(id)).some((r) => r.status === "running"), 30_000, "the card to be released");
+    const done = watch.seen.filter((s) => s.status === "succeeded" && s.reason !== "held");
+    expect(done.length).toBe(1); // exactly one per task completion
+    // the card went to Review once: the end of the command did not release it just before Claude's own answer to it ran
+    expect(columnMoves.filter((c) => c === "review")).toEqual(["review"]);
+    expect(columnMoves.slice(columnMoves.indexOf("review") + 1)).toEqual([]);
+    stopColumns();
+    watch.stop();
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+
+  test("F-E: stopping the one command through the route ends it, the turn goes on, the card is released with one 'succeeded'", async () => {
+    const id = await newTask("stoptask", "start a long job __stub_bg_120000__");
+    const watch = watchRunStatus(id);
+    const runId = await start(id);
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 20_000, "the turn to end");
+    const bgId = (await backgroundOf(id)).tasks.find((t) => !t.ambient)!.id;
+    expect((await authedFetch("POST", `/tasks/${id}/background-tasks/nope/stop`)).status).toBe(404);
+    expect((await authedFetch("POST", `/tasks/no-such-task/background-tasks/${bgId}/stop`)).status).toBe(404);
+    const res = await authedFetch("POST", `/tasks/${id}/background-tasks/${encodeURIComponent(bgId)}/stop`);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { ok: boolean }).ok).toBe(true);
+    // the host did not stop: only the command did (no clock, no second run)
+    await until(async () => (await columnOf(id)) === "review", 20_000, "the card to be released after the command was stopped");
+    expect((await runs.listForTask(id)).length).toBe(1);
+    expect((await backgroundOf(id)).tasks.filter((t) => !t.ambient)).toEqual([]);
+    expect(watch.seen.filter((s) => s.status === "succeeded" && s.reason !== "held").length).toBe(1);
+    // stopping the same one again is a clear refusal, not a second command
+    expect((await authedFetch("POST", `/tasks/${id}/background-tasks/${encodeURIComponent(bgId)}/stop`)).status).toBe(404);
+    watch.stop();
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+
+  test("F-A: Stop on a held task stops the host and its agent (T33: k13b left both running)", async () => {
+    const id = await newTask("stopheld", "start a long job __stub_bg_300000__");
+    const runId = await start(id);
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 20_000, "the turn to end");
+    expect(await columnOf(id)).toBe("running");
+    const hostId = await hostIdOf(runId);
+    const hostPid = await hostPidOf(hostId);
+    const agentPid = stubLaunches().at(-1)!.pid;
+    expect(pidAlive(hostPid)).toBe(true);
+    expect(pidAlive(agentPid)).toBe(true);
+    expect(await orchestrator.cancelRun(runId)).toBe(true);
+    await until(async () => hostFilesOf(hostId).length === 0, 20_000, "the host's files to be deleted");
+    await until(async () => !pidAlive(hostPid) && !pidAlive(agentPid), 20_000, "the host and the agent to be gone");
+    expect(await columnOf(id)).not.toBe("running");
+    expect((await authedFetch("GET", `/tasks/${id}/background-tasks`)).status).toBe(409); // no host serves the task now
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+
+  test("F-D: no clock of the transcript watcher ends a row of a task on a host (the 10-, 30- and 60-minute guesses are off)", async () => {
+    const id = await newTask("noclock", "start a job __stub_bg_60000__");
+    const runId = await start(id);
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 20_000, "the turn to end");
+    const { setSdkOwnedTaskPredicate } = await import("./claude-subagents.ts");
+    // the predicate the orchestrator injected says this task is the host's
+    const probe = setSdkOwnedTaskPredicate(null);
+    try {
+      expect(probe?.(id)).toBe(true);
+      expect(probe?.("some-other-task")).toBe(false);
+    } finally {
+      setSdkOwnedTaskPredicate(probe);
+    }
+    expect(await orchestrator.cancelRun(runId)).toBe(true);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("T42: no phantom continuation run (F-B) and one save per message", () => {
+  test("F-B: a follow-up that reopens a task opens exactly one more run, and a restart of the core over an idle host opens none", async () => {
+    const id = await newTask("phantom", "first turn");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    const sent = await orchestrator.sendInput(runId, "second turn");
+    expect(sent.delivered).toBe(true);
+    await waitColumn(id, "review");
+    expect((await runs.listForTask(id)).length).toBe(2);
+    await Bun.sleep(1500); // a phantom run opens when the tailer meets our own queue-operation line
+    expect((await runs.listForTask(id)).length).toBe(2);
+    await restartCore();
+    await Bun.sleep(1500);
+    expect((await runs.listForTask(id)).length).toBe(2);
+    expect(await columnOf(id)).toBe("review");
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+
+  test("one save per message: the echo and the transcript's own line are one row, for the first prompt and for a follow-up", async () => {
+    const id = await newTask("once", "only once please");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    const sent = await orchestrator.sendInput(runId, "and a follow-up once");
+    expect(sent.delivered).toBe(true);
+    await waitColumn(id, "review");
+    await Bun.sleep(500);
+    const users = await eventsOf(id, "user");
+    expect(users.filter((u) => u.includes("only once please")).length).toBe(1);
+    expect(users.filter((u) => u.includes("and a follow-up once")).length).toBe(1);
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("T42: simultaneous starts (F-C)", () => {
+  test("eight tasks started at once all launch a host; none fails with 'host not verified dead'", async () => {
+    const ids = await Promise.all(Array.from({ length: 8 }, (_, i) => newTask(`sim${i}`, `simultaneous ${i}`)));
+    const results = await Promise.all(ids.map((id) => orchestrator.startTask(id)));
+    for (const r of results) expect("error" in r ? r.error : "").toBe("");
+    for (const id of ids) await waitColumn(id, "review", 60_000);
+    for (const id of ids) {
+      expect((await eventsOf(id, "status")).some((e) => e.includes("not verified") || e.startsWith("failed to start agent"))).toBe(false);
+      await orchestrator.deleteTask(id);
+    }
+  }, 120_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("T42: live settings, sign-in, K10b", () => {
+  test("a mode, model and effort change on a task with a live host is sent to the host, not typed into a terminal", async () => {
+    const id = await newTask("live", "start a job __stub_bg_20000__");
+    const runId = await start(id);
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 20_000, "the turn to end");
+    const before = (await tasks.get(id))!;
+    const after = { ...before, mode: "plan", model: "sonnet-4.6", effort: "high" } as typeof before;
+    await orchestrator.reconcileTaskSession(id, before, after);
+    const wanted = ["set_permission_mode", "set_model", "apply_flag_settings"];
+    await until(async () => {
+      const lines = readStubLog(STUB_LOG).filter((e) => e.dir === "in").map((e) => JSON.stringify(e));
+      return wanted.some((w) => lines.some((l) => l.includes(w)));
+    }, 15_000, "the host to pass the change on");
+    const lines = readStubLog(STUB_LOG).filter((e) => e.dir === "in").map((e) => JSON.stringify(e)).join("\n");
+    expect(lines).toContain("set_permission_mode");
+    expect(lines).toContain("set_model");
+    expect((await eventsOf(id, "status")).some((s) => s.includes("applied to the running session"))).toBe(true);
+    expect(await orchestrator.cancelRun(runId)).toBe(true);
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+
+  test("K10b: a run whose host stopped while Agetor was closed says so", async () => {
+    const id = await newTask("k10b", "hang for k10b __stub_hang__");
+    const runId = await start(id);
+    await until(async () => (await eventsOf(id)).some((e) => e.includes("Bash") || e.includes("Read")), 10_000, "the hanging tool call");
+    const hostId = await hostIdOf(runId);
+    driver.__disposeSdkDriverForTest();
+    process.kill(await hostPidOf(hostId), "SIGKILL");
+    process.kill(stubLaunches().at(-1)!.pid, "SIGKILL");
+    await until(async () => (await registry.hostLiveness(DATA, hostId)).kind === "dead", 10_000, "the host to be dead");
+    await restartCore();
+    await until(async () => (await runs.get(runId))?.status !== "running", 20_000, "the run to be settled");
+    expect((await eventsOf(id, "status")).join("\n")).toContain("the agent host stopped while Agetor was closed");
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("T42: Claude's trust is asked before anything launches", () => {
+  test("a folder Claude was never trusted in: a card waits, nothing launches, 'Trust' lets the run through", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(ROOT, "untrusted-")));
+    const created = await orchestrator.createTask({ title: "trust", prompt: "trusted now", agent: "claude-code", workdir: dir, isolation: "none", model: "haiku-4.5", effort: "low", mode: "bypass" });
+    if ("error" in created) throw new Error(created.error);
+    const id = created.task.id;
+    const before = stubLaunches().length;
+    const runId = await start(id);
+    const { trustCardId } = await import("./claude-cards.ts");
+    await until(async () => interactions.findTmuxPromptById(trustCardId(runId)) !== null, 15_000, "the trust card");
+    await Bun.sleep(500);
+    expect(stubLaunches().length).toBe(before); // nothing launched while the card is open
+    const card = interactions.findTmuxPromptById(trustCardId(runId))!;
+    const trustKey = card.choices.find((c) => /^yes|trust/i.test(c.label) && !/don'?t|no/i.test(c.label))!.key;
+    const res = await orchestrator.answerTrustCard(card.id, { key: trustKey });
+    expect(res).toEqual({ ok: true });
+    await waitColumn(id, "review");
+    expect(stubLaunches().length).toBe(before + 1);
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+
+  test("'Don't trust' ends the run with the card Ready and nothing launched; Stop while the card is open withdraws it", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(ROOT, "untrusted-")));
+    const created = await orchestrator.createTask({ title: "dont", prompt: "never", agent: "claude-code", workdir: dir, isolation: "none", model: "haiku-4.5", effort: "low", mode: "bypass" });
+    if ("error" in created) throw new Error(created.error);
+    const id = created.task.id;
+    const before = stubLaunches().length;
+    const runId = await start(id);
+    const { trustCardId } = await import("./claude-cards.ts");
+    await until(async () => interactions.findTmuxPromptById(trustCardId(runId)) !== null, 15_000, "the trust card");
+    expect(await orchestrator.answerTrustCard(trustCardId(runId), { reject: true })).toEqual({ ok: true });
+    await until(async () => (await runs.get(runId))?.status === "cancelled", 15_000, "the run to end");
+    expect(await columnOf(id)).toBe("ready");
+    expect(stubLaunches().length).toBe(before);
+    // a second run: Stop withdraws the open card
+    const run2 = await start(id);
+    await until(async () => interactions.findTmuxPromptById(trustCardId(run2)) !== null, 15_000, "the second trust card");
+    expect(await orchestrator.cancelRun(run2)).toBe(true);
+    await until(async () => interactions.findTmuxPromptById(trustCardId(run2)) === null, 15_000, "the card to be withdrawn");
+    expect(stubLaunches().length).toBe(before);
+    await orchestrator.deleteTask(id);
+  }, 90_000);
+
+  test("the launch needs a grant the trust module minted: none, or a forged one, is refused before any host is started", async () => {
+    const dir = workdir("forge");
+    const before = stubLaunches().length;
+    const hosts = (await registry.listHosts(DATA)).length;
+    const base = { taskId: "t-forged", runId: "r-forged", cwd: dir } as never;
+    await expect(driver.spawnClaudeSdk({ ...(base as object), trustGrant: undefined } as never)).rejects.toThrow(/trust/);
+    await expect(driver.spawnClaudeSdk({ ...(base as object), trustGrant: { forged: true } } as never)).rejects.toThrow(/trust/);
+    expect(stubLaunches().length).toBe(before);
+    expect((await registry.listHosts(DATA)).length).toBe(hosts);
+  });
+});
+
+describe.skipIf(WINDOWS_SKIP)("T42: the host's rate_limit_event moves the usage meter", () => {
+  test("a warning before a turn lands in the harness's meters, with the source sdk", async () => {
+    const { harnessUsage, harnesses } = await import("./db-async.ts");
+    const id = await newTask("meter", "warn me __stub_ratewarn__");
+    const harness = await harnesses.getByIdOrKind("claude-code");
+    expect(harness).not.toBeNull();
+    await start(id);
+    await waitColumn(id, "review");
+    const quota = await harnessUsage.get(harness!.id);
+    expect(quota?.source).toBe("sdk");
+    expect(quota?.meters.some((m) => m.usedPercent === 90)).toBe(true);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("T42: what holds a task is the host's list, not the transcript", () => {
+  test("ambient tasks never hold, a real task does, a scheduled wake-up does, and an ended session holds nothing", async () => {
+    const id = await newTask("lists", "hang for the lists __stub_hang__");
+    const runId = await start(id);
+    await untilHanging(id);
+    const session = driver.__sdkSessionForTest(id)!;
+    const inject = (ev: object) => session.__injectRecordForTest({ seq: ++injectedSeq, at: Date.now(), k: "sdk", ev } as never);
+    const holds = () => driver.sdkHoldOf(id)?.holding;
+    expect(holds()).toBe(false);
+    await inject({ ev: "tasks", tasks: [{ taskId: "amb-1", taskType: "monitor", description: "Claude's own", ambient: true }] });
+    expect(holds()).toBe(false); // ambient: not activity
+    await inject({ ev: "tasks", tasks: [{ taskId: "amb-1", taskType: "monitor", description: "own", ambient: true }, { taskId: "bash-1", taskType: "local_bash", description: "npm test" }] });
+    expect(holds()).toBe(true);
+    expect(driver.sdkHoldOf(id)?.count).toBe(1);
+    expect(driver.sdkBackgroundTasks(id)?.tasks.map((t) => t.taskId)).toEqual(["amb-1", "bash-1"]);
+    await inject({ ev: "tasks", tasks: [] });
+    expect(holds()).toBe(false);
+    await inject({ ev: "wakeups", count: 1, crons: ["*/5 * * * *"] });
+    expect(holds()).toBe(true); // a pending wake-up is work to come
+    await inject({ ev: "wakeups", count: 0, crons: [] });
+    expect(holds()).toBe(false);
+    expect(await orchestrator.cancelRun(runId)).toBe(true);
+    await until(async () => (await runs.get(runId))?.status === "cancelled", 20_000, "the run to be cancelled");
+    expect(driver.sdkHoldOf(id)?.holding ?? false).toBe(false);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("T42: /clear, a transcript file that appears late, a held task across a restart", () => {
+  test("/clear moves the session to a new file that shows up late: the next reply is followed there, with no time limit on the wait", async () => {
+    process.env.CLAUDE_STUB_NEWFILE_DELAY_MS = "2500";
+    try {
+      const id = await newTask("clear", "before the clear");
+      const runId = await start(id);
+      await waitColumn(id, "review");
+      const sent = await orchestrator.sendInput(runId, "/clear");
+      expect(sent.delivered).toBe(true);
+      await waitColumn(id, "review");
+      const next = await orchestrator.sendInput(runId, "after the clear");
+      expect(next.delivered).toBe(true);
+      await until(async () => (await eventsOf(id)).join("\n").includes("stub reply: after the clear"), 30_000, "the reply in the new file");
+      await waitColumn(id, "review");
+      await orchestrator.deleteTask(id);
+    } finally {
+      delete process.env.CLAUDE_STUB_NEWFILE_DELAY_MS;
+    }
+  }, 120_000);
+
+  test("a task held on a command stays held across a restart of the core, and the end of the command releases it once", async () => {
+    const id = await newTask("heldrestart", "start a job __stub_bg_9000__");
+    const watch = watchRunStatus(id);
+    const runId = await start(id);
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 20_000, "the turn to end");
+    expect(await columnOf(id)).toBe("running");
+    await restartCore();
+    await Bun.sleep(1500); // the replay of the host's log is no reason to release anything
+    expect(await columnOf(id)).toBe("running");
+    expect(driver.sdkHoldOf(id)?.holding).toBe(true);
+    await until(async () => (await columnOf(id)) === "review" && !(await runs.listForTask(id)).some((r) => r.status === "running"), 40_000, "the card to be released after the command ended");
+    expect(watch.seen.filter((s) => s.status === "succeeded" && s.reason !== "held").length).toBeLessThanOrEqual(1);
+    watch.stop();
+    await orchestrator.deleteTask(id);
+  }, 120_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("T42: the trust card across a restart of the core", () => {
+  test("a run that waited for the card when the core stopped asks again for the same run, says so, and the answer starts it (not 'ended before it read')", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(ROOT, "untrusted-")));
+    const created = await orchestrator.createTask({ title: "trustboot", prompt: "after the restart", agent: "claude-code", workdir: dir, isolation: "none", model: "haiku-4.5", effort: "low", mode: "bypass" });
+    if ("error" in created) throw new Error(created.error);
+    const id = created.task.id;
+    const before = stubLaunches().length;
+    const runId = await start(id);
+    const { trustCardId } = await import("./claude-cards.ts");
+    await until(async () => interactions.findTmuxPromptById(trustCardId(runId)) !== null, 15_000, "the trust card");
+    // The process dies: its memory is gone (the first start's wait ends), the row keeps `awaiting_trust` and `running`.
+    const { __testing } = await import("./claude-trust.ts");
+    __testing.resetWaiters();
+    await until(async () => (await runs.get(runId))?.status === "cancelled", 15_000, "the first start's wait to end");
+    const { db } = await import("./db.ts");
+    db.query("UPDATE runs SET status = 'running', ended_at = NULL, exit_code = NULL, awaiting_trust = 1 WHERE id = ?").run(runId);
+    db.query("UPDATE tasks SET \"column\" = 'running', run_id = ? WHERE id = ?").run(runId, id);
+    interactions.answerTmuxPrompt(trustCardId(runId), { key: "__external__" });
+    expect(stubLaunches().length).toBe(before);
+    await restartCore();
+    await until(async () => interactions.findTmuxPromptById(trustCardId(runId)) !== null, 15_000, "the same card, asked again");
+    expect((await eventsOf(id, "status")).join("\n")).toContain("asking again");
+    expect((await eventsOf(id, "status")).join("\n")).not.toContain("ended before it read the message");
+    expect(await orchestrator.answerTrustCard(trustCardId(runId), { key: "1" })).toEqual({ ok: true });
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 60_000, "the same run to be started and finish");
+    expect((await runs.listForTask(id)).length).toBe(1);
+    expect(stubLaunches().length).toBe(before + 1);
+    await orchestrator.deleteTask(id);
+  }, 120_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("T42: the release after the last task waits for Claude's own answer (T33 long2: two 'succeeded' notifications)", () => {
+  test("the end of the list with a turn starting right after releases nothing; the end of the list with the host idle releases once, after the grace", async () => {
+    const id = await newTask("grace", "start a long job __stub_bg_300000__");
+    const watch = watchRunStatus(id);
+    const runId = await start(id);
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 20_000, "the turn to end");
+    expect(await columnOf(id)).toBe("running");
+    const session = driver.__sdkSessionForTest(id)!;
+    const inject = (ev: object) => session.__injectRecordForTest({ seq: ++injectedSeq, at: Date.now(), k: "sdk", ev } as never);
+    const live = (await backgroundOf(id)).tasks;
+    // the list empties and Claude's answer starts at once: the turn's own end will settle the card
+    await inject({ ev: "tasks", tasks: [] });
+    await inject({ ev: "state", state: "running" });
+    await Bun.sleep(claudeLimitsForTest.releaseGraceMs + 800);
+    expect(await columnOf(id)).toBe("running");
+    expect(watch.seen.filter((s) => s.status === "succeeded" && s.reason !== "held")).toEqual([]);
+    // the turn ended and nothing else is going on: the card is released, once
+    await inject({ ev: "state", state: "idle" });
+    await inject({ ev: "tasks", tasks: [] });
+    await inject({ ev: "wakeups", count: 1, crons: ["* * * * *"] });
+    await inject({ ev: "wakeups", count: 0, crons: [] }); // holding goes true then false
+    await until(async () => (await columnOf(id)) === "review", claudeLimitsForTest.releaseGraceMs + 8_000, "the card to be released");
+    expect(watch.seen.filter((s) => s.status === "succeeded" && s.reason !== "held").length).toBe(1);
+    expect(live.length).toBeGreaterThan(0);
+    watch.stop();
+    await orchestrator.deleteTask(id);
+  }, 90_000);
 });

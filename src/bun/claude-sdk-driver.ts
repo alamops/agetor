@@ -16,7 +16,6 @@
  * through `setSdkDriverHooks`.
  */
 
-import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { userInfo } from "node:os";
 import path from "node:path";
@@ -29,6 +28,7 @@ import {
   clearContinuationWatchdog,
   disposeTailerState,
   drainForTurnEnd,
+  drainSessionFileSync,
   drainUntil,
   hasRead,
   makeTailerState,
@@ -40,9 +40,10 @@ import {
   type TurnSlot,
 } from "./claude-session-tailer.ts";
 import { CLAUDE_API_ERROR_STATUS_PREFIX } from "./claude-transcript.ts";
+import { assertClaudeTrustGrant, withdrawClaudeTrustForTask, type ClaudeTrustGrant } from "./claude-trust.ts";
 import { HostClient, HostGoneError } from "./host/client.ts";
-import { launchHost, type LaunchHostOptions } from "./host/launcher.ts";
-import type { ClaudeAnswer, ClaudeControlEvent, HostRecord } from "./host/protocol.ts";
+import { HostLaunchRefusedError, launchHost, type LaunchHostOptions } from "./host/launcher.ts";
+import type { ClaudeAnswer, ClaudeControlEvent, ClaudeTaskSummary, HostRecord } from "./host/protocol.ts";
 import { cleanupHostFiles, endHostLeftovers, findHostsOfTask, hostLiveness, readAgentProcId, stopHost, type HostLiveness } from "./host/registry.ts";
 import {
   activeAskQuestionsForTask,
@@ -52,13 +53,24 @@ import {
   registerScrapedAskQuestions,
   registerTmuxPrompt,
   resolveScrapedAskQuestions,
-  type AskQuestion,
   type AskQuestionsAnswer,
-  type TmuxPromptChoice,
 } from "./interactions.ts";
-import { markDelivered, moveToTray, requeue, withTaskQueue } from "./queued-inputs.ts";
+import {
+  buildFormCard,
+  buildLinkCard,
+  buildPermissionCard,
+  buildPlanCard,
+  buildQuestions,
+  CLAUDE_CARD_LABELS,
+  formAnswer,
+  hostCardId,
+  questionAnswer,
+  rec,
+  type FormCard,
+} from "./claude-cards.ts";
+import { listForTask as listQueuedInputs, markDelivered, moveToTray, requeue, withTaskQueue } from "./queued-inputs.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
-import { HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } from "../shared/types.ts";
+import { CLAUDE_SIGN_IN_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX, type ClaudeSignInStatus } from "../shared/types.ts";
 
 // -- the test switch (T60 removes this switch) -----------------------------------------------------------------------
 
@@ -115,9 +127,17 @@ export interface SdkDriverHooks {
    * that waited in the queue (§7.4) go now. Fire and forget; the caller handles its own failures.
    */
   queueMayDrain(taskId: string): void;
+  /**
+   * The host's background work changed (its `tasks` list or its wake-ups), or a replay of its log reached the end:
+   * `holding` is whether it holds work now (`SdkSession.holdsWork`). The orchestrator moves a held card to review or
+   * back to running by it. Fire and forget; the caller handles its own failures.
+   */
+  holdChanged(taskId: string, holding: boolean): void;
+  /** A `rate_limit_event` the host reported (any status), as Claude wrote it: the usage meter takes its numbers. Never throws into the driver. */
+  rateLimit(taskId: string, event: { type: "rate_limit_event"; rate_limit_info: Record<string, unknown> }): void;
 }
 
-let hooks: SdkDriverHooks = { openingContinuationRunId: () => null, resendUnread: async () => false, queueMayDrain: () => {} };
+let hooks: SdkDriverHooks = { openingContinuationRunId: () => null, resendUnread: async () => false, queueMayDrain: () => {}, holdChanged: () => {}, rateLimit: () => {} };
 export function setSdkDriverHooks(h: SdkDriverHooks): void {
   hooks = h;
 }
@@ -150,6 +170,8 @@ export function beginSdkAgent(a: SpawnedAgent): void {
 export interface SdkSpawnArgs {
   taskId: string;
   runId: string;
+  /** Proof that the run's folders are trusted (`ensureClaudeTrust`): nothing starts Claude without it. */
+  trustGrant: ClaudeTrustGrant;
   /** The `queued_inputs` id of the prompt: also the SDK message `uuid` (P10). */
   messageId: string;
   prompt: string;
@@ -210,6 +232,9 @@ interface HostCardInfo {
   keys: Record<string, ClaudeAnswer>;
   /** A question card: the question texts in order. */
   questions?: string[];
+  /** An MCP form card: the form and the request it answers (the content is typed back from the answers). */
+  form?: FormCard;
+  payload?: Record<string, unknown>;
   session: SdkSession;
 }
 
@@ -239,38 +264,9 @@ export function disposeSdkSessions(): void {
   hostCards.clear();
 }
 
-// -- card ids and labels ------------------------------------------------------------------------------------------------
+// -- card ids and labels: claude-cards.ts ------------------------------------------------------------------------------
 
-/** The card id of a host's request: the same on every restart, so the same card comes back (§3.3). */
-export function hostCardId(hostId: string, req: string): string {
-  const h = createHash("sha1").update(`${hostId}\0${req}`).digest("hex");
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-5${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
-}
-
-/** The exact labels of today's cards (P8). */
-export const CLAUDE_CARD_LABELS = {
-  yes: "Yes",
-  no: "No",
-  planAuto: "Yes, and use auto mode",
-  planManual: "Yes, manually approve edits",
-  planRevise: "Tell Claude what to change",
-} as const;
-
-function str(v: unknown): string | undefined {
-  return typeof v === "string" && v !== "" ? v : undefined;
-}
-function rec(v: unknown): Record<string, unknown> | undefined {
-  return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
-}
-
-/** A readable summary of what a permission request is for, for the card's text. */
-function permissionText(payload: Record<string, unknown>): string {
-  const tool = str(payload.displayName) ?? str(payload.toolName) ?? "a tool";
-  const input = rec(payload.input);
-  const detail = input ? str(input.command) ?? str(input.file_path) ?? str(input.url) ?? str(input.pattern) : undefined;
-  const title = str(payload.title);
-  return [title ?? `Claude wants to use ${tool}`, detail ? `\n${detail}` : "", str(payload.description) ? `\n${str(payload.description)}` : ""].join("");
-}
+export { CLAUDE_CARD_LABELS, hostCardId };
 
 // -- the session ---------------------------------------------------------------------------------------------------------
 
@@ -308,7 +304,20 @@ export class SdkSession {
   /** The structured limit the last `limit` event carried (what the account switch needs), cleared at the end of the turn. */
   private limitSignal: { resetAtMs: number | null; type: string | null } | null = null;
   authError: string | null = null;
-  tasksNow: Array<{ taskId: string; description: string }> = [];
+  /** The host's last `state` event was not `idle`: Claude is in a turn (including one that answers a finished task). */
+  hostTurnRunning = false;
+  /** Stop was asked: the transcript opens no continuation run any more. */
+  stopping = false;
+  /** The host's last `auth` result that was not ok: what the sign-in action is shown for. */
+  authState: ClaudeSignInStatus["state"] | null = null;
+  /** The host's last `tasks` list: every live background task (a subagent, a command, a monitor), ambient ones included. */
+  tasksNow: ClaudeTaskSummary[] = [];
+  /** How many wake-ups Claude has scheduled (the Stop hook's view, F15). */
+  wakeupCount = 0;
+  /** Whether the host held work at the last look (`holdsWork`): `holdChanged` fires when this flips. */
+  private holding = false;
+  /** Ids of every message of ours (the `queued_inputs` ids are the SDK uuids, P10): a transcript line that carries one is ours, never a continuation. */
+  private readonly ownMessageIds = new Set<string>();
   stopUnread: string[] = [];
   private chain: Promise<void> = Promise.resolve();
   private begun = false;
@@ -346,8 +355,13 @@ export class SdkSession {
       offset: init.parkAtEnd ? resumeJsonlOffset(jsonlPath) : 0,
       seenLineUuids: init.seen,
       backend: this.makeBackend(),
-      driver: { agentFor: (done) => this.agentForAdopted(done) },
+      driver: { agentFor: (done) => this.agentForAdopted(done), ownsLine: (evt) => this.stopping || (typeof evt.uuid === "string" && this.ownMessageIds.has(evt.uuid)) },
     });
+  }
+
+  /** Remember the ids of the messages this task has sent, so an idle host re-read from its start opens no run for them. */
+  async loadOwnMessageIds(): Promise<void> {
+    for (const m of await listQueuedInputs(this.taskId).catch(() => [])) this.ownMessageIds.add(m.id);
   }
 
   // -- the backend the tailer reads liveness and control from --------------------------------------------------------
@@ -441,7 +455,43 @@ export class SdkSession {
       }).catch((e: unknown) => console.warn(`[claude-sdk-driver] re-creating a card failed:`, e));
     }
     if (!this.ended) this.watchForFile();
+    this.noteHold(true);
     this.kick();
+  }
+
+  /**
+   * Whether the host holds work of the task's after a turn is over (P21, §7.8): a background task of the host's own
+   * `tasks` list that is not ambient (a subagent, a command, a monitor), or a wake-up Claude scheduled. The host's list
+   * is the whole answer: no clock decides it, and the transcript's subagent rows have no say. A host that has ended
+   * holds nothing.
+   */
+  holdsWork(): boolean {
+    if (this.ended) return false;
+    return this.wakeupCount > 0 || this.tasksNow.some((t) => t.ambient !== true);
+  }
+
+  /** False while the log is still being replayed after a restart: the list `holdsWork` reads is not the host's last yet. */
+  get holdKnown(): boolean {
+    return this.ended || this.replayFinished;
+  }
+
+  /** The number of things `holdsWork` counts (a status line says how many). */
+  heldCount(): number {
+    if (this.ended) return 0;
+    return this.tasksNow.filter((t) => t.ambient !== true).length + this.wakeupCount;
+  }
+
+  /** Tell the orchestrator when the hold flipped. A replay says nothing until it is over (`finishReplay`). */
+  private noteHold(force = false): void {
+    const now = this.holdsWork();
+    if (!force && (now === this.holding || !this.replayFinished)) return;
+    this.holding = now;
+    if (this.disposed) return;
+    try {
+      hooks.holdChanged(this.taskId, now);
+    } catch {
+      /* the hold's own failures are the orchestrator's */
+    }
   }
 
   /** Messages that waited for this session go now (§7.4). */
@@ -498,6 +548,7 @@ export class SdkSession {
       onOrphan: a.onOrphan ?? null,
     };
     this.runs.push(entry);
+    for (const m of entry.msgIds) this.ownMessageIds.add(m);
     const slot: TurnSlot = { onChunk: a.onChunk, resolve: null, reject: null, slashCommand: null };
     this.guardSlot(entry, slot);
     entry.slot = slot;
@@ -568,6 +619,7 @@ export class SdkSession {
 
   /** Send a message to the agent (`prompt` carries the queued_inputs id as the SDK uuid, P10). */
   async sendPrompt(a: { msg: string; text: string; priority?: "now" | "next" | "later"; images?: string[] }): Promise<void> {
+    this.ownMessageIds.add(a.msg);
     // A command stays pending through a lost connection: bounded, so a message never holds a task's start claim forever.
     let timer: ReturnType<typeof setTimeout> | undefined;
     const bound = new Promise<never>((_, reject) => {
@@ -604,6 +656,9 @@ export class SdkSession {
 
   /** Ask the host to end and wait (`timeoutMs`) for its `exit`; a host that does not answer is ended by force. */
   async stopAndConfirm(timeoutMs = 5000): Promise<void> {
+    // From here on nothing the transcript says opens a run: the notification of a task Stop just stopped is not a
+    // continuation (T33 k13b: it opened one that ended with the host and left the card blocked).
+    this.stopping = true;
     for (const r of this.runs) r.stopRequested = true;
     if (!this.ended) {
       // A host that cannot be reached cannot confirm anything: it is ended by force at once (§7.2, never more than 5 s).
@@ -695,6 +750,21 @@ export class SdkSession {
   private onSdk(ev: ClaudeControlEvent): void {
     switch (ev.ev) {
       case "limit":
+        if (this.replayFinished) {
+          try {
+            hooks.rateLimit(this.taskId, {
+              type: "rate_limit_event",
+              rate_limit_info: {
+                status: ev.status,
+                ...(ev.rateLimitType ? { rateLimitType: ev.rateLimitType } : {}),
+                ...(typeof ev.resetsAt === "number" ? { resetsAt: ev.resetsAt } : {}),
+                ...(typeof ev.utilization === "number" ? { utilization: ev.utilization } : {}),
+              },
+            });
+          } catch {
+            /* the meter's own failures are the orchestrator's */
+          }
+        }
         if (ev.status === "rejected") {
           this.limitRejected = `usage limit (${ev.rateLimitType ?? "limit"})`;
           this.limitSignal = { resetAtMs: typeof ev.resetsAt === "number" ? (ev.resetsAt < 1e12 ? ev.resetsAt * 1000 : ev.resetsAt) : null, type: ev.rateLimitType ?? null };
@@ -703,14 +773,23 @@ export class SdkSession {
           this.limitSignal = null;
         }
         return;
+      case "state":
+        this.hostTurnRunning = ev.state !== "idle";
+        return;
       case "tasks":
-        this.tasksNow = ev.tasks.map((t) => ({ taskId: t.taskId, description: t.description }));
+        this.tasksNow = ev.tasks.map((t) => ({ ...t }));
+        this.noteHold();
+        return;
+      case "wakeups":
+        this.wakeupCount = ev.count;
+        this.noteHold();
         return;
       case "stop":
         this.stopUnread = ev.unread;
         return;
       case "auth":
         this.authError = ev.status === "ok" ? null : ev.message ?? `sign-in ${ev.status}`;
+        this.authState = ev.status === "ok" ? null : ev.status;
         return;
       default:
         return;
@@ -727,62 +806,24 @@ export class SdkSession {
     const payload = rec(r.payload) ?? {};
     const keys: Record<string, ClaudeAnswer> = {};
     const info: HostCardInfo = { cardId, req: r.req, kind: r.kind, taskId: this.taskId, runId: run.runId, hostId: this.hostId, keys, session: this };
-    if (r.kind === "question") {
-      const input = rec(payload.input) ?? {};
-      const qs = Array.isArray(input.questions) ? input.questions : [];
-      const questions: AskQuestion[] = qs.map((q) => {
-        const o = rec(q) ?? {};
-        return {
-          question: str(o.question) ?? "",
-          ...(str(o.header) ? { header: str(o.header) } : {}),
-          multiSelect: o.multiSelect === true,
-          options: (Array.isArray(o.options) ? o.options : []).map((x) => {
-            const opt = rec(x) ?? {};
-            return { label: str(opt.label) ?? "", ...(str(opt.description) ? { description: str(opt.description) } : {}), ...(str(opt.preview) ? { preview: str(opt.preview) } : {}) };
-          }),
-        };
-      });
+    const fingerprint = `host:${this.hostId}:${r.req}`;
+    // A question, or an MCP form (its fields as questions): one card with an answer per question.
+    const form = r.kind === "elicitation" && payload.mode !== "url" ? buildFormCard(payload) : null;
+    if (r.kind === "question" || (form && form.questions.length > 0)) {
+      const questions = form ? form.questions : buildQuestions(payload);
       info.questions = questions.map((q) => q.question);
+      if (form) {
+        info.form = form;
+        info.payload = payload;
+      }
       hostCards.set(cardId, info);
-      registerScrapedAskQuestions({ taskId: this.taskId, runId: run.runId, questions, fingerprint: `host:${this.hostId}:${r.req}`, hostCard: { id: cardId } });
+      registerScrapedAskQuestions({ taskId: this.taskId, runId: run.runId, questions, fingerprint, hostCard: { id: cardId } });
       return;
     }
-    let paneText: string;
-    let choices: TmuxPromptChoice[];
-    if (r.kind === "permission") {
-      const suggestions = Array.isArray(payload.suggestions) ? payload.suggestions : [];
-      paneText = permissionText(payload);
-      choices = [{ key: "1", label: CLAUDE_CARD_LABELS.yes }];
-      keys["1"] = { decision: "allow" };
-      if (suggestions.length > 0) {
-        choices.push({ key: "2", label: `Yes, and don't ask again for ${str(payload.displayName) ?? str(payload.toolName) ?? "this"}` });
-        keys["2"] = { decision: "allow", always: true };
-      }
-      const noKey = String(choices.length + 1);
-      choices.push({ key: noKey, label: CLAUDE_CARD_LABELS.no });
-      keys[noKey] = { decision: "deny", message: CLAUDE_REJECT_MESSAGE };
-    } else if (r.kind === "plan") {
-      const input = rec(payload.input) ?? {};
-      paneText = `${str(input.plan) ?? "Claude has a plan"}\n\n${CLAUDE_CARD_LABELS.planAuto}\n${CLAUDE_CARD_LABELS.planManual}`;
-      choices = [
-        { key: "1", label: CLAUDE_CARD_LABELS.planAuto },
-        { key: "2", label: CLAUDE_CARD_LABELS.planManual },
-        { key: "3", label: CLAUDE_CARD_LABELS.planRevise },
-      ];
-      keys["1"] = { decision: "approve", mode: "auto" };
-      keys["2"] = { decision: "approve", mode: "default" };
-      keys["3"] = { decision: "deny", message: CLAUDE_REJECT_MESSAGE };
-    } else {
-      paneText = str(payload.message) ?? "An MCP server asks for input";
-      choices = [
-        { key: "1", label: CLAUDE_CARD_LABELS.yes },
-        { key: "2", label: CLAUDE_CARD_LABELS.no },
-      ];
-      keys["1"] = { action: "accept" };
-      keys["2"] = { action: "decline" };
-    }
+    const card = r.kind === "permission" ? buildPermissionCard(payload) : r.kind === "plan" ? buildPlanCard(payload) : buildLinkCard(payload);
+    Object.assign(keys, card.keys);
     hostCards.set(cardId, info);
-    registerTmuxPrompt({ taskId: this.taskId, runId: run.runId, paneText, choices, fingerprint: `host:${this.hostId}:${r.req}`, hostCard: { id: cardId } });
+    registerTmuxPrompt({ taskId: this.taskId, runId: run.runId, paneText: card.paneText, choices: card.choices, fingerprint, hostCard: { id: cardId } });
   }
 
   /** The host answered or withdrew the request: the card goes. */
@@ -791,7 +832,7 @@ export class SdkSession {
     const info = hostCards.get(cardId);
     if (!info) return;
     hostCards.delete(cardId);
-    if (info.kind === "question") resolveScrapedAskQuestions(cardId);
+    if (info.kind === "question" || info.form) resolveScrapedAskQuestions(cardId);
     else if (findTmuxPromptById(cardId)) answerTmuxPrompt(cardId, { key: "__external__" });
     // A message that waited for the card goes now (§7.4).
     this.kick();
@@ -851,10 +892,16 @@ export class SdkSession {
         const l = this.limitSignal;
         run.onChunk(
           "status",
-          `${HARNESS_LIMIT_STATUS_PREFIX}${JSON.stringify({ reason: "quota", resetAtMs: l?.resetAtMs ?? null, message: text.slice(0, 300), source: "claude-api-error" })}`,
+          `${HARNESS_LIMIT_STATUS_PREFIX}${JSON.stringify({ reason: "quota", resetAtMs: l?.resetAtMs ?? null, message: text.slice(0, 300), source: "claude-sdk" })}`,
         );
       } else if (this.authError && !text.includes(this.authError)) {
         text = r.error ? `${text} — ${this.authError}` : this.authError;
+      }
+      if (this.authState && !this.limitRejected) {
+        // The typed result the "Sign in" action is shown for; the turn's own error line follows.
+        const signIn: ClaudeSignInStatus = { state: this.authState, message: (this.authError ?? text).slice(0, 500) };
+        run.onChunk("status", `${CLAUDE_SIGN_IN_STATUS_PREFIX}${JSON.stringify(signIn)}`);
+        this.authState = null;
       }
       this.limitRejected = null;
       this.limitSignal = null;
@@ -993,6 +1040,8 @@ export class SdkSession {
   private markEnded(): void {
     if (this.ended) return;
     this.ended = true;
+    this.tasksNow = [];
+    this.wakeupCount = 0;
     this.resolveExited();
     for (const cb of [...this.goneListeners]) {
       try {
@@ -1005,6 +1054,8 @@ export class SdkSession {
     for (const [id, info] of [...hostCards]) {
       if (info.session === this) this.withdrawCard(info.req) ?? hostCards.delete(id);
     }
+    // Nothing is held by a host that is gone.
+    this.noteHold();
   }
 
   /** A run Stop ended: cancelled; what Claude had not read goes to the tray (P19). */
@@ -1047,7 +1098,7 @@ export class SdkSession {
     for (const [id, info] of [...hostCards]) {
       if (info.session !== this) continue;
       hostCards.delete(id);
-      if (info.kind === "question") resolveScrapedAskQuestions(id);
+      if (info.kind === "question" || info.form) resolveScrapedAskQuestions(id);
       else if (findTmuxPromptById(id)) answerTmuxPrompt(id, { key: "__external__" });
     }
     if (sessions.get(this.taskId) === this) sessions.delete(this.taskId);
@@ -1122,13 +1173,32 @@ function launchOptions(a: SdkSpawnArgs): LaunchHostOptions {
   };
 }
 
+/** How many times a start waits again for a host that is not yet verified dead (each wait is the launcher's own bound). */
+const UNVERIFIED_HOST_ATTEMPTS = 3;
+
+/**
+ * A start never fails because another host is between its `.launch` and its `.json` (a start of a sibling task in the
+ * same instant) or is not yet verified dead: it waits for the registry to decide (T33 F-C). A live host of the task and
+ * a launch in progress for it are real refusals and go up.
+ */
+async function launchHostWhenFree(a: SdkSpawnArgs): ReturnType<typeof launchHost> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await launchHost(launchOptions(a));
+    } catch (e) {
+      if (!(e instanceof HostLaunchRefusedError) || e.reason !== "host-unverified" || attempt >= UNVERIFIED_HOST_ATTEMPTS) throw e;
+    }
+  }
+}
+
 /**
  * Start a host for a run and return the run's handle (`spawnAgent`'s claude branch, when the switch is on). The
  * message must already be saved (`queued_inputs`, P20): its id is the SDK message `uuid`. Nothing is read from the
  * host until `begin()`.
  */
 export async function spawnClaudeSdk(a: SdkSpawnArgs): Promise<SdkAgent> {
-  const launched = await launchHost(launchOptions(a));
+  assertClaudeTrustGrant(a.trustGrant, { taskId: a.taskId, runId: a.runId });
+  const launched = await launchHostWhenFree(a);
   if (launched.outcome === "failed") {
     await cleanupHostFiles(dataDir, launched.id, { allRunsSettled: true }).catch(() => undefined);
     throw new Error(launched.message);
@@ -1224,6 +1294,85 @@ export function startRunOnLiveHost(
   };
 }
 
+// -- background work: the hold, the task list, stopping one task (§7.8, P19, P21) -----------------------------------------
+
+/**
+ * What the task's host says it holds, or null when this process has no live session for the task (no host, or it was
+ * disposed). `known` is false while a restart's replay of the host's log is still running: the answer is not the host's
+ * last yet, and nothing may be released or pulled back by it.
+ */
+export function sdkHoldOf(taskId: string): { holding: boolean; count: number; known: boolean; turnRunning: boolean } | null {
+  const s = sessions.get(taskId);
+  if (!s || s.disposed) return null;
+  return { holding: s.holdsWork(), count: s.heldCount(), known: s.holdKnown, turnRunning: s.hostTurnRunning && !s.ended };
+}
+
+/** Read what the task's transcript holds on disk now, without waiting (the release of a hold looks for a continuation first). */
+export function drainSdkTranscript(taskId: string): boolean {
+  const s = sessions.get(taskId);
+  return s && !s.disposed ? drainSessionFileSync(s.tailer) : false;
+}
+
+/** What a task's host reports as running in the background: its `tasks` list (ambient items marked) and the wake-ups Claude scheduled. */
+export interface SdkBackgroundTasks {
+  tasks: ClaudeTaskSummary[];
+  wakeups: number;
+}
+
+/** The task's background work as its host last reported it, or null when this process has no live session for it. */
+export function sdkBackgroundTasks(taskId: string): SdkBackgroundTasks | null {
+  const s = sessions.get(taskId);
+  if (!s || s.disposed || s.ended) return null;
+  return { tasks: s.tasksNow.map((t) => ({ ...t })), wakeups: s.wakeupCount };
+}
+
+export type SdkStopTaskResult = { ok: true } | { ok: false; status: number; error: string };
+
+/**
+ * Stop one background task (a subagent, a command, a monitor) of a task's host: the host's `stop-task`. The main turn
+ * goes on; Claude is told the task was stopped. The id must be one the host reports now, so a stale or foreign id never
+ * reaches the host. An ambient task is not ours to stop.
+ */
+export async function stopSdkBackgroundTask(taskId: string, backgroundTaskId: string): Promise<SdkStopTaskResult> {
+  const s = sessions.get(taskId);
+  if (!s || s.disposed || s.ended) return { ok: false, status: 409, error: "no live agent host serves this task" };
+  const t = s.tasksNow.find((x) => x.taskId === backgroundTaskId);
+  if (!t) return { ok: false, status: 404, error: "that background task is not running" };
+  if (t.ambient === true) return { ok: false, status: 409, error: "that is a background item Claude keeps for itself; it is not stopped here" };
+  if (!s.client.connected) return { ok: false, status: 503, error: "reconnecting to the agent host — try again in a moment" };
+  try {
+    await s.send("stop-task", { taskId: backgroundTaskId }, `stop-task-${backgroundTaskId}-${Date.now().toString(36)}`);
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, status: 502, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+/**
+ * Stop for a task whose turn is over and whose host still holds work (P19): the host stops its background tasks and ends
+ * the session, and this waits (at most 5 s, then by force) for its exit. The run itself already succeeded. No session
+ * here: nothing to do.
+ */
+export async function stopSdkHeldWork(taskId: string): Promise<boolean> {
+  const s = sessions.get(taskId);
+  if (!s || s.disposed) return false;
+  await s.stopAndConfirm(5000);
+  return true;
+}
+
+// -- live changes of mode, model and effort (§7.4) ---------------------------------------------------------------------------
+
+/** Apply a change of mode, model or effort to the task's live host: Claude Code keeps its conversation and takes the new value from its next step. */
+export async function applySdkSettings(taskId: string, change: { mode?: string; model?: string; effort?: string }): Promise<"applied" | "no-session"> {
+  const s = liveSdkSession(taskId);
+  if (!s) return "no-session";
+  const tag = Date.now().toString(36);
+  if (change.mode) await s.send("set-mode", { value: change.mode }, `set-mode-${change.mode}-${tag}`);
+  if (change.model) await s.send("set-model", { value: change.model }, `set-model-${change.model}-${tag}`);
+  if (change.effort) await s.send("set-effort", { value: change.effort }, `set-effort-${change.effort}-${tag}`);
+  return "applied";
+}
+
 // -- boot (§3.3) -----------------------------------------------------------------------------------------------------------
 
 export interface SdkAttachArgs {
@@ -1267,6 +1416,7 @@ export async function attachSdkRun(a: SdkAttachArgs): Promise<SdkAttachResult> {
       parkAtEnd: false,
       seen: await seenFor(a.taskId),
     });
+    await session.loadOwnMessageIds();
     sessions.set(a.taskId, session);
   }
   const { agent } = session.addRun({ runId: a.runId, onChunk: a.onChunk, msgId: null, msgIds: a.msgIds, bootReplay: true, onOrphan: a.onOrphan });
@@ -1302,6 +1452,7 @@ export async function attachIdleSdkHost(a: SdkIdleAttachArgs): Promise<{ begin: 
       parkAtEnd: false,
       seen: await seenFor(a.taskId),
     });
+    await session.loadOwnMessageIds();
     sessions.set(a.taskId, session);
   }
   const s = session;
@@ -1366,6 +1517,8 @@ export function cleanupHostFilesWhenDead(hostId: string, opts: { withTask: boole
  * (no connection) is not asked: it is ended by force at once.
  */
 export async function stopSdkTask(taskId: string, opts: { withTask: boolean }): Promise<void> {
+  // A run that waits for the user's answer about a folder has no host yet: its card goes and it is cancelled.
+  await withdrawClaudeTrustForTask(taskId).catch(() => []);
   const s = sessions.get(taskId);
   if (s) {
     await s.stopAndConfirm(5000);
@@ -1407,34 +1560,21 @@ async function sendAnswer(info: HostCardInfo, value: ClaudeAnswer): Promise<Host
 /** A `tmux_prompt` card's answer: a recorded key, or a refusal. */
 export async function answerHostPrompt(cardId: string, a: { key?: string; reject?: boolean }): Promise<HostAnswerResult | null> {
   const info = hostCards.get(cardId);
-  if (!info || info.kind === "question") return null;
+  if (!info || info.kind === "question" || info.form) return null;
   let value: ClaudeAnswer | undefined;
-  if (a.reject) value = info.kind === "elicitation" ? { action: "cancel" } : { decision: "deny", message: CLAUDE_REJECT_MESSAGE };
+  if (a.reject) value = info.kind === "elicitation" ? { action: "cancel" } : { decision: "deny", message: CLAUDE_REJECT_MESSAGE, interrupt: true };
   else if (a.key !== undefined && Object.hasOwn(info.keys, a.key)) value = info.keys[a.key];
   if (!value) return { ok: false, status: 400, error: "that is not one of the card's choices" };
   return sendAnswer(info, value);
 }
 
-/** An `ask_questions` card's answer: the picks and the notes (F7). */
+/** An `ask_questions` card's answer: the picks and the notes (F7); an MCP form's answers are typed back into its content. */
 export async function answerHostQuestions(cardId: string, body: { answers?: AskQuestionsAnswer["answers"]; skip?: boolean }): Promise<HostAnswerResult | null> {
   const info = hostCards.get(cardId);
-  if (!info || info.kind !== "question") return null;
-  if (body.skip === true) return sendAnswer(info, { decision: "deny", message: CLAUDE_REJECT_MESSAGE });
-  const questions = info.questions ?? [];
-  const answers: Record<string, string> = {};
-  const annotations: Record<string, { notes?: string }> = {};
-  const given = body.answers ?? [];
-  for (let i = 0; i < questions.length; i += 1) {
-    const q = questions[i]!;
-    const a = given[i];
-    if (!a) return { ok: false, status: 400, error: "answers required" };
-    const picked = a.selected.join(", ");
-    const custom = a.custom?.trim();
-    if (!picked && !custom) return { ok: false, status: 400, error: "answers required" };
-    answers[q] = picked || (custom as string);
-    if (picked && custom) annotations[q] = { notes: custom };
-  }
-  return sendAnswer(info, { answers, ...(Object.keys(annotations).length > 0 ? { annotations } : {}) });
+  if (!info || (info.kind !== "question" && !info.form)) return null;
+  const made = info.form && info.payload ? formAnswer(info.form, info.payload, body) : questionAnswer(info.questions ?? [], body);
+  if (!made.ok) return { ok: false, status: 400, error: made.error };
+  return sendAnswer(info, made.answer);
 }
 
 /** The ask cards a task has now (a restart re-creates them from the log; this is for a test). */

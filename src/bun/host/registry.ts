@@ -16,9 +16,10 @@
 //  - The key and the contents of `.launch` and `.json` are never logged or put in an error.
 //  - Everything that waits has a bound. Nothing here blocks the main thread beyond small file reads.
 //  - A connection to a host replaces the one before it ("the newest valid connection wins", §3.1
-//    rule 2), so a probe must never be made while this process already holds a connection. The
-//    process-local link table (`setLocalHostLink`) is what the client registers; `hostLiveness`
-//    and `stopHost` use it instead of dialling again.
+//    rule 2). A probe is a `hello` with `probe: true`, which the host answers and closes without
+//    replacing anyone, so it can be made while another core holds the connection. The process-local
+//    link table (`setLocalHostLink`) is what the client registers; `hostLiveness` and `stopHost` use
+//    it instead of dialling when this process already holds the link.
 
 import { closeSync, fstatSync, readFileSync } from "node:fs";
 import { lstat, readdir, unlink } from "node:fs/promises";
@@ -286,7 +287,11 @@ export async function dialEndpoint(ep: Endpoint, handlers: Bun.SocketHandler<und
   }
 }
 
-/** Does a host listening on `ep` accept `key`? Says hello after the last record (so nothing is replayed) and waits for `ready`. */
+/**
+ * Does a host listening on `ep` accept `key`? Says a `probe` hello and waits for `ready`. The host answers a probe and
+ * closes it without replacing the connection another core holds, so asking never evicts anyone (T33: two cores meeting
+ * on a host used to take it from each other).
+ */
 export async function probeHost(ep: Endpoint, key: string, timeoutMs = PROBE_TIMEOUT_MS): Promise<boolean> {
   let socket: Bun.Socket<undefined> | null = null;
   let settle!: (ok: boolean) => void;
@@ -316,7 +321,7 @@ export async function probeHost(ep: Endpoint, key: string, timeoutMs = PROBE_TIM
   const timer = setTimeout(() => settle(false), timeoutMs);
   try {
     socket = await dialEndpoint(ep, handlers, timeoutMs);
-    socket.write(encodeCoreMessage({ t: "hello", v: HOST_PROTOCOL, key, afterSeq: Number.MAX_SAFE_INTEGER }));
+    socket.write(encodeCoreMessage({ t: "hello", v: HOST_PROTOCOL, key, afterSeq: Number.MAX_SAFE_INTEGER, probe: true }));
     return await answer;
   } catch {
     return false;

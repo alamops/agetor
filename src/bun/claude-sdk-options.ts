@@ -37,6 +37,10 @@ export const claudeLimits = {
   stopCallDeadlineMs: 4_000,
   /** `HostLaunch.idleMs` for a `claude-sdk` host (§3.1 rule 5). */
   idleMs: 30_000,
+  /** After the last background task of a held card ended, how long the card waits for Claude's own answer to start (a
+   *  turn that follows a finished task) before it is released. Not a limit on work: nothing is working in this window, and a
+   *  turn that starts in it settles the card itself, with the one notification. */
+  releaseGraceMs: 2_000,
   /** After Stop's interrupt, how long the host waits for the interrupted turn's `result` before it closes the session. */
   interruptSettleMs: 1_500,
 } as const;

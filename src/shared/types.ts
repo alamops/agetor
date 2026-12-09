@@ -244,7 +244,8 @@ export function isInternalStatusSentinel(data: string): boolean {
     data.startsWith(FX_PROVIDER_STATUS_PREFIX) ||
     data.startsWith(FX_SESSION_TITLE_STATUS_PREFIX) ||
     data.startsWith(FX_RECOVERY_STATUS_PREFIX) ||
-    data.startsWith(HARNESS_LIMIT_STATUS_PREFIX)
+    data.startsWith(HARNESS_LIMIT_STATUS_PREFIX) ||
+    data.startsWith(CLAUDE_SIGN_IN_STATUS_PREFIX)
   );
 }
 
@@ -492,7 +493,8 @@ export interface HarnessLimitSignal {
   resetAtMs: number | null;
   /** Human-readable notice text. Never contains a token or an email. */
   message: string;
-  source: "claude-pane" | "claude-api-error" | "codex-error";
+  /** `claude-sdk`: the structured rate-limit event of a Claude agent host (`rejected` status), never a text match. */
+  source: "claude-pane" | "claude-api-error" | "codex-error" | "claude-sdk";
   /** Set when the provider scoped the limit to one model (Codex "You've hit
    *  your usage limit for <model>"). Absent/null = the whole account. */
   model?: string | null;
@@ -835,6 +837,36 @@ function isHarnessLimitReason(v: unknown): v is HarnessLimitReason {
  * transcript content — suppressed via `isInternalStatusSentinel`.
  */
 export const HARNESS_LIMIT_STATUS_PREFIX = "harness-limit: ";
+
+/**
+ * Sentinel prefix for the `status` chunk a Claude agent host's driver emits when the account is signed out or its sign-in
+ * failed (`ClaudeSignInStatus` JSON after the prefix). The run panel and the CLI turn it into the existing "Sign in"
+ * action (`POST /harnesses/:id/open-terminal` for the task's harness: a terminal with the account's environment, where
+ * `claude /login` runs). Suppressed from the transcript via `isInternalStatusSentinel`; the failed turn's own line says why.
+ */
+export const CLAUDE_SIGN_IN_STATUS_PREFIX = "claude-sign-in: ";
+
+/** What `CLAUDE_SIGN_IN_STATUS_PREFIX` carries. */
+export interface ClaudeSignInStatus {
+  /** `required`: signed out (or the token was revoked or expired); `error`: the sign-in check itself failed. */
+  state: "required" | "error";
+  /** The host's words (what Claude said), at most 500 characters. */
+  message: string;
+}
+
+/** The typed sign-in result of a status line, or null for any other line (or a malformed one). */
+export function parseClaudeSignInStatus(data: string): ClaudeSignInStatus | null {
+  if (!data.startsWith(CLAUDE_SIGN_IN_STATUS_PREFIX)) return null;
+  try {
+    const v = JSON.parse(data.slice(CLAUDE_SIGN_IN_STATUS_PREFIX.length)) as unknown;
+    if (typeof v !== "object" || v === null) return null;
+    const o = v as Record<string, unknown>;
+    if ((o.state !== "required" && o.state !== "error") || typeof o.message !== "string") return null;
+    return { state: o.state, message: o.message.slice(0, 500) };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * The sentinel token the swap notice's writer and parser share. Kept separate
@@ -6761,8 +6793,11 @@ export type GlobalEvent =
       /** Set when this settle is one half of a harness-stack failover: the old
        *  run is recorded `failed` so history is honest, but the task keeps
        *  running on the backup, so the generic failure toast must stay quiet.
+       *  `held`: the turn succeeded but an agent host still runs background work
+       *  for the task, so the card stays in Running and nothing may say it is
+       *  done; the end of the work posts the `succeeded` that counts.
        *  Optional/additive. */
-      reason?: "harness-swap" | "harness-exhausted";
+      reason?: "harness-swap" | "harness-exhausted" | "held";
       /** Set when `taskId` is a hidden pipeline STEP task — the id of its
        *  pipeline parent (board card). Consumers that scope toasts /
        *  notifications / TUI rows per parent read this instead of having to

@@ -519,6 +519,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("pipeline human gates", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("harness stacks", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a succeeded turn held on the agent host's background work is silent (T33 F-D)", () => {
+    expect(f({ kind: "run-status", taskId: "t1", runId: "r1", status: "succeeded", reason: "held", ts: 1 })).toBeNull();
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("an old run's harness-swap/exhausted failure is silent", () => {
     expect(f({ kind: "run-status", taskId: "t1", runId: "r1", status: "failed", reason: "harness-swap", ts: 1 })).toBeNull();
     expect(f({ kind: "run-status", taskId: "t1", runId: "r1", status: "failed", reason: "harness-exhausted", ts: 1 })).toBeNull();

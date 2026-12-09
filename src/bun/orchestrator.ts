@@ -174,10 +174,13 @@ async function resolveHarness(harnessId: string): Promise<Harness | null> {
   return await harnesses.getByIdOrKind(harnessId);
 }
 import {
+  answerTmuxPrompt,
   cancelPendingForTask,
   countPendingForTask,
+  findTmuxPromptById,
   pendingCountsByTask,
   registerAntigravityAskQuestions,
+  registerTmuxPrompt,
   setBroadcaster,
   setResolvedBroadcaster,
   setRunEventEmitter,
@@ -242,7 +245,8 @@ import {
   type AntigravitySubagentEvent,
 } from "./antigravity-acp.ts";
 import { noteAntigravityTier } from "./usage/antigravity-usage.ts";
-import { refreshOne } from "./usage/poller.ts";
+import { noteRateLimitEvent, refreshOne } from "./usage/poller.ts";
+import { claudeLimits } from "./claude-sdk-options.ts";
 import {
   dropOpencodeSession,
   opencodeSessionActive,
@@ -302,6 +306,7 @@ import {
   pumpWatcherForHoldCheck,
   setParkedDiscoveryHandler,
   setSubagentEmitter,
+  setSdkOwnedTaskPredicate,
   setSubagentSettleHook,
 } from "./claude-subagents.ts";
 import { hasLiveToolShells, probeClaudeToolShells } from "./claude-tool-shells.ts";
@@ -346,6 +351,17 @@ import {
 } from "./task-repos.ts";
 import { composeRunPrompt } from "../shared/launch-prompt.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
+import { trustCardId } from "./claude-cards.ts";
+import {
+  answerClaudeTrust,
+  CLAUDE_TRUST_CHOICES,
+  claudeTrustPromptText,
+  ensureClaudeTrust,
+  trustAnswerForLabel,
+  withdrawClaudeTrust,
+  withdrawClaudeTrustForTask,
+  type ClaudeTrustGrant,
+} from "./claude-trust.ts";
 import { killTerminalsForTask } from "./terminals.ts";
 import { ensureInstalledForCwd } from "./hook-installer.ts";
 import type {
@@ -375,6 +391,12 @@ import { ARCHIVE_UNCOMMITTED_CHANGES_CODE, CONTINUATION_STATUS_TEXT, TMUX_MISSIN
 import {
   attachIdleSdkHost,
   attachSdkRun,
+  applySdkSettings,
+  drainSdkTranscript,
+  sdkBackgroundTasks,
+  sdkHoldOf,
+  stopSdkBackgroundTask,
+  stopSdkHeldWork,
   beginSdkAgent,
   foldIntoSdkRun,
   hasSdkSession,
@@ -894,6 +916,9 @@ setOpencodeSubagentSettleHook(maybeReleaseHeldTask);
 // claude-subagents.ts seams; see `pullBackParkedTask` below for the policy
 // (only from `review`, only when the terminal run actually succeeded).
 setParkedDiscoveryHandler(pullBackParkedTask);
+// A task on an agent host is held by the host's own task list: none of the watcher's quiet-period or ceiling clocks
+// (10, 30 or 60 minutes) may end a row for it (§7.8, P21).
+setSdkOwnedTaskPredicate((taskId) => sdkDriverEnabled() && sdkHoldOf(taskId) !== null);
 
 // Continuation-run adoption: claude-tmux calls this when a genuinely-new
 // content line arrives on a task's session with no turn in flight — the case
@@ -1358,7 +1383,23 @@ export function hiddenTaskNoun(task: Pick<Task, "helperOfTaskId">): "helper task
 async function isTaskHeldByBackgroundAgents(task: Task): Promise<boolean> {
   if (task.column !== "running" || task.runId == null) return false;
   if ((await runs.get(task.runId))?.status !== "succeeded") return false;
+  const host = hostHoldOf(task.id);
+  if (host !== undefined) return host;
   return await subagents.hasRunning(task.id);
+}
+
+/**
+ * What an agent host says about a task's background work: `true` when it holds some (a task of its own `tasks` list
+ * that is not ambient, or a wake-up Claude scheduled), `false` when it holds none, `undefined` when no host serves the
+ * task in this process, so the transcript's subagent rows answer as they do for every other driver (P21: a host's own
+ * list is the whole truth of its task, and no clock decides).
+ */
+function hostHoldOf(taskId: string): boolean | undefined {
+  if (!sdkDriverEnabled()) return undefined;
+  const hold = sdkHoldOf(taskId);
+  if (!hold) return undefined;
+  // The log of a host is still being replayed after a restart: until it is read to its end nothing is known to be over.
+  return hold.known ? hold.holding : true;
 }
 
 /** Exported for `pipeline-runner.ts` (M-R3): a step task whose turn
@@ -1392,7 +1433,7 @@ export async function isHeldByBackgroundAgents(taskId: string): Promise<boolean>
 export async function backgroundAgentsHoldTask(taskId: string): Promise<boolean> {
   // Polled by the claude death watch on every tick of an idle session: one
   // worker op, a boolean-sized reply, never a Task row.
-  const { held, failedRunId } = await op("orchestrator.backgroundHold", [taskId]);
+  const { held, failedRunId } = await op("orchestrator.backgroundHold", [taskId, hostHoldOf(taskId)]);
   if (held) return true;
   return failedRunId != null && !active.has(failedRunId);
 }
@@ -1428,6 +1469,7 @@ async function maybeReleaseHeldTask(taskId: string): Promise<void> {
   // listener for a task that is going away (or already frozen).
   if (deletingTaskIds.has(taskId)) return;
   drainSessionJsonl(taskId);
+  if (sdkDriverEnabled()) drainSdkTranscript(taskId);
   // A continuation the drain just adopted writes its run row and points
   // `task.runId` at it through the run's queue: wait for that write, so the
   // read below sees the new running run (and releases nothing), as it did when
@@ -1439,13 +1481,23 @@ async function maybeReleaseHeldTask(taskId: string): Promise<void> {
     // The whole hold predicate is re-checked in the write's transaction: a
     // follow-up minted meanwhile (a new `runId`), a subagent that started
     // again or a user move must not be overwritten by this release.
-    await updateColumn(taskId, task.runId, "review", undefined, {
+    const hostHolds = hostHoldOf(taskId);
+    // Claude is in a turn on the host (the answer to a task that just finished, say): that turn's own end settles the card.
+    if (hostHolds !== undefined && sdkHoldOf(taskId)?.turnRunning === true) return;
+    const releasedRunId = task.runId;
+    const released = await updateColumn(taskId, releasedRunId, "review", undefined, {
       columnIn: ["running"],
-      runId: task.runId,
+      runId: releasedRunId,
       runStatus: "succeeded",
       noRunningSubagents: true,
       notArchived: true,
+      ...(hostHolds !== undefined ? { hostHolds } : {}),
     });
+    // A task on an agent host posted its turn's "succeeded" as `held` (nothing says done while work goes on): this is the
+    // moment the work ended with no continuation turn to say so, so the notification is posted now, once.
+    if (released && hostHolds !== undefined) {
+      await emitGlobal({ kind: "run-status", taskId, runId: releasedRunId, status: "succeeded", ts: Date.now() });
+    }
   }
   // A "switch to next account" deferred behind the background agents runs now.
   // Not only on the release above: a turn that FAILED with background agents
@@ -1475,6 +1527,10 @@ async function maybeReleaseHeldTask(taskId: string): Promise<void> {
 async function pullBackParkedTask(taskId: string): Promise<void> {
   const task = await tasks.get(taskId);
   if (!task || task.column !== "review" || task.runId == null) return;
+  // A task on an agent host is pulled back by its host's task list alone: a transcript row that says running while the
+  // host reports nothing is not work (P21).
+  const hostHold = sdkDriverEnabled() ? sdkHoldOf(taskId) : null;
+  if (hostHold && (!hostHold.known || !hostHold.holding)) return;
   const runId = task.runId;
   // Re-checked in the write's transaction, so a user move or a new run since
   // the read above is never overwritten.
@@ -1685,7 +1741,9 @@ export async function reconcileOrphans(): Promise<number> {
     if (kind === "claude-code" && (hostRow !== undefined || (sdkDriverEnabled() && row.tmux_session === null))) {
       let handled = false;
       try {
-        handled = await bootSdkRun(row, hostRow?.hostId ?? null, hostRow?.awaitingTrust === true, task, (r) => orphanSdkRun(r, prevColumn));
+        // A run that waited for the folder-trust card has no host yet: its flag is on the run's own row.
+        const awaiting = hostRow !== undefined ? hostRow.awaitingTrust === true : ((await runs.get(row.id)) as { awaitingTrust?: boolean } | null)?.awaitingTrust === true;
+        handled = await bootSdkRun(row, hostRow?.hostId ?? null, awaiting, task, (r) => orphanSdkRun(r, prevColumn));
       } catch (err) {
         console.warn(`[agetor] reconnecting run ${row.id} to its agent host failed:`, err);
       }
@@ -2018,6 +2076,16 @@ export async function reconcileOrphans(): Promise<number> {
       }
       continue;
     }
+    // A task on an agent host: the host's own task list decides, and its log is replayed in a pass of its own
+    // (`releaseSdkBegins`), after which `holdChanged` releases or keeps the card. No terminal session exists to look for.
+    if (sdkDriverEnabled() && await isHostTask(heldId)) {
+      // The host is gone altogether (no session in this process): nothing holds the task any more.
+      if (!hasSdkSession(heldId)) {
+        await orphanRunningSubagents(heldId);
+        released++;
+      }
+      continue;
+    }
     if (!await subagents.hasRunning(heldId)) continue;
 
     if (task.column === "running") {
@@ -2317,9 +2385,23 @@ async function spawnAgentOrFail(
           opts: { ...baseOpts, harnessFailover: await harnessFailoverEnabledFor(await tasks.get(args.taskId)) },
         }
       : { ...args, opts: baseOpts };
+    // Claude on an agent host never starts in a folder the user has not trusted (§7.3): the grant is the proof.
+    if (args.harness.kind === "claude-code" && sdkDriverEnabled() && process.env.AGETOR_CLAUDE_DRIVER !== "fake") {
+      spawnArgs.trustGrant = await claudeTrustGrantFor(args.taskId, args.runId);
+    }
     return { agent: await spawnAgent(spawnArgs) };
   } catch (err) {
     const { runId, taskId, onChunk } = args;
+    if (err instanceof ClaudeTrustWithdrawnError) {
+      // Stop, delete, archive or a harness switch took the run away while the trust card was open: nothing started.
+      pendingCancelRunIds.delete(runId);
+      onChunk("status", err.message);
+      const wasCurrent = (await tasks.get(taskId))?.runId === runId;
+      await runs.update(runId, { status: "cancelled", endedAt: Date.now(), exitCode: 130 });
+      await tasks.update(taskId, { column: "ready", runId: null });
+      if (wasCurrent && !opts.suppressFailureStatus) await emitGlobal({ kind: "run-status", taskId, runId, status: "cancelled", ts: Date.now() });
+      return { agent: null, message: err.message };
+    }
     const message = err instanceof Error ? err.message : String(err);
     onChunk("stderr", `failed to start agent: ${message}`);
     // H1: capture "was this the task's current run" BEFORE the row update
@@ -2789,7 +2871,7 @@ export async function isTaskRunLive(taskId: string): Promise<boolean> {
  *  (op `orchestrator.taskSnapshot`): a busy/idle decision made from it and
  *  the in-memory run state with nothing awaited in between sees one view. */
 function readTaskSnapshot(taskId: string): Promise<TaskSnapshot> {
-  return op("orchestrator.taskSnapshot", [taskId]);
+  return op("orchestrator.taskSnapshot", [taskId, hostHoldOf(taskId)]);
 }
 
 /** {@link isTaskRunLive} decided synchronously from a snapshot. */
@@ -3409,7 +3491,9 @@ async function startTaskInner(
   // path will emit the same line again once claude writes it; the run
   // panel's dedup keys user events on (runId, data) so we don't double
   // up.
-  onChunk("user", normalizeUserText(promptWithRefs));
+  // A prompt on an agent host is saved once: the echo and the transcript's own line of the same message share the
+  // message's id (it is the SDK uuid, P10), so the second save is ignored (`run_events (run_id, line_uuid)`).
+  onChunk("user", normalizeUserText(promptWithRefs), launchMessageId ?? undefined);
 
   const spawnArgs: SpawnAgentArgs = {
     taskId,
@@ -6149,14 +6233,16 @@ async function dropSessionAfterAccountMove(taskId: string, fromHarnessId: string
  * REPL still waiting on a limit that nobody will continue.
  *
  * Only `claude-pane` needs this: an API-error or Codex limit ends the turn
- * without leaving a reusable session paused on a notice.
+ * without leaving a reusable session paused on a notice. A Claude agent host
+ * (`claude-sdk`) is bound to the account it started with, so a limit there ends
+ * the host before the next account takes the conversation.
  */
 async function dropPausedLimitedSession(
   taskId: string,
   runId: string,
   signal: HarnessLimitSignal,
 ): Promise<void> {
-  if (signal.source !== "claude-pane") return;
+  if (signal.source !== "claude-pane" && signal.source !== "claude-sdk") return;
   const harnessId = (await runs.get(runId))?.agent ?? (await tasks.get(taskId))?.agent ?? "";
   if ((await resolveHarness(harnessId))?.kind !== "claude-code") return;
   try {
@@ -7193,6 +7279,8 @@ function attachDoneHandler(
         : (wasApiError || wasSessionDied || wasUnknownCommand) ? "failed"
         : code === 0 ? "succeeded" : "failed";
       await runs.update(runId, { status: newStatus, endedAt: Date.now(), exitCode: code });
+      /** Whether the card is held in `running` by the work an agent host still runs (set below, read by the `run-status` emit). */
+      let heldOnHost = false;
       // Run settle is a last-seen-checkout refresh point for every harness
       // kind (the agent may have switched branches during the turn).
       // Fire-and-forget: one `git symbolic-ref`, never on the settle path.
@@ -7246,15 +7334,15 @@ function attachDoneHandler(
           // Belt-and-braces: the callee already swallows its own errors, but a
           // watcher problem must never derail run settlement.
         }
-        const holdForSubagents =
-          newStatus === "succeeded"
-          && !wasCancelled
-          && !wasApiError
-          && !wasSessionDied
-          && !wasUnknownCommand
-          && await subagents.hasRunning(taskId);
+        // A task on an agent host answers from the host's own task list and wake-ups (P21, §7.8): no transcript row and no
+        // clock has a say, so a command moved to the background after two minutes holds the card for as long as it runs.
+        const hostHold = sdkDriverEnabled() ? sdkHoldOf(taskId) : null;
+        const hostHolding = hostHold !== null && (hostHold.known ? hostHold.holding : true);
+        const cleanSuccess = newStatus === "succeeded" && !wasCancelled && !wasApiError && !wasSessionDied && !wasUnknownCommand;
+        heldOnHost = cleanSuccess && hostHolding;
+        const holdForSubagents = cleanSuccess && (hostHold !== null ? hostHolding : await subagents.hasRunning(taskId));
         if (holdForSubagents) {
-          const runningCount = await subagents.runningCountForTask(taskId);
+          const runningCount = hostHold !== null ? hostHold.count : await subagents.runningCountForTask(taskId);
           await saveStatusLineQuietly(
             runId,
             taskId,
@@ -7275,7 +7363,9 @@ function attachDoneHandler(
       }
       await saveStatusLineQuietly(runId, taskId, wasCancelled ? `cancelled (exit:${code})` : `exit:${code}`);
       if (isTerminalRun) {
-        await emitGlobal({ kind: "run-status", taskId, runId, status: newStatus, ts: Date.now() });
+        // `held`: the turn is over but the host's background work goes on, so nothing may say the task is done. The
+        // toast and the OS notification skip this event; the end of the work posts the one that counts.
+        await emitGlobal({ kind: "run-status", taskId, runId, status: newStatus, ts: Date.now(), ...(heldOnHost ? { reason: "held" as const } : {}) });
       } else {
         reportDisplacedStepRunSettled(task, taskId, runId, newStatus);
       }
@@ -7895,6 +7985,12 @@ async function reconcileTaskSessionNow(
     }
   }
   if (afterKind !== "claude-code") return;
+  // A task on an agent host takes the change live: the host keeps its conversation and Claude Code applies the new mode,
+  // model or effort from its next step (§7.4). Nothing is typed into a terminal, so there is no picker or Shift+Tab.
+  if (sdkDriverEnabled() && sdkSessionOpen(taskId)) {
+    await applyLiveSettingsOnHost(taskId, before, after);
+    return;
+  }
   if (!(await sessionExists(taskId))) return;
 
   // `after.mode` guard: a PATCH that clears the mode (mode → null) leaves
@@ -7982,6 +8078,31 @@ async function reconcileTaskSessionNow(
   // (docs/plans/model-effort-local-command-turns.md §10, owner decision 1).
   if (before.effort !== after.effort && after.effort) {
     await emitEffortPinnedStatus(taskId, after.effort, before.effort);
+  }
+}
+
+/** `reconcileTaskSession` for a task an agent host serves: the changed mode, model and effort go to the host, and a breadcrumb says so. */
+async function applyLiveSettingsOnHost(taskId: string, before: Task, after: Task): Promise<void> {
+  const change: { mode?: string; model?: string; effort?: string } = {};
+  if (before.mode !== after.mode && after.mode) change.mode = after.mode;
+  if (before.model !== after.model && after.model) change.model = toClaudeModelArg(after.model);
+  if (before.effort !== after.effort && after.effort) change.effort = after.effort;
+  if (Object.keys(change).length === 0) return;
+  const recent = (await runs.listForTask(taskId))[0];
+  const note = async (data: string): Promise<void> => {
+    if (recent) await saveAndEmit({ runId: recent.id, taskId, stream: "status", data });
+  };
+  try {
+    const res = await applySdkSettings(taskId, change);
+    if (res === "no-session") return;
+    const parts = [
+      ...(change.mode ? [`mode → ${after.mode}`] : []),
+      ...(change.model ? [`model → ${after.model}`] : []),
+      ...(change.effort ? [`effort → ${after.effort}`] : []),
+    ];
+    await note(`${parts.join(", ")} (applied to the running session)`);
+  } catch (err) {
+    await note(`could not apply the change to the running session: ${err instanceof Error ? err.message : String(err)} — it takes effect on the next run`);
   }
 }
 
@@ -9273,6 +9394,14 @@ async function stopHeldTask(taskId: string, reason: string): Promise<void> {
   // — not fire-and-forget — before this returns, matching `deleteTask`'s and
   // `enqueueArchiveTeardown`'s kill-before-teardown discipline. Awaited here
   // rather than left as a bare call now that `interruptTaskSession` is async.
+  // A task on an agent host: Stop asks the host to stop its background tasks and end the session (P19), and waits for it.
+  // `interruptTaskSession` only knows the terminal's session and would leave the host and its commands running (T33 F-A).
+  if (sdkDriverEnabled() && await stopSdkHeldWork(taskId)) {
+    await orphanRunningSubagents(taskId);
+    // The host is gone, and so is its hold: release a held card now, whichever of its exit and this call came first.
+    await maybeReleaseHeldTask(taskId);
+    return;
+  }
   await interruptTaskSession(taskId);
   await orphanRunningSubagents(taskId);
 }
@@ -9290,6 +9419,11 @@ export async function cancelRun(runId: string): Promise<boolean> {
     // card stays where its failure put it).
     const taskId = (await runs.get(runId))?.taskId;
     if (!taskId) return false;
+    // A run still waiting for the user's answer about a folder (§7.3): its card goes and the spawn ends as cancelled.
+    if (sdkDriverEnabled() && await withdrawClaudeTrust(runId)) {
+      cancelPendingForTask(taskId, "cancelled by user");
+      return true;
+    }
     // This process is handing off (`freezeLaunches`) and the settlement
     // already left its persisted swap for the next owner (no claim holds the
     // task any more): nothing here would ever read a recorded Stop, and the
@@ -16761,6 +16895,9 @@ export const sdkBootHooks: { onAwaitingTrust: (info: { taskId: string; runId: st
   onAwaitingTrust: () => {},
 };
 
+/** Per task: the pending release of a held card after its last background task ended (see `holdChanged`). */
+const releaseGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
 setSdkDriverHooks({
   openingContinuationRunId: (taskId) => openingContinuationRuns.get(taskId) ?? null,
   resendUnread: async (taskId, runId, messageId) => {
@@ -16772,7 +16909,120 @@ setSdkDriverHooks({
   queueMayDrain: (taskId) => {
     void pumpSdkQueue(taskId).catch((err: unknown) => console.warn(`[agetor] sending the messages that waited for task ${taskId} failed:`, err));
   },
+  holdChanged: (taskId, holding) => {
+    // The host's task list decides (P21): work that appears after the turn ended pulls a Review card back to Running, and
+    // the end of the last of it lets a held card go (a continuation turn, if Claude has one, is adopted first).
+    const pending = releaseGraceTimers.get(taskId);
+    if (pending !== undefined) {
+      clearTimeout(pending);
+      releaseGraceTimers.delete(taskId);
+    }
+    const apply = (): Promise<void> => (holding ? pullBackParkedTask(taskId) : maybeReleaseHeldTask(taskId));
+    if (holding) {
+      void apply().catch((err: unknown) => console.warn(`[agetor] applying the background hold of task ${taskId} failed:`, err));
+      return;
+    }
+    // The last task ended: Claude answers it with a turn of its own almost at once, and that turn settles the card (one
+    // notification). The release waits that short moment (`claudeLimits.releaseGraceMs`), and a turn that started in it keeps it.
+    releaseGraceTimers.set(
+      taskId,
+      setTimeout(() => {
+        releaseGraceTimers.delete(taskId);
+        void apply().catch((err: unknown) => console.warn(`[agetor] applying the background hold of task ${taskId} failed:`, err));
+      }, claudeLimits.releaseGraceMs),
+    );
+  },
+  rateLimit: (taskId, event) => {
+    void (async () => {
+      const task = await tasks.get(taskId);
+      if (task) await noteRateLimitEvent(task.agent, event);
+    })().catch((err: unknown) => console.warn(`[agetor] recording the usage of task ${taskId} failed:`, err));
+  },
 });
+
+// -- folder trust before a Claude launch (§7.3) ---------------------------------------------------------------------------
+
+/** The run was taken away (Stop, delete, archive, a harness switch) or refused ("Don't trust") while its folder-trust card was open. */
+class ClaudeTrustWithdrawnError extends Error {
+  constructor(message = "stopped before Claude was asked to work in this folder") {
+    super(message);
+    this.name = "ClaudeTrustWithdrawnError";
+  }
+}
+
+/** Open trust cards: card id -> the run it asks for. */
+const trustCards = new Map<string, string>();
+
+/**
+ * The proof that every folder of a run is trusted, or the card that asks the user. The wait has no timer: the run (and a
+ * pipeline step with it) waits for the answer. "Trust" continues, "Don't trust" fails this run only, and a Stop (or a
+ * delete, archive, harness switch) withdraws the card and cancels the run.
+ */
+async function claudeTrustGrantFor(taskId: string, runId: string): Promise<ClaudeTrustGrant> {
+  const task = await tasks.get(taskId);
+  if (!task) throw new Error("the task no longer exists");
+  const repositories = isMultiRepoTask(task) ? (task.repositories ?? []).map((r) => r.path) : [];
+  const res = await ensureClaudeTrust({ taskId, runId, repositories, workdir: task.workdir });
+  if (res.kind === "granted") return res.grant;
+  if (res.kind === "no-run") throw new ClaudeTrustWithdrawnError();
+  const cardId = trustCardId(runId);
+  trustCards.set(cardId, runId);
+  registerTmuxPrompt({
+    taskId,
+    runId,
+    paneText: claudeTrustPromptText(res.paths),
+    choices: [...CLAUDE_TRUST_CHOICES],
+    fingerprint: `trust:${runId}`,
+    hostCard: { id: cardId },
+  });
+  const outcome = await res.wait;
+  trustCards.delete(cardId);
+  if (findTmuxPromptById(cardId)) answerTmuxPrompt(cardId, { key: "__external__" });
+  if (outcome.kind === "granted") return outcome.grant;
+  // A refusal is the user's choice, not a failure: the run ends cancelled, the card is Ready, the next run asks again.
+  if (outcome.kind === "denied") throw new ClaudeTrustWithdrawnError("you chose not to trust this folder, so Claude was not started in it");
+  throw new ClaudeTrustWithdrawnError();
+}
+
+/**
+ * The answer to a trust card (the route of `/tmux-prompts/:id/answer`, the phone's signed decision): null when the card
+ * is not a trust card. A choice maps to "Trust" or "Don't trust" by its label, never by a guess.
+ */
+export async function answerTrustCard(cardId: string, a: { key?: string; reject?: boolean }): Promise<{ ok: true } | { ok: false; status: number; error: string } | null> {
+  const runId = trustCards.get(cardId);
+  if (runId === undefined) return null;
+  let answer: "trust" | "dont-trust" | null = null;
+  if (a.reject) answer = "dont-trust";
+  else if (a.key !== undefined) answer = trustAnswerForLabel(CLAUDE_TRUST_CHOICES.find((c) => c.key === a.key)?.label ?? "");
+  if (answer === null) return { ok: false, status: 400, error: "that is not one of the card's choices" };
+  const res = await answerClaudeTrust(runId, answer);
+  if (res.kind === "not-waiting") return { ok: false, status: 409, error: "this question is not waiting for an answer any more" };
+  return { ok: true };
+}
+
+/** The background work an agent host reports for a task (`GET /tasks/:id/background-tasks`); null when no host serves it here. */
+export function backgroundTasksOf(taskId: string): { tasks: Array<{ id: string; type: string; description: string; runId?: string; subagentType?: string; parentId?: string; ambient: boolean }>; wakeups: number } | null {
+  if (!sdkDriverEnabled()) return null;
+  const list = sdkBackgroundTasks(taskId);
+  if (!list) return null;
+  return {
+    tasks: list.tasks.map((t) => ({
+      id: t.taskId,
+      type: t.taskType,
+      description: t.description,
+      ...(t.runId ? { runId: t.runId } : {}),
+      ...(t.subagentType ? { subagentType: t.subagentType } : {}),
+      ...(t.parentTaskId ? { parentId: t.parentTaskId } : {}),
+      ambient: t.ambient === true,
+    })),
+    wakeups: list.wakeups,
+  };
+}
+
+/** Stop one subagent or command of a task an agent host serves (`POST /tasks/:id/background-tasks/:bgId/stop`). */
+export function stopBackgroundTask(taskId: string, backgroundTaskId: string): ReturnType<typeof stopSdkBackgroundTask> {
+  return stopSdkBackgroundTask(taskId, backgroundTaskId);
+}
 
 /** Whether an agent host serves this task: the one a session names, or the one its latest run was started on. */
 async function isHostTask(taskId: string): Promise<boolean> {
@@ -16804,7 +17054,7 @@ async function sdkStartRunForPrompt(
  * Start a run that already has its row (boot row 6, rule 7, a run whose host vanished) through a new host with the
  * same message id. The message's launch count is stored before the launch; a second failure is not retried.
  */
-async function relaunchSdkRun(task: Task, runId: string, messageId: string, text: string, opts: { claimed: boolean } = { claimed: true }): Promise<boolean> {
+async function relaunchSdkRun(task: Task, runId: string, messageId: string, text: string, opts: { claimed: boolean; awaitingTrust?: boolean } = { claimed: true }): Promise<boolean> {
   const taskId = task.id;
   if (!opts.claimed) {
     // The start claim is the task's: wait (bounded) for a start that holds it, then take it for the launch.
@@ -16814,20 +17064,21 @@ async function relaunchSdkRun(task: Task, runId: string, messageId: string, text
     startingTaskIds.add(taskId);
   }
   try {
-    return await relaunchSdkRunInClaim(task, runId, messageId, text);
+    return await relaunchSdkRunInClaim(task, runId, messageId, text, opts.awaitingTrust === true);
   } finally {
     if (!opts.claimed) await releaseStartingClaim(taskId);
   }
 }
 
-async function relaunchSdkRunInClaim(task: Task, runId: string, messageId: string, text: string): Promise<boolean> {
+async function relaunchSdkRunInClaim(task: Task, runId: string, messageId: string, text: string, awaitingTrust = false): Promise<boolean> {
   const taskId = task.id;
   const harness = await resolveHarness(task.agent);
   if (!harness) return false;
-  const sent = await queuedInputs.markSending(messageId, runId);
-  if (!sent || sent.attempts > 2) return false;
+  // A run that only waited for the trust card never sent its message: the message is still `sending` for this run, as it was.
+  const sent = awaitingTrust ? await queuedInputs.get(messageId) : await queuedInputs.markSending(messageId, runId);
+  if (!sent || (!awaitingTrust && sent.attempts > 2)) return false;
   const onChunk = makeChunkHandler(runId, taskId, harness.kind, task.mode);
-  onChunk("status", "the agent host ended before it read the message — starting it again");
+  onChunk("status", awaitingTrust ? "Agetor restarted while asking whether to trust this folder — asking again" : "the agent host ended before it read the message — starting it again");
   const priorSessionId = await lastSessionIdForTask(task, "claude_session_id");
   const { agent } = await spawnAgentOrFail({
     taskId,
@@ -16961,7 +17212,7 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
       await requeue(next.id, { front: true }).catch(() => undefined); // the run ended meanwhile
       return "again";
     }
-    await saveAndEmit({ runId: folded.runId, taskId, stream: "user", data: normalizeUserText(next.expanded) });
+    await saveAndEmit({ runId: folded.runId, taskId, stream: "user", data: normalizeUserText(next.expanded), lineUuid: next.id });
     return { runId: folded.runId, delivered: true };
   }
 
@@ -17018,7 +17269,7 @@ async function startRunOnLiveSdkHost(task: Task, row: { id: string; expanded: st
   }
   const kind: AgentKind = harness?.kind ?? "claude-code";
   const onChunk = makeChunkHandler(newRunId, taskId, kind, task.mode);
-  onChunk("user", normalizeUserText(line));
+  onChunk("user", normalizeUserText(line), row.id);
   const live = startRunOnLiveHost(taskId, { runId: newRunId, msg: row.id, text: line, onChunk });
   if (!live) {
     // The host went away in between: the same run starts through a new host.
@@ -17051,7 +17302,7 @@ function orphanSdkRun(row: { id: string; task_id: string }, prevColumn: ColumnId
   active.delete(row.id);
   void (async () => {
     const now = Date.now();
-    await op("orchestrator.orphanRuns", [[{ id: row.id, task_id: row.task_id, copilot: false }], now]);
+    await op("orchestrator.orphanRuns", [[{ id: row.id, task_id: row.task_id, copilot: false }], now, "orphaned — the agent host stopped while Agetor was closed"]);
     await emitGlobal({ kind: "run-status", taskId: row.task_id, runId: row.id, status: "orphaned", ts: now });
     if (prevColumn === "running") await emitGlobal({ kind: "column", taskId: row.task_id, runId: null, column: "ready", prev: prevColumn, ts: now });
     await moveToTray(row.task_id, { hostMayRead: false });
@@ -17081,7 +17332,22 @@ async function bootSdkRun(
   const first = sent.find((m) => m.source === "launch") ?? sent[0] ?? null;
   const restart = async (): Promise<boolean> => {
     // Row 6: nothing logged for the message. Start the same run once with the same message.
-    if (!first || first.attempts >= 2) return false;
+    // A run that waited for the user's answer to the folder-trust card never launched anything: asking again is not a
+    // second attempt at the message (`awaitingTrust`), so it is not counted and not refused for it.
+    if (!first || (!awaitingTrust && first.attempts >= 2)) return false;
+    if (awaitingTrust) {
+      // The relaunch waits for the user's answer to the card, and boot must not: every route (the card's own answer
+      // included) waits for the boot gate. The run is followed in the background; a failure to start it orphans it.
+      void relaunchSdkRun(task, row.id, first.id, first.expanded, { claimed: false, awaitingTrust: true })
+        .then((started) => {
+          if (!started) orphan(row);
+        })
+        .catch((err: unknown) => {
+          console.warn(`[agetor] asking again for trust in run ${row.id} failed:`, err);
+          orphan(row);
+        });
+      return true;
+    }
     return relaunchSdkRun(task, row.id, first.id, first.expanded, { claimed: false });
   };
   /** The host this run started, if one exists: by its state file, or (not up yet) by the `.launch` that names the run. */
@@ -17135,7 +17401,7 @@ async function bootSdkRun(
       await runs.setHostId(row.id, found);
     } else {
       if (!sdkDriverEnabled()) return false;
-      if (!first || first.attempts >= 2) return false;
+      if (!first || (!awaitingTrust && first.attempts >= 2)) return false;
       if (!(await taskHasUnverifiedHost(task.id))) return await restart();
       // A host of this task whose state is not known yet (row 5): the run stays; the registry is asked again, with a
       // bounded backoff, until that host is dead (start the run again, once) or has started (follow it). Never a failed run.

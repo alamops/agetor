@@ -442,6 +442,59 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a queue-operation breadcrumb — the other tas
   }
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("T33 F-B: a message of ours recorded as a plain queue-operation enqueue is not a finished background task and opens no continuation", async () => {
+  // In an SDK session every message we send is written as `queue-operation` / `enqueue` with plain text and no uuid.
+  // Taking it for a task notification opened a phantom continuation run after a reopen.
+  const { taskId, jsonlPath } = freshSession();
+  const state = __forTest.installSession(taskId, jsonlPath);
+  try {
+    await resolveFirstTurn(state, jsonlPath);
+    let calls = 0;
+    const prev = setContinuationRunFactory(() => {
+      calls++;
+      return { onChunk: () => {}, onAdopted: () => {} };
+    });
+    try {
+      appendFileSync(jsonlPath, queueOperationLine("a follow-up the user typed", undefined));
+      __forTest.flushSync(state);
+      expect(calls).toBe(0);
+      expect(state.turnQueue.length).toBe(0);
+      expect(__forTest.getContinuationWatchdog(state)).toBeNull();
+    } finally {
+      setContinuationRunFactory(prev);
+    }
+  } finally {
+    __forTest.uninstallSession(taskId);
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("T33 F-B: a line the driver says is its own message (ownsLine) never adopts a continuation, a notification of another origin does", async () => {
+  const { taskId, jsonlPath } = freshSession();
+  const state = __forTest.installSession(taskId, jsonlPath);
+  try {
+    await resolveFirstTurn(state, jsonlPath);
+    state.driver = { ...state.driver, ownsLine: (evt: { uuid?: unknown }) => evt.uuid === "uuid-ours" } as typeof state.driver;
+    let calls = 0;
+    const prev = setContinuationRunFactory(() => {
+      calls++;
+      return { onChunk: () => {}, onAdopted: () => {} };
+    });
+    try {
+      appendFileSync(jsonlPath, taskNotificationLine("agent-ours", "uuid-ours"));
+      __forTest.flushSync(state);
+      expect(calls).toBe(0);
+      appendFileSync(jsonlPath, taskNotificationLine("agent-real", "uuid-real"));
+      __forTest.flushSync(state);
+      expect(calls).toBe(1);
+    } finally {
+      setContinuationRunFactory(prev);
+      clearArmedWatchdog(state);
+    }
+  } finally {
+    __forTest.uninstallSession(taskId);
+  }
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("a task-notification line whose uuid was already seen (reattach replay) does not trigger the factory", async () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);

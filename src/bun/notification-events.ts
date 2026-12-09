@@ -197,6 +197,9 @@ export function headlessNotificationFor(
       // carries the stack-specific notification, so the generic "Task
       // failed" must not fire first.
       if (ev.reason === "harness-swap" || ev.reason === "harness-exhausted") return null;
+      // A turn that ended while the agent host still runs the task's background work: the card stays in Running, and
+      // the end of the work posts the one notification that counts.
+      if (ev.reason === "held") return null;
       // A step's own run settling never notifies; the parent's pipeline
       // events are the user-facing signal.
       if (stepParentId) return null;

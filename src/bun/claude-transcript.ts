@@ -382,10 +382,16 @@ export function taskNotificationContent(evt: ParsedJsonlEvent): string | null {
     return typeof content === "string" ? content : null;
   }
   if (evt.type === "queue-operation" && evt.operation === "enqueue" && typeof evt.content === "string") {
-    return evt.content;
+    // Only a notification is a notification. In an SDK session EVERY message we send is recorded as an `enqueue` line
+    // (uuid null, plain text), so a bare "string content" test took our own follow-up for a finished background task
+    // and opened a phantom continuation run after a reopen (T33 F-B). A genuine payload starts with its tag.
+    return TASK_NOTIFICATION_OPEN.test(evt.content) ? evt.content : null;
   }
   return null;
 }
+
+/** The opening of every task-notification payload claude writes. */
+const TASK_NOTIFICATION_OPEN = /^\s*<task-notification[\s>]/;
 
 /**
  * Pull the `<task-id>` out of a task-notification payload. This id is

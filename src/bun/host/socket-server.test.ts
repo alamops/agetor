@@ -111,3 +111,30 @@ describe("a log that fails", () => {
     await srv.close(0);
   });
 });
+
+describe("a probe", () => {
+  test("is answered ready and closed, and it never replaces the connection a core holds (T33: two cores meeting)", async () => {
+    const { srv } = server();
+    const core = await TestClient.connect(srv.endpoint);
+    core.hello(KEY, 0);
+    await waitUntil(() => core.messages.some((m) => m.t === "ready"), 5000, "the core to be let in");
+    const probe = await TestClient.connect(srv.endpoint);
+    probe.send({ t: "hello", v: 1, key: KEY, afterSeq: Number.MAX_SAFE_INTEGER, probe: true });
+    await waitUntil(() => probe.messages.some((m) => m.t === "ready"), 5000, "the probe to be answered");
+    await waitUntil(() => probe.closed, 5000, "the probe to be closed");
+    await new Promise((r) => setTimeout(r, 100));
+    expect(core.closed).toBe(false); // still the host's connection
+    core.cmd("c1", "stdin-line", { line: "x" });
+    await waitUntil(() => core.acks().includes("c1"), 5000, "the core's command to be acked after the probe");
+    await srv.close(0);
+  });
+
+  test("with a wrong key is refused like any hello", async () => {
+    const { srv } = server();
+    const probe = await TestClient.connect(srv.endpoint);
+    probe.send({ t: "hello", v: 1, key: "wrong", afterSeq: 0, probe: true });
+    await waitUntil(() => probe.closed, 5000, "the probe to be dropped");
+    expect(probe.messages.some((m) => m.t === "ready")).toBe(false);
+    await srv.close(0);
+  });
+});

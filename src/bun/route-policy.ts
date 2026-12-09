@@ -482,6 +482,8 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/worktrees/:id/git-status": { GET: CLI },
   "/tasks/:id/runs": { GET: remote("observe") },
   "/tasks/:id/subagents": { GET: remote("observe") },
+  "/tasks/:id/background-tasks": { GET: CLI },
+  "/tasks/:id/background-tasks/:bgId/stop": { POST: CLI },
   "/tasks/:id/diff": { GET: CLI },
   "/tasks/:id/diff/blob": { GET: APP },
   "/tasks/:id/open-tmux": { POST: APP },
