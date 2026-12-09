@@ -365,6 +365,7 @@ describe("verifyDictationLayout: a good bundle passes, and each check fails alon
       "dictation helper architecture",
       "dictation helper minimum macOS",
       "dictation helper holds no build path",
+      "dictation helper holds no test seam",
       "dictation VAD model SHA-256",
       "dictation licences",
       "app microphone entitlement",
@@ -428,6 +429,11 @@ describe("verifyDictationLayout: a good bundle passes, and each check fails alon
     expect(failedBesidesVad(await inner(dictTree(), dictRunner({ otool: "no build version at all" })))).toEqual(["dictation helper minimum macOS"]);
     expect(failedBesidesVad(await inner(dictTree(), dictRunner({ otoolFails: true })))).toEqual(["dictation helper minimum macOS"]);
     expect(failedBesidesVad(await inner(dictTree(), dictRunner({ otool: minos("13.0") })))).toEqual([]);
+  });
+
+  test("a helper that still holds its inference-failure test seam fails (R-M4 seam guard)", async () => {
+    const checks = await inner(dictTree({ helper: "Ïúíþ code AGETOR_DICTATION_FAIL_INFERENCE code" }), dictRunner());
+    expect(failedBesidesVad(checks)).toEqual(["dictation helper holds no test seam"]);
   });
 
   test("a build-machine path inside the helper fails and names it", async () => {

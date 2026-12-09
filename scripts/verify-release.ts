@@ -256,6 +256,8 @@ export const RELEASE_FORBIDDEN_STRINGS = [
   "AGETOR_DICTATION_BIN",
   "AGETOR_DICTATION_MODEL_BASE",
 ] as const;
+/** The helper's inference-failure test seam. A release helper is built with AGETOR_RELEASE_BUILD and holds no trace of it. */
+export const DICTATION_HELPER_SEAM = "AGETOR_DICTATION_FAIL_INFERENCE";
 /** Emitted by the gateway only when the Companion is compiled in (`src/bun/remote/gateway.ts`, an inline define guard). */
 export const COMPANION_MARKER = "agetor-companion-compiled-in";
 
@@ -433,6 +435,9 @@ export async function verifyDictationLayout(app: string, deps: DictationDeps = {
     add("dictation helper minimum macOS", minOsAtMost(minos, DICTATION_HELPER_MAX_MIN_OS), `minos ${minos ?? "(unreadable)"}, must be ${DICTATION_HELPER_MAX_MIN_OS} or older`);
     const found = findBuildPaths(Buffer.from(await Bun.file(helper).arrayBuffer()).toString("latin1"));
     add("dictation helper holds no build path", found.length === 0, found.length ? `contains ${found.join(", ")}` : "clean");
+    // The helper's own test seam (native/dictation/main.cpp) is compiled out of a release build: its name must not be in the binary.
+    const seam = Buffer.from(await Bun.file(helper).arrayBuffer()).toString("latin1").includes(DICTATION_HELPER_SEAM);
+    add("dictation helper holds no test seam", !seam, seam ? `contains ${DICTATION_HELPER_SEAM}` : "clean");
   }
 
   const vad = join(app, DICTATION_VAD_REL);

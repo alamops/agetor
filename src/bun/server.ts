@@ -9568,6 +9568,8 @@ export function startApiServer(
           }),
         ),
       },
+      // Answers as soon as the quick checks pass (the load itself runs in the background): nobody uses the answer, and a held
+      // request here counts against the webview's six connections to the core while a model loads (docs/architecture/dictation.md).
       "/dictation/warm": {
         POST: authed((req) =>
           dictationGuard(req, async () => {
@@ -9576,12 +9578,13 @@ export function startApiServer(
           }),
         ),
       },
-      // Never an error the user sees: any failure answers `{ language: null }`. Takes no transcribe slot.
+      // Never an error the user sees: any failure answers `{ language: null }`. Takes no transcribe slot. `req.signal` aborts when the
+      // client goes away: the detect then stops waiting for the model load and never reaches the helper.
       "/dictation/detect": {
         POST: authed(async (req) => {
           const body = await readDictationBody(req);
           if (body === null) return dictationTooLarge(req);
-          return json(await dictation.detect(body), { headers: corsHeaders(req) });
+          return json(await dictation.detect(body, req.signal), { headers: corsHeaders(req) });
         }),
       },
       "/dictation/transcribe": {

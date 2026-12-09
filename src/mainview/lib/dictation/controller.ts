@@ -11,20 +11,35 @@
  * ended track and field loss alike (§7.1).
  *
  * Exports
- *   startDictation(target, via)   a press: starts, or taps the running recording (stop / cancel)
+ *   startDictation(target, via, eventTime?)   a press: starts, or taps the running recording (stop / cancel)
  *   tapDictation(via)             the press as "tap again" on the running recording, from any field
- *   releaseDictation()            the release: under holdMs keeps going (tap mode), after it ends the hold
+ *   releaseDictation(eventTime?)  the release: under holdMs keeps going (tap mode), after it ends the hold
+ *                                 (`eventTime` is a DOM `event.timeStamp`: press and release both carrying one are
+ *                                 judged on their difference, not on when the main thread got to them)
  *   stopDictation()               stop and transcribe (cancels while still starting)
  *   cancelDictation(reason)       'escape' | 'closed': drop the recording, nothing inserted
+ *                                 (a session also cancels itself, with a notice, when dictation is switched off or its field stops taking dictation)
  *   notifyWindowBlur()            window lost focus: applies the hold rule, tap mode continues
  *   retryDictation()              transcribe the audio kept after a failure
  *   runNoticeAction(notice)       the button of a notice: Try again / Copy / Open System Settings
  *   registerTaskSink(taskId, sink)   the run panel shows this task: it takes appends and adopts a server draft
  *   registerSink(sinkId, append)     a field whose element can vanish (backlog edit, New Task prompt)
- *   trackDraftWrite(taskId, p)       a draft PUT in flight: a server append waits for it
+ *   trackDraftWrite(key, p)          a send, save or draft PUT in flight, keyed by a task id, a sink id or the field element: a
+ *                                    transcript for that key waits (bounded) for it before it is placed
  *   isDictationActive(), getDictationPhase()
+ *   isDictationSessionTarget(el, shownTaskId?)  a recording, transcription or retry targets this element AND the element shows the
+ *                                    session's task (its mic stays mounted, shows the pill and the Escape marker). A composer that
+ *                                    now shows another task is not the target. `shownTaskId` is the task the caller's own props say
+ *                                    the element shows (the mic's render runs before the DOM attribute is committed); without it
+ *                                    the element's `data-dictation-task` is read
+ *   isDictationCancellable(shownTaskId?)  Escape would cancel something: false for a composer showing another task, and for a
+ *                                    transcription whose field is out of view (it is on its way to a draft or Copy). Whether a layer
+ *                                    above the field owns that Escape is `shortcut.ts`'s second question (`escape-layer.ts`, R5-M1)
  *   DictationTarget, TaskSink
  *   Test seams: __setControllerDepsForTests({ now, setTimeout, clearTimeout, randomId }), __resetControllerForTests()
+ *
+ * The warm-ups and the early detect are fire-and-forget requests that carry the session's `bgAbort` signal: stop, cancel and every
+ * other exit abort it, so none holds one of the webview's six connections while the core loads the model (R5-S2).
  *
  * Time and ids come from `deps` so a test drives the machine with a fake clock;
  * the capture is `capture.ts`'s `setCaptureFactory`; the routes are `store.ts`'s
@@ -37,7 +52,8 @@ import {
   type DictationFieldKind,
 } from "../../../shared/dictation.ts";
 import type { Task } from "../../../shared/types.ts";
-import { mapCaptureError, startCapture, type Capture, type CaptureErrorCode } from "./capture.ts";
+import { drainCapture, mapCaptureError, startCapture, type Capture, type CaptureErrorCode } from "./capture.ts";
+import { isComposingIn, waitForCompositionEnd } from "./composition.ts";
 import { insertTranscript } from "./insert.ts";
 import {
   dictationApi,
@@ -52,6 +68,7 @@ import {
   resetRecordingState,
   setLevel,
   setRecordingState,
+  subscribeDictation,
   type DictationNotice,
   type DictationPhase,
 } from "./store.ts";
@@ -76,7 +93,7 @@ export interface DictationTarget {
 export interface TaskSink {
   /** Add `text` to the composer showing this task. */
   append(text: string): void;
-  /** The server appended `text` while this panel opened the task: an untouched composer takes `task.draft`, an edited one gets `text` added unless it already holds it. */
+  /** The server appended `text` while this panel opened the task: an untouched composer takes `task.draft`, an edited one gets `text` added unless `text` is already its last paragraph or its whole draft. */
   adopt(task: Task, text: string): void;
 }
 
@@ -95,10 +112,18 @@ export interface ControllerDeps {
 const TICK_MS = 250;
 /** Mic open but no audio yet: give up after this long (a Bluetooth headset can take several seconds). */
 const NO_AUDIO_TIMEOUT_MS = 10_000;
-/** The helper's own limit is 30 s plus the audio's length; the webview waits a little longer before it gives up. */
-const TRANSCRIBE_BASE_MS = 45_000;
+/**
+ * The core's worst case for one request, besides the audio's length: 5 s waiting for a cancelled request to unwind
+ * (service.ts `CANCEL_SETTLE_MS`), 60 s loading the model, 10 s detecting the language and 30 s decoding (helper.ts's
+ * timeouts) = 105 s. The webview must not give up on a request the core is still serving, so it waits for that and a margin.
+ */
+const TRANSCRIBE_BASE_MS = 110_000;
 /** How long a server append waits for the task's pending draft writes. */
 const DRAFT_WRITE_WAIT_MS = 10_000;
+/** The longest a transcript waits for an IME composition in its field to end before it lands anyway (R6-S3). */
+const COMPOSITION_WAIT_MS = 5_000;
+/** A composition that sends updates for this long without ending still lets the words land (every wait has an exit). */
+const COMPOSITION_MAX_WAIT_MS = 60_000;
 const NOTICE_TTL_MS = 6_000;
 
 const defaultDeps: ControllerDeps = {
@@ -127,9 +152,12 @@ const TEXT = {
   unsupported: "Dictation can't record audio in this window.",
   noSpeech: "No speech heard.",
   unplugged: "The microphone was disconnected.",
+  muted: "The microphone is muted, so nothing is being heard.",
   unpluggedTranscribing: "The microphone was disconnected. Transcribing what was heard.",
   limit: "Reached the 10-minute limit. Transcribing the recording.",
   closed: "Dictation was cancelled because the field was closed.",
+  retired: "Dictation was cancelled because the field no longer takes dictation.",
+  switchedOff: "Dictation was switched off in Settings, so the recording was cancelled.",
   discarded: "The field was closed before the text arrived.",
   tooLong: "That recording is too long to transcribe.",
   badRequest: "Couldn't transcribe that recording.",
@@ -139,6 +167,10 @@ const TEXT = {
   truncated: "Dictation was cut at this field's length limit.",
   taskGone: "That task no longer exists. The dictated text is ready to copy.",
   appendFailed: "Couldn't add the dictation to the task's draft. The text is ready to copy.",
+  copyFailed: "Couldn't copy the text.",
+  heldTooLong: "The form is still saving, so the dictated text is ready to copy.",
+  retryOff: "Dictation is switched off in Settings. Switch it on to try again.",
+  retryBusy: "Finish the current recording first, then try again.",
 } as const;
 
 function info(text: string): number {
@@ -168,13 +200,28 @@ function captureProblem(code: CaptureErrorCode): void {
   }
 }
 
+/**
+ * The muted-microphone notice, once: it is raised when the capture opens already muted, when the track goes muted, when a
+ * press ends before any audio and when the no-audio watchdog fires, and two of those can meet. `sticky` makes it an error
+ * (the watchdog ended the session, so it stays until dismissed).
+ */
+function sayMuted(sticky = false): void {
+  const showing = getDictationSnapshot().notices.find((n) => n.text === TEXT.muted);
+  // A lasting error replaces the 6 s info notice (the store swaps a notice with the same text and action): the session is over,
+  // and the message must outlive the info notice's timer.
+  if (showing && !(sticky && showing.tone !== "error")) return;
+  if (sticky) problem(TEXT.muted);
+  else info(TEXT.muted);
+}
+
 // ---------------------------------------------------------------------------
 // Sinks and pending draft writes
 // ---------------------------------------------------------------------------
 
 const taskSinks = new Map<string, TaskSink>();
 const fieldSinks = new Map<string, (text: string) => void>();
-const draftWrites = new Map<string, Set<Promise<unknown>>>();
+/** In-flight writes by what they touch: a task id, a `registerSink` id or the field element. */
+const draftWrites = new Map<string | Element, Set<Promise<unknown>>>();
 
 /** The run panel shows `taskId`. Registered again for the same task, the newer sink wins; the returned function removes only its own. */
 export function registerTaskSink(taskId: string, sink: TaskSink): () => void {
@@ -191,33 +238,44 @@ export function registerSink(sinkId: string, append: (text: string) => void): ()
   };
 }
 
-/** Note a draft write for `taskId` that is in flight, so a server append for that task waits for it (a late whole-draft PUT would overwrite the append). */
-export function trackDraftWrite(taskId: string, p: Promise<unknown>): void {
-  const set = draftWrites.get(taskId) ?? new Set<Promise<unknown>>();
-  draftWrites.set(taskId, set);
+/**
+ * Note a send, save or draft write that is in flight, keyed by what it touches (a task id, a `registerSink` id, or the
+ * field element), so a transcript for that key waits for it: a late whole-draft PUT would overwrite a server append, and
+ * the `setInput("")` at the end of a send would wipe words inserted while the send was pending. Track the WHOLE
+ * send-plus-clear promise, from the moment the send starts.
+ */
+export function trackDraftWrite(key: string | Element, p: Promise<unknown>): void {
+  const set = draftWrites.get(key) ?? new Set<Promise<unknown>>();
+  draftWrites.set(key, set);
   set.add(p);
   const done = (): void => {
     set.delete(p);
-    if (set.size === 0 && draftWrites.get(taskId) === set) draftWrites.delete(taskId);
+    if (set.size === 0 && draftWrites.get(key) === set) draftWrites.delete(key);
   };
   p.then(done, done);
 }
 
-async function settleDraftWrites(taskId: string): Promise<void> {
-  const wait = async (): Promise<void> => {
+function hasPendingWrite(keys: ReadonlyArray<string | Element>): boolean {
+  return keys.some((k) => (draftWrites.get(k)?.size ?? 0) > 0);
+}
+
+/** Wait (at most `DRAFT_WRITE_WAIT_MS` in all) until nothing is pending under any of `keys`. Answers true when the limit, not the writes, ended the wait. */
+async function settleDraftWrites(keys: ReadonlyArray<string | Element>): Promise<boolean> {
+  const wait = async (): Promise<boolean> => {
     // A write started while we waited joins the next pass.
     for (let pass = 0; pass < 8; pass++) {
-      const set = draftWrites.get(taskId);
-      if (!set || set.size === 0) return;
-      await Promise.allSettled([...set]);
+      const pending = keys.flatMap((k) => [...(draftWrites.get(k) ?? [])]);
+      if (pending.length === 0) return false;
+      await Promise.allSettled(pending);
     }
+    return false;
   };
   let timer: unknown;
-  const limit = new Promise<void>((resolve) => {
-    timer = deps.setTimeout(resolve, DRAFT_WRITE_WAIT_MS);
+  const limit = new Promise<boolean>((resolve) => {
+    timer = deps.setTimeout(() => resolve(true), DRAFT_WRITE_WAIT_MS);
   });
   try {
-    await Promise.race([wait(), limit]);
+    return await Promise.race([wait(), limit]);
   } finally {
     deps.clearTimeout(timer);
   }
@@ -234,6 +292,8 @@ interface Session {
   /** The task's title as it was when recording began (the panel may show another task by the time the text lands). */
   titleAtStart: string | undefined;
   pressedAt: number;
+  /** The press's DOM `event.timeStamp`, when the caller had one (hold or tap is judged on stamps, never on when the main thread got to the event). */
+  pressEventTime: number | undefined;
   /** The press that started this session is still down (no release seen yet). */
   pressHeld: boolean;
   startedAt: number;
@@ -248,6 +308,12 @@ interface Session {
   pcm: Int16Array | null;
   requestId: string | null;
   fetchAbort: AbortController | null;
+  /**
+   * One per session, shared by every warm-up and the early detect: they are fire-and-forget requests the core may hold while it
+   * loads the model, and each held request is one of the webview's six connections. Stop, cancel and every other exit abort it
+   * (`stopRecording`, `finish`), which is how the core learns nobody waits for the answer (R5-S2).
+   */
+  bgAbort: AbortController;
   deadline: unknown;
   timedOut: boolean;
   /** The run panel's task sink was seen for this task, so its removal means the task was switched away. */
@@ -264,6 +330,8 @@ interface RetrySlot {
   pcm: Int16Array;
   languageHint: string | null;
   noticeId: number;
+  /** The failure code the pill's `error` field shows while this audio is kept. */
+  code: string;
 }
 
 let current: Session | null = null;
@@ -277,7 +345,61 @@ export function getDictationPhase(): DictationPhase {
   return current?.phase ?? "idle";
 }
 
-function newSession(target: DictationTarget, via: "button" | "keys", phase: Session["phase"]): Session {
+/**
+ * True while a recording, a transcription or a retry targets `el` and the element still shows the session's task. The
+ * field's mic stays mounted while it is true, even when the field is disabled or read-only (a send in flight), so the pill
+ * and a mouse hold's release survive. The run panel's composer is ONE element for every task: after a switch to task B it is
+ * still the session's element, but it shows B, so it is not the session's target (no pill, no Escape marker: R2-M3).
+ * `shownTaskId` is what the caller's props say the element shows (null: no task); omitted, the element's own
+ * `data-dictation-task` is read.
+ */
+export function isDictationSessionTarget(el: Element | null | undefined, shownTaskId?: string | null): boolean {
+  const s = current;
+  return el != null && s !== null && (s.target.el as Element) === el && !showsAnotherTask(s.target, shownTaskId);
+}
+
+/**
+ * Would Escape cancel something? False for a composer that shows another task, and for a transcription whose field or task
+ * is out of view: its text is on its way to a draft or a Copy notice, and an Escape meant for a dialog or the panel must not
+ * throw it away unseen. A detached transcription whose field is back on the page (the user returned to the task) is
+ * cancellable again: its pill is on screen.
+ */
+export function isDictationCancellable(shownTaskId?: string | null): boolean {
+  const s = current;
+  if (!s) return false;
+  if (showsAnotherTask(s.target, shownTaskId)) return false;
+  if (outOfView(s)) return false;
+  return true;
+}
+
+/** A transcription that was detached and whose field or task is not back on the page: Escape leaves it alone. */
+function outOfView(s: Session): boolean {
+  return s.phase === "transcribing" && s.detached && !backInView(s);
+}
+
+/**
+ * Tell the store whether Escape still cancels this session. `s.detached` and the field's presence change on the controller's
+ * own clock, with no store write, and the mic carries the Escape marker only while Escape cancels: without this write a mic
+ * that rendered before the field went away keeps a marker the run panel yields to (R3-S2). Called after every place that
+ * can change either: the tick, and the start of a retry.
+ */
+function syncOutOfView(s: Session): void {
+  if (current === s) setRecordingState({ outOfView: outOfView(s) });
+}
+
+/**
+ * The session's field is on the page, rendered, still a dictation field and, for a task's composer, the run panel is
+ * showing the task again (its sink is registered: the sink is what says the panel shows the task, and Escape must
+ * cancel exactly when the pill says so).
+ */
+function backInView(s: Session): boolean {
+  const t = s.target;
+  const el = t.el;
+  if (!el.isConnected || fieldHidden(el) || fieldRetired(el)) return false;
+  return !t.taskId || taskSinks.has(t.taskId);
+}
+
+function newSession(target: DictationTarget, via: "button" | "keys", phase: Session["phase"], eventTime?: number): Session {
   const t = deps.now();
   let title: string | undefined;
   try { title = target.taskTitle?.(); } catch { title = undefined; }
@@ -287,6 +409,7 @@ function newSession(target: DictationTarget, via: "button" | "keys", phase: Sess
     phase,
     titleAtStart: title,
     pressedAt: t,
+    pressEventTime: typeof eventTime === "number" && Number.isFinite(eventTime) ? eventTime : undefined,
     pressHeld: true,
     startedAt: t,
     captureOpenedAt: null,
@@ -300,6 +423,7 @@ function newSession(target: DictationTarget, via: "button" | "keys", phase: Sess
     pcm: null,
     requestId: null,
     fetchAbort: null,
+    bgAbort: new AbortController(),
     deadline: null,
     timedOut: false,
     hadSink: Boolean(target.taskId && taskSinks.has(target.taskId)),
@@ -319,10 +443,13 @@ function finish(s: Session): void {
     try { off(); } catch { /* a listener already gone */ }
   }
   try { s.openAbort?.abort(); } catch { /* aborted */ }
+  try { s.bgAbort.abort(); } catch { /* aborted */ }
   try { s.capture?.cancel(); } catch { /* released */ }
   s.capture = null;
   s.pcm = null;
   resetRecordingState();
+  // Audio kept for Try again outlives a session that recorded nothing: the pill's `error` keeps saying so.
+  if (retrySlot) setRecordingState({ error: retrySlot.code });
 }
 
 function ignoreRejection(p: unknown): void {
@@ -343,15 +470,16 @@ function sameField(a: DictationTarget, b: DictationTarget): boolean {
  * field it is the "tap again" of §7.2; on another field it is ignored, because
  * one recording exists at a time.
  */
-export function startDictation(target: DictationTarget, via: "button" | "keys"): void {
+export function startDictation(target: DictationTarget, via: "button" | "keys", eventTime?: number): void {
   const running = current;
   if (running) {
     if (sameField(running.target, target)) tapDictation(via);
     return;
   }
   if (!isDictationEnabled()) return;
-  dropRetry();
-  const s = newSession(target, via, "starting");
+  // The audio kept for Try again stays until a new recording hears its first audio (`onFirstAudio`): a press that
+  // starts nothing (model missing, status failure, denied microphone, cancelled while starting) must not destroy it.
+  const s = newSession(target, via, "starting", eventTime);
   current = s;
   setRecordingState({
     phase: "starting",
@@ -360,7 +488,7 @@ export function startDictation(target: DictationTarget, via: "button" | "keys"):
     taskId: target.taskId ?? null,
     via,
     seconds: 0,
-    error: null,
+    error: retrySlot?.code ?? null,
   });
   scheduleTick(s);
   void begin(s).catch((err: unknown) => {
@@ -386,12 +514,17 @@ export function tapDictation(_via: "button" | "keys"): void {
  * of the chord). Under `holdMs` it was a tap: recording goes on until the next
  * tap. At `holdMs` or more it was a hold: recording stops (starting cancels).
  */
-export function releaseDictation(): void {
+export function releaseDictation(eventTime?: number): void {
   const s = current;
   if (!s || !s.pressHeld) return;
   s.pressHeld = false;
   if (s.phase === "transcribing") return;
-  if (deps.now() - s.pressedAt < DICTATION_LIMITS.holdMs) return;
+  // Press and release both carry the browser's own time stamp: a main thread that stalled between them must not turn a tap into a hold.
+  const heldMs =
+    s.pressEventTime !== undefined && typeof eventTime === "number" && Number.isFinite(eventTime)
+      ? eventTime - s.pressEventTime
+      : deps.now() - s.pressedAt;
+  if (heldMs < DICTATION_LIMITS.holdMs) return;
   if (s.phase === "starting") cancelSession(s, "release");
   else stopRecording(s);
 }
@@ -417,12 +550,30 @@ export function cancelDictation(reason: "escape" | "closed"): void {
   cancelSession(s, reason);
 }
 
-function cancelSession(s: Session, reason: "escape" | "closed" | "tap" | "release"): void {
+function cancelSession(s: Session, reason: "escape" | "closed" | "tap" | "release" | "disabled" | "retired"): void {
   if (current !== s) return;
+  // Every exit of `starting` after the mic opened says why nothing was recorded (R2-M4). The user's own Escape is the one
+  // silent exit: they asked for nothing to happen. Before the mic opened there was nothing to hear, so that stays silent too.
+  const heardNothing = s.phase === "starting" && s.captureOpenedAt !== null && (reason === "tap" || reason === "release");
+  const muted = heardNothing && s.capture?.muted?.() === true;
   if (s.phase === "transcribing") abortTranscription(s);
   finish(s);
   if (reason === "closed") info(TEXT.closed);
+  else if (reason === "retired") info(TEXT.retired);
+  else if (reason === "disabled") info(TEXT.switchedOff);
+  else if (heardNothing) {
+    if (muted) sayMuted();
+    else info(TEXT.noSpeech);
+  }
 }
+
+// Dictation switched off in Settings (or the status says so): the mic UI is gone, so a running session must end too,
+// or the microphone stays open with no pill and no Stop button. The store tells us on every change; `current` is null
+// when idle, and `finish()`'s own reset re-enters here harmlessly.
+subscribeDictation(() => {
+  const s = current;
+  if (s && !isDictationEnabled()) cancelSession(s, "disabled");
+});
 
 function abortTranscription(s: Session): void {
   const id = s.requestId;
@@ -438,6 +589,11 @@ async function begin(s: Session): Promise<void> {
   // §7.3: the status decides before the mic is touched.
   const status = getDictationSnapshot().status ?? (await ensureStatus());
   if (current !== s) return;
+  // The status that just loaded may say dictation is off (the press came before it loaded).
+  if (!isDictationEnabled()) {
+    cancelSession(s, "disabled");
+    return;
+  }
   if (!status) {
     problem(TEXT.couldntStart);
     finish(s);
@@ -474,9 +630,13 @@ async function begin(s: Session): Promise<void> {
   s.capture = capture;
   s.captureOpenedAt = deps.now();
   // Loading the model takes 1 to 10 s, so it starts now, while the user speaks (§2.3).
-  ignoreRejection(dictationApi().warmDictation());
+  ignoreRejection(dictationApi().warmDictation(s.bgAbort.signal));
   s.unsub.push(capture.onEnded(() => onCaptureEnded(s)));
   s.unsub.push(capture.onLimit(() => onLimit(s)));
+  // A muted track (a hardware switch, the OS) delivers silence: say so instead of recording nothing.
+  if (capture.onMuteChange) s.unsub.push(capture.onMuteChange((m) => { if (m && current === s) sayMuted(); }));
+  // Already muted when it opened: the track never fires `mute` for that, so say so now instead of looking like a recording.
+  if (capture.muted?.() === true) sayMuted();
   s.unsub.push(capture.level.subscribe((v) => { if (current === s) setLevel(v); }));
   // Runs at once when audio already arrived.
   s.unsub.push(capture.onFirstAudio(() => onFirstAudio(s)));
@@ -484,6 +644,8 @@ async function begin(s: Session): Promise<void> {
 
 function onFirstAudio(s: Session): void {
   if (current !== s || s.phase !== "starting") return;
+  // A new recording has begun: only now does the audio kept for Try again go (plan: "until a new recording").
+  dropRetry();
   s.phase = "recording";
   s.nextWarmAt = deps.now() + DICTATION_LIMITS.warmEveryMs;
   setRecordingState({ phase: "recording", seconds: 0 });
@@ -496,14 +658,14 @@ function onCaptureEnded(s: Session): void {
     finish(s);
   } else if (s.phase === "recording") {
     info(TEXT.unpluggedTranscribing);
-    stopRecording(s);
+    stopRecording(s, false);
   }
 }
 
 function onLimit(s: Session): void {
   if (current !== s || s.phase !== "recording") return;
   info(TEXT.limit);
-  stopRecording(s);
+  stopRecording(s, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -519,11 +681,14 @@ function tick(s: Session): void {
   if (current !== s) return;
   watchTarget(s);
   if (current !== s) return;
+  syncOutOfView(s);
   const now = deps.now();
 
   if (s.phase === "starting") {
     if (s.captureOpenedAt !== null && now - s.captureOpenedAt >= NO_AUDIO_TIMEOUT_MS) {
-      problem(TEXT.couldntStart);
+      // A muted track is the reason the watchdog fires: name it.
+      if (s.capture?.muted?.() === true) sayMuted(true);
+      else problem(TEXT.couldntStart);
       finish(s);
       return;
     }
@@ -534,7 +699,7 @@ function tick(s: Session): void {
     if (now >= s.nextWarmAt) {
       // A long recording must not let the helper unload the model (§4.3).
       s.nextWarmAt = now + DICTATION_LIMITS.warmEveryMs;
-      ignoreRejection(dictationApi().warmDictation());
+      ignoreRejection(dictationApi().warmDictation(s.bgAbort.signal));
     }
     if (seconds >= DICTATION_LIMITS.maxSeconds) {
       onLimit(s);
@@ -556,7 +721,7 @@ function earlyDetect(s: Session): void {
   if (language !== "auto" || !s.capture) return;
   const pcm = s.capture.snapshot(DICTATION_LIMITS.earlyDetectSeconds);
   const body = encodeDictationBody({ requestId: deps.randomId(), languageHint: null, projectWords: [] }, pcm);
-  Promise.resolve(dictationApi().detectDictationLanguage(body)).then(
+  Promise.resolve(dictationApi().detectDictationLanguage(body, s.bgAbort.signal)).then(
     (r) => {
       const code = r?.language;
       if (typeof code === "string" && code !== "auto" && DICTATION_LANGUAGES.some((l) => l.code === code)) {
@@ -568,30 +733,74 @@ function earlyDetect(s: Session): void {
 }
 
 /**
+ * The field stopped being a dictation field while it stays on the page: its primitive no longer renders
+ * `data-dictation-kind` (`dictate` became null, the type changed, dictation was switched off). An element we cannot
+ * read (no `dataset`) is unknown, not retired.
+ */
+function fieldRetired(el: Element): boolean {
+  const ds = (el as HTMLElement).dataset;
+  if (!ds || typeof ds !== "object") return false;
+  return !ds["dictationKind"];
+}
+
+/**
+ * The field is connected but not rendered: no layout box and a `hidden` or `display: none` ancestor (a hidden tab).
+ * Only that positive evidence counts: no `getClientRects` or no computed style (a DOM without layout) is unknown.
+ */
+function fieldHidden(el: Element): boolean {
+  try {
+    if (typeof el.getClientRects !== "function" || el.getClientRects().length > 0) return false;
+    const view = el.ownerDocument?.defaultView;
+    if (!view || typeof view.getComputedStyle !== "function") return false;
+    for (let n: Element | null = el; n; n = n.parentElement) {
+      if ((n as HTMLElement).hidden === true) return true;
+      if (view.getComputedStyle(n).display === "none") return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/** The element is gone as far as the user is concerned: off the page, or on it but not rendered. */
+function fieldGone(el: Element): boolean {
+  return !el.isConnected || fieldHidden(el);
+}
+
+/**
  * Has the field (or the run panel's task) gone away? §7.2: a task switch or a
  * closed run panel stops and delivers through §7.4; a field that can't take the
  * text any other way cancels with a notice (A4); a field with a registered
- * sink delivers through it.
+ * sink delivers through it. A field that is on the page but no longer a
+ * dictation field (`dictate` became null) is not "closed": the words belong to
+ * a field that changed meaning, so the session is cancelled with a notice
+ * wherever the text could have gone.
  */
 function watchTarget(s: Session): void {
+  // A detached session stays detached: a transcription that is out of view is delivered by `deliver()`'s rules, and
+  // `isDictationCancellable` reads the field's presence live, so returning to the task needs no reset here.
   if (s.detached) return;
   const t = s.target;
+  // After the mic opened, the user was waiting for this recording: a session that ends because its field went says so (R2-M4).
+  const micOpened = s.captureOpenedAt !== null;
+  if (t.el.isConnected && fieldRetired(t.el)) {
+    cancelSession(s, s.phase === "starting" && !micOpened ? "tap" : "retired");
+    return;
+  }
   let gone: boolean;
   let deliverable: boolean;
   if (t.taskId) {
     const sink = taskSinks.has(t.taskId);
     if (sink) s.hadSink = true;
-    gone = !t.el.isConnected || (s.hadSink && !sink);
+    gone = fieldGone(t.el) || (s.hadSink && !sink);
     deliverable = true;
   } else {
-    gone = !t.el.isConnected;
+    gone = fieldGone(t.el);
     deliverable = Boolean(t.sinkId && fieldSinks.has(t.sinkId));
   }
   if (!gone) return;
   if (!deliverable) {
-    // Starting says nothing; a recording or transcription in progress says why it stopped.
-    if (s.phase === "starting") cancelSession(s, "tap");
-    else cancelSession(s, "closed");
+    cancelSession(s, s.phase === "starting" && !micOpened ? "tap" : "closed");
     return;
   }
   s.detached = true;
@@ -604,22 +813,50 @@ function watchTarget(s: Session): void {
 // Stopping and transcribing
 // ---------------------------------------------------------------------------
 
-function stopRecording(s: Session): void {
+/**
+ * End the recording. `drain` is the user's own stop (release, tap, a detached field): the capture keeps listening
+ * for its grace window and flushes its partial block first, so the last word is not cut off (R-M8). The mic ending,
+ * the 10-minute cap and a capture without `stopAndDrain` stop at once, as before.
+ */
+function stopRecording(s: Session, drain = true): void {
   if (current !== s || s.phase !== "recording") return;
   s.phase = "transcribing";
   setRecordingState({ phase: "transcribing" });
-  let pcm: Int16Array;
-  try {
-    pcm = s.capture ? s.capture.stop() : new Int16Array(0);
-  } catch {
-    pcm = new Int16Array(0);
-  }
+  // The transcription brings its own load and its own language detection: no warm-up or early detect still waiting is worth a connection.
+  try { s.bgAbort.abort(); } catch { /* aborted */ }
   for (const off of s.unsub.splice(0)) {
     try { off(); } catch { /* gone */ }
   }
-  // `stop()` released the mic; drop the reference so `finish()` has nothing left to cancel.
-  s.capture = null;
   setLevel(0);
+  const capture = s.capture;
+  if (capture && drain && typeof capture.stopAndDrain === "function") {
+    // `s.capture` stays set while draining, so a cancel in the grace window still releases the mic.
+    let draining: Promise<Int16Array>;
+    try {
+      draining = drainCapture(capture);
+    } catch {
+      draining = Promise.resolve(new Int16Array(0));
+    }
+    draining.then(
+      (pcm) => finishStop(s, pcm),
+      () => finishStop(s, new Int16Array(0)),
+    );
+    return;
+  }
+  let pcm: Int16Array;
+  try {
+    pcm = capture ? capture.stop() : new Int16Array(0);
+  } catch {
+    pcm = new Int16Array(0);
+  }
+  finishStop(s, pcm);
+}
+
+function finishStop(s: Session, pcm: Int16Array): void {
+  // Cancelled (Escape, field closed) while the capture drained: `finish()` already released the mic.
+  if (current !== s || s.phase !== "transcribing") return;
+  // The capture released the mic; drop the reference so `finish()` has nothing left to cancel.
+  s.capture = null;
   s.pcm = pcm;
   runTranscribe(s);
 }
@@ -672,7 +909,9 @@ async function transcribe(s: Session): Promise<void> {
     return;
   }
   if (current !== s) return;
-  if (result.noSpeech || result.text.trim() === "") {
+  // Noise that comes back as only punctuation or symbols ("." from music that got past the speech detector) is no speech either:
+  // a prose box would get a stray mark (R6-S4). Any letter or digit, in any script, is speech.
+  if (result.noSpeech || !/[\p{L}\p{N}]/u.test(result.text)) {
     info(TEXT.noSpeech);
     finish(s);
     return;
@@ -741,6 +980,7 @@ function keepForRetry(s: Session, text: string, code: string): void {
         pcm,
         languageHint: s.languageHint,
         noticeId: 0,
+        code,
       }
     : null;
   finish(s);
@@ -758,11 +998,21 @@ function dropRetry(): void {
   dismissNotice(slot.noticeId);
 }
 
-/** Transcribe the audio kept after a failure. No-op when nothing is kept or a recording runs. */
+/** Transcribe the audio kept after a failure. No-op when nothing is kept; says why when a recording runs or dictation is off. */
 export function retryDictation(): void {
-  if (current) return;
+  if (current) {
+    // A new press is starting or recording: the kept audio stays behind its notice and the button says why it did nothing (R2-N2).
+    if (retrySlot) info(TEXT.retryBusy);
+    return;
+  }
   const slot = retrySlot;
   if (!slot) return;
+  // Switched off in Settings: a session started now would be cancelled by the store's own subscriber and take the audio
+  // with it. Keep the slot and say so (R2-S3).
+  if (!isDictationEnabled()) {
+    info(TEXT.retryOff);
+    return;
+  }
   retrySlot = null;
   dismissNotice(slot.noticeId);
   const s = newSession(slot.target, slot.via, "transcribing");
@@ -771,6 +1021,9 @@ export function retryDictation(): void {
   s.pcm = slot.pcm;
   s.languageHint = slot.languageHint;
   s.pressHeld = false;
+  // Try again after the dialog closed or the field stopped taking dictation: the first tick must not cancel the audio.
+  // It goes on to `deliver()`, which places the text or ends in the Copy notice.
+  if (fieldGone(slot.target.el) || fieldRetired(slot.target.el)) s.detached = true;
   current = s;
   setRecordingState({
     phase: "transcribing",
@@ -781,6 +1034,9 @@ export function retryDictation(): void {
     seconds: 0,
     error: null,
   });
+  // A store subscriber may have ended the session on that write (dictation switched off in that instant).
+  if (current !== s) return;
+  syncOutOfView(s);
   scheduleTick(s);
   runTranscribe(s);
 }
@@ -805,12 +1061,13 @@ export function runNoticeAction(notice: DictationNotice): void {
       dismissNotice(notice.id);
       return;
     case "copy": {
+      // The notice carries the words: it goes only once the clipboard has them, and stays (with a visible failure) if it refuses.
       const text = action.text ?? "";
-      dismissNotice(notice.id);
+      const failed = (): void => void problem(TEXT.copyFailed);
       try {
-        ignoreRejection(navigator.clipboard.writeText(text));
+        Promise.resolve(navigator.clipboard.writeText(text)).then(() => dismissNotice(notice.id), failed);
       } catch {
-        problem("Couldn't copy the text.");
+        failed();
       }
       return;
     }
@@ -829,7 +1086,13 @@ interface Delivery {
 
 /**
  * Where the text goes, first match wins:
- *  1. the original field is still on the page (and still shows its task): insert at its caret
+ *  0. a send, save or draft write in flight for this field (its element, its sink id or its task) finishes first (and, for a
+ *     tracked submit, so does the React commit of its clear or unmount), so the clear at the end of a send cannot wipe
+ *     the words; then the rules below are evaluated. A write still in flight after 10 s ends in Copy, not in a placement
+ *     (rules 1 and 2): its clear may yet come
+ *  1. the original field is still on the page (and still shows its task): insert at its caret. An IME composition open in it ends first (the
+ *     wait runs `COMPOSITION_WAIT_MS` from its last update, `COMPOSITION_MAX_WAIT_MS` at most), so the half-typed word is not frozen; if the
+ *     limit ended the wait the words never replace the selection; rules 1 to 4 are evaluated after that wait (R6-S3, R7-S3)
  *  2. a registered sink for the field, or the run panel shows the task: `append`
  *  3. wait for the task's pending draft write, look at 2 again, then `POST /tasks/:id/draft/append`
  *  4. the run panel opened that task while the append ran: `adopt`
@@ -837,10 +1100,28 @@ interface Delivery {
  */
 async function deliver(d: Delivery, text: string): Promise<void> {
   const { target } = d;
-  const stillItsTask = !target.taskId || taskSinks.has(target.taskId);
-  if (target.el.isConnected && stillItsTask) {
-    const r = insertTranscript(target.el, target.kind, text);
-    if (r.truncated) info(TEXT.truncated);
+  const keys: Array<string | Element> = [target.el];
+  if (target.taskId) keys.push(target.taskId);
+  if (target.sinkId) keys.push(target.sinkId);
+  // Only when something is pending: with nothing in flight the placement below stays synchronous.
+  const waitedOut = hasPendingWrite(keys) ? await settleDraftWrites(keys) : false;
+  // The 10 s ran out and the submit has not answered: its clear or close may still come and wipe whatever is placed in the
+  // box or the run panel's composer now, with no notice (R2-S1). Offer the words behind Copy instead. A task whose panel is
+  // not showing it (no sink) still goes to the server's draft below, as before.
+  if (waitedOut && (!target.taskId || taskSinks.has(target.taskId))) {
+    problem(TEXT.heldTooLong, { label: "Copy", type: "copy", text });
+    return;
+  }
+  // A field with an open IME composition keeps its half-typed word: wait for the composition to end (with a time limit, so the words
+  // always land). Everything below is evaluated after the wait, so the field, its task and its sink are re-checked (R6-S3).
+  // The wait runs from the user's last keystroke of the composition. If it ran out with the composition still open, the field's selection
+  // belongs to the input method (the clause being converted): the words go in after it, never over it (R7-S3).
+  const compositionEnded = !isComposingIn(target.el) || (await waitForCompositionEnd(target.el, COMPOSITION_WAIT_MS, deps, COMPOSITION_MAX_WAIT_MS));
+  const stillItsTask = !target.taskId || (taskSinks.has(target.taskId) && !showsAnotherTask(target));
+  if (!fieldGone(target.el) && !fieldRetired(target.el) && stillItsTask) {
+    const r = insertTranscript(target.el, target.kind, text, compositionEnded ? {} : { replaceSelection: false });
+    // Words the field's length limit cut are not lost: the notice's Copy carries the whole transcript.
+    if (r.truncated) problem(TEXT.truncated, { label: "Copy", type: "copy", text });
     else if (r.inserted === "") info(TEXT.noSpeech);
     return;
   }
@@ -850,20 +1131,34 @@ async function deliver(d: Delivery, text: string): Promise<void> {
     return;
   }
   if (target.taskId) {
-    await deliverToTask(target.taskId, text, d.titleAtStart);
+    await deliverToTask(target.taskId, text, d.titleAtStart, waitedOut);
     return;
   }
   // The field closed in the moment between the answer and now.
   problem(TEXT.discarded, { label: "Copy", type: "copy", text });
 }
 
-async function deliverToTask(taskId: string, text: string, titleAtStart: string | undefined): Promise<void> {
+/** The composer element now renders another task than the session's (it is one long-lived textarea that follows the open task). */
+function showsAnotherTask(target: DictationTarget, shownTaskId?: string | null): boolean {
+  if (!target.taskId) return false;
+  // The caller's own statement of what the element shows (null: nothing) wins over the attribute, which is only committed after a render.
+  const shown = shownTaskId !== undefined ? shownTaskId : (target.el as HTMLElement).dataset?.["dictationTask"];
+  return typeof shown === "string" && shown !== target.taskId;
+}
+
+async function deliverToTask(
+  taskId: string,
+  text: string,
+  titleAtStart: string | undefined,
+  alreadyWaitedOut = false,
+): Promise<void> {
   const sink = taskSinks.get(taskId);
   if (sink) {
     sink.append(text);
     return;
   }
-  await settleDraftWrites(taskId);
+  // One bounded wait per delivery: a write that never settles has already cost its 10 s.
+  if (!alreadyWaitedOut) await settleDraftWrites([taskId]);
   const later = taskSinks.get(taskId);
   if (later) {
     later.append(text);

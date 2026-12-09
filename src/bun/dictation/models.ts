@@ -52,6 +52,12 @@ export interface DictationModelsDeps {
   now?: () => number;
   /** Replaces `DICTATION_MODELS`. For tests, which download small files; production code passes nothing. */
   catalog?: readonly DictationModel[];
+  /** Replaces `DICTATION_DOWNLOAD_LIMITS.windowBytes`. For tests; production code passes nothing. */
+  windowBytes?: number;
+  /** Replaces `DICTATION_DOWNLOAD_LIMITS.stallTimeoutMs`. For tests; production code passes nothing. */
+  stallTimeoutMs?: number;
+  /** Replaces `DICTATION_DOWNLOAD_LIMITS.retryBaseMs`, the first retry delay. For tests; production code passes nothing. */
+  retryBaseMs?: number;
 }
 
 export interface DictationModels {
@@ -76,8 +82,31 @@ export interface DictationModels {
 const FREE_SPACE_MARGIN_BYTES = 200 * 1024 * 1024;
 /** Progress events are at most 4 a second. */
 const PROGRESS_MIN_INTERVAL_MS = 250;
-/** No response headers, or no body bytes, for this long: the download fails with `network` and keeps the `.partial`. */
-const STALL_TIMEOUT_MS = 30_000;
+/**
+ * `windowBytes`: the file is fetched in `Range` windows of this size, never in one response. The platform's fetch reads the socket as
+ * fast as it delivers, whether or not we have written the bytes yet, so a single 574 MB response on a fast link piles up in memory
+ * (measured at 110 MB/s: up to 945 MB extra and 871 ms of main-thread lag) and the main thread is shared by every task. A window
+ * bounds what can be in flight at once (measured with windows: about 180 MB and 153 ms). Hugging Face honors Range; a server that
+ * does not answers 200 with the whole file, which is accepted (unbounded, as before) when it declares exactly the model's length or when
+ * nothing is on disk yet; with bytes on disk a 200 that declares no length is retried like a transient failure, never written over them.
+ * A 200 that declares no length never said it was this file (a proxy's page looks the same), so what it sends is not the start of the
+ * model: when it ends short (the body ends, the connection drops, a stall or a cancel) the partial is emptied and the next window asks
+ * from byte 0. Only a body that reaches exactly the model's size is kept (it is then hashed like any other).
+ * `stallTimeoutMs`: no response headers, or no body bytes, for this long: that try of the window ends (it is retried like any
+ * transient failure) and, once the retries are spent, the download fails with `network` and keeps the `.partial`.
+ * `windowRetries`, `retryBaseMs`, `retryMaxMs`: a window that fails for a transient reason (a connection that dropped, reset or stalled,
+ * a 408/425/429/5xx, a body that ended early, a stray 416, a 200 that declares no length while bytes are on disk) is asked again, at most
+ * `windowRetries` more times, after `retryBaseMs` doubling up to `retryMaxMs`, each delay jittered to 50-100 %. The count starts over
+ * whenever a try brings in bytes past the furthest offset the job has reached, so a slow flaky link that keeps moving is never cut off, and one that moves nothing ends in five tries.
+ * Anything else (a 404 or other 4xx, a Content-Range that is not this file, more bytes than the model, a disk error) is permanent.
+ */
+export const DICTATION_DOWNLOAD_LIMITS = {
+  windowBytes: 16 * 1024 * 1024,
+  stallTimeoutMs: 30_000,
+  windowRetries: 4,
+  retryBaseMs: 500,
+  retryMaxMs: 8_000,
+} as const;
 const MAX_REDIRECTS = 5;
 const MODEL_DIR_MODE = 0o700;
 const MODEL_FILE_MODE = 0o600;
@@ -88,6 +117,8 @@ const HTTPS_URL = /^https:\/\/[^\s/]+(?:\/.*)?$/;
 const LOOPBACK_HTTP_URL = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?(?:\/.*)?$/;
 const CONTENT_RANGE = /^bytes (\d+)-(\d+)\/(\d+|\*)$/;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+/** Statuses that say "try again": request timeout, too early, too many requests and every server error. Anything else that is not 200 or 206 is permanent. */
+const isTransientStatus = (status: number): boolean => status === 408 || status === 425 || status === 429 || (status >= 500 && status <= 599);
 
 const ERROR_CODES: Record<DictationErrorCode, true> = {
   busy: true,
@@ -112,8 +143,14 @@ interface Job {
   readonly ctl: AbortController;
   phase: JobPhase;
   received: number;
+  /** The furthest offset this job has reached over all its tries (`received` can start over after a 200; this only grows). */
+  reach: number;
+  /** How many bytes of the partial file are there to protect: the file's size when it was opened, then the most any write reached. Drops to 0 when the file is emptied. */
+  disk: number;
   stopReason: StopReason | null;
   stalled: boolean;
+  /** The abort controller of the try in flight: a stall ends that try only, a cancel (`ctl`) ends the job. */
+  attempt: AbortController | null;
   alreadyReady: boolean;
   lastEmit: number;
   timer: ReturnType<typeof setTimeout> | null;
@@ -185,9 +222,14 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
   const fetchImpl = deps.fetchImpl ?? fetch;
   const freeBytes = deps.freeBytes ?? defaultFreeBytes;
   const now = deps.now ?? Date.now;
+  const windowBytes = Math.max(1, Math.floor(deps.windowBytes ?? DICTATION_DOWNLOAD_LIMITS.windowBytes));
+  const stallTimeoutMs = deps.stallTimeoutMs ?? DICTATION_DOWNLOAD_LIMITS.stallTimeoutMs;
+  const retryBaseMs = Math.max(0, deps.retryBaseMs ?? DICTATION_DOWNLOAD_LIMITS.retryBaseMs);
   const dictationDir = path.join(deps.dataDir, "dictation");
   const modelsDir = path.join(dictationDir, "models");
   const jobs = new Map<DictationModelId, Job>();
+  /** A removal that is still deleting, by model: a Download pressed meanwhile waits for it instead of writing a partial it is about to delete. */
+  const removals = new Map<DictationModelId, Promise<void>>();
   let closed = false;
 
   function lookup(id: unknown): DictationModel {
@@ -237,6 +279,8 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
   }
 
   function progress(job: Job, force: boolean): void {
+    // A job that was told to stop (cancel, remove, shutdown) says nothing more, even about a disk write that was already in flight.
+    if (job.stopReason) return;
     const t = now();
     if (!force && t - job.lastEmit < PROGRESS_MIN_INTERVAL_MS) return;
     job.lastEmit = t;
@@ -247,8 +291,9 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
     if (job.timer) clearTimeout(job.timer);
     job.timer = setTimeout(() => {
       job.stalled = true;
-      job.ctl.abort();
-    }, STALL_TIMEOUT_MS);
+      // The try in flight ends; the job does not, so a stall is retried like any transient failure.
+      (job.attempt ?? job.ctl).abort();
+    }, stallTimeoutMs);
   }
 
   function disarm(job: Job): void {
@@ -313,6 +358,7 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
       }
     }
     job.received = have;
+    job.disk = have;
     if (have < model.bytes) {
       let free: number | null = null;
       try {
@@ -334,8 +380,8 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
     return custom && url.protocol === "http:" && LOOPBACK_HTTP_URL.test(url.origin + "/");
   }
 
-  /** GET `url` with an optional Range, following at most MAX_REDIRECTS redirects by hand so each hop is checked. Only a Range header is sent: no cookies, no credentials. */
-  async function request(job: Job, first: string, offset: number, custom: boolean): Promise<Response> {
+  /** GET `url` with an optional Range (`first-last`, inclusive), following at most MAX_REDIRECTS redirects by hand so each hop is checked. Only a Range header is sent: no cookies, no credentials. */
+  async function request(job: Job, first: string, range: { first: number; last: number } | null, custom: boolean): Promise<Response> {
     let url = first;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       let parsed: URL;
@@ -346,14 +392,14 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
       }
       if (!allowedUrl(parsed, custom)) throw new DictationModelError("network");
       const headers: Record<string, string> = { "Accept-Encoding": "identity" };
-      if (offset > 0) headers.Range = `bytes=${offset}-`;
+      if (range) headers.Range = `bytes=${range.first}-${range.last}`;
       arm(job);
       const res = await fetchImpl(parsed.toString(), {
         method: "GET",
         headers,
         redirect: "manual",
         credentials: "omit",
-        signal: job.ctl.signal,
+        signal: job.attempt ? AbortSignal.any([job.ctl.signal, job.attempt.signal]) : job.ctl.signal,
       });
       if (!REDIRECT_STATUSES.has(res.status)) return res;
       const location = res.headers.get("location");
@@ -383,6 +429,8 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
       } else {
         job.received = fst.size;
       }
+      job.reach = job.received;
+      job.disk = job.received;
       return fh;
     } catch (e) {
       await fh.close().catch(() => undefined);
@@ -399,68 +447,182 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
     }
   }
 
-  async function restart(job: Job, fh: FileHandle): Promise<void> {
-    await fsStep(fh.truncate(0));
-    job.received = 0;
+  /** The Content-Length a response declares, or null when it declares none (or nonsense). */
+  function declaredLength(res: Response): number | null {
+    const h = res.headers.get("content-length");
+    if (h === null || h.trim() === "") return null;
+    const n = Number(h);
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
   }
 
-  /** Fetch the missing bytes into `fh`. Throws a `DictationModelError` for the model's own failures; anything else is a transport failure. */
-  async function download(job: Job, fh: FileHandle, url: string, custom: boolean): Promise<void> {
-    const model = job.model;
-    let restarted = false;
-    for (;;) {
-      const offset = job.received;
-      const res = await request(job, url, offset, custom);
-      arm(job);
-      let streamFrom = offset;
-      if (res.status === 416 || (res.status === 206 && !rangeStartsAt(res, offset, model.bytes))) {
-        // The partial can't be continued from here: start over once, without a Range.
-        void res.body?.cancel().catch(() => undefined);
-        if (restarted || offset === 0) throw new DictationModelError("network");
-        restarted = true;
-        await restart(job, fh);
-        continue;
-      }
-      if (res.status === 200) {
-        // The server ignored the Range (or there was none): it sends the whole file.
-        if (offset > 0) {
-          await restart(job, fh);
-          streamFrom = 0;
-        }
-      } else if (res.status !== 206) {
-        void res.body?.cancel().catch(() => undefined);
-        throw new DictationModelError("network");
-      }
-      const declaredHeader = res.headers.get("content-length");
-      if (declaredHeader !== null && Number.isFinite(Number(declaredHeader)) && streamFrom + Number(declaredHeader) > model.bytes) {
-        void res.body?.cancel().catch(() => undefined);
-        throw new DictationModelError("model-mismatch");
-      }
-      if (!res.body) throw new DictationModelError("network");
-      const reader = res.body.getReader();
-      try {
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          arm(job);
-          if (job.received + value.length > model.bytes) throw new DictationModelError("model-mismatch");
-          await writeAll(fh, value, job.received);
-          job.received += value.length;
-          progress(job, false);
-        }
-      } finally {
-        void reader.cancel().catch(() => undefined);
-      }
-      return;
+  /**
+   * An answer that is not this file. Nothing has been written or truncated yet when this is called, so the partial stays as it is:
+   * "the server said something odd" is no evidence that the bytes already on disk are wrong. The one exception is a download that has
+   * no bytes to protect and a file longer than the catalog's, which is the catalog's `model-mismatch` (the file at that address is not
+   * the model). Everything else is `network`, and the next press tries again from the same offset. "Bytes to protect" is what is in the
+   * file (`job.disk`), not what this try has received: a 200 that declares the exact length restarts `received` at 0 while the file
+   * still holds up to 400 MB.
+   */
+  function refuse(job: Job, res: Response, theirBytes: number | null): never {
+    void res.body?.cancel().catch(() => undefined);
+    throw new DictationModelError(job.disk === 0 && theirBytes !== null && theirBytes > job.model.bytes ? "model-mismatch" : "network");
+  }
+
+  /**
+   * Empty the partial after an answer that never said it was this file ended short, so nothing of it is ever resumed. `received` and
+   * `disk` are 0 before the truncate is awaited. A truncate that fails changes nothing that matters: every later window writes from
+   * byte 0 over whatever is left, and the leftovers are never longer than the model.
+   */
+  async function startOver(job: Job, fh: FileHandle): Promise<void> {
+    job.received = 0;
+    job.disk = 0;
+    try {
+      await fh.truncate(0);
+    } catch {
+      /* see above */
     }
   }
 
-  /** A 206 whose Content-Range starts where the partial ends, for the catalog's file (a different total means the file at that address is not this one). */
-  function rangeStartsAt(res: Response, offset: number, total: number): boolean {
-    const m = CONTENT_RANGE.exec(res.headers.get("content-range") ?? "");
-    if (!m) return false;
-    if (Number(m[1]) !== offset) return false;
-    return m[3] === "*" || Number(m[3]) === total;
+  /**
+   * One try at the window that starts at `job.received`. Resolves `"done"` when the window's bytes are in and `"retry"` when the
+   * answer was a transient failure (a 408/425/429/5xx, a stray 416, a 200 that declares no length while bytes are on disk, a body
+   * that ended early). Throws a `DictationModelError` for the model's own, permanent failures; any other throw comes from fetch or
+   * the body stream (a dropped, reset or stalled connection) and the caller treats it as transient. Every check of an answer
+   * happens before the first byte of it is written, and only one thing ever writes at an offset other than the end of the file: a
+   * 200 whose declared length is exactly the model's, which is written over the partial from byte 0 without truncating it first.
+   * No answer, however odd, is evidence that the bytes already on disk are wrong, so nothing truncates a partial that was there
+   * before the answer. The one truncate is of a file that held nothing: a 200 with no declared length is only accepted then, and
+   * if it ends short (`startOver`) its bytes are not resumable.
+   */
+  async function fetchWindow(job: Job, fh: FileHandle, url: string, custom: boolean): Promise<"done" | "retry"> {
+    const model = job.model;
+    const offset = job.received;
+    const want = Math.min(windowBytes, model.bytes - offset);
+    const res = await request(job, url, { first: offset, last: offset + want - 1 }, custom);
+    arm(job);
+    if (res.status === 416) {
+      // The offset is outside the file the server has. With bytes on disk that is a server (or cache) that is wrong, not the
+      // partial: keep it and ask again, with the same Range.
+      void res.body?.cancel().catch(() => undefined);
+      return "retry";
+    }
+    const declared = declaredLength(res);
+    /** How many bytes of this response are wanted, and what the server says it holds. */
+    let quota: number;
+    let expected: number;
+    /** A 200 that declared no length: nothing says its bytes are this file's. */
+    let unidentified = false;
+    if (res.status === 200) {
+      // The server ignored the Range: it sends the whole file, so what it declares must be the model's size. With bytes on disk a
+      // 200 that declares nothing could be a chunked error page written over them: only a declared, exact length is taken.
+      if (declared === null && job.disk > 0) {
+        void res.body?.cancel().catch(() => undefined);
+        return "retry";
+      }
+      if (declared !== null && declared !== model.bytes) refuse(job, res, declared);
+      job.received = 0;
+      unidentified = declared === null;
+      quota = model.bytes;
+      expected = model.bytes;
+    } else if (res.status === 206) {
+      const m = CONTENT_RANGE.exec(res.headers.get("content-range") ?? "");
+      if (!m || Number(m[1]) !== offset) refuse(job, res, null);
+      const last = Number(m[2]);
+      if (m[3] !== "*" && Number(m[3]) !== model.bytes) refuse(job, res, Number(m[3]));
+      if (last < offset || last >= model.bytes) refuse(job, res, last + 1);
+      if (declared !== null && declared !== last - Number(m[1]) + 1) refuse(job, res, null);
+      // A server may answer with a shorter or a longer range than asked: take what is wanted of it.
+      quota = Math.min(want, last - offset + 1);
+      expected = quota;
+    } else {
+      void res.body?.cancel().catch(() => undefined);
+      if (isTransientStatus(res.status)) return "retry";
+      throw new DictationModelError("network");
+    }
+    if (!res.body) throw new DictationModelError("network");
+    const reader = res.body.getReader();
+    let got = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        arm(job);
+        let chunk = value;
+        if (res.status === 200) {
+          if (job.received + chunk.length > model.bytes) throw new DictationModelError("model-mismatch");
+        } else if (got + chunk.length > quota) {
+          chunk = chunk.subarray(0, quota - got);
+        }
+        if (chunk.length > 0) {
+          await writeAll(fh, chunk, job.received);
+          job.received += chunk.length;
+          if (job.received > job.reach) job.reach = job.received;
+          if (job.received > job.disk) job.disk = job.received;
+          got += chunk.length;
+          progress(job, false);
+        }
+        if (res.status === 206 && got >= quota) break;
+      }
+    } finally {
+      void reader.cancel().catch(() => undefined);
+      // Whatever ended this body (its end, a drop, a stall, a cancel), bytes that never said they were this file are not kept short.
+      if (unidentified && job.received < model.bytes) await startOver(job, fh);
+    }
+    // The body ended before the bytes it promised: a dropped connection, retried from where it stopped.
+    return got < expected ? "retry" : "done";
+  }
+
+  /** Wait before a retry: doubling from `retryBaseMs` to a ceiling, jittered to 50-100 %. A cancel, remove or shutdown ends the wait at once. */
+  async function backoff(job: Job, failures: number): Promise<void> {
+    disarm(job);
+    const ceiling = Math.max(retryBaseMs, DICTATION_DOWNLOAD_LIMITS.retryMaxMs);
+    const ms = Math.min(ceiling, retryBaseMs * 2 ** (failures - 1)) * (0.5 + Math.random() / 2);
+    await new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        job.ctl.signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      if (job.ctl.signal.aborted) done();
+      else job.ctl.signal.addEventListener("abort", done, { once: true });
+    });
+  }
+
+  /**
+   * Fetch the missing bytes into `fh`, one `Range` window at a time, asking a window again when its try failed for a transient
+   * reason. At most `windowRetries` retries in a row; a try that brought in bytes past the furthest offset reached starts the count over. Spent retries end in
+   * `network` with the `.partial` kept, so the next press resumes. A cancel ends the loop (the caller sees `stopReason`).
+   */
+  async function download(job: Job, fh: FileHandle, url: string, custom: boolean): Promise<void> {
+    const model = job.model;
+    let failures = 0;
+    while (job.received < model.bytes) {
+      const reachBefore = job.reach;
+      job.attempt = new AbortController();
+      job.stalled = false;
+      let outcome: "done" | "retry";
+      try {
+        outcome = await fetchWindow(job, fh, url, custom);
+      } catch (e) {
+        // The model's own failures (and a cancel) end the download; a dropped, reset or stalled connection is a retry.
+        if (job.stopReason || e instanceof DictationModelError) throw e;
+        outcome = "retry";
+      } finally {
+        job.attempt = null;
+      }
+      if (job.stopReason) return;
+      if (outcome === "done") {
+        failures = 0;
+        continue;
+      }
+      // Only bytes past the furthest offset reached count as progress: a server that ignores Range and cuts every whole-file 200 at
+      // the same byte rewrites the same bytes on each try.
+      if (job.reach > reachBefore) failures = 0;
+      if (++failures > DICTATION_DOWNLOAD_LIMITS.windowRetries) throw new DictationModelError("network");
+      await backoff(job, failures);
+      if (job.stopReason) return;
+    }
   }
 
   function errorCodeOf(e: unknown): DictationErrorCode {
@@ -472,6 +634,9 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
   async function runDownload(job: Job, url: string, custom: boolean): Promise<void> {
     const model = job.model;
     let fh: FileHandle | null = null;
+    // The terminal answer (`failed` or `ready`) is announced in `finally`, after `finishJob` has taken the job out of the map: a
+    // listener that reads `status()` or presses Download again from inside the event must see a finished job, not a running one.
+    let outcome: { phase: "failed" | "ready"; receivedBytes: number; error?: DictationErrorCode } | null = null;
     try {
       if (job.received < model.bytes) {
         fh = await openPartial(job);
@@ -485,6 +650,9 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
         fh = null;
       }
       if (job.stopReason) return;
+      // The folder can be a symlink by now (swapped during the download, which wrote through the descriptor it had open): the size
+      // of whatever sits at that name behind the link is no business of this job, and the answer is `internal`, not a retry.
+      if (!foldersArePlain()) throw new DictationModelError("internal");
       const st = await fsStep(lstatOrNull(partialPath(model)));
       if (!st || !st.isFile() || st.size !== model.bytes) {
         // The stream ended early: a dropped connection that resumes next time.
@@ -504,7 +672,7 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
         if (job.stopReason) return;
         const code = codeOfVerifyError(e);
         if (code === "model-mismatch" && foldersArePlain()) await fsp.rm(partialPath(model), { force: true, recursive: true }).catch(() => undefined);
-        send(model, "failed", job.received, code);
+        outcome = { phase: "failed", receivedBytes: job.received, error: code };
         return;
       }
       if (job.stopReason) return;
@@ -516,10 +684,10 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
         if (!foldersArePlain()) throw new DictationModelError("internal");
         await fsStep(fsp.rename(partialPath(model), finalPath(model)));
       } catch (e) {
-        send(model, "failed", job.received, errorCodeOf(e));
+        outcome = { phase: "failed", receivedBytes: job.received, error: errorCodeOf(e) };
         return;
       }
-      send(model, "ready", model.bytes);
+      outcome = { phase: "ready", receivedBytes: model.bytes };
     } catch (e) {
       if (job.stopReason) return;
       const code = job.stalled ? "network" : errorCodeOf(e);
@@ -529,11 +697,13 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
         fh = null;
         if (foldersArePlain()) await fsp.rm(partialPath(model), { force: true, recursive: true }).catch(() => undefined);
         job.received = 0;
+        job.disk = 0;
       }
-      send(model, "failed", job.received, code);
+      outcome = { phase: "failed", receivedBytes: job.received, error: code };
     } finally {
       if (fh) await fh.close().catch(() => undefined);
       finishJob(job);
+      if (outcome && !job.stopReason) send(model, outcome.phase, outcome.receivedBytes, outcome.error);
     }
   }
 
@@ -568,8 +738,11 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
       ctl: new AbortController(),
       phase: "downloading",
       received: 0,
+      reach: 0,
+      disk: 0,
       stopReason: null,
       stalled: false,
+      attempt: null,
       alreadyReady: false,
       lastEmit: Number.NEGATIVE_INFINITY,
       timer: null,
@@ -607,8 +780,17 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
     async start(id) {
       const model = lookup(id);
       if (closed) throw new DictationModelError("internal");
-      // The claim is taken before the first await, so two presses make one download.
-      for (let existing = jobs.get(model.id); existing; existing = jobs.get(model.id)) {
+      // The claim is taken before the first await, so two presses make one download. A removal in progress is waited out first (it
+      // holds the claim while it deletes), and the checks start over afterwards: another press may have come in meanwhile.
+      for (;;) {
+        const removing = removals.get(model.id);
+        if (removing) {
+          await removing.catch(() => undefined);
+          if (closed) throw new DictationModelError("internal");
+          continue;
+        }
+        const existing = jobs.get(model.id);
+        if (!existing) break;
         if (!existing.stopReason) {
           await existing.preflight;
           return;
@@ -651,13 +833,25 @@ export function createDictationModels(deps: DictationModelsDeps): DictationModel
 
     async remove(id) {
       const model = lookup(id);
-      const job = jobs.get(model.id);
-      if (job) await stopJob(job, "remove");
-      if (foldersArePlain()) {
-        await fsStep(fsp.rm(finalPath(model), { force: true, recursive: true }));
-        await fsStep(fsp.rm(partialPath(model), { force: true, recursive: true }));
+      // The claim is taken before the first await, behind any removal already running, and held until the files are gone and
+      // `removed` is announced: a `start` waits for it, so no download writes a partial that this is about to delete.
+      const earlier = removals.get(model.id);
+      const run = (async (): Promise<void> => {
+        await earlier?.catch(() => undefined);
+        const job = jobs.get(model.id);
+        if (job) await stopJob(job, "remove");
+        if (foldersArePlain()) {
+          await fsStep(fsp.rm(finalPath(model), { force: true, recursive: true }));
+          await fsStep(fsp.rm(partialPath(model), { force: true, recursive: true }));
+        }
+        send(model, "removed", 0);
+      })();
+      removals.set(model.id, run);
+      try {
+        await run;
+      } finally {
+        if (removals.get(model.id) === run) removals.delete(model.id);
       }
-      send(model, "removed", 0);
     },
 
     async discardCorrupt(id) {

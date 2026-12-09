@@ -1,5 +1,6 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import { useIsDictationSessionTarget } from "../../lib/dictation/store.ts";
 import {
   DictationMic,
   resolveDictate,
@@ -22,6 +23,14 @@ export interface TextareaProps extends React.TextareaHTMLAttributes<HTMLTextArea
    * ref are lost). A screen that dictates only some of the time passes `null`
    * for "no mic": the wrapper stays, the mic and `data-dictation-kind` go, and
    * the field element keeps its identity.
+   *
+   * The mic follows the field's own session, not only the field's state: while a
+   * recording, transcription or retry targets this textarea the mic (and its
+   * pill) stays mounted even if the field is disabled or read-only (a send in
+   * flight), so the user can still see and stop the microphone. The room for it
+   * (`pr-10`) never depends on `disabled`, so the box does not re-wrap on a send.
+   * `data-dictation-task` names the task a run panel composer shows, so a late
+   * transcript never lands in a box that has moved on to another task.
    */
   dictate?: DictateProp | null;
   /** Outer layout classes (`flex-1`, `h-full`, `col-span-2`, ...) for the wrapper `div` a `dictate` field gets. Ignored without `dictate`. */
@@ -47,15 +56,18 @@ const DictatedTextarea = React.forwardRef<HTMLTextAreaElement, TextareaProps & {
     const options = resolveDictate(dictate);
     const available = useDictationAvailable();
     const { elRef, setRef } = useDictationField<HTMLTextAreaElement>(ref, options);
-    const showMic = options !== null && available && !props.disabled && !props.readOnly;
+    const sessionMine = useIsDictationSessionTarget(elRef);
+    const dictatable = options !== null && available;
+    const showMic = dictatable && ((!props.disabled && !props.readOnly) || sessionMine);
     const resizable = !/(^|\s)resize-none(\s|$)/.test(className ?? "");
     return (
       <div className={cn("relative", wrapperClassName)}>
         <textarea
           ref={setRef}
-          className={cn(BASE, className, showMic && "pr-10")}
+          className={cn(BASE, className, dictatable && "pr-10")}
           {...props}
-          data-dictation-kind={options !== null && available ? options.kind : undefined}
+          data-dictation-kind={dictatable ? options.kind : undefined}
+          data-dictation-task={dictatable ? options.taskId : undefined}
         />
         {showMic ? (
           <DictationMic fieldRef={elRef} options={options} placement={resizable ? "textarea-resizable" : "textarea"} />

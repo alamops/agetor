@@ -6,11 +6,27 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { render } from "ink-testing-library";
 import { Text } from "ink";
-import { DICTATION_LIMITS } from "../../../shared/dictation.ts";
+// @ts-expect-error react-reconciler ships no types here (@types/react-reconciler is not installed)
+import createReconciler from "react-reconciler";
+// @ts-expect-error see above
+import { DefaultEventPriority, NoEventPriority } from "react-reconciler/constants.js";
+import { DICTATION_LIMITS, type DictationStatus } from "../../../shared/dictation.ts";
+import { setCaptureFactory } from "../../lib/dictation/capture.ts";
+import {
+  __resetControllerForTests,
+  __setControllerDepsForTests,
+  getDictationPhase,
+  registerTaskSink,
+  startDictation,
+} from "../../lib/dictation/controller.ts";
+import { FakeField, dictateAndStop, setupHarness, teardownHarness } from "../../dictation-harness.ts";
 import {
   __resetDictationStoreForTests,
+  __setDictationApiForTests,
+  refreshStatus,
   setLevel,
   setRecordingState,
+  type DictationApi,
 } from "../../lib/dictation/store.ts";
 import {
   DictationMic,
@@ -134,6 +150,28 @@ describe("the mic, by state", () => {
     expect(html).toContain('data-phase="starting"');
     expect(html).toContain('data-testid="dictation-recording"');
     expect(html).not.toContain("dictation-timer");
+  });
+
+  // R5-M1: the Escape listener looks for any popover that is NOT the pill, so the pill must name its own marker, and only while it carries it.
+  test("R5-M1: `data-dictation-pill` is on the pill exactly while it carries the popover marker", () => {
+    const states = [
+      { phase: "idle" },
+      { phase: "starting", kind: "prose", targetEl: el },
+      { phase: "recording", kind: "prose", targetEl: el, seconds: 3 },
+      { phase: "transcribing", kind: "prose", targetEl: el },
+    ] as const;
+    const seen: Array<[string, boolean, boolean]> = [];
+    for (const state of states) {
+      setRecordingState({ ...state });
+      const html = mic();
+      seen.push([state.phase, html.includes("data-dictation-pill"), html.includes('data-popover-open=""')]);
+    }
+    expect(seen).toEqual([
+      ["idle", false, false],
+      ["starting", true, true],
+      ["recording", true, true],
+      ["transcribing", true, true],
+    ]);
   });
 
   test("recording on this field: Stop dictation, the marker, a level meter and the elapsed time as a timer", () => {
@@ -284,5 +322,366 @@ describe("the field registry behind Cmd+D", () => {
     out2.setRef!(el);
     expect(objectRef.current).toBe(el);
     app2.unmount();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The pointer handlers, driven through the component
+// ---------------------------------------------------------------------------
+//
+// `bun test` has no DOM, so the real component is mounted in a bare react-reconciler host that only records
+// each element's type, props and children. A handler is then called with a fake pointer event, exactly the
+// way React calls the prop. The controller, the store and the capture seam are the real ones.
+
+interface HostNode {
+  type: string;
+  props: Record<string, unknown>;
+  children: Array<HostNode | { text: string }>;
+}
+
+let hostPriority: unknown = NoEventPriority;
+const hostConfig = {
+  supportsMutation: true,
+  supportsPersistence: false,
+  supportsHydration: false,
+  isPrimaryRenderer: true,
+  noTimeout: -1,
+  scheduleTimeout: setTimeout,
+  cancelTimeout: clearTimeout,
+  getRootHostContext: () => ({}),
+  getChildHostContext: (ctx: unknown) => ctx,
+  prepareForCommit: () => null,
+  resetAfterCommit() {},
+  preparePortalMount() {},
+  clearContainer() {},
+  shouldSetTextContent: () => false,
+  createInstance: (type: string, props: Record<string, unknown>): HostNode => ({ type, props, children: [] }),
+  createTextInstance: (text: string) => ({ text }),
+  finalizeInitialChildren: () => false,
+  appendInitialChild: (p: HostNode, c: HostNode) => void p.children.push(c),
+  appendChild: (p: HostNode, c: HostNode) => void p.children.push(c),
+  appendChildToContainer: (p: HostNode, c: HostNode) => void p.children.push(c),
+  insertBefore: (p: HostNode, c: HostNode, before: HostNode) => void p.children.splice(p.children.indexOf(before), 0, c),
+  insertInContainerBefore: (p: HostNode, c: HostNode, before: HostNode) => void p.children.splice(p.children.indexOf(before), 0, c),
+  removeChild: (p: HostNode, c: HostNode) => void p.children.splice(p.children.indexOf(c), 1),
+  removeChildFromContainer: (p: HostNode, c: HostNode) => void p.children.splice(p.children.indexOf(c), 1),
+  commitUpdate: (node: HostNode, _type: string, _old: unknown, props: Record<string, unknown>) => void (node.props = props),
+  commitTextUpdate: (node: { text: string }, _old: string, text: string) => void (node.text = text),
+  getPublicInstance: (i: unknown) => i,
+  setCurrentUpdatePriority: (p: unknown) => void (hostPriority = p),
+  getCurrentUpdatePriority: () => hostPriority,
+  resolveUpdatePriority: () => (hostPriority !== NoEventPriority ? hostPriority : DefaultEventPriority),
+  maySuspendCommit: () => false,
+  shouldAttemptEagerTransition: () => false,
+  trackSchedulerEvent() {},
+  resolveEventType: () => null,
+  resolveEventTimeStamp: () => -1.1,
+  requestPostPaintCallback() {},
+  detachDeletedInstance() {},
+  beforeActiveInstanceBlur() {},
+  afterActiveInstanceBlur() {},
+  prepareScopeUpdate() {},
+  getInstanceFromNode: () => null,
+  getInstanceFromScope: () => null,
+  NotPendingTransition: null,
+  resetFormInstance() {},
+};
+const hostReconciler = createReconciler(hostConfig);
+
+interface Mounted {
+  root: HostNode;
+  unmount(): void;
+}
+function mountHost(element: React.ReactElement): Mounted {
+  const root: HostNode = { type: "root", props: {}, children: [] };
+  const container = hostReconciler.createContainer(root, 1, null, false, null, "t", () => {}, () => {}, () => {}, () => {}, null);
+  hostReconciler.updateContainerSync(element, container, null, null);
+  hostReconciler.flushSyncWork();
+  return {
+    root,
+    unmount() {
+      hostReconciler.updateContainerSync(null, container, null, null);
+      hostReconciler.flushSyncWork();
+    },
+  };
+}
+function findHost(node: HostNode, testId: string): HostNode | null {
+  if (node.props["data-testid"] === testId) return node;
+  for (const c of node.children) {
+    if ("type" in c) {
+      const hit = findHost(c, testId);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+/** Let the reconciler's scheduled work (state updates made by a handler) run. */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 4; i++) await new Promise<void>((r) => setImmediate(r));
+  hostReconciler.flushSyncWork();
+};
+
+const READY_STATUS: DictationStatus = {
+  helper: "ok",
+  settings: { enabled: true, model: "turbo", language: "auto", words: [] },
+  models: [
+    { id: "turbo", state: "ready", receivedBytes: 0 },
+    { id: "small", state: "absent", receivedBytes: 0 },
+  ],
+};
+
+describe("the pointer handlers", () => {
+  let now = 1000;
+  let timers: Map<number, () => void>;
+  let nextTimer = 1;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  let mounted: Mounted;
+  let button: HostNode;
+  let field: HTMLTextAreaElement;
+  /** What `setPointerCapture` did on the current button; `hasPointerCapture` answers from it. */
+  let captured: boolean;
+  /** Whether the platform really captures: `false` models a pointer whose capture was lost or refused. */
+  let captureWorks: boolean;
+
+  const fire = async (name: string, over: Record<string, unknown> = {}): Promise<void> => {
+    const handler = button.props[name] as ((e: unknown) => void) | undefined;
+    expect(typeof handler, `the mic has no ${name} handler`).toBe("function");
+    handler!({
+      pointerType: "mouse",
+      button: 0,
+      pointerId: 7,
+      timeStamp: now,
+      preventDefault() {},
+      currentTarget: {
+        setPointerCapture() { captured = captureWorks; },
+        hasPointerCapture: () => captured,
+      },
+      ...over,
+    });
+    await settle();
+    // The tree may have re-rendered into a fresh button element.
+    button = findHost(mounted.root, "dictation-mic")!;
+  };
+  /** The timers the component armed through the global `setTimeout`, run now (a test fires them when it decides 250 ms passed). */
+  const runTimers = (): void => {
+    const due = [...timers.values()];
+    timers.clear();
+    for (const fn of due) fn();
+  };
+
+  beforeEach(async () => {
+    now = 1000;
+    timers = new Map();
+    captured = false;
+    captureWorks = true;
+    __resetControllerForTests();
+    __resetDictationStoreForTests();
+    // The controller's own timers never fire (the tick is not needed); its clock is the test's.
+    __setControllerDepsForTests({ now: () => now, setTimeout: () => 0, clearTimeout: () => undefined, randomId: () => "req" });
+    // A capture that never opens keeps a session in "starting" for as long as the test looks at it.
+    setCaptureFactory(() => new Promise(() => {}));
+    __setDictationApiForTests({
+      getDictation: async () => READY_STATUS,
+      warmDictation: async () => undefined,
+    } as unknown as DictationApi);
+    await refreshStatus();
+    globalThis.setTimeout = ((fn: () => void) => {
+      const id = nextTimer++;
+      timers.set(id, fn);
+      return id;
+    }) as unknown as typeof setTimeout;
+    globalThis.clearTimeout = ((id: number) => void timers.delete(id)) as unknown as typeof clearTimeout;
+    field = {} as HTMLTextAreaElement;
+    mounted = mountHost(<DictationMic fieldRef={{ current: field }} options={{ kind: "prose" }} placement="textarea" />);
+    button = findHost(mounted.root, "dictation-mic")!;
+    expect(button).not.toBeNull();
+  });
+  afterEach(() => {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+    mounted.unmount();
+    setCaptureFactory(null);
+    __setDictationApiForTests(null);
+    __resetControllerForTests();
+    __resetDictationStoreForTests();
+  });
+
+  /** A session the chord started: the user holds Cmd+D (past the hold line), the pointer then crosses the mic. */
+  const startByKeys = (): void => {
+    startDictation({ el: field, kind: "prose" }, "keys");
+    expect(getDictationPhase()).toBe("starting");
+    now += DICTATION_LIMITS.holdMs + 100;
+  };
+
+  test("R-M3: a session the chord started is not released by the pointer crossing, leaving or lifting on the mic", async () => {
+    for (const name of ["onPointerLeave", "onPointerUp", "onPointerCancel", "onLostPointerCapture"]) {
+      __resetControllerForTests();
+      __setControllerDepsForTests({ now: () => now, setTimeout: () => 0, clearTimeout: () => undefined, randomId: () => "req" });
+      startByKeys();
+      await fire(name);
+      expect(getDictationPhase(), `${name} released a press this button never saw`).toBe("starting");
+    }
+  });
+
+  test("R-M3 sibling: a right click's pointerup on the mic is not a release either", async () => {
+    startByKeys();
+    await fire("onPointerDown", { button: 2 });
+    await fire("onPointerUp", { button: 2 });
+    expect(getDictationPhase()).toBe("starting");
+  });
+
+  test("R-M3: a press of the mic's own is released by its pointerup, past the hold line", async () => {
+    await fire("onPointerDown");
+    expect(getDictationPhase()).toBe("starting");
+    now += DICTATION_LIMITS.holdMs + 100;
+    await fire("onPointerUp");
+    expect(getDictationPhase()).toBe("idle");
+  });
+
+  test("R-M3: a press of the mic's own whose capture was lost is released when the pointer leaves", async () => {
+    captureWorks = false;
+    await fire("onPointerDown");
+    now += DICTATION_LIMITS.holdMs + 100;
+    await fire("onPointerLeave");
+    expect(getDictationPhase()).toBe("idle");
+  });
+
+  test("a captured pointer leaving the button is not a release; the pointerup is", async () => {
+    await fire("onPointerDown");
+    now += DICTATION_LIMITS.holdMs + 100;
+    await fire("onPointerLeave");
+    expect(getDictationPhase()).toBe("starting");
+    await fire("onPointerUp");
+    expect(getDictationPhase()).toBe("idle");
+  });
+
+  test("R-M3: after its own release the button no longer reacts to a later chord session's pointer events", async () => {
+    await fire("onPointerDown");
+    now += DICTATION_LIMITS.holdMs + 100;
+    await fire("onPointerUp");
+    expect(getDictationPhase()).toBe("idle");
+    startByKeys();
+    await fire("onPointerLeave");
+    await fire("onLostPointerCapture");
+    expect(getDictationPhase()).toBe("starting");
+  });
+
+  test("R-S8: a quick return to the button is not undone by the first click's 250 ms timer", async () => {
+    // Click one: down, up, click. The recording is up and listening.
+    await fire("onPointerDown");
+    await fire("onPointerUp");
+    await fire("onClick");
+    expect(getDictationPhase()).toBe("starting");
+    // Click two comes back before 250 ms are over: the second press stops it, and the first timer fires while the pointer is down.
+    await fire("onPointerDown");
+    expect(getDictationPhase()).toBe("idle");
+    runTimers();
+    await fire("onPointerUp");
+    await fire("onClick");
+    // One click, one action: nothing started again.
+    expect(getDictationPhase()).toBe("idle");
+  });
+
+  test("R-S7: the press and the release carry the events' own times, so a stalled main thread cannot turn a tap into a hold", async () => {
+    await fire("onPointerDown", { timeStamp: 5000 });
+    expect(getDictationPhase()).toBe("starting");
+    // The page froze for two seconds between the two events; the events themselves were 90 ms apart.
+    now += 2000;
+    await fire("onPointerUp", { timeStamp: 5090 });
+    expect(getDictationPhase()).toBe("starting");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// R2-M3: the run panel's composer is one element for every task
+// ---------------------------------------------------------------------------
+
+describe("R2-M3 a composer that shows another task shows no pill and no Escape marker for this session", () => {
+  const el = {} as HTMLTextAreaElement;
+  const ref = { current: el } as React.RefObject<HTMLTextAreaElement | null>;
+  const composerOf = (taskId: string) =>
+    h(<DictationMic fieldRef={ref} options={{ kind: "prose", taskId }} placement="textarea" />);
+
+  test("a transcription for task t1, the composer now shows t2: the mic is the plain, disabled one", () => {
+    setRecordingState({ phase: "transcribing", kind: "prose", targetEl: el, taskId: "t1" });
+    const html = composerOf("t2");
+    expect(html).not.toContain("data-popover-open");
+    expect(html).not.toContain("data-popover-keys");
+    expect(html).not.toContain("dictation-recording");
+    expect(html).not.toContain("Transcribing…");
+    expect(html).not.toContain("Escape cancels");
+    expect(buttonDisabled(html)).toBe(true);
+    expect(html).toContain('title="Dictation is already running in another field"');
+  });
+
+  test("positive control: the composer shows t1, the session's task: the pill and the marker are there", () => {
+    setRecordingState({ phase: "transcribing", kind: "prose", targetEl: el, taskId: "t1" });
+    const html = composerOf("t1");
+    expect(html).toContain('data-popover-open=""');
+    expect(html).toContain('title="Transcribing (Escape cancels)"');
+    expect(html).toContain("Transcribing…");
+  });
+
+  test("R3-S2: the store says the transcription is out of view: no Escape marker and no 'Escape cancels', whatever the mic rendered before", () => {
+    setRecordingState({ phase: "transcribing", kind: "prose", targetEl: el, taskId: "t1" });
+    expect(composerOf("t1")).toContain('data-popover-open=""');
+    setRecordingState({ outOfView: true });
+    const html = composerOf("t1");
+    expect(html).not.toContain("data-popover-open");
+    expect(html).not.toContain("Escape cancels");
+    expect(html).toContain("dictation-recording"); // the pill is still this session's
+    setRecordingState({ outOfView: false });
+    expect(composerOf("t1")).toContain('data-popover-open=""');
+  });
+
+  describe("with a real session (the controller decides whether Escape cancels)", () => {
+    afterEach(() => teardownHarness());
+
+    async function transcribingFor(taskId: string) {
+      const hn = setupHarness();
+      const field = new FakeField("");
+      field.dataset.dictationTask = taskId;
+      field.focus();
+      const off = registerTaskSink(taskId, { append: () => undefined, adopt: () => undefined });
+      await dictateAndStop(hn, field, { taskId });
+      const fieldRef = { current: field as unknown as HTMLTextAreaElement } as React.RefObject<HTMLTextAreaElement | null>;
+      const mic = (shown: string) => h(<DictationMic fieldRef={fieldRef} options={{ kind: "prose", taskId: shown }} placement="textarea" />);
+      return { hn, field, off, mic };
+    }
+
+    test("the marker and the 'Escape cancels' text exist only while Escape does cancel", async () => {
+      const t = await transcribingFor("t1");
+      let html = t.mic("t1");
+      expect(html).toContain('data-popover-open=""');
+      expect(html).toContain("Escape cancels");
+
+      t.off(); // the run panel stopped showing the task, but the element stays (a model of a panel that kept its composer)
+      await t.hn.clock.advance(300); // the watch detaches the transcription: its text is on its way to a draft
+      html = t.mic("t1");
+      expect(html).toContain("dictation-recording"); // the pill is still this session's
+      expect(html).not.toContain("data-popover-open"); // but Escape no longer takes it, so it must not claim the key
+      expect(html).not.toContain("Escape cancels");
+
+      registerTaskSink("t1", { append: () => undefined, adopt: () => undefined }); // the user returned to the task
+      // The controller notices on its next tick (R3-S2: `outOfView` is store state now, so the marker comes back with it).
+      await t.hn.clock.advance(300);
+      html = t.mic("t1");
+      expect(html).toContain('data-popover-open=""');
+      expect(html).toContain("Escape cancels");
+    });
+
+    test("the composer switched to t2: no pill, no marker; back to t1: both are back", async () => {
+      const t = await transcribingFor("t1");
+      t.field.dataset.dictationTask = "t2";
+      let html = t.mic("t2");
+      expect(html).not.toContain("data-popover-open");
+      expect(html).not.toContain("dictation-recording");
+      expect(buttonDisabled(html)).toBe(true);
+      t.field.dataset.dictationTask = "t1";
+      html = t.mic("t1");
+      expect(html).toContain('data-popover-open=""');
+      expect(html).toContain("dictation-recording");
+    });
   });
 });

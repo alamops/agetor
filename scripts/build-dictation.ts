@@ -89,6 +89,16 @@ export function isReleaseBuild(env: Record<string, string | undefined>): boolean
 
 export const MISSING_CMAKE_RELEASE_MESSAGE = "cmake is required for a release build and was not found. Install it with `brew install cmake` (or point AGETOR_CMAKE_BIN at one).";
 
+/**
+ * One compile flag as CMAKE_C_FLAGS / CMAKE_CXX_FLAGS must hold it. Those variables are a single string that the generated build
+ * files hand to the shell, so a flag with a space in it (a checkout under `~/My Projects`) splits into two words unless it is quoted.
+ * A flag made only of safe characters is left exactly as it is.
+ */
+export function quoteCompileFlag(flag: string): string {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(flag)) return flag;
+  return `"${flag.replace(/[\\"$`]/g, "\\$&")}"`;
+}
+
 /** Every `-ffile-prefix-map` so no build path reaches the binary through __FILE__ (ggml's assertions use it). */
 export function prefixMapFlags(roots: string[]): string[] {
   const out: string[] = [];
@@ -96,14 +106,16 @@ export function prefixMapFlags(roots: string[]): string[] {
   for (const root of roots) {
     if (!root || seen.has(root)) continue;
     seen.add(root);
-    out.push(`-ffile-prefix-map=${root}=.`);
+    out.push(quoteCompileFlag(`-ffile-prefix-map=${root}=.`));
   }
   return out;
 }
 
 /** The cmake configure arguments. Static, arm64, Metal embedded, no OpenMP or BLAS from outside the system, no examples. */
-export function cmakeConfigureArgs(o: { sourceDir: string; whisperDir: string; buildDir: string; prefixRoots: string[] }): string[] {
+export function cmakeConfigureArgs(o: { sourceDir: string; whisperDir: string; buildDir: string; prefixRoots: string[]; release?: boolean }): string[] {
   const maps = prefixMapFlags(o.prefixRoots).join(" ");
+  // A release helper is compiled with AGETOR_RELEASE_BUILD, which removes the inference-failure test seam from main.cpp altogether.
+  const cxx = o.release ? `${maps} -DAGETOR_RELEASE_BUILD=1` : maps;
   return [
     "-S", o.sourceDir,
     "-B", o.buildDir,
@@ -130,12 +142,78 @@ export function cmakeConfigureArgs(o: { sourceDir: string; whisperDir: string; b
     "-DWHISPER_SDL2=OFF",
     "-DWHISPER_COREML=OFF",
     `-DCMAKE_C_FLAGS=${maps}`,
-    `-DCMAKE_CXX_FLAGS=${maps}`,
+    `-DCMAKE_CXX_FLAGS=${cxx}`,
   ];
+}
+
+/**
+ * What a cmake cache records about where it was made: CMAKE_HOME_DIRECTORY (the source dir) and CMAKE_CACHEFILE_DIR (the build
+ * dir). cmake refuses to configure over a cache whose two differ from the ones it is given ("does not match the source ... used to
+ * generate cache"), which is what a checkout that was moved or copied leaves behind. Absent or unreadable: the cache is not trusted.
+ * `canon` maps both sides to one spelling (the caller passes realpath, so /var and /private/var are the same place).
+ */
+export function cmakeCacheIsStale(cacheText: string, expected: { sourceDir: string; buildDir: string }, canon: (p: string) => string = (p) => p): boolean {
+  const value = (key: string): string | null => {
+    const m = new RegExp(`^${key}:[A-Z]+=(.*)$`, "m").exec(cacheText);
+    return m ? (m[1] as string).trim() : null;
+  };
+  const home = value("CMAKE_HOME_DIRECTORY");
+  const dir = value("CMAKE_CACHEFILE_DIR");
+  if (home === null || dir === null) return true;
+  return canon(home) !== canon(expected.sourceDir) || canon(dir) !== canon(expected.buildDir);
+}
+
+/**
+ * Removes the cmake build tree when its cache was written for another checkout, and says whether it did. No cache: nothing to
+ * remove. The tree is the one under the build cache dir, never the whisper.cpp checkout beside it.
+ */
+export async function dropStaleCmakeCache(buildDir: string, sourceDir: string): Promise<boolean> {
+  const cacheFile = path.join(buildDir, "CMakeCache.txt");
+  if (!existsSync(cacheFile)) return false;
+  let text = "";
+  try {
+    text = await readFile(cacheFile, "utf8");
+  } catch {
+    // unreadable: cmakeCacheIsStale treats the empty text as an untrusted cache
+  }
+  // Real paths on both sides. The cached ones may name a place that no longer exists; realpathOrSelf then keeps them as written.
+  const paths = [sourceDir, buildDir];
+  for (const key of ["CMAKE_HOME_DIRECTORY", "CMAKE_CACHEFILE_DIR"]) {
+    const m = new RegExp(`^${key}:[A-Z]+=(.*)$`, "m").exec(text);
+    if (m) paths.push((m[1] as string).trim());
+  }
+  const real = new Map<string, string>();
+  for (const p of paths) real.set(p, await realpathOrSelf(p));
+  if (!cmakeCacheIsStale(text, { sourceDir, buildDir }, (p) => real.get(p) ?? p)) return false;
+  await rm(buildDir, { recursive: true, force: true });
+  return true;
 }
 
 export function sha256Hex(data: Uint8Array | string): string {
   return createHash("sha256").update(data).digest("hex");
+}
+
+/**
+ * The configure arguments as the stamp sees them: everything that shapes the binary, and nothing that only says where the checkout is,
+ * so the same sources built in two places have the same stamp. It drops the source and build dirs (`-S`, `-B` and their values) and the
+ * `-ffile-prefix-map` compile flags (their values are paths), and every `-DNAME=/abs/path`. It
+ * never drops a whole argument for holding a `/`: `-DCMAKE_CXX_FLAGS` carries the prefix maps and the release define in one string, and
+ * the define must reach the stamp, or a release build reuses a dev helper that still holds the test seam.
+ */
+export function stampConfigArgs(configArgs: string[]): string[] {
+  const prefixMap = /"-ffile-prefix-map=(?:[^"\\]|\\.)*"|-ffile-prefix-map=\S+/g;
+  const out: string[] = [];
+  for (const a of configArgs) {
+    if (a === "-S" || a === "-B" || a.startsWith("-S") || a.startsWith("-B") || a.startsWith("/")) continue;
+    const m = /^(-D[^=]+)=([\s\S]*)$/.exec(a);
+    if (!m) {
+      out.push(a);
+      continue;
+    }
+    const value = (m[2] as string).replace(prefixMap, " ").replace(/\s+/g, " ").trim();
+    if (!value.startsWith("/")) out.push(`${m[1]}=${value}`);
+  }
+  return out;
 }
 
 /**
@@ -149,7 +227,7 @@ export function buildStamp(o: { identity: string; sources: { name: string; data:
     h.update(typeof s.data === "string" ? s.data : Buffer.from(s.data));
     h.update("\0");
   }
-  h.update(JSON.stringify(o.configArgs.filter((a) => !a.startsWith("-S") && !a.startsWith("-B") && !a.includes("/"))));
+  h.update(JSON.stringify(stampConfigArgs(o.configArgs)));
   return [`identity=${o.identity}`, `whisper=${WHISPER_CPP_COMMIT}`, `vad=${VAD_SHA256}`, `inputs=${h.digest("hex")}`].join("\n") + "\n";
 }
 
@@ -282,12 +360,12 @@ async function main() {
   const buildDir = path.join(cacheDir, "build");
   const roots = [REPO_ROOT, cacheDir, outDir];
   for (const r of [...roots]) roots.push(await realpathOrSelf(r));
-  const configArgs = cmakeConfigureArgs({ sourceDir: SRC_DIR, whisperDir, buildDir, prefixRoots: roots });
+  const configArgs = cmakeConfigureArgs({ sourceDir: SRC_DIR, whisperDir, buildDir, prefixRoots: roots, release: isReleaseBuild(process.env) });
 
   const devId = process.env.ELECTROBUN_DEVELOPER_ID;
   const identity = devId || "adhoc";
   const sources = await Promise.all(sourceFiles.map(async (f) => ({ name: path.basename(f), data: await readFile(f) })));
-  const sourceStamp = [{ name: "script", data: await readFile(new URL(import.meta.url).pathname) }, ...sources];
+  const sourceStamp = [{ name: "script", data: await readFile(import.meta.path) }, ...sources];
   const stamp = buildStamp({ identity, sources: sourceStamp, configArgs });
 
   // Idempotency, checked before anything that needs cmake or the cache: nothing to do when every output exists, the stamp
@@ -309,7 +387,7 @@ async function main() {
   if ("missing" in cmake) {
     if (isReleaseBuild(process.env)) fail(`${cmake.missing}. ${MISSING_CMAKE_RELEASE_MESSAGE}`);
     await mkdir(outDir, { recursive: true });
-    console.warn(`${TAG} WARNING: ${cmake.missing}. Dictation will say it is not in this build. Install cmake (\`brew install cmake\`) and rerun \`bun run vendor:dictation\` to build the helper.`);
+    console.warn(`${TAG} WARNING: ${cmake.missing}. The helper is not rebuilt: a helper already in vendor/dictation keeps working, and with none Dictation says it is not in this build. Install cmake (\`brew install cmake\`) and rerun \`bun run vendor:dictation\` to build the helper.`);
     return;
   }
 
@@ -324,6 +402,9 @@ async function main() {
   if (vadBytes.byteLength !== VAD_BYTES || sha256Hex(vadBytes) !== VAD_SHA256) {
     fail(`${VAD_SOURCE_PATH} does not match the pinned Silero VAD v6.2.0 (${VAD_BYTES} bytes, sha256 ${VAD_SHA256})`);
   }
+
+  // A cmake cache written for another checkout (the repo was moved or copied) makes configure fail, so it goes first.
+  if (await dropStaleCmakeCache(buildDir, SRC_DIR)) console.log(`${TAG} the cmake cache belongs to another checkout — starting a fresh build tree`);
 
   console.log(`${TAG} configuring (cmake ${cmake.bin})`);
   await runLogged([cmake.bin, ...configArgs]);

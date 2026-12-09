@@ -1,3 +1,4 @@
+import { isImeKey } from "@/lib/ime-key";
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import { toast } from "sonner";
 import {
@@ -20,6 +21,7 @@ import {
 import { BinaryFilePreview, binaryFileBasename, binaryPreviewSides } from "./BinaryFilePreview";
 import { binaryPreviewKind } from "../../../shared/attachments.ts";
 import { registerSink } from "../../lib/dictation/controller.ts";
+import { trackSubmit } from "../../lib/dictation/submit-scope.ts";
 import { formatTranscript } from "../../../shared/dictation.ts";
 import { multiRepoFileScopes } from "../../../shared/file-scope.ts";
 import { isMultiRepoTask } from "../../../shared/multi-repo.ts";
@@ -118,17 +120,14 @@ export function DiffDialog({ open, task, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState<string | null>(null);
 
-  // The compose box unmounts when the last selected line is cleared mid-recording;
-  // `draft` outlives it, so a transcript that lands then is appended to the draft.
+  // The compose box is mounted only while lines are selected (`composerVisible`).
   // The id is per instance (the board and a human pipeline step each mount a
-  // DiffDialog) and the sink exists only while the dialog is open.
-  const composeSinkId = `diff-dialog-compose:${useId()}`;
-  useEffect(() => {
-    if (!open) return;
-    return registerSink(composeSinkId, (spoken) =>
-      setDraft((prev) => prev + formatTranscript(spoken, "prose", prev)),
-    );
-  }, [open, composeSinkId]);
+  // DiffDialog), per task and per repository tab. The task and the tab are part
+  // of it because the reset effect below empties the draft when either changes:
+  // words still being transcribed for the old selection must not land in the new
+  // one's message (R-S1's sibling). The sink itself is registered further down,
+  // next to `composerVisible`.
+  const composeSinkId = `diff-dialog-compose:${useId()}:${taskId ?? ""}:${repo ?? ""}`;
 
   // Click-and-drag multi-line selection. `dragRange` is the *pending* drag's
   // React-visible state — it stays null while a drag is armed-but-not-yet-
@@ -546,6 +545,23 @@ export function DiffDialog({ open, task, onClose }: Props) {
   }, [selected]);
   const composerVisible = totalSelected > 0;
 
+  // The compose sink takes words only while the box they would go into is on
+  // screen (R4-M1). Send, Save and a withheld send end in `clearSelection()`,
+  // which empties the draft too. The user clearing the last selected line only
+  // takes the box away (`composerVisible` goes false): the typed draft stays for
+  // the next selection. Either way the box goes, so the sink goes with it, in
+  // the same commit. A transcript that arrives (or was held for the
+  // submit) after that finds no field and no sink, and lands behind a Copy
+  // button; a recording still running is cancelled with the "closed" notice.
+  // Nothing is placed in a draft that nobody can see, which would be lost on
+  // close or prefill a message about other lines.
+  useEffect(() => {
+    if (!open || !composerVisible) return;
+    return registerSink(composeSinkId, (spoken) =>
+      setDraft((prev) => prev + formatTranscript(spoken, "prose", prev)),
+    );
+  }, [open, composerVisible, composeSinkId]);
+
   // `@` popover + highlight for the compose-from-diff box — the same scope
   // table as RunPanel's composer (docs/architecture/at-file-references.md).
   // A multi-repository task lists every repository's worktree (entries
@@ -667,7 +683,14 @@ export function DiffDialog({ open, task, onClose }: Props) {
     setHint(null);
   };
 
-  const doSend = async () => {
+  // Send and Save finish by clearing the selection and the draft after an
+  // await. A transcript that lands meanwhile waits for them (R-M2), then goes
+  // into the box if it is still on screen (the send failed) or behind a Copy
+  // button if it is not (the box and its sink are gone, R4-M1).
+  const doSend = (): Promise<void> => trackSubmit([composeSinkId, composerRef.current], doSendNow);
+  const doSave = (): Promise<void> => trackSubmit([composeSinkId, composerRef.current], doSaveNow);
+
+  const doSendNow = async () => {
     if (!task || !resumableRunId || modalPending || busy) return;
     setBusy(true);
     setHint(null);
@@ -708,7 +731,7 @@ export function DiffDialog({ open, task, onClose }: Props) {
     }
   };
 
-  const doSave = async () => {
+  const doSaveNow = async () => {
     if (!task || archived || busy) return;
     setBusy(true);
     setHint(null);
@@ -858,7 +881,8 @@ export function DiffDialog({ open, task, onClose }: Props) {
                   // keystroke would ALSO send/save (RunPanel's composer has
                   // the identical guard).
                   if (e.defaultPrevented) return;
-                  if (e.key === "Enter" && !e.shiftKey) {
+                  // The Enter that confirms an input-method word is the method's, not a send (R7-S4).
+                  if (e.key === "Enter" && !e.shiftKey && !isImeKey(e)) {
                     e.preventDefault();
                     if (canSend) {
                       void doSend();

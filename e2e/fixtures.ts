@@ -519,6 +519,18 @@ async function waitForHealth(apiBase: string): Promise<void> {
   );
 }
 
+/** `/health` answers as soon as the port is bound, before the database is
+ *  open and migrated. Every other route waits at the boot gate
+ *  (src/bun/boot-gate.ts), so one answered request means the core is ready,
+ *  which a spec that writes to the SQLite file itself depends on. */
+async function waitForBoot(apiBase: string, token: string): Promise<void> {
+  const res = await fetch(`${apiBase}/preferences`, {
+    headers: { authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(HEALTH_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`headless backend at ${apiBase} never finished booting (GET /preferences -> ${res.status})`);
+}
+
 /** SIGTERM, wait up to TEARDOWN_GRACE_MS for a clean exit, SIGKILL fallback.
  *  Resolves once the process has exited (or we've waited as long as we're
  *  willing to), so the caller can `rm -rf` the data dir right after without
@@ -827,6 +839,7 @@ async function provisionBackend(
           `(code=${child.exitCode}, signal=${child.signalCode}) — another process owns that port.`,
       );
     }
+    await Promise.race([waitForBoot(apiBase, apiToken), spawnError]);
   } catch (err) {
     const tails = await formatLogTails(logFile, daemonLogFile);
     tearingDown = true;
@@ -908,21 +921,59 @@ const FRESH_GITHUB_STUB_BASE_PORT = 4900 + E2E_PORT_OFFSET;
 export interface FakeHuggingFaceRequest {
   /** The catalog file name asked for (`ggml-small-q5_1.bin`). */
   file: string;
-  /** The `Range` header, if the downloader sent one (a resume). */
+  /** The `Range` header, if the downloader sent one (every window of a download, and a resume). */
   range: string | null;
-  /** How the fake answered: 200 whole file, 206 from the range, 404 for a name that is not in the catalog. */
+  /** How the fake answered: 200 whole file, 206 the range, 416 a start past the end, 404 a name that is not in the catalog, or a status set with `failNext`. */
   status: number;
+}
+
+/** What a server that follows RFC 9110 §14 answers a `Range` header with, for a file of `total` bytes. */
+export type FakeRangeAnswer =
+  | { status: 200; start: 0; end: number }
+  | { status: 206; start: number; end: number }
+  | { status: 416 };
+
+/**
+ * The `Range` rules Hugging Face (and any ordinary static file server) follows, as one pure function so the
+ * fake's own test can pin them (`dictation.spec.ts`, "the fake Hugging Face"):
+ *
+ *   - no `Range` header, or one the server does not understand (not `bytes=`, several ranges, `A-B` with A > B,
+ *     a non-number): the whole file, `200`;
+ *   - `bytes=A-B` and `bytes=A-`: `206` for A..min(B, total-1); a start at or past the end is `416`;
+ *   - `bytes=-N` (the last N bytes): `206` for the last min(N, total) bytes; N = 0 is `416`.
+ *
+ * `end` is inclusive. A range that covers the whole file is still a `206`: the client asked for one.
+ */
+export function fakeRangeAnswer(range: string | null, total: number): FakeRangeAnswer {
+  const whole: FakeRangeAnswer = { status: 200, start: 0, end: total - 1 };
+  if (range === null) return whole;
+  const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+  if (!m || (m[1] === "" && m[2] === "")) return whole;
+  if (m[1] === "") {
+    const last = Number(m[2]);
+    return last === 0 ? { status: 416 } : { status: 206, start: Math.max(0, total - last), end: total - 1 };
+  }
+  const start = Number(m[1]);
+  if (m[2] !== "" && Number(m[2]) < start) return whole;
+  if (start >= total) return { status: 416 };
+  return { status: 206, start, end: m[2] === "" ? total - 1 : Math.min(Number(m[2]), total - 1) };
 }
 
 /**
  * A local server that plays Hugging Face for the voice-dictation model download (docs/plans/agetor-whisper.md
  * TT4). `GET /<catalog file name>` answers that model's exact byte count of zeros (the downloader checks the
- * size and the stub helper's `verify` accepts any content), with `Range` support so a resume works. Nothing
- * is held in memory: the body is a 1 MiB buffer written over and over.
+ * size and the stub helper's `verify` accepts any content), and follows what is known about the real server
+ * (`fakeRangeAnswer`): the downloader fetches the file in `bytes=A-B` windows (R-S9), so a window gets a `206`
+ * with its own `Content-Range` and `Content-Length`, a start past the end gets a `416`, and a request with no
+ * `Range` gets the whole file as a `200`. Nothing is held in memory: the body is a 1 MiB buffer written over
+ * and over.
  *
  * `holdAfter(bytes)` makes the NEXT response trickle (one MiB per 300 ms) up to that many bytes and then wait for
  * `release()`, so a spec can look at a download in progress (the progress bar, the Cancel button) before letting
  * it finish. The downloader gives up after 30 s without a byte, so hold only while asserting.
+ *
+ * `failNext(status, count)` answers the next `count` requests with that status and no body (a CDN hiccup such as
+ * a `503` in the middle of a download), then goes back to normal.
  */
 export interface FakeHuggingFace {
   readonly base: string;
@@ -931,6 +982,8 @@ export interface FakeHuggingFace {
   holdAfter(bytes: number): void;
   /** Lets every held response continue. */
   release(): void;
+  /** The next `count` requests (default 1) get this status and an empty body. */
+  failNext(status: number, count?: number): void;
   close(): Promise<void>;
 }
 
@@ -941,6 +994,7 @@ export async function startFakeHuggingFace(port: number): Promise<FakeHuggingFac
   /** The hold for the next response, and every hold made so far (`release()` lets all of them go). */
   let nextHold: { bytes: number; gate: Promise<void> } | null = null;
   const releases: Array<() => void> = [];
+  const failures = { status: 503, count: 0 };
   const sockets = new Set<import("node:net").Socket>();
 
   const server: Server = createServer((req, res) => {
@@ -952,20 +1006,26 @@ export async function startFakeHuggingFace(port: number): Promise<FakeHuggingFac
       res.writeHead(404).end();
       return;
     }
-    const total = model.bytes;
-    const match = range ? /^bytes=(\d+)-$/.exec(range) : null;
-    const start = match ? Number(match[1]) : 0;
-    const partial = match !== null && start < total;
-    requests.push({ file, range, status: partial ? 206 : 200 });
-    if (match && start >= total) {
-      res.writeHead(416, { "Content-Range": `bytes */${total}` }).end();
+    if (failures.count > 0) {
+      failures.count -= 1;
+      requests.push({ file, range, status: failures.status });
+      res.writeHead(failures.status).end();
       return;
     }
-    res.writeHead(partial ? 206 : 200, {
+    const total = model.bytes;
+    const answer = fakeRangeAnswer(range, total);
+    requests.push({ file, range, status: answer.status });
+    if (answer.status === 416) {
+      res.writeHead(416, { "Content-Range": `bytes */${total}`, "Content-Length": "0" }).end();
+      return;
+    }
+    const { start, end } = answer;
+    const length = end - start + 1;
+    res.writeHead(answer.status, {
       "Content-Type": "application/octet-stream",
-      "Content-Length": String(total - start),
+      "Content-Length": String(length),
       "Accept-Ranges": "bytes",
-      ...(partial ? { "Content-Range": `bytes ${start}-${total - 1}/${total}` } : {}),
+      ...(answer.status === 206 ? { "Content-Range": `bytes ${start}-${end}/${total}` } : {}),
     });
     const hold = nextHold;
     nextHold = null;
@@ -975,7 +1035,7 @@ export async function startFakeHuggingFace(port: number): Promise<FakeHuggingFac
       closed = true;
     });
     const pump = async (): Promise<void> => {
-      const remaining = total - start;
+      const remaining = length;
       let waited = hold === null;
       while (sent < remaining && !closed) {
         if (!waited && sent >= hold!.bytes) {
@@ -1026,6 +1086,10 @@ export async function startFakeHuggingFace(port: number): Promise<FakeHuggingFac
     },
     release() {
       for (const release of releases.splice(0)) release();
+    },
+    failNext(status, count = 1) {
+      failures.status = status;
+      failures.count = count;
     },
     async close() {
       for (const release of releases.splice(0)) release();

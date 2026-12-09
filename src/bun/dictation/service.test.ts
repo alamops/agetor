@@ -25,6 +25,7 @@ import {
   createDictationService,
   dictationErrorCode,
   dictationFailure,
+  type DictationPreferenceStore,
   type DictationService,
 } from "./service.ts";
 
@@ -57,7 +58,17 @@ function plantModel(dataDir: string, id: DictationModelId): void {
   fs.closeSync(fd);
 }
 
-function setup(opts: { models?: DictationModelId[]; binPath?: string | null; helperOpts?: ConstructorParameters<typeof DictationHelper>[0] } = {}): Ctx {
+function setup(
+  opts: {
+    models?: DictationModelId[];
+    binPath?: string | null;
+    helperOpts?: ConstructorParameters<typeof DictationHelper>[0];
+    /** Shorten the wait a new recording gives a cancelled one (production: 5 s). */
+    cancelSettleMs?: number;
+    /** Wrap the preference store (to hold a read at a chosen moment). */
+    wrapPrefs?: (base: DictationPreferenceStore) => DictationPreferenceStore;
+  } = {},
+): Ctx {
   const dir = fs.mkdtempSync(path.join(ROOT, "t-"));
   const dataDir = path.join(dir, "data");
   fs.mkdirSync(dataDir);
@@ -70,11 +81,14 @@ function setup(opts: { models?: DictationModelId[]; binPath?: string | null; hel
   });
   const events: DictationModelEvent[] = [];
   const store = new Map<string, string>();
+  const plain: DictationPreferenceStore = { get: async (k) => store.get(k) ?? null, set: async (k, v) => void store.set(k, v) };
+  const base = opts.wrapPrefs ? opts.wrapPrefs(plain) : plain;
   const svc = createDictationService({
     dataDir,
     emit: (e) => events.push(e),
-    prefs: { get: async (k) => store.get(k) ?? null, set: async (k, v) => void store.set(k, v) },
+    prefs: base,
     helper,
+    ...(opts.cancelSettleMs === undefined ? {} : { cancelSettleMs: opts.cancelSettleMs }),
   });
   const ctx = { svc, helper, stub, dataDir, events, store };
   live.push(ctx);
@@ -115,6 +129,13 @@ async function waitFor(cond: () => boolean, what: string, timeoutMs = 10_000): P
   }
 }
 
+/** `warm()` answers once the fast checks pass and loads in the background; this waits for that load, the way `warm()` used to. */
+async function warmLoaded(svc: DictationService): Promise<void> {
+  const warmed = await svc.warm();
+  await warmed.loaded;
+}
+
+const modelPath = (c: Ctx, id: DictationModelId) => path.join(c.dataDir, "dictation", "models", dictationModel(id).file);
 const transcribes = (c: Ctx) => c.stub.entries("req").filter((e) => e.cmd === "transcribe");
 const loads = (c: Ctx) => c.stub.entries("req").filter((e) => e.cmd === "load");
 const started = (c: Ctx) => c.stub.entries("req").some((e) => e.cmd === "transcribe");
@@ -155,7 +176,7 @@ describe("the transcribe pipeline", () => {
   test("a model that is not on disk is model-missing and the helper is never started", async () => {
     const c = setup({ models: [] });
     expect(await codeOf(c.svc.transcribe(frame("m")))).toBe("model-missing");
-    expect(await codeOf(c.svc.warm())).toBe("model-missing");
+    expect(await codeOf(warmLoaded(c.svc))).toBe("model-missing");
     expect(c.stub.starts()).toHaveLength(0);
   });
 
@@ -216,7 +237,7 @@ describe("the transcribe pipeline", () => {
     const c = setup({ binPath: null });
     expect((await c.svc.status()).helper).toBe("missing");
     expect(await codeOf(c.svc.transcribe(frame("x")))).toBe("helper-missing");
-    expect(await codeOf(c.svc.warm())).toBe("helper-missing");
+    expect(await codeOf(warmLoaded(c.svc))).toBe("helper-missing");
     expect(await c.svc.detect(frame("d", 8000))).toEqual({ language: null });
   });
 });
@@ -429,20 +450,194 @@ describe("cancel", () => {
     await t;
   });
 
-  test("a cancelled request that never unwinds is waited for 5 s, then the new one is busy", async () => {
+  // Rewritten for R-S12. The old test cancelled a recording stuck in a hung model LOAD and expected the next one to wait 5 s and then
+  // answer busy. The rule it pinned, "a cancelled request that never unwinds does not hold the slot forever", is pinned now by the
+  // R-S12 test "a decode that was cancelled but never unwinds is waited for one settle window, then the new recording is busy"
+  // (a hung decode, where the slot is kept until the helper answers). A hung load no longer holds the slot at all: the next
+  // recording joins it and ends with the helper's own load timeout, which is what this test pins.
+  test("a cancelled request stuck in a hung model load does not hold the slot: the next recording joins the load and ends with the helper's own timeout", async () => {
     const c = setup();
     c.stub.ctl({ load: "hang" });
+    timeouts.load = 2500;
     const first = codeOf(c.svc.transcribe(frame("stuck")));
     await waitFor(() => c.stub.entries("req").some((e) => e.cmd === "load"), "the load to start");
     c.svc.cancel("stuck");
     const t0 = Date.now();
-    expect(await codeOf(c.svc.transcribe(frame("next")))).toBe("busy");
-    const waited = Date.now() - t0;
-    expect(waited).toBeGreaterThanOrEqual(4800);
-    expect(waited).toBeLessThan(8000);
-    await c.svc.close();
-    expect(await first).toBe("cancelled");
+    expect(await codeOf(c.svc.transcribe(frame("next")))).toBe("timeout");
+    expect(Date.now() - t0).toBeLessThan(8000);
+    expect(loads(c)).toHaveLength(1);
+    expect(await first).not.toBe("ok");
+    // The slot is free again afterwards.
+    c.stub.ctl({ load: "ok" });
+    expect(await codeOf(c.svc.transcribe(frame("after")))).toBe("ok");
   }, 20_000);
+});
+
+describe("R-S12: cancelling a recording that is still loading the model frees the slot", () => {
+  test("a new recording right after a cancel during a slow load is not busy, even when the load outlasts the settle window", async () => {
+    const c = setup({ cancelSettleMs: 200 });
+    c.stub.ctl({ loadMs: 1200 });
+    const first = codeOf(c.svc.transcribe(frame("a")));
+    await waitFor(() => c.stub.entries("req").some((e) => e.cmd === "load"), "the load to start");
+    c.svc.cancel("a");
+    c.stub.ctl({ loadMs: 0 });
+    const second = c.svc.transcribe(frame("b"));
+    expect(await first).toBe("cancelled");
+    const out = await second;
+    expect(out.noSpeech).toBe(false);
+    // One load served both: the new recording joined the one in flight, and only it was decoded.
+    expect(loads(c)).toHaveLength(1);
+    expect(transcribes(c)).toHaveLength(1);
+    expect(transcribes(c)[0]!.bytes).toBe(3200);
+  }, 15_000);
+
+  test("the cancelled request's late unwind never frees the slot of the recording that took it over", async () => {
+    const c = setup({ cancelSettleMs: 200 });
+    c.stub.ctl({ loadMs: 600 });
+    const first = codeOf(c.svc.transcribe(frame("a")));
+    await waitFor(() => c.stub.entries("req").some((e) => e.cmd === "load"), "the load to start");
+    c.svc.cancel("a");
+    c.stub.ctl({ loadMs: 0, transcribe: "slow", ms: 1500 });
+    const second = c.svc.transcribe(frame("b"));
+    expect(await first).toBe("cancelled");
+    await waitFor(() => started(c), "the second decode to start");
+    // The first one has unwound by now; the second is live, so a third is still busy.
+    expect(await codeOf(c.svc.transcribe(frame("c")))).toBe("busy");
+    await second;
+  }, 15_000);
+
+  test("a waiter whose own request is aborted stops waiting at once instead of sitting out the settle window", async () => {
+    const c = setup({ cancelSettleMs: 3000 });
+    // A cancelled decode that never unwinds holds the slot, so the next recording has to wait.
+    c.stub.ctl({ transcribe: "hang" });
+    const first = codeOf(c.svc.transcribe(frame("stuck")));
+    await waitFor(() => started(c), "the decode to start");
+    c.svc.cancel("stuck");
+    const ctl = new AbortController();
+    const t0 = Date.now();
+    const waiter = codeOf(c.svc.transcribe(frame("w"), ctl.signal));
+    await sleep(100);
+    ctl.abort();
+    expect(await waiter).toBe("cancelled");
+    expect(Date.now() - t0).toBeLessThan(1500);
+    await c.svc.close();
+    await first;
+  }, 15_000);
+
+  test("a waiter cancelled by its id stops waiting at once too", async () => {
+    const c = setup({ cancelSettleMs: 3000 });
+    c.stub.ctl({ transcribe: "hang" });
+    const first = codeOf(c.svc.transcribe(frame("stuck2")));
+    await waitFor(() => started(c), "the decode to start");
+    c.svc.cancel("stuck2");
+    const t0 = Date.now();
+    const waiter = codeOf(c.svc.transcribe(frame("w2")));
+    await sleep(100);
+    c.svc.cancel("w2");
+    expect(await waiter).toBe("cancelled");
+    expect(Date.now() - t0).toBeLessThan(1500);
+    await c.svc.close();
+    await first;
+  }, 15_000);
+
+  test("a decode that was cancelled but never unwinds is waited for one settle window, then the new recording is busy", async () => {
+    const c = setup({ cancelSettleMs: 400 });
+    c.stub.ctl({ transcribe: "hang" });
+    const first = codeOf(c.svc.transcribe(frame("stuck3")));
+    await waitFor(() => started(c), "the decode to start");
+    c.svc.cancel("stuck3");
+    const t0 = Date.now();
+    expect(await codeOf(c.svc.transcribe(frame("next3")))).toBe("busy");
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(380);
+    expect(Date.now() - t0).toBeLessThan(3000);
+    await c.svc.close();
+    await first;
+  }, 15_000);
+});
+
+describe("R2-S9: cancelling a recording while the helper-crash retry reloads the model frees the slot", () => {
+  test("a new recording right after that cancel is not busy, even when the reload outlasts the settle window", async () => {
+    const c = setup({ cancelSettleMs: 200 });
+    timeouts.detect = 150;
+    await warmLoaded(c.svc);
+    c.stub.ctl({ detect: "hang", loadMs: 1500 });
+    // An early detect that times out kills the process; the recording queued behind it never ran and reloads the model.
+    const early = c.svc.detect(frame("d", 8000));
+    // The detect is at the helper before the recording is sent, so the recording is the one queued behind the hung detect.
+    await waitFor(() => c.stub.entries("req").some((e) => e.cmd === "detect"), "the detect to reach the helper");
+    const first = codeOf(c.svc.transcribe(frame("a")));
+    await waitFor(() => c.stub.starts().length === 2 && loads(c).length === 2, "the retry's reload to start");
+    c.svc.cancel("a");
+    c.stub.ctl({ loadMs: 0 });
+    const t0 = Date.now();
+    const second = c.svc.transcribe(frame("b"));
+    expect(await first).toBe("cancelled");
+    expect((await second).noSpeech).toBe(false);
+    expect(Date.now() - t0).toBeLessThan(4000);
+    await early;
+    // Only the second recording was decoded; the cancelled one never reached a helper.
+    expect(transcribes(c)).toHaveLength(1);
+    expect(transcribes(c)[0]!.bytes).toBe(3200);
+  }, 20_000);
+
+  test("without a cancel the recording that waited out the reload is decoded once and the slot is free afterwards", async () => {
+    const c = setup({ cancelSettleMs: 200 });
+    timeouts.detect = 150;
+    await warmLoaded(c.svc);
+    c.stub.ctl({ detect: "hang", loadMs: 300 });
+    void c.svc.detect(frame("d", 8000));
+    await waitFor(() => c.stub.entries("req").some((e) => e.cmd === "detect"), "the detect to reach the helper");
+    expect((await c.svc.transcribe(frame("a"))).noSpeech).toBe(false);
+    // The retry's reload really happened: the hung detect killed the first helper.
+    expect(c.stub.starts()).toHaveLength(2);
+    expect(transcribes(c)).toHaveLength(1);
+    expect((await c.svc.transcribe(frame("b"))).noSpeech).toBe(false);
+  }, 20_000);
+});
+
+describe("R-S11: only a real hash mismatch deletes the model", () => {
+  const onDisk = (c: Ctx) => fs.existsSync(path.join(c.dataDir, "dictation", "models", dictationModel("turbo").file));
+
+  test("an `internal` answer to the load (a read error in the helper) fails the recording and keeps the 574 MB file", async () => {
+    const c = setup();
+    c.stub.ctl({ load: "internal" });
+    expect(await codeOf(c.svc.transcribe(frame("io")))).toBe("internal");
+    expect(onDisk(c)).toBe(true);
+    expect(c.events.filter((e) => e.phase === "removed")).toEqual([]);
+    expect((await c.svc.status()).models.find((m) => m.id === "turbo")!.state).toBe("ready");
+    // Once the disk reads again the same file loads: nothing was lost.
+    c.stub.ctl({ load: "ok" });
+    expect(await codeOf(c.svc.transcribe(frame("io2")))).toBe("ok");
+  });
+
+  test("every other failure to load keeps the file: model-missing, helper-crashed, a hang that times out, and warm() as well as detect", async () => {
+    for (const load of ["model-missing", "internal"] as const) {
+      const c = setup();
+      c.stub.ctl({ load });
+      expect(await codeOf(warmLoaded(c.svc))).toBe(load);
+      expect(await c.svc.detect(frame("d", 8000))).toEqual({ language: null });
+      expect(onDisk(c)).toBe(true);
+      expect(c.events.filter((e) => e.phase === "removed")).toEqual([]);
+    }
+    const hang = setup({ helperOpts: undefined });
+    timeouts.load = 300;
+    hang.stub.ctl({ load: "hang" });
+    expect(await codeOf(warmLoaded(hang.svc))).toBe("timeout");
+    expect(onDisk(hang)).toBe(true);
+    timeouts.load = savedTimeouts.load;
+    const crashed = setup();
+    crashed.stub.ctl({ transcribe: "exit" });
+    expect(await codeOf(crashed.svc.transcribe(frame("x")))).toBe("helper-crashed");
+    expect(onDisk(crashed)).toBe(true);
+  });
+
+  test("a real mismatch at load still deletes the file and says removed (the case the rule exists for)", async () => {
+    const c = setup();
+    c.stub.ctl({ load: "model-mismatch" });
+    expect(await codeOf(warmLoaded(c.svc))).toBe("model-mismatch");
+    expect(onDisk(c)).toBe(false);
+    expect(c.events.at(-1)).toMatchObject({ modelId: "turbo", phase: "removed" });
+  });
 });
 
 describe("a model switch or removal never unloads under a request", () => {
@@ -481,11 +676,11 @@ describe("a model switch or removal never unloads under a request", () => {
 
   test("an idle model switch unloads at once; an idle removal too", async () => {
     const c = setup({ models: ["turbo", "small"] });
-    await c.svc.warm();
+    await warmLoaded(c.svc);
     expect(c.helper.loadedModel?.path).toBe(modelFile(c, "turbo"));
     await c.svc.putSettings({ model: "small" });
     await waitFor(() => c.stub.entries("eof").length === 1, "the unload");
-    await c.svc.warm();
+    await warmLoaded(c.svc);
     expect(c.helper.loadedModel?.path).toBe(modelFile(c, "small"));
     await c.svc.removeModel("small");
     await waitFor(() => c.stub.entries("eof").length === 2, "the unload after removal");
@@ -494,7 +689,7 @@ describe("a model switch or removal never unloads under a request", () => {
 
   test("saving the model that is already chosen unloads nothing; switching to one that is not on disk drops the loaded one", async () => {
     const c = setup();
-    await c.svc.warm();
+    await warmLoaded(c.svc);
     await c.svc.putSettings({ model: "turbo", language: "pt" });
     await sleep(150);
     expect(c.stub.entries("eof")).toHaveLength(0);
@@ -505,15 +700,89 @@ describe("a model switch or removal never unloads under a request", () => {
     expect(c.helper.loadedModel).toBeNull();
   });
 
+  // R4-N6: the download's verify runs in the helper too, so it counts as a call in flight (`withInflight` around `verify`).
+  test("a model switch while a download is verifying does not kill the helper under it; the model drops when the verify ends", async () => {
+    const c = setup({ models: ["turbo"] });
+    await warmLoaded(c.svc); // turbo is loaded in the helper process
+    const small = dictationModel("small");
+    const dir = path.join(c.dataDir, "dictation", "models");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const fd = fs.openSync(path.join(dir, small.file + ".partial"), "w");
+    fs.ftruncateSync(fd, small.bytes);
+    fs.closeSync(fd);
+    c.stub.ctl({ loadMs: 700 }); // the verify takes 700 ms
+    await c.svc.startDownload("small");
+    await waitFor(() => c.stub.entries("req").some((e) => e.cmd === "verify"), "the verify to start");
+    // Whatever chooses a different model now (a settings change, the download's own selection) must wait for the verify.
+    await c.svc.putSettings({ model: "small" });
+    await sleep(250);
+    expect(c.stub.entries("eof")).toHaveLength(0); // the helper is still there: nothing was cancelled under the verify
+    await waitFor(() => c.events.some((e) => e.phase === "ready"), "the download to finish verifying");
+    expect(c.events.some((e) => e.phase === "cancelled")).toBe(false); // the verify was not cut short
+    await waitFor(() => c.stub.entries("eof").length === 1, "the deferred unload");
+  });
+
   test("an unload while a warm is in flight is deferred to the end of the warm", async () => {
     const c = setup({ models: ["turbo", "small"] });
     c.stub.ctl({ loadMs: 400 });
-    const warm = c.svc.warm();
+    const warm = warmLoaded(c.svc);
     await waitFor(() => c.stub.entries("req").some((e) => e.cmd === "load"), "the load to start");
     await c.svc.putSettings({ model: "small" });
     await warm;
     await waitFor(() => c.stub.entries("eof").length === 1, "the deferred unload");
   });
+});
+
+describe("R-S21: the deferred unload re-checks for a call that began while it was deciding", () => {
+  test("a transcribe that starts while the unload is reading the settings is not unloaded under", async () => {
+    // Hold the unload's own read of the model preference (the second one of a model switch: the PUT reads it first), start a
+    // transcribe while it waits, then let the unload go on. Without the second in-flight check the unload runs under the
+    // transcribe: the helper is closed and the recording has to start a new one.
+    let modelReads = 0;
+    let armedAt = -1;
+    const held: { release: () => void; waiting: boolean }[] = [];
+    const c = setup({
+      models: ["turbo", "small"],
+      wrapPrefs: (base) => ({
+        set: (k, v) => base.set(k, v),
+        get: async (k) => {
+          if (k === "dictation.model") {
+            modelReads++;
+            if (armedAt >= 0 && modelReads === armedAt) {
+              const slot = { release: () => undefined, waiting: true };
+              held.push(slot);
+              await new Promise<void>((res) => {
+                slot.release = () => {
+                  slot.waiting = false;
+                  res();
+                };
+              });
+            }
+          }
+          return base.get(k);
+        },
+      }),
+    });
+    await warmLoaded(c.svc);
+    expect(c.helper.loadedModel?.path).toContain(dictationModel("turbo").file);
+    // Reads from now on: 1 = the PUT's own, 2 = the unload's (held), 3 = the transcribe's (held too, so it stays in flight).
+    modelReads = 0;
+    armedAt = 2;
+    const put = c.svc.putSettings({ model: "small" });
+    await waitFor(() => held.length === 1, "the unload to be held");
+    armedAt = 3;
+    const t = c.svc.transcribe(frame("during"));
+    await waitFor(() => held.length === 2, "the transcribe to be held");
+    held[0]!.release();
+    await put;
+    await sleep(150);
+    expect(c.stub.entries("eof")).toHaveLength(0);
+    held[1]!.release();
+    expect((await t).noSpeech).toBe(false);
+    expect(c.stub.entries("eof")).toHaveLength(0);
+    expect(c.stub.entries("start")).toHaveLength(1);
+    expect(c.helper.loadedModel?.path).toContain(dictationModel("small").file);
+  }, 20_000);
 });
 
 describe("settings", () => {
@@ -593,7 +862,7 @@ describe("downloads are only ever started by startDownload", () => {
     process.env.AGETOR_DICTATION_MODEL_BASE = fake.base;
     const c = setup({ models: [] });
     await c.svc.status();
-    await codeOf(c.svc.warm());
+    await codeOf(warmLoaded(c.svc));
     await codeOf(c.svc.transcribe(frame("x")));
     await sleep(150);
     expect(fake.requests).toHaveLength(0);
@@ -668,10 +937,10 @@ describe("downloads are only ever started by startDownload", () => {
 describe("warm", () => {
   test("loads the chosen model and resets the idle window", async () => {
     const c = setup({ helperOpts: { idleUnloadMs: 400 } });
-    await c.svc.warm();
+    await warmLoaded(c.svc);
     const pid = c.stub.starts()[0]!;
     await sleep(250);
-    await c.svc.warm();
+    await warmLoaded(c.svc);
     await sleep(250);
     expect(pidAlive(pid)).toBe(true);
     expect(loads(c)).toHaveLength(1);
@@ -679,10 +948,159 @@ describe("warm", () => {
   });
 });
 
+describe("R5-S2: background dictation work holds no connection while a model loads", () => {
+  test("warm answers at once with the load still running, and a second warm joins that load (single flight)", async () => {
+    const c = setup();
+    // A load that never answers: a warm that waited for it would sit here until the helper's own 60 s limit.
+    c.stub.ctl({ load: "hang" });
+    const first = await c.svc.warm();
+    await waitFor(() => loads(c).length === 1, "the load to reach the helper");
+    expect(c.helper.loadedModel).toBeNull();
+    const second = await c.svc.warm();
+    expect(second.loaded).toBe(first.loaded);
+    expect(loads(c)).toHaveLength(1);
+    // The load is still counted in flight, so a model switch waits for it instead of cutting it off.
+    await c.svc.putSettings({ model: "turbo" });
+    expect(c.stub.entries("eof")).toHaveLength(0);
+    first.loaded.catch(() => undefined);
+  });
+
+  test("a load that ends well is awaited through `loaded`, and a warm after it is a new warm that only resets the idle window", async () => {
+    const c = setup();
+    c.stub.ctl({ loadMs: 300 });
+    const first = await c.svc.warm();
+    expect(c.helper.loadedModel).toBeNull();
+    await first.loaded;
+    expect(c.helper.loadedModel?.path).toContain(dictationModel("turbo").file);
+    const again = await c.svc.warm();
+    await again.loaded;
+    expect(again.loaded).not.toBe(first.loaded);
+    expect(loads(c)).toHaveLength(1);
+  });
+
+  test("a failed background load is no unhandled rejection when nobody reads `loaded`, and the next warm tries again", async () => {
+    const c = setup();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown): void => void unhandled.push(e);
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      c.stub.ctl({ load: "internal" });
+      await c.svc.warm(); // like the route: the result is not read
+      await waitFor(() => loads(c).length === 1, "the load to reach the helper");
+      await sleep(150);
+      c.stub.ctl({ load: "ok" });
+      const retry = await c.svc.warm();
+      await retry.loaded;
+      expect(loads(c)).toHaveLength(2);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
+  test("a warm that fails its fast checks still throws: no model on disk is model-missing and starts nothing", async () => {
+    const c = setup({ models: [] });
+    expect(await codeOf(c.svc.warm())).toBe("model-missing");
+    expect(c.stub.starts()).toHaveLength(0);
+  });
+
+  test("a detect whose request is gone stops waiting for the load at once, never reaches the helper, and does not block the next detect", async () => {
+    const c = setup({ models: ["turbo", "small"] });
+    c.stub.ctl({ loadMs: 600 });
+    const ac = new AbortController();
+    const t0 = Date.now();
+    const gone = c.svc.detect(frame("gone", 8000), ac.signal);
+    await waitFor(() => loads(c).length === 1, "the load to reach the helper");
+    ac.abort();
+    expect(await gone).toEqual({ language: null });
+    expect(Date.now() - t0).toBeLessThan(550);
+    // The abandoned detect does not hold the "one detect at a time" slot: the next one joins the load and is answered.
+    // And the load is still counted in flight: a model switch now waits for it.
+    await c.svc.putSettings({ model: "small" });
+    expect(c.stub.entries("eof")).toHaveLength(0);
+    expect(await c.svc.detect(frame("next", 8000))).toEqual({ language: "pt" });
+    // Exactly one detect reached the helper: the next one's. The dead one's would have been sent right after the load ended.
+    expect(c.stub.entries("req").filter((e) => e.cmd === "detect")).toHaveLength(1);
+    // The next detect asked for the model that is chosen now, in the same process: the old one was replaced, never cut off.
+    expect(loads(c).map((e) => e.path)).toEqual([modelPath(c, "turbo"), modelPath(c, "small")]);
+    expect(c.stub.entries("eof")).toHaveLength(0);
+  }, 15_000);
+
+  test("a detect whose signal is already aborted answers null and starts nothing", async () => {
+    const c = setup();
+    const ac = new AbortController();
+    ac.abort();
+    expect(await c.svc.detect(frame("pre", 8000), ac.signal)).toEqual({ language: null });
+    expect(c.stub.starts()).toHaveLength(0);
+  });
+});
+
+describe("R5-N4: a request that was waiting for the model check when close() ran does not start a helper after it", () => {
+  test("close() between the settings read and the end of the on-disk check: cancelled, and the helper is never spawned", async () => {
+    let closeNow: (() => void) | null = null;
+    let fired = false;
+    const c = setup({
+      wrapPrefs: (base) => ({
+        set: (k, v) => base.set(k, v),
+        get: async (k) => {
+          const v = await base.get(k);
+          if (k === "dictation.words" && closeNow) {
+            const go = closeNow;
+            closeNow = null;
+            // Far enough down the microtask queue to run after `warmModel` passed its first check and started the (macrotask-long)
+            // file check, and before that check ends.
+            let hops = 0;
+            const hop = (): void => {
+              if (++hops < 80) queueMicrotask(hop);
+              else {
+                fired = true;
+                go();
+              }
+            };
+            queueMicrotask(hop);
+          }
+          return v;
+        },
+      }),
+    });
+    closeNow = () => void c.svc.close();
+    expect(await codeOf(c.svc.transcribe(frame("closing")))).toBe("cancelled");
+    expect(fired).toBe(true);
+    await sleep(100);
+    expect(c.stub.starts()).toHaveLength(0);
+  });
+});
+
+describe("R5-N5: a model switch during a reload left behind by a cancel is applied", () => {
+  test("the cancelled recording is gone but its reload loads the old model: switching the model unloads it at once, not at the next idle unload", async () => {
+    const c = setup({ models: ["turbo", "small"], cancelSettleMs: 200 });
+    timeouts.detect = 150;
+    await c.svc.transcribe(frame("warm-up"));
+    c.stub.ctl({ detect: "hang", loadMs: 1500 });
+    const early = c.svc.detect(frame("d", 8000));
+    // The detect is at the helper before the recording is sent, so the recording is the one queued behind the hung detect.
+    await waitFor(() => c.stub.entries("req").some((e) => e.cmd === "detect"), "the detect to reach the helper");
+    const first = codeOf(c.svc.transcribe(frame("a")));
+    await waitFor(() => c.stub.starts().length === 2 && loads(c).length === 2, "the retry's reload to start");
+    c.svc.cancel("a");
+    expect(await first).toBe("cancelled");
+    // Nothing is in flight now, and the helper holds no loaded model: it is loading the one that is no longer chosen.
+    expect(c.helper.loadedModel).toBeNull();
+    await c.svc.putSettings({ model: "small" });
+    // Well inside the 1500 ms load: the reload was cut off, not waited out.
+    await waitFor(() => c.stub.entries("eof").length === 1, "the stale reload to be unloaded", 1000);
+    await early;
+    // The next recording loads what is chosen now.
+    c.stub.ctl({ loadMs: 0, detect: "ok" });
+    expect((await c.svc.transcribe(frame("b"))).noSpeech).toBe(false);
+    expect(loads(c).at(-1)!.path).toContain(dictationModel("small").file);
+  }, 20_000);
+});
+
 describe("quitting", () => {
   test("close() ends the helper, and everything afterwards answers cancelled without respawning it", async () => {
     const c = setup();
-    await c.svc.warm();
+    await warmLoaded(c.svc);
     const pid = c.stub.starts()[0]!;
     await c.svc.close();
     expect(pidAlive(pid)).toBe(false);

@@ -14,6 +14,7 @@ import {
   getDictationLevel,
   getDictationSnapshot,
   isDictationEnabled,
+  isDictationSessionElement,
   onNoticeDismissed,
   pushNotice,
   refreshStatus,
@@ -141,7 +142,7 @@ describe("the snapshot", () => {
     setLevel(0.6);
     resetRecordingState();
     const r = getDictationSnapshot().recording;
-    expect(r).toEqual({ phase: "idle", kind: null, targetEl: null, taskId: null, via: null, seconds: 0, error: null });
+    expect(r).toEqual({ phase: "idle", kind: null, targetEl: null, taskId: null, via: null, seconds: 0, error: null, outOfView: false });
     expect(getDictationLevel()).toBe(0);
   });
 
@@ -332,6 +333,11 @@ describe("settings go out as a partial patch", () => {
   });
 });
 
+/** Lets a status reload the store started by itself land. The tests below never call `refreshStatus`: their own call would hide a missing one. */
+async function settle(): Promise<void> {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+}
+
 describe("dictation_model events", () => {
   test("downloading folds into the progress map and the status row, with no status reload", async () => {
     h.server.current = status("absent", "absent");
@@ -350,8 +356,10 @@ describe("dictation_model events", () => {
     h.server.current = status("ready", "absent");
     applyDictationModelEvent(ev("turbo", "ready", { receivedBytes: 1000 }));
     expect(row("turbo").state).toBe("ready");
-    await refreshStatus();
-    expect(names("getDictation").length).toBeGreaterThanOrEqual(2);
+    await settle();
+    expect(names("getDictation").length).toBe(2);
+    // The server's answer, not the event's 1000 bytes.
+    expect(row("turbo")).toEqual({ id: "turbo", state: "ready", receivedBytes: 574041195 });
   });
 
   test("a cancelled download keeps its .partial: partial with the bytes; a mismatch or nothing received is absent", async () => {
@@ -380,12 +388,16 @@ describe("dictation_model events", () => {
     const base = names("getDictation").length;
     applyDictationModelEvent(ev("turbo", "downloading"));
     applyDictationModelEvent(ev("turbo", "verifying"));
+    await settle();
     expect(names("getDictation").length).toBe(base);
-    for (const phase of ["ready", "cancelled", "removed", "failed"] as const) {
-      const before = names("getDictation").length;
+    for (const [i, phase] of (["ready", "cancelled", "removed", "failed"] as const).entries()) {
+      // What is on disk differs from what the event says, and changes every time: only a reload can show it.
+      const onDisk = i % 2 === 0 ? "partial" : "ready";
+      h.server.current = status("absent", onDisk);
       applyDictationModelEvent(ev("turbo", phase));
-      await refreshStatus();
-      expect(names("getDictation").length).toBeGreaterThan(before);
+      await settle();
+      expect(names("getDictation").length, phase).toBe(base + i + 1);
+      expect(row("small").state, phase).toBe(onDisk);
     }
   });
 
@@ -410,12 +422,14 @@ describe("dictation_model events", () => {
       [cancelModelDownload, "cancelDictationModelDownload"],
       [removeModel, "removeDictationModel"],
     ] as const) {
-      const before = names("getDictation").length;
-      await fn("small");
-      expect(names(route)).toEqual([["small"]]);
-      await refreshStatus();
-      expect(names("getDictation").length).toBeGreaterThan(before);
       h.calls.length = 0;
+      await fn("small");
+      await settle();
+      // The route first, then one reload, and nothing else.
+      expect(h.calls, route).toEqual([
+        { name: route, args: ["small"] },
+        { name: "getDictation", args: [] },
+      ]);
     }
   });
 
@@ -493,5 +507,164 @@ describe("notices", () => {
     expect(id).toBe(1);
     await new Promise((r) => setTimeout(r, 40));
     expect(getDictationSnapshot().notices.map((n) => n.text)).toEqual(["y"]);
+  });
+});
+
+// ---------------------------------------------------------------- bug-fix round
+
+describe("R-S18 notices do not pile up", () => {
+  const texts = (): string[] => getDictationSnapshot().notices.map((n) => n.text);
+  const copyAction = (text: string) => ({ label: "Copy", type: "copy" as const, text });
+
+  test("the same text and action again replaces the notice instead of stacking another", () => {
+    const ids = [1, 2, 3, 4, 5].map(() => pushNotice({ text: "Couldn't start dictation.", tone: "error" }));
+    expect(texts()).toEqual(["Couldn't start dictation."]);
+    expect(getDictationSnapshot().notices[0]!.id).toBe(ids[4]!);
+  });
+
+  test("a replaced notice restarts its timer and the old one never fires", async () => {
+    pushNotice({ text: "brief", tone: "info", ttlMs: 40 });
+    await new Promise((r) => setTimeout(r, 25));
+    const second = pushNotice({ text: "brief", tone: "info", ttlMs: 60 });
+    await new Promise((r) => setTimeout(r, 30)); // past the first timer's 40 ms
+    expect(getDictationSnapshot().notices.map((n) => n.id)).toEqual([second]);
+    await new Promise((r) => setTimeout(r, 60));
+    expect(getDictationSnapshot().notices).toEqual([]);
+  });
+
+  test("the same text with a different action, or no action, is another notice", () => {
+    pushNotice({ text: "same", tone: "error" });
+    pushNotice({ text: "same", tone: "error", action: { label: "Try again", type: "retry" } });
+    pushNotice({ text: "same", tone: "error", action: { label: "Open System Settings", type: "open-mic-settings" } });
+    expect(texts()).toEqual(["same", "same", "same"]);
+  });
+
+  test("Copy notices that carry different words are never merged, even under the same text", () => {
+    pushNotice({ text: "The field was closed before the text arrived.", tone: "error", action: copyAction("first words") });
+    pushNotice({ text: "The field was closed before the text arrived.", tone: "error", action: copyAction("second words") });
+    expect(getDictationSnapshot().notices.map((n) => n.action?.text)).toEqual(["first words", "second words"]);
+    // The very same words again are one notice.
+    pushNotice({ text: "The field was closed before the text arrived.", tone: "error", action: copyAction("second words") });
+    expect(getDictationSnapshot().notices.map((n) => n.action?.text)).toEqual(["first words", "second words"]);
+  });
+
+  test("a stream of different notices stays within a small cap, newest kept", () => {
+    for (let i = 1; i <= 12; i++) pushNotice({ text: `notice ${i}`, tone: "error" });
+    expect(texts()).toEqual(["notice 9", "notice 10", "notice 11", "notice 12"]);
+  });
+
+  test("an evicted notice is announced to the dismiss listeners like any other removal", () => {
+    const heard: string[] = [];
+    const off = onNoticeDismissed((n) => heard.push(n.text));
+    for (let i = 1; i <= 6; i++) pushNotice({ text: `notice ${i}`, tone: "info" });
+    expect(heard).toContain("notice 1");
+    off();
+  });
+
+  test("a notice that carries words or audio (Copy, Try again) is never evicted to make room", () => {
+    pushNotice({ text: "closed", tone: "error", action: copyAction("words one") });
+    pushNotice({ text: "closed", tone: "error", action: copyAction("words two") });
+    pushNotice({ text: "failed", tone: "error", action: { label: "Try again", type: "retry" } });
+    for (let i = 1; i <= 10; i++) pushNotice({ text: `info ${i}`, tone: "info" });
+    const kept = getDictationSnapshot().notices;
+    expect(kept.filter((n) => n.action?.type === "copy").map((n) => n.action?.text)).toEqual(["words one", "words two"]);
+    expect(kept.some((n) => n.action?.type === "retry")).toBe(true);
+    expect(kept.length).toBeLessThanOrEqual(5);
+    expect(kept.at(-1)!.text).toBe("info 10");
+  });
+});
+
+describe("R-N2 the last known enabled flag is the first paint's, so mics do not flash at launch with dictation off", () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  let had: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    had = Object.getOwnPropertyDescriptor(g, "localStorage");
+  });
+  afterEach(() => {
+    if (had) Object.defineProperty(g, "localStorage", had);
+    else delete g["localStorage"];
+  });
+  function fakeStorage(initial: Record<string, string> = {}): { map: Map<string, string>; storage: Pick<Storage, "getItem" | "setItem"> } {
+    const map = new Map(Object.entries(initial));
+    const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => void map.set(k, v) };
+    Object.defineProperty(g, "localStorage", { configurable: true, value: storage });
+    return { map, storage };
+  }
+  const KEY = "agetor:dictation-enabled";
+
+  test("a status that says off is remembered, and the next launch starts with the mics off", async () => {
+    const { map } = fakeStorage();
+    h.server.current = status("ready", "absent", { enabled: false });
+    await refreshStatus();
+    expect(map.get(KEY)).toBe("0");
+    __resetDictationStoreForTests(); // the next launch
+    expect(getDictationSnapshot().enabled).toBe(false);
+    expect(isDictationEnabled()).toBe(false);
+  });
+
+  test("turning it back on is remembered too (the setting route's answer counts)", async () => {
+    const { map } = fakeStorage({ [KEY]: "0" });
+    __resetDictationStoreForTests();
+    expect(isDictationEnabled()).toBe(false);
+    await updateDictationSettings({ enabled: true });
+    expect(isDictationEnabled()).toBe(true);
+    expect(map.get(KEY)).toBe("1");
+    __resetDictationStoreForTests();
+    expect(isDictationEnabled()).toBe(true);
+  });
+
+  test("nothing remembered, junk, or no storage at all: enabled until the status says otherwise (D12)", () => {
+    fakeStorage();
+    __resetDictationStoreForTests();
+    expect(isDictationEnabled()).toBe(true);
+    fakeStorage({ [KEY]: "banana" });
+    __resetDictationStoreForTests();
+    expect(isDictationEnabled()).toBe(true);
+    delete g["localStorage"];
+    __resetDictationStoreForTests();
+    expect(isDictationEnabled()).toBe(true);
+  });
+
+  test("a storage that throws on read or write never takes the store down", async () => {
+    Object.defineProperty(g, "localStorage", {
+      configurable: true,
+      get: () => {
+        throw new Error("SecurityError");
+      },
+    });
+    __resetDictationStoreForTests();
+    expect(isDictationEnabled()).toBe(true);
+    h.server.current = status("ready", "absent", { enabled: false });
+    await refreshStatus();
+    expect(isDictationEnabled()).toBe(false);
+    Object.defineProperty(g, "localStorage", {
+      configurable: true,
+      value: { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); } },
+    });
+    h.server.current = status();
+    await refreshStatus();
+    expect(isDictationEnabled()).toBe(true);
+  });
+
+  test("a failed status load leaves the remembered value alone (a failed lookup is unknown, not on)", async () => {
+    fakeStorage({ [KEY]: "0" });
+    __resetDictationStoreForTests();
+    h.server.current = new Error("down");
+    await refreshStatus();
+    expect(isDictationEnabled()).toBe(false);
+  });
+});
+
+describe("the session element for the field primitives", () => {
+  test("isDictationSessionElement is true for the element a non-idle session targets, and only then", () => {
+    const el = {} as HTMLTextAreaElement;
+    const other = {} as HTMLTextAreaElement;
+    expect(isDictationSessionElement(el)).toBe(false);
+    setRecordingState({ phase: "recording", kind: "prose", targetEl: el });
+    expect(isDictationSessionElement(el)).toBe(true);
+    expect(isDictationSessionElement(other)).toBe(false);
+    expect(isDictationSessionElement(null)).toBe(false);
+    resetRecordingState();
+    expect(isDictationSessionElement(el)).toBe(false);
   });
 });

@@ -12,6 +12,8 @@ import {
   cancelDictation,
   getDictationPhase,
   isDictationActive,
+  isDictationCancellable,
+  isDictationSessionTarget,
   notifyWindowBlur,
   registerSink,
   registerTaskSink,
@@ -25,6 +27,7 @@ import {
   type DictationTarget,
   type TaskSink,
 } from "./controller.ts";
+import { installDictationShortcut } from "./shortcut.ts";
 import {
   __resetDictationStoreForTests,
   __setDictationApiForTests,
@@ -32,6 +35,8 @@ import {
   ensureStatus,
   getDictationLevel,
   getDictationSnapshot,
+  pushNotice,
+  refreshStatus,
   type DictationApi,
   type DictationNotice,
   type NoticeActionType,
@@ -99,6 +104,7 @@ class FakeCapture implements Capture {
   secs = 0;
   audio = false;
   stopCalls = 0;
+  drainCalls = 0;
   cancelCalls = 0;
   released = false;
   pcm = new Int16Array(16000).fill(100);
@@ -157,6 +163,19 @@ class FakeCapture implements Capture {
   unplug(): void {
     for (const f of [...this.endedFns]) f();
   }
+  mutedNow = false;
+  muted(): boolean {
+    return this.mutedNow;
+  }
+  mutedFns = new Set<(m: boolean) => void>();
+  onMuteChange(fn: (m: boolean) => void): () => void {
+    this.mutedFns.add(fn);
+    return () => this.mutedFns.delete(fn);
+  }
+  setMuted(m: boolean): void {
+    this.mutedNow = m;
+    for (const f of [...this.mutedFns]) f(m);
+  }
   hitLimit(): void {
     for (const f of [...this.limitFns]) f();
   }
@@ -178,7 +197,17 @@ class FakeField {
   readOnly = false;
   parentElement = null;
   inputs = 0;
-  readonly doc: { activeElement: unknown; body: object; documentElement: object; execCommand: (cmd: string, ui: boolean, text: string) => boolean };
+  /** What the field primitives render: `data-dictation-kind`, and `data-dictation-task` for a task's composer. Deleting the kind is `dictate={null}`. */
+  dataset: Record<string, string | undefined> = { dictationKind: "prose" };
+  /** A `display: none` ancestor (a hidden tab): no layout box, and the computed display says so. */
+  hiddenByCss = false;
+  readonly doc: {
+    activeElement: unknown;
+    body: object;
+    documentElement: object;
+    defaultView: { getComputedStyle: (n: { hiddenByCss?: boolean }) => { display: string; visibility: string } };
+    execCommand: (cmd: string, ui: boolean, text: string) => boolean;
+  };
   constructor(value = "") {
     this.value = value;
     this.selectionStart = this.selectionEnd = value.length;
@@ -186,6 +215,7 @@ class FakeField {
       activeElement: null,
       body: {},
       documentElement: {},
+      defaultView: { getComputedStyle: (n) => ({ display: n.hiddenByCss ? "none" : "block", visibility: "visible" }) },
       execCommand: (_cmd, _ui, text) => {
         this.value = this.value.slice(0, this.selectionStart) + text + this.value.slice(this.selectionEnd);
         this.selectionStart = this.selectionEnd = this.selectionStart + text.length;
@@ -196,6 +226,9 @@ class FakeField {
   }
   get ownerDocument() {
     return this.doc;
+  }
+  getClientRects(): unknown[] {
+    return this.hiddenByCss ? [] : [{}];
   }
   setSelectionRange(a: number, b: number): void {
     this.selectionStart = a;
@@ -225,6 +258,8 @@ interface Ctx {
   status: { current: DictationStatus | "fail" };
   captureGate: { current: Promise<void> | null };
   captureError: { current: unknown };
+  /** The track is already muted when the capture opens. */
+  captureMuted: { current: boolean };
   captureOptions: StartCaptureOptions[];
   appendImpl: { current: (id: string, text: string) => Promise<unknown> };
   detectImpl: { current: () => Promise<{ language: string | null }> };
@@ -268,6 +303,7 @@ beforeEach(() => {
     status: { current: READY() },
     captureGate: { current: null },
     captureError: { current: null },
+    captureMuted: { current: false },
     captureOptions: [],
     appendImpl: { current: async () => ({ id: "t1", title: "Fix login" }) },
     detectImpl: { current: async () => ({ language: "pt" }) },
@@ -310,6 +346,7 @@ beforeEach(() => {
     if (ctx.captureGate.current) await ctx.captureGate.current;
     if (ctx.captureError.current) throw ctx.captureError.current;
     const fc = new FakeCapture();
+    fc.mutedNow = ctx.captureMuted.current;
     ctx.caps.push(fc);
     return fc;
   });
@@ -932,7 +969,24 @@ describe("7.2 the helper fails", () => {
     expect(getDictationSnapshot().recording.error).toBeNull();
   });
 
-  test("a new recording drops the kept audio and its notice too", async () => {
+  test("dismissing another notice leaves the kept audio alone: Try again still sends it", async () => {
+    const el = focused();
+    await startRecording(el);
+    (await stopAndTranscribe()).reject(err("timeout"));
+    await flush();
+    dismissNotice(pushNotice({ text: "something else", tone: "info" }));
+    expect(getDictationSnapshot().recording.error).toBe("timeout");
+    runNoticeAction(retryNotice()!);
+    await flush();
+    expect(c.transcribes).toHaveLength(2);
+    c.transcribes[1]!.resolve(said("kept"));
+    await flush();
+    expect(el.value).toBe("kept");
+  });
+
+  // Rule pinned (R-M6, plan "until a new recording"): the kept audio goes when a NEW RECORDING begins, i.e. at its
+  // first audio, not at the press. This replaces the old test that expected the drop at the press.
+  test("a new recording drops the kept audio and its notice too, once it hears its first audio", async () => {
     const el = field();
     await startRecording(el);
     (await stopAndTranscribe()).reject(err("internal"));
@@ -940,9 +994,18 @@ describe("7.2 the helper fails", () => {
     expect(retryNotice()).toBeTruthy();
     startDictation(target(el), "button");
     await flush();
-    expect(retryNotice()).toBeUndefined();
-    retryDictation();
     expect(phase()).toBe("starting");
+    expect(retryNotice()).toBeTruthy(); // the press alone has recorded nothing yet
+    c.caps[1]!.hear();
+    await c.clock.advance(50);
+    expect(phase()).toBe("recording");
+    expect(retryNotice()).toBeUndefined();
+    expect(getDictationSnapshot().recording.error).toBeNull();
+    stopDictation();
+    await flush();
+    const before = calls("transcribeDictation").length;
+    retryDictation(); // nothing kept any more
+    expect(calls("transcribeDictation").length).toBe(before);
   });
 
   test("a retry while another recording runs is a no-op", async () => {
@@ -951,18 +1014,26 @@ describe("7.2 the helper fails", () => {
     (await stopAndTranscribe()).reject(err("internal"));
     await flush();
     const n = retryNotice()!;
-    // A second session starts straight away; its start drops the retry.
+    // A second session starts straight away: Try again does nothing while it runs.
     startDictation(target(el), "button");
     runNoticeAction(n);
     expect(phase()).toBe("starting");
     expect(calls("transcribeDictation").length).toBe(1);
+    // R2-N2: it says why instead of doing nothing, and the kept audio is still behind its notice.
+    expect(noticeTexts()).toContain("Finish the current recording first, then try again.");
+    expect(retryNotice()).toBeTruthy();
   });
 
-  test("a transcribe that never answers is aborted at the deadline (45 s plus the audio) and offers Try again", async () => {
+  // Rule pinned (R-N4): the webview waits at least as long as the core does (60 s to load the model, 30 s base),
+  // so it never gives up on a request the core is still serving. The core's worst case is 5 s waiting for a cancelled
+  // request, 60 s loading, 10 s detecting and 30 s decoding (R2-N3): 105 s plus the audio, so the webview allows 110 s plus the audio.
+  test("a transcribe that never answers is aborted at the deadline (110 s plus the audio) and offers Try again", async () => {
     const el = field();
     await startRecording(el);
     await stopAndTranscribe();
-    await c.clock.advance(45_000);
+    await c.clock.advance(105_000);
+    expect(phase()).toBe("transcribing"); // the core may still be serving it
+    await c.clock.advance(5_000);
     expect(phase()).toBe("transcribing");
     await c.clock.advance(2000); // 1 s of audio adds a second
     expect(phase()).toBe("idle");
@@ -1572,6 +1643,33 @@ describe("7.4 delivering to a task", () => {
     expect(calls("appendTaskDraft").length).toBe(0);
   });
 
+  test("a sink that throws in append does not lose the words: they go behind Copy, and the next dictation works", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      registerTaskSink("t1", {
+        append: () => {
+          throw new Error("boom");
+        },
+        adopt: () => undefined,
+      });
+      const el = field();
+      await startRecording(el, { extra: { taskId: "t1" } });
+      const t = await stopAndTranscribe();
+      el.isConnected = false; // the run panel shows the task, but this box is gone: rule 2
+      t.resolve(said("precious words"));
+      await flush();
+      expect(notices().map((n) => n.action)).toEqual([{ label: "Copy", type: "copy", text: "precious words" }]);
+      expect(phase()).toBe("idle");
+      const next = focused();
+      await startRecording(next);
+      (await stopAndTranscribe()).resolve(said("again"));
+      await flush();
+      expect(next.value).toBe("again");
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   test("rule 4: a sink that registers while the append is in flight adopts the server's draft", async () => {
     const s = makeSink();
     const off = registerTaskSink("t1", s.sink);
@@ -1729,16 +1827,19 @@ describe("7.4 delivering to a task", () => {
 });
 
 describe("sinks and write tracking", () => {
-  test("a task sink registered twice: the newer one wins and the older one's disposer leaves it alone", () => {
+  test("a task sink registered twice: the newer one wins and the older one's disposer leaves it alone", async () => {
     const log: string[] = [];
     const offOld = registerTaskSink("t1", { append: () => log.push("old"), adopt: () => undefined });
     registerTaskSink("t1", { append: () => log.push("new"), adopt: () => undefined });
     offOld();
-    // The newer sink is still registered: a task field is dictatable.
     const el = field();
-    startDictation(target(el, { taskId: "t1" }), "button");
-    expect(isDictationActive()).toBe(true);
-    cancelDictation("escape");
+    await startRecording(el, { extra: { taskId: "t1" } });
+    const t = await stopAndTranscribe();
+    el.isConnected = false;
+    t.resolve(said("x"));
+    await flush();
+    expect(log).toEqual(["new"]);
+    expect(calls("appendTaskDraft")).toHaveLength(0); // without the newer sink the words would go to the server's draft
   });
 
   test("a field sink's disposer removes only its own", async () => {
@@ -1935,5 +2036,1347 @@ describe("runNoticeAction", () => {
       if (had) Object.defineProperty(nav, "clipboard", had);
       else delete nav["clipboard"];
     }
+  });
+});
+
+// ---------------------------------------------------------------- bug-fix round: the mic UI goes away (R-M1)
+
+const OFF = (): DictationStatus => READY({ settings: { enabled: false, model: "turbo", language: "auto", words: [] } });
+
+describe("R-M1 the mic UI goes away while a session runs: the microphone never stays open unseen", () => {
+  test("switched off in Settings while recording: cancelled, mic released, nothing transcribed, a notice says why", async () => {
+    const el = field();
+    const cap = await startRecording(el);
+    c.status.current = OFF();
+    await refreshStatus();
+    expect(phase()).toBe("idle");
+    expect(isDictationActive()).toBe(false);
+    expect(cap.released).toBe(true);
+    expect(cap.stopCalls).toBe(0);
+    expect(calls("transcribeDictation").length).toBe(0);
+    expect(heardNotice("switched off")).toBe(true);
+  });
+
+  test("switched off while still starting (permission prompt up): the late mic goes straight back", async () => {
+    const gate = deferred<void>();
+    c.captureGate.current = gate.promise;
+    const el = field();
+    startDictation(target(el), "button");
+    await flush();
+    expect(phase()).toBe("starting");
+    c.status.current = OFF();
+    await refreshStatus();
+    expect(phase()).toBe("idle");
+    gate.resolve();
+    await flush();
+    expect(c.caps[0]!.released).toBe(true);
+    expect(calls("warmDictation").length).toBe(0);
+    expect(heardNotice("switched off")).toBe(true);
+  });
+
+  test("switched off while transcribing: the request is cancelled and nothing is inserted", async () => {
+    const el = field("keep");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    c.status.current = OFF();
+    await refreshStatus();
+    expect(phase()).toBe("idle");
+    expect(calls("cancelDictationTranscribe").length).toBe(1);
+    t.resolve(said("late"));
+    await flush();
+    expect(el.value).toBe("keep");
+    expect(heardNotice("switched off")).toBe(true);
+  });
+
+  test("a press before the status loads, which then says dictation is off: the mic is never opened", async () => {
+    c.status.current = OFF();
+    startDictation(target(field()), "button");
+    expect(getDictationSnapshot().status).toBeNull();
+    await flush();
+    expect(calls("startCapture").length).toBe(0);
+    expect(phase()).toBe("idle");
+    expect(isDictationActive()).toBe(false);
+  });
+
+  test("`dictate` becomes null (the field loses its mark): a recording is cancelled with a notice", async () => {
+    const el = field();
+    const cap = await startRecording(el);
+    delete el.dataset["dictationKind"];
+    await c.clock.advance(300);
+    expect(phase()).toBe("idle");
+    expect(cap.released).toBe(true);
+    expect(calls("transcribeDictation").length).toBe(0);
+    expect(heardNotice("no longer takes dictation")).toBe(true);
+  });
+
+  test("`dictate` becomes null on a field that has a sink or a task: still cancelled, not delivered to somewhere the user did not mean", async () => {
+    const got: string[] = [];
+    registerSink("s", (t) => got.push(t));
+    const el = field();
+    const cap = await startRecording(el, { extra: { sinkId: "s" } });
+    delete el.dataset["dictationKind"];
+    await c.clock.advance(300);
+    expect(phase()).toBe("idle");
+    expect(cap.released).toBe(true);
+    expect(got).toEqual([]);
+    expect(heardNotice("no longer takes dictation")).toBe(true);
+  });
+
+  test("`dictate` becomes null while transcribing: the request is cancelled and the late text is not inserted", async () => {
+    const el = field("keep");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    delete el.dataset["dictationKind"];
+    await c.clock.advance(300);
+    expect(phase()).toBe("idle");
+    expect(calls("cancelDictationTranscribe").length).toBe(1);
+    t.resolve(said("late"));
+    await flush();
+    expect(el.value).toBe("keep");
+  });
+
+  test("a field that is still marked, in view and enabled is left alone (positive control for the three rules above)", async () => {
+    const el = field();
+    await startRecording(el);
+    await c.clock.advance(2000);
+    expect(phase()).toBe("recording");
+    expect(notices().length).toBe(0);
+  });
+
+  test("a disabled or read-only field keeps its own session: it runs, can be stopped and delivers; the element is reported as the session's target", async () => {
+    const el = focused("a");
+    await startRecording(el);
+    el.disabled = true; // a send in flight
+    el.readOnly = true;
+    await c.clock.advance(1000);
+    expect(phase()).toBe("recording");
+    expect(notices().length).toBe(0);
+    expect(isDictationSessionTarget(asEl(el))).toBe(true);
+    expect(isDictationSessionTarget(asEl(field()))).toBe(false);
+    const t = await stopAndTranscribe();
+    expect(isDictationSessionTarget(asEl(el))).toBe(true); // transcribing counts too
+    el.disabled = false;
+    el.readOnly = false;
+    t.resolve(said("b"));
+    await flush();
+    expect(el.value).toBe("a b");
+    expect(isDictationSessionTarget(asEl(el))).toBe(false);
+  });
+
+  test("a field hidden by CSS (a hidden tab) is a closed field: a recording with nowhere to deliver is cancelled with a notice", async () => {
+    const el = field();
+    const cap = await startRecording(el);
+    el.hiddenByCss = true;
+    await c.clock.advance(300);
+    expect(phase()).toBe("idle");
+    expect(cap.released).toBe(true);
+    expect(heardNotice("field was closed")).toBe(true);
+  });
+
+  test("a hidden field with a sink delivers through it, like a field that left the page", async () => {
+    const got: string[] = [];
+    registerSink("s", (t) => got.push(t));
+    const el = field();
+    await startRecording(el, { extra: { sinkId: "s" } });
+    el.hiddenByCss = true;
+    await c.clock.advance(300);
+    expect(phase()).toBe("transcribing");
+    c.transcribes[0]!.resolve(said("words"));
+    await flush();
+    expect(got).toEqual(["words"]);
+    expect(el.value).toBe("");
+  });
+
+  test("a field whose `hidden` box comes back before the next look is not touched; one with no layout box but no display:none ancestor is not hidden either", async () => {
+    const el = field();
+    await startRecording(el);
+    el.hiddenByCss = true;
+    el.hiddenByCss = false;
+    await c.clock.advance(300);
+    expect(phase()).toBe("recording");
+    // `getClientRects` empty with a visible computed style (a test DOM without layout): unknown, not gone.
+    el.getClientRects = (): unknown[] => [];
+    await c.clock.advance(300);
+    expect(phase()).toBe("recording");
+  });
+
+  test("a field with no `dataset` at all (an element we cannot read) is unknown, not gone", async () => {
+    const el = field();
+    (el as unknown as { dataset?: unknown }).dataset = undefined;
+    await startRecording(el);
+    await c.clock.advance(300);
+    expect(phase()).toBe("recording");
+  });
+});
+
+// ---------------------------------------------------------------- bug-fix round: a press that starts no recording keeps the retry audio (R-M6)
+
+describe("R-M6 a press that starts no recording leaves the audio kept for Try again alone", () => {
+  /** A failed transcription: the audio is kept behind a Try again notice. */
+  async function keepAudio(): Promise<{ el: FakeField; notice: DictationNotice }> {
+    const el = field();
+    await startRecording(el);
+    (await stopAndTranscribe()).reject(err("internal"));
+    await flush();
+    const notice = retryNotice()!;
+    expect(notice).toBeTruthy();
+    return { el, notice };
+  }
+  /** Try again still works: it transcribes the kept audio once more. */
+  function retryStillWorks(): void {
+    const before = calls("transcribeDictation").length;
+    retryDictation();
+    expect(calls("transcribeDictation").length).toBe(before + 1);
+  }
+
+  test("model missing: the press opens setup and records nothing; the notice and the audio stay", async () => {
+    const { el, notice } = await keepAudio();
+    c.status.current = READY({}, [{ id: "turbo", state: "absent", receivedBytes: 0 }, { id: "small", state: "absent", receivedBytes: 0 }]);
+    await refreshStatus();
+    startDictation(target(el), "button");
+    await flush();
+    expect(getDictationSnapshot().setupRequested).toBe(true);
+    expect(phase()).toBe("idle");
+    expect(retryNotice()?.id).toBe(notice.id);
+    expect(getDictationSnapshot().recording.error).toBe("internal");
+    retryStillWorks();
+  });
+
+  test("helper missing: same", async () => {
+    const { el, notice } = await keepAudio();
+    c.status.current = READY({ helper: "missing" });
+    await refreshStatus();
+    startDictation(target(el), "button");
+    await flush();
+    expect(retryNotice()?.id).toBe(notice.id);
+    retryStillWorks();
+  });
+
+  test("status failure: nothing recorded, and the audio kept for Try again is still there", async () => {
+    const { el } = await keepAudio();
+    __resetDictationStoreForTests(); // status unknown again (and the old notice with it)
+    c.status.current = "fail";
+    startDictation(target(el), "button");
+    await flush();
+    expect(heardNotice("Couldn't start dictation.")).toBe(true);
+    expect(calls("startCapture").length).toBe(1); // only the first recording's
+    retryStillWorks();
+  });
+
+  test("denied microphone: the denied notice shows, and Try again still has its audio", async () => {
+    const { el, notice } = await keepAudio();
+    c.captureError.current = { name: "NotAllowedError" };
+    startDictation(target(el), "button");
+    await flush();
+    expect(heardNotice("can't use the microphone")).toBe(true);
+    expect(retryNotice()?.id).toBe(notice.id);
+    retryStillWorks();
+  });
+
+  test("cancelled while starting: the audio kept for Try again is still there", async () => {
+    const { el, notice } = await keepAudio();
+    const gate = deferred<void>();
+    c.captureGate.current = gate.promise;
+    startDictation(target(el), "button");
+    await flush();
+    expect(phase()).toBe("starting");
+    cancelDictation("escape");
+    gate.resolve();
+    await flush();
+    expect(retryNotice()?.id).toBe(notice.id);
+    retryStillWorks();
+  });
+
+  test("a press on another field while one records is ignored and drops nothing either", async () => {
+    const { notice } = await keepAudio();
+    const a = field();
+    const b = field();
+    startDictation(target(a), "button");
+    startDictation(target(b), "button");
+    await flush();
+    expect(retryNotice()?.id).toBe(notice.id); // still no audio heard by the new recording
+  });
+});
+
+// ---------------------------------------------------------------- bug-fix round: a transcript landing while a send or save is in flight (R-M2)
+
+describe("R-M2 a transcript that lands while the field's own send or save is in flight waits for it", () => {
+  test("delivered BETWEEN the send call and its answer: the words are in the box after the send cleared it", async () => {
+    const el = focused("fix the login bug");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    const send = deferred<void>(); // sendRunInput in flight; its tail runs setInput("")
+    trackDraftWrite(asEl(el), send.promise);
+    t.resolve(said("and the tests"));
+    await flush();
+    expect(el.value).toBe("fix the login bug"); // held: inserting now would be wiped by the clear below
+    el.value = "";
+    el.selectionStart = el.selectionEnd = 0; // the send resolved and cleared the box
+    send.resolve();
+    await flush();
+    expect(el.value).toBe("and the tests");
+    expect(noticeTexts()).toEqual([]);
+  });
+
+  test("the same by the field's sink id (a backlog edit, the New Task prompt)", async () => {
+    const got: string[] = [];
+    registerSink("compose", (x) => got.push(x));
+    const el = field("x");
+    await startRecording(el, { extra: { sinkId: "compose" } });
+    const t = await stopAndTranscribe();
+    const save = deferred<void>();
+    trackDraftWrite("compose", save.promise);
+    t.resolve(said("words"));
+    await flush();
+    expect(el.value).toBe("x");
+    save.resolve();
+    await flush();
+    expect(el.value).toBe("x words");
+  });
+
+  // R2-S1 replaces the old rule "after 10 s the words go into the box": a send that has not answered by then may still clear
+  // the box, so words placed now would be wiped without a word. Pinned below in "R2-S1".
+  test("a held key is released at 10 s at most: a send that never answers does not swallow the transcript (it is offered behind Copy)", async () => {
+    const el = focused("a");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    trackDraftWrite(asEl(el), new Promise(() => undefined));
+    t.resolve(said("b"));
+    await flush();
+    expect(el.value).toBe("a");
+    await c.clock.advance(10_000);
+    expect(el.value).toBe("a");
+    expect(notices().find((n) => n.action?.type === "copy")?.action?.text).toBe("b");
+  });
+
+  test("a send that fails still lets the text in", async () => {
+    const el = focused("a");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    const send = deferred<void>();
+    trackDraftWrite(asEl(el), send.promise);
+    t.resolve(said("b"));
+    await flush();
+    send.reject(new Error("503"));
+    await flush();
+    expect(el.value).toBe("a b");
+  });
+
+  test("the rules are evaluated again after the wait: a task switched during the send sends the text to the task's draft, not into the box", async () => {
+    const log: string[] = [];
+    const off = registerTaskSink("t1", { append: (x) => log.push(`append:${x}`), adopt: () => undefined });
+    const el = focused("old");
+    await startRecording(el, { extra: { taskId: "t1" } });
+    const t = await stopAndTranscribe();
+    const send = deferred<void>();
+    trackDraftWrite("t1", send.promise);
+    t.resolve(said("new words"));
+    await flush();
+    expect(el.value).toBe("old");
+    off(); // the user switched task while the send was pending
+    el.isConnected = false;
+    send.resolve();
+    await flush();
+    expect(el.value).toBe("old");
+    expect(calls("appendTaskDraft").length).toBe(1);
+    expect(heardNotice("Dictation added to")).toBe(true);
+  });
+
+  test("a write for another field or task does not hold this transcript", async () => {
+    const el = focused("a");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    trackDraftWrite("someone-else", new Promise(() => undefined));
+    trackDraftWrite(asEl(field()), new Promise(() => undefined));
+    t.resolve(said("b"));
+    await flush();
+    expect(el.value).toBe("a b");
+  });
+
+  test("with nothing pending the text is inserted without waiting for any timer (a write that settled earlier is not pending)", async () => {
+    const el = focused("a");
+    trackDraftWrite(asEl(el), Promise.resolve());
+    trackDraftWrite(asEl(el), Promise.reject(new Error("save failed")));
+    await flush();
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    const timersBefore = c.clock.timers.length;
+    t.resolve(said("b"));
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+    expect(el.value).toBe("a b");
+    expect(c.clock.timers.length).toBeLessThanOrEqual(timersBefore);
+  });
+});
+
+// ---------------------------------------------------------------- bug-fix round: should-fix rows in the controller
+
+describe("R-S2 Try again after the dialog closed reaches the Copy notice instead of throwing the audio away", () => {
+  test("the field is gone (no sink, no task): the retry transcribes and the words land behind Copy", async () => {
+    const el = field();
+    await startRecording(el);
+    (await stopAndTranscribe()).reject(err("internal"));
+    await flush();
+    el.isConnected = false; // the dialog closed while the notice was showing
+    runNoticeAction(retryNotice()!);
+    await c.clock.advance(300); // the first tick
+    expect(phase()).toBe("transcribing");
+    expect(heardNotice("field was closed")).toBe(false);
+    expect(calls("cancelDictationTranscribe").length).toBe(0);
+    c.transcribes[1]!.resolve(said("kept words"));
+    await flush();
+    const copy = notices().find((n) => n.action?.type === "copy");
+    expect(copy?.action?.text).toBe("kept words");
+  });
+
+  test("a field still on the page: the retry inserts as before", async () => {
+    const el = field("a");
+    await startRecording(el);
+    (await stopAndTranscribe()).reject(err("internal"));
+    await flush();
+    runNoticeAction(retryNotice()!);
+    await c.clock.advance(300);
+    c.transcribes[1]!.resolve(said("b"));
+    await flush();
+    expect(el.value).toBe("a b");
+  });
+
+  test("a field that closes during the retry is still caught: the request is cancelled with the 'closed' notice", async () => {
+    const el = field("a");
+    await startRecording(el);
+    (await stopAndTranscribe()).reject(err("internal"));
+    await flush();
+    runNoticeAction(retryNotice()!);
+    await flush();
+    expect(phase()).toBe("transcribing");
+    el.isConnected = false;
+    await c.clock.advance(300);
+    expect(phase()).toBe("idle");
+    expect(calls("cancelDictationTranscribe")).toHaveLength(1);
+    expect(noticeTexts()).toEqual(["Dictation was cancelled because the field was closed."]);
+    expect(el.value).toBe("a");
+  });
+});
+
+describe("R-S5 rule 1 does not insert into a box that now shows another task", () => {
+  test("the element's own task differs from the session's: the text goes by rule 2, not into the box", async () => {
+    const log: string[] = [];
+    registerTaskSink("t1", { append: (x) => log.push(x), adopt: () => undefined });
+    const el = focused("task two's text");
+    el.dataset["dictationTask"] = "t1";
+    await startRecording(el, { extra: { taskId: "t1" } });
+    const t = await stopAndTranscribe();
+    el.dataset["dictationTask"] = "t2"; // the composer switched to another task, the sink of t1 not yet removed
+    t.resolve(said("for task one"));
+    await flush();
+    expect(el.value).toBe("task two's text");
+    expect(log).toEqual(["for task one"]);
+  });
+
+  test("the same task, and an element that does not say which task (positive controls): inserted as before", async () => {
+    registerTaskSink("t1", { append: () => undefined, adopt: () => undefined });
+    const el = focused("a");
+    el.dataset["dictationTask"] = "t1";
+    await startRecording(el, { extra: { taskId: "t1" } });
+    (await stopAndTranscribe()).resolve(said("b"));
+    await flush();
+    expect(el.value).toBe("a b");
+
+    const el2 = focused("c");
+    await startRecording(el2, { extra: { taskId: "t1" } });
+    (await stopAndTranscribe()).resolve(said("d"));
+    await flush();
+    expect(el2.value).toBe("c d");
+  });
+});
+
+describe("R-S7 hold or tap is judged on the events' own time stamps", () => {
+  test("a main thread that stalled for 2 s between press and release does not turn a 100 ms tap into a hold", async () => {
+    const el = field();
+    startDictation(target(el), "keys", 5000);
+    await flush();
+    c.caps[0]!.hear();
+    await c.clock.advance(2000); // the thread was busy: the release is handled 2 s late
+    releaseDictation(5100); // but the event happened 100 ms after the press
+    expect(phase()).toBe("recording");
+    expect(c.caps[0]!.stopCalls).toBe(0);
+  });
+
+  test("a real hold is still a hold when the clock moved little: 600 ms between the stamps stops and transcribes", async () => {
+    const el = field();
+    startDictation(target(el), "keys", 5000);
+    await flush();
+    c.caps[0]!.hear();
+    await c.clock.advance(100);
+    releaseDictation(5600);
+    expect(phase()).toBe("transcribing");
+  });
+
+  test("exactly holdMs apart by stamp is a hold, one ms less a tap", async () => {
+    const el = field();
+    startDictation(target(el), "keys", 100);
+    await flush();
+    c.caps[0]!.hear();
+    releaseDictation(100 + DICTATION_LIMITS.holdMs - 1);
+    expect(phase()).toBe("recording");
+    tapDictation("keys");
+    await flush();
+    c.transcribes[0]!.resolve(said("x"));
+    await flush();
+    const el2 = field();
+    startDictation(target(el2), "keys", 100);
+    await flush();
+    c.caps[1]!.hear();
+    releaseDictation(100 + DICTATION_LIMITS.holdMs);
+    expect(phase()).toBe("transcribing");
+  });
+
+  test("a press with a stamp and a release without one (a window blur) falls back to the clock", async () => {
+    const el = field();
+    startDictation(target(el), "keys", 5000);
+    await flush();
+    c.caps[0]!.hear();
+    await c.clock.advance(DICTATION_LIMITS.holdMs);
+    notifyWindowBlur();
+    expect(phase()).toBe("transcribing");
+  });
+
+  test("no stamps at all (a caller that has none): the clock decides, as before", async () => {
+    const el = field();
+    startDictation(target(el), "keys");
+    await flush();
+    c.caps[0]!.hear();
+    await c.clock.advance(100);
+    releaseDictation();
+    expect(phase()).toBe("recording");
+  });
+});
+
+describe("R-S14 Copy keeps the words until the copy has worked", () => {
+  const nav = globalThis.navigator as unknown as Record<string, unknown>;
+  let had: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    had = Object.getOwnPropertyDescriptor(nav, "clipboard");
+  });
+  afterEach(() => {
+    if (had) Object.defineProperty(nav, "clipboard", had);
+    else delete nav["clipboard"];
+  });
+  const withClipboard = (writeText: (t: string) => Promise<void>): void => {
+    Object.defineProperty(nav, "clipboard", { configurable: true, value: { writeText } });
+  };
+  /** The notice the controller raises for words that could not be placed. */
+  const copyNotice = (text: string): DictationNotice => {
+    const id = pushNotice({ text: "The field was closed before the text arrived.", tone: "error", action: { label: "Copy", type: "copy", text } });
+    return notices().find((n) => n.id === id)!;
+  };
+
+  test("the notice stays while the write is pending and goes once it resolved", async () => {
+    const write = deferred<void>();
+    withClipboard(() => write.promise);
+    const n = copyNotice("the words");
+    runNoticeAction(n);
+    await flush();
+    expect(notices().some((x) => x.id === n.id)).toBe(true);
+    write.resolve();
+    await flush();
+    expect(notices().some((x) => x.id === n.id)).toBe(false);
+  });
+
+  test("a write that is refused keeps the notice and its text, and says so", async () => {
+    withClipboard(async () => {
+      throw new Error("NotAllowedError");
+    });
+    const n = copyNotice("the words");
+    runNoticeAction(n);
+    await flush();
+    const still = notices().find((x) => x.id === n.id);
+    expect(still?.action?.text).toBe("the words");
+    expect(noticeTexts()).toContain("Couldn't copy the text.");
+  });
+});
+
+describe("R-S14 text cut by the field's length limit has a Copy with the full text", () => {
+  test("the notice carries the whole transcript, not the part that fit", async () => {
+    const el = focused("aaaa");
+    el.maxLength = 6;
+    await startRecording(el);
+    (await stopAndTranscribe()).resolve(said("bbbbbbbb"));
+    await flush();
+    const n = notices().find((x) => x.text.includes("length limit"));
+    expect(n?.action?.type).toBe("copy");
+    expect(n?.action?.text).toBe("bbbbbbbb");
+  });
+});
+
+describe("R-M8 the user's stop waits for the capture's grace window and sends every sample it heard", () => {
+  /** Give a fake capture a `stopAndDrain` that answers when the test says so. */
+  function drainable(cap: FakeCapture, gate: Deferred<Int16Array>): void {
+    (cap as unknown as { stopAndDrain: () => Promise<Int16Array> }).stopAndDrain = () => {
+      cap.drainCalls++;
+      return gate.promise;
+    };
+  }
+
+  test("tap to stop: the transcription starts after the drain, with the drained samples, not the early stop()", async () => {
+    const el = field();
+    const cap = await startRecording(el);
+    const gate = deferred<Int16Array>();
+    drainable(cap, gate);
+    stopDictation();
+    await flush();
+    expect(phase()).toBe("transcribing"); // the pill answers the press at once
+    expect(cap.stopCalls).toBe(0); // the synchronous stop() would have cut the tail
+    expect(c.transcribes.length).toBe(0); // nothing sent while the tail is still being heard
+    gate.resolve(new Int16Array(24_000).fill(7)); // 1.5 s: what stop() alone (1 s) would have lost
+    await flush();
+    expect(c.transcribes.length).toBe(1);
+    const body = decodeDictationBody(calls("transcribeDictation")[0]!.args[0] as Uint8Array)!;
+    expect(body.pcm.byteLength).toBe(24_000 * 2); // 16-bit samples
+  });
+
+  test("Escape during the grace window releases the mic and sends nothing", async () => {
+    const el = field();
+    const cap = await startRecording(el);
+    const gate = deferred<Int16Array>();
+    drainable(cap, gate);
+    stopDictation();
+    await flush();
+    cancelDictation("escape");
+    await flush();
+    expect(phase()).toBe("idle");
+    expect(cap.cancelCalls).toBe(1);
+    expect(c.transcribes.length).toBe(0);
+    // The drain that was in flight settles AFTER the cancel, with real audio (R4-N5): `finishStop` must drop it, not start a
+    // transcription for a session that is over, and Escape stays quiet (no notice).
+    gate.resolve(new Int16Array(24_000).fill(7));
+    await flush();
+    await flush();
+    expect(phase()).toBe("idle");
+    expect(c.transcribes.length).toBe(0);
+    expect(getDictationSnapshot().notices).toEqual([]);
+  });
+
+  test("the mic ending and the cap keep the synchronous stop: nothing to wait for", async () => {
+    const el = field();
+    const cap = await startRecording(el);
+    drainable(cap, deferred<Int16Array>());
+    cap.unplug();
+    await flush();
+    expect(cap.stopCalls).toBe(1);
+    expect(cap.drainCalls).toBe(0);
+    expect(c.transcribes.length).toBe(1);
+  });
+});
+
+describe("R-S6 a muted microphone says so", () => {
+  test("the track going muted while recording pushes a notice; unmuting does not", async () => {
+    const el = field();
+    const cap = await startRecording(el);
+    cap.setMuted(false);
+    expect(noticeTexts()).toEqual([]);
+    cap.setMuted(true);
+    expect(noticeTexts()).toEqual(["The microphone is muted, so nothing is being heard."]);
+  });
+});
+
+// ---------------------------------------------------------------- review 2: the controller's rows
+
+describe("R2-S1 a submit that outlasts the 10 s wait: the words are offered behind Copy, never placed", () => {
+  const HELD = "The form is still saving, so the dictated text is ready to copy.";
+  const copyOf = () => notices().find((n) => n.action?.type === "copy");
+
+  test("rule 1: the box is not touched, and the notice carries the words", async () => {
+    const el = focused("typed late words, sent");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    trackDraftWrite(asEl(el), new Promise(() => undefined));
+    t.resolve(said("more"));
+    await flush();
+    await c.clock.advance(10_000);
+    expect(el.value).toBe("typed late words, sent");
+    expect(copyOf()?.action?.text).toBe("more");
+    expect(copyOf()?.text).toBe(HELD);
+  });
+
+  test("a registered field sink is not called either", async () => {
+    const got: string[] = [];
+    registerSink("compose", (x) => got.push(x));
+    const el = field("x");
+    await startRecording(el, { extra: { sinkId: "compose" } });
+    const t = await stopAndTranscribe();
+    trackDraftWrite("compose", new Promise(() => undefined));
+    t.resolve(said("words"));
+    await flush();
+    await c.clock.advance(10_000);
+    expect(got).toEqual([]);
+    expect(copyOf()?.action?.text).toBe("words");
+  });
+
+  test("the run panel's task sink is not called, and the server is not asked", async () => {
+    const log: string[] = [];
+    registerTaskSink("t1", { append: (x) => log.push(x), adopt: () => undefined });
+    const el = focused("a");
+    await startRecording(el, { extra: { taskId: "t1" } });
+    const t = await stopAndTranscribe();
+    trackDraftWrite("t1", new Promise(() => undefined));
+    t.resolve(said("words"));
+    await flush();
+    await c.clock.advance(10_000);
+    expect(el.value).toBe("a");
+    expect(log).toEqual([]);
+    expect(calls("appendTaskDraft").length).toBe(0);
+    expect(copyOf()?.action?.text).toBe("words");
+  });
+
+  test("positive control: a write that settles in time still places the words, with no Copy", async () => {
+    const el = focused("a");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    const w = deferred<void>();
+    trackDraftWrite(asEl(el), w.promise);
+    t.resolve(said("b"));
+    await flush();
+    await c.clock.advance(9_000);
+    w.resolve();
+    await flush();
+    expect(el.value).toBe("a b");
+    expect(copyOf()).toBeUndefined();
+  });
+});
+
+describe("R2-S2 Try again on a field that no longer takes dictation keeps the audio and ends in Copy", () => {
+  test("the field lost its dictation mark while the failure notice showed: the retry transcribes and the words go behind Copy", async () => {
+    const el = field("code");
+    await startRecording(el);
+    (await stopAndTranscribe()).reject(err("internal"));
+    await flush();
+    el.dataset["dictationKind"] = undefined; // "Suggest change" was ticked
+    runNoticeAction(retryNotice()!);
+    await c.clock.advance(300); // the first tick must not cancel the audio
+    expect(phase()).toBe("transcribing");
+    expect(calls("cancelDictationTranscribe").length).toBe(0);
+    c.transcribes[1]!.resolve(said("kept words"));
+    await flush();
+    expect(el.value).toBe("code");
+    expect(notices().find((n) => n.action?.type === "copy")?.action?.text).toBe("kept words");
+  });
+});
+
+describe("R2-S3 Try again after dictation was switched off keeps the audio and says so", () => {
+  test("off: nothing is taken, nothing is cancelled, the notice says why, and switching it on again lets the retry work", async () => {
+    const el = field("a");
+    await startRecording(el);
+    (await stopAndTranscribe()).reject(err("internal"));
+    await flush();
+    c.status.current = OFF();
+    await refreshStatus();
+    runNoticeAction(retryNotice()!);
+    await flush();
+    expect(phase()).toBe("idle");
+    expect(noticeTexts()).toContain("Dictation is switched off in Settings. Switch it on to try again.");
+    expect(noticeTexts()).not.toContain("No speech heard.");
+    expect(retryNotice()).toBeTruthy(); // the audio is still kept behind its button
+    c.status.current = READY();
+    await refreshStatus();
+    runNoticeAction(retryNotice()!);
+    await flush();
+    expect(calls("transcribeDictation").length).toBe(2);
+    c.transcribes[1]!.resolve(said("b"));
+    await flush();
+    expect(el.value).toBe("a b");
+  });
+});
+
+describe("R2-M3 a composer that shows another task shows nothing of this session, and Escape is not taken", () => {
+  const sink = (): TaskSink => ({ append: () => undefined, adopt: () => undefined });
+  type Listener = (e: unknown) => void;
+  function rig() {
+    const listeners = new Map<string, Listener[]>();
+    const win = {
+      addEventListener: (t: string, f: Listener) => void listeners.set(t, [...(listeners.get(t) ?? []), f]),
+      removeEventListener: (t: string, f: Listener) => void listeners.set(t, (listeners.get(t) ?? []).filter((x) => x !== f)),
+    };
+    // A document with nothing open on top of the field: the layer lookups answer "none" (R5-M1 reads them before Escape is taken).
+    const doc = { activeElement: null, querySelectorAll: () => [], querySelector: () => null };
+    const off = installDictationShortcut((() => null) as never, doc as unknown as Document, win as unknown as Window);
+    const escape = () => {
+      const e = { type: "keydown", key: "Escape", keyCode: 27, isComposing: false, defaultPrevented: false, stopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.stopped = true; } };
+      for (const f of listeners.get("keydown") ?? []) f(e);
+      return e;
+    };
+    return { escape, off };
+  }
+
+  test("A transcribes; the composer switches to B: no session target, not cancellable, Escape reaches the panel; back to A: all of it again", async () => {
+    const off1 = registerTaskSink("t1", sink());
+    const el = focused("");
+    el.dataset["dictationTask"] = "t1";
+    await startRecording(el, { extra: { taskId: "t1" } });
+    releaseDictation();
+    await stopAndTranscribe();
+    expect(isDictationSessionTarget(asEl(el))).toBe(true);
+    expect(isDictationCancellable()).toBe(true);
+
+    el.dataset["dictationTask"] = "t2"; // the composer re-rendered for B
+    expect(isDictationSessionTarget(asEl(el))).toBe(false); // at once, before any tick
+    expect(isDictationCancellable()).toBe(false);
+    off1();
+    await c.clock.advance(300); // the watch sees the switch and detaches
+    expect(isDictationSessionTarget(asEl(el))).toBe(false);
+    expect(isDictationCancellable()).toBe(false);
+    // The mic passes the task its own props show, which is what the DOM will say after the commit.
+    expect(isDictationSessionTarget(asEl(el), "t2")).toBe(false);
+
+    const r = rig();
+    const e = r.escape();
+    expect(e.defaultPrevented).toBe(false);
+    expect(e.stopped).toBe(false);
+    expect(phase()).toBe("transcribing");
+    expect(calls("cancelDictationTranscribe").length).toBe(0);
+
+    el.dataset["dictationTask"] = "t1"; // back to A
+    registerTaskSink("t1", sink());
+    expect(isDictationSessionTarget(asEl(el), "t1")).toBe(true);
+    expect(isDictationCancellable("t1")).toBe(true); // before the next tick: the pill and the marker can be shown at once
+    await c.clock.advance(300);
+    expect(isDictationSessionTarget(asEl(el))).toBe(true);
+    expect(isDictationCancellable()).toBe(true);
+    const e2 = r.escape();
+    expect(e2.defaultPrevented).toBe(true);
+    expect(e2.stopped).toBe(true);
+    expect(phase()).toBe("idle");
+    r.off();
+  });
+
+  test("an element that does not say which task it shows (a field with no task) is the session's target as before", async () => {
+    const el = focused("");
+    await startRecording(el);
+    await stopAndTranscribe();
+    expect(isDictationSessionTarget(asEl(el))).toBe(true);
+    expect(isDictationCancellable()).toBe(true);
+    expect(isDictationSessionTarget(asEl(field()))).toBe(false);
+  });
+});
+
+describe("R3-S2 the mic is told when a transcription goes out of view, so its Escape marker leaves with Escape", () => {
+  const sink = (): TaskSink => ({ append: () => undefined, adopt: () => undefined });
+  /** What the mic's selected slice says, read the way `DictationMic` reads it. */
+  const outOfView = () => getDictationSnapshot().recording.outOfView;
+
+  test("the field is hidden while it transcribes: the store says so by the next tick, and again when it is back", async () => {
+    const off = registerTaskSink("t1", sink());
+    const el = focused("");
+    el.dataset["dictationTask"] = "t1";
+    await startRecording(el, { extra: { taskId: "t1" } });
+    releaseDictation();
+    await stopAndTranscribe();
+    expect(isDictationCancellable()).toBe(true);
+    expect(outOfView()).toBe(false);
+
+    // The task's sink goes (the panel stopped showing the task): the transcription detaches and Escape stops taking it.
+    off();
+    await c.clock.advance(300);
+    expect(isDictationCancellable()).toBe(false);
+    expect(outOfView()).toBe(true); // a mic that rendered before this must be told, or its marker outlives Escape
+
+    registerTaskSink("t1", sink()); // the user returned to the task
+    await c.clock.advance(300);
+    expect(isDictationCancellable()).toBe(true);
+    expect(outOfView()).toBe(false);
+  });
+
+  test("a hidden field (display: none, still connected) is out of view as well, and a finished session resets it", async () => {
+    registerTaskSink("t1", sink());
+    const el = focused("");
+    el.dataset["dictationTask"] = "t1";
+    await startRecording(el, { extra: { taskId: "t1" } });
+    releaseDictation();
+    await stopAndTranscribe();
+    el.hiddenByCss = true; // display: none: still connected, no layout box
+    await c.clock.advance(300);
+    expect(outOfView()).toBe(true);
+    expect(isDictationCancellable()).toBe(false);
+    c.transcribes.at(-1)!.resolve(said("late"));
+    await flush();
+    expect(phase()).toBe("idle");
+    expect(outOfView()).toBe(false);
+  });
+});
+
+describe("R2-M4 every exit of starting after the mic opened says why", () => {
+  const MUTED = "The microphone is muted, so nothing is being heard.";
+  /** Press and let the mic open; no audio arrives. */
+  async function opened(f: FakeField, extra: Partial<DictationTarget> = {}): Promise<FakeCapture> {
+    startDictation(target(f, extra), "button");
+    await flush();
+    expect(c.caps.length).toBeGreaterThan(0);
+    return c.caps.at(-1)!;
+  }
+
+  test("a track that is muted when it opens: the notice comes at once", async () => {
+    c.captureMuted.current = true;
+    await opened(field());
+    expect(noticeTexts()).toEqual([MUTED]);
+    expect(phase()).toBe("starting");
+  });
+
+  test("muted, hold and release: the session ends and the one muted notice stands (not two)", async () => {
+    c.captureMuted.current = true;
+    const cap = await opened(field());
+    await c.clock.advance(3000);
+    releaseDictation();
+    expect(phase()).toBe("idle");
+    expect(cap.released).toBe(true);
+    expect(noticeTexts()).toEqual([MUTED]);
+  });
+
+  test("not muted, no audio, hold and release: 'No speech heard.'", async () => {
+    const cap = await opened(field());
+    await c.clock.advance(DICTATION_LIMITS.holdMs + 100);
+    releaseDictation();
+    expect(phase()).toBe("idle");
+    expect(cap.released).toBe(true);
+    expect(noticeTexts()).toEqual(["No speech heard."]);
+  });
+
+  test("a tap on Stop while starting says the same", async () => {
+    await opened(field());
+    tapDictation("button");
+    expect(noticeTexts()).toEqual(["No speech heard."]);
+  });
+
+  test("a window blur during a hold is the release path: it says why", async () => {
+    await opened(field());
+    await c.clock.advance(DICTATION_LIMITS.holdMs + 100);
+    notifyWindowBlur();
+    expect(phase()).toBe("idle");
+    expect(noticeTexts()).toEqual(["No speech heard."]);
+  });
+
+  test("the field closed while starting: the closed notice; no longer a dictation field: the retired notice", async () => {
+    const gone = field();
+    await opened(gone);
+    gone.isConnected = false;
+    await c.clock.advance(300);
+    expect(phase()).toBe("idle");
+    expect(noticeTexts()).toEqual(["Dictation was cancelled because the field was closed."]);
+    dismissNotice(notices()[0]!.id);
+
+    const retired = field();
+    await opened(retired);
+    retired.dataset["dictationKind"] = undefined;
+    await c.clock.advance(300);
+    expect(phase()).toBe("idle");
+    expect(noticeTexts()).toEqual(["Dictation was cancelled because the field no longer takes dictation."]);
+  });
+
+  test("before the mic opened there was nothing to hear: a release or a closed field is silent (stated reason)", async () => {
+    const gate = deferred<void>();
+    c.captureGate.current = gate.promise;
+    const el = field();
+    startDictation(target(el), "button");
+    await flush();
+    await c.clock.advance(DICTATION_LIMITS.holdMs + 100);
+    releaseDictation();
+    expect(phase()).toBe("idle");
+    expect(noticeTexts()).toEqual([]);
+    for (const leave of [(f: FakeField) => void (f.isConnected = false), (f: FakeField) => void (f.dataset["dictationKind"] = undefined)]) {
+      const going = field();
+      startDictation(target(going), "button");
+      await flush();
+      expect(phase()).toBe("starting");
+      leave(going); // closed, or no longer a dictation field
+      await c.clock.advance(300);
+      expect(phase()).toBe("idle");
+      expect(noticeTexts()).toEqual([]);
+    }
+    gate.resolve();
+    await flush();
+    expect(c.caps.every((cap) => cap.released)).toBe(true); // every mic that arrived late went straight back
+    expect(c.caps).toHaveLength(3);
+  });
+
+  test("Escape while starting is the user's own cancel: silent (stated reason)", async () => {
+    await opened(field());
+    cancelDictation("escape");
+    expect(phase()).toBe("idle");
+    expect(noticeTexts()).toEqual([]);
+  });
+
+  test("R3-N1: muted 5 s after the mic opened, the watchdog's lasting error replaces the info notice that is still showing", async () => {
+    const cap = await opened(field());
+    await c.clock.advance(5_000);
+    cap.setMuted(true);
+    expect(noticeTexts()).toEqual([MUTED]);
+    expect(notices()[0]!.tone).toBe("info");
+    await c.clock.advance(5_500); // the watchdog fires at 10 s; the 6 s info notice is still on screen
+    expect(phase()).toBe("idle");
+    expect(noticeTexts()).toEqual([MUTED]); // one notice, not two
+    expect(notices()[0]!.tone).toBe("error"); // and it stays until dismissed
+  });
+
+  test("the 10 s watchdog on a muted track says it is muted, not that it could not start", async () => {
+    c.captureMuted.current = true;
+    await opened(field());
+    await c.clock.advance(6_500);
+    dismissNotice(notices()[0]!.id); // the info notice's own 6 s ttl (a real timer in the store) has run out
+    expect(noticeTexts()).toEqual([]);
+    await c.clock.advance(4_000);
+    expect(phase()).toBe("idle");
+    expect(noticeTexts()).toEqual([MUTED]);
+    expect(notices()[0]!.tone).toBe("error"); // the session is over, so it stays until dismissed
+    expect(noticeTexts()).not.toContain("Couldn't start dictation.");
+  });
+});
+
+// R5-S2 (client half): the warm-up and the early detect are fire-and-forget requests that the core may hold while it loads the model.
+// A held request holds one of the webview's six connections, so a stop or a cancel aborts them: that is how the core learns nobody waits.
+describe("R5-S2 stop and cancel abort the warm-up and the early detect", () => {
+  const signalsOf = (name: string, at: number): AbortSignal[] =>
+    calls(name).map((x) => x.args[at] as AbortSignal);
+
+  /** A recording past the early-detect mark whose detect request is still waiting for the core. */
+  async function recordingWithDetectWaiting(): Promise<FakeCapture> {
+    c.detectImpl.current = () => new Promise<{ language: string | null }>(() => undefined);
+    const cap = await startRecording(focused("x"));
+    releaseDictation();
+    cap.secs = 11;
+    await c.clock.advance(1000);
+    expect(calls("detectDictationLanguage").length).toBe(1);
+    return cap;
+  }
+
+  test("every warm-up and the detect carry a signal that is live while the recording runs", async () => {
+    await recordingWithDetectWaiting();
+    await c.clock.advance(61_000); // the periodic warm-up
+    const warms = signalsOf("warmDictation", 0);
+    const detects = signalsOf("detectDictationLanguage", 1);
+    expect(warms.length).toBe(2);
+    expect(detects.length).toBe(1);
+    for (const s of [...warms, ...detects]) {
+      expect(s).toBeInstanceOf(AbortSignal);
+      expect(s.aborted).toBe(false);
+    }
+  });
+
+  test("the user's stop aborts them, and the transcription's own request is not one of them", async () => {
+    await recordingWithDetectWaiting();
+    await stopAndTranscribe();
+    for (const s of [...signalsOf("warmDictation", 0), ...signalsOf("detectDictationLanguage", 1)]) expect(s.aborted).toBe(true);
+    const transcribe = signalsOf("transcribeDictation", 1);
+    expect(transcribe.length).toBe(1);
+    expect(transcribe[0]!.aborted).toBe(false);
+  });
+
+  test("Escape aborts them", async () => {
+    await recordingWithDetectWaiting();
+    cancelDictation("escape");
+    expect(phase()).toBe("idle");
+    for (const s of [...signalsOf("warmDictation", 0), ...signalsOf("detectDictationLanguage", 1)]) expect(s.aborted).toBe(true);
+  });
+
+  test("a cancel while the microphone is still opening sends no warm-up at all", async () => {
+    // The warm-up goes out once the mic opened; a session cancelled before that has none to abort, and none may leak out later.
+    const gate = deferred<void>();
+    c.captureGate.current = gate.promise;
+    startDictation(target(focused("x")), "button");
+    await flush();
+    cancelDictation("escape");
+    gate.resolve();
+    await flush();
+    expect(calls("warmDictation").length).toBe(0);
+  });
+
+  test("a session that ends because its field left the page aborts them too", async () => {
+    const el = focused("x");
+    const cap = await startRecording(el);
+    releaseDictation();
+    cap.secs = 11;
+    c.detectImpl.current = () => new Promise<{ language: string | null }>(() => undefined);
+    await c.clock.advance(1000);
+    el.isConnected = false; // the field left the page: the session is cancelled with a notice
+    await c.clock.advance(1000);
+    expect(phase()).toBe("idle");
+    for (const s of [...signalsOf("warmDictation", 0), ...signalsOf("detectDictationLanguage", 1)]) expect(s.aborted).toBe(true);
+  });
+
+  test("an aborted detect is no hint and no notice, and the next recording's requests are live again", async () => {
+    await recordingWithDetectWaiting();
+    cancelDictation("escape");
+    expect(noticeTexts()).toEqual([]);
+    c.detectImpl.current = async () => ({ language: "pt" });
+    const cap = await startRecording(focused("y"));
+    releaseDictation();
+    const second = signalsOf("warmDictation", 0).at(-1)!;
+    expect(second.aborted).toBe(false);
+    cap.secs = 11;
+    await c.clock.advance(1000);
+    expect(signalsOf("detectDictationLanguage", 1).at(-1)!.aborted).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------- Review 6
+
+describe("R6-S4 a transcript with no letter or digit in any script is no speech", () => {
+  test("only punctuation or symbols: 'No speech heard.', nothing inserted, in a prose box too", async () => {
+    for (const noise of [".", "...", "。", "♪", "—", "…?", " . ", "[]", "()", "😀"]) {
+      const el = field("keep");
+      await startRecording(el);
+      (await stopAndTranscribe()).resolve(said(noise));
+      await flush();
+      expect([noise, el.value]).toEqual([noise, "keep"]);
+      expect([noise, noticeTexts()]).toEqual([noise, ["No speech heard."]]);
+      expect(phase()).toBe("idle");
+      dismissNotice(notices()[0]!.id);
+    }
+  });
+
+  test("what worked before still lands: a letter or a digit in any script is speech", async () => {
+    for (const [said_, inserted] of [
+      ["OK", "OK"],
+      ["42", "42"],
+      ["A.", "A."],
+      ["我", "我"],
+      ["٣", "٣"],
+      ["Ça va.", "Ça va."],
+      ["A > B", "A > B"],
+      ["[BLANK_AUDIO]", "[BLANK_AUDIO]"],
+    ] as const) {
+      const el = field("");
+      await startRecording(el);
+      (await stopAndTranscribe()).resolve(said(said_));
+      await flush();
+      expect([said_, el.value]).toEqual([said_, inserted]);
+      expect(noticeTexts()).toEqual([]);
+    }
+  });
+});
+
+describe("R7-S3 the composition wait runs from the last compositionupdate and never replaces a selection when the limit ends it", () => {
+  type Listener = (e: unknown) => void;
+  function ime() {
+    const listeners = new Map<string, Listener[]>();
+    const win = {
+      addEventListener: (t: string, f: Listener) => void listeners.set(t, [...(listeners.get(t) ?? []), f]),
+      removeEventListener: (t: string, f: Listener) => void listeners.set(t, (listeners.get(t) ?? []).filter((x) => x !== f)),
+    };
+    const doc = { activeElement: null, querySelectorAll: () => [], querySelector: () => null };
+    const off = installDictationShortcut((() => null) as never, doc as unknown as Document, win as unknown as Window);
+    const fire = (type: string, el: FakeField) => {
+      for (const f of listeners.get(type) ?? []) f({ type, target: el });
+    };
+    return {
+      start: (el: FakeField) => fire("compositionstart", el),
+      update: (el: FakeField) => fire("compositionupdate", el),
+      end: (el: FakeField) => fire("compositionend", el),
+      off,
+    };
+  }
+
+  test("a user who keeps typing with the input method for 12 seconds is not cut off at 5: the words wait until the typing pauses", async () => {
+    const r = ime();
+    const el = focused("abc にほ");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    r.start(el);
+    t.resolve(said("Hello world."));
+    await flush();
+    for (let i = 0; i < 4; i++) {
+      await c.clock.advance(3000);
+      r.update(el); // a keystroke of the composition
+      expect(el.value).toBe("abc にほ");
+    }
+    expect(el.inputs).toBe(0);
+    // The typing stops: the limit runs from the last update.
+    await c.clock.advance(10_000);
+    expect(el.value).toContain("Hello world.");
+    r.off();
+  });
+
+  test("a composition that goes on for ever still lets the words land (a hard stop), and they do not replace the selection", async () => {
+    const r = ime();
+    const el = focused("日本語を");
+    el.setSelectionRange(0, 3); // the clause being converted is selected
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    r.start(el);
+    t.resolve(said("ok"));
+    await flush();
+    // Updates keep arriving every 3 s, so the 5 s idle limit can never end this wait: only the hard stop can (R8-S1).
+    for (let i = 0; i < 19; i++) {
+      await c.clock.advance(3000);
+      r.update(el);
+      expect(el.value).toBe("日本語を");
+    }
+    await c.clock.advance(2900); // 59.9 s into the wait, 2.9 s after the last update
+    expect(el.value).toBe("日本語を");
+    await c.clock.advance(200); // 60.1 s: the idle limit would run out only at 62 s
+    expect(el.value).toContain("ok");
+    expect(el.value).toContain("日本語"); // the user's own clause is still there
+    expect(el.value.indexOf("日本語")).toBeLessThan(el.value.indexOf("ok"));
+    r.off();
+  });
+
+  test("words that land because the limit ran out never replace the selection (no update, a clause selected)", async () => {
+    const r = ime();
+    const el = focused("日本語を");
+    el.setSelectionRange(0, 3);
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    r.start(el);
+    t.resolve(said("ok"));
+    await flush();
+    await c.clock.advance(10_000);
+    expect(el.value).toContain("日本語");
+    expect(el.value).toContain("ok");
+    expect(el.value.indexOf("日本語")).toBeLessThan(el.value.indexOf("ok"));
+    r.off();
+  });
+
+  test("a composition committed in time still lets the words replace the selection (unchanged)", async () => {
+    const r = ime();
+    const el = focused("one two");
+    el.setSelectionRange(4, 7);
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    r.start(el);
+    t.resolve(said("three"));
+    await flush();
+    await c.clock.advance(1000);
+    r.update(el);
+    r.end(el);
+    await flush();
+    expect(el.value).toBe("one three");
+    r.off();
+  });
+});
+
+describe("R6-S3 a transcript that lands during an IME composition in its field waits for the composition to end", () => {
+  type Listener = (e: unknown) => void;
+  /** The shortcut's own listeners, driven the way the browser fires them: a composition event goes to the window with its element as the target. */
+  function ime() {
+    const listeners = new Map<string, Listener[]>();
+    const win = {
+      addEventListener: (t: string, f: Listener) => void listeners.set(t, [...(listeners.get(t) ?? []), f]),
+      removeEventListener: (t: string, f: Listener) => void listeners.set(t, (listeners.get(t) ?? []).filter((x) => x !== f)),
+    };
+    const doc = { activeElement: null, querySelectorAll: () => [], querySelector: () => null };
+    const off = installDictationShortcut((() => null) as never, doc as unknown as Document, win as unknown as Window);
+    const fire = (type: string, el: FakeField) => {
+      for (const f of listeners.get(type) ?? []) f({ type, target: el });
+    };
+    return { start: (el: FakeField) => fire("compositionstart", el), end: (el: FakeField) => fire("compositionend", el), off };
+  }
+  const LIMIT_MS = 10_000; // far past the wait's own limit, so the test does not pin its exact length
+
+  test("nothing is inserted while the field composes; it lands as soon as the composition ends", async () => {
+    const r = ime();
+    const el = focused("abc にほ");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    r.start(el); // the user starts typing the next word with the input method while "Transcribing" shows
+    t.resolve(said("Hello world."));
+    await flush();
+    await c.clock.advance(1000);
+    expect(el.value).toBe("abc にほ"); // the half-typed word is not frozen by an insertion
+    expect(el.inputs).toBe(0);
+    expect(phase()).toBe("idle");
+    r.end(el);
+    await flush();
+    expect(el.value).toBe("abc にほ Hello world.");
+    expect(noticeTexts()).toEqual([]);
+    r.off();
+  });
+
+  test("a composition that never ends does not hold the words for ever: they land after the time limit", async () => {
+    const r = ime();
+    const el = focused("x");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    r.start(el);
+    t.resolve(said("late words"));
+    await flush();
+    await c.clock.advance(1000);
+    expect(el.value).toBe("x");
+    await c.clock.advance(LIMIT_MS);
+    expect(el.value).toBe("x late words");
+    r.off();
+  });
+
+  test("the field leaves the page during the wait: the words follow the field's sink, not the dead element", async () => {
+    const r = ime();
+    const got: string[] = [];
+    registerSink("compose", (x) => got.push(x));
+    const el = focused("x");
+    await startRecording(el, { extra: { sinkId: "compose" } });
+    const t = await stopAndTranscribe();
+    r.start(el);
+    t.resolve(said("words"));
+    await flush();
+    el.isConnected = false;
+    r.end(el);
+    await flush();
+    expect(el.value).toBe("x");
+    expect(got).toEqual(["words"]);
+    r.off();
+  });
+
+  test("a draft write that starts during the wait is waited for as well, and a panel that shows the task by then takes the words", async () => {
+    const r = ime();
+    const off = registerTaskSink("t1", { append: () => undefined, adopt: () => undefined });
+    const el = focused("x");
+    await startRecording(el, { extra: { taskId: "t1" } });
+    const t = await stopAndTranscribe();
+    r.start(el);
+    t.resolve(said("words"));
+    await flush();
+    // While the composition is open the user closes the panel: its last autosave goes out, after the first check for pending writes.
+    off();
+    const autosave = deferred<void>();
+    trackDraftWrite("t1", autosave.promise);
+    el.isConnected = false;
+    r.end(el);
+    await flush();
+    expect(calls("appendTaskDraft")).toHaveLength(0); // an append now could land before the autosave and be overwritten by it
+    const got: string[] = [];
+    registerTaskSink("t1", { append: (x) => got.push(x), adopt: () => undefined });
+    autosave.resolve();
+    await flush();
+    expect(got).toEqual(["words"]);
+    expect(calls("appendTaskDraft")).toHaveLength(0);
+    r.off();
+  });
+
+  test("a composition in another field, or one that ended before the answer, delays nothing", async () => {
+    const r = ime();
+    const other = focused("other");
+    const el = focused("x");
+    await startRecording(el);
+    const t = await stopAndTranscribe();
+    r.start(other);
+    t.resolve(said("one"));
+    await flush();
+    expect(el.value).toBe("x one"); // synchronous: nothing waits for a field that is not composing
+    r.end(other);
+    const el2 = focused("y");
+    await startRecording(el2);
+    const t2 = await stopAndTranscribe();
+    r.start(el2);
+    r.end(el2);
+    t2.resolve(said("two"));
+    await flush();
+    expect(el2.value).toBe("y two");
+    r.off();
+  });
+
+  test("disposing the shortcut stops tracking: a composition left open then is forgotten", async () => {
+    const r = ime();
+    const el = focused("x");
+    r.start(el);
+    r.off();
+    await startRecording(el);
+    (await stopAndTranscribe()).resolve(said("now"));
+    await flush();
+    expect(el.value).toBe("x now");
   });
 });

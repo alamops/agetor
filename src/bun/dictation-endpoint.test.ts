@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { DICTATION_MODELS, dictationModel, encodeDictationBody, expectedWords, type DictationModelId } from "../shared/dictation.ts";
 import type { Task } from "../shared/types.ts";
+import { DICTATION_DOWNLOAD_LIMITS } from "./dictation/models.ts";
 import { installDictationStub, pidAlive, startFakeModelServer, type FakeModelServer, type InstalledStub } from "./fixtures/dictation/stub-helper.ts";
 import { makeTestNative } from "./test-native.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
@@ -431,6 +432,19 @@ describe("refusals before the helper exists", () => {
   });
 });
 
+/**
+ * The Range windows one download of `id` asks for, in order (R-S9: the file is fetched in windows, so a download is a run of
+ * requests and "one download" means exactly this run, once: a second concurrent download would repeat a window).
+ */
+function windowsOf(id: DictationModelId): string[] {
+  const total = dictationModel(id).bytes;
+  const out: string[] = [];
+  for (let first = 0; first < total; first += DICTATION_DOWNLOAD_LIMITS.windowBytes) {
+    out.push(`bytes=${first}-${Math.min(first + DICTATION_DOWNLOAD_LIMITS.windowBytes, total) - 1}`);
+  }
+  return out;
+}
+
 describe("downloading a model, for real, up to the helper's verify", () => {
   test("two presses make one download: downloading -> verifying -> ready on the app-event stream, then status ready", async () => {
     const [a, b] = await Promise.all([call(H, "/dictation/models/small/download", { method: "POST" }), call(H, "/dictation/models/small/download", { method: "POST" })]);
@@ -441,8 +455,9 @@ describe("downloading a model, for real, up to the helper's verify", () => {
     expect(p.indexOf("verifying")).toBeGreaterThan(p.indexOf("downloading"));
     expect(p.at(-1)).toBe("ready");
     expect(p.filter((x) => x === "ready")).toHaveLength(1);
-    expect(fake.requests).toHaveLength(1);
-    expect(fake.requests[0]!.path).toBe(`/${dictationModel("small").file}`);
+    // One download: its windows once each, in order (it was one request before the download was windowed).
+    expect(fake.requests.map((r) => r.range)).toEqual(windowsOf("small"));
+    expect(new Set(fake.requests.map((r) => r.path))).toEqual(new Set([`/${dictationModel("small").file}`]));
     // The helper's verify decided it: it saw the catalog's size and hash for the .partial.
     const verify = reqs("verify")[0]!;
     expect(verify).toMatchObject({ modelBytes: dictationModel("small").bytes, sha256: dictationModel("small").sha256 });
@@ -467,7 +482,7 @@ describe("downloading a model, for real, up to the helper's verify", () => {
     await waitFor(() => events.slice(before).some((e) => e.modelId === "small" && e.phase === "failed"), "the failure", 60_000);
     expect(events.slice(before).find((e) => e.phase === "failed")).toMatchObject({ error: "internal" });
     expect(await modelState("small")).toBe("partial");
-    expect(fake.requests).toHaveLength(1);
+    expect(fake.requests.map((r) => r.range)).toEqual(windowsOf("small"));
 
     stub.ctl({ verify: "ok" });
     fake.resetRequests();
@@ -684,6 +699,63 @@ describe("transcribe, detect and cancel", () => {
     expect((await post("/dictation/transcribe", frame("gone-model"))).status).toBe(409);
     plantModel("small");
   });
+});
+
+describe("R5-S2: warm and detect hold no connection while the model loads", () => {
+  /** The helper has no process and the light model is the chosen one, so the next call has to load it. */
+  async function coldHelper(): Promise<void> {
+    plantModel("small");
+    await jcall(H, "/dictation/settings", "PUT", { model: "turbo", enabled: true });
+    await jcall(H, "/dictation/settings", "PUT", { model: "small" });
+    await waitFor(() => stub.starts().every((pid) => !pidAlive(pid)), "the helper to be gone");
+  }
+
+  beforeEach(() => {
+    stub.setCtl({});
+  });
+
+  test("POST /dictation/warm answers 200 {ok:true} while the load is still running, and the load goes on: a recording that follows joins it", async () => {
+    await coldHelper();
+    stub.ctl({ loadMs: 4000 });
+    const loadsBefore = reqs("load").length;
+    const warm = call(H, "/dictation/warm", { method: "POST" });
+    const raced = await Promise.race([warm, sleep(2000).then(() => "held" as const)]);
+    expect(raced).not.toBe("held");
+    const res = raced as Response;
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    // The load really is under way (not skipped): it reached the helper, and a transcribe waits for it and is answered.
+    await waitFor(() => reqs("load").length > loadsBefore, "the background load to reach the helper");
+    stub.ctl({ loadMs: 0 });
+    const t = await post("/dictation/transcribe", frame("after-warm"));
+    expect(t.status).toBe(200);
+    expect(reqs("load").length).toBe(loadsBefore + 1);
+  }, 20_000);
+
+  test("a detect whose client went away is dropped before it reaches the helper, and the load it was waiting for is not held up", async () => {
+    await coldHelper();
+    stub.ctl({ loadMs: 1500 });
+    const loadsBefore = reqs("load").length;
+    const detectsBefore = reqs("detect").length;
+    const ac = new AbortController();
+    const gone = fetch(`${H}/dictation/detect`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${master}`, "content-type": "application/octet-stream" },
+      body: asBody(frame("dg", 8000)),
+      signal: ac.signal,
+    }).catch((e: Error) => e.name);
+    await waitFor(() => reqs("load").length > loadsBefore, "the load to reach the helper");
+    ac.abort();
+    expect(await gone).toBe("AbortError");
+    // A recording waits out the same load. When it is answered, the dead detect (had it been kept) was sent before it.
+    const t = await post("/dictation/transcribe", frame("after-dg"));
+    expect(t.status).toBe(200);
+    expect(reqs("detect").length).toBe(detectsBefore);
+    // And a detect that is still wanted works as before.
+    const live = await post("/dictation/detect", frame("dl", 8000));
+    expect(await live.json()).toEqual({ language: "pt" });
+    expect(reqs("detect").length).toBe(detectsBefore + 1);
+  }, 20_000);
 });
 
 describe("POST /tasks/:id/draft/append on the real database path", () => {

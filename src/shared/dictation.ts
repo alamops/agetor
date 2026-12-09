@@ -408,27 +408,247 @@ export type DictationFieldKind = "prose" | "title" | "search";
 // Control characters other than line breaks (\n, and \r / U+2028 / U+2029, which are turned into \n first).
 const NON_BREAK_CONTROLS = /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 
+// Scripts whose words are not separated by spaces. Script_Extensions, not Script, so the long-vowel mark (ー) and the CJK
+// punctuation that is shared between Han and the kana count too. Hangul is NOT here: Korean is written with spaces.
+const NO_SPACE_SCRIPT = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Thai}\p{scx=Lao}\p{scx=Khmer}\p{scx=Myanmar}]/u;
+// CJK and full-width punctuation (、。〈〉《》「」『』【】〔〕・，．！？：；（）［］｛｝ and the half-width forms): it carries its own
+// spacing, so nothing is put after it (a letter, such as 々 or 〇, is not punctuation).
+const CJK_PUNCTUATION = /[\u3001-\u3004\u3008-\u3020\u3030\u303d-\u303f\u30fb\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]/u;
+// Marks after which the next word belongs to the mark: opening brackets and quotes of every script. A straight quote is ambiguous
+// (opening or closing), so it is not here.
+const OPENING_MARKS = new Set([
+  "(", "[", "{", "\u00bf", "\u00a1", "\u00ab", "\u2018", "\u201a", "\u201c", "\u201e", "\u2039", "\u300c", "\u300e", "\u3010", "\u3008",
+  "\u300a", "\u3014", "\uff08", "\uff3b", "\uff5b",
+]);
+// Opening marks that other languages use to CLOSE a quote: German, Czech and Slovak close with the first two (“ ‘), Danish and
+// Hungarian with « and ‹ in the guillemet style (»…«). They glue the next word only where an opening mark can stand
+// (`opensAt`), so "Er sagte „Hallo.“" + "Danach" keeps its space.
+const AMBIGUOUS_OPENERS = new Set(["\u201c", "\u2018", "\u00ab", "\u2039"]);
+// The two prefixes "@" (a mention, a file reference) and "#" (a tag). They belong to the next word only as a single mark that starts
+// a word: "see @" and "#" at the start of a field do, but "C#" and "##" end the word before them and take the space.
+const PREFIX_MARKS = new Set(["@", "#"]);
+// Marks that end a phrase and so belong to the words before them.
+const CLOSING_MARKS = new Set([")", "]", "}", ",", ";", "\u201d", "\u2019", "\u203a", "\u00bb"]);
+// Marks that end a sentence or a thought and are not words: after one, what the text before it ended in still decides the space
+// (a closing quote or an ellipsis between two scripts written without spaces takes none).
+const TRAILING_MARKS = new Set(["\u201d", "\u2019", "\u2026"]);
+
+/** The end of `before` without its combining marks: the only part the spacing rules read (a field can hold a long text, so never the whole of it). */
+function tailOf(before: string): string {
+  return before.slice(-16).replace(/\p{M}+$/u, "");
+}
+
+/** The last character of `before` that is not a combining mark (Thai, Khmer and Myanmar words end in marks), as a whole code point. */
+function lastBaseChar(before: string): string {
+  const base = before.replace(/\p{M}+$/u, "");
+  const chars = Array.from(base.length > 4 ? base.slice(-4) : base);
+  return chars[chars.length - 1] ?? "";
+}
+
+/**
+ * Whether the mark at `chars[i]` opens a quote or bracket here. An opening mark always does, except the four that other
+ * languages close a quote with: those open only at the start, after whitespace, after another opening mark, or after a script
+ * written without spaces or CJK punctuation (他说“ + 你好 is one run of Chinese).
+ */
+function opensAt(chars: readonly string[], i: number): boolean {
+  const mark = chars[i] ?? "";
+  if (!OPENING_MARKS.has(mark)) return false;
+  if (!AMBIGUOUS_OPENERS.has(mark)) return true;
+  const prev = chars[i - 1];
+  return prev === undefined || /\s/u.test(prev) || opensAt(chars, i - 1) || NO_SPACE_SCRIPT.test(prev) || CJK_PUNCTUATION.test(prev);
+}
+
+// Marks that end a sentence or a clause, or follow a number: nothing starts a word with them, so the words before them keep them glued
+// ("hello|." stays "hello world.", "|%" after "50"). The closing brackets and quotes of `CLOSING_MARKS`, the CJK and full-width
+// punctuation and a combining mark (it belongs to the character before it) are the same kind.
+const SENTENCE_MARKS = new Set([".", ":", "!", "?", "%", "\u2026", "\u00b7"]);
+// The same kind in every other script: Arabic and Urdu "؟ ، ؛ ۔", Devanagari "।", Armenian "։", Ethiopic "።" and the rest of Unicode's
+// terminal punctuation (R7-S1). One of these ends a phrase, so the words before it keep it glued.
+const TERMINAL_PUNCTUATION = /\p{Terminal_Punctuation}/u;
+function endsPhrase(mark: string): boolean {
+  return SENTENCE_MARKS.has(mark) || TERMINAL_PUNCTUATION.test(mark);
+}
+// What closes a pair that opens with a low quote: German and Czech „ closes with “ or ” and ‚ with ‘ or ’.
+const LOW_QUOTE_CLOSERS: Readonly<Record<string, readonly string[]>> = { "\u201e": ["\u201c", "\u201d"], "\u201a": ["\u2018", "\u2019"] };
+
+/**
+ * The pairs that are open at the end of `before`, on its last line (R6-S2): a straight double quote or a backtick with an odd count
+ * (the last one opened it), and a low quote („ or ‚) with no closer after it. The apostrophe is not counted: it is a mark inside a
+ * word as often as a quote. A pair never reaches across a line break.
+ */
+function openPairs(before: string): { straight: boolean; tick: boolean; low: string[] } {
+  const line = before.slice(before.lastIndexOf("\n") + 1);
+  let straight = false;
+  let tick = false;
+  const low: string[] = [];
+  for (const ch of line) {
+    if (ch === '"') straight = !straight;
+    else if (ch === "`") tick = !tick;
+    else if (ch in LOW_QUOTE_CLOSERS) low.push(ch);
+    else {
+      const open = low[low.length - 1];
+      if (open !== undefined && LOW_QUOTE_CLOSERS[open]!.includes(ch)) low.pop();
+    }
+  }
+  return { straight, tick, low };
+}
+
+/** `before` ends in the mark that opened a pair that is still open ("say \"|", "run `|", "„|"): the words start inside it. */
+function endsInOpenerOfPair(before: string, after = ""): boolean {
+  const last = lastBaseChar(before);
+  if (last !== '"' && last !== "`" && !(last in LOW_QUOTE_CLOSERS)) return false;
+  const open = openPairs(before);
+  if (last in LOW_QUOTE_CLOSERS) return open.low[open.low.length - 1] === last;
+  // A straight quote or backtick right after a word ('5" wide', 'x"') closes or abbreviates: only one that starts a word opens.
+  if (!(last === '"' ? open.straight : open.tick) || !before.endsWith(last)) return false;
+  // The mark that is open right before the caret with its own closer right after it ('title="|"', '["a","|"]') holds the words, whatever
+  // came before it (R7-S2); otherwise only a mark that starts a word opens.
+  if (Array.from(after.slice(0, 2))[0] === last) return true;
+  return startsWordAfter(before.slice(0, before.length - last.length));
+}
+
+/** `first`, the character right after the insertion point, closes a pair that is open before it ("`git |`", "„Welt|“"). */
+function closesOpenPair(before: string, first: string): boolean {
+  if (first !== '"' && first !== "`" && !Object.values(LOW_QUOTE_CLOSERS).some((c) => c.includes(first))) return false;
+  const open = openPairs(before);
+  if (first === '"') return open.straight;
+  if (first === "`") return open.tick;
+  const innermost = open.low[open.low.length - 1];
+  return innermost !== undefined && LOW_QUOTE_CLOSERS[innermost]!.includes(first);
+}
+
+/**
+ * Whether new words inserted right after `before` need a space of their own. Not after whitespace or an opening bracket or quote,
+ * nor after an "@" or "#" that starts a word ("C#" and "##" are not one), nor after full-width punctuation, nor between two scripts written without spaces (Chinese then Japanese, Thai then Thai), nor
+ * before text that starts with a closing mark. Everything else keeps the space it always had, a Han or kana character next to a
+ * Latin word included (the usual spacing between Chinese or Japanese and Latin words).
+ */
+function needsLeadingSpace(before: string, text: string, after = ""): boolean {
+  const first = Array.from(text.slice(0, 2))[0] ?? "";
+  if (CLOSING_MARKS.has(first) || CJK_PUNCTUATION.test(first)) return false;
+  // Inside an open pair the mark right before the words opens it, and the words belong to it (R6-S2 rule 2).
+  if (endsInOpenerOfPair(before, after)) return false;
+  return needsSpaceBetween(before, first);
+}
+
+// Marks that start a word only where a word can start, and close one right after a word: a straight quote (it opens and closes
+// alike), a backtick (inline code), a slash (a path), and any emoji. The four curly and guillemet marks other languages close a
+// quote with (`AMBIGUOUS_OPENERS`) behave the same way. What comes before the insertion point says which of the two it is.
+const CONTEXT_MARKS = new Set(["`", '"', "'", "/"]);
+const EMOJI = /\p{Extended_Pictographic}/u;
+
+/**
+ * Whether a mark right after `before` starts a word: at the start of the field, after whitespace, after an opening mark, after a
+ * script written without spaces or after CJK punctuation. Right after a word it closes one ("„Hallo|“", "dog|'s", "a|/b").
+ */
+function startsWordAfter(before: string): boolean {
+  const chars = Array.from(tailOf(before));
+  const prev = chars[chars.length - 1];
+  return prev === undefined || /\s/u.test(prev) || opensAt(chars, chars.length - 1) || NO_SPACE_SCRIPT.test(prev) || CJK_PUNCTUATION.test(prev);
+}
+
+/**
+ * Whether the text before the insertion point leaves a word to start here: the start of the field, whitespace, or an opening mark.
+ * A Han, kana or Thai character or CJK punctuation before the caret is not enough (R7-S1): `startsWordAfter` counts those because a
+ * quote after them opens, but a mark AFTER the words that follow them does not start a word ("东京|-大阪", "他说|“你好”").
+ */
+function atWordStart(before: string): boolean {
+  const chars = Array.from(tailOf(before));
+  const prev = chars[chars.length - 1];
+  return prev === undefined || /\s/u.test(prev) || opensAt(chars, chars.length - 1);
+}
+
+/**
+ * Whether the words just inserted need a space after them, because the text after the insertion point starts with a character
+ * that begins a word: a letter, a digit, an "@" or "#", an opening bracket or quote. A mark that opens or closes depending on
+ * what comes before it (a straight quote, a backtick, a slash, an emoji, “ ‘ « ‹) starts a word only when `before`, the text
+ * before the insertion point, is where a word can start: after whitespace it does, right after a word it closes one and takes
+ * none ("„Hallo|“ sagte er" keeps its closing mark glued). Whitespace, punctuation, a closing mark or nothing at all takes none
+ * ("hello|." stays "hello world."). Same script and mark rules as the space before the words.
+ */
+function needsTrailingSpace(text: string, before: string, after: string): boolean {
+  const first = Array.from(after.slice(0, 2))[0] ?? "";
+  if (!first || /\s/u.test(first)) return false;
+  // Inside an open pair the mark right after the words closes it (R6-S2 rule 2).
+  if (closesOpenPair(before, first)) return false;
+  let starts: boolean;
+  if (atWordStart(before)) {
+    // The words start a word here (the start of the field, after whitespace, after an opening mark): whatever follows starts a word
+    // too, unless it ends a phrase or a sentence (R6-S2 rule 3).
+    starts = !(CLOSING_MARKS.has(first) || endsPhrase(first) || CJK_PUNCTUATION.test(first) || /\p{M}/u.test(first));
+  } else {
+    // Right after a word only something that clearly begins one takes a space; a mark that can close ("dog|'s", "a|/b") does not.
+    starts = /[\p{L}\p{N}]/u.test(first) || PREFIX_MARKS.has(first) || (OPENING_MARKS.has(first) && !AMBIGUOUS_OPENERS.has(first));
+  }
+  if (!starts) return false;
+  return needsSpaceBetween(text, first);
+}
+
+/** The rules the two sides share: `left` ends right where `first` (the first character of what follows, not whitespace) begins. */
+function needsSpaceBetween(left: string, first: string): boolean {
+  const last = lastBaseChar(left);
+  if (!last || /\s/u.test(last)) return false;
+  if (CJK_PUNCTUATION.test(last)) return false;
+  const tail = Array.from(tailOf(left));
+  if (opensAt(tail, tail.length - 1)) return false;
+  if (PREFIX_MARKS.has(last) && startsWord(left)) return false;
+  if (NO_SPACE_SCRIPT.test(last) && NO_SPACE_SCRIPT.test(first)) return false;
+  // A closing quote, apostrophe or ellipsis: the script it follows decides, so "他说”" + "你好" is one run of Chinese and "wait…" + "你好" is not.
+  if (TRAILING_MARKS.has(last) && NO_SPACE_SCRIPT.test(first)) {
+    const chars = Array.from(tailOf(left));
+    while (chars.length > 0 && TRAILING_MARKS.has(chars[chars.length - 1] as string)) chars.pop();
+    const word = chars[chars.length - 1] ?? "";
+    return !(NO_SPACE_SCRIPT.test(word) || CJK_PUNCTUATION.test(word));
+  }
+  return true;
+}
+
+/**
+ * Whether the "@" or "#" that ends `before` is a single mark that starts a word: the first character of the text, or right after
+ * whitespace or an opening bracket or quote. "C#" (a letter before it) and "##" (another mark before it) are not.
+ */
+function startsWord(before: string): boolean {
+  const chars = Array.from(tailOf(before));
+  const prev = chars[chars.length - 2];
+  return prev === undefined || /\s/u.test(prev) || opensAt(chars, chars.length - 2) || NO_SPACE_SCRIPT.test(prev) || CJK_PUNCTUATION.test(prev);
+}
+
 /**
  * Raw model output to the text to insert. Trims and drops control characters
  * except line breaks. A title or search box also turns line breaks into single
- * spaces and loses one final "." or "。". Every kind adds one leading space when
- * `before` (the field's text before the caret) ends in something that is
- * neither whitespace nor an opening bracket, so the new words don't glue onto
- * the old ones; an empty field gets none. An empty result stays empty.
+ * spaces and loses its final run of "." "。" or "…" (a dictated sentence ends in
+ * one, a title doesn't; "Wait..." leaves "Wait", not "Wait.."). Every kind adds
+ * one leading space when `before` (the field's text before the caret) ends in
+ * something that takes one (`needsLeadingSpace`: not whitespace, an opening
+ * bracket or quote, a word-initial "@" or "#" or full-width punctuation, and not between two
+ * scripts written without spaces), so the new words don't glue onto the old
+ * ones; an empty field gets none. `after` is the text after the insertion
+ * point (empty when the words go at the end): when it starts a word the words
+ * get one trailing space by the same rules (`needsTrailingSpace`), so "fix the |login bug"
+ * does not become "fix the Broken.login bug". `selected` is the text the words replace (it sits between `before` and `after`): a
+ * side gets a space only if the selection had whitespace at that edge, so a replaced word keeps its joins. Inside an open pair of
+ * quotes or backticks on the same line (an odd count of `"` or a backtick, or a „ with no closer) there is no space between either
+ * mark and the words, and at a word start whatever follows gets a space unless it is whitespace, a sentence mark or a closing
+ * mark (R6-S2). A closing quote that other languages
+ * also use to open one (“ ‘ « ‹) glues only where an opening mark can stand. An
+ * empty result stays empty.
  */
-export function formatTranscript(raw: string, kind: DictationFieldKind, before: string): string {
+export function formatTranscript(raw: string, kind: DictationFieldKind, before: string, after = "", selected = ""): string {
   let text = raw
     .replace(/\r\n|[\r\u2028\u2029]/g, "\n")
     .replace(NON_BREAK_CONTROLS, "")
     .trim();
   if (kind !== "prose") {
     text = text.replace(/\s*\n\s*/g, " ").trim();
-    if (text.endsWith(".") || text.endsWith("。")) text = text.slice(0, -1).trim();
+    text = text.replace(/(?:\s*[.\u3002\u2026])+$/u, "").trim();
   }
   if (!text) return "";
-  if (before) {
-    const last = before[before.length - 1]!;
-    if (!/\s/.test(last) && last !== "(" && last !== "[" && last !== "{") text = ` ${text}`;
-  }
+  // A replaced selection keeps its joins (R6-S2 rule 1): the words take the place of the selection, so a side gets a space only if the
+  // selection itself had whitespace at that edge ("open [src]/app.ts" + "lib" is "open lib/app.ts", not "open lib /app.ts").
+  if ((selected === "" || /^\s/u.test(selected)) && needsLeadingSpace(before, text, after)) text = ` ${text}`;
+  // A selection that had whitespace at its start has just got it back as the leading space: the words now stand after whitespace, so the
+  // trailing side is judged from there ("run[ foo ]/path" + "bar" is "run bar /path", R7-S2).
+  const judgedBefore = selected !== "" && text.startsWith(" ") ? `${before} ` : before;
+  if ((selected === "" || /\s$/u.test(selected)) && needsTrailingSpace(text, judgedBefore, after)) text = `${text} `;
   return text;
 }

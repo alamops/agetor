@@ -11,6 +11,7 @@ import { createAndStartTask, TaskLaunchPickers, useTaskLaunch } from "./TaskLaun
 import { WorkspaceSection } from "./WorkspaceSection";
 import { LaunchFooter } from "./LaunchFooter";
 import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptComposer";
+import { dictatedFieldsIn, trackSubmit } from "../../lib/dictation/submit-scope.ts";
 import { useWorktreeOptions } from "./WorktreeOptions";
 import { launchGate, submitPicks } from "@/lib/launch-state";
 import { useSubmitShortcut } from "@/lib/use-submit-shortcut";
@@ -157,7 +158,14 @@ export function ResolveConflictsDialog({ open, onClose, context, onCreated, onMa
     navigate?.();
   };
 
-  const submit = async () => {
+  // Run reads the prompt up front, awaits the task's creation and then closes the
+  // dialog. The prompt box is still on screen meanwhile, so a transcript that lands
+  // in it is neither part of the task nor kept once the dialog closes. It waits
+  // for the submit instead (R-M2): after a failure it joins the prompt still in the
+  // box, after a success it is offered behind a Copy button.
+  const submit = (): Promise<void> => trackSubmit(dictatedFieldsIn(contentRef.current), submitNow);
+
+  const submitNow = async () => {
     if (!context || !canSubmit) return;
     setSubmitting(true);
     setSubmitError(null);

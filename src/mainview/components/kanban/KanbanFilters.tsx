@@ -133,6 +133,8 @@ export function KanbanFilters({
           aria-label="Search tasks"
           className="pl-8"
           dictate="search"
+          // Escape here blurs the box (below): a recording in another field yields that key to it (lib/dictation/escape-layer.ts, R6-M1).
+          data-escape-self=""
           onKeyDown={(e) => {
             // Owner decision: Escape leaves the field but keeps the query
             // (no clear) — just blur so focus returns to the board.

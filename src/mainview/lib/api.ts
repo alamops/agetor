@@ -2216,17 +2216,20 @@ export const api = {
     dictationCall(() => j<unknown>(`/dictation/models/${encodeURIComponent(id)}`, { method: "DELETE" })).then(() => undefined),
   /** Start the helper and load the model, and reset its idle timer. Fire and
    *  forget: a failure is swallowed here, because a warm-up that didn't happen
-   *  only means the load runs when the recording stops. */
-  warmDictation: (): Promise<void> =>
-    j<unknown>("/dictation/warm", { method: "POST" }).then(() => undefined, () => undefined),
+   *  only means the load runs when the recording stops. An aborted `signal`
+   *  (the recording ended) drops the request, so it holds no connection. */
+  warmDictation: (signal?: AbortSignal): Promise<void> =>
+    j<unknown>("/dictation/warm", { method: "POST", signal }).then(() => undefined, () => undefined),
   /** Language of the first seconds of a recording (the framed body from
-   *  `encodeDictationBody`). Never rejects: any failure answers `language: null`,
-   *  so the final transcribe detects it instead. */
-  detectDictationLanguage: (body: Uint8Array): Promise<{ language: string | null }> =>
+   *  `encodeDictationBody`). Never rejects: any failure, an aborted `signal`
+   *  included, answers `language: null`, so the final transcribe detects it
+   *  instead. */
+  detectDictationLanguage: (body: Uint8Array, signal?: AbortSignal): Promise<{ language: string | null }> =>
     j<{ language: string | null }>("/dictation/detect", {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: body as BodyInit,
+      signal,
     }, { retry: false }).then(
       (r) => ({ language: r && typeof r.language === "string" ? r.language : null }),
       () => ({ language: null }),

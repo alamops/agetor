@@ -4,6 +4,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+// @ts-expect-error react-reconciler ships no types here (@types/react-reconciler is not installed)
+import createReconciler from "react-reconciler";
+// @ts-expect-error see above
+import { DefaultEventPriority, NoEventPriority } from "react-reconciler/constants.js";
 import { DICTATION_MODELS, type DictationErrorCode, type DictationStatus } from "../../../shared/dictation.ts";
 import {
   __resetDictationStoreForTests,
@@ -18,7 +22,9 @@ import {
   DictationModelRow,
   DictationSetup,
   dictationErrorText,
+  DictationModelList,
   formatModelBytes,
+  modelToAdopt,
   modelView,
 } from "./DictationSetup.tsx";
 
@@ -119,11 +125,18 @@ describe("modelView: the server row overlaid by live progress", () => {
     expect(modelView(turbo, status("partial", "absent", {}, "turbo", 400), undefined)).toMatchObject({ state: "partial", receivedBytes: 400 });
   });
 
-  test("a downloading, verifying or ready event overrides the row; only downloading takes its byte count", () => {
+  test("a downloading or verifying event overrides the row; only downloading takes its byte count", () => {
     const st = status("absent", "absent");
     expect(modelView(turbo, st, progress("downloading", 250, 1000))).toMatchObject({ state: "downloading", receivedBytes: 250, totalBytes: 1000 });
     expect(modelView(turbo, st, progress("verifying", 1000, 1000))).toMatchObject({ state: "verifying", receivedBytes: 0 });
-    expect(modelView(turbo, st, progress("ready", 1000, 1000))).toMatchObject({ state: "ready" });
+  });
+
+  // R-S17. The old test pinned "a ready event overrides the row". Now only an in-flight phase does: a `ready` event
+  // that came and went does not outlive the file (the row says what is on disk). This test and the one below pin it.
+  test("R-S17: a ready event does not say the file is there: the server's row decides", () => {
+    expect(modelView(turbo, status("absent", "absent"), progress("ready", 1000, 1000))).toMatchObject({ state: "absent", receivedBytes: 0 });
+    expect(modelView(turbo, status("partial", "absent", {}, "turbo", 300), progress("ready", 1000, 1000))).toMatchObject({ state: "partial", receivedBytes: 300 });
+    expect(modelView(turbo, status("ready", "absent"), progress("ready", 1000, 1000)).state).toBe("ready");
   });
 
   test("the total from an event wins over the catalog only when it is positive", () => {
@@ -289,5 +302,304 @@ describe("the panel", () => {
     expect(DICTATION_LANGUAGE_NOTE).toContain("99 languages");
     expect(DICTATION_LANGUAGE_NOTE).toContain("Arabic");
     expect(DICTATION_LANGUAGE_NOTE).toContain("Hindi");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Presses, driven through the real card
+// ---------------------------------------------------------------------------
+//
+// `bun test` has no DOM, so the card is mounted in a bare react-reconciler host that records each element's
+// type, props and children; a press is the button's `onClick` prop called the way React calls it.
+
+interface HostNode {
+  type: string;
+  props: Record<string, unknown>;
+  children: Array<HostNode | { text: string }>;
+}
+
+let hostPriority: unknown = NoEventPriority;
+const hostConfig = {
+  supportsMutation: true,
+  supportsPersistence: false,
+  supportsHydration: false,
+  isPrimaryRenderer: true,
+  noTimeout: -1,
+  scheduleTimeout: setTimeout,
+  cancelTimeout: clearTimeout,
+  getRootHostContext: () => ({}),
+  getChildHostContext: (ctx: unknown) => ctx,
+  prepareForCommit: () => null,
+  resetAfterCommit() {},
+  preparePortalMount() {},
+  clearContainer() {},
+  shouldSetTextContent: () => false,
+  createInstance: (type: string, props: Record<string, unknown>): HostNode => ({ type, props, children: [] }),
+  createTextInstance: (text: string) => ({ text }),
+  finalizeInitialChildren: () => false,
+  appendInitialChild: (p: HostNode, c: HostNode) => void p.children.push(c),
+  appendChild: (p: HostNode, c: HostNode) => void p.children.push(c),
+  appendChildToContainer: (p: HostNode, c: HostNode) => void p.children.push(c),
+  insertBefore: (p: HostNode, c: HostNode, before: HostNode) => void p.children.splice(p.children.indexOf(before), 0, c),
+  insertInContainerBefore: (p: HostNode, c: HostNode, before: HostNode) => void p.children.splice(p.children.indexOf(before), 0, c),
+  removeChild: (p: HostNode, c: HostNode) => void p.children.splice(p.children.indexOf(c), 1),
+  removeChildFromContainer: (p: HostNode, c: HostNode) => void p.children.splice(p.children.indexOf(c), 1),
+  commitUpdate: (node: HostNode, _type: string, _old: unknown, props: Record<string, unknown>) => void (node.props = props),
+  commitTextUpdate: (node: { text: string }, _old: string, text: string) => void (node.text = text),
+  getPublicInstance: (i: unknown) => i,
+  setCurrentUpdatePriority: (p: unknown) => void (hostPriority = p),
+  getCurrentUpdatePriority: () => hostPriority,
+  resolveUpdatePriority: () => (hostPriority !== NoEventPriority ? hostPriority : DefaultEventPriority),
+  maySuspendCommit: () => false,
+  shouldAttemptEagerTransition: () => false,
+  trackSchedulerEvent() {},
+  resolveEventType: () => null,
+  resolveEventTimeStamp: () => -1.1,
+  requestPostPaintCallback() {},
+  detachDeletedInstance() {},
+  beforeActiveInstanceBlur() {},
+  afterActiveInstanceBlur() {},
+  prepareScopeUpdate() {},
+  getInstanceFromNode: () => null,
+  getInstanceFromScope: () => null,
+  NotPendingTransition: null,
+  resetFormInstance() {},
+};
+const hostReconciler = createReconciler(hostConfig);
+
+interface Mounted {
+  root: HostNode;
+  unmount(): void;
+}
+function mountHost(element: React.ReactElement): Mounted {
+  const root: HostNode = { type: "root", props: {}, children: [] };
+  const container = hostReconciler.createContainer(root, 1, null, false, null, "t", () => {}, () => {}, () => {}, () => {}, null);
+  hostReconciler.updateContainerSync(element, container, null, null);
+  hostReconciler.flushSyncWork();
+  return {
+    root,
+    unmount() {
+      hostReconciler.updateContainerSync(null, container, null, null);
+      hostReconciler.flushSyncWork();
+    },
+  };
+}
+function findHost(node: HostNode, testId: string): HostNode | null {
+  if (node.props["data-testid"] === testId) return node;
+  for (const c of node.children) {
+    if ("type" in c) {
+      const hit = findHost(c, testId);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+/** Let the reconciler's scheduled work (state updates made by a handler) run. */
+const settle = async (): Promise<void> => {
+  for (let i = 0; i < 4; i++) await new Promise<void>((r) => setImmediate(r));
+  hostReconciler.flushSyncWork();
+};
+
+
+describe("R-S17: a model whose file is gone", () => {
+  test("the card of a model whose last event said ready, with the server saying absent, offers Download and no Ready", async () => {
+    await load(status("absent", "absent"));
+    applyDictationModelEvent({ type: "dictation_model", modelId: "turbo", phase: "ready", receivedBytes: turbo.bytes, totalBytes: turbo.bytes });
+    // The event also reloads the status (which the fake answers as absent: the file was removed meanwhile).
+    await refreshStatus();
+    const html = h(<DictationModelRow modelId="turbo" />);
+    expect(html).toContain('data-state="absent"');
+    expect(html).toContain('data-testid="dictation-download-turbo"');
+    expect(html).not.toContain('data-testid="dictation-ready-turbo"');
+  });
+});
+
+describe("a press on a card", () => {
+  type Put = Record<string, unknown>;
+  let downloads: string[];
+  let puts: Put[];
+  let downloadFails: boolean;
+  let removes: string[];
+  let mounted: Mounted | null;
+
+  /** A status the fake serves; a PUT folds its patch in, like the core. */
+  async function boot(st: DictationStatus): Promise<void> {
+    let served = st;
+    const api = {
+      getDictation: async () => served,
+      startDictationModelDownload: async (id: string) => {
+        if (downloadFails) throw new Error("network");
+        downloads.push(id);
+      },
+      cancelDictationModelDownload: async () => undefined,
+      removeDictationModel: async (id: string) => void removes.push(id),
+      putDictationSettings: async (patch: Put) => {
+        puts.push(patch);
+        served = { ...served, settings: { ...served.settings, ...patch } } as DictationStatus;
+        return served;
+      },
+    };
+    __setDictationApiForTests(api as unknown as DictationApi);
+    await refreshStatus();
+  }
+  const card = async (id: "turbo" | "small"): Promise<Mounted> => {
+    mounted = mountHost(<DictationModelRow modelId={id} />);
+    return mounted;
+  };
+  const press = async (testId: string): Promise<void> => {
+    const node = findHost(mounted!.root, testId);
+    expect(node, `no ${testId} on the card`).not.toBeNull();
+    (node!.props["onClick"] as () => void)();
+    await settle();
+  };
+
+  beforeEach(() => {
+    downloads = [];
+    puts = [];
+    removes = [];
+    downloadFails = false;
+    mounted = null;
+  });
+  afterEach(() => {
+    mounted?.unmount();
+  });
+
+  test("R-M7: Download of the light model, with the chosen one not downloaded, also chooses it", async () => {
+    await boot(status("absent", "absent"));
+    await card("small");
+    await press("dictation-download-small");
+    expect(downloads).toEqual(["small"]);
+    expect(puts).toEqual([{ model: "small" }]);
+  });
+
+  test("R-M7 sibling: Resume of a partial download goes through the same handler and chooses it too", async () => {
+    await boot({ ...status("absent", "partial"), models: [{ id: "turbo", state: "absent", receivedBytes: 0 }, { id: "small", state: "partial", receivedBytes: 40_000_000 }] });
+    await card("small");
+    await press("dictation-download-small");
+    expect(downloads).toEqual(["small"]);
+    expect(puts).toEqual([{ model: "small" }]);
+  });
+
+  test("R-M7: a chosen model that is ready, or downloading, or verifying stays chosen", async () => {
+    for (const chosen of ["ready", "downloading", "verifying"] as const) {
+      downloads = [];
+      puts = [];
+      __resetDictationStoreForTests();
+      await boot(status(chosen, "absent"));
+      const m = await card("small");
+      await press("dictation-download-small");
+      m.unmount();
+      mounted = null;
+      expect(downloads, chosen).toEqual(["small"]);
+      expect(puts, `the chosen model is ${chosen}`).toEqual([]);
+    }
+  });
+
+  test("R-M7: a download that fails to start chooses nothing", async () => {
+    await boot(status("absent", "absent"));
+    downloadFails = true;
+    await card("small");
+    await press("dictation-download-small");
+    expect(puts).toEqual([]);
+    expect(findHost(mounted!.root, "dictation-error-small")).not.toBeNull();
+  });
+
+  test("Download of the model that is already chosen changes no setting", async () => {
+    await boot(status("absent", "absent"));
+    await card("turbo");
+    await press("dictation-download-turbo");
+    expect(downloads).toEqual(["turbo"]);
+    expect(puts).toEqual([]);
+  });
+
+  test("'Use this model' on a ready model still chooses it", async () => {
+    await boot(status("ready", "ready"));
+    await card("small");
+    await press("dictation-use-small");
+    expect(puts).toEqual([{ model: "small" }]);
+  });
+
+  test("R-N3: Discard asks first, Keep backs out, and only the confirmation removes the partial download", async () => {
+    await boot({ ...status("partial", "absent", {}, "turbo", 200_000_000) });
+    await card("turbo");
+    await press("dictation-remove-turbo");
+    expect(removes).toEqual([]);
+    expect(findHost(mounted!.root, "dictation-remove-confirm-turbo")).not.toBeNull();
+    expect(findHost(mounted!.root, "dictation-download-turbo")).toBeNull();
+    await press("dictation-remove-keep-turbo");
+    expect(removes).toEqual([]);
+    expect(findHost(mounted!.root, "dictation-remove-confirm-turbo")).toBeNull();
+    expect(findHost(mounted!.root, "dictation-download-turbo")).not.toBeNull();
+    await press("dictation-remove-turbo");
+    await press("dictation-remove-confirm-turbo");
+    expect(removes).toEqual(["turbo"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// R2-S4: which model dictation should switch to when the chosen one will never work
+// ---------------------------------------------------------------------------
+
+describe("modelToAdopt (R2-S4)", () => {
+  const st = (t: State, sm: State, model: "turbo" | "small", over: Partial<DictationStatus> = {}): DictationStatus => status(t, sm, over, model);
+  const none: Record<string, ModelProgress | undefined> = {};
+
+  // Every row: [turbo state, small state, chosen] -> the model to switch to.
+  const rows: Array<[State, State, "turbo" | "small", "turbo" | "small" | null]> = [
+    ["absent", "ready", "turbo", "small"], // Best was never downloaded, Light is ready
+    ["partial", "ready", "turbo", "small"], // a paused download is not on its way
+    ["ready", "absent", "small", "turbo"], // Light was cancelled, Best finished: the R2-S4 case
+    ["ready", "partial", "small", "turbo"],
+    ["ready", "ready", "small", null], // an explicit choice that works stays
+    ["ready", "ready", "turbo", null],
+    ["downloading", "ready", "turbo", null], // on its way: the user's choice stays
+    ["verifying", "ready", "turbo", null],
+    ["ready", "downloading", "small", null],
+    ["absent", "absent", "turbo", null], // nothing ready: nothing to switch to
+    ["absent", "partial", "turbo", null],
+    ["downloading", "absent", "small", null], // the other is only on its way: wait for it
+  ];
+  for (const [t, sm, chosen, expected] of rows) {
+    test(`Best ${t}, Light ${sm}, chosen ${chosen}: ${expected ?? "no change"}`, () => {
+      expect(modelToAdopt(st(t, sm, chosen), none)).toBe(expected);
+    });
+  }
+
+  test("a live download overlay counts as on its way even when the status row is stale", () => {
+    expect(modelToAdopt(st("absent", "ready", "turbo"), { turbo: { phase: "downloading", receivedBytes: 1, totalBytes: 2 } })).toBeNull();
+  });
+
+  test("a cancelled or failed overlay does not hold the choice", () => {
+    expect(modelToAdopt(st("absent", "ready", "turbo"), { turbo: { phase: "cancelled", receivedBytes: 0, totalBytes: 2 } })).toBe("small");
+    expect(modelToAdopt(st("absent", "ready", "turbo"), { turbo: { phase: "failed", receivedBytes: 0, totalBytes: 2, error: "network" } })).toBe("small");
+  });
+
+  test("a chosen id the catalog does not know is left alone (unknown, not 'no')", () => {
+    const odd = { ...st("absent", "ready", "turbo"), settings: { enabled: true, model: "future", language: "auto", words: [] } } as unknown as DictationStatus;
+    expect(modelToAdopt(odd, none)).toBeNull();
+  });
+});
+
+describe("the model list switches a dead choice to the ready model (R2-S4)", () => {
+  let mounted: Mounted | null = null;
+  afterEach(() => mounted?.unmount());
+
+  test("a mounted list with the chosen model absent and the other ready sends one PUT for the ready one", async () => {
+    const puts: unknown[] = [];
+    let served = status("absent", "ready", {}, "turbo");
+    __setDictationApiForTests({
+      getDictation: async () => served,
+      putDictationSettings: async (patch: Record<string, unknown>) => {
+        puts.push(patch);
+        served = { ...served, settings: { ...served.settings, ...patch } } as DictationStatus;
+        return served;
+      },
+    } as unknown as DictationApi);
+    await refreshStatus();
+    // Two surfaces mounted at once (the setup panel over Settings) still send one switch.
+    mounted = mountHost(React.createElement(React.Fragment, null, React.createElement(DictationModelList), React.createElement(DictationModelList)));
+    await settle();
+    expect(puts).toEqual([{ model: "small" }]);
+    expect(served.settings.model).toBe("small");
   });
 });

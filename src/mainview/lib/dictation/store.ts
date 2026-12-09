@@ -17,11 +17,16 @@
  *   Models:     applyDictationModelEvent(event), startModelDownload(id), cancelModelDownload(id), removeModel(id)
  *   Setup:      requestDictationSetup(), clearDictationSetupRequest()  (the `setupRequested` flag)
  *   Notices:    pushNotice(n), dismissNotice(id), onNoticeDismissed(fn)
+ *               the same text and action again replaces the notice; at most MAX_NOTICES stay, except those carrying words or audio
+ *   Session:    isDictationSessionElement(el), useIsDictationSessionTarget(elRef)  a non-idle session targets this element
  *   Controller-facing writers: setRecordingState(patch), setLevel(v), resetRecordingState()
  *   Test seams: __setDictationApiForTests(api|null), __resetDictationStoreForTests()
  *
- * `enabled` is true until the status says otherwise, so the mic is visible on
- * the very first paint (D12). T7's provider calls `ensureStatus()` on mount.
+ * `enabled` starts as the last value the status gave (kept in localStorage under
+ * `agetor:dictation-enabled`, read and written best-effort), true when nothing is
+ * remembered, so the mic is visible on the very first paint (D12) and does not
+ * flash at launch for a user who switched dictation off. T7's provider calls
+ * `ensureStatus()` on mount.
  */
 import { useMemo, useRef, useSyncExternalStore } from "react";
 import type {
@@ -94,6 +99,12 @@ export interface DictationRecordingState {
   seconds: number;
   /** Set when the last transcription failed and the audio is kept for Try again. */
   error: string | null;
+  /**
+   * A transcription whose field or task is out of view (its text is on its way to a draft or a Copy notice), so Escape no
+   * longer cancels it. The controller finds this out on its own clock, with no other write to the store, so the mic needs it
+   * as state to re-render and take its Escape marker off (R3-S2).
+   */
+  outOfView: boolean;
 }
 
 export interface DictationSnapshot {
@@ -102,7 +113,7 @@ export interface DictationSnapshot {
   statusLoading: boolean;
   /** The last status load failed (the previous status, if any, is kept). */
   statusFailed: boolean;
-  /** `settings.enabled` once loaded; true before (the mic is always visible, D12). */
+  /** `settings.enabled` once loaded; the last value seen (true when none) before (the mic is visible on the first paint, D12). */
   enabled: boolean;
   /** Model download progress by id, from `dictation_model` events. */
   downloads: Partial<Record<DictationModelId, ModelProgress>>;
@@ -120,14 +131,34 @@ const IDLE_RECORDING: DictationRecordingState = {
   via: null,
   seconds: 0,
   error: null,
+  outOfView: false,
 };
+
+/** localStorage key of the last known `settings.enabled` ("1" or "0"). Webview chrome state, like `panel-collapse.ts`. */
+export const DICTATION_ENABLED_KEY = "agetor:dictation-enabled";
+
+function readLastEnabled(): boolean {
+  try {
+    return globalThis.localStorage?.getItem(DICTATION_ENABLED_KEY) !== "0";
+  } catch {
+    return true; // storage can throw under some privacy settings: unknown means the default (D12)
+  }
+}
+
+function writeLastEnabled(enabled: boolean): void {
+  try {
+    globalThis.localStorage?.setItem(DICTATION_ENABLED_KEY, enabled ? "1" : "0");
+  } catch {
+    /* best effort: quota, privacy settings */
+  }
+}
 
 function initial(): DictationSnapshot {
   return {
     status: null,
     statusLoading: false,
     statusFailed: false,
-    enabled: true,
+    enabled: readLastEnabled(),
     downloads: {},
     recording: IDLE_RECORDING,
     notices: [],
@@ -212,6 +243,14 @@ export function useDictationSelector<T>(
   return useSyncExternalStore(subscribeDictation, getSnapshot, getSnapshot);
 }
 
+/**
+ * Whether a session targets the field `elRef` holds, for the field primitives: their mic stays mounted while it is true,
+ * even when the field is disabled or read-only. Re-renders only when the answer changes.
+ */
+export function useIsDictationSessionTarget(elRef: { readonly current: Element | null }): boolean {
+  return useDictationSelector(() => isDictationSessionElement(elRef.current));
+}
+
 export function subscribeDictationLevel(fn: () => void): () => void {
   levelListeners.add(fn);
   return () => levelListeners.delete(fn);
@@ -234,6 +273,12 @@ export function setLevel(v: number): void {
 
 export function isDictationEnabled(): boolean {
   return snapshot.enabled;
+}
+
+/** A recording, transcription or starting session targets `el`. */
+export function isDictationSessionElement(el: Element | null | undefined): boolean {
+  const r = snapshot.recording;
+  return el != null && r.phase !== "idle" && (r.targetEl as Element | null) === el;
 }
 
 // ---------------------------------------------------------------------------
@@ -283,6 +328,7 @@ function pruneStaleDownloads(
 }
 
 function applyStatus(status: DictationStatus): void {
+  writeLastEnabled(status.settings.enabled);
   set({
     status,
     statusFailed: false,
@@ -421,13 +467,37 @@ export function clearDictationSetupRequest(): void {
 // Notices
 // ---------------------------------------------------------------------------
 
-/** Show a notice and answer its id. A notice with `ttlMs` removes itself. */
+/** How many notices stay on screen. */
+const MAX_NOTICES = 4;
+
+function sameAction(a: DictationNotice["action"], b: DictationNotice["action"]): boolean {
+  if (!a || !b) return !a && !b;
+  return a.type === b.type && a.label === b.label && a.text === b.text;
+}
+
+/** A notice that carries the user's words (Copy) or audio (Try again): evicting it would lose them. */
+function carriesUserData(n: DictationNotice): boolean {
+  return n.action?.type === "copy" || n.action?.type === "retry";
+}
+
+/**
+ * Show a notice and answer its id. A notice with `ttlMs` removes itself. The same text and action again replaces the
+ * one on screen (a repeated failure is one notice, not a pile); Copy notices that carry different words are different
+ * notices, whatever their text. Past `MAX_NOTICES` the oldest notice that carries no words or audio goes.
+ */
 export function pushNotice(n: Omit<DictationNotice, "id">): number {
+  const same = snapshot.notices.find((x) => x.text === n.text && sameAction(x.action, n.action));
+  if (same) dismissNotice(same.id);
   const id = nextNoticeId++;
   const notice: DictationNotice = { ...n, id };
   set({ notices: [...snapshot.notices, notice] });
   if (n.ttlMs !== undefined) {
     noticeTimers.set(id, setTimeout(() => dismissNotice(id), n.ttlMs));
+  }
+  while (snapshot.notices.length > MAX_NOTICES) {
+    const evict = snapshot.notices.find((x) => x.id !== id && !carriesUserData(x));
+    if (!evict) break;
+    dismissNotice(evict.id);
   }
   return id;
 }

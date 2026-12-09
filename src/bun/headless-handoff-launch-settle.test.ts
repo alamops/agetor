@@ -12,9 +12,17 @@ import { CORE_EXIT_PARK, HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 // to settle (bounded by HANDOFF_LAUNCH_SETTLE_MS), then exits — 76 (park) for a
 // login-item core, so its supervisor waits behind the app. The launch is a fake
 // claude spawn held open by AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS, which keeps the
-// task's start claim (`launchesInFlight`) until it registers. Port 4624.
+// task's start claim (`launchesInFlight`) until it registers.
 
-const PORT = 4624;
+/** A port nothing listens on. Not a fixed one: a core left behind by a killed run would keep it and answer this test's requests. */
+function freePort(): number {
+  const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const { port } = probe;
+  probe.stop(true);
+  return port;
+}
+
+const PORT = freePort();
 const BASE = `http://127.0.0.1:${PORT}`;
 // The start route answers `pending` after its 1.5 s budget, so the launch
 // settles ~4.5 s into the handoff wait: room for the checks below even under
@@ -63,7 +71,8 @@ test("a handoff with a launch in flight freezes new work, waits for the launch, 
     AGETOR_DATA_DIR: dir,
     AGETOR_API_PORT: String(PORT),
     AGETOR_API_TOKEN: MASTER,
-    AGETOR_DAEMON_IDLE_MS: "0",
+    // Longer than this test can run, so it never fires here; it ends a core whose test run was killed before `finally`.
+    AGETOR_DAEMON_IDLE_MS: "120000",
     AGETOR_HEADLESS_NOTIFICATIONS: "0",
     AGETOR_HARNESS_AUTO_ENABLE: "0",
     AGETOR_TMUX_BIN: "/bin/echo",

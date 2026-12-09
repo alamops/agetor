@@ -20,9 +20,13 @@
 // "can it fail" tests at the bottom feed them broken in-memory copies of real sources.
 // Files are read with `readFileSync`: a literal zero-width space in some .tsx files makes BSD
 // `grep` treat them as binary.
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import { FakeField, deferred, dictateAndStop, flush, said, setupHarness, startRecording, teardownHarness, type Harness } from "./dictation-harness.ts";
+import { getDictationPhase, stopDictation } from "./lib/dictation/controller.ts";
+import { dictatedFieldsIn, trackSubmit } from "./lib/dictation/submit-scope.ts";
+import { getDictationSnapshot } from "./lib/dictation/store.ts";
 
 const ROOT = path.join(import.meta.dir, "components");
 
@@ -58,9 +62,9 @@ const EXPECTED_DICTATE_SITES: Record<string, SiteCounts> = {
   "kanban/RunPanel.tsx": { search: 1, "object:prose": 3, conditional: 1 },
   "kanban/SelectProjectsDialog.tsx": { search: 1 },
   "pipelines/HumanStepPanel.tsx": { prose: 1 },
-  "pipelines/PipelineEditor.tsx": { title: 1 },
-  "pipelines/PipelineRunView.tsx": { prose: 2 },
-  "pipelines/StepPanel.tsx": { prose: 1 },
+  "pipelines/PipelineEditor.tsx": { conditional: 1 },
+  "pipelines/PipelineRunView.tsx": { conditional: 2 },
+  "pipelines/StepPanel.tsx": { conditional: 1 },
   "settings/AgentProfilesSection.tsx": { search: 1 },
   "settings/SavedPromptsSection.tsx": { prose: 1 },
   "worktrees/WorktreesDialog.tsx": { search: 1 },
@@ -86,6 +90,8 @@ interface NonLiteralSite {
   reason: string;
   /** For an identifier: its declaration must match, so it can never be `undefined`. */
   declaration?: RegExp;
+  /** How many fields in the file carry exactly this expression (default 1). */
+  count?: number;
 }
 const NON_LITERAL_DICTATE: readonly NonLiteralSite[] = [
   {
@@ -110,6 +116,28 @@ const NON_LITERAL_DICTATE: readonly NonLiteralSite[] = [
     category: "conditional",
     kind: "prose",
     reason: "a code suggestion is code, not prose: `null` keeps the wrapper (and the field's identity) and drops the mic",
+  },
+  {
+    file: "pipelines/PipelineRunView.tsx",
+    expr: 'present ? "prose" : null',
+    category: "conditional",
+    kind: "prose",
+    count: 2,
+    reason: "AdvanceForm's two boxes: while the form's card plays its exit fade (`useIsPresent()` is false) it stays connected, and the boxes stop taking dictation so a transcript that lands then goes behind Copy, not into text already sent (R2-M1)",
+  },
+  {
+    file: "pipelines/PipelineEditor.tsx",
+    expr: 'present ? "title" : null',
+    category: "conditional",
+    kind: "title",
+    reason: "the description box: while the editor's page plays its exit fade after a successful Save (`useIsPresent()` is false) it stays connected, and the box stops taking dictation so a transcript that lands then goes behind Copy (R4-S1)",
+  },
+  {
+    file: "pipelines/StepPanel.tsx",
+    expr: 'present ? "prose" : null',
+    category: "conditional",
+    kind: "prose",
+    reason: "the instructions box, same page and same rule: the editor reads `useIsPresent()` and passes it down as `present`, because inside the panel the hook answers for the panel's own AnimatePresence (R4-S1)",
   },
   {
     file: "kanban/RunPanel.tsx",
@@ -719,7 +747,7 @@ describe("dictation field guard: the repository", () => {
         const d = attrOf(t, "dictate");
         return d !== undefined && norm(d.value) === n.expr;
       });
-      expect({ file: n.file, expr: n.expr, found: found.length }).toEqual({ file: n.file, expr: n.expr, found: 1 });
+      expect({ file: n.file, expr: n.expr, found: found.length }).toEqual({ file: n.file, expr: n.expr, found: n.count ?? 1 });
     }
   });
 
@@ -917,11 +945,11 @@ describe("dictation field guard: it fails on a broken tree", () => {
   });
 
   test("a non-literal dictate that is not allowlisted, an unknown kind, and a bare `dictate`", () => {
-    const expr = analyze(mutate("kanban/PlanDialog.tsx", (s) => replaceOnce(s, 'dictate={{ kind: "prose", sinkId: "plan-dialog-edit" }}', "dictate={someOptions}")));
+    const expr = analyze(mutate("kanban/PlanDialog.tsx", (s) => replaceOnce(s, 'dictate={{ kind: "prose", sinkId: editSinkId }}', "dictate={someOptions}")));
     expect(expr.some((v) => v.rule === "non-literal")).toBe(true);
-    const kind = analyze(mutate("pipelines/StepPanel.tsx", (s) => replaceOnce(s, 'dictate="prose"', 'dictate="secret"')));
+    const kind = analyze(mutate("pipelines/HumanStepPanel.tsx", (s) => replaceOnce(s, 'dictate="prose"', 'dictate="secret"')));
     expect(kind.some((v) => v.rule === "bad-dictate")).toBe(true);
-    const bare = analyze(mutate("pipelines/StepPanel.tsx", (s) => replaceOnce(s, 'dictate="prose"', "dictate")));
+    const bare = analyze(mutate("pipelines/HumanStepPanel.tsx", (s) => replaceOnce(s, 'dictate="prose"', "dictate")));
     expect(bare.some((v) => v.rule === "inventory")).toBe(true);
   });
 
@@ -943,5 +971,483 @@ describe("dictation field guard: it fails on a broken tree", () => {
     const changed = analyze(mutate("kanban/CreateTaskFromIssueDialog.tsx", (s) => replaceOnce(s, "dictation={dictation}", "dictation={dictation && undefined}")));
     expect(changed.some((v) => v.rule === "undefinable")).toBe(true);
     expect(changed.some((v) => v.rule === "inventory")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Submits (docs/plans/agetor-whisper-review.md R-M2): a form that clears or closes after an `await`
+// while its field has a mic must hold a transcript that lands meanwhile, or the words are wiped
+// without a notice. The mechanism is `trackSubmit` / `useSubmitScope().track` / `trackComposerSubmit`
+// (`lib/dictation/submit-scope.ts`, `RunPanel.tsx`); this table pins every handler that uses it and
+// says why. A new submit box with a mic belongs here (and the count below changes with it).
+// ---------------------------------------------------------------------------------------------
+
+interface TrackedSubmit {
+  file: string;
+  /** The handler's declaration, matched at the start of a line. */
+  head: RegExp;
+  /** How many declarations match `head` in the file (several components use `create` / `save`). */
+  count: number;
+  /** What the declaration's own line must contain. */
+  how: RegExp;
+  why: string;
+  /** Where the keys come from: the scope's ref on the form's container, or the ref of the field itself. */
+  root: RegExp;
+  /** EXACTLY how many times `root` appears in the file. Losing one leaves a form whose submit tracks no field (R4-S5); rows that share a root in a file name the same count. */
+  rootCount: number;
+}
+
+const TRACK = /\b(?:trackComposerSubmit|trackSubmit|(?:submitScope|dialogScope|scope)\.track)\(/;
+const TRACKED_SUBMITS: readonly TrackedSubmit[] = [
+  { file: "kanban/RunPanel.tsx", head: /^ {2}const send = \(\): Promise<void> =>/m, count: 1, how: /trackComposerSubmit\(/, root: /textareaRef=\{sendRef\}/, rootCount: 1, why: "the send box: the request, the clear and the draft DELETE" },
+  { file: "kanban/RunPanel.tsx", head: /^ {2}const saveForLater = /m, count: 1, how: /trackComposerSubmit\(/, root: /textareaRef=\{sendRef\}/, rootCount: 1, why: "Save for later: the stash, the clear and the draft DELETE" },
+  { file: "kanban/RunPanel.tsx", head: /^ {2}const saveEdit = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 3, why: "the backlog row's editor closes after its save" },
+  { file: "kanban/RunPanel.tsx", head: /^ {2}const submit = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 3, why: "an ask card's answer resolves the card and its boxes" },
+  { file: "kanban/RunPanel.tsx", head: /^ {2}const skip = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 3, why: "an ask card's skip (with its reason box) resolves the card" },
+  { file: "kanban/RunPanel.tsx", head: /^ {2}const choose = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 3, why: "a permission card's answer resolves the card and its reason box" },
+  { file: "kanban/RunPanel.tsx", head: /^ {2}const dismiss = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 3, why: "a permission card's dismiss resolves the card" },
+  { file: "kanban/DiffDialog.tsx", head: /^ {2}const doSend = /m, count: 1, how: /trackSubmit\(/, root: /\bref=\{composerRef\}/, rootCount: 1, why: "Send clears the selection and the draft" },
+  { file: "kanban/DiffDialog.tsx", head: /^ {2}const doSave = /m, count: 1, how: /trackSubmit\(/, root: /\bref=\{composerRef\}/, rootCount: 1, why: "Save clears the selection and the draft" },
+  { file: "kanban/PlanDialog.tsx", head: /^ {2}const doApprove = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 1, why: "approving closes the dialog and its edit box" },
+  { file: "kanban/PlanDialog.tsx", head: /^ {2}const doSaveAndApprove = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 1, why: "Save & Approve closes the dialog" },
+  { file: "kanban/PlanDialog.tsx", head: /^ {2}const saveAndClose = /m, count: 1, how: /submitScope\.track\(/, root: /\bref=\{submitScope\.ref\}/, rootCount: 1, why: "Save & close closes the dialog" },
+  // GitHubDialog: the handlers that live in the dialog and clear the drafts of the boxes in its subpages.
+  ...["submitDiscussionComment", "createDiscussion", "submitComment", "submitReviewReply", "runPullReview", "runPullMerge", "runPullClose", "createIssue", "createPull", "saveEdit"].map(
+    (name): TrackedSubmit => ({ file: "kanban/GitHubDialog.tsx", head: new RegExp(`^ {2}const ${name} = `, "m"), count: 1, how: /dialogScope\.track\(/, root: /\bref=\{dialogScope\.ref\}/, rootCount: 1, why: `${name} clears or closes a form with dictated fields after its request` }),
+  ),
+  // GitHubDialog: forms that own their fields and their handler.
+  { file: "kanban/GitHubDialog.tsx", head: /^ {2}const create = /m, count: 3, how: /scope\.track\(/, root: /\bref=\{scope\.ref\}/, rootCount: 8, why: "the label, milestone and release 'Add' forms clear after the request" },
+  { file: "kanban/GitHubDialog.tsx", head: /^ {2}const save = /m, count: 4, how: /scope\.track\(/, root: /\bref=\{scope\.ref\}/, rootCount: 8, why: "the label, milestone and release row editors and a comment's editor close after the request" },
+  { file: "kanban/GitHubDialog.tsx", head: /^ {2}const submit = /m, count: 1, how: /scope\.track\(/, root: /\bref=\{scope\.ref\}/, rootCount: 8, why: "an inline diff comment clears and closes after the request" },
+  // Sibling forms outside the four big files (WP-H): each awaits, then clears or closes the form its mic sits in.
+  { file: "pipelines/HumanStepPanel.tsx", head: /^ {2}const decide = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Accept and Return clear the comment and close the panel after the review request" },
+  { file: "pipelines/PipelineRunView.tsx", head: /^ {2}const submit = /m, count: 1, how: /scope\.track\(/, root: /ref=\{scope\.ref\}/, rootCount: 1, why: "Advance awaits the request and the reload that removes the form with its Purpose and Summary boxes" },
+  { file: "pipelines/PipelineEditor.tsx", head: /^ {2}const handleSave = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save writes the normalized name, description and graph back after the request, over a box dictated into meanwhile" },
+  { file: "settings/SavedPromptsSection.tsx", head: /^ {2}const save = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save closes the form (and its Content box) after the request" },
+  { file: "kanban/AgentProfileFormDialog.tsx", head: /^ {2}const save = /m, count: 1, how: /submitScope\.track\(/, root: /ref=\{submitScope\.ref\}/, rootCount: 1, why: "Save pops the form (and its Instructions box) after the request" },
+  { file: "kanban/ResolveConflictsDialog.tsx", head: /^ {2}const submit = /m, count: 1, how: /trackSubmit\(dictatedFieldsIn\(contentRef\.current\)/, root: /ref=\{contentRef\}/, rootCount: 1, why: "Run awaits the task's creation, then closes the dialog and its PromptComposer" },
+  { file: "kanban/CreateTaskFromIssueDialog.tsx", head: /^ {2}const submit = /m, count: 1, how: /trackSubmit\(dictatedFieldsIn\(contentRef\.current\)/, root: /ref=\{contentRef\}/, rootCount: 1, why: "Run awaits the task's creation, then closes the dialog and its PromptComposer" },
+];
+
+/** The declaration lines of `head` in `src`. */
+function declarationLines(src: string, head: RegExp): string[] {
+  const re = new RegExp(head.source, "gm");
+  return [...src.matchAll(re)].map((m) => {
+    const start = m.index ?? 0;
+    const end = src.indexOf("\n", start);
+    return src.slice(start, end === -1 ? src.length : end);
+  });
+}
+
+function trackedSubmitFailures(files: Record<string, string>): string[] {
+  const out: string[] = [];
+  for (const t of TRACKED_SUBMITS) {
+    const lines = declarationLines(files[t.file] ?? "", t.head);
+    if (lines.length !== t.count) {
+      out.push(`${t.file}: ${t.head} matches ${lines.length} declaration(s), expected ${t.count}`);
+      continue;
+    }
+    for (const line of lines) {
+      if (!t.how.test(line)) out.push(`${t.file}: \`${line.trim()}\` is not tracked (${t.why})`);
+    }
+    const refs = (files[t.file] ?? "").match(new RegExp(t.root.source, "g"))?.length ?? 0;
+    if (refs !== t.rootCount) out.push(`${t.file}: ${t.root} appears ${refs} time(s), expected ${t.rootCount}: a form without it has no field to key by (${t.why})`);
+  }
+  return out;
+}
+
+describe("dictation submits: a form that clears after an await holds the words (R-M2)", () => {
+  test("every listed submit is tracked", () => {
+    expect(trackedSubmitFailures(REAL)).toEqual([]);
+  });
+
+  test("the table saw the app: dozens of declarations in the covered files", () => {
+    expect(TRACKED_SUBMITS.reduce((n, t) => n + t.count, 0)).toBeGreaterThanOrEqual(30);
+  });
+
+  test("a submit that stops being tracked fails the table", () => {
+    const untrack = (rel: string, from: string, to: string) => trackedSubmitFailures(mutate(rel, (s) => replaceOnce(s, from, to)));
+    expect(untrack("kanban/RunPanel.tsx", "trackComposerSubmit(task.id, sendRef.current, sendNow)", "sendNow([])").join("\n")).toContain("const send = ");
+    expect(untrack("kanban/DiffDialog.tsx", "trackSubmit([composeSinkId, composerRef.current], doSaveNow)", "doSaveNow()").join("\n")).toContain("const doSave = ");
+    expect(untrack("kanban/PlanDialog.tsx", "submitScope.track(doApproveNow, submitKeys())", "doApproveNow()").join("\n")).toContain("const doApprove = ");
+  });
+
+  test("each sibling form's submit fails the table when its wrapper is removed, and so does losing the container ref (WP-H)", () => {
+    const untrack = (rel: string, from: string, to: string) => trackedSubmitFailures(mutate(rel, (s) => replaceOnce(s, from, to))).join("\n");
+    expect(untrack("pipelines/HumanStepPanel.tsx", "submitScope.track(() => decideNow(decision))", "decideNow(decision)")).toContain("const decide = ");
+    expect(untrack("pipelines/PipelineRunView.tsx", "scope.track(() => onSubmit(finishHere ? null : selected, buildHandoff()))", "onSubmit(finishHere ? null : selected, buildHandoff())")).toContain("const submit = ");
+    expect(untrack("pipelines/PipelineEditor.tsx", "submitScope.track(handleSaveNow)", "handleSaveNow()")).toContain("const handleSave = ");
+    expect(untrack("settings/SavedPromptsSection.tsx", "submitScope.track(saveNow)", "saveNow()")).toContain("const save = ");
+    expect(untrack("kanban/AgentProfileFormDialog.tsx", "submitScope.track(saveNow)", "saveNow()")).toContain("const save = ");
+    expect(untrack("kanban/ResolveConflictsDialog.tsx", "trackSubmit(dictatedFieldsIn(contentRef.current), submitNow)", "submitNow()")).toContain("const submit = ");
+    expect(untrack("kanban/CreateTaskFromIssueDialog.tsx", "trackSubmit(dictatedFieldsIn(contentRef.current), submitNow)", "submitNow()")).toContain("const submit = ");
+    // A wrapper with no container ref tracks no field: the words would still be wiped.
+    expect(untrack("pipelines/HumanStepPanel.tsx", "<div ref={submitScope.ref} data-testid=\"pipeline-human-panel\"", "<div data-testid=\"pipeline-human-panel\"")).toContain("no field to key by");
+    expect(untrack("settings/SavedPromptsSection.tsx", "<div ref={submitScope.ref} className=\"space-y-4 pt-3 text-sm\">", "<div className=\"space-y-4 pt-3 text-sm\">")).toContain("no field to key by");
+  });
+
+  // R4-S5: the rows' own handlers stay tracked when the container refs go, which would leave 18 handlers keying no field at all.
+  test("removing the submit refs from GitHubDialog, RunPanel, DiffDialog or PlanDialog fails the table (R4-S5)", () => {
+    const strip = (rel: string, re: RegExp) => trackedSubmitFailures(mutate(rel, (s) => s.replace(re, ""))).join("\n");
+    expect(strip("kanban/GitHubDialog.tsx", /ref=\{(?:dialogScope|scope)\.ref\} /g)).toContain("appears 0 time(s), expected 8");
+    expect(strip("kanban/GitHubDialog.tsx", /ref=\{dialogScope\.ref\} /g)).toContain("appears 0 time(s), expected 1");
+    // one of the eight lost is enough
+    const one = trackedSubmitFailures(mutate("kanban/GitHubDialog.tsx", (s) => replaceOnce(s, '<div ref={scope.ref} className="px-3 py-2">', '<div className="px-3 py-2">'))).join("\n");
+    expect(one).toContain("appears 7 time(s), expected 8");
+    expect(strip("kanban/RunPanel.tsx", /textareaRef=\{sendRef\}/g)).toContain("appears 0 time(s), expected 1");
+    expect(strip("kanban/DiffDialog.tsx", /\n\s+ref=\{composerRef\}/g)).toContain("appears 0 time(s), expected 1");
+    expect(strip("kanban/PlanDialog.tsx", /ref=\{submitScope\.ref\} /g)).toContain("appears 0 time(s), expected 1");
+  });
+
+  test("every row names a root, and the roots are counted (R4-S5)", () => {
+    for (const t of TRACKED_SUBMITS) {
+      expect(t.root).toBeInstanceOf(RegExp);
+      expect(t.rootCount).toBeGreaterThan(0);
+    }
+  });
+
+  // R4-S6: the covered files are not a copy of the table. A file that has a mic must be either tracked above or named here, with
+  // the number of `await` and `.then(` it holds today: a new await in an exempt file asks for a decision (is a dictated field
+  // cleared or closed after it?) instead of passing unseen.
+  const NO_SUBMIT_AFTER_AWAIT: Record<string, { awaits: number; why: string }> = {
+    "kanban/CreatePrsDialog.tsx": { awaits: 5, why: "the title boxes are locked while the batch runs, and nothing is cleared or closed after it: the dialog shows the results" },
+    "kanban/KanbanFilters.tsx": { awaits: 0, why: "a search box, no submit" },
+    "kanban/NewTaskForm.tsx": { awaits: 1, why: "its create handler clears the prompt synchronously; the sink keeps words while the panel is collapsed (docs/architecture/dictation.md)" },
+    "kanban/PromptComposer.tsx": { awaits: 9, why: "the shared composer holds no submit of its own: every caller is a row above, and its awaits read files and paste data" },
+    "kanban/SelectProjectsDialog.tsx": { awaits: 5, why: "a search box, no submit" },
+    "pipelines/StepPanel.tsx": { awaits: 1, why: "the one await is a delete confirmation; edits flow up through onChange and the editor's Save is tracked in PipelineEditor.tsx" },
+    "settings/AgentProfilesSection.tsx": { awaits: 3, why: "a search box, no submit" },
+    "worktrees/WorktreesDialog.tsx": { awaits: 14, why: "a search box over the list, no submit" },
+  };
+  const awaitsIn = (src: string): number => (src.match(/\bawait\b/g)?.length ?? 0) + (src.match(/\.then\(/g)?.length ?? 0);
+
+  test("every file that has a mic is either tracked above or named as having no submit after an await, and none is listed for a file that is gone (R4-S6)", () => {
+    // The primitives (`ui/`, `dictation/`) are the mic itself, not a form that holds one.
+    const withMic = Object.entries(REAL)
+      .filter(([rel, src]) => !/^(?:ui|dictation)\//.test(rel) && /\bdictate=|\bdictation=/.test(src))
+      .map(([rel]) => rel)
+      .sort();
+    expect(withMic.length).toBeGreaterThan(15); // the scan saw the app
+    const tracked = new Set(TRACKED_SUBMITS.map((t) => t.file));
+    const exempt = Object.keys(NO_SUBMIT_AFTER_AWAIT);
+    expect(exempt.filter((f) => tracked.has(f))).toEqual([]); // one list or the other
+    expect([...tracked, ...exempt].sort()).toEqual(withMic);
+  });
+
+  test("an exempt file's awaits are pinned: a new one needs a decision (R4-S6)", () => {
+    for (const [file, e] of Object.entries(NO_SUBMIT_AFTER_AWAIT)) {
+      expect([file, awaitsIn(REAL[file] ?? "")]).toEqual([file, e.awaits]);
+      expect(e.why.length).toBeGreaterThan(10);
+    }
+    // an untracked clear after an await added to an exempt file is noticed
+    const mutated = mutate("pipelines/StepPanel.tsx", (s) => replaceOnce(s, "const handleDelete = async () => {", "const handleDelete = async () => {\n    await Promise.resolve();"));
+    expect(awaitsIn(mutated["pipelines/StepPanel.tsx"] ?? "")).not.toBe(NO_SUBMIT_AFTER_AWAIT["pipelines/StepPanel.tsx"]!.awaits);
+  });
+
+  test("the files of the table all exist (a handler that is gone is noticed by the declaration count above)", () => {
+    for (const f of new Set(TRACKED_SUBMITS.map((t) => t.file))) expect(REAL[f]).toBeDefined();
+  });
+
+  test("the tracking call sites per file match the table (a submit added without a row is noticed)", () => {
+    for (const file of new Set(TRACKED_SUBMITS.map((t) => t.file))) {
+      const expected = TRACKED_SUBMITS.filter((t) => t.file === file).reduce((n, t) => n + t.count, 0);
+      const actual = (REAL[file] ?? "").split("\n").filter((l) => TRACK.test(l) && /^\s*const \w+ = /.test(l)).length;
+      expect({ file, actual }).toEqual({ file, actual: expected });
+    }
+  });
+
+  test("the run panel's autosave and draft writes go through the R-S5 rules", () => {
+    const run = REAL["kanban/RunPanel.tsx"] ?? "";
+    // The autosave effect skips the seeding pass of a task switch, the write path checks the task id.
+    expect(run).toMatch(/const verdict = autosaveVerdict\(\{/);
+    expect(run).toMatch(/if \(verdict === "seeding"\) \{\s*cancelDraftSaveTimer\(\);\s*return;/);
+    expect(run).toMatch(/if \(verdict === "edited"\) \{\s*draftPristineRef\.current = false;/);
+    expect(run).toMatch(/draftWriteStillCurrent\(\{\s*writeTaskId: targetTaskId,\s*currentTaskId: taskIdRef\.current,/);
+    // And the old unconditional comparison is gone from the effect.
+    expect(run).not.toMatch(/if \(!draftsEqual\(next, lastSavedDraftRef\.current\)\) \{\s*draftPristineRef\.current = false;/);
+  });
+
+  test("the plan dialog's sink is per plan and per instance, the diff dialog's per task and tab (R-S1)", () => {
+    const plan = REAL["kanban/PlanDialog.tsx"] ?? "";
+    expect(plan).toContain("const editSinkId = `plan-dialog-edit:${plan.id}:${useId()}`;");
+    expect(plan).not.toContain('"plan-dialog-edit"');
+    const diff = REAL["kanban/DiffDialog.tsx"] ?? "";
+    expect(diff).toContain("const composeSinkId = `diff-dialog-compose:${useId()}:${taskId ?? \"\"}:${repo ?? \"\"}`;");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// R2-M1 (review 2): a tracked submit counts as settled only once React has committed its clear or unmount.
+// The behaviour is driven with real components in `lib/dictation/submit-scope.test.tsx`; what only the source
+// can say is pinned here: who may call the tracking functions (so a new site cannot bypass the commit wait),
+// that the commit probe is mounted by the provider and the provider by the app, and that AdvanceForm, whose
+// card keeps its boxes connected during an exit fade, stops taking dictation while it fades.
+// ---------------------------------------------------------------------------------------------
+
+const MAINVIEW = import.meta.dir;
+
+function listSources(dir: string): string[] {
+  return readdirSync(dir).flatMap((name) => {
+    const p = path.join(dir, name);
+    if (statSync(p).isDirectory()) return name === "node_modules" ? [] : listSources(p);
+    return /\.(ts|tsx)$/.test(name) && !/\.test\./.test(name) ? [p] : [];
+  });
+}
+
+/** Production files under `src/mainview` (relative) that contain a call matching `re`. */
+function callersOf(re: RegExp): string[] {
+  return listSources(MAINVIEW)
+    .filter((f) => re.test(readFileSync(f, "utf8")))
+    .map((f) => path.relative(MAINVIEW, f).split(path.sep).join("/"))
+    .sort();
+}
+
+describe("R2-M1 the commit wait cannot be bypassed", () => {
+  test("only the controller, the scope and the run panel register a write; every form goes through trackSubmit or the scope", () => {
+    // `trackDraftWrite` registers the promise as given: only submit-scope (which hands it the commit-waiting copy) and the
+    // run panel's draft PUTs (no clear follows them) may call it.
+    expect(callersOf(/\btrackDraftWrite\(/)).toEqual(["components/kanban/RunPanel.tsx", "lib/dictation/controller.ts", "lib/dictation/submit-scope.ts"]);
+    // `trackSubmit` is the commit-waiting one: these files are the direct callers (the others use `useSubmitScope().track`).
+    expect(callersOf(/\btrackSubmit\(/)).toEqual([
+      "components/kanban/CreateTaskFromIssueDialog.tsx",
+      "components/kanban/DiffDialog.tsx",
+      "components/kanban/ResolveConflictsDialog.tsx",
+      "components/kanban/RunPanel.tsx",
+      "lib/dictation/submit-scope.ts",
+    ]);
+  });
+
+  test("trackSubmit registers a copy of the promise that waits for the commit, and hands the caller run()'s own", () => {
+    const src = readFileSync(path.join(MAINVIEW, "lib/dictation/submit-scope.ts"), "utf8");
+    expect(src).toContain("p.then(afterNextCommit, afterNextCommit)");
+    expect(src).toContain("trackDraftWrite(key, committed)");
+    expect(src).not.toMatch(/trackDraftWrite\(key, p\)/);
+    expect(src).toMatch(/return p;\s*\}/);
+  });
+
+  test("the provider mounts the probe and the app mounts the provider", () => {
+    expect(readFileSync(path.join(MAINVIEW, "components/dictation/DictationProvider.tsx"), "utf8")).toMatch(/<CommitProbe \/>/);
+    expect(readFileSync(path.join(MAINVIEW, "App.tsx"), "utf8")).toMatch(/<DictationProvider \/>/);
+  });
+
+  test("AdvanceForm's boxes stop taking dictation while the card fades out, and its submit is tracked", () => {
+    const src = REAL["pipelines/PipelineRunView.tsx"] ?? "";
+    expect(src).toContain("const present = useIsPresent();");
+    expect(src.match(/dictate=\{present \? "prose" : null\}/g)?.length).toBe(2);
+    expect(src).not.toMatch(/dictate="prose"/);
+  });
+
+  // R4-S1: the pipeline editor's page leaves with an exit fade after a successful Save, with every field still connected.
+  test("the pipeline editor's description and the step panel's instructions stop taking dictation while the editor's page leaves (R4-S1)", () => {
+    const editor = REAL["pipelines/PipelineEditor.tsx"] ?? "";
+    // read in the editor, above the step panel's own AnimatePresence, and passed down
+    expect(editor).toContain("const present = useIsPresent();");
+    expect(editor).toMatch(/import \{[^}]*\buseIsPresent\b[^}]*\} from "motion\/react"/);
+    expect(editor.match(/dictate=\{present \? "title" : null\}/g)?.length).toBe(1);
+    expect(editor).toMatch(/<StepPanel[^>]*\n(?:[^\n]*\n)*?\s*present=\{present\}/);
+    expect(editor).not.toMatch(/dictate="title"/);
+    const panel = REAL["pipelines/StepPanel.tsx"] ?? "";
+    expect(panel.match(/dictate=\{present \? "prose" : null\}/g)?.length).toBe(1);
+    expect(panel).not.toMatch(/dictate="prose"/);
+    // the hook is NOT read in the panel: there it answers for the panel's own AnimatePresence, which stays present while the page leaves
+    expect(panel).not.toMatch(/=\s*useIsPresent\(\)/);
+    expect(panel).toMatch(/present = true,/);
+  });
+
+  test("the guard fails when the editor's boxes keep dictating through the fade (R4-S1)", () => {
+    const editorVs = analyze(mutate("pipelines/PipelineEditor.tsx", (s) => replaceOnce(s, 'dictate={present ? "title" : null}', 'dictate="title"')));
+    expect(editorVs.some((v) => v.rule === "inventory" && v.where === "pipelines/PipelineEditor.tsx")).toBe(true);
+    const panelVs = analyze(mutate("pipelines/StepPanel.tsx", (s) => replaceOnce(s, 'dictate={present ? "prose" : null}', 'dictate="prose"')));
+    expect(panelVs.some((v) => v.rule === "inventory" && v.where === "pipelines/StepPanel.tsx")).toBe(true);
+  });
+
+  test("the guard fails when AdvanceForm's boxes keep dictating through the fade", () => {
+    const vs = analyze(mutate("pipelines/PipelineRunView.tsx", (s) => replaceOnce(s, 'placeholder="Summary (optional)"\n        className="min-h-[44px] text-xs"\n        dictate={present ? "prose" : null}', 'placeholder="Summary (optional)"\n        className="min-h-[44px] text-xs"\n        dictate="prose"')));
+    expect(vs.some((v) => v.rule === "inventory" && v.where === "pipelines/PipelineRunView.tsx")).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// The sibling forms (WP-H) behave like the send box: a model of each handler's shape (hold the request,
+// then clear or close) run through the same `useSubmitScope` key derivation the components use. The
+// container is a stand-in whose `querySelectorAll` returns the form's field, as the DOM would.
+// ---------------------------------------------------------------------------------------------
+
+// R4-N7: these rows run ONE model (`scopeOver` + `trackSubmit`) with the end-of-submit shape each form named in `FORMS` has. They do
+// not mount the components (that is `lib/dictation/submit-scope.test.tsx`, which drives real React state), and that each component
+// really calls the wrapper is pinned by the TRACKED_SUBMITS table above.
+describe("the hold-then-place rule, run for the end-of-submit shape of each sibling form (a model of each, not the components) (R-M2, WP-H)", () => {
+  let h: Harness;
+  beforeEach(() => {
+    h = setupHarness();
+  });
+  afterEach(() => {
+    teardownHarness();
+  });
+
+  const notices = () => getDictationSnapshot().notices.map((n) => n.text);
+  const copies = () => getDictationSnapshot().notices.filter((n) => n.action?.type === "copy").map((n) => (n.action as { text: string }).text);
+
+  /** The forms: where each one's submit ends (`closes` = the field unmounts, as a closed dialog or a popped form does). */
+  const FORMS = [
+    { name: "HumanStepPanel decide (clears the comment, closes the panel)", closes: true, clears: true },
+    { name: "PipelineRunView Advance (Purpose and Summary; the reload removes the form)", closes: true, clears: false },
+    { name: "SavedPromptsSection save (closes the form)", closes: true, clears: false },
+    { name: "AgentProfileFormDialog save (pops the form)", closes: true, clears: false },
+    { name: "ResolveConflictsDialog / CreateTaskFromIssueDialog run (closes the dialog)", closes: true, clears: false },
+    { name: "PipelineEditor save (the editor stays and rewrites its description)", closes: false, clears: false },
+  ] as const;
+
+  /** `track` as the components call it: the keys are the fields found under the container when the submit starts. */
+  function scopeOver(field: FakeField) {
+    const root = { querySelectorAll: () => [field] } as unknown as ParentNode;
+    return <T,>(run: () => Promise<T>): Promise<T> => trackSubmit([...dictatedFieldsIn(root)], run);
+  }
+
+  for (const form of FORMS) {
+    test(`${form.name}: a failed submit keeps what the user typed and the words join it`, async () => {
+      const field = new FakeField("what the user typed");
+      field.focus();
+      const track = scopeOver(field);
+      const transcribing = await dictateAndStop(h, field);
+      const request = deferred<void>();
+      const submit = track(async () => {
+        await request.promise;
+      }).catch(() => undefined);
+      transcribing.resolve(said("and one more thing"));
+      await flush();
+      expect(field.value).toBe("what the user typed"); // held while the request is in flight
+      request.reject(new Error("503")); // the submit failed: the form keeps its text
+      await submit;
+      await flush();
+      expect(field.value).toBe("what the user typed and one more thing");
+      expect(notices()).toEqual([]);
+    });
+
+    test(`${form.name}: ${form.closes ? "when the submit closes the form the words end in the discarded notice with Copy" : "the words land after the rewrite"}`, async () => {
+      const field = new FakeField("what the user typed");
+      field.focus();
+      const track = scopeOver(field);
+      const transcribing = await dictateAndStop(h, field);
+      const request = deferred<void>();
+      const submit = track(async () => {
+        await request.promise;
+        if (form.closes) field.isConnected = false;
+        else {
+          field.value = "what the user typed"; // setDescription(trimmed): the box is rewritten from the request
+          field.selectionStart = field.selectionEnd = field.value.length;
+        }
+      });
+      transcribing.resolve(said("late words"));
+      await flush();
+      expect(field.value).toBe("what the user typed");
+      request.resolve();
+      await submit;
+      await flush();
+      if (form.closes) {
+        expect(copies()).toEqual(["late words"]);
+        expect(notices()).toEqual(["The field was closed before the text arrived."]);
+      } else {
+        expect(field.value).toBe("what the user typed late words");
+        expect(notices()).toEqual([]);
+      }
+    });
+
+    test(`${form.name}: a submit with nothing dictated is not delayed`, async () => {
+      const field = new FakeField("typed");
+      field.focus();
+      const track = scopeOver(field);
+      const timersBefore = h.clock.timers.length;
+      let ran = false;
+      const submit = track(async () => {
+        ran = true;
+      });
+      expect(ran).toBe(true); // run() is called synchronously, before anything is registered
+      await submit;
+      expect(h.clock.timers.length).toBeLessThanOrEqual(timersBefore);
+      expect(field.value).toBe("typed");
+    });
+  }
+
+  test("a transcript for a field outside the submitting form is not held", async () => {
+    const mine = new FakeField("mine");
+    const other = new FakeField("other");
+    other.focus();
+    const track = scopeOver(mine);
+    const transcribing = await dictateAndStop(h, other);
+    const request = deferred<void>();
+    void track(() => request.promise);
+    transcribing.resolve(said("elsewhere"));
+    await flush();
+    expect(other.value).toBe("other elsewhere");
+    request.resolve();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// R-M1 sibling: "Suggest change" in a pull request's inline comment box turns the field's `dictate`
+// into `null` (a code suggestion is code, not prose). The primitive then stops rendering
+// `data-dictation-kind`; the controller must treat that as the field no longer taking dictation,
+// not let the speech land in the code suggestion.
+// ---------------------------------------------------------------------------------------------
+
+describe("the inline diff comment box when 'Suggest change' is ticked mid-dictation (R-M1)", () => {
+  let h: Harness;
+  beforeEach(() => {
+    h = setupHarness();
+  });
+  afterEach(() => {
+    teardownHarness();
+  });
+
+  const notices = () => getDictationSnapshot().notices.map((n) => n.text);
+
+  test("the field really toggles `dictate` between a kind and null, and nothing else about it changes", () => {
+    const src = REAL["kanban/GitHubDialog.tsx"] ?? "";
+    const box = findOne(src, "Textarea", 'dictate={suggestMode ? null : "prose"}');
+    expect(attrOf(box, "disabled")?.value).toBe("submitting");
+    expect(attrOf(box, "value")?.value).toBe("draft");
+  });
+
+  test("ticked while recording: the session is cancelled with a notice, the mic is released and nothing is inserted", async () => {
+    const field = new FakeField("const total = 1;");
+    field.focus();
+    await startRecording(h, field);
+    expect(getDictationPhase()).toBe("recording");
+    field.dataset.dictationKind = undefined; // React drops the attribute when `dictate` becomes null
+    await h.clock.advance(400);
+    expect(getDictationPhase()).toBe("idle");
+    expect(h.caps[0]!.released).toBe(true);
+    expect(h.transcribes.length).toBe(0);
+    expect(notices()).toContain("Dictation was cancelled because the field no longer takes dictation.");
+    expect(field.value).toBe("const total = 1;");
+  });
+
+  test("ticked while transcribing: the words that arrive are not inserted into the suggestion", async () => {
+    const field = new FakeField("const total = 1;");
+    field.focus();
+    await startRecording(h, field);
+    stopDictation();
+    await flush();
+    expect(h.transcribes.length).toBe(1);
+    field.dataset.dictationKind = undefined;
+    await h.clock.advance(400);
+    h.transcribes[0]!.resolve(said("rename it to sum"));
+    await flush();
+    expect(getDictationPhase()).toBe("idle");
+    expect(field.value).toBe("const total = 1;");
+    expect(notices()).toContain("Dictation was cancelled because the field no longer takes dictation.");
+  });
+
+  test("positive control: left alone, the same recording lands in the box", async () => {
+    const field = new FakeField("looks good");
+    field.focus();
+    await startRecording(h, field);
+    stopDictation();
+    await flush();
+    await h.clock.advance(400);
+    h.transcribes[0]!.resolve(said("but rename it"));
+    await flush();
+    expect(field.value).toBe("looks good but rename it");
   });
 });

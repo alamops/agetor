@@ -2,6 +2,7 @@ import * as React from "react";
 import { Search, X } from "lucide-react";
 import { IDENTIFIER_INPUT_PROPS } from "@/lib/identifier-input";
 import { cn } from "@/lib/utils";
+import { useIsDictationSessionTarget } from "../../lib/dictation/store.ts";
 import {
   DictationMic,
   resolveDictate,
@@ -30,6 +31,9 @@ export interface SearchInputProps
    * lost). A screen that dictates only some of the time passes `null` for "no
    * mic": the same tree stays, the mic and `data-dictation-kind` go, and the
    * input element keeps its identity.
+   *
+   * While a recording, transcription or retry targets this box its mic (and
+   * pill) stays mounted even if the box is disabled or read-only.
    */
   dictate?: DictateProp | null;
 }
@@ -54,12 +58,15 @@ const DictatedSearchInput = React.forwardRef<HTMLInputElement, Omit<SearchInputP
     const options = resolveDictate(dictate);
     const available = useDictationAvailable();
     const { elRef, setRef } = useDictationField<HTMLInputElement>(ref, options);
-    const showMic = options !== null && available && !props.disabled && !props.readOnly;
+    const sessionMine = useIsDictationSessionTarget(elRef);
+    const dictatable = options !== null && available;
+    const showMic = dictatable && ((!props.disabled && !props.readOnly) || sessionMine);
     return (
       <SearchInputView
         ref={setRef}
         {...props}
-        data-dictation-kind={options !== null && available ? options.kind : undefined}
+        data-dictation-kind={dictatable ? options.kind : undefined}
+        data-dictation-task={dictatable ? options.taskId : undefined}
         trailing={showMic ? <DictationMic fieldRef={elRef} options={options} placement="inline" /> : null}
       />
     );

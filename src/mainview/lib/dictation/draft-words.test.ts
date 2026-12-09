@@ -47,8 +47,14 @@ describe("adoptDictatedDraft (7.4 rule 4)", () => {
     expect(adoptDictatedDraft(false, "   ", "words", null)).toEqual({ kind: "local", text: "words" });
   });
 
-  test("a transcript the composer already holds is not added twice", () => {
-    expect(adoptDictatedDraft(false, "I said words here", "words", null)).toEqual({ kind: "local", text: "I said words here" });
+  test("a transcript the composer already ends with is not added twice (R-S5: ends with, not merely contains)", () => {
+    expect(adoptDictatedDraft(false, "typed\n\nwords", "words", null)).toEqual({ kind: "local", text: "typed\n\nwords" });
+    expect(adoptDictatedDraft(false, "words", "words", null)).toEqual({ kind: "local", text: "words" });
+    // A draft that only mentions the words somewhere else still gets them.
+    expect(adoptDictatedDraft(false, "I said words here", "words", null)).toEqual({
+      kind: "local",
+      text: "I said words here\n\nwords",
+    });
   });
 
   test("a blank transcript adds nothing", () => {

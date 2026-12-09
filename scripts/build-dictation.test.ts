@@ -15,7 +15,7 @@
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, cpSync, existsSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -29,7 +29,10 @@ import {
   VAD_SHA256,
   WHISPER_CPP_COMMIT,
   buildStamp,
+  stampConfigArgs,
+  cmakeCacheIsStale,
   cmakeConfigureArgs,
+  dropStaleCmakeCache,
   findPathLeak,
   isReleaseBuild,
   minimumOs,
@@ -268,6 +271,13 @@ describe("build-dictation.ts: pure helpers", () => {
     expect(resolveCmake({}, () => null)).toEqual({ missing: "cmake is not on PATH" });
   });
 
+  test("a release build defines AGETOR_RELEASE_BUILD for the helper, so its test seam is compiled out; a dev build does not", () => {
+    const base = { sourceDir: "/s", whisperDir: "/w", buildDir: "/b", prefixRoots: ["/a"] };
+    expect(cmakeConfigureArgs({ ...base, release: true }).find((a) => a.startsWith("-DCMAKE_CXX_FLAGS="))).toContain("-DAGETOR_RELEASE_BUILD=1");
+    expect(cmakeConfigureArgs(base).join(" ")).not.toContain("AGETOR_RELEASE_BUILD");
+    expect(cmakeConfigureArgs({ ...base, release: false }).join(" ")).not.toContain("AGETOR_RELEASE_BUILD");
+  });
+
   test("isReleaseBuild is true only for AGETOR_RELEASE_BUILD=1, and the release message names brew", () => {
     expect(isReleaseBuild({ AGETOR_RELEASE_BUILD: "1" })).toBe(true);
     for (const v of [undefined, "", "0", "true", "yes"]) expect(isReleaseBuild({ AGETOR_RELEASE_BUILD: v })).toBe(false);
@@ -292,6 +302,36 @@ describe("build-dictation.ts: pure helpers", () => {
     expect(prefixMapFlags(["/x", "/x", "", "/y"])).toEqual(["-ffile-prefix-map=/x=.", "-ffile-prefix-map=/y=."]);
   });
 
+  test("a path with a space or another shell character is quoted in the compile flags, and a plain path is left as it was (R-N7)", () => {
+    expect(prefixMapFlags(["/srv/My Repo"])).toEqual(['"-ffile-prefix-map=/srv/My Repo=."']);
+    expect(prefixMapFlags(["/a/b$c", '/a/"q"', "/a/it`s", "/a/back\\slash"])).toEqual([
+      '"-ffile-prefix-map=/a/b\\$c=."',
+      '"-ffile-prefix-map=/a/\\"q\\"=."',
+      '"-ffile-prefix-map=/a/it\\`s=."',
+      '"-ffile-prefix-map=/a/back\\\\slash=."',
+    ]);
+    const args = cmakeConfigureArgs({ sourceDir: "/s p", whisperDir: "/w p", buildDir: "/b p", prefixRoots: ["/r s", "/plain"] });
+    // -S, -B and -DWHISPER_SRC are single argv entries: a space in them needs no quoting, and gets none
+    expect(args).toContain("/s p");
+    expect(args).toContain("/b p");
+    expect(args).toContain("-DWHISPER_SRC=/w p");
+    expect(args.find((a) => a.startsWith("-DCMAKE_C_FLAGS="))).toBe('-DCMAKE_C_FLAGS="-ffile-prefix-map=/r s=." -ffile-prefix-map=/plain=.');
+  });
+
+  test("the cmake cache of another checkout is stale; the cache of this one, or none at all, is not (R-N7)", () => {
+    const cache = (home: string, dir: string) => `# comment\nCMAKE_HOME_DIRECTORY:INTERNAL=${home}\nCMAKE_CACHEFILE_DIR:INTERNAL=${dir}\nOTHER:STRING=x\n`;
+    const here = { sourceDir: "/repo/native/dictation", buildDir: "/repo/.cache/dictation-build/build" };
+    expect(cmakeCacheIsStale(cache(here.sourceDir, here.buildDir), here)).toBe(false);
+    expect(cmakeCacheIsStale(cache("/old/native/dictation", here.buildDir), here)).toBe(true);
+    expect(cmakeCacheIsStale(cache(here.sourceDir, "/old/.cache/dictation-build/build"), here)).toBe(true);
+    // a cache that does not say where it came from cannot be trusted
+    expect(cmakeCacheIsStale("OTHER:STRING=x\n", here)).toBe(true);
+    expect(cmakeCacheIsStale("", here)).toBe(true);
+    // the canonicalizer decides whether two spellings are the same place (/var against /private/var)
+    const canon = (p: string) => p.replace(/^\/private/, "");
+    expect(cmakeCacheIsStale(cache("/private/repo/native/dictation", "/private/repo/.cache/dictation-build/build"), here, canon)).toBe(false);
+  });
+
   test("the build stamp changes with each input and ignores their order", () => {
     const base = { identity: "adhoc", sources: [{ name: "main.cpp", data: "a" }, { name: "CMakeLists.txt", data: "b" }], configArgs: ["-DX=1", "-DY=2"] };
     const stamp = buildStamp(base);
@@ -304,6 +344,59 @@ describe("build-dictation.ts: pure helpers", () => {
     expect(buildStamp({ ...base, configArgs: ["-DX=1", "-DY=3"] })).not.toBe(stamp);
     // a machine-specific path argument does not change what is built
     expect(buildStamp({ ...base, configArgs: [...base.configArgs, "-S", "-B/some/dir", "-DZ=/tmp/elsewhere"] })).toBe(stamp);
+  });
+
+  // R2-M2: the dev and the release helper are different binaries (the release one is compiled without the inference-failure seam), so the
+  // stamp must tell them apart, and the same sources built in two checkouts at different paths are the same build, so it must not.
+  const stampOf = (o: { root: string; cache?: string; out?: string; release: boolean; extraRoots?: string[]; identity?: string }): string => {
+    const cache = o.cache ?? path.join(o.root, ".cache", "dictation-build");
+    const out = o.out ?? path.join(o.root, "vendor", "dictation");
+    const configArgs = cmakeConfigureArgs({
+      sourceDir: path.join(o.root, "native", "dictation"),
+      whisperDir: path.join(cache, "whisper.cpp"),
+      buildDir: path.join(cache, "build"),
+      prefixRoots: [o.root, cache, out, ...(o.extraRoots ?? [])],
+      release: o.release,
+    });
+    return buildStamp({ identity: o.identity ?? "adhoc", sources: [{ name: "main.cpp", data: "same source" }], configArgs });
+  };
+
+  test("the build stamp differs between a dev and a release build of the same sources (R2-M2)", () => {
+    const dev = stampOf({ root: "/work/a", release: false });
+    const release = stampOf({ root: "/work/a", release: true });
+    expect(dev).not.toBe(release);
+    // the same holds when the checkout path needs quoting in the flags
+    expect(stampOf({ root: "/work/my repo", release: false })).not.toBe(stampOf({ root: "/work/my repo", release: true }));
+  });
+
+  test("two checkouts of the same sources at different paths have the same stamp, dev and release (R2-M2)", () => {
+    for (const release of [false, true]) {
+      const a = stampOf({ root: "/work/a", release });
+      expect(stampOf({ root: "/srv/builds/a-much-longer/checkout", release })).toBe(a);
+      // a space in the path (quoted in the flag), and a real path that differs from the given one (one more prefix root)
+      expect(stampOf({ root: "/work/my repo", release })).toBe(a);
+      expect(stampOf({ root: "/tmp/x", extraRoots: ["/private/tmp/x"], release })).toBe(a);
+      // the cache and out dirs live elsewhere
+      expect(stampOf({ root: "/work/a", cache: "/elsewhere/cache", out: "/elsewhere/out", release })).toBe(a);
+    }
+  });
+
+  test("stampConfigArgs keeps the release define and every non-path option, and drops only paths (R2-M2)", () => {
+    const base = { sourceDir: "/s p", whisperDir: "/w p", buildDir: "/b p", prefixRoots: ["/r s", "/plain"] };
+    const dev = stampConfigArgs(cmakeConfigureArgs(base));
+    const rel = stampConfigArgs(cmakeConfigureArgs({ ...base, release: true }));
+    expect(dev.length).toBeGreaterThan(10); // a non-empty list, so the checks below cannot pass on nothing
+    expect(rel.join("\n")).toContain("-DAGETOR_RELEASE_BUILD=1");
+    expect(dev.join("\n")).not.toContain("AGETOR_RELEASE_BUILD");
+    expect(dev).toContain("-DGGML_METAL=ON");
+    expect(rel.filter((a) => a.includes("/"))).toEqual([]);
+    expect(rel.filter((a) => a.includes("ffile-prefix-map"))).toEqual([]);
+    expect(rel).toContain("-DCMAKE_CXX_FLAGS=-DAGETOR_RELEASE_BUILD=1");
+    expect(dev).toContain("-DCMAKE_CXX_FLAGS=");
+  });
+
+  test("the stamp still records the identity, so a release build under another identity rebuilds (R2-M2)", () => {
+    expect(stampOf({ root: "/work/a", release: true, identity: "Developer ID Application: X (ABCDE12345)" })).not.toBe(stampOf({ root: "/work/a", release: true }));
   });
 
   test("findPathLeak names the first build or home path, and nonSystemLibraries and minimumOs read otool output", () => {
@@ -319,6 +412,74 @@ describe("build-dictation.ts: pure helpers", () => {
     expect(minimumOs("nothing here")).toBeNull();
     expect(sha256Hex("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
   });
+});
+
+// ---------------------------------------------------- 1a. the two R-N7 defects, through a real (tiny) cmake project
+
+const cmakeLookup = resolveCmake(process.env);
+const withCmake = isArm64Mac && "bin" in cmakeLookup ? test : test.skip;
+if (!("bin" in cmakeLookup)) console.warn(`SKIPPED LOUDLY (TT1): ${cmakeLookup.missing}, so the cmake path-with-a-space and moved-checkout tests did not run.`);
+
+describe("build-dictation.ts: a checkout path with a space, and a cmake cache from a moved checkout (R-N7)", () => {
+  const cmakeBin = "bin" in cmakeLookup ? cmakeLookup.bin : "cmake";
+  async function cmake(args: string[], cwd: string): Promise<{ code: number; out: string }> {
+    const env = { PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: cwd, TMPDIR: cwd };
+    const p = Bun.spawn([cmakeBin, ...args], { stdout: "pipe", stderr: "pipe", env, cwd }); // spawn-exempt(test): runs cmake on a throwaway project
+    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    return { code: await p.exited, out: out + err };
+  }
+  /** A one-file C project under `<root>/src p`, the stand-in for native/dictation. */
+  function miniProject(root: string): string {
+    const src = path.join(root, "src p");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(path.join(src, "CMakeLists.txt"), "cmake_minimum_required(VERSION 3.15)\nproject(mini C)\nadd_executable(mini main.c)\n");
+    writeFileSync(path.join(src, "main.c"), "int main(void) { return 0; }\n");
+    return src;
+  }
+
+  withCmake("a build whose checkout path has a space compiles with the prefix-map flags the script passes", async () => {
+    const root = path.join(tempDir(), "My Checkout");
+    const src = miniProject(root);
+    const buildDir = path.join(root, "cache dir", "build");
+    const flags = prefixMapFlags([root, src]).join(" ");
+    const configure = await cmake(["-S", src, "-B", buildDir, `-DCMAKE_C_FLAGS=${flags}`], root);
+    expect(configure.out).toContain("Build files have been written to");
+    expect(configure.code).toBe(0);
+    const build = await cmake(["--build", buildDir], root);
+    expect(build.out).not.toContain("error");
+    expect(build.code).toBe(0);
+    expect(existsSync(path.join(buildDir, "mini"))).toBe(true);
+  }, LONG);
+
+  withCmake("a cmake cache copied from another checkout is dropped, and configuring again works", async () => {
+    const rootA = path.join(tempDir(), "checkout a");
+    const srcA = miniProject(rootA);
+    const buildA = path.join(rootA, "build");
+    expect((await cmake(["-S", srcA, "-B", buildA], rootA)).code).toBe(0);
+
+    // the checkout is moved (here: copied) to another place, build tree and all
+    const rootB = path.join(tempDir(), "moved checkout");
+    cpSync(rootA, rootB, { recursive: true });
+    const srcB = path.join(rootB, "src p");
+    const buildB = path.join(rootB, "build");
+
+    // what the script used to do: configure on top of the old cache, and cmake refuses
+    const before = await cmake(["-S", srcB, "-B", buildB], rootB);
+    expect(before.code).not.toBe(0);
+    expect(before.out).toContain("does not match the source");
+
+    // what it does now
+    expect(await dropStaleCmakeCache(buildB, srcB)).toBe(true);
+    expect(existsSync(buildB)).toBe(false);
+    const after = await cmake(["-S", srcB, "-B", buildB], rootB);
+    expect(after.code).toBe(0);
+
+    // a cache this checkout wrote is kept, so a second build is incremental
+    expect(await dropStaleCmakeCache(buildB, srcB)).toBe(false);
+    expect(existsSync(path.join(buildB, "CMakeCache.txt"))).toBe(true);
+    // no cache at all: nothing to drop
+    expect(await dropStaleCmakeCache(path.join(rootB, "never-configured"), srcB)).toBe(false);
+  }, LONG);
 });
 
 // ------------------------------------------------------------------ 1b. the script's two exits when there is no cmake
@@ -338,6 +499,24 @@ describe("build-dictation.ts: no cmake", () => {
     expect(r.code).toBe(1);
     expect(r.err).toContain("brew install cmake");
     expect(existsSync(path.join(r.outDir, HELPER_NAME))).toBe(false);
+  }, LONG);
+
+  // R2-S14: new URL(import.meta.url).pathname is percent-encoded ("My Projects" becomes "My%20Projects"), so reading the script's own
+  // source for the stamp failed with ENOENT in any checkout under a path with a space, before the no-cmake exit was reached.
+  (isArm64Mac ? test : test.skip)("the script runs from a checkout whose path has a space (R2-S14)", async () => {
+    const root = tempDir("agt-dictation-build-");
+    const repo = path.join(root, "My Projects", "agetor checkout");
+    mkdirSync(path.join(repo, "scripts"), { recursive: true });
+    mkdirSync(path.join(repo, "native", "dictation"), { recursive: true });
+    copyFileSync(path.join(REPO, "scripts", "build-dictation.ts"), path.join(repo, "scripts", "build-dictation.ts"));
+    for (const f of ["main.cpp", "CMakeLists.txt", "LICENSES.txt"]) copyFileSync(path.join(REPO, "native", "dictation", f), path.join(repo, "native", "dictation", f));
+    const outDir = path.join(root, "out");
+    const env: Record<string, string> = { PATH: "/usr/bin:/bin", HOME: root, TMPDIR: root, AGETOR_CMAKE_BIN: path.join(root, "no-such-cmake") };
+    const p = Bun.spawn([process.execPath, path.join(repo, "scripts", "build-dictation.ts"), "--out", outDir, "--cache", path.join(root, "cache")], { stdout: "pipe", stderr: "pipe", env, cwd: root }); // spawn-exempt(test): runs a copy of the repo build script
+    const [, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+    expect(err).not.toContain("ENOENT");
+    expect(err).toContain("WARNING: AGETOR_CMAKE_BIN="); // it got as far as the no-cmake exit, so the stamp inputs were read
+    expect(await p.exited).toBe(0);
   }, LONG);
 
   (isArm64Mac ? test : test.skip)("a local build without cmake warns, leaves an empty folder and exits 0", async () => {
@@ -879,16 +1058,17 @@ describe("with a real model (AGETOR_DICTATION_TEST_MODEL)", () => {
     expect(h.stderr).not.toMatch(/abort|assert|terminat|fatal|GGML_ASSERT/i);
   }, LONG);
 
-  withModel("a model of the right size and hash that is not a whisper model is refused as internal, and nothing stays loaded", async () => {
+  withModel("a model of the right size and hash that is not a whisper model is refused as internal, then the helper exits, and a fresh one loads and works (R5-N8)", async () => {
     const dir = tempDir();
     const m = fakeModel(dir);
     const h = await helper();
     await h.send({ id: "junk-model", cmd: "load", path: m.file, bytes: m.bytes, sha256: m.sha256 });
-    const r = await h.answer("junk-model", 60_000);
-    expect(r.ok).toBeUndefined();
-    expect(typeof r.error).toBe("string");
-    await h.audio("transcribe", "after", silence(1), { language: "auto", words: [] });
-    expect(await h.answer("after")).toEqual({ id: "after", error: "model-missing" }); // the failed load freed the earlier model
-    sharedHelper = null; // its model was freed by the failed load; the next test loads a fresh helper
+    expect(await h.answer("junk-model", 60_000)).toEqual({ id: "junk-model", error: "internal" });
+    // whisper.cpp gave up on the file and left buffers nothing can free, so the helper ends itself (main.cpp `answer_and_exit`).
+    expect(await h.exit(10_000)).toBe(1);
+    const fresh = await helper();
+    expect(fresh).not.toBe(h);
+    await fresh.audio("transcribe", "after", silence(1), { language: "auto", words: [] });
+    expect(await fresh.answer("after", 90_000)).toEqual({ id: "after", ok: true, text: "", language: null, noSpeech: true });
   }, LONG);
 });

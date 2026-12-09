@@ -1,5 +1,6 @@
 import * as React from "react";
 import { cn } from "@/lib/utils";
+import { useIsDictationSessionTarget } from "../../lib/dictation/store.ts";
 import {
   DictationMic,
   resolveDictate,
@@ -23,6 +24,11 @@ export interface InputProps extends React.InputHTMLAttributes<HTMLInputElement> 
    * ref are lost). A screen that dictates only some of the time passes `null`
    * for "no mic": the wrapper stays, the mic and `data-dictation-kind` go, and
    * the field element keeps its identity.
+   *
+   * The mic follows the field's own session: while a recording, transcription
+   * or retry targets this input its mic (and pill) stays mounted even if the
+   * field is disabled or read-only. The room for it (`pr-10`) never depends on
+   * `disabled`. `data-dictation-task` names the task the field belongs to.
    */
   dictate?: DictateProp | null;
   /** Outer layout classes (`flex-1`, `w-48`, `col-span-2`, ...) for the wrapper `div` a `dictate` field gets. Ignored without `dictate`. */
@@ -57,15 +63,18 @@ const DictatedInput = React.forwardRef<HTMLInputElement, InputProps & { dictate:
     const options = textual ? resolveDictate(dictate) : null;
     const available = useDictationAvailable();
     const { elRef, setRef } = useDictationField<HTMLInputElement>(ref, options);
-    const showMic = options !== null && available && !props.disabled && !props.readOnly;
+    const sessionMine = useIsDictationSessionTarget(elRef);
+    const dictatable = options !== null && available;
+    const showMic = dictatable && ((!props.disabled && !props.readOnly) || sessionMine);
     return (
       <div className={cn("relative", wrapperClassName)}>
         <input
           type={type}
           ref={setRef}
-          className={cn(BASE, className, showMic && "pr-10")}
+          className={cn(BASE, className, dictatable && "pr-10")}
           {...props}
-          data-dictation-kind={options !== null && available ? options.kind : undefined}
+          data-dictation-kind={dictatable ? options.kind : undefined}
+          data-dictation-task={dictatable ? options.taskId : undefined}
         />
         {showMic ? <DictationMic fieldRef={elRef} options={options} placement="input" /> : null}
       </div>

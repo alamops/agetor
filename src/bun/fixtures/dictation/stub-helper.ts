@@ -7,6 +7,15 @@
  * request, and for `detect` and `transcribe` exactly `bytes` raw PCM bytes after the line. It answers one JSON line per
  * request with `{id, ok:true, ...}` or `{id, error:"<code>"}`. It never loads a model: `load` and `verify` only answer.
  *
+ * It obeys the rules of the real helper (native/dictation/main.cpp), each one pinned by a test of the stub in helper.test.ts:
+ *   - `detect` and `transcribe` answer `model-missing` while no model is loaded. A `load` frees whatever was loaded first and
+ *     loads again only when it answers ok (`do_load`); `verify` loads nothing (`do_verify`).
+ *   - one request runs at a time and at most four wait behind it (`kMaxQueue`); the next answers `busy` (`enqueue`). `cancel`
+ *     never waits, answers `{ok:true, found}`, and a request still waiting is removed and answers `cancelled` at once
+ *     (`handle_cancel`).
+ *   - a `detect` or `transcribe` that answers `internal` ends the process right after (`fail_and_exit`: the Metal backend cannot
+ *     be reused). `internalExitMs` is how long after the answer it exits (default 20 ms).
+ *
  * As a module it exports `installDictationStub(dir)`, which writes an executable `agetor-dictation` wrapper plus the
  * `silero-vad.bin` file the client wants beside it, and returns the control and log helpers; and `startFakeModelServer`.
  *
@@ -24,6 +33,7 @@
  *                    | "error" (answers `{error: errorCode}`, which may be any string).
  *   text, language, noSpeech   what an ok transcribe answers. Default text is `pcm:<bytes>:<sha1 of the audio, 8 chars>`.
  *   garbage          true: every answer is preceded by lines that are not a JSON object.
+ *   internalExitMs  how long after an `internal` answer to a detect or transcribe the process exits (default 20 ms), like the real helper.
  *   stderr           text written to stderr on every request (a helper's stderr must never reach a caller).
  *   ignoreEof        true: stay alive after stdin closes (the client must SIGKILL after its grace).
  *   serial           default true: requests run one at a time, in order, like the real worker thread; `cancel` never waits.
@@ -49,6 +59,8 @@ export interface StubControl {
   text?: string;
   language?: string | null;
   noSpeech?: boolean;
+  /** How long after an `internal` answer to a detect or a transcribe the stub exits, ms. Default 20. */
+  internalExitMs?: number;
   garbage?: boolean;
   stderr?: string;
   ignoreEof?: boolean;
@@ -82,6 +94,10 @@ function runStub(): void {
   const cancellable = new Set<number>();
   let inflight: number | null = null;
   const queue: { hdr: Record<string, any>; pcm: Buffer | null }[] = [];
+  /** A model is loaded: set when a `load` answers ok, cleared when a `load` starts (the real helper frees the old model first). */
+  let loaded = false;
+  /** main.cpp `kMaxQueue`: requests waiting behind the running one. */
+  const MAX_QUEUE = 4;
 
   function out(o: Record<string, unknown>): void {
     const c = ctl();
@@ -107,8 +123,18 @@ function runStub(): void {
       handle(hdr, pcm);
       return;
     }
+    if (queue.length >= MAX_QUEUE) {
+      out({ id: hdr.id, error: "busy" });
+      return;
+    }
     queue.push({ hdr, pcm });
     pump();
+  }
+
+  /** The real helper's `fail_and_exit`: answer internal, then leave (the process is never reused after a failed inference). */
+  function failAndExit(id: number): void {
+    out({ id, error: "internal" });
+    setTimeout(() => process.exit(1), ctl().internalExitMs ?? 20);
   }
 
   function hashCheck(hdr: Record<string, any>): "ok" | "model-mismatch" | "model-missing" {
@@ -139,6 +165,7 @@ function runStub(): void {
     const base: Record<string, unknown> = { t: "req", cmd: hdr.cmd, id, bytes: pcm ? pcm.length : null };
     if (hdr.cmd === "load" || hdr.cmd === "verify") {
       log({ ...base, path: hdr.path, modelBytes: hdr.bytes, sha256: hdr.sha256 });
+      if (hdr.cmd === "load") loaded = false;
       const mode = (hdr.cmd === "load" ? c.load : c.verify) ?? "ok";
       if (mode === "hang") return;
       if (mode !== "ok") return out({ id, error: mode });
@@ -146,26 +173,41 @@ function runStub(): void {
         const verdict = hashCheck(hdr);
         if (verdict !== "ok") return out({ id, error: verdict });
       }
-      timers.set(id, setTimeout(() => out({ id, ok: true }), c.loadMs ?? 0));
+      timers.set(
+        id,
+        setTimeout(() => {
+          if (hdr.cmd === "load") loaded = true;
+          out({ id, ok: true });
+        }, c.loadMs ?? 0),
+      );
       return;
     }
     if (hdr.cmd === "cancel") {
       log({ t: "cancel", target: hdr.target });
       const target = hdr.target as number;
-      if (cancellable.has(target)) {
+      let found = false;
+      const waiting = queue.findIndex((q) => q.hdr.id === target);
+      if (waiting >= 0) {
+        // Still waiting: it is removed, never runs, and answers cancelled at once.
+        queue.splice(waiting, 1);
+        found = true;
+        out({ id: target, error: "cancelled" });
+      } else if (cancellable.has(target)) {
         cancellable.delete(target);
         const timer = timers.get(target);
         if (timer) clearTimeout(timer);
+        found = true;
         out({ id: target, error: "cancelled" });
       }
-      out({ id, ok: true });
+      out({ id, ok: true, found });
       return;
     }
     if (hdr.cmd === "detect") {
       log(base);
+      if (!loaded) return out({ id, error: "model-missing" });
       const mode = c.detect ?? "ok";
       if (mode === "hang") return;
-      if (mode === "error") return out({ id, error: "internal" });
+      if (mode === "error") return failAndExit(id);
       const language = c.detectLanguage === undefined ? "pt" : c.detectLanguage;
       timers.set(id, setTimeout(() => out({ id, ok: true, language }), c.detectMs ?? 0));
       return;
@@ -174,6 +216,7 @@ function runStub(): void {
       const audio = pcm ?? Buffer.alloc(0);
       const first = audio.length > 0 ? audio[0]! : null;
       log({ ...base, language: hdr.language, words: hdr.words, pcmSha1: sha1(audio), first, uniform: audio.every((b) => b === first) });
+      if (!loaded) return out({ id, error: "model-missing" });
       const mode = c.transcribe ?? "ok";
       const answer = (): void =>
         out({
@@ -186,7 +229,7 @@ function runStub(): void {
       if (mode === "hang") return;
       if (mode === "exit") process.exit(3);
       if (mode === "bad-request-null-id") return out({ id: null, error: "bad-request" });
-      if (mode === "error") return out({ id, error: c.errorCode ?? "internal" });
+      if (mode === "error") return (c.errorCode ?? "internal") === "internal" ? failAndExit(id) : out({ id, error: c.errorCode });
       if (mode === "wait-cancel") {
         cancellable.add(id);
         return;
@@ -380,6 +423,8 @@ interface FakeSource {
   read(start: number, end: number): Uint8Array;
 }
 
+const MAX_BUFFERED_BODY = 64 * 1024 * 1024;
+
 export function startFakeModelServer(): FakeModelServer {
   const files = new Map<string, FakeSource>();
   let mode: FakeModelMode = { kind: "normal" };
@@ -431,6 +476,10 @@ export function startFakeModelServer(): FakeModelServer {
       const chunk = m.kind === "slow" ? (m.chunk ?? 50_000) : m.kind === "drop" || m.kind === "wrong" ? 50_000 : 1 << 20;
       const delay = m.kind === "slow" ? (m.delayMs ?? 60) : 0;
       const limit = dropAt >= 0 ? Math.min(length, dropAt) : length;
+      // A real host declares a Content-Length (the client's R2-S6 rule takes a 200 over a partial only with one), but Bun's server sends a
+      // streamed body chunked whatever header it is given. A body that is held in memory keeps its length; only the shapes that need a
+      // stream (a drop, a pause, a file too big to hold) are streamed, and those are chunked.
+      if (dropAt < 0 && delay === 0 && length <= MAX_BUFFERED_BODY) return new Response(read(start, start + length) as Uint8Array<ArrayBuffer>, { status, headers });
       let sent = 0;
       const stream = new ReadableStream<Uint8Array>({
         async pull(c) {

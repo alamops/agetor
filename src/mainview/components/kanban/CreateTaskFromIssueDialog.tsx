@@ -24,6 +24,7 @@ import { useProjectSelection } from "./ProjectSelection";
 import { repositoryFileScopes } from "@/lib/repo-selection";
 import { selectionPayload } from "@/lib/worktree-payload";
 import { PromptComposer, dictationProjectWords, projectNameOf } from "./PromptComposer";
+import { dictatedFieldsIn, trackSubmit } from "../../lib/dictation/submit-scope.ts";
 import { TaskTypePicker } from "./TaskTypePicker";
 
 /** The exact sibling of `ResolveConflictsContext` for issues: enough to
@@ -271,7 +272,14 @@ export function CreateTaskFromIssueDialog({ open, onClose, context, onCreated, o
     navigate?.();
   };
 
-  const submit = async () => {
+  // Run reads the prompt up front, awaits the task's creation and then closes the
+  // dialog. The prompt box is still on screen meanwhile, so a transcript that lands
+  // in it is neither part of the task nor kept once the dialog closes. It waits
+  // for the submit instead (R-M2): after a failure it joins the prompt still in the
+  // box, after a success it is offered behind a Copy button.
+  const submit = (): Promise<void> => trackSubmit(dictatedFieldsIn(contentRef.current), submitNow);
+
+  const submitNow = async () => {
     if (!context || !thread || !canSubmit) return;
     setSubmitting(true);
     setSubmitError(null);

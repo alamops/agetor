@@ -14,6 +14,21 @@
  * - A crash, a stdout EOF, a write error, a `{"id":null,"error":"bad-request"}` line (the helper is exiting) or a timeout retires the
  *   session: it is SIGKILLed, every pending call fails (`timeout` for the one that timed out, `helper-crashed` for the rest), and the
  *   next call starts a new process. An intentional `unload` or `close` fails what is still pending with `cancelled`.
+ * - A `load` that answers `internal` or `model-mismatch` ends the helper the same way (the real helper exits after it, main.cpp
+ *   `answer_and_exit`): the session is retired at once, the load keeps its own code and is never retried.
+ * - A failed `detect` or `transcribe` (`internal`) ends the helper too: ggml's Metal backend keeps a sticky error flag, so the real
+ *   helper exits right after that answer (main.cpp `fail_and_exit`) and this client retires the session at once, without waiting for
+ *   the EOF, so no call can find the process "loaded" or send a request to it.
+ * - A `detect`, `transcribe` or `verify` that was queued behind the request that killed the process (a timeout, a crash, an `internal`
+ *   answer) never ran. It is run once more on the next process, after the model it was queued for (its own, not a newer one asked for
+ *   since) is loaded again; a request that was itself running is not. A cancel that arrives while that reload runs ends the
+ *   `transcribe` at once (the reload goes on, for whoever comes next), and `onReload` tells the caller when the reload starts and ends.
+ * - `helper-missing` means only that the binary or its detector file is not there (`resolve()` does not find both). A spawn that fails
+ *   while both are there (no free descriptors or processes) is `helper-crashed`, and so is a `helper-missing`
+ *   ANSWER from a running helper (its speech detector would not start this once): both are retryable and the caller keeps the audio.
+ * - Once `cancel(id)` has returned for a request that is on the wire, that id never starts again: the request is marked, and if the
+ *   process dies before it answers (a crash, a timeout, an `internal` answer to another request) it settles `cancelled` and is not
+ *   retried on the next process, however far down the queue it was.
  * - Nothing the helper prints is trusted or kept. A stdout line that is not a JSON object is ignored, stderr is discarded by the
  *   spawn, and a `DictationError` message is fixed text per code: it never holds a transcript, a word, a path, a hash or helper output.
  *   Nothing here logs.
@@ -78,6 +93,17 @@ export class DictationError extends Error {
   }
 }
 
+/**
+ * `helper-crashed` for a request that was waiting behind another one when the process died: the helper works one request at a time,
+ * in order, so it never reached this one. `reload` is the model that process had loaded or was loading, which the new process needs
+ * before the request is sent again. Internal: callers see a plain `helper-crashed` DictationError.
+ */
+class NeverRanError extends DictationError {
+  constructor(readonly reload: DictationHelperModel | null) {
+    super("helper-crashed");
+  }
+}
+
 /** Codes the helper itself answers with (main.cpp); any other string becomes `internal`. */
 const HELPER_ERROR_CODES: ReadonlySet<string> = new Set<DictationErrorCode>([
   "model-missing",
@@ -86,11 +112,13 @@ const HELPER_ERROR_CODES: ReadonlySet<string> = new Set<DictationErrorCode>([
   "too-long",
   "cancelled",
   "busy",
-  "helper-missing",
   "internal",
 ]);
 
 function helperError(code: unknown): DictationError {
+  // A helper that is answering was found and started, so "missing" from it is its speech detector failing to start this once
+  // (main.cpp `Prep::Failed`): the next request tries again. Never the permanent "not in this build".
+  if (code === "helper-missing") return new DictationError("helper-crashed");
   return new DictationError(typeof code === "string" && HELPER_ERROR_CODES.has(code) ? (code as DictationErrorCode) : "internal");
 }
 
@@ -200,8 +228,12 @@ interface Pending {
   timer: ReturnType<typeof setTimeout> | null;
   /** The frame has started to go out. A cancel before that never reaches the helper. */
   started: boolean;
+  /** `cancel` was called for it after it started: if the process goes before it answers, it ends `cancelled` and is never run again. */
+  cancelled: boolean;
   /** Settled (answered, timed out or failed): the write job skips it. */
   settled: boolean;
+  /** The model this request was queued for: the newest `load` the process had been sent when the request was. A retry loads this one. */
+  readonly model: DictationHelperModel | null;
 }
 
 interface LoadEntry {
@@ -256,6 +288,11 @@ export class DictationHelper {
   /** Caller ids cancelled before their transcribe was registered -> expiry time (`now()` clock). Insertion order = age. */
   private readonly tombstones = new Map<string, number>();
 
+  /** Transcribe ids whose retry is reloading the model right now -> how to end that transcribe with `cancelled`. */
+  private readonly reloading = new Map<string, () => void>();
+
+  /** Raised by every `unload` and `close`, so a retry that was waiting to start does not spawn a process after one. */
+  private epoch = 0;
   private activeCalls = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private lastActivityAt = 0;
@@ -292,11 +329,19 @@ export class DictationHelper {
     return this.session?.loaded ?? null;
   }
 
+  /** The model the live process has loaded or is loading right now, or null. A stale one is dropped even while it is still loading. */
+  get heldModel(): DictationHelperModel | null {
+    return this.session?.desired?.model ?? null;
+  }
+
   // ------------------------------------------------------------------------------------------------------------- public calls
 
   /** Check the file against the catalog's size and hash without loading it. */
   async verify(model: DictationHelperModel): Promise<void> {
-    await this.call(() => this.start(), (s) => this.send(s, "verify", { path: model.path, bytes: model.bytes, sha256: model.sha256 }, DICTATION_HELPER_TIMEOUTS_MS.verify));
+    // Stateless, so a verify that was queued behind a request that killed the process is simply sent again to the next one.
+    await this.retryIfNeverRan(() =>
+      this.call(() => this.start(), (s) => this.send(s, "verify", { path: model.path, bytes: model.bytes, sha256: model.sha256 }, DICTATION_HELPER_TIMEOUTS_MS.verify)),
+    );
   }
 
   /** Start the helper if needed, load `model` unless exactly that model is already loaded (or loading), and reset the idle timer. */
@@ -306,18 +351,31 @@ export class DictationHelper {
 
   /** The language of `pcm`, or null when the helper answered that it heard too little. Any real failure throws. */
   async detect(pcm: Uint8Array): Promise<string | null> {
-    const msg = await this.call(() => this.start(), (s) => this.send(s, "detect", {}, DICTATION_HELPER_TIMEOUTS_MS.detect, { pcm }));
+    const msg = await this.retryIfNeverRan(() => this.call(() => this.start(), (s) => this.send(s, "detect", {}, DICTATION_HELPER_TIMEOUTS_MS.detect, { pcm })));
     if (msg.language === null) return null;
     if (typeof msg.language !== "string") throw new DictationError("internal");
     return msg.language;
   }
 
-  async transcribe(req: { id: string; pcm: Uint8Array; language: string; words: string[] }): Promise<{ text: string; language: string | null; noSpeech: boolean }> {
-    // A cancel that got here first (the user stopped, then pressed Escape while the audio was still being read) wins: nothing is sent.
-    if (this.takeTombstone(req.id)) throw new DictationError("cancelled");
+  async transcribe(req: {
+    id: string;
+    pcm: Uint8Array;
+    language: string;
+    words: string[];
+    /** Called with `true` when this request's retry starts reloading the model (the process it was queued on died) and `false` when that ends. */
+    onReload?: (loading: boolean) => void;
+  }): Promise<{ text: string; language: string | null; noSpeech: boolean }> {
     const timeoutMs = DICTATION_HELPER_TIMEOUTS_MS.transcribeBase + Math.ceil(req.pcm.length / PCM_BYTES_PER_SECOND) * 1000;
-    const msg = await this.call(() => this.start(), (s) =>
-      this.send(s, "transcribe", { language: req.language, words: req.words }, timeoutMs, { pcm: req.pcm, callerId: req.id }),
+    const msg = await this.retryIfNeverRan(
+      async () => {
+        // A cancel that got here first (the user stopped, then pressed Escape while the audio was still being read) wins: nothing is
+        // sent. It is checked again on a retry, because a cancel can arrive while the model reloads.
+        if (this.takeTombstone(req.id)) throw new DictationError("cancelled");
+        return this.call(() => this.start(), (s) =>
+          this.send(s, "transcribe", { language: req.language, words: req.words }, timeoutMs, { pcm: req.pcm, callerId: req.id }),
+        );
+      },
+      { callerId: req.id, onReload: req.onReload },
     );
     if (typeof msg.text !== "string" || typeof msg.noSpeech !== "boolean" || (msg.language !== null && typeof msg.language !== "string")) {
       throw new DictationError("internal");
@@ -330,6 +388,12 @@ export class DictationHelper {
    * remembered for 30 s, so a `transcribe` that arrives right after its cancel is refused instead of running to the end.
    */
   cancel(id: string): void {
+    // Its retry is reloading the model: end the wait now. The reload itself goes on for whoever is next.
+    const reload = this.reloading.get(id);
+    if (reload) {
+      reload();
+      return;
+    }
     const entry = this.byCaller.get(id);
     if (!entry) {
       this.addTombstone(id);
@@ -342,6 +406,8 @@ export class DictationHelper {
       this.settle(session, pending, new DictationError("cancelled"));
       return;
     }
+    // On the wire: the helper may not get to answer before the process goes, so remember the cancel here as well.
+    pending.cancelled = true;
     void this.send(session, "cancel", { target: pending.id }, DICTATION_HELPER_TIMEOUTS_MS.detect).catch(() => undefined);
   }
 
@@ -365,8 +431,59 @@ export class DictationHelper {
     return until > this.now();
   }
 
+  /**
+   * Run `run`; if it failed only because its process died while it waited in the queue (it never ran), load again what that process
+   * had loaded and run it once more. Not for a request that was itself running, and never a second time.
+   */
+  private async retryIfNeverRan<T>(run: () => Promise<T>, who: { callerId?: string; onReload?: (loading: boolean) => void } = {}): Promise<T> {
+    const epoch = this.epoch;
+    try {
+      return await run();
+    } catch (e) {
+      if (!(e instanceof NeverRanError)) throw e;
+      // `unload` or `close` was called meanwhile: the caller asked for the helper to go, so no new process is started for this.
+      if (epoch !== this.epoch) throw new DictationError("cancelled");
+      if (e.reload) await this.reloadModel(e.reload, who); // a close during this load retires the new process, and the load rejects `cancelled`
+      return await run();
+    }
+  }
+
+  /**
+   * The model reload a retry waits for. It can take a minute on a slow Mac, so a transcribe that is cancelled meanwhile stops waiting
+   * at once (`cancel` ends the race), and its caller is told when the reload starts and ends so it can treat the request as still
+   * preparing, not decoding. The load itself is never abandoned: the next request joins it.
+   */
+  private async reloadModel(model: DictationHelperModel, who: { callerId?: string; onReload?: (loading: boolean) => void }): Promise<void> {
+    const id = who.callerId ?? null;
+    if (id !== null && this.takeTombstone(id)) throw new DictationError("cancelled");
+    let end: () => void = () => undefined;
+    const ended = new Promise<never>((_, reject) => {
+      end = () => reject(new DictationError("cancelled"));
+    });
+    ended.catch(() => undefined);
+    if (id !== null) this.reloading.set(id, end);
+    const notify = (loading: boolean): void => {
+      try {
+        who.onReload?.(loading);
+      } catch {
+        // A listener that throws must not break the retry.
+      }
+    };
+    notify(true);
+    const load = this.warm(model);
+    // When the cancel wins the race, nobody is left to hear this load fail.
+    load.catch(() => undefined);
+    try {
+      await Promise.race([load, ended]);
+    } finally {
+      if (id !== null && this.reloading.get(id) === end) this.reloading.delete(id);
+      notify(false);
+    }
+  }
+
   /** Close the helper's stdin so it frees the model and exits, SIGKILL it after 5 s, and wait. A later call starts a new process. */
   async unload(): Promise<void> {
+    this.epoch++;
     this.clearIdle();
     const current = this.session;
     if (current) this.retire(current, "cancelled", "grace");
@@ -433,7 +550,9 @@ export class DictationHelper {
         env: childEnv({}, this.env()),
       }) as unknown as HelperProc;
     } catch {
-      throw new DictationError("helper-missing");
+      // The files were found a moment ago, so the spawn itself failed (no free descriptors or processes): retryable. Only a file that has
+      // gone since is "missing".
+      throw new DictationError(this.resolve() ? "helper-crashed" : "helper-missing");
     }
     // The helper must not keep the core alive: a core that exits closes its stdin, and the helper frees its model and exits.
     try {
@@ -470,7 +589,7 @@ export class DictationHelper {
    * End a session: detach it, fail everything pending with `code`, and stop the process. `now` SIGKILLs it; `grace` closes stdin
    * (the helper frees its model and exits) and SIGKILLs it if it is still alive 5 s later.
    */
-  private retire(session: Session, code: DictationErrorCode, how: "now" | "grace"): void {
+  private retire(session: Session, code: DictationErrorCode, how: "now" | "grace", oldestRan = true): void {
     const first = !session.retired;
     session.retired = true;
     if (this.session === session) {
@@ -479,7 +598,21 @@ export class DictationHelper {
     }
     if (first) {
       if (!session.hasExited) this.draining.add(session);
-      for (const p of [...session.pending.values()]) this.settle(session, p, new DictationError(code));
+      const waiting = [...session.pending.values()];
+      // The helper takes requests in order, one at a time. When the process dies on its own the oldest unanswered request is the one
+      // it was running (it may be why it died); everything behind it never ran. When the caller already settled the oldest (a timeout,
+      // an `internal` answer), everything left never ran.
+      const ran = oldestRan ? waiting.find((p) => p.cmd !== "cancel") : undefined;
+      for (const p of waiting) {
+        // The caller already gave this one up: it is never run again, not even as a request that "never ran".
+        if (p.cancelled) {
+          this.settle(session, p, new DictationError("cancelled"));
+          continue;
+        }
+        const neverRan = code === "helper-crashed" && p !== ran && (p.cmd === "detect" || p.cmd === "transcribe" || p.cmd === "verify");
+        // A retry loads the model its request was queued for, not the newest one asked for since.
+        this.settle(session, p, neverRan ? new NeverRanError(p.cmd === "verify" ? null : p.model) : new DictationError(code));
+      }
     }
     if (session.hasExited) return;
     if (how === "now") {
@@ -526,9 +659,9 @@ export class DictationHelper {
     const head = session.pending.values().next().value as Pending | undefined;
     if (!head || head.settled || head.timer) return;
     head.timer = setTimeout(() => {
-      // The one that timed out says so; the rest fail with the process.
-      this.settle(session, head, new DictationError("timeout"));
-      this.retire(session, "helper-crashed", "now");
+      // The one that timed out says so (one the caller had already cancelled just ends cancelled); the rest fail with the process.
+      this.settle(session, head, new DictationError(head.cancelled ? "cancelled" : "timeout"));
+      this.retire(session, "helper-crashed", "now", false);
     }, head.timeoutMs);
   }
 
@@ -574,8 +707,21 @@ export class DictationHelper {
     if (typeof msg.id !== "number") return;
     const p = session.pending.get(msg.id);
     if (!p) return;
-    if (msg.ok === true) this.settle(session, p, null, msg);
-    else this.settle(session, p, helperError(msg.error));
+    if (msg.ok === true) {
+      this.settle(session, p, null, msg);
+      return;
+    }
+    const err = helperError(msg.error);
+    this.settle(session, p, err);
+    // The real helper exits right after answering `internal` to an inference request (its Metal backend cannot be trusted any more).
+    // Do not wait for the EOF: until it arrives this session would still count as having the model loaded, and `warm` or the next
+    // request would go to a process that is leaving. Whatever was queued behind it never ran (and a detect, a transcribe or a verify of
+    // those is run again on the next process).
+    if (err.code === "internal" && (p.cmd === "detect" || p.cmd === "transcribe")) this.retire(session, "helper-crashed", "now", false);
+    // A load that failed inside the model code (`internal`, or a hash `model-mismatch`) may leave the real helper leaking buffers, so it
+    // leaves right after answering (main.cpp `answer_and_exit`). The load itself is settled with its own code above, so it is never
+    // retried as a crash; whatever was queued behind it never ran and goes to the next process.
+    if (p.cmd === "load" && (err.code === "internal" || err.code === "model-mismatch")) this.retire(session, "helper-crashed", "now", false);
   }
 
   // ------------------------------------------------------------------------------------------------------------- writing
@@ -597,7 +743,7 @@ export class DictationHelper {
     if (callerId !== null && this.byCaller.has(callerId)) return Promise.reject(new DictationError("bad-request"));
     const id = session.nextId++;
     return new Promise<Record<string, unknown>>((resolve, reject) => {
-      const p: Pending = { id, cmd, callerId, resolve, reject, timeoutMs, timer: null, started: false, settled: false };
+      const p: Pending = { id, cmd, callerId, resolve, reject, timeoutMs, timer: null, started: false, cancelled: false, settled: false, model: session.desired?.model ?? null };
       session.pending.set(id, p);
       if (callerId !== null) this.byCaller.set(callerId, { session, pending: p });
       this.armHead(session);

@@ -8,6 +8,7 @@ import {
   CaptureError,
   WORKLET_SOURCE,
   captureSupported,
+  drainCapture,
   mapCaptureError,
   setCaptureFactory,
   startCapture,
@@ -19,15 +20,31 @@ import {
 
 class FakeTrack {
   stops = 0;
+  /** Like a MediaStreamTrack: `stop()` ends it without an `ended` event, the device going away ends it with one. */
+  readyState: "live" | "ended" = "live";
+  muted = false;
   private listeners: Record<string, Array<() => void>> = {};
   stop(): void {
     this.stops++;
+    this.readyState = "ended";
   }
   addEventListener(type: string, fn: () => void): void {
     (this.listeners[type] ??= []).push(fn);
   }
+  private emit(type: string): void {
+    for (const fn of this.listeners[type] ?? []) fn();
+  }
   end(): void {
-    for (const fn of this.listeners["ended"] ?? []) fn();
+    this.readyState = "ended";
+    this.emit("ended");
+  }
+  mute(): void {
+    this.muted = true;
+    this.emit("mute");
+  }
+  unmute(): void {
+    this.muted = false;
+    this.emit("unmute");
   }
 }
 
@@ -43,6 +60,29 @@ interface EnvOptions {
   sourceAlwaysThrows?: boolean;
   /** `connect` throws on the 16 kHz context. */
   connectThrowsOnFixed?: boolean;
+  /** Runs inside `addModule` (the track can end while the graph is still being built). */
+  onAddModule?: () => void;
+  /** Timers the test advances by hand (`advance(ms)`), for the setup timeout and the stop grace. */
+  manualTimers?: boolean;
+  /** The worklet's messages wait in a queue until `flushQueue()` (a busy main thread). */
+  holdMessages?: boolean;
+}
+
+/** The real worklet source, run against a fake `AudioWorkletProcessor` base. */
+type Processor = { process(inputs: Float32Array[][]): boolean; port: { onmessage: ((ev: { data: unknown }) => void) | null } };
+function loadProcessor(sampleRate: number, post: (data: unknown) => void): Processor {
+  let Ctor: (new () => Processor) | undefined;
+  class Base {
+    port = { onmessage: null as ((ev: { data: unknown }) => void) | null, postMessage: (data: unknown) => post(data) };
+  }
+  new Function("AudioWorkletProcessor", "registerProcessor", "sampleRate", WORKLET_SOURCE)(
+    Base,
+    (_name: string, p: typeof Ctor) => {
+      Ctor = p;
+    },
+    sampleRate,
+  );
+  return new Ctor!();
 }
 
 function makeEnv(opts: EnvOptions = {}) {
@@ -55,9 +95,26 @@ function makeEnv(opts: EnvOptions = {}) {
     ctxClosed: 0,
     ctxOptions: [] as unknown[],
     resumeCalls: 0,
-    port: null as null | { onmessage: ((ev: { data: unknown }) => void) | null },
+    port: null as null | { onmessage: ((ev: { data: unknown }) => void) | null; postMessage(data: unknown): void },
     statechange: [] as Array<() => void>,
     contexts: [] as Array<{ state: string }>,
+    nodeOptions: [] as unknown[],
+    flushRequests: 0,
+    queue: [] as unknown[],
+    processor: null as Processor | null,
+  };
+  // Timers the test controls, when asked.
+  const clock = { at: 0, seq: 0, pending: [] as Array<{ id: number; at: number; fn: () => void }> };
+  const advance = (ms: number): void => {
+    const end = clock.at + ms;
+    for (;;) {
+      const due = clock.pending.filter((t) => t.at <= end).sort((a, b) => a.at - b.at || a.id - b.id)[0];
+      if (!due) break;
+      clock.pending = clock.pending.filter((t) => t !== due);
+      clock.at = due.at;
+      due.fn();
+    }
+    clock.at = end;
   };
   const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
 
@@ -67,6 +124,7 @@ function makeEnv(opts: EnvOptions = {}) {
     readonly destination = {};
     readonly audioWorklet = {
       addModule: async (_url: string): Promise<void> => {
+        opts.onAddModule?.();
         if (opts.addModuleFails) throw new Error("no module");
       },
     };
@@ -105,9 +163,26 @@ function makeEnv(opts: EnvOptions = {}) {
     }
   }
   class FakeNode {
-    readonly port = { onmessage: null as ((ev: { data: unknown }) => void) | null, close() {} };
-    constructor() {
+    // The main-thread side of the port. `postMessage` reaches the real worklet's `onmessage`.
+    readonly port = {
+      onmessage: null as ((ev: { data: unknown }) => void) | null,
+      close() {},
+      postMessage: (data: unknown): void => {
+        log.flushRequests += (data as { flush?: boolean } | null)?.flush ? 1 : 0;
+        this.processor.port.onmessage?.({ data });
+      },
+    };
+    readonly processor: Processor;
+    constructor(ctx: { fixed: boolean }, _name: string, options: unknown) {
+      log.nodeOptions.push(options);
       log.port = this.port;
+      // Messages the worklet posts reach the main thread's `onmessage` (nothing once it is cleared or closed).
+      const deliver = (data: unknown): void => {
+        if (opts.holdMessages) log.queue.push(data);
+        else this.port.onmessage?.({ data });
+      };
+      this.processor = loadProcessor(ctx.fixed ? 16000 : 48000, deliver);
+      log.processor = this.processor;
     }
     connect() {}
     disconnect() {}
@@ -131,9 +206,39 @@ function makeEnv(opts: EnvOptions = {}) {
       log.revoked.push(u);
     },
     now: () => (t += 100),
+    ...(opts.manualTimers
+      ? {
+          setTimeout: (fn: () => void, ms: number) => {
+            const id = ++clock.seq;
+            clock.pending.push({ id, at: clock.at + ms, fn });
+            return id;
+          },
+          clearTimeout: (id: number) => {
+            clock.pending = clock.pending.filter((x) => x.id !== id);
+          },
+        }
+      : {}),
   } as unknown as CaptureEnv;
   const post = (data: unknown): void => log.port?.onmessage?.({ data });
-  return { env, track, log, post, stream };
+  /** Run what the microphone delivers through the real worklet, 128 samples at a time. */
+  const feed = (x: Float32Array): void => {
+    for (let i = 0; i < x.length; i += 128) log.processor!.process([[x.subarray(i, i + 128)]]);
+  };
+  /** A stereo interface: what the worklet sees depends on the node's channel options, as in a browser. */
+  const feedStereo = (l: Float32Array, r: Float32Array): void => {
+    const o = log.nodeOptions[0] as { channelCount?: number; channelCountMode?: string };
+    const explicitMono = o.channelCountMode === "explicit" && o.channelCount === 1;
+    for (let i = 0; i < l.length; i += 128) {
+      const a = l.subarray(i, i + 128);
+      const b = r.subarray(i, i + 128);
+      if (explicitMono) log.processor!.process([[a.map((v, k) => (v + b[k]!) / 2)]]);
+      else log.processor!.process([[a, b]]);
+    }
+  };
+  const flushQueue = (): void => {
+    for (const data of log.queue.splice(0)) log.port?.onmessage?.({ data });
+  };
+  return { env, track, log, post, stream, advance, feed, feedStereo, flushQueue };
 }
 
 function block(value: number, n = 1024): Float32Array {
@@ -472,6 +577,607 @@ describe("the mic is released on every exit (7.1)", () => {
   });
 });
 
+// ---------------------------------------------------------------- the end of a recording (R-M8)
+
+/** Stage-1 shape: the method under test, or the plain `stop()` where it does not exist yet. */
+function drain(c: { stop(): Int16Array; stopAndDrain?: () => Promise<Int16Array> }): Promise<Int16Array> {
+  return typeof c.stopAndDrain === "function" ? c.stopAndDrain() : Promise.resolve(c.stop());
+}
+
+/** Settle microtasks (a promise handed back after a timer ran). */
+const tick = (): Promise<void> => new Promise((r) => setImmediate(r));
+
+describe("stopAndDrain keeps listening briefly and flushes the partial block (R-M8)", () => {
+  const samples = (n: number, v = 0.25): Float32Array => new Float32Array(n).fill(v);
+
+  test("the 56 ms the worklet still holds when stop is pressed (896 samples) is in the result", async () => {
+    const { env, advance, feed } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    feed(samples(3 * 1024 + 896));
+    expect(capture.seconds()).toBe((3 * 1024) / 16000);
+    const p = drain(capture);
+    advance(150);
+    const pcm = await p;
+    expect(pcm.length).toBe(3 * 1024 + 896);
+    expect(pcm[pcm.length - 1]).toBe(Math.round(0.25 * 0x7fff));
+  });
+
+  test("a recording that ends on a block boundary gets no extra samples", async () => {
+    const { env, advance, feed } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    feed(samples(3 * 1024));
+    const p = drain(capture);
+    advance(150);
+    expect((await p).length).toBe(3 * 1024);
+  });
+
+  test("audio that arrives after the press, inside the grace window, is kept", async () => {
+    const { env, advance, feed } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    feed(samples(2 * 1024, 0.1));
+    const p = drain(capture);
+    advance(100);
+    feed(samples(1024 + 500, 0.4));
+    advance(50);
+    const pcm = await p;
+    expect(pcm.length).toBe(2 * 1024 + 1024 + 500);
+    expect(pcm[2 * 1024]).toBe(Math.round(0.4 * 0x7fff));
+  });
+
+  test("blocks still queued behind a busy main thread when stop is pressed are not lost", async () => {
+    const { env, advance, feed, flushQueue } = makeEnv({ manualTimers: true, holdMessages: true });
+    const capture = await startCapture({ env });
+    feed(samples(3 * 1024 + 300));
+    expect(capture.seconds()).toBe(0);
+    const p = drain(capture);
+    flushQueue();
+    advance(150);
+    // The flushed tail and its acknowledgement queue behind the busy thread too.
+    flushQueue();
+    expect((await p).length).toBe(3 * 1024 + 300);
+  });
+
+  test("nothing is released before the grace window ends, then everything is, once", async () => {
+    const { env, track, log, advance } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    let settled = false;
+    const p = drain(capture).then((r) => {
+      settled = true;
+      return r;
+    });
+    advance(149);
+    await tick();
+    expect(settled).toBe(false);
+    expect(track.stops).toBe(0);
+    expect(log.ctxClosed).toBe(0);
+    expect(log.revoked).toEqual([]);
+    advance(1);
+    await p;
+    expect(track.stops).toBe(1);
+    expect(log.ctxClosed).toBe(1);
+    expect(log.revoked).toEqual(["blob:worklet"]);
+    expect(log.flushRequests).toBe(1);
+  });
+
+  test("the flush request goes out once the grace is over, not before", async () => {
+    const { env, log, advance } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    const p = drain(capture);
+    advance(149);
+    expect(log.flushRequests).toBe(0);
+    advance(1);
+    expect(log.flushRequests).toBe(1);
+    await p;
+  });
+
+  test("a worklet that never acknowledges the flush ends the wait after 100 ms more, with what arrived", async () => {
+    const { env, track, post, log, advance } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    post(samples(1024));
+    // A dead worklet: the flush request goes nowhere.
+    log.port!.postMessage = () => undefined;
+    const p = drain(capture);
+    advance(150);
+    expect(track.stops).toBe(0);
+    advance(99);
+    expect(track.stops).toBe(0);
+    advance(1);
+    expect((await p).length).toBe(1024);
+    expect(track.stops).toBe(1);
+  });
+
+  test("a second call returns the same promise, and stop() afterwards returns the same samples", async () => {
+    const { env, advance, post } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    post(samples(1024));
+    const a = drain(capture);
+    const b = drain(capture);
+    expect(b).toBe(a);
+    advance(150);
+    const pcm = await a;
+    expect(await drain(capture)).toBe(pcm);
+    expect(capture.stop()).toBe(pcm);
+  });
+
+  test("cancel() during the grace releases at once and the drain settles empty", async () => {
+    const { env, track, log, post, advance } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    post(samples(1024));
+    const p = drain(capture);
+    capture.cancel();
+    expect(track.stops).toBe(1);
+    expect(log.ctxClosed).toBe(1);
+    expect((await p).length).toBe(0);
+    advance(500);
+    expect(track.stops).toBe(1);
+    expect(log.flushRequests).toBe(0);
+  });
+
+  test("stop() during the grace releases at once and the drain settles with the same samples", async () => {
+    const { env, track, post, advance } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    post(samples(1024));
+    const p = drain(capture);
+    const hard = capture.stop();
+    expect(track.stops).toBe(1);
+    expect(hard.length).toBe(1024);
+    expect(await p).toBe(hard);
+    advance(500);
+    expect(track.stops).toBe(1);
+  });
+
+  test("a mic that goes away during the grace is released at once; onEnded stays quiet because the user already stopped", async () => {
+    const { env, track, log, post, advance } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    let ended = 0;
+    capture.onEnded(() => ended++);
+    post(samples(1024));
+    const p = drain(capture);
+    track.end();
+    expect(track.stops).toBe(1);
+    expect(log.ctxClosed).toBe(1);
+    expect((await p).length).toBe(1024);
+    expect(ended).toBe(0);
+    advance(500);
+    expect(log.flushRequests).toBe(0);
+  });
+
+  test("a context closed or interrupted during the grace ends it the same way", async () => {
+    for (const state of ["closed", "interrupted"]) {
+      const { env, track, log, post } = makeEnv({ manualTimers: true });
+      const capture = await startCapture({ env });
+      post(samples(1024));
+      const p = drain(capture);
+      log.contexts[0]!.state = state;
+      for (const fn of log.statechange) fn();
+      expect((await p).length).toBe(1024);
+      expect(track.stops).toBe(1);
+    }
+  });
+
+  test("a recording already at the 10-minute cap has nothing to wait for: it settles with the cap, timers untouched", async () => {
+    const { env, track, post } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    let limits = 0;
+    capture.onLimit(() => limits++);
+    const minute = new Float32Array(DICTATION_LIMITS.sampleRate * 60).fill(0.1);
+    for (let i = 0; i < DICTATION_LIMITS.maxSeconds / 60; i++) post(minute);
+    expect(limits).toBe(1);
+    const pcm = await drain(capture);
+    expect(pcm.length).toBe(DICTATION_LIMITS.maxSeconds * DICTATION_LIMITS.sampleRate);
+    expect(track.stops).toBe(1);
+    expect(limits).toBe(1);
+  });
+
+  test("the cap reached during the grace ends it at once, holds the cap, and does not announce a limit nobody is waiting for", async () => {
+    const { env, track, post, advance } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    let limits = 0;
+    capture.onLimit(() => limits++);
+    const minute = new Float32Array(DICTATION_LIMITS.sampleRate * 60).fill(0.1);
+    for (let i = 0; i < DICTATION_LIMITS.maxSeconds / 60 - 1; i++) post(minute);
+    post(samples(DICTATION_LIMITS.sampleRate * 30));
+    const p = drain(capture);
+    post(minute);
+    expect(track.stops).toBe(1);
+    expect((await p).length).toBe(DICTATION_LIMITS.maxSeconds * DICTATION_LIMITS.sampleRate);
+    expect(limits).toBe(0);
+    advance(500);
+  });
+
+  test("listeners hear nothing from a capture that is draining (the session is already stopping)", async () => {
+    const { env, post, advance } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    let levels = 0;
+    let first = 0;
+    capture.level.subscribe(() => levels++);
+    capture.onFirstAudio(() => first++);
+    const p = drain(capture);
+    post(samples(1024, 0.5));
+    advance(150);
+    await p;
+    expect(levels).toBe(0);
+    expect(first).toBe(0);
+  });
+
+  test("stopAndDrain after stop() or cancel() settles with that result", async () => {
+    const a = makeEnv({ manualTimers: true });
+    const capA = await startCapture({ env: a.env });
+    a.post(samples(1024));
+    const hard = capA.stop();
+    expect(await drain(capA)).toBe(hard);
+
+    const b = makeEnv({ manualTimers: true });
+    const capB = await startCapture({ env: b.env });
+    b.post(samples(1024));
+    capB.cancel();
+    expect((await drain(capB)).length).toBe(0);
+  });
+});
+
+describe("drainCapture falls back to stop() for a capture that has no stopAndDrain", () => {
+  test("a bare capture is stopped and its samples returned", async () => {
+    const pcm = new Int16Array([1, 2, 3]);
+    let stops = 0;
+    const bare = {
+      stop: () => {
+        stops++;
+        return pcm;
+      },
+    };
+    expect(await drainCapture(bare)).toBe(pcm);
+    expect(stops).toBe(1);
+  });
+
+  test("a real capture is drained, not hard-stopped", async () => {
+    const { env, advance, feed } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    feed(new Float32Array(1024 + 896).fill(0.25));
+    const p = drainCapture(capture);
+    advance(150);
+    expect((await p).length).toBe(1024 + 896);
+  });
+});
+
+// ---------------------------------------------------------------- a mic that delivers nothing (R-S6)
+
+describe("a microphone that delivers nothing does not look like it is recording (R-S6)", () => {
+  test("blocks of digital silence are kept but are not first audio", async () => {
+    const { env, post } = makeEnv();
+    const capture = await startCapture({ env });
+    let first = 0;
+    capture.onFirstAudio(() => first++);
+    post(block(0));
+    post(block(0));
+    post(block(0));
+    expect(first).toBe(0);
+    expect(capture.hasAudio()).toBe(false);
+    capture.cancel();
+  });
+
+  test("the first block with any non-zero sample is first audio, once", async () => {
+    const { env, post } = makeEnv();
+    const capture = await startCapture({ env });
+    let first = 0;
+    capture.onFirstAudio(() => first++);
+    post(block(0));
+    const faint = block(0);
+    faint[700] = 0.0003;
+    post(faint);
+    expect(first).toBe(1);
+    expect(capture.hasAudio()).toBe(true);
+    post(block(0.3));
+    expect(first).toBe(1);
+    let late = 0;
+    capture.onFirstAudio(() => late++);
+    expect(late).toBe(1);
+    // The silence before it is part of the recording, so timing is faithful.
+    expect(capture.seconds()).toBe(3 * 1024 / 16000);
+    capture.cancel();
+  });
+
+  test("a track that ended while the graph was being built is refused, and everything is released", async () => {
+    const t0 = makeEnv({
+      onAddModule: () => {
+        // The device went away after getUserMedia and before the listeners existed.
+        env0.track.readyState = "ended";
+      },
+    });
+    const env0 = t0;
+    const err = await startCapture({ env: t0.env }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(CaptureError);
+    expect((err as CaptureError).code).toBe("no-device");
+    expect(t0.track.stops).toBe(1);
+    expect(t0.log.ctxClosed).toBe(1);
+    expect(t0.log.revoked).toEqual(["blob:worklet"]);
+  });
+
+  test("a stream with no audio track is refused too", async () => {
+    const track = new FakeTrack();
+    const empty = { getTracks: () => [track], getAudioTracks: () => [] };
+    const { env, log } = makeEnv({ getUserMedia: async () => empty });
+    const err = await startCapture({ env }).catch((e: unknown) => e);
+    expect((err as CaptureError).code).toBe("no-device");
+    expect(track.stops).toBe(1);
+    expect(log.ctxClosed).toBe(1);
+  });
+
+  test("a live track passes the check", async () => {
+    const { env, track } = makeEnv();
+    const capture = await startCapture({ env });
+    expect(track.readyState).toBe("live");
+    capture.cancel();
+  });
+
+  test("mute and unmute are tracked, and each change is announced once", async () => {
+    const { env, track } = makeEnv();
+    const capture = await startCapture({ env });
+    expect(capture.muted!()).toBe(false);
+    const seen: boolean[] = [];
+    capture.onMuteChange!((m) => seen.push(m));
+    track.mute();
+    expect(capture.muted!()).toBe(true);
+    track.mute();
+    track.unmute();
+    expect(capture.muted!()).toBe(false);
+    expect(seen).toEqual([true, false]);
+    capture.cancel();
+  });
+
+  test("a track that is already muted when the capture opens reports it", async () => {
+    const t = makeEnv();
+    t.track.muted = true;
+    const capture = await startCapture({ env: t.env });
+    expect(capture.muted!()).toBe(true);
+    capture.cancel();
+  });
+
+  test("a mute listener that is removed hears nothing more, and a throwing one does not stop the others", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => undefined);
+    try {
+      const { env, track } = makeEnv();
+      const capture = await startCapture({ env });
+      let a = 0;
+      let b = 0;
+      const off = capture.onMuteChange!(() => a++);
+      capture.onMuteChange!(() => {
+        throw new Error("boom");
+      });
+      capture.onMuteChange!(() => b++);
+      track.mute();
+      off();
+      track.unmute();
+      expect([a, b]).toEqual([1, 2]);
+      capture.cancel();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("after stop() or cancel() the track events no longer reach listeners", async () => {
+    const { env, track } = makeEnv();
+    const capture = await startCapture({ env });
+    let n = 0;
+    capture.onMuteChange!(() => n++);
+    capture.cancel();
+    track.mute();
+    expect(n).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------- a live mic that delivers exact zeros (R2-M4)
+
+describe("a live, unmuted microphone that delivers blocks is never refused for sending zeros (R2-M4)", () => {
+  const SECOND = DICTATION_LIMITS.sampleRate;
+  /** `n` worklet blocks (64 ms each) of exact zeros, through the real worklet. */
+  const zeros = (n: number): Float32Array => new Float32Array(n * 1024);
+
+  test("exact-zero blocks from a live unmuted track reach onFirstAudio within about two seconds, once", async () => {
+    const { env, feed, track } = makeEnv();
+    const capture = await startCapture({ env });
+    expect(track.readyState).toBe("live");
+    expect(track.muted).toBe(false);
+    let first = 0;
+    capture.onFirstAudio(() => first++);
+    feed(zeros(16)); // 1.02 s of exact zeros through the real worklet
+    expect(first).toBe(0);
+    expect(capture.hasAudio()).toBe(false);
+    feed(zeros(16)); // 2.05 s in: past the 1.5 s of delivered blocks
+    expect(first).toBe(1);
+    expect(capture.hasAudio()).toBe(true);
+    feed(zeros(16));
+    expect(first).toBe(1);
+    // A late listener runs at once, and the zeros are part of the recording (the timer counts from the open).
+    let late = 0;
+    capture.onFirstAudio(() => late++);
+    expect(late).toBe(1);
+    expect(capture.seconds()).toBe(48 * 1024 / SECOND);
+    capture.cancel();
+  });
+
+  test("a speech block after the zeros does not fire first audio a second time, and the seconds stay faithful", async () => {
+    const { env, post } = makeEnv();
+    const capture = await startCapture({ env });
+    let first = 0;
+    capture.onFirstAudio(() => first++);
+    for (let i = 0; i < 32; i++) post(block(0)); // 2.05 s of zeros
+    expect(first).toBe(1);
+    post(block(0.3));
+    expect(first).toBe(1);
+    // Leading zeros stay in the audio and in the timer: seconds() counts every sample recorded since the open
+    // (what the R-S6 test above pins), so the timer shows 2.1 s, not 0.06 s.
+    expect(capture.seconds()).toBe(33 * 1024 / SECOND);
+    capture.cancel();
+  });
+
+  test("the zero rule does not read the 1.5 s from the wall clock: sparse blocks count by the audio they carry", async () => {
+    const { env, post } = makeEnv();
+    const capture = await startCapture({ env });
+    let first = 0;
+    capture.onFirstAudio(() => first++);
+    for (let i = 0; i < 23; i++) post(block(0)); // 1.47 s
+    expect(first).toBe(0);
+    post(block(0));
+    expect(first).toBe(1); // 24 blocks = 1.536 s
+    capture.cancel();
+  });
+
+  test("a muted track delivering zeros never fires first audio, and muted() says so from the open", async () => {
+    const t = makeEnv();
+    t.track.muted = true;
+    const capture = await startCapture({ env: t.env });
+    expect(capture.muted!()).toBe(true);
+    let first = 0;
+    capture.onFirstAudio(() => first++);
+    t.feed(zeros(80)); // 5.12 s
+    expect(first).toBe(0);
+    expect(capture.hasAudio()).toBe(false);
+    expect(capture.seconds()).toBe(80 * 1024 / SECOND);
+    capture.cancel();
+  });
+
+  test("the zeros only count while the track is unmuted: a mute resets the count, an unmute starts it again", async () => {
+    const { env, track, feed } = makeEnv();
+    const capture = await startCapture({ env });
+    let first = 0;
+    capture.onFirstAudio(() => first++);
+    feed(zeros(21)); // 1.34 s
+    track.mute();
+    feed(zeros(48)); // muted: nothing counts
+    expect(first).toBe(0);
+    track.unmute();
+    feed(zeros(21)); // the 1.34 s before the mute does not carry over (42 blocks would be past the threshold)
+    expect(first).toBe(0);
+    feed(zeros(3));
+    expect(first).toBe(1);
+    capture.cancel();
+  });
+
+  test("a muted track that delivers a real signal still counts it as audio (a stale mute flag must not hide speech)", async () => {
+    const { env, track, post } = makeEnv();
+    const capture = await startCapture({ env });
+    track.mute();
+    let first = 0;
+    capture.onFirstAudio(() => first++);
+    post(block(0.2));
+    expect(first).toBe(1);
+    capture.cancel();
+  });
+
+  test("a dead source stays dead: no blocks at all never fires first audio", async () => {
+    const { env } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    let first = 0;
+    capture.onFirstAudio(() => first++);
+    expect(capture.hasAudio()).toBe(false);
+    expect(capture.seconds()).toBe(0);
+    expect(first).toBe(0);
+    capture.cancel();
+  });
+
+  test("a track that ended is dead even if blocks keep coming: zeros after the end never fire first audio", async () => {
+    const { env, track, feed } = makeEnv();
+    const capture = await startCapture({ env });
+    let first = 0;
+    let ended = 0;
+    capture.onFirstAudio(() => first++);
+    capture.onEnded(() => ended++);
+    feed(zeros(16));
+    track.end();
+    expect(ended).toBe(1);
+    feed(zeros(48));
+    expect(first).toBe(0);
+    expect(capture.hasAudio()).toBe(false);
+    capture.cancel();
+  });
+
+  test("the zero rule is silent while draining, but a drained recording still reports it heard the mic", async () => {
+    const { env, post, advance } = makeEnv({ manualTimers: true });
+    const capture = await startCapture({ env });
+    let first = 0;
+    capture.onFirstAudio(() => first++);
+    for (let i = 0; i < 20; i++) post(block(0)); // 1.28 s
+    const drained = capture.stopAndDrain!();
+    for (let i = 0; i < 6; i++) post(block(0)); // the grace window carries it past 1.5 s
+    expect(first).toBe(0);
+    advance(150);
+    advance(100);
+    const pcm = await drained;
+    expect(pcm.length).toBe(26 * 1024);
+    expect(first).toBe(0);
+  });
+
+  test("the 10-minute cap still signals once for a recording of zeros, and first audio fired once on the way", async () => {
+    const { env, post } = makeEnv();
+    const capture = await startCapture({ env });
+    let first = 0;
+    let limits = 0;
+    capture.onFirstAudio(() => first++);
+    capture.onLimit(() => limits++);
+    const minute = new Float32Array(SECOND * 60);
+    for (let i = 0; i < DICTATION_LIMITS.maxSeconds / 60; i++) post(minute);
+    expect(first).toBe(1);
+    expect(limits).toBe(1);
+    expect(capture.seconds()).toBe(DICTATION_LIMITS.maxSeconds);
+    post(minute);
+    expect(limits).toBe(1);
+    capture.cancel();
+  });
+
+  test("the early-detect snapshot of a recording of zeros has the asked length, all zeros", async () => {
+    const { env, feed } = makeEnv();
+    const capture = await startCapture({ env });
+    feed(zeros(63));
+    const snap = capture.snapshot(3);
+    expect(snap.length).toBe(3 * SECOND);
+    expect(snap.every((v) => v === 0)).toBe(true);
+    capture.cancel();
+  });
+
+  test("a track that opens muted announces the unmute and then the next mute", async () => {
+    const t = makeEnv();
+    t.track.muted = true;
+    const capture = await startCapture({ env: t.env });
+    const seen: boolean[] = [];
+    capture.onMuteChange!((m) => seen.push(m));
+    t.track.unmute();
+    t.track.mute();
+    expect(capture.muted!()).toBe(true);
+    expect(seen).toEqual([false, true]);
+    capture.cancel();
+  });
+});
+
+// ---------------------------------------------------------------- stereo interfaces (R-N8)
+
+describe("the worklet node downmixes a stereo interface (R-N8)", () => {
+  test("it asks for one explicit channel", async () => {
+    const { env, log } = makeEnv();
+    const capture = await startCapture({ env });
+    expect(log.nodeOptions).toEqual([
+      { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: "explicit" },
+    ]);
+    capture.cancel();
+  });
+
+  test("left +0.5 and right -0.5 record as silence-centred mono, not as the left channel alone", async () => {
+    const { env, feedStereo } = makeEnv();
+    const capture = await startCapture({ env });
+    feedStereo(new Float32Array(1024).fill(0.5), new Float32Array(1024).fill(-0.5));
+    const pcm = capture.stop();
+    expect(pcm.length).toBe(1024);
+    expect(Math.max(...Array.from(pcm).map(Math.abs))).toBe(0);
+  });
+
+  test("a left-only interface input halves instead of dropping the right channel's share", async () => {
+    const { env, feedStereo } = makeEnv();
+    const capture = await startCapture({ env });
+    feedStereo(new Float32Array(1024).fill(0), new Float32Array(1024).fill(0.8));
+    const pcm = capture.stop();
+    expect(pcm[0]).toBe(Math.round(0.4 * 0x7fff));
+  });
+});
+
 // ---------------------------------------------------------------- rate fallback
 
 describe("the 16 kHz context, and the fallback to the browser's own rate", () => {
@@ -479,6 +1185,11 @@ describe("the 16 kHz context, and the fallback to the browser's own rate", () =>
     const { env, log } = makeEnv({ fixedRateThrows: true });
     const capture = await startCapture({ env });
     expect(log.ctxOptions).toEqual([{ sampleRate: 16000 }, undefined]);
+    // And it records on that one: a second of audio at the browser's 48 kHz is a second at 16 kHz.
+    for (let i = 0; i < 375; i++) log.processor!.process([[new Float32Array(128).fill(0.25)]]);
+    expect(capture.hasAudio()).toBe(true);
+    expect(capture.seconds()).toBeGreaterThan(0.9);
+    expect(capture.seconds()).toBeLessThanOrEqual(1);
     capture.cancel();
   });
 
@@ -518,18 +1229,7 @@ describe("the 16 kHz context, and the fallback to the browser's own rate", () =>
 describe("the worklet processor resamples to 16 kHz in 1024-sample blocks", () => {
   function run(sampleRate: number, input: Float32Array[]): Float32Array[] {
     const posted: Float32Array[] = [];
-    let Processor: (new () => { process(inputs: Float32Array[][]): boolean }) | undefined;
-    class Base {
-      port = { postMessage: (b: Float32Array) => posted.push(b) };
-    }
-    new Function("AudioWorkletProcessor", "registerProcessor", "sampleRate", WORKLET_SOURCE)(
-      Base,
-      (_name: string, p: typeof Processor) => {
-        Processor = p;
-      },
-      sampleRate,
-    );
-    const proc = new Processor!();
+    const proc = loadProcessor(sampleRate, (b) => posted.push(b as Float32Array));
     for (const b of input) proc.process([[b]]);
     return posted;
   }
@@ -573,5 +1273,45 @@ describe("the worklet processor resamples to 16 kHz in 1024-sample blocks", () =
     expect(total).toBeGreaterThanOrEqual(15 * 1024);
     expect(total).toBeLessThanOrEqual(Math.ceil((44160 * 16000) / 44100));
     expect(total % 1024).toBe(0);
+  });
+
+  describe("a flush request (R-M8)", () => {
+    function flushable(sampleRate = 16000) {
+      const posted: unknown[] = [];
+      const proc = loadProcessor(sampleRate, (d) => posted.push(d));
+      return { proc, posted };
+    }
+
+    test("posts the partial block (here 56 ms = 896 samples), then acknowledges", () => {
+      const { proc, posted } = flushable();
+      const ramp = Float32Array.from({ length: 1024 + 896 }, (_, i) => i / 100000);
+      for (let i = 0; i < ramp.length; i += 128) proc.process([[ramp.subarray(i, i + 128)]]);
+      expect(posted.length).toBe(1);
+      expect((posted[0] as Float32Array).length).toBe(1024);
+      proc.port.onmessage!({ data: { flush: true } });
+      expect(posted.length).toBe(3);
+      const tail = posted[1] as Float32Array;
+      expect(tail).toBeInstanceOf(Float32Array);
+      expect(tail.length).toBe(896);
+      expect(tail[0]).toBeCloseTo(1024 / 100000, 6);
+      expect(tail[895]).toBeCloseTo(1919 / 100000, 6);
+      expect(posted[2]).toEqual({ flushed: true });
+    });
+
+    test("with nothing pending it only acknowledges, and a second flush posts no duplicate", () => {
+      const { proc, posted } = flushable();
+      proc.process([[new Float32Array(128).fill(0.5)]]);
+      proc.port.onmessage!({ data: { flush: true } });
+      proc.port.onmessage!({ data: { flush: true } });
+      expect(posted.map((p) => (p instanceof Float32Array ? p.length : p))).toEqual([128, { flushed: true }, { flushed: true }]);
+    });
+
+    test("a message that is not a flush request is ignored", () => {
+      const { proc, posted } = flushable();
+      proc.process([[new Float32Array(128).fill(0.5)]]);
+      proc.port.onmessage!({ data: "hello" });
+      proc.port.onmessage!({ data: null });
+      expect(posted.length).toBe(0);
+    });
   });
 });

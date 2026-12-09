@@ -13,6 +13,10 @@
  *      notices expire on the store's ttl; errors stay until dismissed.
  *   3. The setup panel, opened when the controller asks for it
  *      (`setupRequested`), which this clears as it opens.
+ *   4. The commit probe (`CommitProbe`): a tracked submit counts as settled only
+ *      once React has committed the form's own clear or unmount, and the probe,
+ *      mounted in the same React root as every form, is what sees that commit
+ *      (`lib/dictation/commit-probe.ts`, review 2 R2-M1).
  *
  * The model-download events reach `applyDictationModelEvent` through
  * `App.tsx`'s single app-event handler: no stream is opened here.
@@ -21,6 +25,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import type { DictationFieldKind } from "../../../shared/dictation.ts";
+import { CommitProbe } from "../../lib/dictation/commit-probe.ts";
 import { runNoticeAction, type DictationTarget } from "../../lib/dictation/controller.ts";
 import { installDictationShortcut } from "../../lib/dictation/shortcut.ts";
 import {
@@ -133,6 +138,7 @@ export function DictationProvider(): React.ReactElement {
 
   return (
     <>
+      <CommitProbe />
       <NoticeHost />
       <DictationSetup open={setupOpen} onClose={() => setSetupOpen(false)} />
     </>

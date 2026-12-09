@@ -11,8 +11,8 @@
  * the next open shows it. The panel is a repo `Dialog` portaled to
  * `document.body`; it has no popover of its own, so Escape closes it.
  *
- * Exports: DictationSetup, DictationModelRow, dictationErrorText, modelView,
- * formatModelBytes, DICTATION_LANGUAGE_NOTE.
+ * Exports: DictationSetup, DictationModelList, DictationModelRow, dictationErrorText,
+ * modelView, modelToAdopt, useAdoptReadyModel, formatModelBytes, DICTATION_LANGUAGE_NOTE.
  */
 import * as React from "react";
 import { createPortal } from "react-dom";
@@ -55,6 +55,9 @@ export function formatModelBytes(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1e3))} KB`;
 }
 
+/** The download started but choosing the model failed: told apart from a failed download so the text says which. */
+class SwitchFailed extends Error {}
+
 /** The user-facing text for a failed download or model change. */
 export function dictationErrorText(code: DictationErrorCode | null | undefined): string {
   switch (code) {
@@ -90,7 +93,9 @@ export function modelView(
   const row = status?.models.find((m) => m.id === model.id);
   let state: ModelView["state"] = row?.state ?? "absent";
   let receivedBytes = row?.receivedBytes ?? 0;
-  if (progress && (progress.phase === "downloading" || progress.phase === "verifying" || progress.phase === "ready")) {
+  // Only what is in flight overlays the row. A `ready` event says nothing the row does not: the file can be gone by
+  // the time the panel opens (removed, a failed check), and the server's status is the one that knows (R-S17).
+  if (progress && (progress.phase === "downloading" || progress.phase === "verifying")) {
     state = progress.phase;
     if (progress.phase === "downloading") receivedBytes = progress.receivedBytes;
   }
@@ -101,6 +106,60 @@ export function modelView(
     totalBytes: progress?.totalBytes && progress.totalBytes > 0 ? progress.totalBytes : model.bytes,
     error: failed ? (progress?.error ?? "internal") : null,
   };
+}
+
+/**
+ * The model dictation should switch to because the one it uses will never work, or null to leave the choice alone.
+ *
+ * Dictation uses `settings.model`. When that model is neither on disk nor on its way (absent or paused: a cancelled or
+ * failed download, a removed file, the default of a user who downloaded the other one) while another model is ready,
+ * the ready one is the answer (R2-S4). A chosen model that is ready, downloading or verifying is an explicit choice and
+ * is never replaced, and neither is a chosen id the catalog doesn't know (unknown, not "no"). With two ready models the
+ * first in catalog order wins: that is the larger, recommended one, and the app records no "most recently finished".
+ */
+export function modelToAdopt(status: DictationStatus, downloads: Record<string, ModelProgress | undefined>): DictationModelId | null {
+  const chosen = DICTATION_MODELS.find((m) => m.id === status.settings.model);
+  if (!chosen) return null;
+  const chosenState = modelView(chosen, status, downloads[chosen.id]).state;
+  if (chosenState === "ready" || chosenState === "downloading" || chosenState === "verifying") return null;
+  const ready = DICTATION_MODELS.find((m) => m.id !== chosen.id && modelView(m, status, downloads[m.id]).state === "ready");
+  return ready?.id ?? null;
+}
+
+/** The model being switched to by `useAdoptReadyModel`, so two mounted surfaces (the setup panel over Settings) send one PUT. */
+let adopting: DictationModelId | null = null;
+
+/**
+ * Keeps dictation on a model that works once downloads end (R2-S4): Download Light, then Best accuracy, then cancel
+ * Light left the setting on Light while Best sat "Ready". Runs on every status the surface sees, so a download that
+ * ended while the panel was closed is settled the next time it opens. A switch that fails is not retried until the
+ * status changes again; "Use this model" stays available.
+ */
+export function useAdoptReadyModel(): void {
+  const { status, downloads } = useDictation();
+  const target = status ? modelToAdopt(status, downloads) : null;
+  const chosen = status?.settings.model;
+  React.useEffect(() => {
+    if (!target || adopting) return;
+    adopting = target;
+    updateDictationSettings({ model: target })
+      .catch(() => undefined)
+      .finally(() => {
+        adopting = null;
+      });
+  }, [target, chosen]);
+}
+
+/** Both models' cards, in catalog order. Every surface that lists them (the setup panel, Settings) renders this one list. */
+export function DictationModelList(): React.ReactElement {
+  useAdoptReadyModel();
+  return (
+    <>
+      {DICTATION_MODELS.map((m) => (
+        <DictationModelRow key={m.id} modelId={m.id} />
+      ))}
+    </>
+  );
 }
 
 /** The catalog text is "Name (size): description". */
@@ -131,6 +190,11 @@ export function DictationModelRow({ modelId }: { modelId: DictationModelId }): R
   const [pending, setPending] = React.useState(false);
   const [localError, setLocalError] = React.useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = React.useState(false);
+  const viewState = model ? modelView(model, snap.status, snap.downloads[modelId]).state : "absent";
+  // A question about a file that is no longer in the state it was asked about (a download resumed in another window, the model removed) is dropped.
+  React.useEffect(() => {
+    setConfirmRemove(false);
+  }, [viewState]);
   if (!model) return null;
 
   const { status } = snap;
@@ -152,8 +216,28 @@ export function DictationModelRow({ modelId }: { modelId: DictationModelId }): R
       setPending(false);
     }
   };
+  // The model dictation will use is neither on disk nor on its way: pressing Download on the other one is choosing it
+  // (a new user who downloads Light and finds "Set up dictation" again after "Ready" is the bug this prevents; R-M7).
+  const chosenId = status?.settings.model;
+  const chosenModel = DICTATION_MODELS.find((m) => m.id === chosenId);
+  const chosenState = chosenModel ? modelView(chosenModel, status, snap.downloads[chosenModel.id]).state : "ready";
+  const choosesOnDownload =
+    !!status && chosenId !== undefined && chosenId !== modelId && chosenState !== "ready" && chosenState !== "downloading" && chosenState !== "verifying";
   const onDownload = (): void => {
-    void run(() => startModelDownload(modelId), (e) => dictationErrorText(errorCodeOf(e)));
+    void run(
+      async () => {
+        await startModelDownload(modelId);
+        // After the start: a download that could not start must not have changed what dictation uses. Only the model: the PUT is a patch.
+        if (choosesOnDownload) {
+          try {
+            await updateDictationSettings({ model: modelId });
+          } catch {
+            throw new SwitchFailed();
+          }
+        }
+      },
+      (e) => (e instanceof SwitchFailed ? "The download started, but switching to this model failed." : dictationErrorText(errorCodeOf(e))),
+    );
   };
   const onCancel = (): void => {
     void run(() => cancelModelDownload(modelId), () => "Couldn't cancel the download.");
@@ -209,14 +293,26 @@ export function DictationModelRow({ modelId }: { modelId: DictationModelId }): R
             </Button>
           ) : null}
           {view.state === "partial" ? (
-            <>
-              <Button size="sm" data-testid={`dictation-download-${modelId}`} disabled={pending || helperMissing} onClick={onDownload}>
-                Resume download
-              </Button>
-              <Button size="sm" variant="ghost" data-testid={`dictation-remove-${modelId}`} disabled={pending} onClick={onRemove}>
-                Discard
-              </Button>
-            </>
+            confirmRemove ? (
+              <>
+                <span className="text-2xs text-muted-foreground">Discard {formatModelBytes(view.receivedBytes)} already downloaded?</span>
+                <Button size="sm" variant="destructive" data-testid={`dictation-remove-confirm-${modelId}`} disabled={pending} onClick={onRemove}>
+                  Discard
+                </Button>
+                <Button size="sm" variant="ghost" data-testid={`dictation-remove-keep-${modelId}`} onClick={() => setConfirmRemove(false)}>
+                  Keep
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button size="sm" data-testid={`dictation-download-${modelId}`} disabled={pending || helperMissing} onClick={onDownload}>
+                  Resume download
+                </Button>
+                <Button size="sm" variant="ghost" data-testid={`dictation-remove-${modelId}`} disabled={pending} onClick={() => setConfirmRemove(true)}>
+                  Discard
+                </Button>
+              </>
+            )
           ) : null}
           {busy ? (
             <Button size="sm" variant="outline" data-testid={`dictation-cancel-${modelId}`} disabled={pending} onClick={onCancel}>
@@ -230,7 +326,7 @@ export function DictationModelRow({ modelId }: { modelId: DictationModelId }): R
                 <Button size="sm" variant="destructive" data-testid={`dictation-remove-confirm-${modelId}`} disabled={pending} onClick={onRemove}>
                   Remove
                 </Button>
-                <Button size="sm" variant="ghost" onClick={() => setConfirmRemove(false)}>
+                <Button size="sm" variant="ghost" data-testid={`dictation-remove-keep-${modelId}`} onClick={() => setConfirmRemove(false)}>
                   Keep
                 </Button>
               </>
@@ -369,9 +465,7 @@ function DictationSetupDialog({ onClose }: { onClose: () => void }): React.React
 
           {status ? (
             <div className={cn("space-y-3")} data-testid="dictation-models">
-              {DICTATION_MODELS.map((m) => (
-                <DictationModelRow key={m.id} modelId={m.id} />
-              ))}
+              <DictationModelList />
             </div>
           ) : null}
 

@@ -9,14 +9,25 @@
  *
  * Exports
  *   startCapture(opts?)       open the mic; resolves a `Capture`, rejects with a `CaptureError`
- *   Capture                   stop() / cancel() / seconds() / snapshot() / hasAudio() / level /
- *                             onFirstAudio() / onEnded() / onLimit()
+ *   Capture                   stop() / stopAndDrain() / cancel() / seconds() / snapshot() / hasAudio() /
+ *                             level / onFirstAudio() / onEnded() / onLimit() / muted() / onMuteChange()
+ *   drainCapture(capture)     the user-initiated end of a recording: stopAndDrain(), or stop() for a capture without it
  *   CaptureError, CaptureErrorCode, mapCaptureError(e)
  *   setCaptureFactory(fn)     test and e2e seam: replace `startCapture`'s body; `null` restores it
  *   WORKLET_SOURCE            the inline AudioWorklet processor (exported so a test can run it)
  *
- * The mic is released by one `finish()` on every exit: stop, cancel, an ended
- * track, a closed context, the 10-minute limit and a failed setup.
+ * "Heard" (`hasAudio`, `onFirstAudio`) is decided by one rule: a block with a non-zero sample, or 1.5 s of blocks
+ * from a live, unmuted track. Nothing is trimmed: the zeros stay in the audio, in `seconds()` and in `snapshot()`.
+ *
+ * The mic is released by one `finish()` on every exit, and each exit records what it promises:
+ *   stop()            at once; the samples that have arrived (the worklet's partial block, up to 64 ms, is not among them)
+ *   stopAndDrain()    after DRAIN_GRACE_MS of more listening and a flush of the partial block; every sample heard
+ *                     (at once when the 10-minute cap is already reached)
+ *   cancel()          at once, also while draining; the audio is dropped, the drain settles empty
+ *   an ended track    `onEnded` fires and the owner stops; while draining, released at once with what has arrived
+ *   a closed or interrupted context   the same as an ended track
+ *   the 10-minute limit   `onLimit` fires and the owner stops; while draining, released at once holding the cap
+ *   a failed or aborted setup   released before `startCapture` rejects
  */
 import { DICTATION_LIMITS } from "../../../shared/dictation.ts";
 
@@ -68,26 +79,57 @@ export interface LevelSource {
 
 export interface Capture {
   /**
-   * Finish recording and release the mic. Returns every sample heard (16 kHz
-   * mono Int16), at most `DICTATION_LIMITS.maxSeconds` of it. Idempotent: a
-   * second call returns the same samples; after `cancel()` it returns an empty array.
+   * Finish recording at once and release the mic. Returns the samples that have arrived (16 kHz mono Int16),
+   * at most `DICTATION_LIMITS.maxSeconds` of it: not the worklet's partial block (up to 64 ms) nor what is still
+   * in flight, so a user's stop goes through `stopAndDrain()`. For a mic that has gone, the cap, or nothing to wait
+   * for. Idempotent: a second call returns the same samples; after `cancel()` it returns an empty array.
    */
   stop(): Int16Array;
+  /**
+   * The user's end of a recording: keep listening for DRAIN_GRACE_MS, flush the worklet's partial block,
+   * then release the mic and settle with every sample heard. `stop()` and `cancel()` during the wait release at once
+   * and settle it with their own result; so does a mic that goes away (without calling `onEnded`: the user already
+   * stopped). The same promise for a repeated call. While it waits, the listeners (`onFirstAudio`, `onLimit`,
+   * `level`) are silent. Optional so a fake without it still works through `drainCapture`.
+   */
+  stopAndDrain?(): Promise<Int16Array>;
   /** Release the mic and drop the audio. Idempotent. */
   cancel(): void;
-  /** Seconds of audio received so far. 0 until the first block arrives. */
+  /**
+   * Seconds of audio received so far, counted from the first block of the recording: leading zeros (a gate that
+   * has not opened yet) are part of the audio the helper gets, so the timer shows what is in the recording, not
+   * what was loud. 0 until the first block arrives.
+   */
   seconds(): number;
   /** A copy of the first `maxSeconds` of audio (for the one early language detect). */
   snapshot(maxSeconds: number): Int16Array;
-  /** True once the first block of audio has arrived (the timer starts here, §7.7). */
+  /**
+   * True once the mic has been heard (§7.7): a block with any non-zero sample, or, for a live and unmuted track,
+   * ZERO_AUDIO_SECONDS of delivered blocks even if every sample is zero (a noise gate or a quiet room with voice
+   * isolation sends exact zeros and is still a working microphone). A muted track's zeros, an ended track's
+   * and no blocks at all never count, so the controller's no-audio watchdog fires only for a dead source.
+   * The timer is NOT started here: `seconds()` counts every sample since the open, leading zeros included.
+   */
   hasAudio(): boolean;
   readonly level: LevelSource;
-  /** The first block of audio arrived. Runs at once if it already has. */
+  /** The mic was heard (see `hasAudio`). Runs at once if it already was. */
   onFirstAudio(fn: () => void): () => void;
   /** The mic went away (device unplugged, track ended, context closed or interrupted). Not fired by `stop()` or `cancel()`. */
   onEnded(fn: () => void): () => void;
   /** `DICTATION_LIMITS.maxSeconds` reached: the capture holds the cap and takes no more. */
   onLimit(fn: () => void): () => void;
+  /**
+   * Every audio track is muted (the OS or a hardware switch silenced the mic). Not an ending: it can come back.
+   * Already true when `startCapture` resolves if the track was muted at the open, so the owner can read it right away.
+   */
+  muted?(): boolean;
+  /** `muted()` changed (the track's `mute` and `unmute` events). Returns the unsubscribe function. */
+  onMuteChange?(fn: (muted: boolean) => void): () => void;
+}
+
+/** End a recording the way the user asked: `stopAndDrain()` where the capture has it, `stop()` where it does not. */
+export function drainCapture(capture: Pick<Capture, "stop" | "stopAndDrain">): Promise<Int16Array> {
+  return capture.stopAndDrain ? capture.stopAndDrain() : Promise.resolve(capture.stop());
 }
 
 export interface StartCaptureOptions {
@@ -120,7 +162,9 @@ export function setCaptureFactory(fn: CaptureFactory | null): void {
  * build asset). It runs on the audio thread: converts the first input channel
  * to 16 kHz when the context isn't (linear interpolation, carrying one sample
  * and the fractional position across blocks), and posts Float32 blocks of 1024
- * samples (64 ms) to the main thread, transferring the buffer.
+ * samples (64 ms) to the main thread, transferring the buffer. A `{ flush: true }`
+ * message posts the partial block (up to 1023 samples) and then `{ flushed: true }`,
+ * so the owner can take the tail of a recording before it lets go of the mic.
  */
 export const WORKLET_SOURCE = `
 const TARGET = ${DICTATION_LIMITS.sampleRate};
@@ -133,6 +177,19 @@ class AgetorDictationCapture extends AudioWorkletProcessor {
     this.prev = 0;
     this.out = new Float32Array(BLOCK);
     this.n = 0;
+    this.port.onmessage = (ev) => {
+      if (ev.data && ev.data.flush === true) {
+        this.flush();
+        this.port.postMessage({ flushed: true });
+      }
+    };
+  }
+  flush() {
+    if (this.n === 0) return;
+    const tail = this.out.slice(0, this.n);
+    this.out = new Float32Array(BLOCK);
+    this.n = 0;
+    this.port.postMessage(tail, [tail.buffer]);
   }
   push(v) {
     this.out[this.n++] = v;
@@ -179,6 +236,12 @@ function toInt16(x: Float32Array, n: number): Int16Array {
   return out;
 }
 
+/** True when any sample is not exactly zero: a dead or muted source delivers blocks of digital silence. */
+function hasSignal(x: Float32Array): boolean {
+  for (let i = 0; i < x.length; i++) if (x[i] !== 0) return true;
+  return false;
+}
+
 function rms(x: Float32Array, n: number): number {
   if (n === 0) return 0;
   let sum = 0;
@@ -192,6 +255,19 @@ const LEVEL_GAIN = 5;
 const LEVEL_DECAY = 0.75;
 const LEVEL_EVERY_MS = 50;
 const SETUP_TIMEOUT_MS = 10_000;
+/**
+ * A live, unmuted track that delivers this much audio in blocks of exact zeros counts as heard (R2-M4): a noise
+ * gate or a quiet room under Voice Isolation sends digital silence from a working microphone, and the controller's
+ * 10 s no-audio watchdog must not refuse it. Counted in delivered samples (the audio clock), not wall time.
+ */
+const ZERO_AUDIO_SECONDS = 1.5;
+/**
+ * After a stop is requested the capture keeps listening this long: the worklet holds up to 64 ms in its
+ * partial block, messages queue behind a busy main thread, and the input has its own latency (56 ms were
+ * measured lost on a plain stop). Then it asks the worklet to flush and waits up to FLUSH_WAIT_MS for the answer.
+ */
+const DRAIN_GRACE_MS = 150;
+const FLUSH_WAIT_MS = 100;
 
 // ---------------------------------------------------------------------------
 // Browser surface (injectable)
@@ -205,6 +281,9 @@ export interface CaptureEnv {
   createObjectURL(blob: Blob): string;
   revokeObjectURL(url: string): void;
   now(): number;
+  /** Timers, injectable so a test can hold the stop grace and the setup timeout. Default: the globals. */
+  setTimeout?(fn: () => void, ms: number): unknown;
+  clearTimeout?(handle: unknown): void;
 }
 
 function browserEnv(): CaptureEnv {
@@ -278,6 +357,8 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
   let url: string | null = null;
   let finished = false;
   let cancelled = false;
+  const startTimer = env.setTimeout ?? ((fn: () => void, ms: number): unknown => setTimeout(fn, ms));
+  const stopTimer = env.clearTimeout ?? ((h: unknown): void => clearTimeout(h as ReturnType<typeof setTimeout>));
 
   // Take down the audio graph and its context (the stream and the blob url are kept).
   const dropGraph = (): void => {
@@ -311,6 +392,8 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
   let total = 0;
   const maxSamples = DICTATION_LIMITS.maxSeconds * DICTATION_LIMITS.sampleRate;
   let firstAudio = false;
+  /** Samples of exact zeros delivered in a count while the track was live and unmuted (reset by a mute). */
+  let zeroSamples = 0;
   let limitHit = false;
   let result: Int16Array | null = null;
   const firstAudioListeners = new Set<() => void>();
@@ -319,6 +402,12 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
   const levelListeners = new Set<(level: number) => void>();
   let level = 0;
   let lastLevelEmit = 0;
+  // `stopAndDrain()` in progress: the user has stopped, so nothing is announced to the owner any more.
+  let draining: Promise<Int16Array> | null = null;
+  let settleDrain: (() => void) | null = null;
+  let flushAck: (() => void) | null = null;
+  let muted = false;
+  const muteListeners = new Set<(muted: boolean) => void>();
 
   const fire = (set: Set<() => void>): void => {
     for (const fn of [...set]) {
@@ -334,9 +423,27 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
 
   const onBlock = (data: Float32Array): void => {
     if (finished || !(data instanceof Float32Array)) return;
+    // A muted or dead source still yields blocks, of exact zeros: those do not mean the mic was heard.
+    // A real signal does, whatever the mute flag says (a stale flag must not hide speech). A live,
+    // unmuted track whose blocks are all zeros is a gate or a quiet room: after ZERO_AUDIO_SECONDS of
+    // delivered blocks it counts as heard too. A mute restarts that count; an ended track never earns it.
     if (!firstAudio) {
-      firstAudio = true;
-      fire(firstAudioListeners);
+      let heard = hasSignal(data);
+      if (!heard) {
+        const audioTracks = stream.getAudioTracks();
+        const live = audioTracks.some((t) => t.readyState === "live");
+        const silenced = audioTracks.length > 0 && audioTracks.every((t) => t.muted === true);
+        if (live && !silenced) {
+          zeroSamples += data.length;
+          heard = zeroSamples >= ZERO_AUDIO_SECONDS * DICTATION_LIMITS.sampleRate;
+        } else {
+          zeroSamples = 0;
+        }
+      }
+      if (heard) {
+        firstAudio = true;
+        if (!draining) fire(firstAudioListeners);
+      }
     }
     const room = maxSamples - total;
     const n = Math.min(data.length, Math.max(room, 0));
@@ -346,7 +453,7 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
     }
     level = Math.min(1, Math.max(rms(data, data.length) * LEVEL_GAIN, level * LEVEL_DECAY));
     const now = env.now();
-    if (now - lastLevelEmit >= LEVEL_EVERY_MS) {
+    if (!draining && now - lastLevelEmit >= LEVEL_EVERY_MS) {
       lastLevelEmit = now;
       for (const fn of [...levelListeners]) {
         try { fn(level); } catch (err) { console.warn("[agetor] dictation level listener failed", err); }
@@ -354,13 +461,34 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
     }
     if (total >= maxSamples && !limitHit) {
       limitHit = true;
-      fire(limitListeners);
+      // Draining: the cap is all there is to wait for, and nobody is listening for a limit.
+      if (draining) capture?.stop();
+      else fire(limitListeners);
     }
+  };
+
+  const onFlushed = (): void => {
+    const ack = flushAck;
+    flushAck = null;
+    ack?.();
   };
 
   const ended = (): void => {
     if (finished) return;
-    fire(endedListeners);
+    // The user already stopped: take what there is and let go of the mic now.
+    if (draining) capture?.stop();
+    else fire(endedListeners);
+  };
+
+  const onMuteEvent = (tracks: MediaStreamTrack[]): void => {
+    if (finished) return;
+    const now = tracks.length > 0 && tracks.every((t) => t.muted === true);
+    if (now === muted) return;
+    muted = now;
+    if (now) zeroSamples = 0;
+    for (const fn of [...muteListeners]) {
+      try { fn(now); } catch (err) { console.warn("[agetor] dictation mute listener failed", err); }
+    }
   };
 
   // Setup is not abortable by itself (`addModule` and `resume` can hang, e.g. a suspended
@@ -384,7 +512,7 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
     }
     signal.addEventListener("abort", onAbort, { once: true });
   }
-  const setupTimer = setTimeout(() => {
+  const setupTimer = startTimer(() => {
     finish();
     rejectSetup(new CaptureError("failed", "audio setup timed out"));
   }, opts.setupTimeoutMs ?? SETUP_TIMEOUT_MS);
@@ -400,8 +528,20 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
     if (ctx.state === "suspended") await guard(ctx.resume());
     if (signal?.aborted) throw abortError();
     try {
-      node = new env.AudioWorkletNode!(ctx, WORKLET_NAME, { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
-      node.port.onmessage = (ev: MessageEvent) => onBlock(ev.data as Float32Array);
+      // One explicit channel: the browser downmixes a stereo interface, where the default would hand the
+      // worklet two channels and it would keep only the left one.
+      node = new env.AudioWorkletNode!(ctx, WORKLET_NAME, {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        channelCount: 1,
+        channelCountMode: "explicit",
+      });
+      node.port.onmessage = (ev: MessageEvent) => {
+        const d = ev.data as unknown;
+        if (d !== null && typeof d === "object" && (d as { flushed?: unknown }).flushed === true) onFlushed();
+        else onBlock(d as Float32Array);
+      };
       source = ctx.createMediaStreamSource(stream);
       sink = ctx.createGain();
       sink.gain.value = 0;
@@ -436,7 +576,17 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
       }
     }
 
-    for (const track of stream.getAudioTracks()) track.addEventListener("ended", ended);
+    const tracks = stream.getAudioTracks();
+    for (const track of tracks) {
+      track.addEventListener("ended", ended);
+      track.addEventListener("mute", () => onMuteEvent(tracks));
+      track.addEventListener("unmute", () => onMuteEvent(tracks));
+    }
+    muted = tracks.length > 0 && tracks.every((t) => t.muted === true);
+    // The device can go away while the graph is being built, before any listener above exists.
+    if (tracks.length === 0 || tracks.every((t) => t.readyState === "ended")) {
+      throw new CaptureError("no-device", "the microphone stopped before recording began");
+    }
     const live = context as AudioContext | null;
     live?.addEventListener("statechange", () => {
       const state = live.state as string | undefined;
@@ -446,7 +596,7 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
     finish();
     throw e instanceof CaptureError ? e : new CaptureError("failed", (e as Error | undefined)?.message);
   } finally {
-    clearTimeout(setupTimer);
+    stopTimer(setupTimer);
   }
 
   const joined = (): Int16Array => {
@@ -465,7 +615,45 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
       finish();
       result = cancelled ? new Int16Array(0) : joined();
       chunks.length = 0;
+      settleDrain?.();
       return result;
+    },
+    stopAndDrain() {
+      if (draining) return draining;
+      if (result) return Promise.resolve(result);
+      // At the cap nothing more is taken, so there is nothing to wait for.
+      if (limitHit) return Promise.resolve(capture!.stop());
+      draining = new Promise<Int16Array>((resolve) => {
+        let grace: unknown = null;
+        let flushWait: unknown = null;
+        settleDrain = () => {
+          if (grace !== null) stopTimer(grace);
+          if (flushWait !== null) stopTimer(flushWait);
+          grace = null;
+          flushWait = null;
+          flushAck = null;
+          settleDrain = null;
+          resolve(result ?? new Int16Array(0));
+        };
+        const complete = (): void => {
+          capture!.stop();
+        };
+        grace = startTimer(() => {
+          grace = null;
+          if (finished || !node) {
+            complete();
+            return;
+          }
+          flushAck = complete;
+          flushWait = startTimer(complete, FLUSH_WAIT_MS);
+          try {
+            node.port.postMessage({ flush: true });
+          } catch {
+            complete();
+          }
+        }, DRAIN_GRACE_MS);
+      });
+      return draining;
     },
     cancel() {
       if (!finished) cancelled = true;
@@ -473,6 +661,7 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
       chunks.length = 0;
       total = 0;
       result = result ?? new Int16Array(0);
+      settleDrain?.();
     },
     seconds: () => total / DICTATION_LIMITS.sampleRate,
     snapshot(maxSeconds) {
@@ -514,6 +703,11 @@ async function openCapture(opts: StartCaptureOptions): Promise<Capture> {
       }
       limitListeners.add(fn);
       return () => limitListeners.delete(fn);
+    },
+    muted: () => muted,
+    onMuteChange(fn) {
+      muteListeners.add(fn);
+      return () => muteListeners.delete(fn);
     },
   };
 

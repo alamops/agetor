@@ -14,26 +14,42 @@
  * Meta keyup is the one that arrives (§2.2).
  *
  * Cmd+D acts ONLY from a marked dictation field (or while a recording is
- * already running, so it can stop it from anywhere). Anywhere else it does
- * nothing and is not `preventDefault`ed. Escape is taken, in the capture phase
- * and before a dialog sees it, ONLY while a recording or transcription is
- * active (`isDictationActive()`); the recording UI also carries
- * `data-popover-open=""` with `data-popover-keys="escape-only"`, so dialog.tsx
+ * already running, so it can stop it from anywhere, whatever the Settings
+ * switch reads: the running session is asked first). Anywhere else it does
+ * nothing and is not `preventDefault`ed. Once a hold's chord was acted on, no
+ * repeat of D reaches the field until D is released, whatever the modifiers
+ * (lifting Cmd first must not type a "d" over the selection, R5-M2).
+ *
+ * Escape is taken, in the capture phase and before a dialog sees it, ONLY while
+ * a recording or transcription it can cancel is active (`isDictationCancellable()`:
+ * not a transcription whose field is gone and whose text is on its way to a
+ * draft, and not an Escape that dismisses an IME candidate) AND the session's
+ * field is in the topmost layer with nothing else open on top
+ * (`dictationOwnsEscape`, `escape-layer.ts`, R5-M1). Escape belongs to the
+ * topmost layer: Settings, the run panel, a picker, the `/` popover, a terminal
+ * or a held card get it, the recording goes on, and the pill's popover marker
+ * is held back for the rest of that event so the layer that peels does not read
+ * the pill as a popover. The recording UI carries `data-popover-open=""` with
+ * `data-popover-keys="escape-only"` while Escape cancels it, so dialog.tsx
  * yields to it too (docs/architecture/prompt-composer.md). The window `blur`
- * is forwarded to the controller, which applies the hold rule.
+ * is forwarded to the controller, which applies the hold rule. The same install also tracks open IME compositions
+ * (`composition.ts`), which the controller waits out before it writes a transcript into a field (R6-S3).
  */
 import type { DictationFieldKind } from "../../../shared/dictation.ts";
 import { isMacPlatform, type PlatformNavigator } from "../platform.ts";
 import {
   cancelDictation,
   isDictationActive,
+  isDictationCancellable,
   notifyWindowBlur,
   releaseDictation,
   startDictation,
   tapDictation,
   type DictationTarget,
 } from "./controller.ts";
-import { isDictationEnabled } from "./store.ts";
+import { trackComposition } from "./composition.ts";
+import { dictationOwnsEscape, yieldEscapeToLayerAbove } from "./escape-layer.ts";
+import { getDictationSnapshot, isDictationEnabled } from "./store.ts";
 
 /** The slice of a KeyboardEvent the predicate reads. */
 export interface DictationShortcutEvent {
@@ -112,18 +128,35 @@ export function installDictationShortcut(
 ): () => void {
   // True from a chord press this listener acted on until its release.
   let keysHeld = false;
+  // True from that press until D itself is released, which can be later: a hold ends on the Meta keyup, and D keeps repeating
+  // after it when Cmd was lifted first. A repeat with no modifier is a plain "d" the browser would type over the selection.
+  let dHeld = false;
 
   const onKeyDown = (e: KeyboardEvent): void => {
+    // An IME owns its keys, Escape included (it dismisses a candidate). Safari reports the key that ends a
+    // composition with isComposing false and keyCode 229.
+    if (e.isComposing || e.keyCode === 229) return;
+    // A fresh press of any key means D is not what the user is holding any more (WebKit sends no keyup for D while Cmd is down).
+    if (!e.repeat) dHeld = false;
     if (e.key === "Escape") {
-      if (isDictationActive()) {
+      if (!isDictationCancellable()) return;
+      const field = getDictationSnapshot().recording.targetEl;
+      if (dictationOwnsEscape(field, doc, e.target)) {
         // Taken before any dialog or panel listener sees it; nothing else closes.
         e.preventDefault();
         e.stopPropagation();
         cancelDictation("escape");
+      } else {
+        // The layer above the field (or the terminal, or a held card) gets this Escape; the recording goes on.
+        yieldEscapeToLayerAbove(doc);
       }
       return;
     }
-    if (e.isComposing) return;
+    if (e.repeat && dHeld && isLetterD(e)) {
+      // The chord was acted on and D is still down: whatever the modifiers now are, this repeat is not a letter to type.
+      e.preventDefault();
+      return;
+    }
     if (e.repeat && isDictationChord(e)) {
       // A held chord auto-repeats: swallow the repeats so the default action never leaks through (e.g. a bookmark).
       const el = doc.activeElement;
@@ -131,14 +164,17 @@ export function installDictationShortcut(
       return;
     }
     if (dictationShortcutAction(e) !== "down") return;
-    if (!isDictationEnabled()) return;
     if (isDictationActive()) {
-      // A recording is running: the chord is its stop button, from wherever focus is.
+      // A recording is running: the chord is its stop button, from wherever focus is, even if the Settings switch
+      // reads off in this very moment (the controller ends a session when the switch goes off; the chord must never
+      // be the thing that refuses to stop a microphone).
       e.preventDefault();
       keysHeld = true;
+      dHeld = true;
       tapDictation("keys");
       return;
     }
+    if (!isDictationEnabled()) return;
     const el = doc.activeElement;
     const kind = dictationKindOf(el);
     if (!el || !kind) return;
@@ -146,28 +182,35 @@ export function installDictationShortcut(
     if (!target) return;
     e.preventDefault();
     keysHeld = true;
-    startDictation(target, "keys");
+    dHeld = true;
+    startDictation(target, "keys", e.timeStamp);
   };
 
   const onKeyUp = (e: KeyboardEvent): void => {
+    if (isLetterD(e)) dHeld = false;
     if (!keysHeld) return;
     if (dictationShortcutAction(e) !== "up") return;
     keysHeld = false;
-    releaseDictation();
+    releaseDictation(e.timeStamp);
   };
 
   const onBlur = (): void => {
     keysHeld = false;
+    dHeld = false;
     notifyWindowBlur();
   };
 
   win.addEventListener("keydown", onKeyDown, true);
   win.addEventListener("keyup", onKeyUp, true);
   win.addEventListener("blur", onBlur);
+  // The controller waits for an open IME composition before it writes into the field (R6-S3).
+  const stopComposition = trackComposition(win);
   return () => {
     win.removeEventListener("keydown", onKeyDown, true);
     win.removeEventListener("keyup", onKeyUp, true);
     win.removeEventListener("blur", onBlur);
+    stopComposition();
     keysHeld = false;
+    dHeld = false;
   };
 }

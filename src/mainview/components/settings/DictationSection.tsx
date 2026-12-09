@@ -34,7 +34,7 @@ import { Notice } from "@/components/ui/notice";
 import { Picker, type PickerItem } from "@/components/ui/picker";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { DictationModelRow } from "@/components/dictation/DictationSetup";
+import { DictationModelList } from "@/components/dictation/DictationSetup";
 import {
   dictationApi,
   refreshStatus,
@@ -93,8 +93,18 @@ export function DictationSection() {
 
   // The control being saved shows its new value at once; the answer then replaces it.
   const [pending, setPending] = useState<Partial<DictationSettings>>({});
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // An error belongs to the newest save of its setting (R5-N1): one slot per setting, plus one for the System Settings button. A
+  // save clears the slots of the settings it carries and no other, and a save that is no longer the newest of a setting never
+  // writes that setting's slot. The notice shows the newest message (R6-S5): the list is in the order the errors were set, and setting
+  // a slot again moves it to the end, so an old "Couldn't open System Settings." never hides a later save error.
+  const [errors, setErrors] = useState<ReadonlyArray<{ slot: keyof DictationSettings | "mic"; message: string }>>([]);
+  const error = errors.length > 0 ? errors[errors.length - 1]!.message : null;
+  const setErrorFor = (keys: ReadonlyArray<keyof DictationSettings | "mic">, message: string | null): void =>
+    setErrors((prev) => {
+      const next = prev.filter((e) => !keys.includes(e.slot));
+      if (message !== null) for (const slot of keys) next.push({ slot, message });
+      return next;
+    });
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -103,20 +113,48 @@ export function DictationSection() {
     };
   }, []);
 
-  const save = async (patch: Partial<DictationSettings>): Promise<boolean> => {
-    setSaving(true);
-    setError(null);
-    setPending(patch);
+  // Saves run one after another, in the order they were asked for, and nothing is disabled while one runs: a click made
+  // during a save (the switch, the language, another blur) is queued, not swallowed by a control that went grey, and an
+  // older answer can never land after a newer one (R-S16).
+  const queueRef = useRef<Promise<unknown>>(Promise.resolve());
+  /** The newest save of each setting: its `pending` value is cleared by that save and no other. */
+  const latestSaveRef = useRef<Partial<Record<keyof DictationSettings, number>>>({});
+  const saveCountRef = useRef(0);
+  /**
+   * The words list of the newest words save that has not answered yet, or null. It is what the core will hold once the
+   * queue has run, so it, not the cached settings, is what a new edit is compared with (R2-S13): undoing an edit while
+   * its save runs is a change from what is about to be stored, and "unchanged" from what is stored now loses it.
+   */
+  const wordsInFlightRef = useRef<string[] | null>(null);
+  /** The newest words save's request, so closing Settings can find out whether the save it waits behind failed (R5-N1). */
+  const wordsRunRef = useRef<Promise<unknown> | null>(null);
+  /** `ok`: the save worked. `newest`: no newer save of any of its settings was asked for, so its answer is the one that counts. */
+  const save = async (patch: Partial<DictationSettings>): Promise<{ ok: boolean; newest: boolean }> => {
+    const id = ++saveCountRef.current;
+    const keys = Object.keys(patch) as Array<keyof DictationSettings>;
+    for (const k of keys) latestSaveRef.current[k] = id;
+    if (patch.words) wordsInFlightRef.current = patch.words;
+    setErrorFor(keys, null);
+    setPending((p) => ({ ...p, ...patch }));
+    const run = queueRef.current.then(() => updateDictationSettings(patch));
+    queueRef.current = run.catch(() => undefined);
+    if (patch.words) wordsRunRef.current = run;
+    const newestKeys = (): Array<keyof DictationSettings> => keys.filter((k) => latestSaveRef.current[k] === id);
     try {
-      await updateDictationSettings(patch);
-      return true;
+      await run;
+      return { ok: true, newest: newestKeys().length === keys.length };
     } catch {
-      if (mountedRef.current) setError("Couldn't save the setting. Try again.");
-      return false;
+      const mine = newestKeys();
+      if (mountedRef.current && mine.length > 0) setErrorFor(mine, "Couldn't save the setting. Try again.");
+      return { ok: false, newest: mine.length === keys.length };
     } finally {
+      if (latestSaveRef.current.words === id) wordsInFlightRef.current = null;
       if (mountedRef.current) {
-        setSaving(false);
-        setPending({});
+        setPending((p) => {
+          const next = { ...p };
+          for (const k of keys) if (latestSaveRef.current[k] === id) delete next[k];
+          return next;
+        });
       }
     }
   };
@@ -128,57 +166,104 @@ export function DictationSection() {
   const languageHidden =
     !!settings && settings.language !== shownLanguage(settings) && pending.language === undefined;
 
-  // The words box: a local draft while the user types, committed on blur.
-  const storedText = wordsToText(pending.words ?? settings?.words ?? []);
+  // The words box: a local draft while the user types, committed on blur. The core's list replaces the draft only
+  // while the box holds nothing the core has not stored: typing the user has not saved yet (a failed save, a save still
+  // running) is never overwritten, whatever status arrives (R-S16).
+  const storedText = wordsToText(settings?.words ?? []);
   const [draft, setDraft] = useState(storedText);
   const focusedRef = useRef(false);
+  const dirtyRef = useRef(false);
+  /** The last save of the words failed: the box holds text the core does not have, and says so with a retry. */
+  const [wordsFailed, setWordsFailed] = useState(false);
   useEffect(() => {
-    if (!focusedRef.current) setDraft(storedText);
+    if (!focusedRef.current && !dirtyRef.current) setDraft(storedText);
   }, [storedText]);
   const draftWords = useMemo(() => wordsFromText(draft), [draft]);
 
   // WebKit may not fire `blur` when the dialog closes around a focused box, so
   // the words typed so far would be lost. The refs below let the unmount
   // cleanup commit them; the module-level `updateDictationSettings` outlives
-  // this component. A blur that did fire cleared `focusedRef`, so this never
-  // writes twice.
+  // this component, and the save queue (`queueRef`) is a ref, so it is still
+  // there to order this write behind one that is running. A blur that did fire
+  // cleared `focusedRef`, so this never writes twice.
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   useEffect(
     () => () => {
-      if (!focusedRef.current) return;
+      if (!focusedRef.current && !dirtyRef.current) return;
       const stored = settingsRef.current;
       if (!stored) return;
       const next = wordsFromText(draftRef.current);
-      if (wordsToText(stored.words) === wordsToText(next)) return;
-      void updateDictationSettings({ words: next }).catch(() => {});
+      const send = (): void => {
+        queueRef.current = queueRef.current
+          .then(() => updateDictationSettings({ words: next }))
+          .then(() => undefined, () => undefined);
+      };
+      // What the core will hold once the running save lands, not what it holds now (R2-S13).
+      const inFlight = wordsInFlightRef.current;
+      if (inFlight !== null && wordsToText(inFlight) === wordsToText(next)) {
+        // The same words are on their way. That save may still fail, and nobody is left to see it: when it does, they go once more.
+        wordsRunRef.current?.then(undefined, send);
+        return;
+      }
+      if (wordsToText(inFlight ?? stored.words) === wordsToText(next)) return;
+      send();
     },
     [],
   );
 
-  const commitWords = async (): Promise<void> => {
-    focusedRef.current = false;
-    const next = wordsFromText(draft);
+  /**
+   * Store the typed words. `windowBlur` is a blur that left the window with the box still the focused field (Cmd+Tab):
+   * the words are saved, but the box is not rewritten under a caret the user will come back to. The box shows what was
+   * stored (trimmed, deduplicated, cut) only after a save that worked, or when nothing needed saving; a failed save keeps
+   * the typed text, shows the error, and the next blur or the retry button sends it again.
+   */
+  const commitWords = async (windowBlur: boolean): Promise<void> => {
+    if (!windowBlur) focusedRef.current = false;
+    // Without the stored list there is nothing to compare with: unknown, not "unchanged". Keep the draft. The list
+    // compared with is the one a running save will store, when there is one (`wordsInFlightRef`).
+    if (!settings) return;
+    const sent = draft;
+    const next = wordsFromText(sent);
     const text = wordsToText(next);
-    const same = !!settings && wordsToText(settings.words) === text;
-    // Show what will be stored (trimmed, deduped, cut) right away, whether or not it needs a write.
-    setDraft(text);
-    if (same || !settings) return;
-    const ok = await save({ words: next });
-    if (!ok && mountedRef.current) setDraft(wordsToText(settings.words));
+    if (wordsToText(wordsInFlightRef.current ?? settings.words) === text) {
+      // The words match what the core holds, or what a save still running will store. In the second case that save has not
+      // answered: it may yet fail, so the box stays "dirty" and closing Settings watches that save and sends the words again if it
+      // fails (R4-N2, R5-N1). Only the save's own success (below) or a match with the stored list clears it.
+      if (wordsInFlightRef.current === null) {
+        dirtyRef.current = false;
+        // Back at the stored words after a failed save: nothing is wrong any more, so the words' own failed-save message goes
+        // too. A message that belongs to another setting stays (R5-N1).
+        if (wordsFailed) setErrorFor(["words"], null);
+        setWordsFailed(false);
+      }
+      if (!windowBlur) setDraft(text);
+      return;
+    }
+    const { ok, newest } = await save({ words: next });
+    if (!mountedRef.current) return;
+    // An older save's answer says nothing about the box once a newer save of the words was asked for: that one decides.
+    if (newest) setWordsFailed(!ok);
+    if (!ok) return;
+    // Only if the user has not typed on since: what is in the box now is theirs.
+    if (draftRef.current !== sent) return;
+    dirtyRef.current = false;
+    if (!windowBlur && !focusedRef.current) setDraft(text);
   };
 
   const openMicSettings = (): void => {
+    // A press starts over: the message of an earlier failed press goes, whatever this one does (R6-S5).
+    setErrorFor(["mic"], null);
     void dictationApi()
       .openMicrophoneSettings()
       .catch(() => {
-        if (mountedRef.current) setError("Couldn't open System Settings.");
+        if (mountedRef.current) setErrorFor(["mic"], "Couldn't open System Settings.");
       });
   };
 
-  const controlsOff = !settings || saving;
+  const controlsOff = !settings;
 
   return (
     <div data-testid="settings-dictation" className="space-y-4 pt-3 text-sm">
@@ -246,9 +331,7 @@ export function DictationSection() {
         </p>
         {status ? (
           <div className="space-y-3">
-            {DICTATION_MODELS.map((m) => (
-              <DictationModelRow key={m.id} modelId={m.id} />
-            ))}
+            <DictationModelList />
           </div>
         ) : null}
       </section>
@@ -291,8 +374,15 @@ export function DictationSection() {
           onFocus={() => {
             focusedRef.current = true;
           }}
-          onChange={(e) => setDraft(e.target.value)}
-          onBlur={() => void commitWords()}
+          onChange={(e) => {
+            dirtyRef.current = true;
+            setDraft(e.target.value);
+          }}
+          onBlur={(e) => {
+            // A blur that leaves the window leaves the box as `document.activeElement`.
+            const windowBlur = typeof document !== "undefined" && document.activeElement === e.currentTarget;
+            void commitWords(windowBlur);
+          }}
         />
         <p id="dictation-words-description" className="text-2xs text-muted-foreground">
           Names and terms you say that a speech model tends to misspell, one per line. They help the model spell them as
@@ -305,8 +395,13 @@ export function DictationSection() {
           data-testid="dictation-words-count"
           aria-live="polite"
         >
-          {draftWords.length} of {DICTATION_MAX_WORDS} words{saving && pending.words ? " · Saving…" : ""}
+          {draftWords.length} of {DICTATION_MAX_WORDS} words{pending.words ? " · Saving…" : ""}
         </p>
+        {wordsFailed && pending.words === undefined ? (
+          <Button size="sm" variant="outline" data-testid="dictation-words-retry" onClick={() => void commitWords(false)}>
+            Save the words again
+          </Button>
+        ) : null}
       </Field>
 
       <section

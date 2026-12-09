@@ -9,6 +9,7 @@ import {
   __setControllerDepsForTests,
   getDictationPhase,
   isDictationActive,
+  registerTaskSink,
   type DictationTarget,
 } from "./controller.ts";
 import {
@@ -338,14 +339,97 @@ afterEach(() => {
 
 interface Rig {
   win: FakeWin;
-  doc: { activeElement: unknown };
+  doc: FakeDoc;
   targets: Array<[unknown, DictationFieldKind]>;
   off: () => void;
 }
 
+/** An Escape owner (the search bar, the editor, a page): `contains(el)` is the only thing asked of it. */
+interface FakeOwner {
+  contains(el: unknown): boolean;
+}
+
+/** What the layer lookups hold: a dialog or the run panel is asked `contains(el)` and, for the Escape owners inside it, `querySelectorAll`. */
+interface FakeLayer {
+  contains(el: unknown): boolean;
+  /** The Escape owners rendered inside this layer (R7-M1): a dialog or the run panel answers the lookups for its own subtree. */
+  querySelectorAll(sel: string): unknown[];
+}
+
+/**
+ * A dialog or the run panel in the fake document. `el` is the field it holds (null: holds nothing). `inside` lists the Escape owners
+ * rendered inside it, answered by what the selector names, the way a real element answers its own subtree (R7-M1).
+ */
+function holds(el: unknown, inside: { regions?: FakeOwner[]; pages?: FakeOwner[] } = {}): FakeLayer {
+  return {
+    contains: (x) => el !== null && x === el,
+    querySelectorAll: (sel: string) => {
+      if (sel.includes("data-escape-region")) return inside.regions ?? [];
+      if (sel.includes("data-escape-page")) return inside.pages ?? [];
+      return [];
+    },
+  };
+}
+
+/** The recording pill's element: the attributes the layer code strips and restores around a yielded Escape. */
+class FakePill {
+  isConnected = true;
+  attrs = new Map<string, string>([["data-dictation-pill", ""], ["data-popover-open", ""], ["data-popover-keys", "escape-only"]]);
+  hasAttribute(a: string): boolean {
+    return this.attrs.has(a);
+  }
+  getAttribute(a: string): string | null {
+    return this.attrs.get(a) ?? null;
+  }
+  removeAttribute(a: string): void {
+    this.attrs.delete(a);
+  }
+  setAttribute(a: string, v: string): void {
+    this.attrs.set(a, v);
+  }
+}
+
+/**
+ * The document the Escape rule reads (R5-M1): the open modal dialogs in DOM order (the last one is the topmost), the run panel
+ * while it is open, any other popover, the floating quote pill, a board drag, the focused element, and the recording pill. It
+ * answers the exact queries `escape-layer.ts` makes, the way the real document would: by what the selector names.
+ */
+class FakeDoc {
+  activeElement: unknown;
+  dialogs: FakeLayer[] = [];
+  runPanel: FakeLayer | null = null;
+  popovers: unknown[] = [];
+  quote = false;
+  drag = false;
+  /** Elements that act on Escape whatever has focus while they are rendered: the message search bar, the pipeline editor with a step selected (R6-M1). */
+  regions: FakeOwner[] = [];
+  /** The Pipelines page and a pipeline run: they act on Escape unless the key's target is a text field (R6-M1). */
+  pages: FakeOwner[] = [];
+  pills: FakePill[] = [];
+  /** A lookup that throws, as a detached or foreign document might. */
+  throwOnQuery = false;
+  constructor(active: unknown) {
+    this.activeElement = active;
+  }
+  querySelectorAll(sel: string): unknown[] {
+    if (this.throwOnQuery) throw new Error("no layout");
+    if (sel.includes("aria-modal")) return this.dialogs;
+    if (sel === "[data-dictation-pill]") return this.pills;
+    if (sel.includes("data-escape-region")) return this.regions;
+    if (sel.includes("data-escape-page")) return this.pages;
+    return [];
+  }
+  querySelector(sel: string): unknown {
+    if (this.throwOnQuery) throw new Error("no layout");
+    if (sel.includes("data-run-panel-open")) return this.runPanel;
+    if (sel.includes(":not([data-dictation-pill])")) return this.popovers[0] ?? (this.quote ? {} : null) ?? (this.drag ? {} : null);
+    return null;
+  }
+}
+
 function install(active: unknown, getTarget?: (el: Field, kind: DictationFieldKind) => DictationTarget | null): Rig {
   const win = new FakeWin();
-  const doc = { activeElement: active };
+  const doc = new FakeDoc(active);
   const targets: Array<[unknown, DictationFieldKind]> = [];
   const off = installDictationShortcut(
     ((el: Field, kind: DictationFieldKind) => {
@@ -706,5 +790,664 @@ describe("a disposed listener", () => {
     second.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
     expect(phase()).toBe("recording");
     second.off();
+  });
+});
+
+// ---------------------------------------------------------------- bug-fix round
+
+describe("R-S4 an Escape that dismisses an IME candidate is the IME's, not the dictation's", () => {
+  test("a composing Escape (isComposing, or Safari's keyCode 229 after compositionend) leaves the recording alone and is not swallowed", async () => {
+    const rig = install(new Field());
+    rig.win.fire("keydown", keyEv());
+    await flush();
+    caps[0]!.hear();
+    await clock.advance(800);
+    expect(phase()).toBe("recording");
+    for (const extra of [{ isComposing: true }, { keyCode: 229 }]) {
+      const ev = rig.win.fire("keydown", keyEv({ key: "Escape", metaKey: false, ...extra }));
+      expect(ev.prevented).toBe(false);
+      expect(ev.stopped).toBe(false);
+      expect(phase()).toBe("recording");
+      expect(caps[0]!.released).toBe(false);
+    }
+    // Positive control: the same key, not composing, cancels.
+    const ev = rig.win.fire("keydown", keyEv({ key: "Escape", metaKey: false }));
+    expect(ev.prevented && ev.stopped).toBe(true);
+    expect(phase()).toBe("idle");
+    rig.off();
+  });
+});
+
+describe("R-S3 Escape does not throw away a transcript that is on its way to a draft", () => {
+  async function detachedTranscription(): Promise<{ rig: Rig; off: () => void }> {
+    const off = registerTaskSink("t1", { append: () => undefined, adopt: () => undefined });
+    const f = new Field();
+    const rig = install(f, (el, kind) => ({ el, kind, taskId: "t1" }) as unknown as DictationTarget);
+    rig.win.fire("keydown", keyEv());
+    await flush();
+    caps[0]!.hear();
+    await clock.advance(800);
+    rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+    expect(phase()).toBe("transcribing");
+    off(); // the run panel closed: the task's sink is gone
+    await clock.advance(300);
+    expect(phase()).toBe("transcribing");
+    return { rig, off };
+  }
+
+  test("after the run panel closed, an Escape for a dialog is the dialog's: the transcription runs on", async () => {
+    const { rig } = await detachedTranscription();
+    let dialogClosed = 0;
+    rig.win.addEventListener("keydown", (e) => {
+      if ((e as { key: string }).key === "Escape") dialogClosed++;
+    });
+    const ev = rig.win.fire("keydown", keyEv({ key: "Escape", metaKey: false }));
+    expect(ev.prevented).toBe(false);
+    expect(ev.stopped).toBe(false);
+    expect(dialogClosed).toBe(1);
+    expect(phase()).toBe("transcribing");
+    expect(isDictationActive()).toBe(true);
+    rig.off();
+  });
+
+  test("a transcription whose field is still there is still cancelled by Escape (positive control)", async () => {
+    const off = registerTaskSink("t1", { append: () => undefined, adopt: () => undefined });
+    const rig = install(new Field(), (el, kind) => ({ el, kind, taskId: "t1" }) as unknown as DictationTarget);
+    rig.win.fire("keydown", keyEv());
+    await flush();
+    caps[0]!.hear();
+    await clock.advance(800);
+    rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+    const ev = rig.win.fire("keydown", keyEv({ key: "Escape", metaKey: false }));
+    expect(ev.prevented && ev.stopped).toBe(true);
+    expect(phase()).toBe("idle");
+    off();
+    rig.off();
+  });
+});
+
+describe("R-S7 the chord's press and release carry the events' own time stamps", () => {
+  test("a main thread that stalled 2 s between keydown and keyup does not turn a 100 ms tap into a hold", async () => {
+    const rig = install(new Field());
+    rig.win.fire("keydown", keyEv({ timeStamp: 10_000 }));
+    await flush();
+    caps[0]!.hear();
+    await clock.advance(2000);
+    rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false, timeStamp: 10_100 }));
+    expect(phase()).toBe("recording");
+    expect(caps[0]!.stopCalls).toBe(0);
+    rig.off();
+  });
+
+  test("a real hold by stamps is a hold even when the clock barely moved", async () => {
+    const rig = install(new Field());
+    rig.win.fire("keydown", keyEv({ timeStamp: 10_000 }));
+    await flush();
+    caps[0]!.hear();
+    await clock.advance(50);
+    rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false, timeStamp: 10_700 }));
+    expect(phase()).toBe("transcribing");
+    rig.off();
+  });
+});
+
+describe("R-M1 dictation switched off while the chord's session runs", () => {
+  test("the session ends with a notice and the mic is released: nothing is left running for a dead chord to miss", async () => {
+    const rig = install(new Field());
+    rig.win.fire("keydown", keyEv());
+    await flush();
+    caps[0]!.hear();
+    await clock.advance(200);
+    rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+    expect(phase()).toBe("recording");
+    // Dictation is switched off: the controller ends the session itself, with a notice.
+    status = { ...READY, settings: { ...READY.settings, enabled: false } };
+    await (await import("./store.ts")).refreshStatus();
+    expect(phase()).toBe("idle");
+    expect(caps[0]!.released).toBe(true);
+    expect(getDictationSnapshot().notices.some((n) => n.text.includes("switched off"))).toBe(true);
+    rig.off();
+  });
+});
+
+// ---------------------------------------------------------------- review 5
+
+/** A real macrotask: the pill's marker comes back on the next one. */
+const macrotask = (): Promise<void> => new Promise((r) => setTimeout(r, 0));
+
+/** The pill (marker and all) as the mic renders it while this session's Escape cancels it. */
+function withPill(rig: Rig): FakePill {
+  const pill = new FakePill();
+  rig.doc.pills.push(pill);
+  return pill;
+}
+
+/** Start a tap-mode recording on `f` and let audio arrive, so Escape has something to cancel. */
+async function recordingOn(f: Field): Promise<Rig> {
+  const rig = install(f);
+  rig.win.fire("keydown", keyEv());
+  await flush();
+  caps[0]!.hear();
+  await clock.advance(200);
+  rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+  await clock.advance(300);
+  expect(phase()).toBe("recording");
+  return rig;
+}
+
+const esc = (rig: Rig, extra: Record<string, unknown> = {}): FiredEvent => rig.win.fire("keydown", keyEv({ key: "Escape", metaKey: false, ...extra }));
+
+describe("R5-M1 Escape belongs to the topmost layer: dictation takes it only when its field is in that layer", () => {
+  /** An Escape that dictation yielded: not prevented, not stopped, the recording still runs. */
+  function expectYielded(rig: Rig, ev: FiredEvent): void {
+    expect(ev.prevented).toBe(false);
+    expect(ev.stopped).toBe(false);
+    expect(phase()).toBe("recording");
+    expect(caps[0]!.released).toBe(false);
+    expect(rig.win.count()).toBeGreaterThan(0);
+  }
+
+  test("a modal dialog that does not contain the field (Settings over New Task) gets the Escape; the recording goes on", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.dialogs.push(holds(null));
+    let dialogGot = 0;
+    rig.win.addEventListener("keydown", (e) => {
+      if ((e as { key: string }).key === "Escape") dialogGot++;
+    });
+    expectYielded(rig, esc(rig));
+    expect(dialogGot).toBe(1);
+    // The dialog closes; the next Escape is the recording's again (positive control).
+    rig.doc.dialogs.length = 0;
+    const next = esc(rig);
+    expect(next.prevented && next.stopped).toBe(true);
+    expect(phase()).toBe("idle");
+    rig.off();
+  });
+
+  test("a modal dialog that contains the field leaves Escape to the recording (unchanged)", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.dialogs.push(holds(f));
+    const ev = esc(rig);
+    expect(ev.prevented && ev.stopped).toBe(true);
+    expect(phase()).toBe("idle");
+    rig.off();
+  });
+
+  test("nested dialogs: the LAST one in the document is the topmost", async () => {
+    const f = new Field();
+    // The field's dialog is under another one: the other one gets the Escape.
+    const under = await recordingOn(f);
+    under.doc.dialogs.push(holds(f), holds(null));
+    expectYielded(under, esc(under));
+    under.off();
+    __resetControllerForTests();
+    // The field's dialog is the top one: the recording takes it.
+    const g = new Field();
+    const top = install(g);
+    top.win.fire("keydown", keyEv());
+    await flush();
+    caps[1]!.hear();
+    await clock.advance(200);
+    top.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+    await clock.advance(300);
+    top.doc.dialogs.push(holds(null), holds(g));
+    const ev = esc(top);
+    expect(ev.prevented && ev.stopped).toBe(true);
+    expect(phase()).toBe("idle");
+    top.off();
+  });
+
+  test("the run panel open over a field that is not inside it (New Task under a task) gets the Escape", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.runPanel = holds(null);
+    expectYielded(rig, esc(rig));
+    rig.off();
+  });
+
+  test("the run panel open and holding the field (its send box) leaves Escape to the recording", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.runPanel = holds(f);
+    const ev = esc(rig);
+    expect(ev.prevented && ev.stopped).toBe(true);
+    expect(phase()).toBe("idle");
+    rig.off();
+  });
+
+  test("a dialog that holds the field, opened over the run panel, decides first: the recording takes it", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.dialogs.push(holds(f));
+    rig.doc.runPanel = holds(null);
+    const ev = esc(rig);
+    expect(ev.prevented && ev.stopped).toBe(true);
+    rig.off();
+  });
+
+  test("a dialog over the run panel that does not hold the field gets it", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.dialogs.push(holds(null));
+    rig.doc.runPanel = holds(f);
+    expectYielded(rig, esc(rig));
+    rig.off();
+  });
+
+  test("any other open popover (a picker, the `/` or `@` menu, a context menu, an InfoTip) gets the Escape", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.popovers.push({});
+    expectYielded(rig, esc(rig));
+    rig.doc.popovers.length = 0;
+    expect(esc(rig).stopped).toBe(true);
+    rig.off();
+  });
+
+  test("the floating quote pill and a board drag in progress get the Escape", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.quote = true;
+    expectYielded(rig, esc(rig));
+    rig.doc.quote = false;
+    rig.doc.drag = true;
+    expectYielded(rig, esc(rig));
+    rig.doc.drag = false;
+    expect(esc(rig).stopped).toBe(true);
+    rig.off();
+  });
+
+  test("focus in a terminal (xterm) keeps its Escape: vim needs it", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.activeElement = { tagName: "TEXTAREA", dataset: {}, closest: (s: string) => (s === ".xterm" ? {} : null) };
+    expectYielded(rig, esc(rig));
+    // Focus back in a plain element: the recording takes it again.
+    rig.doc.activeElement = { tagName: "DIV", dataset: {}, closest: () => null };
+    expect(esc(rig).stopped).toBe(true);
+    rig.off();
+  });
+
+  test("a transcription that is still on its way is held to the same rule", async () => {
+    const f = new Field();
+    const rig = install(f);
+    rig.win.fire("keydown", keyEv());
+    await flush();
+    caps[0]!.hear();
+    await clock.advance(800);
+    rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+    expect(phase()).toBe("transcribing");
+    rig.doc.dialogs.push(holds(null));
+    const ev = esc(rig);
+    expect(ev.prevented).toBe(false);
+    expect(ev.stopped).toBe(false);
+    expect(phase()).toBe("transcribing");
+    rig.doc.dialogs.length = 0;
+    expect(esc(rig).stopped).toBe(true);
+    expect(phase()).toBe("idle");
+    rig.off();
+  });
+
+  test("when the layer cannot be determined Escape goes through: a throwing lookup, a document with no queries, a field that left the page", async () => {
+    for (const breakIt of [
+      (rig: Rig) => void (rig.doc.throwOnQuery = true),
+      (rig: Rig) => void ((rig.doc as unknown as Record<string, unknown>)["querySelectorAll"] = undefined),
+      (_rig: Rig, f?: Field) => void (f!.isConnected = false),
+    ]) {
+      const f = new Field();
+      __resetControllerForTests();
+      const rig = install(f);
+      rig.win.fire("keydown", keyEv());
+      await flush();
+      caps[caps.length - 1]!.hear();
+      await clock.advance(200);
+      rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+      await clock.advance(300);
+      expect(phase()).toBe("recording");
+      breakIt(rig, f);
+      const ev = esc(rig);
+      expect(ev.prevented).toBe(false);
+      expect(ev.stopped).toBe(false);
+      expect(phase()).toBe("recording");
+      rig.off();
+    }
+  });
+
+  test("while it yields, the pill's marker is off for the rest of the event, and comes back on the next macrotask", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    const pill = withPill(rig);
+    rig.doc.dialogs.push(holds(null));
+    const seen: boolean[] = [];
+    rig.win.addEventListener("keydown", (e) => {
+      if ((e as { key: string }).key === "Escape") seen.push(pill.hasAttribute("data-popover-open"));
+    });
+    expectYielded(rig, esc(rig));
+    expect(seen).toEqual([false]);
+    expect(pill.hasAttribute("data-popover-open")).toBe(false);
+    // The pill is still the pill: only its popover marker is held back.
+    expect(pill.hasAttribute("data-dictation-pill")).toBe(true);
+    await macrotask();
+    expect(pill.getAttribute("data-popover-open")).toBe("");
+    expect(pill.getAttribute("data-popover-keys")).toBe("escape-only");
+    rig.off();
+  });
+
+  test("the marker is not put back on a pill that stopped being one meanwhile (React removed it with the session)", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    const pill = withPill(rig);
+    rig.doc.popovers.push({});
+    esc(rig);
+    pill.removeAttribute("data-dictation-pill");
+    await macrotask();
+    expect(pill.hasAttribute("data-popover-open")).toBe(false);
+    rig.off();
+  });
+
+  test("an Escape the recording takes leaves the marker alone", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    const pill = withPill(rig);
+    const ev = esc(rig);
+    expect(ev.stopped).toBe(true);
+    expect(pill.hasAttribute("data-popover-open")).toBe(true);
+    rig.off();
+  });
+});
+
+describe("R6-M1 an Escape meant for a search box or a full page is not the recording's", () => {
+  /** An element that answers `closest` the way the real one does for the selectors the layer code asks. */
+  const targetIn = (owners: { self?: FakeOwner; textEntry?: boolean }): unknown => ({
+    tagName: "DIV",
+    dataset: {},
+    closest: (sel: string) => {
+      if (sel.includes("data-escape-self")) return owners.self ?? null;
+      // keepsNativeContextMenu's selector: input, textarea, contenteditable, .xterm
+      if (sel.includes("textarea")) return owners.textEntry ? {} : null;
+      return null;
+    },
+  });
+  const textField = targetIn({ textEntry: true });
+  const elsewhere = targetIn({});
+
+  function expectYielded(rig: Rig, ev: FiredEvent): void {
+    expect(ev.prevented).toBe(false);
+    expect(ev.stopped).toBe(false);
+    expect(phase()).toBe("recording");
+    expect(caps[0]!.released).toBe(false);
+  }
+  function expectCancelled(ev: FiredEvent): void {
+    expect(ev.prevented && ev.stopped).toBe(true);
+    expect(phase()).toBe("idle");
+  }
+
+  test("row a: the message search bar is open and does not hold the field (the send box records): the search gets the Escape", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    const pill = withPill(rig);
+    rig.doc.regions.push({ contains: () => false });
+    expectYielded(rig, esc(rig, { target: f }));
+    expect(pill.hasAttribute("data-popover-open")).toBe(false); // held back for the event, so the search's own guard does not see a popover
+    await macrotask();
+    expect(pill.getAttribute("data-popover-open")).toBe("");
+    // The search closes: the next Escape is the recording's again (positive control).
+    rig.doc.regions.length = 0;
+    expectCancelled(esc(rig, { target: f }));
+    rig.off();
+  });
+
+  test("row d: the pipeline editor with a step selected and no field inside it (New Task records): the editor gets the Escape", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.regions.push({ contains: () => false });
+    expectYielded(rig, esc(rig, { target: f }));
+    rig.doc.regions.length = 0;
+    expectCancelled(esc(rig, { target: f }));
+    rig.off();
+  });
+
+  test("a recording in the search bar or the editor itself keeps its Escape (the field is inside the owner)", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.regions.push({ contains: (el) => el === f });
+    expectCancelled(esc(rig, { target: f }));
+    rig.off();
+  });
+
+  test("row b: the focused board search box (a target inside `data-escape-self`) gets the Escape while New Task records", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    const pill = withPill(rig);
+    expectYielded(rig, esc(rig, { target: targetIn({ self: { contains: () => false } }) }));
+    expect(pill.hasAttribute("data-popover-open")).toBe(false);
+    await macrotask();
+    expect(pill.getAttribute("data-popover-open")).toBe("");
+    // The box is blurred, focus is back in the field: cancels (positive control).
+    expectCancelled(esc(rig, { target: f }));
+    rig.off();
+  });
+
+  test("a recording in that box itself, and a Title box that has no Escape of its own, still cancel", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    expectCancelled(esc(rig, { target: targetIn({ self: { contains: (el) => el === f } }) }));
+    rig.off();
+    __resetControllerForTests();
+    const g = new Field("title");
+    const rig2 = install(g);
+    rig2.win.fire("keydown", keyEv());
+    await flush();
+    caps[caps.length - 1]!.hear();
+    await clock.advance(200);
+    rig2.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+    await clock.advance(300);
+    expect(phase()).toBe("recording");
+    expectCancelled(esc(rig2, { target: elsewhere }));
+    rig2.off();
+  });
+
+  test("row c: the Pipelines page or a run view is up, the key's target is not a text field: the page gets the Escape", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    const pill = withPill(rig);
+    rig.doc.pages.push({ contains: () => false });
+    expectYielded(rig, esc(rig, { target: elsewhere }));
+    expect(pill.hasAttribute("data-popover-open")).toBe(false);
+    await macrotask();
+    expect(pill.getAttribute("data-popover-open")).toBe("");
+    // The page is gone (the board is back): cancels.
+    rig.doc.pages.length = 0;
+    expectCancelled(esc(rig, { target: elsewhere }));
+    rig.off();
+  });
+
+  test("the same page with focus in a text field: the page's own handler ignores that Escape, so the recording takes it", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.pages.push({ contains: () => false });
+    expectCancelled(esc(rig, { target: textField }));
+    rig.off();
+  });
+
+  test("a recording inside the page keeps its Escape too, whatever has focus", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.pages.push({ contains: (el) => el === f });
+    expectCancelled(esc(rig, { target: elsewhere }));
+    rig.off();
+  });
+
+  test("an Escape with no target is read by what has focus (unknown is not 'no')", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.pages.push({ contains: () => false });
+    rig.doc.activeElement = elsewhere;
+    expectYielded(rig, esc(rig));
+    rig.off();
+  });
+});
+
+describe("R7-M1 an Escape owner counts only if it is in the field's own layer", () => {
+  const elsewhere = { tagName: "DIV", dataset: {}, closest: () => null };
+  function expectCancelled(ev: FiredEvent): void {
+    expect(ev.prevented && ev.stopped).toBe(true);
+    expect(phase()).toBe("idle");
+  }
+  function expectYielded(ev: FiredEvent): void {
+    expect(ev.prevented).toBe(false);
+    expect(ev.stopped).toBe(false);
+    expect(phase()).toBe("recording");
+  }
+
+  test("a dialog holds the field and the message search is open in the run panel under it: Escape cancels the recording", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.dialogs.push(holds(f)); // the dialog's own subtree has no owner
+    rig.doc.runPanel = holds(null); // the panel under it is not the field's layer
+    rig.doc.regions.push({ contains: () => false }); // the search bar, in the document but outside the dialog
+    expectCancelled(esc(rig, { target: f }));
+    rig.off();
+  });
+
+  test("a dialog holds the field and the pipeline editor (a step selected) or the Pipelines page is open under it: Escape cancels the recording", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.dialogs.push(holds(f));
+    rig.doc.regions.push({ contains: () => false });
+    rig.doc.pages.push({ contains: () => false });
+    expectCancelled(esc(rig, { target: elsewhere }));
+    rig.off();
+  });
+
+  test("the run panel holds the field and a pipeline run view or the editor is open under it: Escape cancels the recording", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.runPanel = holds(f);
+    rig.doc.pages.push({ contains: () => false });
+    rig.doc.regions.push({ contains: () => false });
+    expectCancelled(esc(rig, { target: elsewhere }));
+    rig.off();
+  });
+
+  test("an owner inside the field's own layer that does not hold the field still gets the Escape (positive control)", async () => {
+    const f = new Field();
+    // A dialog holding the field and its own owner: the owner acts.
+    const inDialog = await recordingOn(f);
+    inDialog.doc.dialogs.push(holds(f, { regions: [{ contains: () => false }] }));
+    expectYielded(esc(inDialog, { target: f }));
+    inDialog.off();
+    __resetControllerForTests();
+    // The run panel holding the field and its message search bar: the search acts (R6-M1 row a).
+    const g = new Field();
+    const inPanel = install(g);
+    inPanel.win.fire("keydown", keyEv());
+    await flush();
+    caps[1]!.hear();
+    await clock.advance(200);
+    inPanel.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+    await clock.advance(300);
+    inPanel.doc.runPanel = holds(g, { regions: [{ contains: () => false }] });
+    expectYielded(esc(inPanel, { target: g }));
+    inPanel.doc.runPanel = holds(g, { pages: [{ contains: () => false }] });
+    expectYielded(esc(inPanel, { target: elsewhere }));
+    inPanel.off();
+  });
+
+  test("a layer that cannot answer the lookup is unknown: the recording is left alone", async () => {
+    const f = new Field();
+    const rig = await recordingOn(f);
+    rig.doc.dialogs.push({ contains: (el) => el === f, querySelectorAll: () => { throw new Error("detached"); } });
+    expectYielded(esc(rig, { target: f }));
+    rig.off();
+  });
+});
+
+describe("R5-M2 a Cmd+D hold: no repeat of D reaches the field after the Cmd was lifted first", () => {
+  /** A hold in the field with its D still repeating: Cmd is lifted, D is not. */
+  async function holdThenLiftCmd(): Promise<Rig> {
+    const rig = install(new Field());
+    rig.win.fire("keydown", keyEv({ timeStamp: 10_000 }));
+    await flush();
+    caps[0]!.hear();
+    await clock.advance(800);
+    // The repeats while Cmd is still down are the existing rule.
+    expect(rig.win.fire("keydown", keyEv({ repeat: true })).prevented).toBe(true);
+    rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false, timeStamp: 10_800 }));
+    expect(phase()).toBe("transcribing");
+    return rig;
+  }
+
+  test("a repeat of D with Cmd already up is swallowed (a plain 'd' would replace the selection)", async () => {
+    const rig = await holdThenLiftCmd();
+    for (const o of [{ metaKey: false }, { metaKey: false, key: "D", shiftKey: true }]) {
+      const ev = rig.win.fire("keydown", keyEv({ repeat: true, ...o }));
+      expect([o, ev.prevented]).toEqual([o, true]);
+    }
+    rig.off();
+  });
+
+  test("it ends with the keyup of D: a later 'repeat' of D is the page's", async () => {
+    const rig = await holdThenLiftCmd();
+    expect(rig.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(true);
+    rig.win.fire("keyup", keyEv({ metaKey: false }));
+    expect(rig.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(false);
+    rig.off();
+  });
+
+  test("it ends with any other non-repeat keydown (WebKit sends no keyup for D under Cmd)", async () => {
+    const rig = await holdThenLiftCmd();
+    expect(rig.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(true); // armed
+    rig.win.fire("keydown", keyEv({ key: "x", metaKey: false }));
+    expect(rig.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(false);
+    rig.off();
+  });
+
+  test("it ends with a window blur", async () => {
+    const rig = await holdThenLiftCmd();
+    expect(rig.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(true); // armed
+    rig.win.fire("blur");
+    expect(rig.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(false);
+    rig.off();
+  });
+
+  test("it ends with the listener's disposal, and a new listener does not inherit it", async () => {
+    const rig = await holdThenLiftCmd();
+    expect(rig.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(true); // armed
+    rig.off();
+    const second = install(new Field());
+    expect(second.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(false);
+    second.off();
+  });
+
+  test("a D the chord never acted on does not arm it: a plain repeat of D in the page is left alone", () => {
+    const rig = install({ tagName: "DIV", dataset: {} });
+    rig.win.fire("keydown", keyEv()); // Cmd+D outside a field: nothing started
+    expect(rig.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(false);
+    rig.off();
+  });
+
+  test("the chord that STOPS a running recording arms it too (it is a press the listener acted on)", async () => {
+    const rig = install(new Field());
+    rig.win.fire("keydown", keyEv());
+    await flush();
+    caps[0]!.hear();
+    await clock.advance(200);
+    rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+    rig.win.fire("keydown", keyEv()); // the second press: stop
+    expect(phase()).toBe("transcribing");
+    rig.win.fire("keyup", keyEv({ key: "Meta", metaKey: false }));
+    expect(rig.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(true);
+    rig.off();
+  });
+
+  test("a tap leaves nothing armed: D's own keyup clears it before any repeat", async () => {
+    const rig = install(new Field());
+    rig.win.fire("keydown", keyEv());
+    rig.win.fire("keyup", keyEv({ metaKey: false }));
+    expect(rig.win.fire("keydown", keyEv({ repeat: true, metaKey: false })).prevented).toBe(false);
+    rig.off();
   });
 });

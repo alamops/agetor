@@ -1,11 +1,23 @@
+import { execFileSync, spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, chmodSync, openSync, ftruncateSync, closeSync, readFileSync, rmSync, existsSync, statSync, writeFileSync, readdirSync } from "node:fs";
+import { mkdirSync, mkdtempSync, chmodSync, openSync, ftruncateSync, closeSync, readFileSync, rmSync, existsSync, statSync, writeFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { Readable, Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { test, expect, type APIRequestContext, type E2EBackend, type Locator, type Page } from "./fixtures";
 import { gotoApp, openSettingsGeneral } from "./helpers";
-import { newTaskPanel } from "./launch-helpers";
+import { expandLaunch, harnessPicker, newTaskPanel } from "./launch-helpers";
+import { startGitHubStub, type GitHubStub } from "./github-stub";
 import { DICTATION_MODELS, type DictationModelId } from "../src/shared/dictation.ts";
+import {
+  FAKE_CLAUDE_HANDOFF_PROMPT_MARKER,
+  createPipelineRest,
+  createPipelineTaskRest,
+  createProfileRest,
+  makeStep,
+  startTaskRest,
+} from "./scroll-memory-helpers";
 
 /**
  * E2E coverage for voice dictation (docs/plans/agetor-whisper.md TT4: S1, S2, S3, S6, S7), driven against the
@@ -54,10 +66,10 @@ declare global {
  * Replaces `navigator.mediaDevices.getUserMedia` before the page loads.
  *
  * The first `AudioContext` of a page starts the browser's audio service and can block the main thread for
- * hundreds of milliseconds on a loaded machine. The app reads a press shorter than 500 ms as a tap and a longer
- * one as a hold, by the time it HANDLES the release, so a stall between the press and its release turns a click
- * into a hold and cancels a recording that is still starting. The fake therefore creates one context as soon as
- * the page is ready, long before any press, so the contexts the capture makes afterwards are cheap.
+ * hundreds of milliseconds on a loaded machine. That must not matter: the app judges a press as a tap or a hold
+ * by the `timeStamp` of the press and of the release (R-S7), not by when it handles them, so a stall between the
+ * two does not turn a click into a hold. The fake therefore does NOT warm an `AudioContext` up front: the first
+ * click of a page pays for the audio service, which is what a user's first click does.
  */
 async function installFakeMic(page: Page): Promise<void> {
   await page.addInitScript(() => {
@@ -77,13 +89,6 @@ async function installFakeMic(page: Page): Promise<void> {
       source = { ctx, gain };
       return source;
     };
-    window.addEventListener("DOMContentLoaded", () => {
-      try {
-        tone();
-      } catch {
-        // No audio here: getUserMedia below reports it.
-      }
-    });
     // On the prototype: WebKit ignores an own `getUserMedia` set on the `navigator.mediaDevices` object.
     Object.defineProperty(MediaDevices.prototype, "getUserMedia", {
       configurable: true,
@@ -134,6 +139,8 @@ interface HelperCtl {
   loadError?: string;
   detectLanguage?: string | null;
   exitOnTranscribe?: boolean;
+  detectError?: string;
+  internalExitMs?: number;
 }
 
 function setHelper(backend: E2EBackend, ctl: HelperCtl): void {
@@ -174,6 +181,21 @@ function plantModel(backend: E2EBackend, id: DictationModelId): void {
   }
 }
 
+/** A paused download: `<file>.partial` of the given size, written sparse. */
+function plantPartial(backend: E2EBackend, id: DictationModelId, bytes: number): void {
+  const model = DICTATION_MODELS.find((m) => m.id === id)!;
+  mkdirSync(path.dirname(backend.dictation.modelsDir), { recursive: true, mode: 0o700 });
+  mkdirSync(backend.dictation.modelsDir, { recursive: true, mode: 0o700 });
+  chmodSync(path.dirname(backend.dictation.modelsDir), 0o700);
+  chmodSync(backend.dictation.modelsDir, 0o700);
+  const fd = openSync(path.join(backend.dictation.modelsDir, `${model.file}.partial`), "w", 0o600);
+  try {
+    ftruncateSync(fd, bytes);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function auth(backend: E2EBackend): Record<string, string> {
   return { authorization: `Bearer ${backend.apiToken}` };
 }
@@ -188,6 +210,26 @@ async function resetDictation(request: APIRequestContext, backend: E2EBackend): 
     data: { enabled: true, model: "turbo", language: "auto", words: [] },
   });
   expect(res.ok(), `PUT /dictation/settings -> ${res.status()}: ${await res.text()}`).toBeTruthy();
+}
+
+/**
+ * The helper is shared by every test of the file (the backend is worker-scoped) and keeps the model it loaded, so a
+ * recording only sends a `load` when the helper holds something else. Choosing the other model and back unloads it
+ * (the core drops a loaded model that is not the chosen one), and the request log is cleared after, so a test that
+ * asserts "the helper was warmed" does not depend on which tests ran before it (R-M9).
+ */
+async function makeHelperCold(request: APIRequestContext, backend: E2EBackend): Promise<void> {
+  for (const model of ["small", "turbo"] as const) {
+    const res = await request.put(`${backend.apiBase}/dictation/settings`, { headers: auth(backend), data: { model } });
+    expect(res.ok(), `PUT /dictation/settings ${model} -> ${res.status()}`).toBeTruthy();
+  }
+  rmSync(backend.dictation.logFile, { force: true });
+}
+
+async function dictationSettings(request: APIRequestContext, backend: E2EBackend): Promise<{ model: string }> {
+  const res = await request.get(`${backend.apiBase}/dictation`, { headers: auth(backend) });
+  expect(res.ok(), `GET /dictation -> ${res.status()}`).toBeTruthy();
+  return ((await res.json()) as { settings: { model: string } }).settings;
 }
 
 // ---- Tasks -------------------------------------------------------------------------------------------
@@ -343,6 +385,8 @@ test.describe("setup and download", () => {
   test("S2: Download shows progress that survives closing the panel, the model is checked, then dictation works", async ({ page, request, backend, fakeHuggingFace }) => {
     test.setTimeout(240_000);
     setHelper(backend, { text: "spoken after the download" });
+    // The backend is worker-scoped: earlier specs leave their tasks on it (R-M9). Only a task THIS test makes counts.
+    const tasksBefore = await taskCount(request, backend);
     await openApp(page, backend);
     const field = promptField(page);
     await micOf(field).click();
@@ -367,24 +411,36 @@ test.describe("setup and download", () => {
     await micOf(field).click();
     await expect(setup).toBeVisible({ timeout: CONVERGE });
     await expect(setup.getByTestId("dictation-model-small")).toHaveAttribute("data-state", "downloading");
+    // The first window is still in flight (the downloader fetches the file in `Range` windows, R-S9): one request, a 206.
     expect(fakeHuggingFace.requests).toHaveLength(1);
+    expect(fakeHuggingFace.requests[0]).toMatchObject({ file: "ggml-small-q5_1.bin", status: 206 });
 
     fakeHuggingFace.release();
     // The stub helper's `verify` accepts the file, and the manager commits it.
     await expect(setup.getByTestId("dictation-model-small")).toHaveAttribute("data-state", "ready", { timeout: 150_000 });
-    expect(fakeHuggingFace.requests).toHaveLength(1);
-    expect(fakeHuggingFace.requests[0]).toMatchObject({ file: "ggml-small-q5_1.bin", status: 200 });
     const small = DICTATION_MODELS.find((m) => m.id === "small")!;
+    // The whole file came as `bytes=A-B` windows, one 206 each, back to back from byte 0 to the last byte. A downloader
+    // that stopped sending windows would get one 200 here (and the old fake, which knew only `bytes=N-`, answered every
+    // window with a 200 of the whole file, which is how this test passed through the "server ignores Range" fallback).
+    const asked = fakeHuggingFace.requests;
+    const firstWindow = /^bytes=0-(\d+)$/.exec(asked[0]?.range ?? "");
+    expect(firstWindow, `the first request's Range: ${asked[0]?.range}`).not.toBeNull();
+    const windowBytes = Number(firstWindow![1]) + 1;
+    expect(windowBytes).toBeLessThan(small.bytes);
+    expect(asked).toHaveLength(Math.ceil(small.bytes / windowBytes));
+    asked.forEach((r, i) => {
+      expect(r).toEqual({ file: small.file, range: `bytes=${i * windowBytes}-${Math.min((i + 1) * windowBytes, small.bytes) - 1}`, status: 206 });
+    });
     expect(statSync(path.join(backend.dictation.modelsDir, small.file)).size).toBe(small.bytes);
     expect(existsSync(path.join(backend.dictation.modelsDir, `${small.file}.partial`))).toBe(false);
     // The helper was asked to verify it.
     expect(helperLog(backend).some((r) => r.cmd === "verify")).toBe(true);
 
-    // The chosen model is still the default one, which is not downloaded: not ready yet.
-    await expect(setup.getByTestId("dictation-ready-note")).toHaveCount(0);
-    await setup.getByTestId("dictation-use-small").click();
+    // Pressing Download on the Light model also chose it (R-M7): the default one, Best accuracy, was not downloaded,
+    // so with no further click the panel says dictation is ready and Light is the model in use.
     await expect(setup.getByTestId("dictation-ready-note")).toBeVisible({ timeout: CONVERGE });
     await expect(setup.getByTestId("dictation-inuse-small")).toBeVisible();
+    expect((await dictationSettings(request, backend)).model).toBe("small");
     await setup.getByTestId("dictation-setup-close").click();
     await expect(setup).toBeHidden();
 
@@ -394,7 +450,141 @@ test.describe("setup and download", () => {
     await stopTap(field);
     await expect(field).toHaveValue("spoken after the download", { timeout: CONVERGE });
     await expectMicReleased(page);
-    expect(await taskCount(request, backend)).toBe(0);
+    expect(await taskCount(request, backend)).toBe(tasksBefore);
+  });
+
+  test("R2-S7: a 503 in the middle of the download is asked again, and the download completes with the same window fetched twice", async ({ page, backend, fakeHuggingFace }) => {
+    test.setTimeout(240_000);
+    await openApp(page, backend);
+    await micOf(promptField(page)).click();
+    const setup = page.getByTestId("dictation-setup");
+    await expect(setup).toBeVisible({ timeout: CONVERGE });
+
+    // Hold the first window part-way, then make the NEXT request (the second window) fail once with a 503.
+    fakeHuggingFace.holdAfter(12 * 1024 * 1024);
+    await setup.getByTestId("dictation-download-small").click();
+    await expect
+      .poll(async () => Number(await setup.getByTestId("dictation-progress-small").getAttribute("aria-valuenow")), { timeout: CONVERGE })
+      .toBeGreaterThan(1_000_000);
+    fakeHuggingFace.failNext(503);
+    fakeHuggingFace.release();
+
+    await expect(setup.getByTestId("dictation-model-small")).toHaveAttribute("data-state", "ready", { timeout: 150_000 });
+    const small = DICTATION_MODELS.find((m) => m.id === "small")!;
+    expect(statSync(path.join(backend.dictation.modelsDir, small.file)).size).toBe(small.bytes);
+    // Exactly one 503, and the request after it asks for the very window it refused.
+    const asked = fakeHuggingFace.requests;
+    const failed = asked.findIndex((r) => r.status === 503);
+    expect(failed).toBeGreaterThan(0);
+    expect(asked.filter((r) => r.status === 503)).toHaveLength(1);
+    expect(asked[failed + 1]).toMatchObject({ range: asked[failed]!.range, status: 206 });
+    expect(asked.filter((r) => r.status !== 503 && r.status !== 206)).toHaveLength(0);
+  });
+
+  test("a paused download: Discard asks first, Keep backs out, and only the confirmation removes it (R-N3)", async ({ page, backend }) => {
+    plantPartial(backend, "small", 12 * 1024 * 1024);
+    await openApp(page, backend);
+    await micOf(promptField(page)).click();
+    const setup = page.getByTestId("dictation-setup");
+    await expect(setup).toBeVisible({ timeout: CONVERGE });
+    const small = setup.getByTestId("dictation-model-small");
+    await expect(small).toHaveAttribute("data-state", "partial");
+
+    await setup.getByTestId("dictation-remove-small").click();
+    await expect(setup.getByTestId("dictation-remove-confirm-small")).toBeVisible();
+    // Nothing is removed by the first press.
+    expect(existsSync(path.join(backend.dictation.modelsDir, "ggml-small-q5_1.bin.partial"))).toBe(true);
+    await setup.getByTestId("dictation-remove-keep-small").click();
+    await expect(small).toHaveAttribute("data-state", "partial");
+    await expect(setup.getByTestId("dictation-download-small")).toBeVisible();
+
+    await setup.getByTestId("dictation-remove-small").click();
+    await setup.getByTestId("dictation-remove-confirm-small").click();
+    await expect(small).toHaveAttribute("data-state", "absent", { timeout: CONVERGE });
+    expect(existsSync(path.join(backend.dictation.modelsDir, "ggml-small-q5_1.bin.partial"))).toBe(false);
+  });
+
+  test("Cancel during a download keeps what arrived, and Resume download asks only for the rest", async ({ page, backend, fakeHuggingFace }) => {
+    const small = DICTATION_MODELS.find((m) => m.id === "small")!;
+    const partial = path.join(backend.dictation.modelsDir, `${small.file}.partial`);
+    // Most of the file is already here, so the test moves megabytes, not the whole model.
+    const before = small.bytes - 24 * 1024 * 1024;
+    plantPartial(backend, "small", before);
+    await openApp(page, backend);
+    await micOf(promptField(page)).click();
+    const setup = page.getByTestId("dictation-setup");
+    const row = setup.getByTestId("dictation-model-small");
+    await expect(row).toHaveAttribute("data-state", "partial", { timeout: CONVERGE });
+
+    fakeHuggingFace.holdAfter(3 * 1024 * 1024);
+    await expect(setup.getByTestId("dictation-download-small")).toHaveText("Resume download");
+    await setup.getByTestId("dictation-download-small").click();
+    // New bytes are on disk before the cancel: it has something to keep.
+    await expect.poll(() => statSync(partial).size, { timeout: CONVERGE }).toBeGreaterThan(before);
+    await setup.getByTestId("dictation-cancel-small").click();
+    await expect(row).toHaveAttribute("data-state", "partial", { timeout: CONVERGE });
+    const kept = statSync(partial).size;
+    expect(kept).toBeGreaterThan(before);
+    expect(kept).toBeLessThan(small.bytes);
+    expect(fakeHuggingFace.requests.map((r) => r.range?.split("-")[0])).toEqual([`bytes=${before}`]);
+    fakeHuggingFace.release();
+
+    await setup.getByTestId("dictation-download-small").click();
+    await expect(row).toHaveAttribute("data-state", "ready", { timeout: 60_000 });
+    // The second download starts at the byte the first one stopped at, not at 0 and not at the planted size.
+    expect(fakeHuggingFace.requests[1]?.range?.split("-")[0]).toBe(`bytes=${kept}`);
+    expect(statSync(path.join(backend.dictation.modelsDir, small.file)).size).toBe(small.bytes);
+    expect(existsSync(partial)).toBe(false);
+  });
+
+  test("Settings: Remove on a downloaded model asks first; once confirmed the file is gone and the mic offers setup again", async ({ page, backend }) => {
+    const turbo = DICTATION_MODELS.find((m) => m.id === "turbo")!;
+    plantModel(backend, "turbo");
+    const file = path.join(backend.dictation.modelsDir, turbo.file);
+    await openApp(page, backend);
+    const dialog = await openDictationSettings(page);
+    const row = dialog.getByTestId("dictation-model-turbo");
+    await expect(row).toHaveAttribute("data-state", "ready", { timeout: CONVERGE });
+
+    await dialog.getByTestId("dictation-remove-turbo").click();
+    await expect(dialog.getByTestId("dictation-remove-confirm-turbo")).toBeVisible();
+    await dialog.getByTestId("dictation-remove-keep-turbo").click();
+    await expect(dialog.getByTestId("dictation-remove-turbo")).toBeVisible();
+    expect(existsSync(file)).toBe(true);
+
+    await dialog.getByTestId("dictation-remove-turbo").click();
+    await dialog.getByTestId("dictation-remove-confirm-turbo").click();
+    await expect(row).toHaveAttribute("data-state", "absent", { timeout: CONVERGE });
+    expect(existsSync(file)).toBe(false);
+    await expect(dialog.getByTestId("dictation-chosen-note")).toContainText("Download it to start dictating.");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+
+    await micOf(promptField(page)).click();
+    await expect(page.getByTestId("dictation-setup")).toBeVisible({ timeout: CONVERGE });
+    expect(await micGets(page)).toBe(0);
+  });
+
+  test("Settings: a downloaded model that is not the chosen one is chosen on its own, so dictation is ready (R2-S4)", async ({ page, backend }) => {
+    plantModel(backend, "small");
+    await openApp(page, backend);
+    const dialog = await openDictationSettings(page);
+    // The default (Best accuracy) is not downloaded and Light is: the setting moves to the model that works.
+    await expect(dialog.getByTestId("dictation-model-small")).toHaveAttribute("data-state", "ready", { timeout: CONVERGE });
+    await expect(dialog.getByTestId("dictation-chosen-note")).toContainText("Dictation uses Light.", { timeout: CONVERGE });
+    await expect(dialog.getByTestId("dictation-inuse-small")).toBeVisible();
+  });
+
+  test("Settings: with both models ready, the one that is not in use gets 'Use this model', and choosing it switches dictation to it", async ({ page, backend }) => {
+    plantModel(backend, "turbo");
+    plantModel(backend, "small");
+    await openApp(page, backend);
+    const dialog = await openDictationSettings(page);
+    await expect(dialog.getByTestId("dictation-model-small")).toHaveAttribute("data-state", "ready", { timeout: CONVERGE });
+    await expect(dialog.getByTestId("dictation-chosen-note")).toContainText("Dictation uses Best accuracy.", { timeout: CONVERGE });
+    await dialog.getByTestId("dictation-use-small").click();
+    await expect(dialog.getByTestId("dictation-chosen-note")).toContainText("Dictation uses Light.", { timeout: CONVERGE });
+    await expect(dialog.getByTestId("dictation-inuse-small")).toBeVisible();
   });
 });
 
@@ -407,6 +597,7 @@ test.describe("recording", () => {
 
   test("S3 tap: a click starts, a second click stops, and the text lands in the focused field, editable and not sent", async ({ page, request, backend }) => {
     setHelper(backend, { text: "and then the tests" });
+    await makeHelperCold(request, backend);
     await openApp(page, backend);
     const field = promptField(page);
     await field.fill("Fix the bug");
@@ -460,6 +651,31 @@ test.describe("recording", () => {
     await expect(field).toHaveValue("held in one go", { timeout: CONVERGE });
     expect(transcribeRequests(backend)).toHaveLength(1);
     await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+  });
+
+  test("R-M3: the pointer crossing the mic while Cmd+D is held does not end the recording", async ({ page, backend }) => {
+    setHelper(backend, { text: "the chord was held the whole time" });
+    await openApp(page, backend);
+    const field = promptField(page);
+    await field.focus();
+    const mod = await chordModifier(page);
+
+    await page.keyboard.down(mod);
+    await page.keyboard.down("d");
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
+    // Onto the mic and, past the half-second hold line, off it again: a hover-out has no pointer capture.
+    await micOf(field).hover();
+    await page.waitForTimeout(700);
+    await page.mouse.move(2, 2);
+    // The release of a press this button never saw would have stopped the recording by now (before the fix: at once).
+    await page.waitForTimeout(400);
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording");
+    expect(transcribeRequests(backend)).toHaveLength(0);
+
+    await page.keyboard.up("d");
+    await page.keyboard.up(mod);
+    await expect(field).toHaveValue("the chord was held the whole time", { timeout: CONVERGE });
     await expectMicReleased(page);
   });
 
@@ -520,6 +736,55 @@ test.describe("recording", () => {
     await expect(pillOf(field)).toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
     await page.keyboard.press("Escape");
     await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+  });
+
+  // A button press with no pointer events: the keyboard's, and VoiceOver's, which arrives as a bare click.
+  for (const how of ["Space", "Enter", "a bare click (VoiceOver)"] as const) {
+    test(`the mic works without a pointer: ${how} starts, the same again stops, and the words land`, async ({ page, backend }) => {
+      setHelper(backend, { text: "no pointer needed" });
+      await openApp(page, backend);
+      const field = promptField(page);
+      await field.fill("Typed.");
+      await expect(field).toHaveValue("Typed.");
+      const mic = micOf(field);
+      const activate = async (): Promise<void> => {
+        if (how === "Space" || how === "Enter") {
+          await mic.focus();
+          await mic.press(how);
+        } else await mic.evaluate((el) => (el as HTMLButtonElement).click());
+      };
+      await expect(mic).toHaveAccessibleName("Dictate");
+
+      await activate();
+      await expect(pillOf(field)).toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
+      await expect(mic).toHaveAccessibleName("Stop dictation");
+      // A tap, not a hold: it is still recording past the half second.
+      await page.waitForTimeout(700);
+      await expect(pillOf(field)).toHaveAttribute("data-phase", "recording");
+
+      await activate();
+      await expect(field).toHaveValue("Typed. no pointer needed", { timeout: CONVERGE });
+      expect(transcribeRequests(backend)).toHaveLength(1);
+      await expectMicReleased(page);
+    });
+  }
+
+  test("the board search dictates in its own style and filters the board, as typing does", async ({ page, request, backend }) => {
+    const tag = randomUUID().slice(0, 8);
+    await createTask(request, backend, `zebra ${tag}`);
+    await createTask(request, backend, `walrus ${tag}`);
+    setHelper(backend, { text: `Zebra ${tag}.` });
+    await openApp(page, backend);
+    await expect(taskCard(page, `zebra ${tag}`)).toBeVisible({ timeout: CONVERGE });
+    await expect(taskCard(page, `walrus ${tag}`)).toBeVisible();
+    const search = page.getByLabel("Search tasks");
+    await search.focus();
+    await startTap(search);
+    await stopTap(search);
+    await expect(search).toHaveValue(`Zebra ${tag}`, { timeout: CONVERGE }); // no final full stop: it would match nothing
+    await expect(taskCard(page, `walrus ${tag}`)).toHaveCount(0);
+    await expect(taskCard(page, `zebra ${tag}`)).toBeVisible();
     await expectMicReleased(page);
   });
 
@@ -686,8 +951,7 @@ test.describe("recording", () => {
     await expect(pillOf(field)).toHaveCount(0);
   });
 
-  test("undo: Cmd+Z right after the text lands removes the whole dictation in one step", async ({ page, backend, browserName }) => {
-    test.skip(browserName === "webkit", "The browser's own undo of a scripted insert is only asserted in Chromium.");
+  test("undo: Cmd+Z right after the text lands removes the whole dictation in one step", async ({ page, backend }) => {
     setHelper(backend, { text: "one undoable insertion" });
     await openApp(page, backend);
     const field = promptField(page);
@@ -873,6 +1137,9 @@ test.describe("fields and settings", () => {
     await openApp(page, backend);
     const field = promptField(page);
     await field.fill("Start of the prompt");
+    // Under heavy load WebKit's fill right after page load can drop the text before the mic is pressed (R4-N8): the test would then
+    // fail on a box that was empty from the start, not on the collapse.
+    await expect(field).toHaveValue("Start of the prompt");
     await field.focus();
     await startTap(field);
 
@@ -886,6 +1153,44 @@ test.describe("fields and settings", () => {
     await expect(promptField(page)).toHaveValue("Start of the prompt kept across the collapse", { timeout: CONVERGE });
     // No "closed" notice: the text had somewhere to go.
     await expect(notice(page, "field was closed")).toHaveCount(0);
+  });
+
+  test("S4: a language and the words set in Settings reach the helper with the recording, the user's words first", async ({ page, backend }) => {
+    setHelper(backend, { text: "ola" });
+    await openApp(page, backend);
+    const dialog = await openDictationSettings(page);
+    await dialog.getByTestId("dictation-language-trigger").click();
+    await page.getByTestId("dictation-language-search").fill("portug");
+    await page.getByTestId("dictation-language-option").filter({ hasText: "Portuguese" }).click();
+    await expect(dialog.getByTestId("dictation-language")).toContainText("Portuguese");
+    const words = dialog.getByTestId("dictation-words");
+    // "Saved when you leave the box": closing Settings right after typing must not lose them.
+    await words.fill("Zorblatt\n\nPaulo Henrique\nzorblatt");
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+
+    const field = promptField(page);
+    const dictate = async (): Promise<HelperRequest> => {
+      const seen = transcribeRequests(backend).length;
+      await field.focus();
+      await startTap(field);
+      await stopTap(field);
+      await expect.poll(() => transcribeRequests(backend).length, { timeout: CONVERGE }).toBe(seen + 1);
+      await expect(pillOf(field)).toHaveCount(0);
+      return transcribeRequests(backend)[seen]!;
+    };
+    const first = await dictate();
+    expect(first.language).toBe("pt");
+    expect(first.words?.slice(0, 2)).toEqual(["Zorblatt", "Paulo Henrique"]); // the blank line and the repeat are dropped
+    expect(first.words!.length).toBeGreaterThan(2); // the built-in words follow
+
+    // Both are the server's: a reload still sends them.
+    await page.reload();
+    await expect(micOf(field)).toBeVisible({ timeout: CONVERGE });
+    const second = await dictate();
+    expect(second.language).toBe("pt");
+    expect(second.words).toEqual(first.words);
+    await expectMicReleased(page);
   });
 
   test("S7: turning dictation off in Settings removes every mic and makes Cmd+D inert; turning it on brings both back", async ({ page, backend }) => {
@@ -933,6 +1238,1198 @@ test.describe("fields and settings", () => {
     await expect(pillOf(promptField(page))).toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
     await page.keyboard.press("Escape");
     await expect(pillOf(promptField(page))).toHaveCount(0);
+    await expectMicReleased(page);
+  });
+});
+
+// ---- A model that is gone --------------------------------------------------------------------------------
+
+test.describe("a model that is gone", () => {
+  test("the file vanishes after the status said ready: the recording ends in `model-missing`, setup opens again and the words wait behind Try again", async ({ page, backend }) => {
+    const turbo = DICTATION_MODELS.find((m) => m.id === "turbo")!;
+    plantModel(backend, "turbo");
+    setHelper(backend, { text: "never delivered" });
+    await openApp(page, backend);
+    const field = promptField(page);
+    await field.focus();
+    await startTap(field);
+    // The model is removed under the running app, after the page was told it is ready.
+    rmSync(path.join(backend.dictation.modelsDir, turbo.file), { force: true });
+    await stopTap(field);
+
+    await expect(page.getByTestId("dictation-setup")).toBeVisible({ timeout: CONVERGE });
+    await expect(page.getByTestId("dictation-setup").getByTestId("dictation-model-turbo")).toHaveAttribute("data-state", "absent", { timeout: CONVERGE });
+    await expect(notice(page, "The speech model needs to be downloaded again.")).toBeVisible();
+    await expect(field).toHaveValue("");
+    await expectMicReleased(page);
+    // The core refused it before the helper heard of it: no transcribe request.
+    expect(transcribeRequests(backend)).toHaveLength(0);
+  });
+});
+
+// ---- The fakes -------------------------------------------------------------------------------------------
+//
+// The two edges of every spec above are fakes, and a fake that is more forgiving than the real thing keeps the
+// suite green while the product is wrong (the old fake Hugging Face knew only `bytes=N-`, so S2 passed through
+// the "server ignores Range" fallback). Each rule below is a measured fact about the real program or server; the
+// tests drive the fake directly, so a fake that drifts from its rule fails here, not in a flow that depends on it.
+
+test.describe("the fake Hugging Face follows the real server's Range rules", () => {
+  const small = DICTATION_MODELS.find((m) => m.id === "small")!;
+  const total = small.bytes;
+
+  test("a window gets a 206 with its own Content-Range and Content-Length, a start past the end a 416, and no Range the whole file in a 200", async ({ fakeHuggingFace }) => {
+    const url = `${fakeHuggingFace.base}/${small.file}`;
+    const get = (range: string | null): Promise<Response> => fetch(url, { headers: range === null ? {} : { Range: range } });
+
+    // [Range sent, status, first byte, last byte (inclusive)] for every answer that has a body. `total + 5000` is
+    // the end of a last window that is shorter than the window size, which a server clamps to the file.
+    const windows: Array<[string, number, number]> = [
+      ["bytes=0-16777215", 0, 16777215],
+      [`bytes=${total - 100}-${total + 4999}`, total - 100, total - 1],
+      [`bytes=${total - 10}-`, total - 10, total - 1],
+      ["bytes=-5", total - 5, total - 1],
+      [`bytes=-${total + 1}`, 0, total - 1],
+      ["bytes=7-7", 7, 7],
+    ];
+    expect(windows.length).toBeGreaterThan(0);
+    for (const [range, first, last] of windows) {
+      const res = await get(range);
+      expect(res.status, range).toBe(206);
+      expect(res.headers.get("content-range"), range).toBe(`bytes ${first}-${last}/${total}`);
+      expect(res.headers.get("content-length"), range).toBe(String(last - first + 1));
+      // A body is read whole only when it is small; the one that asks for the entire file by suffix is cut off.
+      if (last - first + 1 > 32 * 1024 * 1024) await res.body?.cancel();
+      else expect((await res.arrayBuffer()).byteLength, range).toBe(last - first + 1);
+    }
+
+    for (const range of [`bytes=${total}-`, `bytes=${total}-${total + 9}`, `bytes=${total + 1000}-`, "bytes=-0"]) {
+      const res = await get(range);
+      expect(res.status, range).toBe(416);
+      expect(res.headers.get("content-range"), range).toBe(`bytes */${total}`);
+      await res.arrayBuffer();
+    }
+
+    // No Range, or one a server does not understand (several ranges, a start after the end, another unit): the whole file.
+    for (const range of [null, "bytes=5-1", "items=0-9", "bytes=0-9,20-29", "bytes=-", "bytes=a-b"]) {
+      const res = await get(range);
+      expect(res.status, String(range)).toBe(200);
+      expect(res.headers.get("content-length"), String(range)).toBe(String(total));
+      expect(res.headers.get("content-range"), String(range)).toBeNull();
+      await res.body?.cancel();
+    }
+
+    // A name that is not in the catalog is a 404.
+    const missing = await fetch(`${fakeHuggingFace.base}/ggml-nothing.bin`);
+    expect(missing.status).toBe(404);
+    await missing.arrayBuffer();
+
+    // The log records what the fake really answered, 416 included.
+    const statuses = fakeHuggingFace.requests.map((r) => r.status);
+    expect(statuses).toEqual([...windows.map(() => 206), 416, 416, 416, 416, ...Array<number>(6).fill(200), 404]);
+    expect(fakeHuggingFace.requests[0]).toEqual({ file: small.file, range: "bytes=0-16777215", status: 206 });
+  });
+
+  test("`failNext` answers the next requests with that status and an empty body, then the file is served again", async ({ fakeHuggingFace }) => {
+    const url = `${fakeHuggingFace.base}/${small.file}`;
+    fakeHuggingFace.failNext(503, 2);
+    for (let i = 0; i < 2; i++) {
+      const res = await fetch(url, { headers: { Range: "bytes=0-9" } });
+      expect(res.status).toBe(503);
+      expect((await res.arrayBuffer()).byteLength).toBe(0);
+    }
+    const ok = await fetch(url, { headers: { Range: "bytes=0-9" } });
+    expect(ok.status).toBe(206);
+    expect((await ok.arrayBuffer()).byteLength).toBe(10);
+    expect(fakeHuggingFace.requests.map((r) => r.status)).toEqual([503, 503, 206]);
+  });
+});
+
+/** The stub helper as a child process, spoken to the way the core speaks to the real one. */
+class StubHelper {
+  readonly answers: Array<Record<string, unknown> & { id?: number | null }> = [];
+  readonly exited: Promise<number | null>;
+  private readonly child: ChildProcessByStdio<Writable, Readable, null>;
+  private pending = "";
+
+  constructor(readonly dir: string) {
+    const stub = fileURLToPath(new URL("./dictation-stub-helper.ts", import.meta.url));
+    this.child = spawn("bun", [stub], { env: { ...process.env, AGETOR_E2E_DICTATION_DIR: dir }, stdio: ["pipe", "pipe", "ignore"] });
+    this.child.stdout.on("data", (chunk: Buffer) => {
+      this.pending += chunk.toString("utf8");
+      for (let nl = this.pending.indexOf("\n"); nl >= 0; nl = this.pending.indexOf("\n")) {
+        this.answers.push(JSON.parse(this.pending.slice(0, nl)) as Record<string, unknown>);
+        this.pending = this.pending.slice(nl + 1);
+      }
+    });
+    this.exited = new Promise((resolve) => this.child.once("exit", (code) => resolve(code)));
+  }
+
+  ctl(value: HelperCtl): void {
+    writeFileSync(path.join(this.dir, "ctl.json"), JSON.stringify(value));
+  }
+
+  /** One request line, and for `detect` and `transcribe` the raw audio that follows it. */
+  send(header: Record<string, unknown>): void {
+    const audio = header.cmd === "detect" || header.cmd === "transcribe";
+    this.child.stdin.write(`${JSON.stringify(audio ? { ...header, bytes: 4 } : header)}\n`);
+    if (audio) this.child.stdin.write(Buffer.alloc(4));
+  }
+
+  /** The answer to request `id`; waits for it. */
+  async answer(id: number): Promise<Record<string, unknown>> {
+    await expect.poll(() => this.answers.some((a) => a.id === id), { message: `an answer to request ${id}`, timeout: 10_000 }).toBe(true);
+    return this.answers.find((a) => a.id === id)!;
+  }
+
+  stop(): void {
+    this.child.kill("SIGKILL");
+  }
+}
+
+test.describe("the fake helper follows the real helper's rules", () => {
+  let helper: StubHelper | null = null;
+  let dir = "";
+
+  test.beforeEach(() => {
+    dir = mkdtempSync(path.join(tmpdir(), "agt-stub-helper-"));
+    helper = new StubHelper(dir);
+  });
+
+  test.afterEach(() => {
+    helper?.stop();
+    helper = null;
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("detect and transcribe answer model-missing until a load succeeded; a verify loads nothing and a load that fails leaves nothing loaded", async () => {
+    const h = helper!;
+    h.ctl({ text: "heard" });
+    h.send({ id: 1, cmd: "transcribe" });
+    expect(await h.answer(1)).toMatchObject({ error: "model-missing" });
+    h.send({ id: 2, cmd: "detect" });
+    expect(await h.answer(2)).toMatchObject({ error: "model-missing" });
+
+    h.send({ id: 3, cmd: "verify" });
+    expect(await h.answer(3)).toMatchObject({ ok: true });
+    h.send({ id: 4, cmd: "transcribe" });
+    expect(await h.answer(4)).toMatchObject({ error: "model-missing" });
+
+    h.send({ id: 5, cmd: "load" });
+    expect(await h.answer(5)).toMatchObject({ ok: true });
+    h.send({ id: 6, cmd: "transcribe" });
+    expect(await h.answer(6)).toMatchObject({ ok: true, text: "heard" });
+    h.send({ id: 7, cmd: "detect" });
+    expect(await h.answer(7)).toMatchObject({ ok: true });
+
+    // A load frees the model that was loaded before it starts, and loads again only when it answers ok.
+    h.ctl({ loadError: "model-mismatch" });
+    h.send({ id: 8, cmd: "load" });
+    expect(await h.answer(8)).toMatchObject({ error: "model-mismatch" });
+    h.ctl({ text: "heard" });
+    h.send({ id: 9, cmd: "transcribe" });
+    expect(await h.answer(9)).toMatchObject({ error: "model-missing" });
+  });
+
+  test("one request runs at a time, four wait behind it, the next is refused with busy, and cancel never waits", async () => {
+    const h = helper!;
+    h.send({ id: 1, cmd: "load" });
+    await h.answer(1);
+    h.ctl({ hold: true, text: "later" });
+    // 10 runs (held), 11..14 wait, 15 is the fifth waiter.
+    for (const id of [10, 11, 12, 13, 14, 15]) h.send({ id, cmd: "transcribe" });
+    expect(await h.answer(15)).toMatchObject({ error: "busy" });
+    expect(h.answers.filter((a) => a.error === "busy")).toHaveLength(1);
+    // Nothing else was answered: the first is held and the others wait behind it, not beside it.
+    expect(h.answers.map((a) => a.id)).toEqual([1, 15]);
+
+    // A cancel gets its answer at once, and the waiting request it names answers `cancelled` without ever running.
+    h.send({ id: 20, cmd: "cancel", target: 12 });
+    expect(await h.answer(20)).toMatchObject({ ok: true, found: true });
+    expect(await h.answer(12)).toMatchObject({ error: "cancelled" });
+    h.send({ id: 21, cmd: "cancel", target: 99 });
+    expect(await h.answer(21)).toMatchObject({ ok: true, found: false });
+    // The room it freed is a place in the queue again.
+    h.send({ id: 16, cmd: "transcribe" });
+
+    h.ctl({ text: "later" });
+    for (const id of [10, 11, 13, 14, 16]) expect(await h.answer(id), `request ${id}`).toMatchObject({ ok: true, text: "later" });
+    expect(h.answers.filter((a) => a.ok === true && a.text !== undefined).map((a) => a.id)).toEqual([10, 11, 13, 14, 16]);
+  });
+
+  test("an `internal` answer to a transcribe or a detect is followed by the process exiting; any other error code leaves it running", async () => {
+    const h = helper!;
+    h.send({ id: 1, cmd: "load" });
+    await h.answer(1);
+
+    h.ctl({ error: "model-mismatch" });
+    h.send({ id: 2, cmd: "transcribe" });
+    expect(await h.answer(2)).toMatchObject({ error: "model-mismatch" });
+    h.ctl({ text: "still here" });
+    h.send({ id: 3, cmd: "transcribe" });
+    expect(await h.answer(3)).toMatchObject({ ok: true, text: "still here" });
+
+    h.ctl({ error: "internal" });
+    h.send({ id: 4, cmd: "transcribe" });
+    expect(await h.answer(4)).toMatchObject({ error: "internal" });
+    expect(await h.exited).toBe(1);
+  });
+
+  test("an `internal` answer to a detect ends the process too, and a request queued behind it is never answered", async () => {
+    const h = helper!;
+    h.send({ id: 1, cmd: "load" });
+    await h.answer(1);
+    h.ctl({ detectError: "internal", internalExitMs: 200 });
+    h.send({ id: 2, cmd: "detect" });
+    h.send({ id: 3, cmd: "transcribe" });
+    expect(await h.answer(2)).toMatchObject({ error: "internal" });
+    expect(await h.exited).toBe(1);
+    expect(h.answers.some((a) => a.id === 3)).toBe(false);
+  });
+});
+
+// ---- Words that land while a form submits (R-M2, R2-M1, R4-M1, R4-S1) -------------------------------------
+//
+// Real dialogs in the real webview: a transcript that arrives during or after a request must never be typed into text that was
+// already sent, into a message box nobody can see, or into a page that is leaving. It ends in the box when the send failed (the
+// text is still there) and behind Copy when the box is gone. The unit models are in `src/mainview/lib/dictation/submit-scope.test.tsx`;
+// only a real browser shows the commit order and the exit animations.
+
+test.describe("words that land while a form submits", () => {
+  test.beforeEach(({ backend }) => {
+    plantModel(backend, "turbo");
+  });
+
+  /** Hold matching writes until `release()`; `seen` counts them. `fail` answers 500. */
+  async function gate(page: Page, re: RegExp, fail = false) {
+    let release!: () => void;
+    const open = new Promise<void>((r) => {
+      release = r;
+    });
+    const g = { seen: 0, release };
+    await page.route(re, async (route) => {
+      if (!["POST", "PUT", "PATCH"].includes(route.request().method())) return route.continue();
+      g.seen += 1;
+      await open;
+      if (fail) {
+        return route.fulfill({ status: 500, headers: { "access-control-allow-origin": "*" }, contentType: "application/json", body: JSON.stringify({ error: "planted" }) });
+      }
+      return route.continue();
+    });
+    return g;
+  }
+
+  const transcribeAnswered = (page: Page) => page.waitForResponse((r) => r.url().endsWith("/dictation/transcribe") && r.request().method() === "POST");
+
+  /** Record, stop, then press the submit while the transcription is in flight. */
+  async function dictateThenPress(page: Page, field: Locator, press: () => Promise<void>): Promise<void> {
+    await startTap(field);
+    await page.waitForTimeout(700);
+    await stopTap(field);
+    await press();
+  }
+
+  async function openPrompts(page: Page): Promise<Locator> {
+    const dialog = await openSettingsGeneral(page);
+    await dialog.getByRole("button", { name: /Saved prompts/i }).first().click();
+    await dialog.getByRole("button", { name: "Add prompt" }).click();
+    return dialog;
+  }
+
+  for (const fail of [false, true]) {
+    test(`R2-M1: a form that closes after its save (saved prompts), the save ${fail ? "fails" : "succeeds"}`, async ({ page, request, backend }) => {
+      setHelper(backend, { text: "late words", ms: 500 });
+      await openApp(page, backend);
+      const dialog = await openPrompts(page);
+      const name = `p-${randomUUID()}`;
+      await dialog.getByPlaceholder("Bug repro checklist").fill(name);
+      const field = dialog.locator("textarea").last();
+      await field.fill("typed content");
+      const g = await gate(page, /\/saved-prompts$/, fail);
+      const answered = transcribeAnswered(page);
+      await dictateThenPress(page, field, () => dialog.getByRole("button", { name: "Save", exact: true }).click());
+      await expect.poll(() => g.seen).toBe(1);
+      await answered;
+      await page.waitForTimeout(600);
+      expect(await field.inputValue()).toBe("typed content"); // held while the request runs
+      g.release();
+      if (fail) {
+        await expect(field).toHaveValue("typed content late words", { timeout: 5000 });
+      } else {
+        await expect(page.getByTestId("dictation-notice")).toContainText(/Copy/, { timeout: 5000 });
+        await expect(dialog.getByPlaceholder("Bug repro checklist")).toHaveCount(0);
+        const rows = (await (await request.get(`${backend.apiBase}/saved-prompts`, { headers: auth(backend) })).json()) as { name: string; content: string }[];
+        expect(rows.filter((r) => r.name === name).map((r) => r.content)).toEqual(["typed content"]);
+      }
+      await expectMicReleased(page);
+    });
+  }
+
+  /** A task with one changed line, opened in the diff dialog with that line selected and "typed message" in the compose box. */
+  async function openDiffCompose(page: Page, request: APIRequestContext, backend: E2EBackend) {
+    const dir = mkdtempSync(path.join(tmpdir(), "agetor-diff-dictation-"));
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "e@example.com");
+    git("config", "user.name", "e");
+    git("config", "commit.gpgsign", "false");
+    writeFileSync(path.join(dir, "a.txt"), "one\ntwo\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    writeFileSync(path.join(dir, "a.txt"), "one\nTWO\n");
+    const title = `diff ${randomUUID()}`;
+    const id = await createTaskIn(request, backend, title, dir);
+    await openApp(page, backend);
+    await taskCard(page, title).getByTestId("task-card-more").click();
+    await page.getByTestId("task-context-menu").getByRole("menuitem", { name: "View changes" }).click();
+    const dialog = page.getByRole("dialog");
+    const row = dialog.locator("[data-diff-index]").filter({ hasText: "+TWO" });
+    // The file opens by itself once the diff has loaded; open it only if it did not (a click on an open file would close it).
+    await dialog.getByText("a.txt", { exact: true }).waitFor();
+    if (!(await row.waitFor({ timeout: 3000 }).then(() => true, () => false))) await dialog.getByText("a.txt", { exact: true }).click();
+    await row.click();
+    const field = dialog.getByPlaceholder(/Add a message about the selected lines/);
+    await field.fill("typed message");
+    await expect(field).toHaveValue("typed message");
+    return { dialog, row, field, id, dir };
+  }
+
+  async function createTaskIn(request: APIRequestContext, backend: E2EBackend, title: string, workdir: string): Promise<string> {
+    const res = await request.post(`${backend.apiBase}/tasks`, { headers: auth(backend), data: { title, prompt: title, isolation: "none", workdir } });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    return ((await res.json()) as { id: string }).id;
+  }
+
+  // R4-M1: Save and Send end by removing the compose box; a sink that outlived it took the words into a draft nobody could see.
+  // Words held while the save runs end behind Copy; a transcription that is still running once the box is gone is cancelled with
+  // the "closed" notice. Either way nothing is placed, and the next selection opens an empty box.
+  for (const when of ["after the save finished", "while the save runs"] as const) {
+    test(`R4-M1: the diff dialog's compose box, the words arrive ${when}: a notice, no hidden draft, nothing prefilled on the next selection`, async ({ page, request, backend }) => {
+      setHelper(backend, { text: "late words", ms: when === "after the save finished" ? 2500 : 300 });
+      const { dialog, row, field, id } = await openDiffCompose(page, request, backend);
+      try {
+        const g = await gate(page, /\/backlog$/);
+        if (when === "after the save finished") g.release();
+        await dictateThenPress(page, field, () => dialog.getByRole("button", { name: "Save for later" }).click());
+        await expect.poll(() => g.seen).toBe(1);
+        if (when === "after the save finished") {
+          await expect(field).toHaveCount(0);
+          await expect(notice(page, "closed")).toBeVisible({ timeout: 5000 });
+        } else {
+          await transcribeAnswered(page).catch(() => undefined);
+          await page.waitForTimeout(500);
+          g.release();
+          await expect(field).toHaveCount(0); // the save removed the box
+          await expect(notice(page, "closed before the text arrived").getByRole("button", { name: "Copy" })).toBeVisible({ timeout: 5000 });
+        }
+        // Selecting a line again opens an EMPTY box: the words are not waiting in a draft for it.
+        await row.click();
+        await expect(field).toHaveValue("");
+        await expectMicReleased(page);
+      } finally {
+        await request.delete(`${backend.apiBase}/tasks/${id}`, { headers: auth(backend) });
+      }
+    });
+  }
+
+  test("R4-M1: the user clears the last selected line while the words are on their way: a notice, not a draft nobody sees", async ({ page, request, backend }) => {
+    setHelper(backend, { text: "late words", ms: 1500 });
+    const { row, field, id } = await openDiffCompose(page, request, backend);
+    try {
+      await startTap(field);
+      await page.waitForTimeout(700);
+      await stopTap(field);
+      await row.click(); // deselect: the compose box goes
+      await expect(field).toHaveCount(0);
+      await expect(notice(page, "closed")).toBeVisible({ timeout: 5000 });
+      await row.click();
+      // The user's own draft outlives a deselect (it is cleared only by Send, Save and closing); the dictated words are not in it.
+      await expect(field).toHaveValue("typed message");
+      await expectMicReleased(page);
+    } finally {
+      await request.delete(`${backend.apiBase}/tasks/${id}`, { headers: auth(backend) });
+    }
+  });
+
+  // R4-S1: a successful Save navigates away; the editor's page plays a 0.18 s exit fade with every field still mounted.
+  test("R4-S1: the pipeline editor, the words arrive during a successful Save: the description is saved as typed and the words are offered behind Copy", async ({ page, request, backend }) => {
+    setHelper(backend, { text: "late words", ms: 300 });
+    const name = `pipe ${randomUUID()}`;
+    const sid = randomUUID();
+    const res = await request.post(`${backend.apiBase}/pipelines`, {
+      headers: auth(backend),
+      data: {
+        name,
+        description: "",
+        graph: { steps: [{ id: sid, name: "A", instructions: "do it", agentProfileId: null, subagents: { profileIds: [], cap: null }, transition: "choose", join: "any", position: { x: 0, y: 0 } }], edges: [], startStepId: sid },
+        maxSteps: 5,
+      },
+    });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    const pid = ((await res.json()) as { id: string }).id;
+    try {
+      await openApp(page, backend);
+      await page.getByTestId("pipelines-button").click();
+      await page.getByTestId("pipelines-row").filter({ hasText: name }).getByTestId("pipelines-edit").click();
+      const field = page.getByTestId("pipeline-description");
+      await field.fill("typed");
+      await expect(field).toHaveValue("typed");
+      const g = await gate(page, /\/pipelines\/[0-9a-f-]+$/);
+      const answered = transcribeAnswered(page);
+      await dictateThenPress(page, field, () => page.getByTestId("pipeline-save").click());
+      await expect.poll(() => g.seen).toBe(1);
+      await answered;
+      await page.waitForTimeout(500);
+      g.release();
+      await expect(page.getByTestId("pipelines-back")).toBeVisible();
+      await expect(page.getByTestId("dictation-notice")).toContainText(/Copy/, { timeout: 5000 });
+      const saved = (await (await request.get(`${backend.apiBase}/pipelines`, { headers: auth(backend) })).json()) as { id: string; description: string }[];
+      expect(saved.find((p) => p.id === pid)?.description).toBe("typed");
+      await expectMicReleased(page);
+    } finally {
+      await request.delete(`${backend.apiBase}/pipelines/${pid}`, { headers: auth(backend) });
+    }
+  });
+
+  test("R2-M1: a form that clears after its request (a GitHub comment, the box disabled while it posts): the words end in the emptied box", async ({ page, backend }) => {
+    setHelper(backend, { text: "late words", ms: 500 });
+    const dir = mkdtempSync(path.join(tmpdir(), "agetor-gh-dictation-"));
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "e@example.com");
+    git("config", "user.name", "e");
+    git("config", "commit.gpgsign", "false");
+    git("remote", "add", "origin", "https://github.com/e2e-org/e2e-repo.git");
+    writeFileSync(path.join(dir, "README.md"), "x\n");
+    git("add", ".");
+    git("commit", "-qm", "x");
+    const R = "/repos/e2e-org/e2e-repo";
+    const user = { login: "e2e-user", avatar_url: null, html_url: null };
+    const issue = { number: 7, title: "An issue", state: "open", html_url: "https://github.com/e2e-org/e2e-repo/issues/7", user, assignees: [], milestone: null, body: "b", labels: [], comments: 0, created_at: "2026-08-10T09:00:00Z", updated_at: "2026-08-10T09:00:00Z", closed_at: null, locked: false, draft: false };
+    const posted: unknown[] = [];
+    const stub: GitHubStub = await startGitHubStub(backend.githubStubPort, [
+      { method: "GET", path: `${R}/issues`, body: [issue] },
+      { method: "GET", path: `${R}/issues/7`, body: issue },
+      { method: "GET", path: `${R}/issues/7/comments`, body: [] },
+      {
+        method: "POST",
+        path: `${R}/issues/7/comments`,
+        body: (r: { body: unknown }) => {
+          posted.push((r.body as { body: string }).body);
+          return { status: 201, body: { id: 900 + posted.length, body: (r.body as { body: string }).body, html_url: "x", user, created_at: "2026-08-10T09:00:00Z", updated_at: "2026-08-10T09:00:00Z" } };
+        },
+      },
+      { method: "GET", path: "/user", body: { login: "e2e-user", id: 1 } },
+      { method: "GET", path: R, body: { permissions: { push: true, admin: true, maintain: true }, default_branch: "main" } },
+      { method: "POST", path: "/graphql", body: { data: { repository: { issue: { isPinned: false } } } } },
+      { method: "GET", path: /.*/, body: [] },
+    ]);
+    try {
+      const reg = await fetch(`${backend.apiBase}/projects`, { method: "POST", headers: { ...auth(backend), "content-type": "application/json" }, body: JSON.stringify({ path: dir }) });
+      expect(reg.ok).toBeTruthy();
+      const project = (await reg.json()) as { path?: string };
+      await openApp(page, backend);
+      await page.getByRole("button", { name: "Git", exact: true }).click();
+      const dialog = page.getByRole("dialog");
+      const sel = dialog.getByRole("combobox", { name: "Project" });
+      await expect(sel).toBeVisible();
+      await sel.selectOption({ value: project.path ?? dir });
+      await dialog.getByRole("button", { name: "Issues", exact: true }).click();
+      await dialog.getByRole("button", { name: "#7 An issue" }).click();
+      const field = dialog.getByPlaceholder("Add a comment...");
+      await expect(field).toBeVisible({ timeout: CONVERGE });
+      await field.fill("first comment");
+      await expect(field).toHaveValue("first comment");
+      const g = await gate(page, /\/github\/.*comments?/);
+      const answered = transcribeAnswered(page);
+      await dictateThenPress(page, field, () => dialog.getByRole("button", { name: "Comment", exact: true }).click());
+      await expect.poll(() => g.seen).toBe(1);
+      await answered;
+      await page.waitForTimeout(600);
+      g.release();
+      await expect.poll(() => posted.length, { timeout: 8000 }).toBe(1);
+      await expect(field).toHaveValue("late words", { timeout: 5000 });
+      expect(posted).toEqual(["first comment"]);
+      await expectMicReleased(page);
+    } finally {
+      await stub.close();
+    }
+  });
+});
+
+// ---- Review 5: Escape belongs to the topmost layer (R5-M1), and a Cmd+D hold ends cleanly (R5-M2) -----------------
+
+/** The layers Escape can be meant for: anything that carries the popover marker except the recording pill itself. */
+const OTHER_POPOVERS = "[data-popover-open]:not([data-dictation-pill])";
+
+/** Escape was yielded: the recording is still running, nothing went to the helper, and the pill is still the pill (marker back on). */
+async function expectStillRecording(page: Page, field: Locator, backend: E2EBackend): Promise<void> {
+  await expect(pillOf(field)).toHaveAttribute("data-phase", "recording");
+  await expect(pillOf(field)).toHaveAttribute("data-popover-open", "");
+  expect(await liveTracks(page)).toBe(1);
+  expect(transcribeRequests(backend)).toHaveLength(0);
+}
+
+test.describe("R5-M1 an Escape meant for a layer above the dictated field does not throw the recording away", () => {
+  test.beforeEach(({ backend }) => {
+    plantModel(backend, "turbo");
+  });
+
+  test("Settings opened over a recording: Escape closes Settings and the recording goes on; the next Escape cancels it", async ({ page, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    await openApp(page, backend);
+    const field = promptField(page);
+    await field.fill("untouched");
+    await field.focus();
+    await startTap(field);
+
+    const dialog = await openSettingsGeneral(page);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expectStillRecording(page, field, backend);
+    expect(transcribeRequests(backend)).toHaveLength(0);
+
+    // The pill kept its marker, so the next Escape is dictation's again: it cancels (positive control).
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+    await expect(field).toHaveValue("untouched");
+    expect(transcribeRequests(backend)).toHaveLength(0);
+  });
+
+  test("the run panel opened over New Task: Escape closes the panel and the recording goes on", async ({ page, request, backend }) => {
+    const title = `dictation-escape-panel-${randomUUID().slice(0, 8)}`;
+    await createTask(request, backend, title);
+    setHelper(backend, { text: "spoken under the panel" });
+    await openApp(page, backend);
+    const field = promptField(page);
+    await field.focus();
+    await startTap(field);
+
+    await openTask(page, title);
+    await page.keyboard.press("Escape");
+    await expect(runPanel(page)).toHaveClass(/translate-x-full/);
+    await expectStillRecording(page, field, backend);
+
+    // The panel is gone; the pill's marker is back, so the next Escape cancels the recording.
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+  });
+
+  test("an open picker in the same form: Escape closes the picker and the recording goes on", async ({ page, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    await openApp(page, backend);
+    const panel = newTaskPanel(page);
+    const field = promptField(page);
+    await field.focus();
+    await startTap(field);
+
+    await expandLaunch(panel);
+    const trigger = harnessPicker(panel);
+    await expect(trigger).toBeVisible({ timeout: CONVERGE });
+    await trigger.click();
+    const popover = page.getByTestId("launch-harness-picker-popover");
+    await expect(popover).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(popover).toHaveCount(0);
+    await expectStillRecording(page, field, backend);
+
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+  });
+
+  test("the `/` popover in the same box (a task's send box): Escape closes the popover and the recording goes on", async ({ page, request, backend }) => {
+    const title = `dictation-escape-slash-${randomUUID().slice(0, 8)}`;
+    await createTask(request, backend, title);
+    setHelper(backend, { text: "should never appear" });
+    await openApp(page, backend);
+    await openTask(page, title);
+    const field = sendField(page);
+    await field.focus();
+    await startTap(field);
+
+    // `/init` is a built-in command of the default harness, so the menu opens whatever the machine has installed.
+    await page.keyboard.type("/ini");
+    const slash = runPanel(page).getByTestId("slash-autocomplete");
+    await expect(slash).toBeVisible({ timeout: CONVERGE });
+    // The popover (and whatever else of the composer carries the marker) is a layer above the field.
+    expect(await page.locator(OTHER_POPOVERS).count()).toBeGreaterThan(0);
+    await page.keyboard.press("Escape");
+    await expect(slash).toHaveCount(0);
+    await expect(page.locator(OTHER_POPOVERS)).toHaveCount(0);
+    // The panel is still open (Escape closed only the popover) and the recording goes on.
+    await expect(runPanel(page)).toHaveClass(/translate-x-0/);
+    await expectStillRecording(page, field, backend);
+
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expect(runPanel(page)).toHaveClass(/translate-x-0/);
+    await expectMicReleased(page);
+  });
+
+  test("focus in a terminal (an xterm stand-in): the terminal gets Escape, the recording goes on", async ({ page, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    await openApp(page, backend);
+    const field = promptField(page);
+    await field.focus();
+    await startTap(field);
+
+    // A terminal tab needs tmux; this is the DOM xterm gives it: a `.xterm` root around a hidden helper textarea that holds focus.
+    await page.evaluate(() => {
+      const root = document.createElement("div");
+      root.className = "xterm";
+      root.setAttribute("data-testid", "xterm-stand-in");
+      const input = document.createElement("textarea");
+      input.className = "xterm-helper-textarea";
+      input.setAttribute("data-testid", "xterm-stand-in-input");
+      (window as unknown as { __xtermEscapes: boolean[] }).__xtermEscapes = [];
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") (window as unknown as { __xtermEscapes: boolean[] }).__xtermEscapes.push(e.defaultPrevented);
+      });
+      root.appendChild(input);
+      document.body.appendChild(root);
+      input.focus();
+    });
+    await expect(page.getByTestId("xterm-stand-in-input")).toBeFocused();
+    await page.keyboard.press("Escape");
+    // The terminal's own input saw it, untouched by dictation (not default-prevented).
+    await expect.poll(() => page.evaluate(() => (window as unknown as { __xtermEscapes: boolean[] }).__xtermEscapes)).toEqual([false]);
+    await expectStillRecording(page, field, backend);
+
+    // Focus back in the field: the same key cancels again.
+    await page.evaluate(() => document.querySelector('[data-testid="xterm-stand-in"]')?.remove());
+    await field.focus();
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+  });
+
+  test("nothing above, and a dialog that holds the field, still cancel (the unchanged rows)", async ({ page, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    await openApp(page, backend);
+    const field = promptField(page);
+    await field.focus();
+    await startTap(field);
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+
+    const dialog = await openSettingsGeneral(page);
+    await dialog.getByRole("button", { name: "Saved Prompts", exact: true }).click();
+    await dialog.getByRole("button", { name: "Add prompt" }).click();
+    const content = dialog.locator("textarea[data-dictation-kind]");
+    await content.focus();
+    await startTap(content);
+    await page.keyboard.press("Escape");
+    await expect(pillOf(content)).toHaveCount(0);
+    await expect(dialog).toBeVisible();
+    await expectMicReleased(page);
+  });
+});
+
+test.describe("R6-M1 an Escape meant for a search box or a full page does not throw the recording away", () => {
+  test.beforeEach(({ backend }) => {
+    plantModel(backend, "turbo");
+  });
+
+  /** Makes a pipeline with one step through the API, BEFORE the app opens (the app reads the list at boot). Returns its name and id; the caller deletes it. */
+  async function makePipeline(request: APIRequestContext, backend: E2EBackend): Promise<{ name: string; pid: string }> {
+    const name = `pipe ${randomUUID()}`;
+    const sid = randomUUID();
+    const res = await request.post(`${backend.apiBase}/pipelines`, {
+      headers: auth(backend),
+      data: {
+        name,
+        description: "",
+        graph: { steps: [{ id: sid, name: "A", instructions: "do it", agentProfileId: null, subagents: { profileIds: [], cap: null }, transition: "choose", join: "any", position: { x: 0, y: 0 } }], edges: [], startStepId: sid },
+        maxSteps: 5,
+      },
+    });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    return { name, pid: ((await res.json()) as { id: string }).id };
+  }
+
+  async function openEditor(page: Page, name: string): Promise<void> {
+    await page.getByTestId("pipelines-button").click();
+    await page.getByTestId("pipelines-row").filter({ hasText: name }).getByTestId("pipelines-edit").click();
+    await expect(page.getByTestId("pipeline-editor")).toBeVisible();
+  }
+
+  test("row a: the message search is open and the send box records: Escape closes the search, the recording goes on", async ({ page, request, backend }) => {
+    const title = `dictation-escape-search-${randomUUID().slice(0, 8)}`;
+    await createTask(request, backend, title);
+    setHelper(backend, { text: "should never appear" });
+    await openApp(page, backend);
+    await openTask(page, title);
+    const field = sendField(page);
+    await field.focus();
+    await startTap(field);
+
+    await runPanel(page).getByRole("button", { name: "Search messages" }).click();
+    const bar = runPanel(page).locator("[data-search-open]");
+    await expect(bar).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(bar).toHaveCount(0);
+    await expectStillRecording(page, field, backend);
+
+    // Nothing above the field now: the next Escape cancels the recording (positive control), and the panel stays open.
+    await field.focus();
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expect(runPanel(page)).toHaveClass(/translate-x-0/);
+    await expectMicReleased(page);
+  });
+
+  test("a recording in the message search box itself still cancels, and leaves the search open", async ({ page, request, backend }) => {
+    const title = `dictation-escape-searchbox-${randomUUID().slice(0, 8)}`;
+    await createTask(request, backend, title);
+    setHelper(backend, { text: "should never appear" });
+    await openApp(page, backend);
+    await openTask(page, title);
+    await runPanel(page).getByRole("button", { name: "Search messages" }).click();
+    const input = runPanel(page).getByRole("textbox", { name: "Search messages" });
+    await expect(input).toBeVisible();
+    await input.focus();
+    await startTap(input);
+    await page.keyboard.press("Escape");
+    await expect(pillOf(input)).toHaveCount(0);
+    await expect(runPanel(page).locator("[data-search-open]")).toBeVisible();
+    await expectMicReleased(page);
+  });
+
+  test("row b: the board search box has focus while New Task records: Escape leaves the box, the recording goes on", async ({ page, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    await openApp(page, backend);
+    const field = promptField(page);
+    await field.focus();
+    await startTap(field);
+
+    const search = page.getByLabel("Search tasks");
+    await search.focus();
+    await expect(search).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(search).not.toBeFocused();
+    await expectStillRecording(page, field, backend);
+
+    // Focus is on the page now and nothing else owns the key: the next Escape cancels the recording (positive control).
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+  });
+
+  test("row c: the Pipelines page is up, focus is not in a text field: Escape goes back to the board, the recording goes on", async ({ page, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    await openApp(page, backend);
+    await page.getByTestId("pipelines-button").click();
+    await expect(page.getByTestId("pipelines-back")).toBeVisible();
+    const field = promptField(page);
+    await field.focus();
+    await startTap(field);
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("pipelines-back")).toHaveCount(0);
+    await expectStillRecording(page, field, backend);
+
+    await page.waitForTimeout(400); // the page's exit fade: nothing listens for its Escape while it leaves
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+  });
+
+  test("the same page with focus in the recording field itself: Escape cancels the recording and the page stays", async ({ page, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    await openApp(page, backend);
+    await page.getByTestId("pipelines-button").click();
+    await expect(page.getByTestId("pipelines-back")).toBeVisible();
+    const field = promptField(page);
+    await field.focus();
+    await startTap(field);
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expect(page.getByTestId("pipelines-back")).toBeVisible();
+    await expectMicReleased(page);
+  });
+
+  test("row d: the pipeline editor has a step selected while New Task records: Escape deselects the step, the recording goes on", async ({ page, request, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    const { name, pid } = await makePipeline(request, backend);
+    await openApp(page, backend);
+    await openEditor(page, name);
+    try {
+      const editor = page.getByTestId("pipeline-editor");
+      await editor.locator('[data-testid="pipeline-step-node"]').first().click();
+      const panel = editor.getByTestId("pipeline-step-panel");
+      await expect(panel).toHaveCount(1);
+      const field = promptField(page);
+      await field.focus();
+      await startTap(field);
+
+      await page.keyboard.press("Escape");
+      await expect(panel).toHaveCount(0);
+      await expectStillRecording(page, field, backend);
+
+      // Nothing selected, nothing above: the next Escape cancels (positive control).
+      await page.keyboard.press("Escape");
+      await expect(pillOf(field)).toHaveCount(0);
+      await expectMicReleased(page);
+    } finally {
+      await request.delete(`${backend.apiBase}/pipelines/${pid}`, { headers: auth(backend) });
+    }
+  });
+
+  test("a recording inside the editor keeps its Escape while a step is selected, and the step stays selected", async ({ page, request, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    const { name, pid } = await makePipeline(request, backend);
+    await openApp(page, backend);
+    await openEditor(page, name);
+    try {
+      const editor = page.getByTestId("pipeline-editor");
+      await editor.locator('[data-testid="pipeline-step-node"]').first().click();
+      const panel = editor.getByTestId("pipeline-step-panel");
+      await expect(panel).toHaveCount(1);
+      const field = page.getByTestId("pipeline-description");
+      await field.focus();
+      await startTap(field);
+      await page.keyboard.press("Escape");
+      await expect(pillOf(field)).toHaveCount(0);
+      await expect(panel).toHaveCount(1);
+      await expectMicReleased(page);
+    } finally {
+      await request.delete(`${backend.apiBase}/pipelines/${pid}`, { headers: auth(backend) });
+    }
+  });
+
+  test("a box with no Escape of its own (the Title box) beside the prompt: Escape cancels the recording", async ({ page, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    await openApp(page, backend);
+    const field = promptField(page);
+    await field.focus();
+    await startTap(field);
+    await titleField(page).focus();
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expectMicReleased(page);
+  });
+});
+
+// ---- Review 7: an Escape owner counts only in the field's own layer (R7-M1) --------------------------------------
+
+test.describe("R7-M1 an Escape owner underneath the field's dialog or panel does not take the recording's Escape", () => {
+  test.beforeEach(({ backend }) => {
+    plantModel(backend, "turbo");
+  });
+
+  async function makePipelineWithStep(request: APIRequestContext, backend: E2EBackend): Promise<{ name: string; pid: string }> {
+    const name = `pipe ${randomUUID()}`;
+    const sid = randomUUID();
+    const res = await request.post(`${backend.apiBase}/pipelines`, {
+      headers: auth(backend),
+      data: {
+        name,
+        description: "",
+        graph: { steps: [{ id: sid, name: "A", instructions: "do it", agentProfileId: null, subagents: { profileIds: [], cap: null }, transition: "choose", join: "any", position: { x: 0, y: 0 } }], edges: [], startStepId: sid },
+        maxSteps: 5,
+      },
+    });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    return { name, pid: ((await res.json()) as { id: string }).id };
+  }
+
+  test("row 1: the diff dialog's comment box records while the message search is open under it: Escape cancels the recording, the dialog and the typed comment stay", async ({ page, request, backend }) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "agetor-diff-escape-"));
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "e@example.com");
+    git("config", "user.name", "e");
+    git("config", "commit.gpgsign", "false");
+    writeFileSync(path.join(dir, "a.txt"), "one\ntwo\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    writeFileSync(path.join(dir, "a.txt"), "one\nTWO\n");
+    const title = `escape-diff-${randomUUID().slice(0, 8)}`;
+    const res = await request.post(`${backend.apiBase}/tasks`, { headers: auth(backend), data: { title, prompt: title, isolation: "none", workdir: dir } });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    const id = ((await res.json()) as { id: string }).id;
+    createdTasks.push(id);
+    setHelper(backend, { text: "should never appear" });
+    try {
+      await openApp(page, backend);
+      await openTask(page, title);
+      await runPanel(page).getByRole("button", { name: "Search messages" }).click();
+      await expect(runPanel(page).locator("[data-search-open]")).toBeVisible();
+      await runPanel(page).getByRole("button", { name: "View diff" }).click();
+      const dialog = page.getByRole("dialog");
+      const row = dialog.locator("[data-diff-index]").filter({ hasText: "+TWO" });
+      await dialog.getByText("a.txt", { exact: true }).waitFor();
+      if (!(await row.waitFor({ timeout: 3000 }).then(() => true, () => false))) await dialog.getByText("a.txt", { exact: true }).click();
+      await row.click();
+      const field = dialog.getByPlaceholder(/Add a message about the selected lines/);
+      await field.fill("typed message");
+      await field.focus();
+      await startTap(field);
+      await expect(pillOf(field)).toHaveAttribute("data-phase", "recording");
+
+      await page.keyboard.press("Escape");
+      await expect(pillOf(field)).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      await expect(field).toHaveValue("typed message");
+      await expectMicReleased(page);
+      expect(transcribeRequests(backend)).toHaveLength(0);
+
+      // Nothing recording: the next Escape is the dialog's again (positive control).
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+    } finally {
+      await request.delete(`${backend.apiBase}/tasks/${id}`, { headers: auth(backend) });
+    }
+  });
+
+  test("row 2: a Settings field records while the pipeline editor has a step selected under it: Escape cancels the recording and Settings stays open", async ({ page, request, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    const { name, pid } = await makePipelineWithStep(request, backend);
+    await openApp(page, backend);
+    try {
+      await page.getByTestId("pipelines-button").click();
+      await page.getByTestId("pipelines-row").filter({ hasText: name }).getByTestId("pipelines-edit").click();
+      const editor = page.getByTestId("pipeline-editor");
+      await expect(editor).toBeVisible();
+      await editor.locator('[data-testid="pipeline-step-node"]').first().click();
+      await expect(editor.getByTestId("pipeline-step-panel")).toHaveCount(1);
+      await expect(page.locator("[data-escape-region]")).toHaveCount(1);
+
+      const dialog = await openSettingsGeneral(page);
+      await dialog.getByRole("button", { name: "Saved Prompts", exact: true }).click();
+      await dialog.getByRole("button", { name: "Add prompt" }).click();
+      const content = dialog.locator("textarea[data-dictation-kind]");
+      await content.fill("typed prompt");
+      await content.focus();
+      await startTap(content);
+      await expect(pillOf(content)).toHaveAttribute("data-phase", "recording");
+
+      await page.keyboard.press("Escape");
+      await expect(pillOf(content)).toHaveCount(0);
+      await expect(dialog).toBeVisible();
+      await expect(page.getByText("Discard unsaved changes?")).toHaveCount(0);
+      await expect(content).toHaveValue("typed prompt");
+      await expectMicReleased(page);
+    } finally {
+      await request.delete(`${backend.apiBase}/pipelines/${pid}`, { headers: auth(backend) });
+    }
+  });
+
+  test("row 3: a step's send box in the run panel (mic clicked directly) over the pipeline run view: Escape cancels the recording, the panel stays and keeps its draft", async ({ page, backend }) => {
+    setHelper(backend, { text: "should never appear" });
+    const profileId = await createProfileRest(backend, `escape-${randomUUID().slice(0, 6)}`);
+    const A = makeStep({ id: randomUUID(), name: "A", agentProfileId: profileId, instructions: `Do A. ${FAKE_CLAUDE_HANDOFF_PROMPT_MARKER}:done` });
+    const pipelineId = await createPipelineRest(backend, `escape-pipeline-${randomUUID().slice(0, 6)}`, [A], []);
+    const task = await createPipelineTaskRest(backend, `Escape run ${randomUUID().slice(0, 6)}`, pipelineId, "the goal");
+    createdTasks.push(task.id);
+    await openApp(page, backend);
+    await startTaskRest(backend, task.id);
+    await page.locator(`[data-task-id="${task.id}"]`).first().click();
+    await expect(page.getByTestId("pipeline-run-view")).toBeVisible();
+    // The run view is up and carries its Escape marker (R7-N1): the page's own Escape goes back to the board.
+    await expect(page.locator('[data-testid="pipeline-run-view"]').locator("xpath=ancestor::*[@data-escape-page]")).toHaveCount(1);
+
+    const node = page.locator(`[data-testid="pipeline-step-node"][data-step-id="${A.id}"]`);
+    await expect(async () => {
+      await node.click();
+      await expect(runPanel(page).getByTestId("send-textarea")).toBeVisible({ timeout: 1500 });
+    }).toPass({ timeout: CONVERGE });
+    await expect(runPanel(page)).toHaveClass(/translate-x-0/);
+    const field = sendField(page);
+    await field.fill("a draft");
+    // The mic is clicked directly and the box then gives up the focus (the user clicked into the panel's transcript).
+    await micOf(field).click();
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording");
+    await field.evaluate((el) => (el as HTMLElement).blur());
+    await expect(field).not.toBeFocused();
+
+    await page.keyboard.press("Escape");
+    await expect(pillOf(field)).toHaveCount(0);
+    await expect(runPanel(page)).toHaveClass(/translate-x-0/);
+    await expect(page.getByTestId("pipeline-run-view")).toBeVisible();
+    await expect(field).toHaveValue("a draft");
+    await expectMicReleased(page);
+    expect(transcribeRequests(backend)).toHaveLength(0);
+  });
+});
+
+// ---- Review 7: the Enter that confirms an input-method word is not a send (R7-S4) --------------------------------
+
+test.describe("R7-S4 the Enter that confirms an input-method word does not send the words it releases", () => {
+  test.beforeEach(({ backend }) => {
+    plantModel(backend, "turbo");
+  });
+
+  /** Requests that send, save or start something from the send box. */
+  const sendingPosts = (reqs: string[]): string[] => reqs.filter((u) => /\/(backlog|start|input)$/.test(new URL(u).pathname));
+
+  test("the send box: a transcript held at a composition lands at its end; the Enter of WebKit's confirm (keyCode 229) sends nothing, a real Enter does", async ({ page, request, backend }) => {
+    const title = `ime-enter-${randomUUID().slice(0, 8)}`;
+    await createTask(request, backend, title);
+    setHelper(backend, { text: "spoken words", ms: 900 });
+    await openApp(page, backend);
+    await openTask(page, title);
+    const field = sendField(page);
+    await field.fill("typed");
+    await field.focus();
+    const posts: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST") posts.push(r.url());
+    });
+
+    await startTap(field);
+    await stopTap(field);
+    // The user is in the middle of a word with an input method while "Transcribing" shows.
+    await field.evaluate((el) => el.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true, data: "に" })));
+    await page.waitForResponse((r) => r.url().endsWith("/dictation/transcribe") && r.request().method() === "POST");
+    await page.waitForTimeout(500);
+    await expect(field).toHaveValue("typed"); // held: the half-typed word is not frozen
+
+    // The input method confirms its word: the composition ends, the held words go in, and WebKit then delivers that Enter with
+    // isComposing false and keyCode 229.
+    await field.evaluate((el) => {
+      el.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "に" }));
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 229, bubbles: true, cancelable: true, isComposing: false }));
+    });
+    await expect(field).toHaveValue(/typed.*spoken words/, { timeout: CONVERGE });
+    await page.waitForTimeout(600); // a positive control's worth: a send would have gone out by now
+    expect(sendingPosts(posts)).toEqual([]);
+    await expect(field).toHaveValue(/spoken words/);
+
+    // The same field's own Enter still acts (positive control for the check above).
+    await field.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => sendingPosts(posts).length, { timeout: CONVERGE }).toBeGreaterThan(0);
+    await expectMicReleased(page);
+  });
+
+  // R8-N1: the three other boxes whose Enter acts. Each case sends the method's Enter in both shapes, then a real Enter in the same
+  // state: the real one acts, so the method's had something to set off.
+
+  /** The two shapes of an input method's Enter: WebKit's (the composition is over, keyCode 229) and Chromium's (isComposing). */
+  const IME_ENTERS = [
+    { name: "WebKit", init: { key: "Enter", keyCode: 229, isComposing: false } },
+    { name: "Chromium", init: { key: "Enter", keyCode: 13, isComposing: true } },
+  ] as const;
+
+  /** Delivers the key to the field and says whether a handler took it (`preventDefault`, which every acting handler calls first). */
+  const imeEnterTaken = (field: Locator, init: (typeof IME_ENTERS)[number]["init"]): Promise<boolean> =>
+    field.evaluate((el, i) => !el.dispatchEvent(new KeyboardEvent("keydown", { ...i, bubbles: true, cancelable: true })), init);
+
+  /** A task on its own git folder: one committed file with an uncommitted change (a diff to comment on, a file to mention) and one
+   *  project slash command whose name nothing installed on the machine matches. */
+  async function createRepoTask(request: APIRequestContext, backend: E2EBackend, title: string): Promise<void> {
+    const dir = mkdtempSync(path.join(tmpdir(), "agetor-ime-enter-"));
+    const git = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: "ignore" });
+    git("init", "-q", "-b", "main");
+    git("config", "user.email", "e@example.com");
+    git("config", "user.name", "e");
+    git("config", "commit.gpgsign", "false");
+    mkdirSync(path.join(dir, ".claude", "commands"), { recursive: true });
+    writeFileSync(path.join(dir, ".claude", "commands", "zzqime.md"), "A command of this test.\n");
+    writeFileSync(path.join(dir, "a.txt"), "one\ntwo\n");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    writeFileSync(path.join(dir, "a.txt"), "one\nTWO\n");
+    const res = await request.post(`${backend.apiBase}/tasks`, { headers: auth(backend), data: { title, prompt: title, isolation: "none", workdir: dir } });
+    expect(res.ok(), await res.text()).toBeTruthy();
+    createdTasks.push(((await res.json()) as { id: string }).id);
+  }
+
+  test("R8-N1: the diff dialog's compose box: the method's Enter neither sends nor saves the message, a real Enter does", async ({ page, request, backend }) => {
+    const title = `ime-diff-${randomUUID().slice(0, 8)}`;
+    await createRepoTask(request, backend, title);
+    await openApp(page, backend);
+    await taskCard(page, title).getByTestId("task-card-more").click();
+    await page.getByTestId("task-context-menu").getByRole("menuitem", { name: "View changes" }).click();
+    const dialog = page.getByRole("dialog");
+    const row = dialog.locator("[data-diff-index]").filter({ hasText: "+TWO" });
+    // The file opens by itself once the diff has loaded; open it only if it did not (a click on an open file would close it).
+    await dialog.getByText("a.txt", { exact: true }).waitFor();
+    if (!(await row.waitFor({ timeout: 3000 }).then(() => true, () => false))) await dialog.getByText("a.txt", { exact: true }).click();
+    await row.click();
+    const field = dialog.getByPlaceholder(/Add a message about the selected lines/);
+    await field.fill("typed message");
+    const posts: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "POST") posts.push(r.url());
+    });
+
+    for (const { name, init } of IME_ENTERS) {
+      expect(await imeEnterTaken(field, init), name).toBe(false);
+      await expect(field, name).toHaveValue("typed message");
+      await expect(field, name).toBeEnabled(); // a send or a save disables the box at once
+    }
+    expect(sendingPosts(posts)).toEqual([]);
+
+    await field.press("Enter");
+    await expect.poll(() => sendingPosts(posts).length, { timeout: CONVERGE }).toBe(1);
+    await expect(field).toHaveCount(0); // and only now is the message gone from the box
+  });
+
+  for (const menu of [
+    { what: "the `/` menu", typed: "/zzqi", testId: "slash-autocomplete", row: "/zzqime", picked: /^\/zzqime\s*$/ },
+    { what: "the `@` menu", typed: "@a.t", testId: "at-file-autocomplete", row: "a.txt", picked: /^@a\.txt\s*$/ },
+  ]) {
+    test(`R8-N1: ${menu.what} over the send box: the method's Enter picks no row and sends nothing, a real Enter picks the row`, async ({ page, request, backend }) => {
+      const title = `ime-menu-${randomUUID().slice(0, 8)}`;
+      await createRepoTask(request, backend, title);
+      await openApp(page, backend);
+      await openTask(page, title);
+      const field = sendField(page);
+      await field.focus();
+      await page.keyboard.type(menu.typed);
+      const popover = runPanel(page).getByTestId(menu.testId);
+      await expect(popover.getByTestId(`${menu.testId}-row`).filter({ hasText: menu.row }).first()).toBeVisible({ timeout: CONVERGE });
+      const posts: string[] = [];
+      page.on("request", (r) => {
+        if (r.method() === "POST") posts.push(r.url());
+      });
+
+      for (const { name, init } of IME_ENTERS) {
+        expect(await imeEnterTaken(field, init), name).toBe(false);
+        await expect(field, name).toHaveValue(menu.typed);
+        await expect(popover, name).toBeVisible();
+      }
+
+      // The same menu, the same row: a real Enter picks it, and it is the menu's, so it does not send either.
+      await field.press("Enter");
+      await expect(field).toHaveValue(menu.picked);
+      await expect(popover).toHaveCount(0);
+      expect(sendingPosts(posts)).toEqual([]);
+    });
+  }
+});
+
+test.describe("R5-M2 lifting Cmd before D at the end of a Cmd+D hold types nothing into the field", () => {
+  test.beforeEach(({ backend }) => {
+    plantModel(backend, "turbo");
+  });
+
+  test("with a word selected: the repeat of D after Cmd is up is swallowed, and the words replace the selection", async ({ page, backend }) => {
+    setHelper(backend, { text: "hello" });
+    await openApp(page, backend);
+    const field = promptField(page);
+    await field.fill("keep SELECTED");
+    await field.focus();
+    await field.evaluate((el) => (el as HTMLTextAreaElement).setSelectionRange(5, 13));
+    const mod = await chordModifier(page);
+
+    await page.keyboard.down(mod);
+    await page.keyboard.down("d");
+    await expect(pillOf(field)).toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
+    await page.waitForTimeout(600); // a hold, not a tap
+    await page.keyboard.up(mod); // Cmd first: the hold ends, D is still down
+    await expect(pillOf(field)).not.toHaveAttribute("data-phase", "recording", { timeout: CONVERGE });
+    await page.keyboard.down("d"); // D auto-repeats with no modifier: a plain "d" the browser would type over the selection
+    await page.keyboard.up("d");
+
+    await expect(field).toHaveValue("keep hello", { timeout: CONVERGE });
     await expectMicReleased(page);
   });
 });

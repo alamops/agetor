@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ReactFlow, ReactFlowProvider, Background, BackgroundVariant, Controls, useNodesState, useEdgesState } from "@xyflow/react";
-import { AnimatePresence, motion } from "motion/react";
+import { AnimatePresence, motion, useIsPresent } from "motion/react";
 import { ArrowLeft, CheckCircle2, ChevronDown, ChevronRight, RotateCcw, Square, Workflow } from "lucide-react";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -74,6 +74,7 @@ import { HandoffViewContext, stepNameFor, type HandoffViewValue } from "@/compon
 import { MdImageScopeContext, type MdImageScope } from "@/components/kanban/md-components";
 import { PipelineCanvasContext, type PipelineCanvasContextValue, type StepProfileResolution } from "./pipeline-canvas-context";
 import { HumanStepPanel } from "./HumanStepPanel";
+import { useSubmitScope } from "../../lib/dictation/submit-scope.ts";
 import { StepEdge } from "./StepEdge";
 import { StepNode } from "./StepNode";
 import { SubagentDetailsDialog } from "./SubagentDetailsDialog";
@@ -1211,7 +1212,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
                         <AdvanceForm
                           candidates={candidates}
                           busy={actionBusy}
-                          onSubmit={(nextStepIds, handoff) => void handleAdvance(entry.taskId, nextStepIds, handoff)}
+                          onSubmit={(nextStepIds, handoff) => handleAdvance(entry.taskId, nextStepIds, handoff)}
                         />
                       )}
                     </motion.div>
@@ -1251,7 +1252,7 @@ export function PipelineRunView({ taskId, onOpenTask, onBack, onOpenSettingsAgen
                       <AdvanceForm
                         candidates={candidates}
                         busy={actionBusy}
-                        onSubmit={(nextStepIds, handoff) => void handleAdvance(active.taskId, nextStepIds, handoff)}
+                        onSubmit={(nextStepIds, handoff) => handleAdvance(active.taskId, nextStepIds, handoff)}
                       />
                     </motion.div>
                   );
@@ -1316,7 +1317,7 @@ function AdvanceForm({
 }: {
   candidates: { value: string; label: string }[];
   busy: boolean;
-  onSubmit: (nextStepIds: string[] | null, handoff?: Partial<Handoff>) => void;
+  onSubmit: (nextStepIds: string[] | null, handoff?: Partial<Handoff>) => Promise<void>;
 }) {
   const [selected, setSelected] = useState<string[]>([]);
   const [finishHere, setFinishHere] = useState(false);
@@ -1325,13 +1326,24 @@ function AdvanceForm({
 
   const items: MultiSearchSelectItem[] = candidates;
 
-  const submit = () => {
-    const handoff = purpose.trim() || summary.trim() ? { purpose: purpose.trim(), summary: summary.trim() } : undefined;
-    onSubmit(finishHere ? null : selected, handoff);
-  };
+  const buildHandoff = () =>
+    purpose.trim() || summary.trim() ? { purpose: purpose.trim(), summary: summary.trim() } : undefined;
+
+  // Advancing awaits the request and a reload, after which the form (and its
+  // Purpose and Summary boxes) is usually gone. A transcript that lands meanwhile
+  // waits for it (R-M2): after a failure it joins the text still in the boxes,
+  // after a success it is offered behind a Copy button instead of vanishing.
+  // The reload does not unmount the form at once: its card plays an exit fade
+  // (`AnimatePresence`) with the boxes still connected, so a transcript placed
+  // after the commit would go into text that was already sent. While the card
+  // leaves (`!present`) the boxes stop taking dictation (`dictate` null drops
+  // `data-dictation-kind`), which sends the words behind Copy (R2-M1).
+  const present = useIsPresent();
+  const scope = useSubmitScope();
+  const submit = (): Promise<void> => scope.track(() => onSubmit(finishHere ? null : selected, buildHandoff()));
 
   return (
-    <div data-testid="pipeline-run-advance" className="mt-2 flex flex-col gap-2 rounded-md border border-border bg-background p-2">
+    <div ref={scope.ref} data-testid="pipeline-run-advance" className="mt-2 flex flex-col gap-2 rounded-md border border-border bg-background p-2">
       <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
         <Switch checked={finishHere} onCheckedChange={setFinishHere} data-testid="pipeline-run-advance-finish" />
         Finish here (no next step)
@@ -1350,21 +1362,21 @@ function AdvanceForm({
         onChange={(e) => setPurpose(e.target.value)}
         placeholder="Purpose (optional)"
         className="min-h-[44px] text-xs"
-        dictate="prose"
+        dictate={present ? "prose" : null}
       />
       <Textarea
         value={summary}
         onChange={(e) => setSummary(e.target.value)}
         placeholder="Summary (optional)"
         className="min-h-[44px] text-xs"
-        dictate="prose"
+        dictate={present ? "prose" : null}
       />
       <Button
         type="button"
         size="sm"
         className="h-7 text-xs"
         disabled={busy || (!finishHere && selected.length === 0)}
-        onClick={submit}
+        onClick={() => void submit()}
       >
         Advance
       </Button>

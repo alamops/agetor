@@ -11,6 +11,25 @@ interface FakeDoc {
   body: object;
   documentElement: object;
   execCommand?: (cmd: string, ui: boolean, text: string) => boolean;
+  /** The open modal dialogs in DOM order (the last is the topmost) and the run panel while it is open: the layers a field must be in the top of. */
+  dialogs: Array<{ contains(el: unknown): boolean }>;
+  runPanel: { contains(el: unknown): boolean } | null;
+  querySelectorAll(sel: string): unknown[];
+  querySelector(sel: string): unknown;
+}
+
+/** A document that answers the layer queries the way the real one does: by what the selector names. */
+function layeredDoc(): Pick<FakeDoc, "dialogs" | "runPanel" | "querySelectorAll" | "querySelector"> {
+  return {
+    dialogs: [],
+    runPanel: null,
+    querySelectorAll(this: FakeDoc, sel: string): unknown[] {
+      return sel.includes("aria-modal") ? this.dialogs : [];
+    },
+    querySelector(this: FakeDoc, sel: string): unknown {
+      return sel.includes("data-run-panel-open") ? this.runPanel : null;
+    },
+  };
 }
 
 class FakeField {
@@ -19,7 +38,7 @@ class FakeField {
   selectionEnd: number;
   maxLength = -1;
   parentElement: { contains(x: unknown): boolean } | null = null;
-  readonly doc: FakeDoc = { activeElement: null, body: {}, documentElement: {} };
+  readonly doc: FakeDoc = { activeElement: null, body: {}, documentElement: {}, ...layeredDoc() } as FakeDoc;
   /** Everything the fake saw, in order. */
   readonly log: string[] = [];
   /** `input` events a listener (React's onChange) would have seen. */
@@ -116,10 +135,66 @@ describe("at the caret", () => {
     }
   });
 
-  test("the spacing looks only at the text before the caret", () => {
-    const f = new FakeField("ab cd", 3).focusIt();
-    insert(f, "prose", "X");
-    expect(f.value).toBe("ab Xcd");
+  // R4-S3: the spacing looks at both sides of the caret.
+  test("words dictated in front of a word get a space after them, and the caret ends after it", () => {
+    const f = new FakeField("fix the login bug", 8).focusIt();
+    expect(insert(f, "title", "broken")).toEqual({ inserted: "broken ", truncated: false });
+    expect(f.value).toBe("fix the broken login bug");
+    expect(f.selectionStart).toBe(15);
+    const g = new FakeField("fix the login bug", 8).focusIt();
+    insert(g, "prose", "Broken.");
+    expect(g.value).toBe("fix the Broken. login bug");
+    const h = new FakeField("ab cd", 3).focusIt();
+    insert(h, "prose", "X");
+    expect(h.value).toBe("ab X cd");
+  });
+
+  test("no space is added in front of whitespace, punctuation or the end of the text", () => {
+    for (const [value, caret, expected] of [
+      ["hello world", 5, "hello big world"], // the space is already there
+      ["hello.", 5, "hello big."],
+      ["hello, world", 5, "hello big, world"],
+      ["see (this)", 9, "see (this big)"],
+      ["a\nb", 1, "a big\nb"],
+      ["hello", 5, "hello big"],
+    ] as const) {
+      const f = new FakeField(value, caret).focusIt();
+      insert(f, "prose", "big");
+      expect([value, f.value]).toEqual([value, expected]);
+    }
+  });
+
+  test("over a selection: the joins of the selection stay (R6-S2 rule 1); the space after follows the text behind a caret", () => {
+    const f = new FakeField("fix the old bug", 8, 11).focusIt();
+    insert(f, "prose", "new");
+    expect(f.value).toBe("fix the new bug"); // the space after the selection is already there
+    const g = new FakeField("fix the old-bug", 8, 11).focusIt();
+    insert(g, "prose", "new");
+    expect(g.value).toBe("fix the new-bug"); // a hyphen takes none
+    const h = new FakeField("fix the oldbug", 8, 11).focusIt();
+    insert(h, "prose", "new");
+    expect(h.value).toBe("fix the newbug"); // the selection ended against a word: a join the selection had stays one (R6-S2)
+    const c = new FakeField("fix the oldbug", 11).focusIt(); // a caret there is not a replaced word: the words go between two words
+    insert(c, "prose", "new");
+    expect(c.value).toBe("fix the old new bug");
+  });
+
+  test("R6-S2: a path or a possessive keeps its join when its middle part is replaced", () => {
+    const a = new FakeField("open src/app.ts", 5, 8).focusIt();
+    insert(a, "prose", "lib");
+    expect(a.value).toBe("open lib/app.ts");
+    const b = new FakeField("ask Bob's team", 4, 7).focusIt();
+    insert(b, "prose", "Anna");
+    expect(b.value).toBe("ask Anna's team");
+    const c = new FakeField("app/old/x.ts", 4, 7).focusIt();
+    insert(c, "prose", "lib");
+    expect(c.value).toBe("app/lib/x.ts");
+  });
+
+  test("an unfocused field takes the words at the end: nothing follows them", () => {
+    const f = new FakeField("fix the login bug", 8);
+    insert(f, "prose", "again");
+    expect(f.value).toBe("fix the login bug again");
   });
 });
 
@@ -243,7 +318,7 @@ describe("the fallback reaches React's onChange", () => {
       selectionEnd = 5;
       maxLength = -1;
       parentElement = null;
-      ownerDocument = { activeElement: null as unknown, body: {}, documentElement: {}, execCommand: () => false };
+      ownerDocument = { activeElement: null as unknown, body: {}, documentElement: {}, execCommand: () => false, ...layeredDoc() };
       get value(): string {
         return this._v;
       }
@@ -309,6 +384,67 @@ describe("focus", () => {
     expect(f.value).toBe("abc def x");
   });
 
+  // R5-S6: clicking or selecting text in the run panel leaves focus on `body`, which is "nowhere" only for a field the user can see.
+  test("R5-S6: focus on body with a modal dialog over a field that is not in it: the text lands, the field does not take the keyboard", () => {
+    const f = new FakeField("abc", 1);
+    f.doc.activeElement = f.doc.body;
+    f.doc.dialogs.push({ contains: () => false });
+    expect(insert(f, "prose", "xyz")).toEqual({ inserted: " xyz", truncated: false });
+    expect(f.value).toBe("abc xyz");
+    expect(f.log).not.toContain("focus");
+    expect(f.doc.activeElement).toBe(f.doc.body);
+    expect(f.inputEvents).toBe(1); // React still hears the change
+  });
+
+  test("R5-S6: focus on body with the run panel open over a field that is not in it (New Task under a task): same", () => {
+    const f = new FakeField("abc", 3);
+    f.doc.activeElement = f.doc.body;
+    f.doc.runPanel = { contains: () => false };
+    insert(f, "prose", "xyz");
+    expect(f.value).toBe("abc xyz");
+    expect(f.log).not.toContain("focus");
+  });
+
+  test("R5-S6: the layer that holds the field takes it back as before: its own dialog, its own run panel, the topmost of two dialogs", () => {
+    for (const arrange of [
+      (f: FakeField) => f.doc.dialogs.push({ contains: (el) => el === f }),
+      (f: FakeField) => void (f.doc.runPanel = { contains: (el) => el === f }),
+      (f: FakeField) => f.doc.dialogs.push({ contains: () => false }, { contains: (el) => el === f }),
+      // A dialog over the run panel decides first.
+      (f: FakeField) => {
+        f.doc.dialogs.push({ contains: (el) => el === f });
+        f.doc.runPanel = { contains: () => false };
+      },
+    ]) {
+      const f = new FakeField("abc", 1);
+      f.doc.activeElement = f.doc.body;
+      arrange(f);
+      insert(f, "prose", "xyz");
+      expect(f.log).toContain("focus");
+      expect(f.value).toBe("abc xyz");
+    }
+  });
+
+  test("R5-S6: the field's dialog is under another one: the field is not in the top layer, so it does not take focus", () => {
+    const f = new FakeField("abc", 1);
+    f.doc.activeElement = f.doc.body;
+    f.doc.dialogs.push({ contains: (el) => el === f }, { contains: () => false });
+    insert(f, "prose", "xyz");
+    expect(f.log).not.toContain("focus");
+    expect(f.value).toBe("abc xyz");
+  });
+
+  test("R5-S6: when the layers cannot be read the field is not given the keyboard, and the text still lands", () => {
+    const f = new FakeField("abc", 1);
+    f.doc.activeElement = f.doc.body;
+    f.doc.querySelectorAll = () => {
+      throw new Error("no layout");
+    };
+    expect(insert(f, "prose", "xyz")).toEqual({ inserted: " xyz", truncated: false });
+    expect(f.value).toBe("abc xyz");
+    expect(f.log).not.toContain("focus");
+  });
+
   test("focus on the field's own mic (inside its wrapper) may be taken back", () => {
     const mic = {};
     const f = new FakeField("abc", 3);
@@ -336,6 +472,25 @@ describe("maxLength", () => {
     expect(insert(f, "prose", "x")).toEqual({ inserted: "", truncated: true });
     expect(f.value).toBe("aaaa");
     expect(f.log).toEqual([]);
+  });
+
+  test("the space after the words counts against the limit, and a cut-off space is not a truncation (R4-S3)", () => {
+    // room for the words but not for the space after them
+    const f = new FakeField("ab cd", 3).focusIt();
+    f.maxLength = 7;
+    expect(insert(f, "prose", "XY")).toEqual({ inserted: "XY", truncated: false });
+    expect(f.value).toBe("ab XYcd");
+    // room for both
+    const g = new FakeField("ab cd", 3).focusIt();
+    g.maxLength = 8;
+    expect(insert(g, "prose", "XY")).toEqual({ inserted: "XY ", truncated: false });
+    expect(g.value).toBe("ab XY cd");
+    // the words themselves do not fit: truncated, and the value never passes the limit
+    const h = new FakeField("ab cd", 3).focusIt();
+    h.maxLength = 6;
+    const r = insert(h, "prose", "XYZ");
+    expect(r.truncated).toBe(true);
+    expect(h.value.length).toBeLessThanOrEqual(6);
   });
 
   test("a selection being replaced frees its room", () => {

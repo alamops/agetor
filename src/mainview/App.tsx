@@ -3116,6 +3116,9 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
             {view.kind === "pipelines" && !view.editing && (
               <motion.div
                 key={viewMountKey(view)}
+                // The page's Escape goes back to the board (the listener above), so a recording in another field yields that key to
+                // it unless focus is in a text field (lib/dictation/escape-layer.ts, R6-M1).
+                data-escape-page=""
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}
@@ -3174,6 +3177,7 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
             {view.kind === "pipeline-run" && (
               <motion.div
                 key={viewMountKey(view)}
+                data-escape-page=""
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: -8 }}

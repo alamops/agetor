@@ -7,7 +7,8 @@
  *   cutToLength(text, room)                  the code-point-safe cut `maxLength` needs
  *
  * What it does: formats the text for the field kind (`formatTranscript`, given
- * the text before the caret), inserts it at the caret (or at the end when the
+ * the text before the caret and the text after it, so words dictated in front of
+ * a word get a space after them), inserts it at the caret (or at the end when the
  * field isn't focused), replacing a selection the way typing would (A7), and
  * cuts it at `maxLength`.
  *
@@ -18,13 +19,15 @@
  * (not undoable, but React still sees it). A field that isn't focused gets the
  * fallback without being focused, so a transcript landing late never takes the
  * keyboard from wherever the user went; the exception is a field whose own
- * mic button (or nothing at all) holds focus, which is focused first.
+ * mic button holds focus, or a field in the topmost layer with focus nowhere
+ * (`fieldInTopLayer`: not under a dialog or the run panel), which is focused first.
  *
  * Order matters: the caret is placed BEFORE `focus()`, so a slash menu that
  * reads the caret on the native `focus` event sees the insertion point, not a
  * stale one (docs/architecture/prompt-composer.md).
  */
 import { formatTranscript, type DictationFieldKind } from "../../../shared/dictation.ts";
+import { fieldInTopLayer } from "./escape-layer.ts";
 
 export interface InsertResult {
   /** The text that went into the field (empty when nothing did). */
@@ -55,10 +58,15 @@ function documentOf(el: Field): Document | null {
   return el.ownerDocument ?? (typeof document !== "undefined" ? document : null);
 }
 
-/** True when focus is nowhere, or inside the field's own wrapper (its mic button), so taking it back is not stealing it. */
+/**
+ * True when focus is inside the field's own wrapper (its mic button), or nowhere AND the field is in the topmost layer, so
+ * taking it back is not stealing it. Focus on `body` is "nowhere" only for a field the user can reach: clicking or selecting
+ * text in the run panel also leaves it there, and the New Task box under the panel must not pull the keyboard from the
+ * panel when late words land (R5-S6). A layer that cannot be read counts as "not the top": the words still land.
+ */
 function mayTakeFocus(el: Field, doc: Document | null): boolean {
   const active = doc?.activeElement ?? null;
-  if (!active || active === doc?.body || active === doc?.documentElement) return true;
+  if (!active || active === doc?.body || active === doc?.documentElement) return fieldInTopLayer(el, doc);
   return Boolean(el.parentElement?.contains(active));
 }
 
@@ -79,7 +87,8 @@ export function insertTranscript(
     end = el.selectionEnd ?? start;
     if (opts.replaceSelection === false) start = end;
   }
-  const formatted = formatTranscript(text, kind, value.slice(0, start));
+  // Both sides of the insertion point decide the spacing: a word right after it gets a space of its own (R4-S3).
+  const formatted = formatTranscript(text, kind, value.slice(0, start), value.slice(end), value.slice(start, end));
   if (!formatted) return { inserted: "", truncated: false };
 
   const maxLength = el.maxLength;
@@ -88,7 +97,8 @@ export function insertTranscript(
   if (typeof maxLength === "number" && maxLength >= 0) {
     const room = maxLength - (value.length - (end - start));
     toInsert = cutToLength(formatted, room);
-    truncated = toInsert.length < formatted.length;
+    // The space added after the words is counted against the limit but is not words: losing only it is no truncation.
+    truncated = toInsert.length < formatted.trimEnd().length;
     if (!toInsert) return { inserted: "", truncated };
   }
 

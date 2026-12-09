@@ -9,9 +9,21 @@
  *   (`dictationFailure`), never a message, a transcript, a word, an id or a path.
  * - `transcribe` claims its one slot before its first `await`, and the whole request (settings, warm, transcribe) runs under that claim.
  *   A frame that does not decode, has an odd byte count or holds more than 600 s of audio is refused before the slot is taken and
- *   before the helper is started; so is a request whose signal is already aborted. A transcribe that finds the slot held by a request
- *   that is already cancelled waits (up to 5 s) for it to unwind instead of answering busy; a live one still answers busy.
+ *   before the helper is started; so is a request whose signal is already aborted. Cancelling a request that is still preparing (reading
+ *   the settings, loading the model: nothing the helper can be told to stop) frees the slot at once, and the next recording joins the
+ *   load already in flight; the dead request unwinds in the background and never frees a slot that is no longer its own. A cancel that
+ *   reaches a decode keeps the slot until the helper answers. A transcribe that finds the slot held by a cancelled request waits for it
+ *   to unwind, up to one 5 s deadline (looping if the slot changes hands to another cancelled request), and stops waiting the moment
+ *   its own request is aborted or cancelled; a live holder still answers busy.
  *   `detect` never takes the slot; one detect runs at a time and a second answers `null` at once.
+ * - Background work holds no connection while a model loads (R5-S2). `warm` checks what is quick (open, a helper that resolves, the
+ *   chosen model on disk: the same refusals as before) and answers; the load then runs in the background, one per model at a time,
+ *   counted in flight until it ends, its failure consumed (the next call that needs the model loads again and reports the real error).
+ *   A `detect` carries its request's signal: once the request is gone it stops waiting for the load (which goes on, still counted) and is
+ *   dropped before it reaches the helper. `transcribe` is the recording the user is waiting on: one connection, as before.
+ * - `dropStaleModel` looks at the model the helper holds OR is loading, so a reload left behind by a cancelled recording is dropped when
+ *   the setting changes, not at the next idle unload (R5-N5). `close()` is re-checked after the file check, so a request that was
+ *   waiting for it never starts a helper after it (R5-N4).
  * - The helper's `unload` and `close` fail whatever is pending with `cancelled`, so a model switch or a removal never unloads while a
  *   transcribe, detect, warm or verify is in flight. The unload is deferred to the moment the last of them ends (`dropStaleModel`):
  *   the helper then drops whatever model it holds that is no longer the chosen, ready one.
@@ -60,6 +72,8 @@ export interface DictationServiceDeps {
   prefs: DictationPreferenceStore;
   /** Tests inject a helper with its own binary; production passes nothing (the env seam is read inside `helper.ts`). */
   helper?: DictationHelper;
+  /** Replaces `CANCEL_SETTLE_MS`. For tests; production code passes nothing. */
+  cancelSettleMs?: number;
 }
 
 export interface DictationService {
@@ -69,10 +83,17 @@ export interface DictationService {
   startDownload(id: unknown): Promise<void>;
   cancelDownload(id: unknown): Promise<void>;
   removeModel(id: unknown): Promise<void>;
-  /** Start the helper, load the chosen model and reset the idle timer. */
-  warm(): Promise<void>;
-  /** The language of the first seconds of a recording. Never throws: any failure is `{ language: null }`. */
-  detect(body: Uint8Array): Promise<{ language: string | null }>;
+  /**
+   * Start the helper, load the chosen model and reset the idle timer. Resolves as soon as the quick checks pass (throws their code:
+   * `cancelled` after close, `helper-missing`, `model-missing`); `loaded` settles when the load does. A warm while that model is
+   * already loading joins it. Nobody has to read `loaded`: a failure of it is consumed here.
+   */
+  warm(): Promise<{ loaded: Promise<void> }>;
+  /**
+   * The language of the first seconds of a recording. Never throws: any failure is `{ language: null }`. `signal` aborting (the request
+   * is gone) ends the wait for the model load at once and drops the detect before it reaches the helper.
+   */
+  detect(body: Uint8Array, signal?: AbortSignal): Promise<{ language: string | null }>;
   /** `signal` aborting (the client went away) cancels the request like `cancel(requestId)`. */
   transcribe(body: Uint8Array, signal?: AbortSignal): Promise<{ text: string; language: string | null; noSpeech: boolean }>;
   /** Cancel a transcribe by the id its frame carried. An id nobody is running is a no-op. */
@@ -131,6 +152,15 @@ export function dictationFailure(e: unknown): { status: number; body: { error: s
 /** How long a transcribe that arrives while the previous one is already cancelled waits for it to unwind before answering busy. */
 const CANCEL_SETTLE_MS = 5000;
 
+/** The one transcribe in flight. `phase` is "decoding" from the moment the audio is handed to the helper. */
+interface ActiveRequest {
+  requestId: string;
+  cancelled: boolean;
+  phase: "preparing" | "decoding";
+  settled: Promise<void>;
+  settle: () => void;
+}
+
 function isKnownLanguage(code: string): boolean {
   return code !== "auto" && DICTATION_LANGUAGES.some((l) => l.code === code);
 }
@@ -175,14 +205,19 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     verify: (p, m) => withInflight(() => helper.verify({ path: p, bytes: m.bytes, sha256: m.sha256 })),
   });
 
+  const cancelSettleMs = deps.cancelSettleMs ?? CANCEL_SETTLE_MS;
   let closed = false;
   /** Calls the helper must not be unloaded under: transcribe, detect, warm and verify. */
   let inflight = 0;
   /** A model switch or removal arrived while something was in flight: drop the stale model when the last call ends. */
   let pendingDrop = false;
   /** The one transcribe in flight. `settled` resolves when its `finally` has run (slot released). */
-  let active: { requestId: string; cancelled: boolean; settled: Promise<void>; settle: () => void } | null = null;
+  let active: ActiveRequest | null = null;
+  /** Transcribes waiting for a cancelled one to unwind, by request id: a cancel for one of them ends its wait. */
+  const waiting = new Map<string, () => void>();
   let detecting = false;
+  /** The background loads started by `warm`, by model: one at a time per model, so a second warm joins the first. */
+  const warming = new Map<DictationModelId, Promise<void>>();
   let settingsChain: Promise<unknown> = Promise.resolve();
 
   function enter(): void {
@@ -242,7 +277,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       return;
     }
     pendingDrop = false;
-    if (!helper.loadedModel) return;
+    if (!helper.heldModel) return;
     let keep: string | null;
     try {
       const chosen = (await readSettings()).model;
@@ -254,14 +289,26 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       pendingDrop = true;
       return;
     }
-    const loaded = helper.loadedModel;
-    if (loaded && loaded.path !== keep) await helper.unload();
+    // The model the process holds or is still loading: a reload left behind by a cancelled recording is just as stale.
+    const held = helper.heldModel;
+    if (held && held.path !== keep) await helper.unload();
+  }
+
+  /** The chosen model is on disk and the service is still open. */
+  async function ensureOnDisk(id: DictationModelId): Promise<void> {
+    assertOpen();
+    if (!(await models.isReady(id))) throw new DictationError("model-missing");
+    // `close()` can have run while the file check was out: no helper is started after it.
+    assertOpen();
   }
 
   /** Check the chosen model is on disk, then have the helper load it (a no-op when it already holds exactly that model). */
   async function warmModel(id: DictationModelId): Promise<void> {
-    assertOpen();
-    if (!(await models.isReady(id))) throw new DictationError("model-missing");
+    await ensureOnDisk(id);
+    await loadModel(id);
+  }
+
+  async function loadModel(id: DictationModelId): Promise<void> {
     const catalog = dictationModel(id);
     const model: DictationHelperModel = { path: models.path(id), bytes: catalog.bytes, sha256: catalog.sha256 };
     try {
@@ -273,8 +320,21 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
     }
   }
 
+  /** Give the slot back (once): to the waiters, and to whoever claims it next. Safe to call from the cancel and again from the `finally`. */
+  function release(request: ActiveRequest): void {
+    if (active === request) active = null;
+    request.settle();
+  }
+
   function cancelRequest(requestId: string): void {
-    if (active && active.requestId === requestId) active.cancelled = true;
+    if (active && active.requestId === requestId) {
+      active.cancelled = true;
+      // Still preparing: no decode to wait for, and a load in flight can't be told to stop, so it must not hold the next recording
+      // out for as long as it takes. (A decode keeps the slot until the helper answers: its cancel is quick, and the helper is
+      // one process that must not be handed a second decode while the first is still running.)
+      if (active.phase === "preparing") release(active);
+    }
+    waiting.get(requestId)?.();
     // The helper remembers a cancel for an id it has not seen yet (30 s), so a transcribe still warming is refused when it arrives.
     helper.cancel(requestId);
   }
@@ -316,22 +376,56 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
 
     async warm() {
       assertOpen();
-      await withInflight(async () => {
-        await warmModel((await readSettings()).model);
-      });
+      // The same refusals as always, answered at once: without the helper or without the model nothing is started.
+      if (!helper.available()) throw new DictationError("helper-missing");
+      const id = (await readSettings()).model;
+      const running = warming.get(id);
+      if (running) return { loaded: running };
+      await ensureOnDisk(id);
+      // Another warm may have started the load while the file check was out.
+      const started = warming.get(id);
+      if (started) return { loaded: started };
+      // From here the load is the service's, not the request's: counted in flight until it ends, however the request goes.
+      enter();
+      let loaded: Promise<void> | null = null;
+      loaded = (async () => {
+        try {
+          await loadModel(id);
+        } finally {
+          if (warming.get(id) === loaded) warming.delete(id);
+          leave();
+        }
+      })();
+      warming.set(id, loaded);
+      // Nobody has to read the result: a failure is consumed here (a `model-mismatch` already removed the file inside `loadModel`, and
+      // the next call that needs the model loads again and reports the real error).
+      loaded.catch(() => undefined);
+      return { loaded };
     },
 
-    async detect(body) {
+    async detect(body, signal) {
       const none = { language: null };
       const frame = decodeDictationBody(body);
       if (closed || !frame || frame.pcm.length === 0 || frame.pcm.length > MAX_PCM_BYTES) return none;
+      // The request is already gone (the recording was stopped or cancelled before it was read): nothing to start.
+      if (signal?.aborted) return none;
       // One detect at a time: a second one is an early guess nobody is waiting for.
       if (detecting) return none;
       detecting = true;
       enter();
+      let gone: () => void = () => undefined;
+      const goneSignal = new Promise<void>((resolve) => {
+        gone = resolve;
+      });
+      signal?.addEventListener("abort", gone, { once: true });
       try {
         const settings = await readSettings();
-        await warmModel(settings.model);
+        if (signal?.aborted) return none;
+        // The load is counted in flight on its own, so it stays protected from a model switch after this detect has stopped waiting.
+        const load = withInflight(() => warmModel(settings.model));
+        load.catch(() => undefined);
+        await Promise.race([load, goneSignal]);
+        if (signal?.aborted) return none;
         const language = await helper.detect(frame.pcm);
         if (language === null || !isKnownLanguage(language)) return none;
         if (settings.model === SMALL_MODEL && DICTATION_SMALL_UNSUPPORTED_LANGUAGES.includes(language)) return none;
@@ -339,6 +433,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       } catch {
         return none;
       } finally {
+        signal?.removeEventListener("abort", gone);
         detecting = false;
         leave();
       }
@@ -353,11 +448,36 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       // Already gone (the client left before the body was read): no helper, no model load, nothing to answer.
       if (signal?.aborted) throw new DictationError("cancelled");
       // A new recording started right after the user cancelled the last one: that one is already dead and only has to unwind
-      // (its slot frees in its `finally`), so wait for it, bounded, instead of answering busy. A live one is still busy.
+      // (its slot frees in `release`), so wait for it, bounded by one deadline, instead of answering busy. A live one is still busy.
+      // The wait ends early when this request itself is aborted or cancelled: nobody is waiting for its answer any more.
       if (active?.cancelled) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        await Promise.race([active.settled, new Promise<void>((res) => { timer = setTimeout(res, CANCEL_SETTLE_MS); })]);
-        clearTimeout(timer);
+        let gone = false;
+        let wake: () => void = () => undefined;
+        const stop = (): void => {
+          gone = true;
+          wake();
+        };
+        waiting.set(frame.meta.requestId, stop);
+        signal?.addEventListener("abort", stop, { once: true });
+        const deadline = Date.now() + cancelSettleMs;
+        try {
+          while (active?.cancelled && !gone && !signal?.aborted && Date.now() < deadline) {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([
+              active.settled,
+              new Promise<void>((res) => {
+                wake = res;
+                timer = setTimeout(res, Math.max(0, deadline - Date.now()));
+              }),
+            ]);
+            clearTimeout(timer);
+          }
+        } finally {
+          signal?.removeEventListener("abort", stop);
+          waiting.delete(frame.meta.requestId);
+        }
+        if (gone || signal?.aborted) throw new DictationError("cancelled");
+        assertOpen();
       }
       // The slot is claimed before the first await that follows; a second transcribe is refused while this one is anywhere between here and `finally`.
       if (active) throw new DictationError("busy");
@@ -366,7 +486,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
       const settled = new Promise<void>((res) => {
         settle = res;
       });
-      const request = { requestId: frame.meta.requestId, cancelled: false, settled, settle };
+      const request: ActiveRequest = { requestId: frame.meta.requestId, cancelled: false, phase: "preparing", settled, settle };
       active = request;
       enter();
       const abort = (): void => cancelRequest(request.requestId);
@@ -378,12 +498,23 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         if (request.cancelled) throw new DictationError("cancelled");
         await warmModel(settings.model);
         if (request.cancelled) throw new DictationError("cancelled");
+        request.phase = "decoding";
         try {
           return await helper.transcribe({
             id: request.requestId,
             pcm: frame.pcm,
             language: effectiveLanguage(settings, frame.meta.languageHint),
             words: expectedWords(settings.words, frame.meta.projectWords),
+            // The process this recording was queued on died and its retry is loading the model again: that is preparing, not decoding, so
+            // a cancel meanwhile frees the slot (R-S12) instead of keeping it for as long as a slow Mac takes to load.
+            onReload: (loading) => {
+              if (loading) {
+                request.phase = "preparing";
+                if (request.cancelled) release(request);
+              } else if (!request.cancelled) {
+                request.phase = "decoding";
+              }
+            },
           });
         } catch (e) {
           // The model was on disk and loaded a moment ago, so the helper losing it now is the helper dying, not a missing download:
@@ -393,8 +524,7 @@ export function createDictationService(deps: DictationServiceDeps): DictationSer
         }
       } finally {
         signal?.removeEventListener("abort", abort);
-        active = null;
-        request.settle();
+        release(request);
         leave();
       }
     },

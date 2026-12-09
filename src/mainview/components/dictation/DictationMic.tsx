@@ -49,7 +49,14 @@
 import * as React from "react";
 import { Loader2, Mic, Square } from "lucide-react";
 import { DICTATION_LIMITS, type DictationFieldKind } from "../../../shared/dictation.ts";
-import { releaseDictation, startDictation, tapDictation } from "../../lib/dictation/controller.ts";
+import {
+  isDictationActive,
+  isDictationCancellable,
+  isDictationSessionTarget,
+  releaseDictation,
+  startDictation,
+  tapDictation,
+} from "../../lib/dictation/controller.ts";
 import {
   getDictationSnapshot,
   shallowEqual,
@@ -57,6 +64,7 @@ import {
   useDictationLevel,
   useDictationSelector,
 } from "../../lib/dictation/store.ts";
+import { PILL_ATTR } from "../../lib/dictation/escape-layer.ts";
 import { isMacPlatform } from "../../lib/platform.ts";
 import { cn } from "@/lib/utils";
 
@@ -228,14 +236,24 @@ export function DictationMic({ fieldRef, options, placement, className }: Dictat
     (s) => {
       const r = s.recording;
       const el = fieldRef.current;
-      const isMine = r.phase !== "idle" && el !== null && r.targetEl === el;
-      return { phase: r.phase, mine: isMine, seconds: isMine ? r.seconds : 0 };
+      const onElement = r.phase !== "idle" && el !== null && r.targetEl === el;
+      // `outOfView` is in the slice because the controller changes it with no other store write: without it this mic would not
+      // render again when its field goes away, and its Escape marker would outlive Escape (R3-S2).
+      return { phase: r.phase, onElement, seconds: onElement ? r.seconds : 0, sessionTaskId: onElement ? r.taskId : null, outOfView: onElement && r.outOfView };
     },
     shallowEqual,
   );
   const reduced = usePrefersReducedMotion();
   const sessionActive = rec.phase !== "idle";
-  const mine = rec.mine;
+  // The run panel's composer is one element for every task. After a switch to another task it is still the session's
+  // element but shows that other task, so it shows no pill and no Escape marker for this session (R2-M3). The task this
+  // render shows is `options.taskId`: the DOM attribute of the same name is only committed after this render.
+  const shownTaskId = options.taskId ?? null;
+  const shownAnother = rec.sessionTaskId !== null && options.taskId !== undefined && options.taskId !== rec.sessionTaskId;
+  const mine = rec.onElement && !shownAnother && (!isDictationActive() || isDictationSessionTarget(fieldRef.current, shownTaskId));
+  // The pill is a popover only while Escape cancels this session: the controller's Escape does not take a transcription
+  // that is on its way to a draft, and a marker with no cancel behind it makes a dialog unable to close from the keyboard.
+  const escapeCancels = mine && !rec.outOfView && (!isDictationActive() || isDictationCancellable(shownTaskId));
   const otherBusy = sessionActive && !mine;
   const transcribing = mine && rec.phase === "transcribing";
   const starting = mine && rec.phase === "starting";
@@ -244,10 +262,15 @@ export function DictationMic({ fieldRef, options, placement, className }: Dictat
 
   // A click with no pointer press before it came from the keyboard or an assistive technology (Space, Enter, VoiceOver).
   const pointerPressed = React.useRef(false);
+  // This button saw a pointerdown that has not been released yet. The release events (up, cancel, lost capture, a
+  // hover-out) belong to the press that started the session, and a session the chord (or another field's pointer)
+  // started is not this button's to release: `releaseDictation` does not check who pressed (docs/architecture/dictation.md).
+  const pressedHere = React.useRef(false);
   const clearTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   React.useEffect(() => () => { if (clearTimer.current) clearTimeout(clearTimer.current); }, []);
 
-  const press = (): void => {
+  /** `eventTime` is the DOM event's `timeStamp`: the controller judges tap against hold on the events' own clock, not on when the handler ran. */
+  const press = (eventTime: number): void => {
     const field = fieldRef.current;
     if (!field || transcribing || otherBusy) return;
     startDictation(
@@ -260,6 +283,7 @@ export function DictationMic({ fieldRef, options, placement, className }: Dictat
         ...(options.taskTitle !== undefined ? { taskTitle: options.taskTitle } : {}),
       },
       "button",
+      eventTime,
     );
   };
 
@@ -267,20 +291,31 @@ export function DictationMic({ fieldRef, options, placement, className }: Dictat
     if (e.pointerType === "mouse" && e.button !== 0) return;
     // The field keeps focus and its selection: dictation inserts at its caret.
     e.preventDefault();
+    // The previous press's "the click that follows is ours" timer must not fire into this one: a quick return to the
+    // button would otherwise have its own click read as a keyboard activation, and act twice.
+    if (clearTimer.current) {
+      clearTimeout(clearTimer.current);
+      clearTimer.current = null;
+    }
     pointerPressed.current = true;
+    pressedHere.current = true;
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
-    press();
+    press(e.timeStamp);
   };
-  const onPointerEnd = (): void => {
-    releaseDictation();
+  const onPointerEnd = (e: React.PointerEvent<HTMLButtonElement>): void => {
+    // A pointerup, a hover-out or a lost capture with no pointerdown of this button's own (a right click, a pointer
+    // crossing the mic while Cmd+D is held) is none of its business.
+    if (!pressedHere.current) return;
+    pressedHere.current = false;
+    releaseDictation(e.timeStamp);
     if (clearTimer.current) clearTimeout(clearTimer.current);
     // The click that follows a pointerup arrives in the same input task; later than this it was not ours.
     clearTimer.current = setTimeout(() => { pointerPressed.current = false; }, 250);
   };
   const onPointerLeave = (e: React.PointerEvent<HTMLButtonElement>): void => {
-    if (!e.currentTarget.hasPointerCapture?.(e.pointerId)) onPointerEnd();
+    if (!e.currentTarget.hasPointerCapture?.(e.pointerId)) onPointerEnd(e);
   };
-  const onClick = (): void => {
+  const onClick = (e: React.MouseEvent<HTMLButtonElement>): void => {
     if (pointerPressed.current) {
       pointerPressed.current = false;
       return;
@@ -291,8 +326,9 @@ export function DictationMic({ fieldRef, options, placement, className }: Dictat
       return;
     }
     // A keyboard or VoiceOver activation is a tap: start, and treat the press as already released.
-    press();
-    releaseDictation();
+    // One timestamp for both ends: the press is a tap by construction.
+    press(e.timeStamp);
+    releaseDictation(e.timeStamp);
   };
 
   const cmd = isMacPlatform() ? "Cmd+D" : "Ctrl+D";
@@ -302,7 +338,9 @@ export function DictationMic({ fieldRef, options, placement, className }: Dictat
     : stopMode
       ? "Stop dictation (Escape cancels)"
       : transcribing
-        ? "Transcribing (Escape cancels)"
+        ? escapeCancels
+          ? "Transcribing (Escape cancels)"
+          : "Transcribing"
         : `Dictate (${cmd})`;
   const left = recording ? countdownSeconds(rec.seconds) : null;
   const warn = left !== null;
@@ -317,7 +355,9 @@ export function DictationMic({ fieldRef, options, placement, className }: Dictat
         className,
       )}
       // The recording UI is a popover: the dialog around the field yields Escape to it, and the controller's own Escape cancels the session.
-      {...(mine ? { "data-popover-open": "", "data-popover-keys": "escape-only" } : {})}
+      // `data-dictation-pill` says whose marker this is: the Escape listener looks for any OTHER popover (a layer above the field) and
+      // holds this one back for the event when it lets Escape through (`lib/dictation/escape-layer.ts`).
+      {...(escapeCancels ? { "data-popover-open": "", "data-popover-keys": "escape-only", [PILL_ATTR]: "" } : {})}
       data-testid={mine ? "dictation-recording" : undefined}
       data-phase={mine ? rec.phase : undefined}
     >

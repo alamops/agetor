@@ -10,6 +10,17 @@
  * (the backend wants the voice-activity file next to the executable) and points `AGETOR_DICTATION_BIN` at
  * it; the wrapper sets `AGETOR_E2E_DICTATION_DIR` to its own folder and runs this file under bun.
  *
+ * It obeys the rules of the real helper (native/dictation/main.cpp, docs/architecture/dictation.md), each one pinned by
+ * the "the fake helper" tests of `e2e/dictation.spec.ts`:
+ *
+ *   - `detect` and `transcribe` answer `model-missing` while no model is loaded. A `load` frees whatever was loaded
+ *     first and loads again only when it answers ok; `verify` loads nothing;
+ *   - one request runs at a time (a held or slow transcribe keeps the next `detect`, `load` or `transcribe` waiting)
+ *     and at most four wait behind it (`kMaxQueue`); the next answers `busy`. `cancel` never waits, answers
+ *     `{ok: true, found}`, and a request still waiting is removed and answers `cancelled` at once;
+ *   - a `detect` or `transcribe` that answers `internal` ends the process right after (`fail_and_exit`: the Metal
+ *     backend cannot be reused), so the next call starts a new process that has no model loaded.
+ *
  * Per-test behaviour comes from `<AGETOR_E2E_DICTATION_DIR>/ctl.json`, which is READ AGAIN FOR EVERY
  * request, so a spec rewrites it between steps and the one long-lived helper process follows:
  *
@@ -22,7 +33,10 @@
  *                         without racing a timer. `cancel` works while held
  *   noSpeech     boolean  `transcribe` answers `noSpeech: true` with empty text
  *   error        string   `transcribe` answers `{error: <code>}` (e.g. "helper-crashed"-like codes the
- *                         helper itself may answer: "internal", "busy", "model-missing", "model-mismatch")
+ *                         helper itself may answer: "internal", "busy", "model-missing", "model-mismatch").
+ *                         "internal" is followed by the process exiting (see above)
+ *   detectError  string   `detect` answers `{error: <code>}`, "internal" ending the process like `error` does
+ *   internalExitMs number how long after an `internal` answer the process exits (default 20)
  *   language     string   the language `transcribe` reports (default "en")
  *   loadMs       number   how long `load` and `verify` take (default 0)
  *   loadError    string   `load` and `verify` answer `{error: <code>}`
@@ -49,6 +63,8 @@ interface Ctl {
   loadError?: string;
   detectLanguage?: string | null;
   exitOnTranscribe?: boolean;
+  detectError?: string;
+  internalExitMs?: number;
 }
 
 interface Header {
@@ -82,41 +98,106 @@ function log(entry: Record<string, unknown>): void {
   }
 }
 
-function out(message: Record<string, unknown>): void {
-  process.stdout.write(`${JSON.stringify(message)}\n`);
-}
+/** native/dictation/main.cpp `kMaxQueue`: requests waiting behind the one that runs. */
+const MAX_QUEUE = 4;
 
 /** Timers of transcribes that are still "decoding", by request id, so `cancel` can cut them short. */
 const decoding = new Map<number, ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>>();
+/** The id of the request that runs now; the next one starts when its answer is written (`out`). */
+let inflight: number | null = null;
+const queue: Header[] = [];
+/** An `internal` answer was written: nothing else runs, the process is on its way out. */
+let exiting = false;
+/** A model is loaded: set when a `load` answers ok, cleared when a `load` starts (the real helper frees the old model first). */
+let loaded = false;
 
-function handle(header: Header, pcm: Buffer | null): void {
+function out(message: Record<string, unknown>): void {
+  process.stdout.write(`${JSON.stringify(message)}\n`);
+  if (typeof message.id === "number" && message.id === inflight) {
+    inflight = null;
+    pump();
+  }
+}
+
+function pump(): void {
+  if (inflight !== null || exiting) return;
+  const next = queue.shift();
+  if (!next) return;
+  inflight = next.id;
+  handle(next);
+}
+
+function dispatch(header: Header, pcm: Buffer | null): void {
+  log({
+    cmd: header.cmd,
+    bytes: pcm ? pcm.length : 0,
+    ...(header.cmd === "transcribe" ? { language: header.language, words: header.words ?? [] } : {}),
+    ...(header.cmd === "cancel" ? { target: header.target } : {}),
+  });
+  // `cancel` never waits behind a request; everything else takes its turn, and a fifth waiter is refused.
+  if (header.cmd === "cancel") {
+    handle(header);
+    return;
+  }
+  if (queue.length >= MAX_QUEUE) {
+    out({ id: header.id, error: "busy" });
+    return;
+  }
+  queue.push(header);
+  pump();
+}
+
+/** The real helper's `fail_and_exit`: answer internal, then leave (the process is never reused after a failed inference). */
+function failAndExit(id: number): void {
+  exiting = true;
+  out({ id, error: "internal" });
+  setTimeout(() => process.exit(1), ctl().internalExitMs ?? 20);
+}
+
+function handle(header: Header): void {
   const { id, cmd } = header;
   const c = ctl();
-  log({
-    cmd,
-    bytes: pcm ? pcm.length : 0,
-    ...(cmd === "transcribe" ? { language: header.language, words: header.words ?? [] } : {}),
-    ...(cmd === "cancel" ? { target: header.target } : {}),
-  });
 
   switch (cmd) {
     case "verify":
     case "load": {
-      const answer = (): void => out(c.loadError ? { id, error: c.loadError } : { id, ok: true });
+      if (cmd === "load") loaded = false;
+      const answer = (): void => {
+        if (c.loadError) {
+          out({ id, error: c.loadError });
+          return;
+        }
+        if (cmd === "load") loaded = true;
+        out({ id, ok: true });
+      };
       if (c.loadMs && c.loadMs > 0) setTimeout(answer, c.loadMs);
       else answer();
       return;
     }
     case "detect": {
+      if (!loaded) {
+        out({ id, error: "model-missing" });
+        return;
+      }
+      if (c.detectError) {
+        if (c.detectError === "internal") failAndExit(id);
+        else out({ id, error: c.detectError });
+        return;
+      }
       out({ id, ok: true, language: c.detectLanguage ?? null });
       return;
     }
     case "transcribe": {
+      if (!loaded) {
+        out({ id, error: "model-missing" });
+        return;
+      }
       if (c.exitOnTranscribe) process.exit(3);
       const answer = (now: Ctl): void => {
         decoding.delete(id);
         if (now.error) {
-          out({ id, error: now.error });
+          if (now.error === "internal") failAndExit(id);
+          else out({ id, error: now.error });
           return;
         }
         if (now.noSpeech) {
@@ -140,14 +221,24 @@ function handle(header: Header, pcm: Buffer | null): void {
     }
     case "cancel": {
       const target = header.target;
-      const timer = target === undefined ? undefined : decoding.get(target);
-      if (target !== undefined && timer) {
-        clearTimeout(timer as ReturnType<typeof setTimeout>);
-        clearInterval(timer as ReturnType<typeof setInterval>);
-        decoding.delete(target);
+      let found = false;
+      const waiting = queue.findIndex((q) => q.id === target);
+      if (waiting >= 0) {
+        // Still waiting: it is removed, never runs, and answers cancelled at once.
+        queue.splice(waiting, 1);
+        found = true;
         out({ id: target, error: "cancelled" });
+      } else {
+        const timer = target === undefined ? undefined : decoding.get(target);
+        if (target !== undefined && timer) {
+          clearTimeout(timer as ReturnType<typeof setTimeout>);
+          clearInterval(timer as ReturnType<typeof setInterval>);
+          decoding.delete(target);
+          found = true;
+          out({ id: target, error: "cancelled" });
+        }
       }
-      out({ id, ok: true });
+      out({ id, ok: true, found });
       return;
     }
     default:
@@ -167,7 +258,7 @@ process.stdin.on("data", (chunk: Buffer) => {
       buffer = buffer.subarray(waiting.bytes);
       const { header } = waiting;
       waiting = null;
-      handle(header, pcm);
+      dispatch(header, pcm);
       continue;
     }
     const newline = buffer.indexOf(10);
@@ -184,7 +275,7 @@ process.stdin.on("data", (chunk: Buffer) => {
     if ((header.cmd === "detect" || header.cmd === "transcribe") && typeof header.bytes === "number") {
       waiting = { header, bytes: header.bytes };
     } else {
-      handle(header, null);
+      dispatch(header, null);
     }
   }
 });
