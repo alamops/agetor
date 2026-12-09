@@ -3215,7 +3215,10 @@ async function readAskNotes(ctx: AskNotesCtx): Promise<NotesField | null> {
   return readQuestionNotesField(paneTail(full));
 }
 
+/** Every notes-field key goes through here, after the pane read that chose it: a
+ *  session replaced during that read gets no key (a respawn reuses the tmux name). */
 async function sendAskKeys(ctx: AskNotesCtx, args: string[]): Promise<boolean> {
+  if (!ctx.stillCurrent()) return false;
   bumpKeystroke(ctx.state);
   return (await tmux(["send-keys", "-t", ctx.state.sessionName, ...args])).ok;
 }

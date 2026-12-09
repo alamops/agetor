@@ -2952,6 +2952,16 @@ function RunPanelBody({
   // Guards concurrent backlog mutations (and shares the send lock so a
   // "Send now" from the tray can't race a composer send).
   const [backlogBusy, setBacklogBusy] = useState(false);
+  // Read by the ask card's unsaved-answer recovery, which runs after an await: a
+  // send or Save for later in flight clears the composer when it lands, and an
+  // unmounted body has no composer at all.
+  const composerBusyRef = useRef(false);
+  composerBusyRef.current = sending || backlogBusy;
+  const bodyMountedRef = useRef(true);
+  useEffect(() => {
+    bodyMountedRef.current = true;
+    return () => { bodyMountedRef.current = false; };
+  }, []);
   useEffect(() => { setBacklogItems(task.backlog); }, [task.backlog]);
   // Cursor plans — same local-mirror-resynced-from-prop pattern as
   // `backlogItems` above: seeded from `task.plans`, kept in sync as the 2s
@@ -4982,10 +4992,11 @@ function RunPanelBody({
                     }).catch(() => {});
                   }}
                   onAskAnswerUnsaved={(reason, text) => {
-                    // The tray write failed and the card is gone, so the words go to
-                    // this task's composer. With another task open by now, they stay
-                    // in a toast that waits to be dismissed.
-                    if (currentTaskIdRef.current === task.id) {
+                    // The answer is not in the tray and the card is gone, so the words go
+                    // to this task's composer. With another task open by now, the panel
+                    // closed, or a send or Save for later about to clear the composer,
+                    // they stay in a toast that waits to be dismissed.
+                    if (bodyMountedRef.current && currentTaskIdRef.current === task.id && !composerBusyRef.current) {
                       toast.error(`${reason}. It is in the message box.`);
                       setInput((cur) => (cur.trim() ? `${cur.trimEnd()}\n\n${text}` : text));
                     } else {

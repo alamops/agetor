@@ -38,6 +38,8 @@ afterEach(() => {
 let spies: Array<{ mockRestore: () => void }> = [];
 
 const NOTE_REASON = "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent";
+const UNSAVED_REASON = `${NOTE_REASON}, and your answer couldn't be saved to the Messages tray`;
+const BODY_TEXT = 'Here are my answers: "Which layout?"="Red. Notes: use a darker shade".';
 
 async function post(id: string, body: unknown): Promise<Response> {
   return fetch(url(`/ask-questions/${id}/answer`), {
@@ -117,7 +119,7 @@ test("notes-abort: nothing is sent, the tray holds the option and note, the card
   expect(listPendingForTask("t-na")).toHaveLength(0);
 });
 
-test("notes-abort on an archived task makes no claim of a save", async () => {
+test("notes-abort on an archived task makes no claim of a save, and the answer text comes back", async () => {
   const { tasks } = await import("./db.ts");
   const { listPendingForTask } = await import("./interactions.ts");
   const card = await seedCard("t-na-arch", { archived: true });
@@ -126,7 +128,7 @@ test("notes-abort on an archived task makes no claim of a save", async () => {
   const res = await post(card.id, BODY);
   expect(res.status).toBe(200);
   const body = await res.json() as Record<string, unknown>;
-  expect(body).toEqual({ ok: false, delivery: "drive", savedToBacklog: false, reason: NOTE_REASON });
+  expect(body).toEqual({ ok: false, delivery: "drive", savedToBacklog: false, reason: UNSAVED_REASON, unsavedAnswer: BODY_TEXT });
   expect("withheld" in body).toBe(false);
   expect(dismiss).not.toHaveBeenCalled();
   expect(send).not.toHaveBeenCalled();
@@ -210,8 +212,8 @@ test("notes-abort when the tray write itself fails: no claim of a save, and the 
     ok: false,
     delivery: "drive",
     savedToBacklog: false,
-    reason: `${NOTE_REASON}, and your answer couldn't be saved to the Messages tray`,
-    unsavedAnswer: 'Here are my answers: "Which layout?"="Red. Notes: use a darker shade".',
+    reason: UNSAVED_REASON,
+    unsavedAnswer: BODY_TEXT,
   });
   expect(failed).toHaveLength(1);
   expect(dismiss).not.toHaveBeenCalled();
