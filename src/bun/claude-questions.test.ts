@@ -1243,6 +1243,34 @@ describe("readNotesField", () => {
     }
   });
 
+  test("an older `Notes:` row above the modal, one label to the left, is not the field", () => {
+    const scrollback = " ".repeat(27) + "Notes: old\n" + "─".repeat(80) + "\n ☐ Layout\n\n";
+    for (const box of [true, false]) {
+      expect(readNotesField(scrollback + withNote(["press n to add notes"], box))).toEqual({ state: "closed" });
+    }
+  });
+
+  test("option text one label to the left, above the preview box's end, is not the field", () => {
+    const option = "  1. Tabs".padEnd(27) + "Notes: x\n";
+    expect(readNotesField(option + withNote(["press n to add notes"]))).toEqual({ state: "closed" });
+  });
+
+  test("a box drawn in the note above a `Notes:` line is note text", () => {
+    const note = ["┌──┐", "└──┘", "Notes: press n to add notes"];
+    expect(readNotesField(withNote(note))).toEqual({ state: "text", text: note.join("\n") });
+  });
+
+  test("wide characters left of the field do not cut the start of a note row", () => {
+    for (const left of ["  3. 日本語の選択肢", "  3. 👨‍👩‍👧 family", "  3. cafe\u0301"]) {
+      const beside = left + " ".repeat(41 - Bun.stringWidth(left)) + "second";
+      const pane = withNote(["first", "x"]).replace(" ".repeat(41) + "x", beside);
+      expect(readNotesField(pane)).toEqual({ state: "text", text: "first\nsecond" });
+      // The label's own row can hold wide characters too.
+      const label = left + " ".repeat(34 - Bun.stringWidth(left)) + "Notes: first";
+      expect(readNotesField(pane.replace(" ".repeat(34) + "Notes: first", label))).toEqual({ state: "text", text: "first\nsecond" });
+    }
+  });
+
   test("a rule typed inside the note does not end it, whatever its length", () => {
     for (const rule of ["───", "─".repeat(30)]) {
       expect(readNotesField(withNote(["above", rule, "below"]))).toEqual({ state: "text", text: `above\n${rule}\nbelow` });

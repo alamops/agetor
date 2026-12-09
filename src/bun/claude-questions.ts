@@ -757,7 +757,9 @@ const PREVIEW_BOTTOM_MAX_ROWS = 3;
  *  read `Notes: …`, so the label is the lowest one directly under the preview box
  *  and in line with its left border. With the box off screen it is the lowest
  *  `Notes:` row. Either way, a row exactly one label to the right of a higher
- *  `Notes:` row is that field's text, not a field. */
+ *  such row of the same modal (no separator between them) is that field's text,
+ *  not a field. Known limit: with the box off screen, a note line that reads
+ *  `Notes: …` after extra indentation or other text is taken for the field. */
 function findNotesRow(rows: string[]): number {
   const labelColumn = (i: number): number => {
     const m = NOTES_ROW_RE.exec(rows[i]!);
@@ -771,11 +773,29 @@ function findNotesRow(rows: string[]): number {
     return false;
   };
   const labels = rows.map((_, i) => i).filter((i) => labelColumn(i) >= 0).reverse();
-  let row = labels.find(underPreview) ?? labels[0] ?? -1;
-  for (const i of labels) {
-    if (i < row && labelColumn(i) + NOTES_LABEL_COLS === labelColumn(row)) row = i;
+  const anchored = labels.filter(underPreview);
+  const candidates = anchored.length > 0 ? anchored : labels;
+  let row = candidates[0] ?? -1;
+  for (const i of candidates) {
+    if (
+      i < row && labelColumn(i) + NOTES_LABEL_COLS === labelColumn(row)
+      && !rows.slice(i, row).some((r) => MODAL_RULE_RE.test(r))
+    ) row = i;
   }
   return row;
+}
+
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+/** The part of `row` from display column `column` on. Counted per grapheme, as
+ *  `Bun.stringWidth` does: a joined emoji is 2 columns, not the sum of its parts. */
+function sliceFromColumn(row: string, column: number): string {
+  let width = 0;
+  for (const { segment, index } of graphemes.segment(row)) {
+    if (width >= column) return row.slice(index);
+    width += Bun.stringWidth(segment);
+  }
+  return "";
 }
 
 /**
@@ -791,9 +811,9 @@ export function readNotesField(pane: string): NotesField | null {
   const row = findNotesRow(rows);
   if (row < 0) return null;
   const m = NOTES_ROW_RE.exec(rows[row]!)!;
-  const column = m[1]!.length + NOTES_LABEL_COLS;
+  const column = Bun.stringWidth(m[1]!) + NOTES_LABEL_COLS;
   const parts = [m[2]!];
-  for (let j = row + 1; j < rows.length && !MODAL_RULE_RE.test(rows[j]!); j++) parts.push(rows[j]!.slice(column));
+  for (let j = row + 1; j < rows.length && !MODAL_RULE_RE.test(rows[j]!); j++) parts.push(sliceFromColumn(rows[j]!, column));
   const text = parts.join("\n").trim();
   if (NOTES_CLOSED_RE.test(text)) return { state: "closed" };
   if (NOTES_EMPTY_RE.test(text) || text === "") return { state: "empty" };
