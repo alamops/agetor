@@ -5,8 +5,8 @@ import type { ChunkHandler } from "./agent-types.ts";
  * Cursor's event mappers, in one place with no driver, tmux or database in it
  * (docs/architecture/harness-cursor.md, docs/plans/agent-host-claude-sdk.md T40):
  *
- *  - the `stream-json` mapper (`mapCursorEvent`) the fake driver and the legacy tmux tailer use. It
- *    lived in `cursor-tmux.ts`, which re-exports it until T70 deletes that file;
+ *  - the `stream-json` mapper (`mapCursorEvent`) the fake driver uses. It
+ *    moved here from the old tmux driver (T70);
  *  - the ids and row bodies of the ACP driver (`cursor-acp.ts`). An ACP row's id is a pure function of
  *    the run and of the host log record the row came from, so replaying the same log yields the same ids
  *    and a full replay is safe (`INSERT OR IGNORE`; boot skips ids the task already saw, F36):

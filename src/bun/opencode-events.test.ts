@@ -650,11 +650,11 @@ describe("usage only for completed messages (R-S7)", () => {
 });
 
 describe("db-free module graph (R-S8)", () => {
-  test("opencode-events.ts and opencode-map-helpers.ts import neither db.ts nor the tmux driver", () => {
+  test("opencode-events.ts and opencode-map-helpers.ts import neither db.ts nor a driver", () => {
     for (const f of ["opencode-events.ts", "opencode-map-helpers.ts"]) {
       const src = readFileSync(path.join(import.meta.dir, f), "utf8");
       const imports = [...src.matchAll(/from\s+"([^"]+)"/g)].map((m) => m[1]!);
-      expect(imports.filter((i) => /db\.ts|opencode-tmux|claude-tmux|core-spawn|orchestrator/.test(i))).toEqual([]);
+      expect(imports.filter((i) => /db\.ts|opencode-run|opencode-tmux|claude-tmux|core-spawn|orchestrator/.test(i))).toEqual([]);
     }
   });
 });

@@ -4,7 +4,7 @@ import {
   finalizeCopilotTurn,
   mapCopilotEvent,
   type CopilotSubagentSink,
-} from "./copilot-tmux.ts";
+} from "./copilot-events.ts";
 
 /**
  * Deterministic GitHub Copilot fake (`AGETOR_COPILOT_DRIVER=fake`,

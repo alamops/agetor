@@ -41,7 +41,7 @@ import { encodeProjectPath, jsonlPathFor } from "./claude-session-path.ts";
 import { toClaudeModeString } from "./claude-modes.ts";
 import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { spawnCodexOnHost } from "./codex-exec.ts";
-import { createCursorMapCtx, flushCursorThinking, mapCursorEvent } from "./cursor-tmux.ts";
+import { createCursorMapCtx, flushCursorThinking, mapCursorEvent } from "./cursor-events.ts";
 import { FAKE_CURSOR_ASK_PROMPT_MARKER, spawnCursorOnHost, spawnFakeCursorAsk } from "./cursor-acp.ts";
 import { dataDir, queuedInputs, subagents as subagentsDb, tasks } from "./db-async.ts";
 import { FX_STEER_DROPPED_STATUS, fxRefusedStatusLine, fxSpeedNotOfferedLine, mapFxUpdate, spawnFxOnHost, type FxLaunchOptions, type FxMode, type FxUpdateCtx } from "./fx-acp.ts";
@@ -58,17 +58,14 @@ import {
   antigravitySignInClass,
   type AntigravitySignInClass,
 } from "../shared/antigravity-gate.ts";
-import {
-  createOpencodeLineProcessor,
-  type OpencodeLaunchOptions,
-  type OpencodeSubagentNotice,
-} from "./opencode-tmux.ts";
+import { type OpencodeSubagentNotice } from "./opencode-map-helpers.ts";
+import { createOpencodeLineProcessor, type OpencodeBeforeSettle } from "./opencode-run-events.ts";
 import { refreshOpencodeSubagents, registerOpencodeSubagent } from "./opencode-subagents.ts";
 import { attachOpencodeServerLinger, attachOpencodeServerTurn, spawnOpencodeServerTurn, type OpencodeServerTurn } from "./opencode-driver.ts";
 import { copilotHome } from "./copilot-home.ts";
 import { claudeConfigDirFor, claudeConfigDirOverrideFor, claudeRootFor, ROOT_ENV_KEYS } from "./harness-config-root.ts";
 import { fakeCopilotScript, playFakeCopilotTurn } from "./copilot-fake.ts";
-import { copilotUsagePath, type CopilotSubagentSink } from "./copilot-tmux.ts";
+import { copilotUsagePath, type CopilotSubagentSink } from "./copilot-events.ts";
 import { spawnCopilotOnHost } from "./copilot-exec.ts";
 import { spawnOpencodeOnHost } from "./opencode-run.ts";
 import { refusedAcpAgent, superviseAcp, type AcpHandle, type SupervisedAcp } from "./acp-turn.ts";
@@ -155,7 +152,7 @@ export const CLAUDE_PROMPT_ARGV_MAX_BYTES = 4096;
 
 /**
  * Same tmux-imsg-cap constraint as {@link CLAUDE_PROMPT_ARGV_MAX_BYTES}
- * (gemini is also hosted in a detached tmux session — see gemini-tmux.ts),
+ * (gemini's prompt rides in argv; it ran in a detached tmux session before T70),
  * but gemini has no deferred-paste fallback: unlike claude's persistent REPL,
  * gemini's tmux session is one-shot (dies at end of turn), so there's no
  * live composer to paste an oversized prompt into after launch the way
@@ -1086,7 +1083,7 @@ export function buildCommand(
   if (harness.kind === "opencode") {
     // opencode `run` argv — the legacy transport (OpenCode 1.x, the
     // `AGETOR_OPENCODE_TRANSPORT=run` kill switch, the in-process fake):
-    // hosted in tmux via opencode-tmux.ts, one-shot `opencode run` per turn
+    // hosted by `opencode-run.ts`, one-shot `opencode run` per turn
     // (D-1/D-3, spike A10). OpenCode 2.x turns normally never use this argv:
     // `spawnAgent` sends them to the agetor-owned server over HTTP
     // (`spawnOpencodeServerAgent`, opencode-driver.ts). The prompt is NOT an argv element: a
@@ -1150,8 +1147,7 @@ export function buildCommand(
   }
 
   if (harness.kind === "copilot") {
-    // GitHub Copilot CLI — hosted in a per-task tmux session via
-    // copilot-tmux.ts. One-shot per turn like codex (prompt on stdin, so no
+    // GitHub Copilot CLI — hosted by `copilot-exec.ts`. One-shot per turn like codex (prompt on stdin, so no
     // argv-size cap), with a self-issued `--session-id` like gemini: the
     // caller passes the prior id as `resumeSessionId` on a follow-up, else a
     // fresh uuid as `sessionId`; Copilot resumes by seeing the same id.
@@ -1209,7 +1205,7 @@ export function buildCommand(
   }
 
   if (harness.kind === "codex") {
-    // codex — hosted in tmux via codex-tmux.ts. The prompt is NOT an argv
+    // codex — hosted by `codex-exec.ts`. The prompt is NOT an argv
     // element: it's delivered on stdin (the trailing `-`), so the driver can
     // pipe a prompt file in and no user text touches the shell wrapper.
     const extra = (process.env.AGETOR_CODEX_ARGS ?? "").split(/\s+/).filter(Boolean);
@@ -1407,7 +1403,7 @@ export function opencodeDriverHooks(a: {
   cwd: string;
   major: 1 | 2;
   standalone: boolean;
-}): { onSubagent: (n: OpencodeSubagentNotice) => void; beforeSettle: OpencodeLaunchOptions["beforeSettle"] } {
+}): { onSubagent: (n: OpencodeSubagentNotice) => void; beforeSettle: OpencodeBeforeSettle } {
   const { taskId, runId, harness, cwd, major, standalone } = a;
   return {
     onSubagent: (notice) => {
@@ -4080,7 +4076,7 @@ async function makeFakeAgent(
  * response, so orchestrator tests can drive `attachDoneHandler`'s cursor plan
  * detection (`orchestrator.ts:detectCursorPlan`) end to end without a real
  * `cursor-agent` CLI. Chunk shapes match exactly what `mapCursorEvent`
- * produces (`cursor-tmux.ts`): the `tool_use` chunk's `data` is
+ * produces (`cursor-events.ts`): the `tool_use` chunk's `data` is
  * `{id, name, input, serverSide}` with `input` = the raw `tool_call` payload
  * (so `input.createPlanToolCall.args.plan` round-trips the same way a real
  * run's does), and the `tool_result` chunk is `{toolUseId, content, isError}`.
@@ -4127,7 +4123,7 @@ function makeFakeCursorPlanAgent(taskId: string, prompt: string, onChunk: ChunkH
   });
   after(10, () => {
     // `mapCursorEvent`'s `completed` branch forwards the WHOLE `tool_call`
-    // envelope as `content` (cursor-tmux.ts's `evt.tool_call ?? {}`), not
+    // envelope as `content` (`cursor-events.ts`'s `evt.tool_call ?? {}`), not
     // just its result payload — match that shape here so a test asserting
     // on `tool_result.content` sees exactly what a real run would produce.
     onChunk(
@@ -4410,7 +4406,7 @@ function makeFakeOpencodeAgent(
     resumeSessionId?: string | null;
     onSessionId?: (id: string) => void;
     onSubagent?: (n: OpencodeSubagentNotice) => void;
-    beforeSettle?: OpencodeLaunchOptions["beforeSettle"];
+    beforeSettle?: OpencodeBeforeSettle;
   },
 ): SpawnedAgent {
   const record: string[] = [`spawn:${prompt}`];
@@ -4446,7 +4442,7 @@ function makeFakeOpencodeAgent(
 
   if (resumeFails) {
     // Same text and line uuid the real driver's fresh retry posts
-    // (opencode-tmux.ts `settle`).
+    // (`opencode-run.ts` settle).
     after(2, () => onChunk("status", opencodeResumeFailedStatusLine(resumeId), "opencode:fresh-retry"));
   }
   const events = fakeOpencodeEvents(sessionId, taskId, prompt);
@@ -5206,7 +5202,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
     // on the harness's agetor-owned `opencode serve` over HTTP
     // (opencode-driver.ts): steering, permission and question cards, restart
     // survival. OpenCode 1.x, the kill switch and the fake driver use the
-    // legacy path below: a per-task tmux session via opencode-tmux.ts (so a
+    // path below: a one-shot `opencode run` on an agent host (so a
     // mid-turn run survives an agetor restart and is reattachable), one-shot
     // `opencode run --format json` per turn with the prompt on stdin,
     // streaming structured events by tailing its NDJSON log. The session id
@@ -5250,7 +5246,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
   }
 
   if (harness.kind === "codex") {
-    // codex — hosted in a per-task tmux session via codex-tmux.ts (so a mid-turn
+    // codex — hosted on an agent host via codex-exec.ts (so a mid-turn
     // run survives an agetor restart and is reattachable), streaming structured
     // events by tailing codex's `--json` log.
     if (process.env.AGETOR_CODEX_DRIVER === "fake") {

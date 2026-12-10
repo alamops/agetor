@@ -30,10 +30,10 @@ const pinned = {
 for (const dir of Object.values(pinned)) mkdirSync(dir, { recursive: true });
 process.env.AGETOR_DATA_DIR = dataDir;
 
-const { codexExitLimitSignal, mapCodexEvent } = await import("../../codex-tmux.ts");
-const { mapGeminiEvent } = await import("../../gemini-tmux.ts");
-const { COPILOT_LOGIN_STATUS_TEXT, createCopilotMapCtx, finalizeCopilotTurn, mapCopilotEvent, parseCopilotUsageFile } = await import("../../copilot-tmux.ts");
-const { createOpencodeMapCtx, mapOpencodeEvent, stripAnsi } = await import("../../opencode-tmux.ts");
+const { codexExitLimitSignal, mapCodexEvent } = await import("../../codex-events.ts");
+const { mapGeminiEvent } = await import("../../gemini-events.ts");
+const { COPILOT_LOGIN_STATUS_TEXT, createCopilotMapCtx, finalizeCopilotTurn, mapCopilotEvent, parseCopilotUsageFile } = await import("../../copilot-events.ts");
+const { createOpencodeMapCtx, mapOpencodeEvent, stripAnsi } = await import("../../opencode-run-events.ts");
 const { buildCommand } = await import("../../agents.ts");
 const { checkHarness, __testing: statusTesting } = await import("../../agent-status.ts");
 const index = await import("./index.ts");

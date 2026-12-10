@@ -1,10 +1,9 @@
-// Codex over the agent host: the new driver beside `codex-tmux.ts` (docs/plans/agent-host-claude-sdk.md
-// T41, P14; T60 switches `spawnAgent` over and T70 deletes the tmux file). A turn is the same one-shot
-// `codex exec --json ... [resume <thread_id>] -` the tmux driver runs, with the prompt on stdin, but a
+// Codex over the agent host (docs/plans/agent-host-claude-sdk.md T41, P14; T70 removed the old tmux driver).
+// A turn is the one-shot `codex exec --json ... [resume <thread_id>] -`, with the prompt on stdin, but a
 // `oneshot` host owns the process instead of a tmux session, and its log, not a tailed file, is the truth
 // (`oneshot-host.ts`).
 //
-// What stays exactly as in `codex-tmux.ts`, because it is that file's code:
+// What the old tmux driver did and this keeps:
 //   - the argv `buildCommand` made (GPT-6 floors, effort, full-access escalation in a worktree, model, resume);
 //   - the prompt on stdin, byte for byte (`promptText`);
 //   - the environment rules: this process's environment, PATH, the harness env map, `pinCodexHome`
@@ -16,13 +15,12 @@
 // What differs, on purpose: every chunk id is `codex:<run id>:<record seq>:<index>` (F36: Codex repeats
 // `item_0` on every turn, and a non-JSON line had no id), and the run settles from the host's records.
 //
-// `mapCodexEvent`, `pinCodexHome` and `codexExitLimitSignal` are imported from `codex-tmux.ts` so the two
-// drivers cannot drift while both exist; when T70 deletes that file they move here.
+// `mapCodexEvent`, `pinCodexHome` and `codexExitLimitSignal` live in `codex-events.ts`.
 
 import { rmSync } from "node:fs";
 import { HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } from "../shared/types.ts";
 import type { ChunkHandler } from "./agent-types.ts";
-import { codexExitLimitSignal, mapCodexEvent, pinCodexHome, type CodexMapSeq } from "./codex-tmux.ts";
+import { codexExitLimitSignal, mapCodexEvent, pinCodexHome, type CodexMapSeq } from "./codex-events.ts";
 import { childEnv } from "./core-spawn.ts";
 import { readTextNoFollow } from "./no-follow.ts";
 import {
@@ -48,7 +46,7 @@ function describeEnd(code: number | null, signal: string | null): string {
   return signal ? `was ended by ${signal}` : `exited with code ${code === null ? "unknown" : code}`;
 }
 
-/** The parser of `codex exec --json`, one per run (what `flushCodexLog` and `settleCodexAfterExit` do in `codex-tmux.ts`). */
+/** The parser of `codex exec --json`, one per run (what the old tmux tailer did: map each line, then settle from the exit). */
 export function createCodexParser(): OneshotParser {
   const seq: CodexMapSeq = { n: 0 };
   let terminalCode: number | null = null;
@@ -100,9 +98,9 @@ export const codexAdapter: OneshotAdapter = {
   createParser: () => createCodexParser(),
 };
 
-// -- the launch: argv, environment and stdin exactly as codex-tmux.ts makes them ---------------------------------
+// -- the launch: argv, environment and stdin ----------------------------------------------------------------------
 
-/** What `codex-tmux.ts`'s `CodexLaunchOptions` carries, plus where the host lives. */
+/** What a Codex turn needs to launch, plus where the host lives. */
 export interface CodexHostLaunchOptions {
   dataDir: string;
   taskId: string;
@@ -156,7 +154,7 @@ export function parseEnvExports(text: string): Record<string, string> {
   return out;
 }
 
-/** The variables of the env file. It is deleted whatever happens, as the tmux driver's `sh` (or a failed launch) does. */
+/** The variables of the env file. It is deleted whatever happens, as the old tmux launch did. */
 function takeEnvFile(file: string | undefined): Record<string, string> {
   if (!file) return {};
   try {
@@ -169,9 +167,9 @@ function takeEnvFile(file: string | undefined): Record<string, string> {
 }
 
 /**
- * The argv, environment and stdin of a Codex turn on a host: `spawnCodexViaTmux` made the same ones into a
- * tmux `new-session` (argv inside `exec ... < prompt`, the environment as this process's plus `-e` PATH and
- * the pinned harness env, `unset CODEX_HOME` when nothing pins it, the env file sourced before the exec).
+ * The argv, environment and stdin of a Codex turn on a host: the old tmux driver made the same ones into a
+ * tmux `new-session`; the environment is this process's plus the pinned harness env, with `CODEX_HOME` removed
+ * when nothing pins it, and the env file's variables on top.
  * `processEnv` is this process's environment (a test passes its own).
  */
 export function buildCodexHostLaunch(
@@ -179,8 +177,8 @@ export function buildCodexHostLaunch(
   processEnv: Record<string, string | undefined> = process.env,
 ): CodexHostLaunch {
   const pinned = pinCodexHome(opts.env, processEnv);
-  // The tmux driver forwards PATH explicitly (`-e`) so codex's own shell tool resolves dev binaries; here it
-  // is part of this process's environment, which `childEnv` copies (minus the API token).
+  // PATH is part of this process's environment, which `childEnv` copies (minus the API token), so codex's own
+  // shell tool resolves dev binaries.
   const env = childEnv(pinned.env, processEnv);
   if (pinned.unset) delete env.CODEX_HOME;
   const secrets = takeEnvFile(opts.envFile);
@@ -189,7 +187,7 @@ export function buildCodexHostLaunch(
   return { argv: [...opts.argv], env: out, stdin: opts.promptText, redact: Object.values(secrets).filter((v) => v.length > 0) };
 }
 
-/** Start one Codex turn on a host and follow it; the `SpawnedAgent` `spawnCodexViaTmux` returns, plus `hostId`, `stop` and `detach`. */
+/** Start one Codex turn on a host and follow it; the `SpawnedAgent` plus `hostId`, `stop` and `detach`. */
 export async function spawnCodexOnHost(opts: CodexHostLaunchOptions): Promise<OneshotHostAgent> {
   const launch = buildCodexHostLaunch(opts);
   return startOneshotOnHost(codexAdapter, {

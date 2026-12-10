@@ -521,9 +521,25 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Stop records the run cancelled from the handle
   expect(db.tasks.get(task.id)?.column).toBe("ready");
 });
 
+/** Where an old tmux-run OpenCode turn left its log and exit file, and the session name it ran in (what
+ *  `legacy-tmux/` reads; the old driver that wrote them is gone). */
+async function legacyOpencodePaths(): Promise<{
+  opencodeLogPath: (runId: string) => string;
+  opencodeExitPath: (runId: string) => string;
+  opencodeSessionNameFor: (taskId: string) => string;
+}> {
+  const { dataDir } = await import("./db-path.ts");
+  return {
+    opencodeLogPath: (runId) => path.join(dataDir, "opencode-logs", `${runId}.jsonl`),
+    opencodeExitPath: (runId) => path.join(dataDir, "opencode-logs", `${runId}.exit`),
+    opencodeSessionNameFor: (taskId) => `agetor-${taskId.slice(0, 12)}`,
+  };
+}
+
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("boot reconcile follows a legacy tmux opencode run with the subagent hooks wired", async () => {
   setTmux("live");
-  const { opencodeLogPath, opencodeExitPath, opencodeSessionNameFor } = await import("./opencode-tmux.ts");
+  const { opencodeLogPath, opencodeExitPath, opencodeSessionNameFor } = await legacyOpencodePaths();
   const { opencodeSubagentId } = await import("./opencode-subagents.ts");
   const taskId = randomUUID();
   const runId = randomUUID();
@@ -637,7 +653,7 @@ async function seedReattachableRun(opts: {
   logLines: string[];
   breadcrumb?: string;
 }): Promise<{ taskId: string; runId: string }> {
-  const { opencodeLogPath, opencodeExitPath, opencodeSessionNameFor } = await import("./opencode-tmux.ts");
+  const { opencodeLogPath, opencodeExitPath, opencodeSessionNameFor } = await legacyOpencodePaths();
   const { taskId, runId } = insertTaskWithRun({
     agent: "opencode",
     column: "running",

@@ -5820,7 +5820,7 @@ export interface Run {
   /**
    * OpenCode's own session id (`ses_…`) — DISCOVERED from the first
    * non-empty `sessionID` in the `run --format json` stream. Captured by the
-   * opencode-tmux driver and replayed as `-s <id>` on follow-up turns.
+   * OpenCode `run` driver (`opencode-run.ts`) and replayed as `-s <id>` on follow-up turns.
    * Optional like `antigravitySessionId`; NULL for every other agent kind.
    */
   opencodeSessionId?: string | null;
@@ -5828,7 +5828,7 @@ export interface Run {
    * GitHub Copilot CLI's session id — SELF-ISSUED by agetor (a uuid minted
    * for the first turn and passed as `--session-id`, which creates or resumes
    * the session), like gemini's, not discovered from an event. Captured by
-   * the copilot-tmux driver and persisted as `runs.copilot_session_id`; a
+   * the Copilot driver (`copilot-exec.ts`) and persisted as `runs.copilot_session_id`; a
    * follow-up turn resumes it only on the same harness id (a different
    * `COPILOT_HOME` can't see it). NULL for every other agent kind.
    */

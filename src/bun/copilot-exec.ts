@@ -1,10 +1,10 @@
-// GitHub Copilot over the agent host: the new driver beside `copilot-tmux.ts` (docs/plans/agent-host-claude-sdk.md
-// T52, P14; T60 switches `spawnAgent` over and T70 deletes the tmux file). A turn is the same one-shot
+// GitHub Copilot over the agent host (docs/plans/agent-host-claude-sdk.md T52, P14; T70 removed the old tmux
+// driver). A turn is the one-shot
 // `copilot --output-format json --session-id <uuid> ... --usage-output-file <f>` the tmux driver runs, with the
 // prompt on stdin, but a `oneshot` host owns the process instead of a tmux session, and its log, not a tailed
 // file, is the truth (`oneshot-host.ts`).
 //
-// What stays exactly as in `copilot-tmux.ts`, because it is that file's code:
+// What the old tmux driver did and this keeps:
 //   - the argv `buildCommand` made and the prompt on stdin, byte for byte;
 //   - the environment rules: this process's environment and PATH plus the harness env map (`COPILOT_HOME` is
 //     pinned there), minus the master API token (`childEnv`);
@@ -30,9 +30,7 @@
 //     with `result`'s code, not the stop's. Settling at `result` itself is not done because the usage file
 //     may not exist yet at that moment, and a replay would then differ from the live run.
 //
-// `mapCopilotEvent`, `finalizeCopilotTurn`'s helpers, `shouldUnsetAllowAll` and the usage reader are imported
-// from `copilot-tmux.ts` so the two drivers cannot drift while both exist; when T70 deletes that file they
-// move here.
+// `mapCopilotEvent`, `finalizeCopilotTurn`'s helpers, `shouldUnsetAllowAll` and the usage reader live in `copilot-events.ts`.
 
 import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
@@ -49,7 +47,7 @@ import {
   shouldUnsetAllowAll,
   type CopilotMapCtx,
   type CopilotSubagentSink,
-} from "./copilot-tmux.ts";
+} from "./copilot-events.ts";
 import { childEnv } from "./core-spawn.ts";
 import type { ProcId } from "./host/protocol.ts";
 import { readTextNoFollow } from "./no-follow.ts";
@@ -128,7 +126,7 @@ function readUsageText(file: string): string | null {
   }
 }
 
-/** The parser of `copilot --output-format json`, one per run (`flushCopilotLog`, `finishCopilotTurn` and `finalizeCopilotTurn` in `copilot-tmux.ts`). */
+/** The parser of `copilot --output-format json`, one per run (map each line, then `finalizeCopilotTurn` at the settle). */
 export function createCopilotParser(opts: CopilotParserOptions): OneshotParser {
   const position = { line: 0, sub: 0 };
   const ctx: CopilotMapCtx = createCopilotMapCtx({
@@ -233,9 +231,9 @@ export function createCopilotAdapter(opts: Omit<CopilotParserOptions, "runId">):
   return { kind: "copilot", createParser: ({ runId }) => createCopilotParser({ ...opts, runId }) };
 }
 
-// -- the launch: argv, environment and stdin exactly as copilot-tmux.ts makes them -------------------------------
+// -- the launch: argv, environment and stdin ----------------------------------------------------------------------
 
-/** What `copilot-tmux.ts`'s `CopilotLaunchOptions` carries, plus where the host lives. */
+/** What a Copilot turn needs to launch, plus where the host lives. */
 export interface CopilotHostLaunchOptions {
   dataDir: string;
   taskId: string;
@@ -284,7 +282,7 @@ export interface CopilotHostLaunch {
 }
 
 /**
- * The argv, environment and stdin of a Copilot turn on a host. `spawnCopilotViaTmux` made the same ones into a
+ * The argv, environment and stdin of a Copilot turn on a host. the old tmux driver made the same ones into a
  * tmux `new-session` (`sh -c '<guards> "$@" < prompt > log'`, the environment as this process's plus `-e` PATH
  * and the harness env); the guards, which that shell ran against the pane's environment, are applied to the
  * environment here. `processEnv` is this process's environment (a test passes its own).
@@ -348,7 +346,7 @@ function lingerGuard(graceMs: number): { onResult: () => void; onEnd: () => void
   };
 }
 
-/** Start one Copilot turn on a host and follow it; the `SpawnedAgent` `spawnCopilotViaTmux` returns, plus `hostId`, `stop` and `detach`. */
+/** Start one Copilot turn on a host and follow it; the `SpawnedAgent` plus `hostId`, `stop` and `detach`. */
 export async function spawnCopilotOnHost(opts: CopilotHostLaunchOptions): Promise<OneshotHostAgent> {
   // Captured BEFORE the launch so a plan.md a fast turn writes immediately is never older than the reader's gate.
   const turnStartedAt = Date.now();

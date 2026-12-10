@@ -1,9 +1,9 @@
-// GitHub Copilot over the agent host (docs/plans/agent-host-claude-sdk.md T52): the launch it builds against the
-// one `copilot-tmux.ts` builds (its shell guards run for real), the parser against `mapCopilotEvent`, and whole
+// GitHub Copilot over the agent host (docs/plans/agent-host-claude-sdk.md T52): the launch it builds (the token and allow-all
+// guards included), the parser against `mapCopilotEvent`, and whole
 // turns of the T24 copilot stub through a real host process: success, long output, a crash, a stop, a core that
 // goes away and comes back.
 
-// POSIX-only: real host processes, tmux and shell stubs, process groups. Windows skips explicitly.
+// POSIX-only: real host processes and shell stubs, process groups. Windows skips explicitly.
 const WINDOWS = process.platform === "win32";
 
 import { afterAll, describe, expect, test } from "bun:test";
@@ -22,17 +22,17 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 mkdirSync(process.env.HOME, { recursive: true });
 
 const { buildCopilotHostLaunch, createCopilotAdapter, createCopilotParser, reattachCopilotOnHost, spawnCopilotOnHost } = await import("./copilot-exec.ts");
-const { copilotPromptPath, copilotUsagePath, createCopilotMapCtx, mapCopilotEvent, spawnCopilotViaTmux } = await import("./copilot-tmux.ts");
+const { copilotUsagePath, createCopilotMapCtx, mapCopilotEvent } = await import("./copilot-events.ts");
 const { OneshotHostLostError, createOneshotRun, findHostsOfRun } = await import("./oneshot-host.ts");
 const { oneshotStubArgv } = await import("./fixtures/oneshot/index.ts");
 const { readLogFrom } = await import("./host/client.ts");
 const { makeDataDir, pidAlive, readState, waitUntil } = await import("./host/host-test-util.ts");
 const { coreSpawn } = await import("./core-spawn.ts");
 const { FX_USAGE_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
-const { COPILOT_LOGIN_STATUS_TEXT, COPILOT_PLAN_TOOL_NAME } = await import("./copilot-tmux.ts");
+const { COPILOT_LOGIN_STATUS_TEXT, COPILOT_PLAN_TOOL_NAME } = await import("./copilot-events.ts");
 type HostRecord = import("./host/protocol.ts").HostRecord;
 type RunEventStream = import("../shared/types.ts").RunEventStream;
-type CopilotSubagentSink = import("./copilot-tmux.ts").CopilotSubagentSink;
+type CopilotSubagentSink = import("./copilot-events.ts").CopilotSubagentSink;
 
 const dirs: string[] = [];
 const cleanups: Array<() => void> = [];
@@ -143,75 +143,10 @@ const cmdTypes = (dd: string, hostId: string): string[] => readLogFrom(dd, hostI
 const usageText = (runId: string): string => `${FX_USAGE_STATUS_PREFIX}${JSON.stringify({ turn: { inputTokens: 1200, outputTokens: 340, cacheReadTokens: 800, cacheWriteTokens: 0, reasoningTokens: 60 } })}`;
 
 // ---------------------------------------------------------------------------------------------------------
-// The launch: argv, environment and stdin are what copilot-tmux.ts makes, guards included
+// The launch: argv, environment and stdin, guards included
 // ---------------------------------------------------------------------------------------------------------
 
-describe.skipIf(WINDOWS)("the launch is the one copilot-tmux.ts makes", () => {
-  const binDir = mkdtempSync(path.join(tmpdir(), "cpt-"));
-  dirs.push(binDir);
-  const tmuxLog = path.join(binDir, "argv.jsonl");
-  const fakeTmux = path.join(binDir, "tmux");
-  writeFileSync(
-    fakeTmux,
-    `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(tmuxLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");\nprocess.exit(1);\n`,
-  );
-  chmodSync(fakeTmux, 0o755);
-
-  interface Input {
-    argv: string[];
-    env: Record<string, string>;
-    promptText: string;
-    mode: string | null;
-    strip: string[];
-  }
-
-  /** What `spawnCopilotViaTmux` hands tmux: the argv, the `-e` pairs, the prompt file, and the environment the pane's SHELL leaves the process with (its script is run for real). */
-  async function viaTmux(input: Input, paneEnv: Record<string, string | undefined>) {
-    writeFileSync(tmuxLog, "");
-    const runId = uid("tmux-run");
-    const prev = process.env.AGETOR_TMUX_BIN;
-    process.env.AGETOR_TMUX_BIN = fakeTmux;
-    try {
-      await spawnCopilotViaTmux({
-        taskId: uid("tmux-task"), runId, argv: input.argv, env: input.env, cwd: "/tmp", promptText: input.promptText, onChunk: () => {},
-        sessionId: SESSION, copilotHome: COPILOT_HOME, mode: input.mode, model: null, stripClassicTokens: input.strip,
-      }).then(
-        () => {
-          throw new Error("the fake tmux was supposed to refuse the session");
-        },
-        (e: unknown) => expect(String(e)).toContain("failed to start GitHub Copilot session"),
-      );
-    } finally {
-      if (prev === undefined) delete process.env.AGETOR_TMUX_BIN;
-      else process.env.AGETOR_TMUX_BIN = prev;
-    }
-    const call = readFileSync(tmuxLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]).find((a) => a.includes("new-session"))!;
-    const dash = call.indexOf("--", call.indexOf("-c") + 2);
-    const tail = call.slice(dash + 1);
-    expect(tail.slice(0, 2)).toEqual(["sh", "-c"]);
-    expect(tail[3]).toBe("sh");
-    const script = tail[2]!;
-    const e: Record<string, string> = {};
-    for (let i = 0; i < call.length; i += 1) if (call[i] === "-e") {
-      const pair = call[i + 1]!;
-      e[pair.slice(0, pair.indexOf("="))] = pair.slice(pair.indexOf("=") + 1);
-    }
-    // Run the pane's own script with a program that prints its environment instead of copilot: the guards are the shell's.
-    const dump = coreSpawn(["sh", "-c", script, "sh", process.execPath, "-e", "console.log(JSON.stringify(process.env))"], {
-      cwd: process.cwd(),
-      env: { ...paneEnv, ...e } as Record<string, string>,
-      stdout: "pipe",
-      stderr: "pipe",
-      stdin: "ignore",
-    });
-    await dump.exited;
-    const logFile = /> '([^']+\.jsonl)' 2>&1/.exec(script)![1]!;
-    const effective = JSON.parse(readFileSync(logFile, "utf8").trim().split("\n").at(-1)!) as Record<string, string>;
-    return { argv: tail.slice(4), dashE: e, stdin: readFileSync(copilotPromptPath(runId), "utf8"), effective };
-  }
-
-  /** Variables the shell that runs the pane's script sets for itself. */
-  const SHELL_MANAGED = new Set(["PWD", "OLDPWD", "SHLVL", "_"]);
+describe.skipIf(WINDOWS)("the launch", () => {
   const PROMPTS = ["say hello", "multi\nline\n  with 'quotes', \"double\", $HOME, `ticks`, \\ and unicode é 😀\n", "", "no trailing newline -"];
 
   interface Case {
@@ -256,37 +191,18 @@ describe.skipIf(WINDOWS)("the launch is the one copilot-tmux.ts makes", () => {
   ];
 
   for (const c of CASES) {
-    test(`${c.name}: the same argv, environment and stdin, for every prompt`, async () => {
-      const saved: Record<string, string | undefined> = {};
-      for (const k of ["GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN", "COPILOT_ALLOW_ALL"]) {
-        saved[k] = process.env[k];
-        delete process.env[k];
-      }
-      Object.assign(process.env, c.process);
-      try {
-        const processEnv = { ...process.env };
-        for (const promptText of PROMPTS) {
-          const input: Input = { argv: stubArgv("r"), env: { ...c.env }, promptText, mode: c.mode, strip: c.strip };
-          const tmux = await viaTmux(input, processEnv);
-          const host = buildCopilotHostLaunch({ argv: input.argv, env: { ...c.env }, promptText, mode: c.mode, stripClassicTokens: c.strip }, processEnv);
-          expect(host.argv).toEqual(tmux.argv);
-          expect(host.stdin).toBe(tmux.stdin);
-          expect(host.stdin).toBe(promptText); // byte for byte, no newline added
-          // The environment the agent gets is the one the pane's shell left, name for name.
-          expect(Object.keys(host.env).length).toBeGreaterThan(3);
-          for (const [k, v] of Object.entries(host.env)) if (!SHELL_MANAGED.has(k)) expect(tmux.effective[k]).toBe(v);
-          for (const k of c.expectGone) {
-            expect(tmux.effective[k]).toBeUndefined();
-            expect(host.env[k]).toBeUndefined();
-          }
-          for (const k of c.expectKept) expect(host.env[k]).toBeDefined();
-          expect(host.env.AGETOR_API_TOKEN).toBeUndefined();
-        }
-      } finally {
-        for (const [k, v] of Object.entries(saved)) {
-          if (v === undefined) delete process.env[k];
-          else process.env[k] = v;
-        }
+    test(`${c.name}: the argv is unchanged, the prompt is the stdin byte for byte, the guards decide the environment`, () => {
+      const base: Record<string, string | undefined> = { PATH: "/usr/bin:/bin", HOME: "/h", AGETOR_API_TOKEN: "master" };
+      const processEnv = { ...base, ...c.process };
+      for (const promptText of PROMPTS) {
+        const argv = stubArgv("r");
+        const host = buildCopilotHostLaunch({ argv, env: { ...c.env }, promptText, mode: c.mode, stripClassicTokens: c.strip }, processEnv);
+        expect(host.argv).toEqual(argv);
+        expect(host.stdin).toBe(promptText); // byte for byte, no newline added
+        expect(host.env.PATH).toBe("/usr/bin:/bin");
+        for (const k of c.expectGone) expect(host.env[k]).toBeUndefined();
+        for (const k of c.expectKept) expect(host.env[k]).toBe(c.env[k] ?? c.process[k]);
+        expect(host.env.AGETOR_API_TOKEN).toBeUndefined();
       }
     });
   }
@@ -299,7 +215,7 @@ describe.skipIf(WINDOWS)("the launch is the one copilot-tmux.ts makes", () => {
     expect(unguarded.env).toEqual(processEnv);
   });
 
-  test("a bad variable name or an empty argv is refused, as buildCopilotShellCommand refuses them", () => {
+  test("a bad variable name or an empty argv is refused", () => {
     expect(() => buildCopilotHostLaunch({ argv: ["copilot"], env: {}, promptText: "", mode: "auto", stripClassicTokens: ["A B"] })).toThrow(/invalid env var name/);
     expect(() => buildCopilotHostLaunch({ argv: ["copilot"], env: {}, promptText: "", mode: "auto", stripClassicTokens: ["GH_TOKEN; rm -rf /"] })).toThrow(/invalid env var name/);
     expect(() => buildCopilotHostLaunch({ argv: [], env: {}, promptText: "", mode: "auto", stripClassicTokens: [] })).toThrow(/empty/);
@@ -317,7 +233,7 @@ describe.skipIf(WINDOWS)("the launch is the one copilot-tmux.ts makes", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------
-// The parser is copilot-tmux.ts's
+// The parser is mapCopilotEvent's
 // ---------------------------------------------------------------------------------------------------------
 
 describe("the parser", () => {
@@ -379,7 +295,7 @@ describe("the parser", () => {
   }
   const RESULT = (exitCode: number, extra: Record<string, unknown> = {}): string => JSON.stringify({ type: "result", sessionId: SESSION, exitCode, ...extra });
 
-  test("the code: result's wins, a non-zero exit turns a result of 0 into a failure, no result reads the exit code, exit 0 with no result is as the tmux driver took it", async () => {
+  test("the code: result's wins, a non-zero exit turns a result of 0 into a failure, no result reads the exit code, exit 0 with no result is a success", async () => {
     expect((await exitOf([RESULT(0)], { code: 0 })).code).toBe(0);
     expect((await exitOf([RESULT(0)], { code: null, signal: "SIGINT", stopped: true })).code).toBe(0);
     expect((await exitOf([RESULT(2)], { code: 0 })).code).toBe(2);
@@ -597,7 +513,7 @@ describe.skipIf(WINDOWS)("a turn through a real host (the T24 copilot stub)", ()
     expect(t.sink.calls.map((c) => `${c.m}:${String(c.args[0])}`)).toEqual(["settleAll:orphaned"]);
   });
 
-  test("not logged in: the stderr block, the login line once, code 1; silent exit 0 is success as the tmux driver took it", async () => {
+  test("not logged in: the stderr block, the login line once, code 1; silent exit 0 is a success", async () => {
     const dd = dataDir();
     const t = await startTurn(dd, { prompt: "__stub_error__" });
     expect(await t.agent.done).toBe(1);

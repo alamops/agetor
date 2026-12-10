@@ -40,7 +40,7 @@ import {
  *    lists the child ({@link settleOrReviveOrphan} settles it dead then).
  *
  * Two paths skip `beforeSettle` and are covered separately: a session
- * teardown (delete/archive/agent switch → `dropOpencodeSession`) and a boot
+ * teardown (delete/archive/agent switch → the task's host is stopped by the orchestrator) and a boot
  * with no live tail to finish the turn; both call
  * `orphanRunningOpencodeSubagents`, which applies the same rule from the
  * dying turn's own recorded server mode ({@link opencodeTurnOfRun}). Every
@@ -462,7 +462,7 @@ async function finishRefreshRow(row: Subagent, a: RefreshArgs, exp: OpencodeExpo
 /**
  * Settle every still-`running` OpenCode subagent row of a task when nothing
  * will run a final refresh for it: the task's OpenCode session was torn down
- * (delete/archive/agent switch — `dropOpencodeSession` resolves the tail
+ * (delete/archive/agent switch — the stop of the task's host resolves the tail
  * without `beforeSettle`) or agetor booted with no live tail. Left `running`,
  * the row would hold the task's next turn (any harness) in `running` forever.
  * The row's own turn decides how (A6a, {@link opencodeTurnOfRun}): a v1 or

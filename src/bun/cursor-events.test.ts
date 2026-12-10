@@ -17,7 +17,6 @@ process.env.CODEX_HOME = path.join(ROOT, "codex");
 process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 
 const events = await import("./cursor-events.ts");
-const tmux = await import("./cursor-tmux.ts");
 const { FX_USAGE_STATUS_PREFIX } = await import("../shared/types.ts");
 
 afterAll(() => {
@@ -87,13 +86,7 @@ describe("row bodies", () => {
   });
 });
 
-describe("the stream-json mapper moved here from cursor-tmux.ts", () => {
-  test("cursor-tmux.ts re-exports the same functions, not copies", () => {
-    expect(tmux.mapCursorEvent).toBe(events.mapCursorEvent);
-    expect(tmux.createCursorMapCtx).toBe(events.createCursorMapCtx);
-    expect(tmux.flushCursorThinking).toBe(events.flushCursorThinking);
-  });
-
+describe("the stream-json mapper (the rest of its tests are in cursor-stream-events.test.ts)", () => {
   test("an init event reports the session id", () => {
     const chunks: Array<[string, string]> = [];
     const r = events.mapCursorEvent({ type: "system", subtype: "init", session_id: "sess-1" }, (stream, data) => chunks.push([stream, data]), 0);

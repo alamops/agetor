@@ -18,8 +18,8 @@ import { FX_FAILED_SUMMARY_SUFFIX, FX_PAUSED_SUMMARY_SUFFIX } from "../shared/fx
 import { AGY_INTERNAL_FLAGS } from "../shared/antigravity-gate.ts";
 import { delegationChannelFor } from "../shared/pipeline.ts";
 
-// agents.ts imports codex-tmux.ts/gemini-tmux.ts, both of which import
-// dataDir from db.ts — db.ts opens its sqlite connection at module-load
+// agents.ts imports db-path.ts/db-async.ts, which read
+// the data dir from db.ts — db.ts opens its sqlite connection at module-load
 // time. A plain top-level `import` is hoisted ahead of any other code in
 // this file, so AGETOR_DATA_DIR must be set before a *dynamic* import
 // instead (same pattern as harnesses.test.ts). Without this, this file (or

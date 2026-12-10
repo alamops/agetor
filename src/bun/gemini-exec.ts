@@ -1,10 +1,10 @@
-// Gemini over the agent host: the new driver beside `gemini-tmux.ts` (docs/plans/agent-host-claude-sdk.md
-// T52, P14; T60 switches `spawnAgent` over and T70 deletes the tmux file). A turn is the same one-shot
+// Gemini over the agent host (docs/plans/agent-host-claude-sdk.md T52, P14; T70 removed the old tmux driver).
+// A turn is the one-shot
 // `gemini -m <model> --output-format stream-json [--session-id|--resume <uuid>] ... -p <prompt>` the tmux
 // driver runs, but a `oneshot` host owns the process instead of a tmux session, and its log, not a tailed
 // file, is the truth (`oneshot-host.ts`).
 //
-// What stays exactly as in `gemini-tmux.ts`, because it is that file's code:
+// What the old tmux driver did and this keeps:
 //   - the argv `buildCommand` made, prompt included: the prompt rides in argv (`-p`), and the 4 KB cap
 //     (`GEMINI_PROMPT_ARGV_MAX_BYTES`) is `buildCommand`'s refusal, untouched: it can't be tried on the real CLI;
 //   - the environment rules: this process's environment and PATH plus the harness env map
@@ -21,13 +21,12 @@
 //   - the session id: the stream's `init` event carries it, so it is reported whenever it appears, replay
 //     included (the callback is idempotent). It is the id agetor passed in `--session-id` or `--resume`.
 //
-// `mapGeminiEvent` is imported from `gemini-tmux.ts` so the two drivers cannot drift while both exist; when
-// T70 deletes that file it moves here.
+// `mapGeminiEvent` lives in `gemini-events.ts`.
 
 import { SESSION_DIED_STATUS_PREFIX } from "../shared/types.ts";
 import type { ChunkHandler } from "./agent-types.ts";
 import { childEnv } from "./core-spawn.ts";
-import { mapGeminiEvent } from "./gemini-tmux.ts";
+import { mapGeminiEvent } from "./gemini-events.ts";
 import type { ProcId } from "./host/protocol.ts";
 import {
   attachOneshotOnHost,
@@ -51,7 +50,7 @@ function describeEnd(code: number | null, signal: string | null): string {
   return signal ? `was ended by ${signal}` : `exited with code ${code === null ? "unknown" : code}`;
 }
 
-/** The parser of `gemini --output-format stream-json`, one per run (`flushGeminiLog` and the death watch of `gemini-tmux.ts`). */
+/** The parser of `gemini --output-format stream-json`, one per run (map each line, settle from the exit). */
 export function createGeminiParser(): OneshotParser {
   const seq = { n: 0 };
   let terminalCode: number | null = null;
@@ -95,9 +94,9 @@ export const geminiAdapter: OneshotAdapter = {
   createParser: () => createGeminiParser(),
 };
 
-// -- the launch: argv and environment exactly as gemini-tmux.ts makes them ---------------------------------------
+// -- the launch: argv and environment ---------------------------------------------------------------------------
 
-/** What `gemini-tmux.ts`'s `GeminiLaunchOptions` carries, plus where the host lives. */
+/** What a Gemini turn needs to launch, plus where the host lives. */
 export interface GeminiHostLaunchOptions {
   dataDir: string;
   taskId: string;
@@ -134,7 +133,7 @@ const KEY_ENV_NAMES = ["GEMINI_API_KEY", "GOOGLE_API_KEY"] as const;
 const MIN_REDACT_LENGTH = 8;
 
 /**
- * The argv and environment of a Gemini turn on a host: what `spawnGeminiViaTmux` handed tmux (the argv inside
+ * The argv and environment of a Gemini turn on a host: what the old tmux driver handed tmux (the argv inside
  * `exec ... > log 2>&1`, the environment as this process's plus `-e` PATH and the harness env). There is no
  * stdin to build: the prompt is in the argv. `processEnv` is this process's environment (a test passes its own).
  */
@@ -149,7 +148,7 @@ export function buildGeminiHostLaunch(
   return { argv: [...opts.argv], env, redact: [...new Set(redact)] };
 }
 
-/** Start one Gemini turn on a host and follow it; the `SpawnedAgent` `spawnGeminiViaTmux` returns, plus `hostId`, `stop` and `detach`. */
+/** Start one Gemini turn on a host and follow it; the `SpawnedAgent` plus `hostId`, `stop` and `detach`. */
 export async function spawnGeminiOnHost(opts: GeminiHostLaunchOptions): Promise<OneshotHostAgent> {
   const launch = buildGeminiHostLaunch(opts);
   return startOneshotOnHost(geminiAdapter, {

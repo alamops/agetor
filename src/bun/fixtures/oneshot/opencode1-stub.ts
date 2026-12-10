@@ -4,7 +4,7 @@
  * [--auto | --agent plan] [-s <session>] [--title=<t>]`, the argv `buildCommand` (agents.ts)
  * builds for the legacy transport. The prompt comes on stdin (a positional prompt would reach
  * the model wrapped in literal quotes, so the driver never sends one). The stdout is the JSONL
- * `mapOpencodeEvent` (opencode-tmux.ts) reads, in the shapes recorded from 1.19.4
+ * `mapOpencodeEvent` (opencode-run-events.ts) reads, in the shapes recorded from 1.19.4
  * (fixtures/opencode/v1-*.jsonl):
  *
  *   {"type":"step_start","sessionID":"ses_...","part":{...}}   the first line: the session id

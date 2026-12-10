@@ -3,7 +3,7 @@
  * A stand-in for `copilot` (GitHub Copilot CLI): `copilot --output-format json --no-color
  * --no-ask-user --session-id <id> --model <m> --mode (interactive|plan) [--allow-all]
  * --usage-output-file <path> ...`, the argv `buildCommand` (agents.ts) builds. The prompt comes
- * on stdin. The stdout is the JSONL `mapCopilotEvent` (copilot-tmux.ts) reads, in the shapes of
+ * on stdin. The stdout is the JSONL `mapCopilotEvent` (copilot-events.ts) reads, in the shapes of
  * 1.0.104: event lines `{type, data, id, timestamp, parentId}` and a final `result` line with
  * no `data`: `{"type":"result","sessionId":"<id>","exitCode":0,"usage":{...}}`. At the end the
  * stub writes the usage JSON to the `--usage-output-file` path, as copilot does.

@@ -9,7 +9,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-// fx-acp.ts (unlike cursor-tmux.ts / gemini-tmux.ts) does NOT import
+// fx-acp.ts (unlike the retired tmux drivers) does NOT import
 // db.ts/dataDir — it's a plain Bun.spawn driver over stdio with no on-disk
 // NDJSON log of its own (fx writes its own --log-file, which this driver
 // never reads). So there is no AGETOR_DATA_DIR-before-import dance needed

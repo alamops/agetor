@@ -1,8 +1,8 @@
-// Codex over the agent host (docs/plans/agent-host-claude-sdk.md T41): the launch it builds against the one
-// `codex-tmux.ts` builds, the parser against `mapCodexEvent`, and whole turns of the T24 codex stub through a
+// Codex over the agent host (docs/plans/agent-host-claude-sdk.md T41): the launch it builds, the parser
+// against `mapCodexEvent`, and whole turns of the T24 codex stub through a
 // real host process: success, long output, a crash, a stop, a core that goes away and comes back.
 
-// POSIX-only: real host processes, tmux and shell stubs, process groups. Windows skips explicitly.
+// POSIX-only: real host processes and shell stubs, process groups. Windows skips explicitly.
 const WINDOWS = process.platform === "win32";
 
 import { afterAll, describe, expect, test } from "bun:test";
@@ -23,7 +23,7 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 mkdirSync(process.env.HOME, { recursive: true });
 
 const { buildCodexHostLaunch, codexAdapter, createCodexParser, parseEnvExports, reattachCodexOnHost, spawnCodexOnHost } = await import("./codex-exec.ts");
-const { mapCodexEvent, spawnCodexViaTmux } = await import("./codex-tmux.ts");
+const { mapCodexEvent } = await import("./codex-events.ts");
 const { OneshotHostLostError, createOneshotRun, findHostsOfRun } = await import("./oneshot-host.ts");
 const { oneshotStubArgv } = await import("./fixtures/oneshot/index.ts");
 const { readLogFrom } = await import("./host/client.ts");
@@ -109,88 +109,12 @@ const stubLog = (dd: string): Array<{ argv: string[]; stdin: string | null; env:
   readFileSync(path.join(dd, "stub.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as never);
 
 // ---------------------------------------------------------------------------------------------------------
-// The launch: argv, environment and stdin are what codex-tmux.ts makes
+// The launch: argv, environment and stdin
 // ---------------------------------------------------------------------------------------------------------
 
-/** The words of `'a' 'b'\''c'`, the way `sq` in codex-tmux.ts writes them. */
-function shWords(text: string): string[] {
-  const out: string[] = [];
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] === " ") {
-      i += 1;
-      continue;
-    }
-    if (text[i] !== "'") throw new Error(`expected a quote at ${i} of ${text}`);
-    let word = "";
-    i += 1;
-    for (;;) {
-      const j = text.indexOf("'", i);
-      word += text.slice(i, j);
-      i = j + 1;
-      if (text.startsWith("\\''", i)) {
-        word += "'";
-        i += 3;
-        continue;
-      }
-      break;
-    }
-    out.push(word);
-  }
-  return out;
-}
-
-describe.skipIf(WINDOWS)("the launch is the one codex-tmux.ts makes", () => {
+describe.skipIf(WINDOWS)("the launch", () => {
   const binDir = mkdtempSync(path.join(tmpdir(), "cxt-"));
   dirs.push(binDir);
-  const tmuxLog = path.join(binDir, "argv.jsonl");
-  const fakeTmux = path.join(binDir, "tmux");
-  writeFileSync(
-    fakeTmux,
-    `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(tmuxLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");\nprocess.exit(1);\n`,
-  );
-  chmodSync(fakeTmux, 0o755);
-
-  /** What `spawnCodexViaTmux` hands tmux for these inputs: the argv, the `-e` pairs, whether it unsets CODEX_HOME, the prompt file and the env file it sources. */
-  async function viaTmux(input: { env: Record<string, string>; promptText: string; envFile?: string }) {
-    const runId = uid("tmux-run");
-    writeFileSync(tmuxLog, "");
-    const prev = process.env.AGETOR_TMUX_BIN;
-    process.env.AGETOR_TMUX_BIN = fakeTmux;
-    try {
-      await spawnCodexViaTmux({
-        taskId: uid("tmux-task"),
-        runId,
-        argv: stubArgv("resume", "thread-9"),
-        env: input.env,
-        cwd: "/tmp",
-        promptText: input.promptText,
-        onChunk: () => {},
-        envFile: input.envFile,
-      });
-    } finally {
-      if (prev === undefined) delete process.env.AGETOR_TMUX_BIN;
-      else process.env.AGETOR_TMUX_BIN = prev;
-    }
-    const call = readFileSync(tmuxLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]).find((a) => a.includes("new-session"))!;
-    const inner = call[call.length - 1]!;
-    const promptFile = path.join(liveDataDir, "codex-logs", `${runId}.prompt.txt`);
-    const suffix = ` < '${promptFile}' > '${path.join(liveDataDir, "codex-logs", `${runId}.jsonl`)}' 2>&1`;
-    expect(inner.endsWith(suffix)).toBe(true);
-    const execAt = /(?:^|; )exec ('.*)$/s.exec(inner.slice(0, inner.length - suffix.length));
-    const e: Record<string, string> = {};
-    for (let i = 0; i < call.length; i += 1) if (call[i] === "-e") {
-      const pair = call[i + 1]!;
-      e[pair.slice(0, pair.indexOf("="))] = pair.slice(pair.indexOf("=") + 1);
-    }
-    return {
-      argv: shWords(execAt![1]!),
-      dashE: e,
-      unsetsCodexHome: inner.startsWith("unset CODEX_HOME; ") || inner.includes("; unset CODEX_HOME; "),
-      stdin: readFileSync(promptFile, "utf8"),
-      allTmuxArgs: call,
-    };
-  }
 
   const PROMPTS = [
     "say hello",
@@ -199,74 +123,44 @@ describe.skipIf(WINDOWS)("the launch is the one codex-tmux.ts makes", () => {
     "no trailing newline -",
   ];
 
-  for (const [name, env, processCodexHome] of [
-    ["a harness pin wins over this process's CODEX_HOME", { CODEX_HOME: "/pinned/codex", HOME: "/eh" }, "/proc/codex"],
-    ["this process's CODEX_HOME is passed when nothing pins one", { HOME: "/eh" }, "/proc/codex"],
-    ["CODEX_HOME is removed when nothing anywhere pins one", { HOME: "/eh" }, undefined],
-    ["a blank CODEX_HOME counts as none", { CODEX_HOME: "  " }, ""],
+  for (const [name, env, processCodexHome, expected] of [
+    ["a harness pin wins over this process's CODEX_HOME", { CODEX_HOME: "/pinned/codex", HOME: "/eh" }, "/proc/codex", "/pinned/codex"],
+    ["this process's CODEX_HOME is passed when nothing pins one", { HOME: "/eh" }, "/proc/codex", "/proc/codex"],
+    ["CODEX_HOME is removed when nothing anywhere pins one", { HOME: "/eh" }, undefined, undefined],
+    ["a blank CODEX_HOME counts as none", { CODEX_HOME: "  " }, "", undefined],
   ] as const) {
-    test(`${name}: the same argv, environment and stdin, for every prompt`, async () => {
-      const prev = process.env.CODEX_HOME;
-      if (processCodexHome === undefined) delete process.env.CODEX_HOME;
-      else process.env.CODEX_HOME = processCodexHome;
-      try {
-        for (const promptText of PROMPTS) {
-          const tmux = await viaTmux({ env: { ...env }, promptText });
-          const host = buildCodexHostLaunch({ argv: stubArgv("resume", "thread-9"), env: { ...env }, promptText });
-          expect(host.argv).toEqual(tmux.argv);
-          expect(host.stdin).toBe(tmux.stdin);
-          expect(host.stdin).toBe(promptText); // byte for byte, no newline added
-          // every variable tmux was told to set is set to the same value for the agent
-          expect(Object.keys(tmux.dashE).length).toBeGreaterThan(0);
-          for (const [k, v] of Object.entries(tmux.dashE)) expect(host.env[k]).toBe(v);
-          if (tmux.unsetsCodexHome) expect(host.env.CODEX_HOME).toBeUndefined();
-          else expect(host.env.CODEX_HOME).toBe(tmux.dashE.CODEX_HOME);
-          expect(host.env.AGETOR_API_TOKEN).toBeUndefined();
-        }
-      } finally {
-        if (prev === undefined) delete process.env.CODEX_HOME;
-        else process.env.CODEX_HOME = prev;
+    test(`${name}: the argv is unchanged, the prompt is the stdin byte for byte, the environment is the pinned one`, () => {
+      for (const promptText of PROMPTS) {
+        const processEnv: Record<string, string | undefined> = { PATH: "/usr/bin:/bin", AGETOR_API_TOKEN: "secret" };
+        if (processCodexHome !== undefined) processEnv.CODEX_HOME = processCodexHome;
+        const host = buildCodexHostLaunch({ argv: stubArgv("resume", "thread-9"), env: { ...env }, promptText }, processEnv);
+        expect(host.argv).toEqual(stubArgv("resume", "thread-9"));
+        expect(host.stdin).toBe(promptText); // byte for byte, no newline added
+        expect(host.env.CODEX_HOME).toBe(expected);
+        expect(host.env.PATH).toBe("/usr/bin:/bin"); // codex's own shell tool resolves dev binaries
+        if ("HOME" in env) expect(host.env.HOME).toBe("/eh");
+        expect(host.env.AGETOR_API_TOKEN).toBeUndefined();
       }
     });
   }
 
-  test("the unpinned cases really differ (the comparison above is not vacuous)", async () => {
-    const prev = process.env.CODEX_HOME;
-    try {
-      process.env.CODEX_HOME = "/proc/codex";
-      const a = await viaTmux({ env: { HOME: "/eh" }, promptText: "x" });
-      expect(a.dashE.CODEX_HOME).toBe("/proc/codex");
-      expect(a.unsetsCodexHome).toBe(false);
-      delete process.env.CODEX_HOME;
-      const b = await viaTmux({ env: { HOME: "/eh" }, promptText: "x" });
-      expect(b.dashE.CODEX_HOME).toBeUndefined();
-      expect(b.unsetsCodexHome).toBe(true);
-      expect(buildCodexHostLaunch({ argv: ["codex"], env: { HOME: "/eh" }, promptText: "x" }).env.CODEX_HOME).toBeUndefined();
-    } finally {
-      if (prev === undefined) delete process.env.CODEX_HOME;
-      else process.env.CODEX_HOME = prev;
-    }
-  });
-
-  test("the pipeline step token comes from the env file into the environment, never into argv, and the file is deleted", async () => {
+  test("the pipeline step token comes from the env file into the environment, never into argv, and the file is deleted", () => {
     const token = "tok'en with 'quotes' and $dollar";
-    const writeEnvFile = (name: string): string => {
-      const file = path.join(binDir, name);
-      const quoted = `'${token.replace(/'/g, "'\\''")}'`;
-      writeFileSync(file, `export PIPELINE_MCP_TOKEN=${quoted}\n`, { mode: 0o600 });
-      return file;
-    };
-    const tmuxFile = writeEnvFile("tmux.env");
-    const tmux = await viaTmux({ env: { HOME: "/eh" }, promptText: "p", envFile: tmuxFile });
-    const hostFile = writeEnvFile("host.env");
-    const host = buildCodexHostLaunch({ argv: stubArgv(), env: { HOME: "/eh" }, promptText: "p", envFile: hostFile });
-    // the tmux driver never put the token on its command line, and neither does this one
-    expect(JSON.stringify(tmux.allTmuxArgs)).not.toContain("with 'quotes'");
+    const file = path.join(binDir, "host.env");
+    writeFileSync(file, `export PIPELINE_MCP_TOKEN='${token.replace(/'/g, "'\\''")}'\n`, { mode: 0o600 });
+    const host = buildCodexHostLaunch({ argv: stubArgv(), env: { HOME: "/eh" }, promptText: "p", envFile: file });
     expect(host.argv.join(" ")).not.toContain("tok");
     expect(host.env.PIPELINE_MCP_TOKEN).toBe(token);
     expect(host.redact).toEqual([token]);
-    expect(existsSync(hostFile)).toBe(false);
-    expect(existsSync(tmuxFile)).toBe(false); // a launch tmux refused deletes it too
+    expect(existsSync(file)).toBe(false);
+  });
+
+  test("a launch whose env file is unreadable still deletes it and runs with no variables", () => {
+    const file = path.join(binDir, "garbage.env");
+    writeFileSync(file, "this is not an export\n", { mode: 0o600 });
+    const host = buildCodexHostLaunch({ argv: stubArgv(), env: {}, promptText: "p", envFile: file });
+    expect(host.redact).toEqual([]);
+    expect(existsSync(file)).toBe(false);
   });
 
   test("the env file the registry writes parses back to its token, and a missing file is no variables", () => {
@@ -282,7 +176,7 @@ describe.skipIf(WINDOWS)("the launch is the one codex-tmux.ts makes", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------
-// The parser is codex-tmux.ts's
+// The parser is mapCodexEvent's
 // ---------------------------------------------------------------------------------------------------------
 
 describe("the parser", () => {

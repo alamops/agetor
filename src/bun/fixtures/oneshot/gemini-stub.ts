@@ -4,7 +4,7 @@
  * --resume <id>] (--yolo | --approval-mode plan) --skip-trust -p <prompt>`, the argv
  * `buildCommand` (agents.ts) builds. The prompt rides in argv (`-p`), never on stdin, and the
  * stub never reads stdin. The stdout is the `stream-json` NDJSON `mapGeminiEvent`
- * (gemini-tmux.ts) reads, in the shapes recorded from CLI 0.54.0:
+ * (gemini-events.ts) reads, in the shapes recorded from CLI 0.54.0:
  *
  *   {"type":"init","session_id":"<id>","model":"<m>"}
  *   {"type":"message","role":"user","content":"<prompt>"}

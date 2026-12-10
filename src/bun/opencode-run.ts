@@ -1,9 +1,8 @@
-// OpenCode 1.x over the agent host: the new driver beside `opencode-tmux.ts` (docs/plans/agent-host-claude-sdk.md
-// T53, P14; T60 switches `spawnAgent` over and T70 deletes the tmux file). A turn is the same one-shot
-// `opencode run --format json ...` the tmux driver runs, with the prompt on stdin, but a `oneshot` host owns the
+// OpenCode 1.x over the agent host (docs/plans/agent-host-claude-sdk.md T53, P14; T70 removed the old tmux driver).
+// A turn is the one-shot `opencode run --format json ...`, with the prompt on stdin, but a `oneshot` host owns the
 // process instead of a tmux session and its log, not a tailed file, is the truth (`oneshot-host.ts`).
 //
-// What stays exactly as in `opencode-tmux.ts`, because it is that file's code:
+// What the old tmux driver did and this keeps:
 //   - the argv `buildCommand` made (`opencode run --format json --thinking ... [-s <id>] [--title=<t>]`);
 //   - the prompt on stdin, byte for byte (a positional prompt reaches the model wrapped in quotes);
 //   - the environment: this process's environment (PATH included) with the harness env map on top;
@@ -31,13 +30,8 @@ import { childEnv } from "./core-spawn.ts";
 import { forEachLogFromAsync } from "./host/client.ts";
 import { HostLaunchRefusedError } from "./host/launcher.ts";
 import type { ProcId } from "./host/protocol.ts";
-import {
-  createOpencodeLineProcessor,
-  opencodeUsagePayload,
-  type OpencodeLineResult,
-  type OpencodeSubagentNotice,
-  type OpencodeUsageTotals,
-} from "./opencode-tmux.ts";
+import { opencodeUsagePayload, type OpencodeSubagentNotice, type OpencodeUsageTotals } from "./opencode-map-helpers.ts";
+import { createOpencodeLineProcessor, type OpencodeLineResult } from "./opencode-run-events.ts";
 import {
   attachOneshotOnHost,
   findHostsOfRun,
@@ -82,7 +76,7 @@ function describeEnd(code: number | null, signal: string | null): string {
   return signal ? `was ended by ${signal}` : `exited with code ${code === null ? "unknown" : code}`;
 }
 
-/** The parser of one host's output: what `flushOpencodeLog` and `settle` do in `opencode-tmux.ts`, record by record. */
+/** The parser of one host's output: map each record, settle from the exit. */
 export function createOpencodeRunParser(opts: OpencodeParserOptions): OpencodeRunParser {
   let lineNo = 0;
   let current: OneshotEmit = () => {};
@@ -148,7 +142,7 @@ export function opencodeAdapter(opts: Partial<OpencodeParserOptions> & { capture
   };
 }
 
-// -- the launch: argv, environment and stdin exactly as opencode-tmux.ts makes them ----------------------------------------
+// -- the launch: argv, environment and stdin ----------------------------------------------------------------------------
 
 /** The `-m` model of an `opencode run` argv, or null when it names none (the OpenCode default). The model without its `#effort` variant stays a valid provider prefix. */
 export function opencodeModelFromArgv(argv: string[]): string | null {
@@ -167,7 +161,7 @@ function resumeIdFromCmd(cmd: string): string {
   return /(?:^|\s)-s\s+(ses_[A-Za-z0-9]+)/.exec(cmd)?.[1] ?? "";
 }
 
-/** What `OpencodeLaunchOptions` of `opencode-tmux.ts` carries, plus where the host lives. */
+/** What an OpenCode turn needs to launch, plus where the host lives. */
 export interface OpencodeHostLaunchOptions {
   dataDir: string;
   taskId: string;

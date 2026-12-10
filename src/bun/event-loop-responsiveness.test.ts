@@ -14,7 +14,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 /* ────────────────────────────────────────────────────────────────────────── *
  * Responsiveness regression test — docs/plans/fix-task-details-load-delay.md
  * §1/§5 (TT1). The bug: `tmux()` (claude-tmux.ts) and the one-shot drivers'
- * `spawnSync`/`Bun.spawnSync` calls held Bun's single event-loop thread for
+ * `spawnSync`/`Bun.spawnSync` calls (the one-shot drivers are gone since T70a; the claude-tmux ones stay until T70b) held Bun's single event-loop thread for
  * the full fork+exec+wait of every tmux invocation — so opening the
  * task-details panel (an ordinary HTTP GET) could stall for as long as
  * another task's warm-up tmux call took, because `Bun.serve` and the whole
@@ -37,7 +37,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
  * structurally safe because the failure mode is >=1000ms, not "a bit slow".
  * ────────────────────────────────────────────────────────────────────────── */
 
-// Pre-set AGETOR_DATA_DIR before claude-tmux.ts's/codex-tmux.ts's transitive
+// Pre-set AGETOR_DATA_DIR before claude-tmux.ts's transitive
 // db.ts import — a static top-level import would be hoisted and evaluated
 // before any in-file assignment runs, capturing the wrong data dir (db.ts
 // reads AGETOR_DATA_DIR once, at first import, across the whole `bun test`
@@ -59,21 +59,6 @@ chmodSync(tmuxBin, 0o755);
 process.env.AGETOR_TMUX_BIN = tmuxBin;
 
 const { killSessionByName, sessionExists } = await import("./claude-tmux.ts");
-// codex-tmux.ts (T2: one-shot drivers) — `dropCodexSession` is a minimal,
-// fully-representative T2 op: no prompt/log files, no tailer, no watcher to
-// clean up (a fresh random taskId has no in-memory CodexSessionState, so it
-// short-circuits straight to `await killSessionByName(...)`). This is
-// deliberately NOT `spawnCodexViaTmux`: a real spawn writes a prompt/log
-// file, starts a tailer with a file watcher + poll/death timers, and (since
-// the stub never produces a `turn.completed` line) its `done` promise never
-// resolves — none of that machinery is needed to prove the event loop stays
-// free while a T2 driver's tmux call is in flight, and dragging it in would
-// leave dangling timers/watchers this file would then have to reach into
-// private state to tear down. `dropCodexSession` hits the exact same
-// `tmux()` choke point through the T2 module's own async call path and
-// resolves cleanly to `void`.
-const { dropCodexSession } = await import("./codex-tmux.ts");
-
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(testDataDir);
   rmSync(tmuxStubDir, { recursive: true, force: true });
@@ -120,11 +105,4 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sessionExists (claude-tmux.ts, T1) does not bl
   // `true` (rather than just "didn't throw") proves the op actually ran the
   // tmux call and parsed its result, not that it short-circuited.
   expect(result).toBe(true);
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("dropCodexSession (codex-tmux.ts, T2 one-shot driver) does not block the event loop while its tmux child sleeps", async () => {
-  const taskId = `evloop-${randomUUID()}`;
-  const { elapsed, result } = await measureLoopDrift(() => dropCodexSession(taskId));
-  expect(elapsed).toBeLessThan(RESPONSIVENESS_BUDGET_MS);
-  expect(result).toBeUndefined();
 });

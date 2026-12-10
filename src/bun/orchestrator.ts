@@ -277,7 +277,7 @@ import {
   setOpencodeSubagentEmitter,
   setOpencodeSubagentSettleHook,
 } from "./opencode-subagents.ts";
-import { COPILOT_PLAN_TOOL_NAME, type CopilotSubagentSink } from "./copilot-tmux.ts";
+import { COPILOT_PLAN_TOOL_NAME, type CopilotSubagentSink } from "./copilot-events.ts";
 import { reattachCopilotOnHost } from "./copilot-exec.ts";
 import {
   detachLiveOneshotHosts,
@@ -4101,7 +4101,7 @@ async function maybeTrackSentFiles(
  * Codex is never classified from raw text (contract C1, review M1): its
  * stderr/status carry retried transport errors, MCP tool errors ("github:
  * 429") and the CLI's own log lines, any of which can mention 429 on a turn
- * that then completes. `codex-tmux.ts` emits the structured signal only for a
+ * that then completes. `codex-events.ts` emits the structured signal only for a
  * terminal turn failure.
  */
 export function isRawTextLimitChunk(

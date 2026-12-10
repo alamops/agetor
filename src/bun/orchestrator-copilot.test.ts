@@ -541,7 +541,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a second Plan-mode plan turn supersedes the ea
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a not-logged-in turn in Plan mode fails the run, returns the card to ready and shows the login status once", async () => {
   const { runs, tasks } = await import("./db.ts");
-  const { COPILOT_LOGIN_STATUS_TEXT } = await import("./copilot-tmux.ts");
+  const { COPILOT_LOGIN_STATUS_TEXT } = await import("./copilot-events.ts");
   const taskId = await createCopilotTask("__agetor_fake_copilot_auth__ plan without a login", { mode: "plan" });
   // Plant a fresh plan.md where the driver would look for this session's plan,
   // so only the driver's `code === 0` gate keeps a failed turn from emitting a

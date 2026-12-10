@@ -1,9 +1,8 @@
-// OpenCode 1.x over the agent host (docs/plans/agent-host-claude-sdk.md T53): the launch it builds against the one
-// `opencode-tmux.ts` makes, the parser against `createOpencodeLineProcessor`, and whole turns of the T24 opencode1
+// OpenCode 1.x over the agent host (docs/plans/agent-host-claude-sdk.md T53): the launch it builds, the parser against `createOpencodeLineProcessor`, and whole turns of the T24 opencode1
 // stub through a real host process: success, long output, a crash, a failure, a stop, the one relaunch on "Session
 // not found", a core that goes away and comes back.
 
-// POSIX-only: real host processes, tmux and shell stubs, process groups. Windows skips explicitly.
+// POSIX-only: real host processes and shell stubs, process groups. Windows skips explicitly.
 const WINDOWS = process.platform === "win32";
 
 import { afterAll, describe, expect, test } from "bun:test";
@@ -24,14 +23,14 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 mkdirSync(process.env.HOME, { recursive: true });
 
 const { buildOpencodeHostLaunch, createOpencodeRunParser, opencodeAdapter, opencodeModelFromArgv, reattachOpencodeOnHost, spawnOpencodeOnHost } = await import("./opencode-run.ts");
-const { createOpencodeLineProcessor, spawnOpencodeViaTmux } = await import("./opencode-tmux.ts");
+const { createOpencodeLineProcessor } = await import("./opencode-run-events.ts");
 const { OneshotHostLostError, createOneshotRun, findHostsOfRun } = await import("./oneshot-host.ts");
 const { oneshotStubArgv } = await import("./fixtures/oneshot/index.ts");
 const { readLogFrom } = await import("./host/client.ts");
 const { hostPaths } = await import("./host/paths.ts");
 const { makeDataDir, pidAlive, readState, waitUntil } = await import("./host/host-test-util.ts");
 const { coreSpawn } = await import("./core-spawn.ts");
-const { SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
+const { FX_USAGE_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
 const { opencodeResumeFailedStatusLine } = await import("../shared/opencode.ts");
 type HostRecord = import("./host/protocol.ts").HostRecord;
 type RunEventStream = import("../shared/types.ts").RunEventStream;
@@ -115,45 +114,10 @@ const agentOf = (dd: string, hostId: string): number => (readLogFrom(dd, hostId)
 const cmdTypes = (dd: string, hostId: string): string[] => readLogFrom(dd, hostId).records.filter((r) => r.k === "cmd").map((r) => (r as { type: string }).type);
 
 // ---------------------------------------------------------------------------------------------------------
-// The launch: argv, environment and stdin are what opencode-tmux.ts makes
+// The launch: argv, environment and stdin
 // ---------------------------------------------------------------------------------------------------------
 
-describe.skipIf(WINDOWS)("the launch is the one opencode-tmux.ts makes", () => {
-  const binDir = mkdtempSync(path.join(tmpdir(), "ocx-"));
-  dirs.push(binDir);
-  const tmuxLog = path.join(binDir, "argv.jsonl");
-  const fakeTmux = path.join(binDir, "tmux");
-  writeFileSync(
-    fakeTmux,
-    `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(tmuxLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");\nprocess.exit(1);\n`,
-  );
-  chmodSync(fakeTmux, 0o755);
-
-  /** What `spawnOpencodeViaTmux` hands tmux for these inputs: the argv the shell runs, the `-e` pairs and the prompt file. */
-  async function viaTmux(input: { argv: string[]; env: Record<string, string>; promptText: string }) {
-    const runId = uid("tmux-run");
-    writeFileSync(tmuxLog, "");
-    const prev = process.env.AGETOR_TMUX_BIN;
-    process.env.AGETOR_TMUX_BIN = fakeTmux;
-    try {
-      await spawnOpencodeViaTmux({ taskId: uid("tmux-task"), runId, argv: input.argv, env: input.env, cwd: "/tmp", promptText: input.promptText, major: 1, onChunk: () => {} });
-    } finally {
-      if (prev === undefined) delete process.env.AGETOR_TMUX_BIN;
-      else process.env.AGETOR_TMUX_BIN = prev;
-    }
-    const call = readFileSync(tmuxLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]).find((a) => a.includes("new-session"))!;
-    const dash = call.indexOf("--");
-    // `-- sh -c <inner script> sh <argv...>`: the shell runs "$@" with this argv and the prompt file on stdin.
-    const [, , inner, , ...argv] = call.slice(dash + 1);
-    const promptFile = /< '([^']+)'/.exec(inner!)![1]!;
-    const e: Record<string, string> = {};
-    for (let i = 0; i < call.length; i += 1) if (call[i] === "-e") {
-      const pair = call[i + 1]!;
-      e[pair.slice(0, pair.indexOf("="))] = pair.slice(pair.indexOf("=") + 1);
-    }
-    return { argv, dashE: e, stdin: readFileSync(promptFile, "utf8") };
-  }
-
+describe.skipIf(WINDOWS)("the launch", () => {
   const PROMPTS = [
     "say hello",
     "multi\nline\n  with 'quotes', \"double\", $HOME, `ticks`, \\ and unicode é 😀\n",
@@ -166,20 +130,17 @@ describe.skipIf(WINDOWS)("the launch is the one opencode-tmux.ts makes", () => {
     ["/opt/open code/bin/opencode", "run", "--format", "json", "--thinking", "--agent", "plan", "weird 'arg' $x"],
   ];
 
-  test("the same argv, environment and stdin, for every prompt and argv", async () => {
+  test("the argv is unchanged, the prompt is the stdin byte for byte, the environment is this process's plus the harness env", () => {
+    const processEnv = { PATH: "/usr/bin:/bin", HOME: "/h", AGETOR_API_TOKEN: "master" };
     for (const argv of ARGVS) {
       for (const promptText of PROMPTS) {
         const env = { OPENCODE_CONFIG_CONTENT: '{"a":"b c"}', XDG_DATA_HOME: "/x/data", EMPTY: "" };
-        const tmux = await viaTmux({ argv, env: { ...env }, promptText });
-        const host = buildOpencodeHostLaunch({ argv, env: { ...env }, promptText });
-        expect(host.argv).toEqual(tmux.argv);
+        const host = buildOpencodeHostLaunch({ argv, env: { ...env }, promptText }, processEnv);
         expect(host.argv).toEqual(argv);
-        expect(host.stdin).toBe(tmux.stdin);
         expect(host.stdin).toBe(promptText); // byte for byte, no newline added
-        // every variable tmux was told to set is set to the same value for the agent
-        expect(Object.keys(tmux.dashE).length).toBeGreaterThan(2);
-        for (const [k, v] of Object.entries(tmux.dashE)) expect(host.env[k]).toBe(v);
-        expect(host.env.PATH).toBe(process.env.PATH);
+        for (const [k, v] of Object.entries(env)) expect(host.env[k]).toBe(v);
+        expect(host.env.PATH).toBe("/usr/bin:/bin");
+        expect(host.env.HOME).toBe("/h");
         expect(host.env.AGETOR_API_TOKEN).toBeUndefined();
       }
     }
@@ -204,7 +165,7 @@ describe.skipIf(WINDOWS)("the launch is the one opencode-tmux.ts makes", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------
-// The parser is opencode-tmux.ts's
+// The parser is createOpencodeLineProcessor's
 // ---------------------------------------------------------------------------------------------------------
 
 const fixture = (name: string): string[] => readFileSync(path.join(import.meta.dir, "fixtures", "opencode", name), "utf8").split("\n").filter((l) => l.trim() !== "");
@@ -379,6 +340,58 @@ describe.skipIf(WINDOWS)("a turn through a real host (the T24 opencode1 stub)", 
     expect(await t.agent.done).toBe(1);
     expect(t.rows.some((r) => r.data.includes("Unable to connect"))).toBe(true);
     expect(t.sessions).toEqual([]);
+  });
+
+  /** A stand-in for `opencode run`: reads the prompt, prints a captured fixture, exits with `code`. */
+  function fixtureScript(dd: string, fixtureName: string, code: number): string {
+    const script = path.join(dd, `fixture-${uid("s")}.mjs`);
+    const file = path.join(import.meta.dir, "fixtures", "opencode", fixtureName);
+    writeFileSync(
+      script,
+      ["import { readFileSync } from \"node:fs\";", "for await (const _ of process.stdin) {}", `process.stdout.write(readFileSync(${JSON.stringify(file)}, "utf8"));`, `process.exit(${code});`, ""].join("\n"),
+    );
+    return script;
+  }
+
+  test("a 402 is hinted from the model of the launch's argv: Zen yes, Go no (the -m value, effort variant included); an explicit model wins", async () => {
+    const statusOf = async (model: string, explicit?: string): Promise<string[]> => {
+      const dd = dataDir();
+      const script = fixtureScript(dd, "v2-run-error-insufficient-funds.jsonl", 1);
+      const c = collector();
+      const agent = await spawnOpencodeOnHost({
+        dataDir: dd, taskId: uid("task"), runId: uid("run"), argv: scriptArgv(script, "run", "-m", model), env: {}, cwd: dd, promptText: "x", messageId: uid("msg"), major: 2,
+        onChunk: c.onChunk, ...(explicit ? { model: explicit } : {}),
+        host: { hostEnv: { ...FAST_HOST_ENV, AGETOR_HOST_TMP_BASE: dd }, launchWaitMs: 30_000 },
+      });
+      cleanups.push(() => agent.detach());
+      await agent.done;
+      return c.rows.filter((r) => r.stream === "status" && r.data.includes("Insufficient account funds")).map((r) => r.data);
+    };
+    const zen = await statusOf("opencode/deepseek-v4.1-flash#high");
+    expect(zen).toHaveLength(1);
+    expect(zen[0]).toContain("(OpenCode Go)");
+    expect(await statusOf("opencode-go/deepseek-v4.1-flash")).toEqual(["opencode: Upstream request failed: Insufficient account funds"]);
+    expect((await statusOf("opencode/x", "opencode-go/x"))[0]).not.toContain("(OpenCode Go)");
+  });
+
+  test("v2 `run` with a missing final step_finish: usage is reconciled from the session export before the run settles", async () => {
+    const exportMod = await import("./opencode-export.ts");
+    const prev = exportMod.__forTest.setExportRunner(async (a) => {
+      expect(a.standalone).toBe(true);
+      return exportMod.parseOpencodeExport(readFileSync(path.join(import.meta.dir, "fixtures", "opencode", "v2-session-export.json"), "utf8"), 2);
+    });
+    try {
+      const dd = dataDir();
+      const script = fixtureScript(dd, "v2-run-tools-todowrite.jsonl", 0);
+      const t = await startTurn(dd, { argv: scriptArgv(script, "run", "--standalone"), major: 2 });
+      expect(await t.agent.done).toBe(0);
+      const rec = t.rows.find((r) => r.id === `opencode:${t.runId}:usage-reconciled`);
+      expect(rec).toBeDefined();
+      // Sum over the export's assistant messages after its last user message.
+      expect(JSON.parse(rec!.data.slice(FX_USAGE_STATUS_PREFIX.length)).turn.inputTokens).toBe(5489 + 498 + 419);
+    } finally {
+      exportMod.__forTest.setExportRunner(prev);
+    }
   });
 
   test("ids never repeat across runs: two turns that print the same text are two rows", async () => {

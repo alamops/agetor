@@ -10,7 +10,7 @@ import path from "node:path";
 import type { Task } from "../shared/types.ts";
 
 // db.ts opens its sqlite connection at module-load time, and orchestrator.ts
-// (transitively, via claude-tmux.ts / codex-tmux.ts / …) imports db.ts. Set
+// (transitively, via claude-tmux.ts / agents.ts / …) imports db.ts. Set
 // AGETOR_DATA_DIR before any of that loads — same pattern as
 // orchestrator.test.ts / agents.test.ts — and drive claude through the fake
 // in-process driver rather than a real tmux + CLI so `createTask`/`startTask`

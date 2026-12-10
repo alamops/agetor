@@ -368,7 +368,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("attachDoneHandler + a running subagent: the #9
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("codex task → no continuation run is adopted (agent-kind guard)", async () => {
   // In production this factory is only ever invoked from claude-tmux.ts's
-  // `dispatchLine` — codex-tmux.ts never references
+  // `dispatchLine` — no codex driver references
   // `continuationRunFactory`/`setContinuationRunFactory` at all (grepped;
   // zero hits), so a codex task's session never reaches this path today.
   // `startContinuationRun`'s own body (orchestrator.ts ~1365) now guards on

@@ -8,22 +8,22 @@
 //   process gone, end seen settle with the real result
 //   process gone, no end   load the output, then report an orphan (the caller marks the run orphaned)
 //
-// The mapper functions come from the old drivers (T70 moves them; update the imports here when it does).
+// The mapper functions come from the per-kind event modules (codex-events.ts, gemini-events.ts, copilot-events.ts, opencode-run-events.ts).
 
 import { open } from "node:fs/promises";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import type { ChunkHandler } from "../agent-types.ts";
-import { codexExitLimitSignal, mapCodexEvent, type CodexMapSeq } from "../codex-tmux.ts";
+import { codexExitLimitSignal, mapCodexEvent, type CodexMapSeq } from "../codex-events.ts";
 import {
   createCopilotMapCtx,
   finalizeCopilotTurn,
   mapCopilotEvent,
   type CopilotMapCtx,
   type CopilotSubagentSink,
-} from "../copilot-tmux.ts";
-import { mapGeminiEvent } from "../gemini-tmux.ts";
-import { createOpencodeLineProcessor } from "../opencode-tmux.ts";
+} from "../copilot-events.ts";
+import { mapGeminiEvent } from "../gemini-events.ts";
+import { createOpencodeLineProcessor } from "../opencode-run-events.ts";
 import { READ_NOFOLLOW, readTextNoFollow } from "../no-follow.ts";
 import { LineSplitter } from "./lines.ts";
 import { HARNESS_LIMIT_STATUS_PREFIX, SESSION_DIED_STATUS_PREFIX } from "../../shared/types.ts";

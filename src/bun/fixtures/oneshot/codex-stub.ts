@@ -2,7 +2,7 @@
 /**
  * A stand-in for `codex`: `codex exec --json ... [resume <thread>] -`, the argv `buildCommand`
  * (agents.ts) builds. The prompt comes on stdin (`-` is codex's stdin sentinel). The stdout is
- * the `--json` JSONL `mapCodexEvent` (codex-tmux.ts) reads:
+ * the `--json` JSONL `mapCodexEvent` (codex-events.ts) reads:
  *
  *   {"type":"thread.started","thread_id":"<id>"}   first line; carries the session id
  *   {"type":"turn.started"}

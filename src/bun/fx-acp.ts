@@ -1262,7 +1262,7 @@ function emitStatus(state: FxSessionState, data: string, seq: number = state.row
 }
 
 /** Emit a chunk through the run's `line_uuid` dedup gate, mirroring the other
- *  drivers' `seenLineUuids` pattern (see cursor-tmux.ts / gemini-tmux.ts),
+ *  drivers' `seenLineUuids` pattern (as the retired tmux drivers did),
  *  then through the session's `FxTextCoalescer`: an `assistant`/`thinking`
  *  delta is buffered rather than delivered, and any other chunk first
  *  flushes whatever text is buffered ahead of itself — so every non-text
@@ -2731,7 +2731,7 @@ async function cancelFxTurn(state: FxSessionState): Promise<void> {
   if (!state.resolved && !state.detached) {
     killProc(state);
     // The orchestrator derives cancelled-vs-failed from its own
-    // `handle.cancelled` flag (see cursor-tmux.ts's identical comment on
+    // `handle.cancelled` flag (the retired tmux Cursor driver's identical comment on
     // `killCursorState`) — the code passed here is immaterial to the
     // recorded run status.
     state.rowSeq = state.curSeq;
@@ -3530,7 +3530,7 @@ function describeHandshakeFailure(err: unknown, step: string, timeoutMs: number)
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * Public surface — mirrors cursor-tmux.ts / gemini-tmux.ts's export shape so
+ * Public surface — mirrors the export shape of the retired tmux drivers so
  * the orchestrator/agents.ts wiring is mechanical.
  * ────────────────────────────────────────────────────────────────────────── */
 

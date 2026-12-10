@@ -1,8 +1,7 @@
-// Gemini over the agent host (docs/plans/agent-host-claude-sdk.md T52): the launch it builds against the one
-// `gemini-tmux.ts` builds, the parser against `mapGeminiEvent`, and whole turns of the T24 gemini stub through
+// Gemini over the agent host (docs/plans/agent-host-claude-sdk.md T52): the launch it builds, the parser against `mapGeminiEvent`, and whole turns of the T24 gemini stub through
 // a real host process: success, long output, a crash, a stop, a core that goes away and comes back.
 
-// POSIX-only: real host processes, tmux and shell stubs, process groups. Windows skips explicitly.
+// POSIX-only: real host processes and shell stubs, process groups. Windows skips explicitly.
 const WINDOWS = process.platform === "win32";
 
 import { afterAll, describe, expect, test } from "bun:test";
@@ -21,7 +20,7 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 mkdirSync(process.env.HOME, { recursive: true });
 
 const { buildGeminiHostLaunch, createGeminiParser, geminiAdapter, reattachGeminiOnHost, spawnGeminiOnHost } = await import("./gemini-exec.ts");
-const { mapGeminiEvent, spawnGeminiViaTmux } = await import("./gemini-tmux.ts");
+const { mapGeminiEvent } = await import("./gemini-events.ts");
 const { OneshotHostLostError, createOneshotRun, findHostsOfRun } = await import("./oneshot-host.ts");
 const { oneshotStubArgv } = await import("./fixtures/oneshot/index.ts");
 const { readLogFrom } = await import("./host/client.ts");
@@ -109,73 +108,10 @@ const launchedPid = (dd: string, hostId: string): number => (readLogFrom(dd, hos
 const cmdTypes = (dd: string, hostId: string): string[] => readLogFrom(dd, hostId).records.filter((r) => r.k === "cmd").map((r) => (r as { type: string }).type);
 
 // ---------------------------------------------------------------------------------------------------------
-// The launch: argv and environment are what gemini-tmux.ts makes
+// The launch: argv and environment
 // ---------------------------------------------------------------------------------------------------------
 
-/** The words of `'a' 'b'\''c'`, the way `sq` in gemini-tmux.ts writes them. */
-function shWords(text: string): string[] {
-  const out: string[] = [];
-  let i = 0;
-  while (i < text.length) {
-    if (text[i] === " ") {
-      i += 1;
-      continue;
-    }
-    if (text[i] !== "'") throw new Error(`expected a quote at ${i} of ${text}`);
-    let word = "";
-    i += 1;
-    for (;;) {
-      const j = text.indexOf("'", i);
-      word += text.slice(i, j);
-      i = j + 1;
-      if (text.startsWith("\\''", i)) {
-        word += "'";
-        i += 3;
-        continue;
-      }
-      break;
-    }
-    out.push(word);
-  }
-  return out;
-}
-
-describe.skipIf(WINDOWS)("the launch is the one gemini-tmux.ts makes", () => {
-  const binDir = mkdtempSync(path.join(tmpdir(), "gxt-"));
-  dirs.push(binDir);
-  const tmuxLog = path.join(binDir, "argv.jsonl");
-  const fakeTmux = path.join(binDir, "tmux");
-  writeFileSync(
-    fakeTmux,
-    `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(tmuxLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");\nprocess.exit(1);\n`,
-  );
-  chmodSync(fakeTmux, 0o755);
-
-  /** What `spawnGeminiViaTmux` hands tmux for these inputs: the argv it execs and the `-e` pairs. */
-  async function viaTmux(input: { argv: string[]; env: Record<string, string> }) {
-    writeFileSync(tmuxLog, "");
-    const runId = uid("tmux-run");
-    const prev = process.env.AGETOR_TMUX_BIN;
-    process.env.AGETOR_TMUX_BIN = fakeTmux;
-    try {
-      await spawnGeminiViaTmux({ taskId: uid("tmux-task"), runId, argv: input.argv, env: input.env, cwd: "/tmp", onChunk: () => {} });
-    } finally {
-      if (prev === undefined) delete process.env.AGETOR_TMUX_BIN;
-      else process.env.AGETOR_TMUX_BIN = prev;
-    }
-    const call = readFileSync(tmuxLog, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as string[]).find((a) => a.includes("new-session"))!;
-    const inner = call[call.length - 1]!;
-    const suffix = ` > '${path.join(DRIVER_DATA_DIR, "gemini-logs", `${runId}.jsonl`)}' 2>&1`;
-    expect(inner.endsWith(suffix)).toBe(true);
-    expect(inner.startsWith("exec '")).toBe(true);
-    const e: Record<string, string> = {};
-    for (let i = 0; i < call.length; i += 1) if (call[i] === "-e") {
-      const pair = call[i + 1]!;
-      e[pair.slice(0, pair.indexOf("="))] = pair.slice(pair.indexOf("=") + 1);
-    }
-    return { argv: shWords(inner.slice("exec ".length, inner.length - suffix.length)), dashE: e };
-  }
-
+describe.skipIf(WINDOWS)("the launch", () => {
   const PROMPTS = [
     "say hello",
     "multi\nline\n  with 'quotes', \"double\", $HOME, `ticks`, \\ and unicode é 😀\n",
@@ -187,16 +123,17 @@ describe.skipIf(WINDOWS)("the launch is the one gemini-tmux.ts makes", () => {
     ["a harness env with GEMINI_CLI_HOME", { GEMINI_CLI_HOME: "/pinned/gemini", FOO: "bar baz" }],
     ["no harness env", {}],
   ] as const) {
-    test(`${name}: the same argv and environment, for every prompt; the prompt stays in argv`, async () => {
+    test(`${name}: the argv is unchanged and the prompt stays last in argv, byte for byte; the environment is this process's plus the harness env`, () => {
+      const processEnv = { PATH: "/usr/bin:/bin", HOME: "/h", AGETOR_API_TOKEN: "master" };
       for (const prompt of PROMPTS) {
         for (const session of [["--session-id", SESSION], ["--resume", SESSION]]) {
           const argv = stubArgv(prompt, ...session);
-          const tmux = await viaTmux({ argv, env: { ...env } });
-          const host = buildGeminiHostLaunch({ argv, env: { ...env } });
-          expect(host.argv).toEqual(tmux.argv);
+          const host = buildGeminiHostLaunch({ argv, env: { ...env } }, processEnv);
+          expect(host.argv).toEqual(argv);
           expect(host.argv.at(-1)).toBe(prompt); // byte for byte
-          expect(Object.keys(tmux.dashE)).toContain("PATH");
-          for (const [k, v] of Object.entries(tmux.dashE)) expect(host.env[k]).toBe(v);
+          expect("stdin" in host).toBe(false); // the prompt rides in argv: nothing is piped to gemini's stdin
+          expect(host.env.PATH).toBe("/usr/bin:/bin");
+          expect(host.env.HOME).toBe("/h");
           for (const [k, v] of Object.entries(env)) expect(host.env[k]).toBe(v);
           expect(host.env.AGETOR_API_TOKEN).toBeUndefined();
         }
@@ -204,7 +141,7 @@ describe.skipIf(WINDOWS)("the launch is the one gemini-tmux.ts makes", () => {
     });
   }
 
-  test("the master API token never reaches the agent; the comparison above is not vacuous (a changed env value differs)", () => {
+  test("the master API token never reaches the agent; a harness env value overrides this process's", () => {
     const withToken = { PATH: "/usr/bin", AGETOR_API_TOKEN: "master", HOME: "/h" };
     expect(buildGeminiHostLaunch({ argv: ["gemini"], env: {} }, withToken).env).toEqual({ PATH: "/usr/bin", HOME: "/h" });
     expect(buildGeminiHostLaunch({ argv: ["gemini"], env: { HOME: "/other" } }, withToken).env.HOME).toBe("/other");
@@ -221,7 +158,7 @@ describe.skipIf(WINDOWS)("the launch is the one gemini-tmux.ts makes", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------
-// The parser is gemini-tmux.ts's
+// The parser is mapGeminiEvent's
 // ---------------------------------------------------------------------------------------------------------
 
 describe("the parser", () => {
