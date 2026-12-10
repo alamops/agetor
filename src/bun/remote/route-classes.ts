@@ -14,7 +14,7 @@
  * and gets `content` if the route writes, so a new route cannot become easier than its policy by omission.
  */
 import { levelAtLeast, type RemoteLevel } from "@agetor/remote-protocol/levels";
-import { classifyTmuxChoice } from "../../shared/tmux-choice-class.ts";
+import { classifyTmuxChoice, isClaudeTrustCard } from "../../shared/tmux-choice-class.ts";
 import type { RemotePolicy } from "../route-policy.ts";
 import type { Classified, ContentTarget } from "./types.ts";
 
@@ -29,7 +29,11 @@ export interface ClassifyInput {
 
 /** The live facts the rules need. Every lookup returns null for something that no longer exists. */
 export interface ClassifyLookups {
-  tmuxPrompt(id: string): Promise<{ taskId: string; paneText: string; choices: Array<{ key: string; label: string }>; answerKind: string | null } | null>;
+  /**
+   * The pending tmux card with this id. `trustCard` is true only when the card is the folder-trust card Agetor itself registered for a run
+   * (its id is the one `trustCardId(runId)` derives); absent counts as false, so a lookup that cannot tell never opens the "Trust" rows.
+   */
+  tmuxPrompt(id: string): Promise<{ taskId: string; paneText: string; choices: Array<{ key: string; label: string }>; answerKind: string | null; trustCard?: boolean } | null>;
   fxPermission(id: string): Promise<{ taskId: string; harness: "fx" | "opencode" | "antigravity"; options: Array<{ optionId: string; kind?: string }> } | null>;
   /** The task a run belongs to. */
   runTask(runId: string): Promise<string | null>;
@@ -194,6 +198,9 @@ async function classifyTmuxAnswer(input: ClassifyInput, body: Record<string, unk
   const key = String(body.key);
   const choice = card.choices.find((c) => c.key === key);
   if (!choice) return never(policy, "unknown row");
+  // The "Trust" and "Don't trust" rows are a phone's signed answer ONLY on the trust card Agetor registered (7.3): a card whose text merely
+  // reads like it (an agent's form or plan echoing the title and a path) is refused, whatever row is named.
+  if (isClaudeTrustCard(card.paneText) && card.trustCard !== true) return never(policy, NEVER_REASON);
   const cls = classifyTmuxChoice(card.paneText, choice);
   switch (cls) {
     case "once":

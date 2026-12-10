@@ -32,7 +32,7 @@ import type { KeyHelper } from "./key-helper-api.ts";
 import type { RateLimiter } from "./rate-limit.ts";
 import type { Registry } from "./registry.ts";
 import type { Delivered } from "./relay-link.ts";
-import { bindSessionEnder, getSessionOp, ORDERED_SESSION_OPS } from "./session-dispatch.ts";
+import { bindSessionEnder, getSessionOp } from "./session-dispatch.ts";
 import type { DevicePrincipal, PhoneChannel } from "./types.ts";
 
 export const BINDING_TIMEOUT_MS = 10_000;
@@ -101,8 +101,6 @@ class Session {
   queuedBytesInQueue = 0;
   pumping = false;
   inflightOps = 0;
-  /** The tail of the ordered ops (see `ORDERED_SESSION_OPS`): each of those waits for the one before it. */
-  orderedTail: Promise<void> = Promise.resolve();
   readonly seenFrames = new Set<string>();
   timers: unknown[] = [];
   closeFns = new Set<(reason: string) => void>();
@@ -361,7 +359,7 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
     }
     if (s.state === "binding") return await bind(s, msg);
     // Decrypting is one ordered chain per device (a nonce gap ends the session), but the op it carries must not hold that chain: a slow op
-    // would otherwise delay the frames behind it (a Stop, terminal input) and the relay acks that wait for this call to return.
+    // would otherwise delay the frames behind it (a Stop) and the relay acks that wait for this call to return.
     s.inflightOps++;
     void dispatch(s, msg)
       .catch(() => undefined)
@@ -444,17 +442,11 @@ export function createSessionManager(deps: SessionManagerDeps): SessionManager {
       channel.send("error", { id: (body as { id?: string }).id ?? null, code: "unsupported", message: "this operation is not available" });
       return;
     }
-    // The session can have ended (a revoke, Revoke all, Remote access off) while the op was parsed or waited its turn: an op that was already
+    // The session can have ended (a revoke, Revoke all, Remote access off) while the op was parsed: an op that was already
     // decrypted must not act for a phone that is no longer trusted.
     if (s.state !== "active") return;
     try {
-      if (ORDERED_SESSION_OPS.has(msg.t)) {
-        const run = s.orderedTail.then(() => (s.state === "active" ? handler(channel, body, msg.id) : undefined));
-        s.orderedTail = run.catch(() => undefined);
-        await run;
-      } else {
-        await handler(channel, body, msg.id);
-      }
+      await handler(channel, body, msg.id);
     } catch {
       // Handlers audit their own refusals; a throw is an internal failure and says nothing about why.
       if (s.state === "active") channel.send("error", { id: (body as { id?: string }).id ?? null, code: "internal", message: "the operation failed" });

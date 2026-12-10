@@ -17,7 +17,6 @@ import { cmdLogs } from "./commands/logs.ts";
 import { cmdFiles } from "./commands/files.ts";
 import { cmdEdit, cmdMove, cmdArchive, cmdUnarchive } from "./commands/manage.ts";
 import { cmdDiff } from "./commands/diff.ts";
-import { cmdAttach } from "./commands/attach.ts";
 import { cmdHarness } from "./commands/harness.ts";
 import { cmdSwitchAccount } from "./commands/switch-account.ts";
 import { cmdAgentProfile } from "./commands/agent-profile.ts";
@@ -55,7 +54,6 @@ Commands:
   logs <id>           stream a task's live conversation (--no-follow, --notify, --rebuild)
   files <id>          list files the agent sent you (SendUserFile)
   diff <id>           show the task's git diff
-  attach <id>         attach your terminal to the live tmux session (claude-code)
   shell <id>          open a shell in the task's worktree (--print for the path)
   cancel <id>         stop the active run
   archive <id>        archive a done task and remove its worktree (--discard-changes
@@ -215,8 +213,6 @@ async function main(): Promise<void> {
       return cmdUnarchive(args, flags);
     case "diff":
       return cmdDiff(args, flags);
-    case "attach":
-      return cmdAttach(args, flags);
     case "shell":
       return cmdShell(args, flags);
     case "switch-account":

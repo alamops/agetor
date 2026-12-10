@@ -33,7 +33,6 @@ if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   delete process.env.AGETOR_CLAUDE_BIN;
   delete process.env.AGETOR_GEMINI_BIN;
   delete process.env.AGETOR_FX_BIN;
-  delete process.env.AGETOR_TMUX_BIN;
   sandbox = null;
   // The fx auth-status memoization (agent-status.ts's getCachedStatus) is
   // module-level state that would otherwise leak between tests that happen
@@ -46,25 +45,27 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   if (sandbox) rmSync(sandbox, { recursive: true, force: true });
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=true with version for a real binary (claude needs tmux too)", async () => {
-  // /bin/echo stands in for both claude and tmux so the dual probe passes
-  // without either CLI installed. We don't assert the version string — just
-  // that the probe completes and reports available.
+test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=true with version for a real binary", async () => {
+  // /bin/echo stands in for claude so the probe passes without the CLI installed. We
+  // don't assert the version string — just that the probe completes and reports available.
   process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-  process.env.AGETOR_TMUX_BIN = "/bin/echo";
   const status = await checkAgent("claude-code");
   expect(status.available).toBe(true);
   expect(status.path).toBe("/bin/echo");
   expect(status.reason).toBeNull();
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("claude-code is unavailable when tmux is missing, with the install hint", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("claude-code does not depend on tmux: a missing tmux binary changes nothing", async () => {
   process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
   process.env.AGETOR_TMUX_BIN = "definitely-not-tmux-xyz123";
-  const status = await checkAgent("claude-code");
-  expect(status.available).toBe(false);
-  expect(status.reason).toContain("tmux");
-  expect(status.installHint).toContain("tmux");
+  try {
+    const status = await checkAgent("claude-code");
+    expect(status.available).toBe(true);
+    expect(status.reason).toBeNull();
+    expect(status.installHint).toBeNull();
+  } finally {
+    delete process.env.AGETOR_TMUX_BIN;
+  }
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=false with install hint when the bin is missing", async () => {
@@ -76,7 +77,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=false with install hint when
   expect(status.installHint).toContain("codex");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=true with version for a real gemini binary (no tmux dependency, like codex)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=true with version for a real gemini binary (like codex)", async () => {
   process.env.AGETOR_GEMINI_BIN = "/bin/echo";
   const status = await checkAgent("gemini");
   expect(status.available).toBe(true);
@@ -113,8 +114,6 @@ function plantFakeNativeClaude(): { harnessHome: string } {
   writeFileSync(realBinary, "#!/bin/sh\necho 9.9.9 (fake)\n", { mode: 0o755 });
   symlinkSync(realBinary, path.join(sysBinDir, "claude"));
   process.env.PATH = `${sysBinDir}:${process.env.PATH}`;
-  // tmux probe needs to pass — point at any binary that exits 0 on --version.
-  process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
   const harnessHome = path.join(sandbox, "harness");
   mkdirSync(harnessHome, { recursive: true });
@@ -1298,8 +1297,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("claude-code login probe", () => {
   function withClaudeJson(acct: string): void {
     writeFileSync(path.join(acct, ".claude.json"), "{}");
   }
-
-  beforeEach(() => { process.env.AGETOR_TMUX_BIN = "/bin/echo"; });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("logged-out JSON on exit 1 -> loggedIn:false with the login hint", async () => {
     const c = plantClaude(`echo '{"loggedIn": false, "authMethod": "none"}'; exit 1`);

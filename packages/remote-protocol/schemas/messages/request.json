@@ -286,32 +286,6 @@
                         "taskId"
                       ],
                       "additionalProperties": false
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "kind": {
-                          "const": "terminal"
-                        },
-                        "taskId": {
-                          "type": "string",
-                          "maxLength": 128,
-                          "minLength": 1,
-                          "pattern": "^[A-Za-z0-9._:~-]+$"
-                        },
-                        "tmuxSession": {
-                          "type": "string",
-                          "maxLength": 64,
-                          "minLength": 1,
-                          "pattern": "^[A-Za-z0-9._:~-]+$"
-                        }
-                      },
-                      "required": [
-                        "kind",
-                        "taskId",
-                        "tmuxSession"
-                      ],
-                      "additionalProperties": false
                     }
                   ]
                 },
@@ -329,7 +303,6 @@
                     "accept",
                     "return",
                     "resume",
-                    "attach",
                     "edit"
                   ]
                 },

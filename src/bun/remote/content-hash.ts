@@ -16,12 +16,10 @@
  *   gate           the gate's handoffs, step id, seq, next steps (the graph's edges out of the gate) and the task's mode (all six, E4);
  *                  the decision and the comment are in the signed payload itself
  *   fx-resume      the task's recovery record
- *   terminal       the task id and the tmux session name
  */
 import { toHex, utf8 } from "@agetor/remote-protocol/bytes";
 import { canonicalBytes } from "@agetor/remote-protocol/canonical-json";
 import { contentHashOf } from "@agetor/remote-protocol/decision";
-import { PHONE_TERMINAL_KINDS, resolveHarnessKind } from "./harness-kind.ts";
 import type { ContentTarget } from "./types.ts";
 
 export interface BuiltContent {
@@ -39,8 +37,6 @@ export interface ContentSources {
   fxPermission(taskId: string, permissionId: string): Promise<{ toolCall: unknown; options: unknown; mode: string | null } | null>;
   gate(taskId: string, stepId: string, seq: number): Promise<{ handoffs: unknown; nextStepIds: string[]; mode: string | null } | null>;
   fxResume(taskId: string): Promise<{ recovery: unknown } | null>;
-  /** Whether the task has a live tmux-hosted session named `tmuxSession` (the terminal attach target). */
-  terminal(taskId: string, tmuxSession: string): Promise<{ ok: true } | null>;
 }
 
 const wrap = (taskId: string, obj: unknown): BuiltContent => {
@@ -80,10 +76,6 @@ export async function buildContent(target: ContentTarget, src: ContentSources): 
     case "fx-resume": {
       const r = await src.fxResume(target.taskId);
       return r ? wrap(target.taskId, { kind: "fx-resume", taskId: target.taskId, recovery: r.recovery }) : null;
-    }
-    case "terminal": {
-      const t = await src.terminal(target.taskId, target.tmuxSession);
-      return t ? wrap(target.taskId, { kind: "terminal", taskId: target.taskId, tmuxSession: target.tmuxSession }) : null;
     }
   }
 }
@@ -150,15 +142,6 @@ export function createLiveContentSources(): ContentSources {
     async fxResume(taskId) {
       const t = await (await tasks()).get(taskId);
       return t?.fxRecovery ? { recovery: t.fxRecovery } : null;
-    },
-    async terminal(taskId, tmuxSession) {
-      // Only a task whose harness runs in a per-task tmux session, and only that session by its derived name, and only while it is alive
-      // on agetor's own socket.
-      const t = await (await tasks()).get(taskId);
-      if (!t || !PHONE_TERMINAL_KINDS.has(await resolveHarnessKind(t.agent))) return null;
-      const tmux = await import("../claude-tmux.ts");
-      if (tmuxSession !== tmux.sessionNameFor(taskId)) return null;
-      return (await tmux.sessionExistsByName(tmuxSession)) ? { ok: true } : null;
     },
   };
 }

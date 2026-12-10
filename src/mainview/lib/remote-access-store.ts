@@ -3,8 +3,7 @@
  * everything here is unit-testable with `bun:test` and the section can share the single `/app/events` stream `App.tsx` already holds open
  * instead of opening its own (WKWebView allows about six HTTP/1.1 connections per host; see lib/clone-progress.ts).
  *
- * `App.tsx` calls `publishRemoteChanged()` on the app events that can change what the section shows (`background_changed`, `remote_action`
- * and `phone_terminal`); the section then re-reads. Nothing here turns remote access on, pairs a phone or raises a level: the web view only
+ * `App.tsx` calls `publishRemoteChanged()` on the app events that can change what the section shows (`background_changed` and `remote_action`); the section then re-reads. Nothing here turns remote access on, pairs a phone or raises a level: the web view only
  * ever reads, revokes and turns it off.
  */
 import type { RemoteDeviceDto, RemoteLogResult, RemoteTrustState } from "../../shared/remote-types.ts";

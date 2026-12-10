@@ -74,9 +74,6 @@ function useBooleanPreference(key: string, parse: (stored: string | undefined) =
 }
 
 export interface HarnessBehaviourProps {
-  tmuxSource: "system" | "bundled";
-  bundledTmuxAvailable: boolean;
-  onPickTmuxSource: (source: "system" | "bundled") => void;
   fxAutoResume: { enabled: boolean; delaySec: number };
   onFxAutoResumeChange: (next: { enabled: boolean; delaySec: number }) => void;
 }
@@ -87,9 +84,6 @@ export interface HarnessBehaviourProps {
  * route it wrote when it lived on the General page.
  */
 export function HarnessBehaviourSection({
-  tmuxSource,
-  bundledTmuxAvailable,
-  onPickTmuxSource,
   fxAutoResume,
   onFxAutoResumeChange,
 }: HarnessBehaviourProps) {
@@ -123,26 +117,6 @@ export function HarnessBehaviourSection({
 
       <div className="space-y-3 rounded-md border p-3" data-testid="harness-behaviour-claude">
         <h4 className="text-xs font-medium">Claude Code</h4>
-
-        <div className="space-y-1">
-          <label htmlFor="claude-tmux-source" className="text-xs text-muted-foreground">tmux for Claude Code</label>
-          <Select
-            id="claude-tmux-source"
-            value={tmuxSource}
-            onChange={(e) => onPickTmuxSource(e.target.value as "system" | "bundled")}
-          >
-            <option value="system">System tmux (from PATH)</option>
-            <option value="bundled" disabled={!bundledTmuxAvailable}>
-              {bundledTmuxAvailable
-                ? "Bundled tmux (shipped with Agetor)"
-                : "Bundled tmux — not available in this build"}
-            </option>
-          </Select>
-          <p className="text-[11px] text-muted-foreground">
-            Claude Code runs through a tmux session per task. Switch to the bundled
-            binary if you don't want to install tmux system-wide.
-          </p>
-        </div>
 
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-4">

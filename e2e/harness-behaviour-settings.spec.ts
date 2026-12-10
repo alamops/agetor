@@ -24,7 +24,8 @@ test("Harnesses → Behaviour shows the Claude Code and fx blocks", async ({ pag
   await gotoApp(page, freshBackend.bootBase);
   const dialog = await openSettingsHarnesses(page);
   const claude = dialog.getByTestId("harness-behaviour-claude");
-  await expect(claude.getByText("tmux for Claude Code")).toBeVisible();
+  await expect(claude.getByText("tmux for Claude Code")).toHaveCount(0);
+  await expect(claude.locator("#claude-tmux-source")).toHaveCount(0);
   await expect(claude.getByTestId("claude-auto-trust")).toHaveCount(0);
   await expect(claude.getByTestId("claude-sessions-launch-scan")).toBeVisible();
   await expect(claude.getByText("Look for Claude Code and OpenCode sessions on launch")).toBeVisible();

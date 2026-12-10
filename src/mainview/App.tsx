@@ -48,9 +48,7 @@ import { PipelineEditor, PipelinesPage, PipelineRunView } from "@/components/pip
 import { SettingsDialog } from "@/components/settings/SettingsDialog";
 import { FontSizeProvider, useFontSize } from "@/components/font-size-provider";
 import { ThemeProvider, useTheme } from "@/components/theme-provider";
-import { TmuxInstallDialog } from "@/components/tmux/TmuxInstallDialog";
 import { CoreBusyBanner } from "@/components/CoreBusyBanner";
-import { TmuxMissingBanner, errorIsTmuxMissing, isTmuxMissing } from "@/components/tmux/TmuxMissingBanner";
 import { UpdateBanner } from "@/components/updater/UpdateBanner";
 import { WorktreesDialog } from "@/components/worktrees/WorktreesDialog";
 import { ImportSessionsDialog } from "@/components/kanban/ImportSessionsDialog";
@@ -70,7 +68,6 @@ import { findTaskById } from "@/lib/notification-open";
 import { publishCloneProgress } from "@/lib/clone-progress";
 import { publishBackgroundStatus } from "@/lib/background";
 import { publishRemoteChanged, remoteActionToast } from "@/lib/remote-access-store";
-import { applyPhoneTerminalEvent, seedPhoneTerminals } from "@/lib/phone-terminal";
 import { QuitConfirmDialog } from "@/components/QuitConfirmDialog";
 import type { QuitRequestEvent } from "@/lib/quit-dialog";
 import { publishPipelineGlobalEvent } from "@/lib/pipeline-events";
@@ -385,7 +382,6 @@ function AppInner() {
   const [importSessionsOpen, setImportSessionsOpen] = useState(false);
   // Pending `quit_request` (Cmd+Q / window close with runs active); null = closed.
   const [quitRequest, setQuitRequest] = useState<QuitRequestEvent | null>(null);
-  const [tmuxDialogOpen, setTmuxDialogOpen] = useState(false);
   const [updateSnapshot, setUpdateSnapshot] = useState<UpdateSnapshot | null>(null);
   const [homeDir, setHomeDir] = useState<string>("");
   // Active data dir resolved server-side (~/.agetor for the packaged .app,
@@ -1481,12 +1477,6 @@ function AppInner() {
         })();
         return;
       }
-      if (ev.type === "phone_terminal") {
-        // A phone's terminal attached to a task or detached: the run panel's banner reads this module store.
-        applyPhoneTerminalEvent(ev);
-        publishRemoteChanged();
-        return;
-      }
       if (ev.type === "remote_action") {
         // A phone allowed, approved or decided something, or a device was paired or revoked: say so, and let Settings refresh.
         toast.message(remoteActionToast(ev));
@@ -1505,15 +1495,6 @@ function AppInner() {
     });
     return cancel;
   }, [refreshAgents, refreshAgentModels, refreshHarnessModels, openTask, openPipelineAttention]);
-
-  // The phone terminals attached right now (a banner for one attached before this window opened), read once; live changes arrive as
-  // `phone_terminal` app events, handled in the single subscription above.
-  useEffect(() => {
-    void api
-      .getRemoteAccess()
-      .then((s) => seedPhoneTerminals(s.attachedTerminals ?? []))
-      .catch(() => undefined);
-  }, []);
 
   // App-wide lifecycle subscription. Drives toasts + native notifications.
   //
@@ -2298,14 +2279,7 @@ function AppInner() {
       setError(null);
       await startAndNotifyBranch(t.id, t.branch);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      // tmux-missing errors get a guided fix dialog instead of a toast — the
-      // toast is a dead end, the dialog routes to a resolution.
-      if (errorIsTmuxMissing(msg)) {
-        setTmuxDialogOpen(true);
-      } else {
-        surfaceError(e);
-      }
+      surfaceError(e);
       void refreshAgents();
     }
   }, [startAndNotifyBranch, surfaceError, refreshAgents]);
@@ -2976,17 +2950,13 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         />
         <main className="flex min-w-0 flex-1 flex-col">
           {/* Chrome that stays mounted regardless of `view` (D5,
-              docs/plans/pipelines.md): update/tmux banners and the global
+              docs/plans/pipelines.md): update banners and the global
               error toast + Toaster are cross-cutting concerns, not
               board-specific content. Only what's below (the board grid, or
               the pipelines page/editor/run view) swaps. */}
           <UpdateBanner
             snapshot={updateSnapshot}
             onChange={() => { void api.getUpdateStatus().then(setUpdateSnapshot).catch(() => {}); }}
-          />
-          <TmuxMissingBanner
-            show={isTmuxMissing(agents)}
-            onResolve={() => setTmuxDialogOpen(true)}
           />
           <CoreBusyBanner />
           <ErrorToast error={error} onDismiss={() => setError(null)} />
@@ -3324,11 +3294,6 @@ const runTaskMenuAction = useCallback((action: TaskMenuAction, snapshot: Task, r
         initialAgentProfileId={settingsInitialAgentId}
         initialStackHistoryId={settingsInitialStackHistoryId}
         onOpenPipelines={onSettingsOpenPipelines}
-      />
-      <TmuxInstallDialog
-        open={tmuxDialogOpen}
-        onClose={() => setTmuxDialogOpen(false)}
-        onResolved={refreshAgents}
       />
       <WelcomeDialog
         open={onboardingVisibility.showWelcome}

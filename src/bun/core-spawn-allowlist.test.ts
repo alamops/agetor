@@ -25,7 +25,6 @@ const CATEGORIES = ["osascript", "terminal-tab", "notifier", "capture-helper"] a
 const EXPECTED_EXEMPTIONS = [
   "src/bun/run-capture.ts:capture-helper",
   "src/bun/server.ts:osascript",
-  "src/bun/server.ts:osascript",
   "src/bun/task-notifier.ts:notifier",
   "src/bun/terminals.ts:terminal-tab",
 ];

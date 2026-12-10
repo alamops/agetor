@@ -330,8 +330,6 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
   const [version, setVersion] = useState<string>("");
   const [payload, setPayload] = useState<HarnessesPayload>({ harnesses: [], statuses: [] });
   const [defaultHarness, setDefaultHarness] = useState<string>("claude-code");
-  const [tmuxSource, setTmuxSource] = useState<"system" | "bundled">("system");
-  const [bundledTmuxAvailable, setBundledTmuxAvailable] = useState(false);
   // The ONE macOS "disclaim" switch (D7) — see src/bun/disclaim.ts. It covers
   // agents AND the programs the core runs in the background (git, harness
   // checks). The core reads the stored value once at launch into memory
@@ -395,13 +393,10 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
   const confirm = useConfirm();
 
   const refresh = async () => {
-    const [info, data, prefs, tmux] = await Promise.all([
+    const [info, data, prefs] = await Promise.all([
       api.info().catch(() => ({ version: "?" })),
       api.listHarnesses().catch(() => ({ harnesses: [], statuses: [] })),
       api.listPreferences().catch((): Record<string, string> => ({})),
-      api
-        .getTmuxSource()
-        .catch(() => ({ source: "system" as const, bundledAvailable: false, bundledPath: "", resolvedBin: "" })),
     ]);
     setVersion(info.version);
     setPayload(data);
@@ -422,20 +417,8 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
     } else {
       setDefaultHarness(stored);
     }
-    setTmuxSource(tmux.source);
-    setBundledTmuxAvailable(tmux.bundledAvailable);
     // keep in sync with DISCLAIM_PREF_KEY in src/bun/disclaim.ts
     setDisclaimSpawnedAgents(prefs["disclaimSpawnedAgents"] !== "false");
-  };
-
-  const onPickTmuxSource = async (source: "system" | "bundled") => {
-    setTmuxSource(source);
-    try {
-      await api.setTmuxSource(source);
-      onChange?.();
-    } catch {
-      /* revert? next open re-fetches truth. */
-    }
   };
 
   useEffect(() => {
@@ -870,9 +853,6 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
                       onClearCooldown={onClearCooldown}
                       onRestore={onRestoreMirror}
                       behaviour={{
-                        tmuxSource,
-                        bundledTmuxAvailable,
-                        onPickTmuxSource,
                         fxAutoResume,
                         onFxAutoResumeChange,
                       }}

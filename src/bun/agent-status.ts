@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { TMUX_MISSING_REASON, type AgentKind, type ClaudeAccount, type Harness, type HarnessStatus } from "../shared/types.ts";
+import type { AgentKind, ClaudeAccount, Harness, HarnessStatus } from "../shared/types.ts";
 import { opencodeMajor } from "../shared/opencode.ts";
 import { cliVersionSatisfies } from "../shared/cli-version.ts";
 import { resolveBin, harnessEnv } from "./agents.ts";
@@ -11,7 +11,6 @@ import { readClaudeAccount } from "./harness-discovery.ts";
 import { claudeRootFor } from "./harness-config-root.ts";
 import { loginEvidence } from "./harness-stacks.ts";
 import { ANTIGRAVITY_SIGN_IN_HINT, antigravitySignInClass } from "../shared/antigravity-gate.ts";
-import { resolveTmuxBin } from "./tmux-resolution.ts";
 import { childEnv, coreSpawn } from "./core-spawn.ts";
 
 const VERSION_PROBE_TIMEOUT_MS = 2000;
@@ -974,14 +973,6 @@ function resolveBinPath(bin: string): string | null {
 }
 
 /**
- * claude-code drives its interactive REPL through a per-task tmux session
- * (see `src/bun/claude-tmux.ts`). Without tmux the claude path can't run at
- * all, so we treat its absence the same way we treat a missing claude binary:
- * `available: false` plus an install hint. Codex is unaffected.
- */
-const TMUX_INSTALL_HINT = "brew install tmux (macOS) or apt install tmux (Debian/Ubuntu)";
-
-/**
  * Account identity + local usage rollup for a claude-code harness — attached
  * to every status shape (including the unavailable ones: "claude missing but
  * the account dir is logged in" is still useful in Settings). Other kinds
@@ -1051,24 +1042,6 @@ export async function checkHarness(
   }
 
   if (harness.kind === "claude-code") {
-    const tmuxPath = resolveBinPath(resolveTmuxBin());
-    if (!tmuxPath) {
-      return {
-        harnessId: harness.id,
-        kind: harness.kind,
-        bin,
-        available: false,
-        path,
-        version: null,
-        reason: TMUX_MISSING_REASON,
-        installHint: TMUX_INSTALL_HINT,
-        loggedIn: null,
-        authHelp: null,
-        fxProfilePermissionMode: null,
-        ...accountFields,
-      };
-    }
-
     // Note: claude's native-install integrity check (`$HOME/.local/bin/claude`
     // exists) used to require pre-linking into the harness HOME because we
     // re-homed the spawn. Now that we re-home via CLAUDE_CONFIG_DIR instead

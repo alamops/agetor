@@ -296,11 +296,6 @@ export interface PendingTmuxPrompt {
   choices: Array<{ key: string; label: string }>;
   fingerprint: string;
   createdAt: number;
-  /** True when the scraper couldn't parse this modal into choices (footer-
-   *  gated fallback or stuck-turn watchdog) — `choices` is always `[]` in
-   *  that case. The RunPanel renders an "Open in Terminal" fallback card
-   *  instead of choice buttons. */
-  unparsable?: boolean;
   /** True when the pane's own widget shows no `N.` prefixes, so the card
    *  hides the synthetic keys too (`matchUnnumberedModal` — issue #298's
    *  Chrome startup prompt). Display-only: `choices[].key` is still what the
@@ -1733,18 +1728,6 @@ export const api = {
     }),
   deleteGitHubToken: (host: string) =>
     j<{ ok: true }>(`/github/tokens/${encodeURIComponent(host)}`, { method: "DELETE" }),
-  getTmuxSource: () =>
-    j<{
-      source: "system" | "bundled";
-      bundledAvailable: boolean;
-      bundledPath: string;
-      resolvedBin: string;
-    }>("/tmux-source"),
-  setTmuxSource: (source: "system" | "bundled") =>
-    j<{ ok: true; source: "system" | "bundled" }>("/tmux-source", {
-      method: "POST",
-      body: JSON.stringify({ source }),
-    }),
   listPreferences: () => j<Record<string, string>>("/preferences"),
   setPreference: (key: string, value: string) =>
     j<void>(`/preferences/${encodeURIComponent(key)}`, {
@@ -2228,16 +2211,6 @@ export const api = {
       body: JSON.stringify({ url }),
     }),
 
-  /**
-   * Open the claude-code task's tmux session in a new Terminal.app window.
-   * Returns the session name on success. Server-side checks the session is
-   * actually live and that the task uses a claude-code harness.
-   */
-  openTmux: (taskId: string) =>
-    j<{ ok: true; sessionName: string }>(`/tasks/${taskId}/open-tmux`, {
-      method: "POST",
-    }),
-
   /** Absolute, TOKEN-LESS URL for an inline thumbnail of a referenced image
    *  path. The route needs the `Authorization` header, which an `<img src>`
    *  can't send, so image consumers pass this to `useAuthedObjectUrl` /
@@ -2534,9 +2507,6 @@ export const api = {
     const qs = q.size > 0 ? `?${q.toString()}` : "";
     return j<RemoteLogResult>(`/remote-access/log${qs}`);
   },
-  /** The Mac's Detach button for a phone's terminal on a task. */
-  detachPhoneTerminal: (taskId: string) =>
-    j<{ ok: true; detached: boolean }>(`/tasks/${encodeURIComponent(taskId)}/phone-terminal`, { method: "DELETE" }, { retry: false }),
   /** The name phones show for this Mac (at most 40 characters). */
   setMacName: (name: string) =>
     j<void>("/preferences/remoteMacName", { method: "PUT", body: JSON.stringify({ value: name }) }),

@@ -43,7 +43,6 @@ const sources: ContentSources = {
   fxPermission: async () => null,
   gate: async () => ({ handoffs: [], nextStepIds: ["s2"], mode: "ask" }),
   fxResume: async () => null,
-  terminal: async () => ({ ok: true }),
 };
 
 const PLAN_MODAL = "Proceed?\n 1. Yes, and use auto mode\n 2. Yes, manually approve edits\n 3. Tell Claude what to change";

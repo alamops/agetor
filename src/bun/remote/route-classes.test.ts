@@ -175,3 +175,21 @@ describe("fail closed", () => {
     expect((await call("POST", "/tasks/:id/switch-account", { id: "t1" }, {}, "", POLICY({ level: "configure", stepUp: "none" }))).level).toBe("configure");
   });
 });
+
+describe("the folder-trust card (7.3: a phone answers only the card Agetor registered)", () => {
+  const TRUST_TEXT = "Trust these folders for Claude Code?\n  /Users/me/projects/api";
+  const trustLookups = (trustCard: boolean | undefined) =>
+    lookups({ tmuxPrompt: async () => ({ taskId: "t1", paneText: TRUST_TEXT, choices: [{ key: "1", label: "Trust" }, { key: "2", label: "Don't trust" }], answerKind: null, ...(trustCard === undefined ? {} : { trustCard }) }) });
+  const answer = (key: string, l: ClassifyLookups) => classifyRoute({ method: "POST", route: "/tmux-prompts/:id/answer", params: { id: "c1" }, query: new URLSearchParams(), body: { key } }, POLICY(), l);
+
+  test("on the registered card Trust is a signed consent bound to the card, and Don't trust removes", async () => {
+    expect(await answer("1", trustLookups(true))).toMatchObject({ class: "consent", stepUp: "signed", taskId: "t1", target: { kind: "tmux-card", taskId: "t1", promptId: "c1" } });
+    expect(await answer("2", trustLookups(true))).toMatchObject({ class: "remove", stepUp: "none" });
+  });
+
+  test("the same text under a card the lookup does not mark as the trust card, or one that cannot tell, is answered on the Mac", async () => {
+    for (const mark of [false, undefined]) {
+      for (const key of ["1", "2"]) expect(await answer(key, trustLookups(mark)), `${mark} ${key}`).toMatchObject({ class: "never", reason: "answer this on your Mac" });
+    }
+  });
+});

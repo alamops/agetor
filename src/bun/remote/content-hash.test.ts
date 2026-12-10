@@ -10,7 +10,6 @@ function sources(over: Partial<ContentSources> = {}): ContentSources {
     fxPermission: async () => ({ toolCall: { name: "bash", command: "ls" }, options: [{ optionId: "allow-once" }], mode: "ask" }),
     gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: ["s3", "s2"], mode: "auto" }),
     fxResume: async () => ({ recovery: { kind: "paused", count: 1 } }),
-    terminal: async () => ({ ok: true }),
     ...over,
   };
 }
@@ -23,7 +22,6 @@ const T: Record<string, ContentTarget> = {
   fx: { kind: "fx-permission", taskId: "t1", permissionId: "x1" },
   gate: { kind: "gate", taskId: "t1", stepId: "g", seq: 4 },
   resume: { kind: "fx-resume", taskId: "t1" },
-  terminal: { kind: "terminal", taskId: "t1", tmuxSession: "agetor-0123456789ab" },
 };
 
 describe("content bytes and hashes", () => {
@@ -85,7 +83,7 @@ describe("content bytes and hashes", () => {
   test("a target that no longer exists builds nothing", async () => {
     const gone: ContentSources = {
       plan: async () => null, claudePlan: async () => null, tmuxCard: async () => null, fxPermission: async () => null,
-      gate: async () => null, fxResume: async () => null, terminal: async () => null,
+      gate: async () => null, fxResume: async () => null,
     };
     for (const [name, target] of Object.entries(T)) expect(await buildContent(target, gone), name).toBeNull();
   });

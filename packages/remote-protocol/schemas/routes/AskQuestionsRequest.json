@@ -33,7 +33,8 @@
         "scraper",
         "cursor",
         "opencode",
-        "antigravity"
+        "antigravity",
+        "claude-host"
       ]
     },
     "title": {

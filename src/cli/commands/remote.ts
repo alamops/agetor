@@ -63,7 +63,6 @@ function printStatus(s: RemoteAccessStatus): void {
   out(`Mac name: ${escapeControlChars(s.macName)}`);
   out(`Relay: ${s.relay.url ? escapeControlChars(s.relay.url) : "none configured"} (${s.relay.state})`);
   out(`Devices: ${s.devices.trusted} trusted${s.devices.untrusted > 0 ? `, ${s.devices.untrusted} not trusted` : ""}`);
-  for (const t of s.attachedTerminals) out(`Phone terminal: ${escapeControlChars(t.deviceName)} on task ${escapeControlChars(t.taskId)}`);
   if (s.bindWarning) out(c.yellow(escapeFreeText(s.bindWarning)));
 }
 

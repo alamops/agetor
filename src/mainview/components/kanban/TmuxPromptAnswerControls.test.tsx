@@ -36,14 +36,14 @@ function inputAttrs(markup: string): string {
 }
 
 describe("TmuxPromptAnswerControls — Enter-only card", () => {
-  test("shows the screen, a Continue (press Enter) button and Open in Terminal, and no text box", () => {
+  test("shows the screen, a Continue (press Enter) button and no Open in Terminal, and no text box", () => {
     const markup = html(req({ answerKind: "enter" }));
     expect(markup).toContain('data-testid="tmux-prompt-enter-card"');
     expect(markup).toContain("Claude is waiting for Enter");
     expect(markup).toContain("Login successful. Press Enter to continue…");
     expect(markup).toContain('data-testid="tmux-prompt-continue"');
     expect(markup).toContain("Continue (press Enter)");
-    expect(markup).toContain("Open in Terminal");
+    expect(markup).not.toContain("Open in Terminal");
     expect(markup).not.toContain("<input");
     expect(markup).not.toContain('data-testid="tmux-prompt-code-card"');
     // Nothing is in flight on first paint: the button is live.

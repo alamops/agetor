@@ -220,12 +220,10 @@ const DESKTOP_ONLY = [
   "POST /refs/pick",
   "POST /reveal-path",
   "POST /screenshots",
-  "POST /tasks/:id/open-tmux",
   "POST /tasks/:id/terminals",
   "POST /terminals/:id/ws-ticket",
   "POST /test/block-event-loop",
   "POST /test/drop-task-streams",
-  "POST /tmux-source",
   "POST /updates/apply",
   "POST /updates/check",
   "POST /window/focus",
@@ -431,7 +429,6 @@ describe("desktop-only set", () => {
   it("D9's stay-CLI-scoped list is app+cli", () => {
     const cliRoutes: Array<[string, string]> = [
       ["POST", "/notifications"],
-      ["GET", "/tmux-source"],
       ["PATCH", "/harnesses/:id"],
       ["POST", "/harnesses"],
       ["DELETE", "/harnesses/:id"],
@@ -515,8 +512,8 @@ describe("route vocabulary", () => {
     expect(remoteKeys.sort()).toEqual(Object.keys(REMOTE_ACCESS_ALLOWLIST).sort());
   });
 
-  it("the phone terminal's Detach and the presence report are not pairing routes: their names pass the vocabulary rule", () => {
-    for (const key of ["/tasks/:id/phone-terminal", "/app/presence"]) {
+  it("the presence report is not a pairing route: its name passes the vocabulary rule", () => {
+    for (const key of ["/app/presence"]) {
       expect(ROUTE_POLICY[key], key).toBeDefined();
       for (const segment of key.split("/").filter(Boolean)) expect(BANNED_SEGMENT.test(segment), `${key} (${segment})`).toBe(false);
     }

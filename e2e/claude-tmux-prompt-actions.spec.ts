@@ -65,7 +65,7 @@ test.describe("Enter-only and OAuth-code cards", () => {
     await expect(card).toBeVisible();
     await expect(card.getByText("Claude is waiting for Enter")).toBeVisible();
     await expect(card.getByText("Login successful. Press Enter to continue")).toBeVisible();
-    await expect(card.getByRole("button", { name: "Open in Terminal" })).toBeVisible();
+    await expect(card.getByRole("button", { name: "Open in Terminal" })).toHaveCount(0);
 
     await card.getByRole("button", { name: "Continue (press Enter)" }).click();
     await expect(card).toHaveCount(0);

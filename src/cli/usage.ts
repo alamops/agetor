@@ -139,14 +139,6 @@ export const USAGE: Record<string, string> = {
   Stop the active run. The session stays alive for follow-ups (claude-code).
   On a pipeline task, stops every currently-active step execution instead.`,
 
-  attach: `usage: agetor attach <task-id>
-
-  Attach your terminal to the task's live tmux session. claude-code keeps one
-  for the whole task; for the one-shot kinds — codex, gemini, copilot and an
-  OpenCode 1.x turn — it exists only while a turn is in flight. fx, cursor,
-  antigravity (all ACP child processes) and an OpenCode 2.x turn (it runs on
-  the agetor-managed OpenCode server) have none. Detach with Ctrl-b d.`,
-
   shell: `usage: agetor shell <task-id> [--repo <name>] [--print]
 
   Open a shell in the task's worktree (or its workdir when isolation is off) —

@@ -677,35 +677,35 @@ test.skipIf(AGETOR_WINDOWS_SKIP || asRoot)("path gate: POST /tasks refuses a loc
   }
 });
 
-// `tmux_source` belongs to the desktop-only POST /tmux-source; the generic
-// preference route must not let the CLI token set it either.
-test.skipIf(AGETOR_WINDOWS_SKIP)("tmux_source: the CLI token can't set it through PUT /preferences/:key; the master is validated and updates the live source", async () => {
-  const tmux = await import("./tmux-resolution.ts");
-  const before = mods.db.preferences.get(tmux.TMUX_SOURCE_KEY);
-  const put = (token: string, value: string) =>
-    fetch(`${APP}/preferences/${tmux.TMUX_SOURCE_KEY}`, {
-      method: "PUT",
-      headers: { ...bearer(token), "content-type": "application/json" },
-      body: JSON.stringify({ value }),
-    });
+// The tmux routes are gone (agent-host plan T72): the three paths answer 404 to every token, and a stored `tmux_source`
+// is an ordinary preference key nothing reads, so the CLI token may write it like any other and no core state follows.
+test.skipIf(AGETOR_WINDOWS_SKIP)("the removed tmux routes answer 404, and tmux_source is an inert ordinary preference", async () => {
+  for (const [method, path] of [
+    ["GET", "/tmux-source"],
+    ["POST", "/tmux-source"],
+    ["POST", "/tasks/t1/open-tmux"],
+    ["DELETE", "/tasks/t1/phone-terminal"],
+  ] as const) {
+    for (const token of [master, cli]) {
+      const res = await fetch(`${APP}${path}`, { method, headers: { ...bearer(token), "content-type": "application/json" }, body: method === "POST" ? "{}" : undefined });
+      expect(res.status, `${method} ${path}`).toBe(404);
+      await res.text();
+    }
+  }
+  const before = mods.db.preferences.get("tmux_source");
   try {
-    const viaCli = await put(cli, "system");
-    expect(viaCli.status).toBe(403);
-    expect(((await viaCli.json()) as { code: string }).code).toBe("desktop-only");
-    expect(mods.db.preferences.get(tmux.TMUX_SOURCE_KEY)).toBe(before);
-
-    const bad = await put(master, "/tmp/evil-tmux");
-    expect(bad.status).toBe(400);
-    await bad.text();
-    expect(mods.db.preferences.get(tmux.TMUX_SOURCE_KEY)).toBe(before);
-
-    const ok = await put(master, "system");
-    expect(ok.status).toBe(204);
-    expect(mods.db.preferences.get(tmux.TMUX_SOURCE_KEY)).toBe("system");
-    expect(tmux.getTmuxSource()).toBe("system");
+    const put = await fetch(`${APP}/preferences/tmux_source`, {
+      method: "PUT",
+      headers: { ...bearer(cli), "content-type": "application/json" },
+      body: JSON.stringify({ value: "/tmp/anything" }),
+    });
+    expect(put.status).toBe(204);
+    expect(mods.db.preferences.get("tmux_source")).toBe("/tmp/anything");
+    const prefs = (await (await fetch(`${APP}/preferences`, { headers: bearer(cli) })).json()) as Record<string, unknown>;
+    expect(prefs.tmux_source).toBe("/tmp/anything");
   } finally {
-    // No preference delete exists; an unset key and "system" read the same.
-    await tmux.setTmuxSource(before === "bundled" ? "bundled" : "system");
+    if (before === null) mods.db.db.run(`DELETE FROM preferences WHERE key = ?`, ["tmux_source"]);
+    else mods.db.preferences.set("tmux_source", before);
   }
 });
 

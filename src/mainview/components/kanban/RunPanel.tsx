@@ -112,7 +112,6 @@ import {
   parseHarnessSwapNotice,
 } from "../../../shared/harness-stack.ts";
 import { harnessStackBannerView } from "@/lib/harness-stack-banner";
-import { PhoneAttachedBanner } from "@/components/kanban/PhoneAttachedBanner";
 import { agentSwitchPatch } from "@/lib/agent-switch";
 import { groupStickySections, type StickyItem } from "@/lib/sticky-sections";
 import { stackPickerOptions, stackPositionFor } from "@/lib/stack-badge";
@@ -624,7 +623,7 @@ export const RunPanel = memo(function RunPanel({ task, stickyUserMessages, agent
   }, [open, mountedTask]);
 
   // Escape closes the panel — but only when no higher-priority dismissable
-  // layer is up: a modal Dialog (confirm, edit, settings, tmux-missing —
+  // layer is up: a modal Dialog (confirm, edit, settings —
   // each renders `[role="dialog"][aria-modal="true"]`), an open search-select
   // / multi-search-select popover (marked with `[data-popover-open]`), the
   // floating quote pill (marked with `[data-quote-open]` — see
@@ -4527,8 +4526,6 @@ function RunPanelBody({
             })}
           </div>
         )}
-        {/* Keyed by task: its `busy` flag resets on a task switch (RunPanel is one long-lived instance, docs/architecture/run-panel.md). */}
-        <PhoneAttachedBanner key={`phone-banner-${task.id}`} taskId={task.id} taskTitle={task.title} />
         <HarnessStackBanner
           task={task}
           stacks={stacks}
@@ -4785,7 +4782,6 @@ function RunPanelBody({
         liveBranch={activeGitStatus?.branch ?? null}
         repoStatusFor={gitStatusForRepo}
         onViewPullRequest={onViewPullRequest}
-        tmuxSession={latestRun?.tmuxSession ?? null}
         // "Has this task ever run" for the Agent-details dialog's status
         // line — the union of every signal in scope, since each is
         // individually incomplete: `runs` (this component's own polled
@@ -8468,7 +8464,6 @@ function TaskDetails({
   liveBranch,
   repoStatusFor,
   onViewPullRequest,
-  tmuxSession,
   hasRun,
 }: {
   task: Task;
@@ -8509,10 +8504,6 @@ function TaskDetails({
   repoStatusFor: (name: string) => TaskGitStatus | null;
   /** The panel's in-app PR view (same handler as the header's PR button). */
   onViewPullRequest: (input: { projectPath: string; prUrl: string }) => void;
-  /** Tmux session name from the latest run (claude-code only). `null` when
-   *  no run has spawned a session yet — the Tmux row hides itself in that
-   *  case rather than presenting an Attach button that's guaranteed to 404. */
-  tmuxSession: string | null;
   /** Whether this task has ever run — see the call site's doc comment
    *  (`RunPanelBody`) for how this is derived. Threaded through to
    *  `AgentProfileDetailsDialog`'s status line only. */
@@ -9223,30 +9214,6 @@ function TaskDetails({
                 <dd className="min-w-0 truncate font-mono">{task.baseRef.slice(0, 12)}</dd>
               </>
             )}
-            {kind === "claude-code" && tmuxSession && (
-              <>
-                <dt className="text-muted-foreground">Tmux</dt>
-                <dd className="flex min-w-0 items-center justify-between gap-2">
-                  <span className="min-w-0 truncate font-mono" title={tmuxSession}>
-                    {tmuxSession}
-                  </span>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-6 shrink-0 px-2 text-[11px]"
-                    onClick={() => {
-                      void api.openTmux(task.id).catch((err: unknown) => {
-                        const msg = err instanceof Error ? err.message : "Could not attach to tmux session";
-                        toast.error(msg);
-                      });
-                    }}
-                    title={`Attach to the tmux session in a new Terminal window (tmux attach -t ${tmuxSession})`}
-                  >
-                    <Terminal className="mr-1 size-3" /> Attach
-                  </Button>
-                </dd>
-              </>
-            )}
             {task.references.length > 0 && (
               <>
                 <dt className="text-muted-foreground self-start">Files</dt>
@@ -9920,11 +9887,6 @@ function TmuxPromptCard({
 }) {
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // Only used by the unparsable-fallback branch below, but declared here
-  // (unconditionally) to satisfy the rules of hooks — this component has
-  // early returns above where these would otherwise live.
-  const [openError, setOpenError] = useState<string | null>(null);
-  const [opening, setOpening] = useState(false);
   const send = async (key: string) => {
     if (submitting) return;
     setSubmitting(key);
@@ -9955,9 +9917,6 @@ function TmuxPromptCard({
   // `PlanCard` summary button now (see `RunEventList`'s `blocks` memo),
   // not an inline expanded body, so this card is the only place the full
   // text is shown at decision time.
-  // `req.unparsable` must win over the plan layout: an unparsable card's only
-  // correct action is the terminal hand-off below, even if its pane text
-  // happens to quote plan wording.
   // `hideKeys` is set only for an UNNUMBERED menu (the Chrome startup prompt,
   // the workspace-trust dialog). A genuine ExitPlanMode approval is a
   // NUMBERED prompt, so it can never carry the flag — while an unnumbered
@@ -9974,7 +9933,7 @@ function TmuxPromptCard({
   // The folder-trust card of a Claude run (§7.3): every repository it waits on, with "Trust" and "Don't trust".
   const trustView = trustCardView(req);
   if (trustView) return <TrustCard req={req} view={trustView} onResolved={onResolved} />;
-  const isPlan = req.unparsable !== true && !req.hideKeys && CLAUDE_PLAN_PROMPT_RE.test(req.paneText);
+  const isPlan = !req.hideKeys && CLAUDE_PLAN_PROMPT_RE.test(req.paneText);
   if (isPlan) {
     const planLabel = (label: string): string => {
       const l = label.toLowerCase();
@@ -10037,56 +9996,6 @@ function TmuxPromptCard({
           Rejecting dismisses the plan; then describe your changes in the message box below.
         </p>
         {error && <p className="mt-2 text-[11px] text-destructive">{error}</p>}
-      </div>
-    );
-  }
-
-  // Footer-gated / stuck-turn fallback: the scraper saw *something* claude
-  // is blocked on but couldn't parse it into choices. There's nothing to
-  // click — the only correct action is handing the user off to the real
-  // terminal, where the existing `__external__` sweep notices the prompt
-  // was answered and clears this card on its own.
-  if (req.unparsable === true) {
-    const openInTerminal = async () => {
-      if (opening) return;
-      setOpening(true);
-      setOpenError(null);
-      try {
-        await api.openTmux(req.taskId);
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : "Could not attach to tmux session";
-        setOpenError(msg);
-      } finally {
-        setOpening(false);
-      }
-    };
-    return (
-      <div className="rounded-md border border-warning/60 bg-card p-3 ring-1 ring-warning/40">
-        <div className="mb-2 flex items-center justify-between">
-          <span className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-warning">
-            <Terminal className="size-3.5" aria-hidden /> Claude is asking something Agetor can’t read
-          </span>
-        </div>
-        <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/40 bg-muted/40 p-2 font-mono text-[11px] leading-snug">
-          {cleanPromptPane(req.paneText)}
-        </pre>
-        <div className="mt-3 flex items-center justify-end gap-2">
-          <Button
-            onClick={() => void openInTerminal()}
-            size="sm"
-            variant="secondary"
-            disabled={opening}
-          >
-            <Terminal className="mr-1 size-3.5" aria-hidden />
-            {opening ? "Opening…" : "Open in Terminal"}
-          </Button>
-        </div>
-        <p className="mt-2 text-[11px] text-muted-foreground">
-          Answering the prompt in the terminal resolves this card automatically.
-        </p>
-        {openError && (
-          <p className="mt-2 text-right text-[11px] text-destructive">{openError}</p>
-        )}
       </div>
     );
   }

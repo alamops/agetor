@@ -56,7 +56,7 @@ import { notificationTargetTaskId } from "./notification-hooks.ts";
 import { COMPANION_ENABLED } from "../shared/build-flags.ts";
 import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
-import { DEVICE_ID_RE, buildRemoteAccessStatus, detachPhoneTerminal, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
+import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
 import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, quitRunCounts, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
@@ -117,30 +117,14 @@ import {
   toTerminalAppleScript,
 } from "./agents.ts";
 import type { UpdaterSnapshot } from "./updater.ts";
-import {
-  bundledTmuxAvailable,
-  bundledTmuxPath,
-  getTmuxSource,
-  isBundledTmuxBin,
-  resolveTmuxBin,
-  setTmuxSource,
-  terminfoDirsFor,
-  TMUX_SOURCE_KEY,
-  tmuxSocketArgs,
-  type TmuxSource,
-} from "./tmux-resolution.ts";
-import { buildTmuxAttachCommand } from "./tmux-attach.ts";
 import { awaitTerminalLaunch, spawnWindowsTerminal, terminalLaunchErrorMessage, usesWindowsTerminalLauncher } from "./terminal-launch.ts";
-import { IS_WINDOWS } from "./platform.ts";
 import {
   answerTmuxPromptInPane,
   dismissAskModalForMessage,
   driveAskAnswers,
-  healWindowSize,
   rebuildEventsFromJsonl,
   resolveAskCard,
   sessionExists,
-  sessionNameFor,
   type PromptAction,
 } from "./claude-tmux.ts";
 import { jsonlPathFor } from "./claude-session-path.ts";
@@ -1937,7 +1921,7 @@ async function previewFile(req: Request, opts: { followSymlinks: boolean; twin: 
   });
 }
 
-/** The device, log, preview and phone-terminal routes answer this when the build ships without the Companion. */
+/** The device, log and preview routes answer this when the build ships without the Companion. */
 function companionUnavailable(req: Request): Response {
   return json({ error: "the Companion is not available in this build", code: "companion-unavailable" }, { status: 404, headers: corsHeaders(req) });
 }
@@ -4678,22 +4662,6 @@ export function startApiServer(
             await preferences.set(req.params.key, cleaned);
             return new Response(null, { status: 204, headers: corsHeaders(req) });
           }
-          if (req.params.key === TMUX_SOURCE_KEY) {
-            // Which tmux binary the core runs belongs to the desktop-only
-            // `POST /tmux-source`; this generic key route must not be a way
-            // around that for the CLI token. The app caller goes through the
-            // same validation and `setTmuxSource`, so the in-memory cache
-            // `resolveTmuxBin()` reads never disagrees with the stored value.
-            if (callerOf(req) === "cli") return desktopOnlyResponse(req, corsHeaders);
-            if (body.value !== "system" && body.value !== "bundled") {
-              return json({ error: "source must be 'system' or 'bundled'" }, { status: 400, headers: corsHeaders(req) });
-            }
-            if (body.value === "bundled" && !bundledTmuxAvailable()) {
-              return json({ error: "bundled tmux is not available in this build" }, { status: 409, headers: corsHeaders(req) });
-            }
-            await setTmuxSource(body.value);
-            return new Response(null, { status: 204, headers: corsHeaders(req) });
-          }
           await preferences.set(req.params.key, body.value);
           return new Response(null, { status: 204, headers: corsHeaders(req) });
         }),
@@ -4899,45 +4867,6 @@ export function startApiServer(
           // when the process goes away.
           void native.updates.apply();
           return json({ ok: true }, { headers: corsHeaders(req) });
-        }),
-      },
-
-      // tmux source: which binary drives the claude-code harness. The UI
-      // reads this to render the install dialog + settings toggle. Writing
-      // here flips the preference; the next `checkAllHarnesses()` call
-      // (polled on `/agents` every 2s) reflects the change.
-      "/tmux-source": {
-        GET: authed((req) =>
-          json(
-            {
-              source: getTmuxSource(),
-              bundledAvailable: bundledTmuxAvailable(),
-              bundledPath: bundledTmuxPath(),
-              resolvedBin: resolveTmuxBin(),
-            },
-            { headers: corsHeaders(req) },
-          )),
-        POST: authed(async (req) => {
-          const body = (await req.json().catch(() => ({}))) as { source?: unknown };
-          if (body.source !== "system" && body.source !== "bundled") {
-            return json(
-              { error: "source must be 'system' or 'bundled'" },
-              { status: 400, headers: corsHeaders(req) },
-            );
-          }
-          // Reject if bundled is requested but the binary isn't present in
-          // this build. The dialog already disables that option client-side,
-          // so this is belt-and-suspenders: prevents the preference from
-          // falling out of sync with reality if any future client misses the
-          // disabled check.
-          if (body.source === "bundled" && !bundledTmuxAvailable()) {
-            return json(
-              { error: "bundled tmux is not available in this build" },
-              { status: 409, headers: corsHeaders(req) },
-            );
-          }
-          await setTmuxSource(body.source as TmuxSource);
-          return json({ ok: true, source: body.source }, { headers: corsHeaders(req) });
         }),
       },
 
@@ -6350,8 +6279,7 @@ export function startApiServer(
       // interactive prompt. This is the supported way to authenticate or
       // inspect a multi-account alias: `claude /login` run in this shell
       // writes credentials against the alias's own config dir, exactly as a
-      // real run would. macOS-only (osascript + Terminal.app), same as
-      // `/tasks/:id/open-tmux`.
+      // real run would. macOS-only (osascript + Terminal.app).
       "/harnesses/:id/open-terminal": {
         POST: authed(async (req) => {
           const harness = await harnesses.getByIdOrKind(req.params.id);
@@ -7815,112 +7743,6 @@ export function startApiServer(
               etag: result.etag,
             },
           });
-        }),
-      },
-
-      // Open the task's claude-code tmux session in a new Terminal.app window.
-      // The session name is deterministic (`agetor-<taskId-prefix>`) so we can
-      // look it up without consulting the run row. We probe tmux availability
-      // and session liveness up-front so the UI gets a clear, distinct error
-      // for each failure mode instead of an empty Terminal that immediately
-      // errors with "can't find session".
-      "/tasks/:id/open-tmux": {
-        POST: authed(async (req) => {
-          const task = await tasks.get(req.params.id);
-          if (!task) {
-            return json({ error: "task not found" }, { status: 404, headers: corsHeaders(req) });
-          }
-          const harness = await harnesses.getByIdOrKind(task.agent);
-          if (harness?.kind !== "claude-code") {
-            return json(
-              { error: "tmux attach is only available for claude-code tasks" },
-              { status: 400, headers: corsHeaders(req) },
-            );
-          }
-          const sessionName = sessionNameFor(task.id);
-          // Distinguish "tmux missing" from "session missing" — both would
-          // otherwise look like sessionExists() === false and tell the user
-          // to restart the task, which doesn't help when the real problem
-          // is the tmux binary itself. Mirror the resolution path used by
-          // checkHarness so the same install hint applies.
-          const tmuxBin = resolveTmuxBin();
-          const tmuxPath = path.isAbsolute(tmuxBin)
-            ? (existsSync(tmuxBin) ? tmuxBin : null)
-            : Bun.which(tmuxBin, { PATH: process.env.PATH });
-          if (!tmuxPath) {
-            return json(
-              {
-                error: IS_WINDOWS
-                  ? "tmux binary not found — install psmux (winget install psmux) or enable the bundled tmux in Settings"
-                  : "tmux binary not found — install tmux (brew install tmux) or enable the bundled tmux in Settings",
-                sessionName,
-                reason: "tmux-missing",
-              },
-              { status: 503, headers: corsHeaders(req) },
-            );
-          }
-          if (!(await sessionExists(task.id))) {
-            return json(
-              {
-                error: `no live tmux session "${sessionName}" — start (or send a message to) the task first`,
-                sessionName,
-                reason: "session-missing",
-              },
-              { status: 404, headers: corsHeaders(req) },
-            );
-          }
-          // Heal a stuck `window-size manual` pin (a prior crash mid pane-grow)
-          // before attaching, so the client's own size wins instead of being
-          // confined to whatever the pin left behind — see `healWindowSize`.
-          // Best-effort: intentionally not awaited — must not block or delay
-          // the attach below. `healWindowSize` never throws (it only awaits
-          // `tmux()`, which itself never throws — see its doc comment), so
-          // this fire-and-forget can't produce an unhandled rejection.
-          // `assumeAlive`: `sessionExists(task.id)` was just checked above, so
-          // skip the internal probe's duplicate round-trip.
-          void healWindowSize(task.id, { assumeAlive: true });
-          // Build the attach command through the pure builder so the exact
-          // string is unit-tested (src/bun/tmux-attach.test.ts): POSIX quoting
-          // for every interpolated value, an optional TERMINFO_DIRS prefix for
-          // the BUNDLED binary only, and a stay-open fallback instead of
-          // `exec` — a failed attach must not close the window (issue #298).
-          let proc: ReturnType<typeof Bun.spawn>;
-          if (IS_WINDOWS) {
-            proc = spawnWindowsTerminal([tmuxPath, ...tmuxSocketArgs(), "attach", "-t", sessionName]);
-          } else {
-            const terminfoDirs = isBundledTmuxBin(tmuxPath) ? terminfoDirsFor(tmuxPath) : null;
-            const command = buildTmuxAttachCommand({
-              tmuxPath,
-              socketArgs: tmuxSocketArgs(),
-              sessionName,
-              terminfoDirs,
-            });
-            const script = toTerminalAppleScript(command);
-            // spawn-exempt(osascript): Terminal.app automation is Agetor's own Automation grant; /usr/bin/osascript is SIP-protected and spawned by absolute path so PATH can't swap it.
-            proc = Bun.spawn(["/usr/bin/osascript", "-e", script], {
-              stdout: "ignore",
-              stderr: "pipe",
-              env: childEnv(),
-            });
-          }
-          // Await the launch so the UI gets real feedback (same contract as
-          // `/harnesses/:id/open-terminal` above, shared through
-          // `awaitTerminalLaunch`). `do script` returns as soon as Terminal
-          // accepts the command — it does NOT wait for the attach itself — so
-          // this resolves quickly on success and fails fast when Automation
-          // permission is denied. Past the ceiling the child is left running
-          // (it is usually waiting on the first-use Automation consent prompt)
-          // and the route answers ok; the in-shell fallback covers the attach.
-          const launch = await awaitTerminalLaunch(proc, {
-            label: `attaching to tmux session "${sessionName}"`,
-          });
-          if (launch.kind === "failed") {
-            return json(
-              { error: terminalLaunchErrorMessage(launch), sessionName },
-              { status: 502, headers: corsHeaders(req) },
-            );
-          }
-          return json({ ok: true, sessionName }, { headers: corsHeaders(req) });
         }),
       },
 
@@ -10062,13 +9884,6 @@ export function startApiServer(
           const beforeSeq = beforeRaw === null ? undefined : Number(beforeRaw);
           if (beforeSeq !== undefined && (!Number.isInteger(beforeSeq) || beforeSeq < 1)) return json({ error: "beforeSeq must be a positive integer" }, { status: 400, headers: corsHeaders(req) });
           return json(await readLog({ limit, beforeSeq }), { headers: corsHeaders(req) });
-        }),
-      },
-      // The Mac's Detach button for a phone's terminal: ends the phone's tmux client, never the session.
-      "/tasks/:id/phone-terminal": {
-        DELETE: authed(async (req) => {
-          if (!COMPANION_ENABLED) return companionUnavailable(req);
-          return json({ ok: true, detached: detachPhoneTerminal(req.params.id) }, { headers: corsHeaders(req) });
         }),
       },
 

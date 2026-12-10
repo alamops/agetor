@@ -35,7 +35,6 @@ const sources: ContentSources = {
   fxPermission: async () => ({ toolCall: { name: "bash", command: "ls" }, options: [{ optionId: "a" }], mode: "auto" }),
   gate: async () => ({ handoffs: [{ fromStepId: "s1", summary: "done" }], nextStepIds: gateNext, mode: "ask" }),
   fxResume: async () => ({ recovery: { paused: true } }),
-  terminal: async () => ({ ok: true }),
 };
 
 interface TaskFacts { agent: string; mode: string | null }

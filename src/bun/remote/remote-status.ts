@@ -1,5 +1,5 @@
 /**
- * What the HTTP routes under `/remote-access` (and `DELETE /tasks/:id/phone-terminal`) answer: the status, the device list, revocation and
+ * What the HTTP routes under `/remote-access` answer: the status, the device list, revocation and
  * the log page (docs/architecture/remote-gateway.md). They read the running gateway when there is one and fall back to the stores when
  * there is not (the Companion is compiled in but the gateway has not started yet), so Settings and the CLI always see the same rows.
  *
@@ -33,7 +33,6 @@ const EMPTY: Omit<RemoteAccessStatus, "enabled" | "preview" | "macName"> = {
   relay: { url: null, state: "off" },
   devices: { trusted: 0, untrusted: 0 },
   bindWarning: null,
-  attachedTerminals: [],
   auditHead: null,
 };
 
@@ -57,7 +56,6 @@ export async function buildRemoteAccessStatus(): Promise<RemoteAccessStatus> {
     devices,
     bindWarning: g?.bindWarning ?? null,
     macName: name,
-    attachedTerminals: g?.attachedTerminals ?? [],
     auditHead: (await audit().head().catch(() => null)) ?? null,
   };
 }
@@ -89,9 +87,4 @@ export async function readLog(opts: { beforeSeq?: number; limit: number }): Prom
   const page = await audit().page(opts);
   const last = page.rows.at(-1);
   return { rows: page.rows, chain: page.chain, nextBeforeSeq: page.rows.length >= opts.limit && last ? last.seq : null };
-}
-
-/** End the phone's terminal on a task (the Mac's Detach button, or the task going away). False when none was attached. */
-export function detachPhoneTerminal(taskId: string, reason = "mac-detach"): boolean {
-  return currentGateway()?.terminals?.detachForTask(taskId, reason) ?? false;
 }

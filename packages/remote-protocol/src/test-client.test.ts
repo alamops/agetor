@@ -257,25 +257,6 @@ describe("sessions", () => {
     expect(await unlocking).toBeGreaterThan(Date.now());
   });
 
-  test("the terminal helpers send their messages; output is collected", async () => {
-    const { core, phone } = await sessionRig();
-    const attaching = phone.terminal.attach("t1", "agetor-0123456789ab");
-    const c = await core.read();
-    expect(c.t).toBe("challenge");
-    expect(c.value.target).toEqual({ kind: "terminal", taskId: "t1", tmuxSession: "agetor-0123456789ab" });
-    const content = new TextEncoder().encode('{"ok":true}');
-    const hash = "sha256:" + toHex(new Uint8Array(await crypto.subtle.digest("SHA-256", content)));
-    await core.say("challenge-issued", { id: c.value.id as string, challenge: "cd".repeat(16), contentBytes: btoa(String.fromCharCode(...content)), contentHash: hash, expiresAt: Date.now() + 120_000 });
-    const attach = await core.read();
-    expect(attach).toMatchObject({ t: "terminal-attach", value: { taskId: "t1", cols: 80, rows: 24 } });
-    await attaching;
-    await phone.terminal.input("t1", "ls\n");
-    expect((await core.read()).value).toMatchObject({ taskId: "t1" });
-    await core.say("terminal-output", { taskId: "t1", data: btoa("hello\n") });
-    await phone.next("terminal-output");
-    expect(phone.terminal.output("t1")).toBe("hello\n");
-  });
-
   test("the relay only ever carried ciphertext: no plaintext marker appears in what the phone sent", async () => {
     const { core, phone } = await sessionRig();
     void phone.request("POST", "/runs/r1/input", { text: "TOP-SECRET-MARKER-TEXT" }).catch(() => undefined);

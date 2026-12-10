@@ -4,14 +4,6 @@ import { OPENCODE_DEFAULT_MODEL } from "./opencode.ts";
 export type ColumnId = "backlog" | "ready" | "running" | "blocked" | "review" | "done";
 
 /**
- * The exact `HarnessStatus.reason` string the server emits when claude-code
- * is otherwise available but tmux can't be found. Shared so the UI can
- * detect tmux-missing without string-matching the user-facing copy — both
- * sides import this constant.
- */
-export const TMUX_MISSING_REASON = "tmux is required to drive claude-code interactively";
-
-/**
  * Sentinel prefix for the `status` chunk a driver emits when it detects that a
  * *running* task's tmux session has died unexpectedly mid-turn (crash, external
  * kill, tmux server gone). The orchestrator's chunk handler pattern-matches this
@@ -7200,7 +7192,6 @@ export interface RemoteAccessStatus extends RemoteAccessSwitch {
   bindWarning: string | null;
   /** The Mac's name as phones show it. */
   macName: string;
-  attachedTerminals: Array<{ taskId: string; deviceId: string; deviceName: string; since: number }>;
   auditHead: { seq: number; hash: string } | null;
 }
 
@@ -7283,17 +7274,6 @@ export interface QuitInfo {
  *                  Settings section re-renders from `status`.
  */
 export type AppEvent =
-  | {
-      /** A phone attached to (or detached from) a task's tmux session (docs/specs/remote-readiness-spec.md "Terminal"). The run panel shows "Phone attached to <task>" with a Detach button while one is attached. */
-      type: "phone_terminal";
-      taskId: string;
-      deviceId: string;
-      /** The cleaned device name, at most 40 characters. */
-      deviceName: string;
-      attached: boolean;
-      since: number;
-      ts: number;
-    }
   | {
       /** A remote action a phone took, for the Mac's toast ("Plan approved from Ana's iPhone") and the Settings activity refresh. */
       type: "remote_action";

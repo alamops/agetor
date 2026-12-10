@@ -355,10 +355,6 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/updates/status": { GET: app({ headless501: true }) },
   "/updates/check": { POST: app({ headless501: true }) },
   "/updates/apply": { POST: app({ headless501: true }) },
-  "/tmux-source": {
-    GET: CLI,
-    POST: APP,
-  },
 
   // Harnesses, agents, saved prompts, pipelines and bundles.
   "/usage": { GET: CLI },
@@ -487,7 +483,6 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/tasks/:id/subagents/:subId/stop": { POST: CLI },
   "/tasks/:id/diff": { GET: CLI },
   "/tasks/:id/diff/blob": { GET: APP },
-  "/tasks/:id/open-tmux": { POST: APP },
   "/tasks/:id/git-status": { GET: remote("observe", "none", "heavy") },
   "/tasks/:id/teardown-preview": { GET: CLI },
   "/runs/:id/cancel": { POST: remote("respond", "none", "stop") },
@@ -573,8 +568,6 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/remote-access/devices": { GET: CLI, DELETE: CLI },
   "/remote-access/devices/:id": { DELETE: CLI },
   "/remote-access/log": { GET: CLI },
-  // The Mac's Detach button for a phone's terminal.
-  "/tasks/:id/phone-terminal": { DELETE: CLI },
   "/tasks/:id/terminals": {
     GET: APP,
     POST: APP,

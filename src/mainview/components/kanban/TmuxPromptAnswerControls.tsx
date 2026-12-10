@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { CornerDownLeft, KeyRound, Terminal } from "lucide-react";
+import { CornerDownLeft, KeyRound } from "lucide-react";
 import { api, type PendingTmuxPrompt } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,7 +14,7 @@ import { checkOAuthCodeInput, OAUTH_CODE_INPUT_MAX_LEN } from "@/lib/tmux-prompt
  * confirm-prompts.md T11).
  *
  * - **enter**: a primary "Continue (press Enter)" button that posts
- *   `{ enter: true }`, plus "Open in Terminal". Never pressed automatically: the
+ *   `{ enter: true }`. Never pressed automatically: the
  *   user sees "Login successful" first.
  * - **code**: a one-line box (no autocomplete, no spellcheck, at most 512
  *   characters, Enter submits) and "Submit code", which posts `{ code }`. The
@@ -40,7 +40,6 @@ export function TmuxPromptAnswerControls({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [code, setCode] = useState("");
-  const [opening, setOpening] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -77,18 +76,6 @@ export function TmuxPromptAnswerControls({
       return;
     }
     void post({ code: check.code });
-  };
-
-  const openInTerminal = async () => {
-    if (opening) return;
-    setOpening(true);
-    try {
-      await api.openTmux(req.taskId);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not attach to tmux session");
-    } finally {
-      setOpening(false);
-    }
   };
 
   return (
@@ -139,15 +126,6 @@ export function TmuxPromptAnswerControls({
         </form>
       ) : (
         <div className="mt-3 flex items-center justify-end gap-2">
-          <Button
-            onClick={() => void openInTerminal()}
-            size="sm"
-            variant="outline"
-            disabled={opening || busy}
-          >
-            <Terminal className="mr-1 size-3.5" aria-hidden />
-            {opening ? "Opening…" : "Open in Terminal"}
-          </Button>
           <Button
             onClick={() => void post({ enter: true })}
             size="sm"
