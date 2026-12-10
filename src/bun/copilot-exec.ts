@@ -1,14 +1,14 @@
 // GitHub Copilot over the agent host (docs/plans/agent-host-claude-sdk.md T52, P14; T70 removed the old tmux
 // driver). A turn is the one-shot
-// `copilot --output-format json --session-id <uuid> ... --usage-output-file <f>` the tmux driver runs, with the
-// prompt on stdin, but a `oneshot` host owns the process instead of a tmux session, and its log, not a tailed
+// `copilot --output-format json --session-id <uuid> ... --usage-output-file <f>` the earlier driver ran, with the
+// prompt on stdin, but a `oneshot` host owns the process instead of a terminal session, and its log, not a tailed
 // file, is the truth (`oneshot-host.ts`).
 //
 // What the old tmux driver did and this keeps:
 //   - the argv `buildCommand` made and the prompt on stdin, byte for byte;
 //   - the environment rules: this process's environment and PATH plus the harness env map (`COPILOT_HOME` is
 //     pinned there), minus the master API token (`childEnv`);
-//   - the two guards the tmux pane's shell ran before `exec`, done here in the launch environment because
+//   - the two guards the earlier driver's shell ran before `exec`, done here in the launch environment because
 //     the host starts the agent with exactly that environment: a classic `ghp_` token in one of
 //     `stripClassicTokens` is removed (Copilot refuses it and it would override the user's keychain login),
 //     and `COPILOT_ALLOW_ALL` is removed outside Auto unless the harness env sets it (`shouldUnsetAllowAll`);
@@ -26,7 +26,7 @@
 //     is logged;
 //   - the run is settled by the agent's `exit` record, with the code of `result` when there was one. A
 //     Copilot that prints `result` and then lingers (a hung shutdown) is told to stop `lingerGraceMs` after
-//     it (2 s, the time the tmux driver waited for its exit file), and the exit that follows settles the run
+//     it (2 s, the time the earlier driver waited for its exit file), and the exit that follows settles the run
 //     with `result`'s code, not the stop's. Settling at `result` itself is not done because the usage file
 //     may not exist yet at that moment, and a replay would then differ from the live run.
 //
@@ -61,7 +61,7 @@ import {
   type OneshotParser,
 } from "./oneshot-host.ts";
 
-/** How long Copilot may stay after its `result` before the host is told to stop it: what the tmux driver waited for its exit file. */
+/** How long Copilot may stay after its `result` before the host is told to stop it: what the earlier driver waited for its exit file. */
 export const COPILOT_EXIT_WAIT_MS = 2000;
 /** A usage file is a few hundred bytes; anything bigger is not one. */
 const USAGE_FILE_MAX_BYTES = 256 * 1024;
@@ -196,7 +196,7 @@ export function createCopilotParser(opts: CopilotParserOptions): OneshotParser {
       }
       if (resultCode === null && code === null && !stopped) {
         // Killed by a signal with no `result`: the shared sentinel makes the orchestrator flip the card to
-        // `blocked`, so the user sees why (the tmux driver's "session vanished mid-turn").
+        // `blocked`, so the user sees why (the earlier driver's "session vanished mid-turn").
         emit("status", `${SESSION_DIED_STATUS_PREFIX}GitHub Copilot ended unexpectedly (${describeEnd(code, signal)}) — task blocked`);
       }
       // `result`'s code wins; without one, the exit code (a missing exit code reads as a failure). A non-zero
@@ -282,9 +282,9 @@ export interface CopilotHostLaunch {
 }
 
 /**
- * The argv, environment and stdin of a Copilot turn on a host. the old tmux driver made the same ones into a
- * tmux `new-session` (`sh -c '<guards> "$@" < prompt > log'`, the environment as this process's plus `-e` PATH
- * and the harness env); the guards, which that shell ran against the pane's environment, are applied to the
+ * The argv, environment and stdin of a Copilot turn on a host. The earlier driver made the same ones into a
+ * shell command (`sh -c '<guards> "$@" < prompt > log'`, the environment as this process's plus PATH
+ * and the harness env); the guards, which that shell ran, are applied to the
  * environment here. `processEnv` is this process's environment (a test passes its own).
  */
 export function buildCopilotHostLaunch(

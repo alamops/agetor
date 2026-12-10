@@ -4,9 +4,9 @@ import { nonBlankRootValue } from "../shared/harness-config-root.ts";
 import type { ChunkHandler } from "./agent-types.ts";
 
 /**
- * Codex's `exec --json` event mapper and the `CODEX_HOME` pin, in one place with no driver, tmux or database in
+ * Codex's `exec --json` event mapper and the `CODEX_HOME` pin, in one place with no driver or database in
  * it (docs/architecture/harness-codex.md, docs/plans/agent-host-claude-sdk.md T70). They moved here from
- * `codex-tmux.ts`; the callers are the one-shot runner (`codex-exec.ts`) and the old-task follower
+ * the old driver module; the callers are the one-shot runner (`codex-exec.ts`) and the old-task follower
  * (`legacy-tmux/logs.ts`).
  */
 

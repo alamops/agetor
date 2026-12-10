@@ -16,7 +16,7 @@ setDefaultTimeout(90_000);
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-stopall-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 const { rmTestDataDir, snapshotTestEnv } = await import("./test-data-dir.ts");
-const restoreEnv = snapshotTestEnv(["AGETOR_CODEX_BIN", "AGETOR_TMUX_BIN", "AGETOR_CODEX_DRIVER", "ONESHOT_STUB_LOG", "ONESHOT_STUB_STATE_DIR"]);
+const restoreEnv = snapshotTestEnv(["AGETOR_CODEX_BIN", "AGETOR_CODEX_DRIVER", "ONESHOT_STUB_LOG", "ONESHOT_STUB_STATE_DIR"]);
 delete process.env.AGETOR_CODEX_DRIVER;
 
 const toolDir = mkdtempSync(path.join(tmpdir(), "agetor-stopall-bin-"));
@@ -25,10 +25,6 @@ process.env.ONESHOT_STUB_LOG = path.join(toolDir, "stub.log");
 process.env.ONESHOT_STUB_STATE_DIR = path.join(toolDir, "stub-state");
 const { writeOneshotShim } = await import("./fixtures/oneshot/index.ts");
 process.env.AGETOR_CODEX_BIN = writeOneshotShim(toolDir, "codex");
-const tmuxBin = path.join(toolDir, "tmux");
-writeFileSync(tmuxBin, `#!/bin/sh\ncase "$*" in *-V*) echo "tmux 3.4"; exit 0;; esac\nexit 1\n`);
-chmodSync(tmuxBin, 0o755);
-process.env.AGETOR_TMUX_BIN = tmuxBin;
 
 // db.ts and the orchestrator keep the data folder the first importer of this run chose: that one holds the hosts.
 const { dataDir: DATA } = await import("./db-path.ts");

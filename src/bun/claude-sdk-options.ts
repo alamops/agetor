@@ -92,7 +92,7 @@ function nonBlank(v: string | null | undefined): v is string {
 }
 
 /**
- * The `CLAUDE_CONFIG_DIR` pin (the rules of `claude-tmux.ts` `pinClaudeConfigDir`), as the value the agent's
+ * The `CLAUDE_CONFIG_DIR` pin (the rules of `pinClaudeConfigDir` in `claude-launch-env.ts`), as the value the agent's
  * environment holds, or null when the key must be absent: the harness's own pin wins; else the harness's env
  * map; else this process's; else none, so `claude` falls back to `<HOME>/.claude` (setting it to that path
  * explicitly is not the same: it moves `.claude.json` and changes the keychain service, review R-M1). The

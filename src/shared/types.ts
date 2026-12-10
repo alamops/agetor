@@ -5,11 +5,11 @@ export type ColumnId = "backlog" | "ready" | "running" | "blocked" | "review" | 
 
 /**
  * Sentinel prefix for the `status` chunk a driver emits when it detects that a
- * *running* task's tmux session has died unexpectedly mid-turn (crash, external
- * kill, tmux server gone). The orchestrator's chunk handler pattern-matches this
+ * *running* task's agent process or host has died unexpectedly mid-turn (crash,
+ * external kill). The orchestrator's chunk handler pattern-matches this
  * prefix to flip the card to `blocked` and settle the run, mirroring the
- * claude API-error path. Lives here (not in a driver file) because BOTH the
- * claude and codex drivers emit it and the orchestrator consumes it. */
+ * claude API-error path. Lives here (not in a driver file) because several
+ * drivers emit it and the orchestrator consumes it. */
 export const SESSION_DIED_STATUS_PREFIX = "session ended: ";
 
 /**
@@ -34,7 +34,8 @@ export const TURN_STALLED_STATUS_PREFIX = "turn stalled: ";
 export const TURN_STALL_RESUMED_STATUS_PREFIX = "turn resumed: ";
 
 /**
- * Sentinel prefix for the `status` chunk claude-tmux emits whenever the
+ * Sentinel prefix for the `status` chunk the Claude transcript mapper
+ * (`claude-transcript.ts`) emits whenever the
  * JSONL reports a permission-mode change (plan/auto/acceptEdits/…). Emitted
  * only on change (not per-line), so the run panel's mode chip can derive its
  * current value by scanning `displayedEvents` for the latest match instead
@@ -380,7 +381,7 @@ export interface Harness {
    *    `session-state/<id>/plan.md` all live under it), so like gemini there
    *    is no need to touch the real `HOME`. The driver always pins
    *    COPILOT_HOME per spawn (harness env, then this home, then the process
-   *    env, then `~/.copilot`) so the tmux server's env can't leak another
+   *    env, then `~/.copilot`) so an ambient COPILOT_HOME can't leak another
    *    account's dir.
    *  NULL means "inherit the agetor process env". */
   home: string | null;
@@ -2611,8 +2612,8 @@ export interface Task {
   /**
    * Number of pending interactions waiting on the user for this task —
    * `AskUserQuestion` / `ExitPlanMode` Claude built-ins, tool-call approval
-   * requests, and unstructured in-REPL tmux prompts
-   * (the "CLAUDE IS PAUSED ON A PROMPT" card). Computed in `tasks.list()` /
+   * requests, and the permission, plan, MCP link and sign-in
+   * cards of a Claude agent host. Computed in `tasks.list()` /
    * `tasks.get()` via `countPendingForTask` (interactions live in memory;
    * not persisted). Drives the kanban card's "Answer →" call-to-action.
    *
@@ -2838,8 +2839,9 @@ export type WorktreeStaleReason = "orphaned" | "archived" | "inactive";
 export const WORKTREE_STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 /** Grace delay after a Claude turn settles (or its last background agent
- *  finishes) before Agetor automatically hibernates the idle Claude tmux
- *  session (reclaiming the ~300–600 MB REPL + MCP node process tree). Only
+ *  finishes) before Agetor automatically hibernates an idle Claude
+ *  session (reclaiming the ~300–600 MB agent process + MCP node process tree).
+ *  Nothing reads this constant today. Only
  *  fires when a resumable `claudeSessionId` is persisted in SQLite and no
  *  subagents, tool shells, pending interactions, or attached terminals exist;
  *  the next follow-up transparently relaunches `claude --resume <sessionId>`. */
@@ -2847,8 +2849,9 @@ export const POST_TURN_HIBERNATE_DELAY_MS = 30 * 1000; // 30 seconds
 
 /** How long a claude session must sit idle (no in-flight turn, no pending
  *  interaction, no session activity) before the fallback idle-session reaper
- *  kills its tmux session to reclaim the REPL's memory (covers sessions that
- *  survived a restart or were skipped while attached / running tool shells). */
+ *  kills the session to reclaim its memory (covers sessions that
+ *  survived a restart or were skipped while attached / running tool shells).
+ *  Nothing reads this constant today. */
 export const IDLE_SESSION_REAP_MS = 10 * 60 * 1000; // 10 minutes
 
 /** Maximum number of idle Claude REPL sessions kept warm in memory at once.
@@ -4601,8 +4604,8 @@ export function antigravityModelArg(
  * For claude-code, `Code` resolves to `auto` — claude's real
  * `--permission-mode auto` where the server-side AI classifier decides
  * per call. Agetor is non-invasive: it installs no PreToolUse hook and no
- * MCP server, so AskUserQuestion / ExitPlanMode / tool-permission prompts
- * all run natively in the tmux pane and are surfaced through the scraper.
+ * MCP server, so AskUserQuestion / ExitPlanMode / tool-permission requests
+ * reach the user as cards raised by the Claude agent host.
  * `bypass` is the explicit pure `--dangerously-skip-permissions` mode.
  */
 export const CODE_PLAN_MODE: Record<AgentKind, { code: string; plan: string }> = {
@@ -5764,25 +5767,24 @@ export interface Run {
   endedAt: number | null;
   exitCode: number | null;
   /**
-   * Name of the tmux session that hosted this run's REPL (claude-code) or
-   * one-shot `codex exec` turn (codex). For claude it's the same value across
-   * every run for a task (one persistent session); for codex each turn spawns
-   * a fresh session that shares the per-task name. NULL for pre-migration
-   * legacy rows.
+   * Name of the tmux session an earlier build used to host this run's REPL
+   * (claude-code) or one-shot `codex exec` turn (codex). Only runs that earlier
+   * build started carry it (the boot hand-over to the legacy follower keys on
+   * it); NULL for every run started since, and for pre-migration legacy rows.
    */
   tmuxSession: string | null;
   /**
    * Claude Code's own per-session uuid (the basename of the JSONL file under
-   * `~/.claude/projects/<encoded-cwd>/<id>.jsonl`). Captured when the tmux
-   * driver discovers the JSONL after spawn. Used to drive `claude --resume`
-   * when the user keeps talking to a task whose original tmux session has
+   * `~/.claude/projects/<encoded-cwd>/<id>.jsonl`). Captured when the
+   * driver learns the session id after spawn. Used to drive `claude --resume`
+   * when the user keeps talking to a task whose original session has
    * been torn down. NULL for codex and legacy rows.
    */
   claudeSessionId: string | null;
   /**
    * Codex's own conversation/thread id (the `thread_id` from its `--json`
-   * stream's `thread.started` event). Captured when the codex tmux driver
-   * tails the run's JSONL log. Drives `codex exec resume <thread_id>` for
+   * stream's `thread.started` event). Captured when the codex driver
+   * reads it from the run's output. Drives `codex exec resume <thread_id>` for
    * follow-up turns and is the reattach key for a mid-turn codex run. NULL
    * for claude-code and legacy rows.
    */
@@ -6554,7 +6556,7 @@ export type RunEventStream =
  * What made a claude-code session start a turn agetor didn't send — the
  * trigger of an `origin: "continuation"` run (`startContinuationRun` in
  * `src/bun/orchestrator.ts`, adopted by `maybeAdoptContinuation` in
- * `src/bun/claude-tmux.ts`):
+ * `src/bun/claude-session-tailer.ts`):
  *   notification — a `<task-notification>` (background task finished);
  *   user         — a `user` line agetor didn't paste (typed in the attached
  *                  terminal);
@@ -7895,13 +7897,9 @@ export function clampFontSizePercent(raw: unknown): number {
 }
 
 /**
- * Body of `POST /tmux-prompts/:id/answer`: EXACTLY one member, which the type
- * enforces (the others are `never`) and the route re-checks for untyped
- * callers. `enter` only on an `answerKind: "enter"` card, `code` only on an
- * `answerKind: "code"` card (one line, at most 512 characters).
+ * Body of `POST /tmux-prompts/:id/answer` (the route keeps its name): EXACTLY one member, which the type enforces (the
+ * other is `never`) and the route re-checks for untyped callers.
  */
 export type TmuxPromptAnswerBody =
-  | { key: string; reject?: never; enter?: never; code?: never }
-  | { reject: true; key?: never; enter?: never; code?: never }
-  | { enter: true; key?: never; reject?: never; code?: never }
-  | { code: string; key?: never; reject?: never; enter?: never };
+  | { key: string; reject?: never }
+  | { reject: true; key?: never };

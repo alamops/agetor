@@ -7,11 +7,11 @@
 // `status` chunk — so a long-running task's `run_events` history can carry
 // many identical `permission-mode: auto` chips in a row, one per turn, even
 // though the mode never actually changed. The server now emits these
-// on-change only (see `mapParsedEventToChunks` in `claude-tmux.ts`), which
+// on-change only (see `mapParsedEventToChunks` in `claude-transcript.ts`), which
 // stops NEW spam, but it can't rewrite history that's already persisted.
 //
-// session hibernated: a tmux 3.6a bug in `probeSessionActivity`'s
-// `display-message` probe made it report every session as "never attached,
+// session hibernated: a bug in an earlier build's `probeSessionActivity`
+// status probe made it report every session as "never attached,
 // idle since 1970" regardless of actual state, so the idle-session reaper
 // re-reaped (and re-appended the hibernate breadcrumb for) the same
 // finished task on every 5-minute sweep — up to 50 consecutive identical

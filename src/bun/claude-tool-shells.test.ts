@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -14,7 +14,6 @@ import {
   parsePsTable,
   probeClaudeToolShells,
   probeToolShellsOfPid,
-  setClaudePanePidResolver,
   __testing,
 } from "./claude-tool-shells.ts";
 
@@ -104,29 +103,18 @@ test.skipIf(AGETOR_WINDOWS_SKIP || !existsSync("/usr/sbin/lsof") || !existsSync(
   },
 );
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("probeClaudeToolShells finds the claude process through the registered pane resolver, and can't tell without one", async () => {
+test("probeClaudeToolShells answers null by default (nothing can tell which pid a task's claude has), and a replaced probe is used until restored", async () => {
+  expect(await probeClaudeToolShells("task-a")).toBeNull();
   const asked: string[] = [];
-  // claude-tmux.ts registers the real resolver at load, when a sibling test file loaded it.
-  const registered = __testing.panePidResolver();
+  __testing.setProbe(async (taskId) => {
+    asked.push(taskId);
+    return { toolShellPids: [1], liveOutputIds: new Set() };
+  });
   try {
-    setClaudePanePidResolver(null);
-    expect(await probeClaudeToolShells("task-a")).toBeNull();
-
-    // No pane for the task: the probe can't tell.
-    setClaudePanePidResolver(async (taskId) => {
-      asked.push(taskId);
-      return null;
-    });
-    expect(await probeClaudeToolShells("task-b")).toBeNull();
+    expect((await probeClaudeToolShells("task-b"))?.toolShellPids).toEqual([1]);
     expect(asked).toEqual(["task-b"]);
-
-    // A pane pid: the process table of that pid is read (this test process
-    // runs no claude tool shells, so the answer is a readable, empty probe).
-    setClaudePanePidResolver(async () => process.pid);
-    const probe = await probeClaudeToolShells("task-c");
-    expect(probe).not.toBeNull();
-    expect(probe!.toolShellPids).toEqual([]);
   } finally {
-    setClaudePanePidResolver(registered);
+    __testing.setProbe(null);
   }
+  expect(await probeClaudeToolShells("task-c")).toBeNull();
 });

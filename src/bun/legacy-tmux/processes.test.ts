@@ -27,29 +27,35 @@ import {
 } from "./processes.ts";
 import { FakeProcs, OUR_SOCKET, T0 } from "./test-table.ts";
 
-// Pinned before anything that reads them is loaded (tmux-resolution.ts reads the data folder).
+// Pinned before anything that reads them is loaded.
 const HOME_DIR = mkdtempSync(path.join(tmpdir(), "agt-t54-home-"));
 process.env.HOME = HOME_DIR;
 process.env.AGETOR_DATA_DIR = path.join(HOME_DIR, "data");
 process.env.CLAUDE_CONFIG_DIR = path.join(HOME_DIR, "claude");
 process.env.CODEX_HOME = path.join(HOME_DIR, "codex");
-const { deriveTmuxSocketName, tmuxSocketName } = await import("../tmux-resolution.ts");
 const { rmTestRoot } = await import("../test-data-dir.ts");
 afterAll(() => { rmTestRoot(HOME_DIR, process.env.AGETOR_DATA_DIR!); });
 
 const SID = "5b0e2a52-6f6a-4a64-9d8a-0c4d4a8f1c11";
 
 describe("our socket", () => {
-  test("derive and pick the same name tmux-resolution.ts did (T70 deletes this test with that file)", () => {
-    for (const d of ["/h/.agetor", "/h/.agetor-dev", "/h/ünï code/.x y", "/h/-weird", "/h/.-y", "/", "/h/..."]) {
-      expect(deriveLegacySocketName(d)).toBe(deriveTmuxSocketName(d));
-    }
+  test("derive and pick the same name the old build did (the names below were recorded from its deriveTmuxSocketName)", () => {
+    const recorded: Array<[string, string]> = [
+      ["/h/.agetor", "agetor"],
+      ["/h/.agetor-dev", "agetor-dev"],
+      ["/h/ünï code/.x y", "x-y"],
+      ["/h/-weird", "weird"],
+      ["/h/.-y", "y"],
+      ["/", "agetor"],
+      ["/h/...", "agetor"],
+    ];
+    for (const [d, name] of recorded) expect(deriveLegacySocketName(d)).toBe(name);
     expect(legacySocketIdentity("/h/.agetor-dev", {}).name).toBe("agetor-dev");
     expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "custom" }).name).toBe("custom");
     expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "default" })).toEqual({ name: null, path: null });
     expect(legacySocketIdentity("/h/.agetor", { NODE_ENV: "test" }).name).toBe("agetor-test");
-    // under `bun test` the live function agrees with ours
-    expect(legacySocketIdentity("/h/.agetor").name).toBe(tmuxSocketName());
+    // under `bun test` (NODE_ENV=test) the isolated test socket is picked
+    expect(legacySocketIdentity("/h/.agetor").name).toBe("agetor-test");
   });
 
   test("a command line names our socket by -L, by -S, or as a server's title; the default socket is never ours", () => {

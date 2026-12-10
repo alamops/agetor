@@ -37,14 +37,14 @@ export interface SocketIdentity {
   path: string | null;
 }
 
-/** `~/.agetor-dev` becomes `agetor-dev`: the same rule `deriveTmuxSocketName` in tmux-resolution.ts applied. */
+/** `~/.agetor-dev` becomes `agetor-dev`: the rule the old build's `deriveTmuxSocketName` applied (recorded in processes.test.ts). */
 export function deriveLegacySocketName(dataDirPath: string): string {
   const base = path.basename(dataDirPath).replace(/^\.+/, "");
   const sanitized = base.replace(/[^A-Za-z0-9_-]/g, "-").replace(/^-+/, "");
   return sanitized || "agetor";
 }
 
-/** The socket an earlier Agetor of this data folder used: the same precedence as `tmuxSocketName()`
+/** The socket an earlier Agetor of this data folder used: the precedence the old build's `tmuxSocketName()` had
  *  (`AGETOR_TMUX_SOCKET`, then `agetor-test` under `bun test`, then the name derived from the data folder). */
 export function legacySocketIdentity(
   dataDirPath: string,

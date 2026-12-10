@@ -17,7 +17,7 @@
  *   W3 — generalized notification backstop: `scanLineForTaskNotification`
  *        also settles an ordinary tracked (`files`) row, not just a workflow
  *        container — the only restart-safe path left for an async agent once
- *        claude-tmux's one-shot live dispatch is gone.
+ *        the session tailer's one-shot live dispatch is gone.
  *   W4 — staleness backstop: a `running` row that never latched
  *        `sawEndOfTurn` and has produced no new bytes for
  *        `AGETOR_SUBAGENT_STALE_MS` (default 10 min) settles `completed` as

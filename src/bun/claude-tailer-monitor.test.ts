@@ -39,7 +39,7 @@ import { randomUUID } from "node:crypto";
  *     (before the dynamic `await import("./claude-tailer-test-util.ts")`, since db.ts is
  *     a transitive import and captures the env var at first load), the
  *     `__forTest.installSession`/`dispatchLine` harness for driving the
- *     tailer against a synthetic session with no real tmux/JSONL tailing,
+ *     tailer against a synthetic session with no real JSONL tailing,
  *     and the read-modify-restore idiom for `setBackgroundTaskSettledHandler`.
  *   - workflow-hold.test.ts: `ENV_OVERRIDES` + `beforeAll(() =>
  *     import("./orchestrator.ts"))` to install the REAL orchestrator wiring,
@@ -175,9 +175,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine forwards a live monitor event (us
 // a top-level `process.env.X =` would leak into sibling test files sharing
 // this one `bun test` process.
 const ENV_OVERRIDES: Record<string, string> = {
-  AGETOR_CLAUDE_DRIVER: "fake", // in-process fake instead of tmux + the real CLI
+  AGETOR_CLAUDE_DRIVER: "fake", // in-process fake instead of the real CLI
   AGETOR_CLAUDE_BIN: "/bin/echo", // agent-status preflight passes without claude
-  AGETOR_TMUX_BIN: "/bin/echo", // tmux probe in agent-status passes
   AGETOR_CLAUDE_ARGS: "",
 };
 const savedEnv: Record<string, string | undefined> = {};

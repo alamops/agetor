@@ -658,8 +658,8 @@ export function DiffDialog({ open, task, onClose }: Props) {
     setBusy(true);
     setHint(null);
     try {
-      // Re-check right before delivering — load-bearing: a message reaching a
-      // live tmux native prompt pastes into the modal instead of the agent.
+      // Re-check right before delivering — load-bearing: a prompt
+      // waiting for a response has to be answered first (see the hint below).
       const pending = await api.listPendingInteractions(task.id);
       if (pending.length > 0) {
         setInteractions(pending);

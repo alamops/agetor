@@ -104,10 +104,10 @@ export function parseSentFilesToolUse(name: string, input: unknown): SentFilesRe
 }
 
 /** Flatten a tool_result's `content` to plain text — mirrors
- *  `src/bun/claude-tmux.ts`'s `toolResultText` (string passes through;
+ *  `src/bun/claude-transcript.ts`'s `toolResultText` (string passes through;
  *  an array of content blocks joins the `.text` of `type: "text"` blocks,
  *  discarding anything else; any other shape is `""`), except blocks here
- *  join with `"\n"` rather than claude-tmux's `""` — sent-file delivery
+ *  join with `"\n"` rather than claude-transcript's `""` — sent-file delivery
  *  text is line-oriented (`"N files delivered…\n  <path> → …"`) and this
  *  module never observes multi-block content in practice, so the separator
  *  choice is defensive rather than load-bearing. */
@@ -148,7 +148,7 @@ const ERROR_PREFIX_RE = /^Error:\s*/;
  * the absence of an error: `delivered` requires the text to match
  * {@link SENT_FILES_DELIVERED_RE} OR `attachments` to be non-empty (claude's
  * own structured, authoritative record of what actually went out). This
- * matters because claude-tmux.ts deliberately rewrites a user-interrupted/
+ * matters because claude-transcript.ts deliberately rewrites a user-interrupted/
  * declined `SendUserFile` tool_result to a non-error result whose content is
  * "Declined — Claude is waiting for your direction." — without this check
  * that text would satisfy the old "any non-error result is delivered" rule
@@ -289,7 +289,7 @@ const BYTE_UNITS = ["KB", "MB", "GB", "TB"] as const;
 
 /** Human-friendly byte size: `"0 B"` / `"512 B"` below 1 KB (whole bytes,
  *  rounded), one decimal place from KB up (base 1024). Mirrors the style of
- *  `formatTurnDuration` in `src/bun/claude-tmux.ts` — simple, purpose-built,
+ *  `formatTurnDuration` in `src/bun/claude-transcript.ts` — simple, purpose-built,
  *  no external formatting library. */
 export function formatByteSize(bytes: number): string {
   if (!Number.isFinite(bytes)) return "0 B";

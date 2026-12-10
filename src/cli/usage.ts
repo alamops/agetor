@@ -89,7 +89,7 @@ export const USAGE: Record<string, string> = {
   answer: `usage: agetor answer <task-id> [--reason <text>] [--skip]
 
   Answer a task that needs input — an interactive picker for AskUserQuestion
-  options, a tmux prompt or a permission request.
+  options, a Claude host card or a permission request.
   OpenCode cards:
     --reason <text>  the reason sent with a Reject on a permission request, or
                      with --skip on a question. A reject WITHOUT a reason skips

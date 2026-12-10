@@ -2,20 +2,20 @@
  * The Claude session-file side of the Claude driver, with no knowledge of
  * where the agent runs.
  *
- * `claude-tmux.ts` used to mix two jobs: driving the interactive REPL inside
- * tmux, and reading what Claude writes to its session JSONL (the transcript).
- * This module is the second job. It owns the turn slots, the continuation
+ * This module reads what Claude writes to its session JSONL (the
+ * transcript); starting, driving and stopping the agent is the driver's job
+ * (`claude-sdk-driver.ts`). It owns the turn slots, the continuation
  * runs a background task or a terminal message opens, the drain at a turn
  * end, the stall watch, the replay of a finished transcript, the compaction
  * and local-command handling of each line, the session-id stamp, and the
  * moves of the conversation to a new file (`/clear`). Everything about the
  * agent's own process (is it alive, what is its pid, interrupt it, end it) is
- * behind `SessionBackend`. tmux is the first backend (`claude-tmux.ts`); the
- * Agent SDK host is the second.
+ * behind `SessionBackend`. The Agent SDK host (`claude-sdk-driver.ts`) is the
+ * backend of a live session; the legacy follower of sessions an earlier build
+ * left behind supplies a process-table backend of its own.
  *
- * It imports nothing from `tmux-control.ts` or `tmux-attach.ts`, and reads
- * the transcript only through the no-follow helpers: the file lives under
- * Claude's config directory, not inside a task directory.
+ * It reads the transcript only through the no-follow helpers: the file lives
+ * under Claude's config directory, not inside a task directory.
  */
 
 import {
@@ -72,11 +72,11 @@ import {
  * Orchestrator injection seams.
  *
  * The orchestrator (server-side, imports this module) needs to reach INTO a
- * live tmux-driven session at a few points this module can't decide on its
+ * live session at a few points this module can't decide on its
  * own: which task a stray content line belongs to, whether a task is being
  * held open for background agents, and when a background task/agent settles.
  * Rather than import orchestrator.ts here (a cycle — orchestrator already
- * imports claude-tmux for spawn/sendTurn/etc.), each seam is a module-level
+ * imports the Claude driver for spawn/send/etc.), each seam is a module-level
  * setter the orchestrator calls once at startup, mirroring the `emitFn` /
  * `settleFn` pattern in claude-subagents.ts. All three default to null
  * (no-op), so this file's behavior is byte-for-byte unchanged until
@@ -112,7 +112,7 @@ export function openContinuationRun(
  * Predicate the orchestrator installs to answer "is this task being held
  * open for background agents right now?" (the #92 hold: the main run
  * already resolved but the kanban card stays in `running` while subagents
- * finish). `startDeathWatch` keeps polling `tmux has-session` while this is
+ * finish). `startDeathWatch` keeps probing the backend's liveness while this is
  * true even though `turnInFlight` is false — otherwise a session dying
  * mid-hold would never be detected until the next boot's reconciliation.
  * Returns `false` (via the `?.` at call sites) when unset, so death-watch
@@ -136,7 +136,7 @@ function heldProbeSafe(taskId: string): boolean {
   try {
     return heldSessionProbe?.(taskId) ?? false;
   } catch (e) {
-    console.error(`[claude-tmux] heldSessionProbe threw for task ${taskId}:`, e);
+    console.error(`[claude-tailer] heldSessionProbe threw for task ${taskId}:`, e);
     return false;
   }
 }
@@ -146,7 +146,7 @@ function heldProbeSafe(taskId: string): boolean {
  * in flight (i.e. tracked in the orchestrator's own `active` map) for this
  * task?" — `null` when none. `signalSubagentApiError` uses this to guard
  * against a STALE async subagent (spawned by an OLDER run) erroring while a
- * NEWER run is in flight on the same tmux session: `TurnSlot` carries no
+ * NEWER run is in flight on the same session: `TurnSlot` carries no
  * run id of its own (it's just `{ onChunk, resolve, reject }`), so there is
  * no way to answer "which run does the live turn belong to" from
  * `TailerState` alone — the orchestrator's `active` map (keyed by run id)
@@ -180,7 +180,7 @@ function activeRunProbeSafe(taskId: string): string | null {
   try {
     return activeRunProbe?.(taskId) ?? null;
   } catch (e) {
-    console.error(`[claude-tmux] activeRunProbe threw for task ${taskId}:`, e);
+    console.error(`[claude-tailer] activeRunProbe threw for task ${taskId}:`, e);
     return null;
   }
 }
@@ -231,11 +231,11 @@ function fireBackgroundTaskSettled(
     const pending = backgroundTaskSettledFn?.(taskId, agentId, body, lineTimestampMs);
     if (pending) {
       void pending.catch((e: unknown) => {
-        console.error(`[claude-tmux] background-task-settled hook rejected for task ${taskId}:`, e);
+        console.error(`[claude-tailer] background-task-settled hook rejected for task ${taskId}:`, e);
       });
     }
   } catch (e) {
-    console.error(`[claude-tmux] background-task-settled hook threw for task ${taskId}:`, e);
+    console.error(`[claude-tailer] background-task-settled hook threw for task ${taskId}:`, e);
   }
 }
 
@@ -287,7 +287,7 @@ function fireLocalSettingChanged(taskId: string, info: LocalSettingInfo): void {
   try {
     localSettingChangedFn?.(taskId, info);
   } catch (e) {
-    console.error(`[claude-tmux] local-setting-changed hook threw for task ${taskId}:`, e);
+    console.error(`[claude-tailer] local-setting-changed hook threw for task ${taskId}:`, e);
   }
 }
 
@@ -302,14 +302,14 @@ export type SessionLiveness = "alive" | "gone" | "unreachable";
 
 /**
  * What the tailer needs from whatever runs the agent. The transcript reader
- * never reaches into tmux or the SDK host itself; a driver hands it one of
- * these. A backend object is per session, so it may keep probe state (the
- * tmux one caches the pane pid).
+ * never reaches into the SDK host or the process table itself; a driver hands
+ * it one of these. A backend object is per session, so it may keep probe
+ * state.
  */
 export interface SessionBackend {
-  /** Short name for logs and tests: `"tmux"`, `"sdk-host"`. */
+  /** Short name for logs and tests: `"sdk-host"`, `"detached"`, `"legacy-process"`. */
   readonly kind: string;
-  /** How status lines name the host: `tmux session agetor-ab12cd34`. */
+  /** How status lines name the host: `agent host <id>`. */
   describe(): string;
   /** One liveness probe. The death watch counts only `gone` answers. */
   liveness(): Promise<SessionLiveness>;
@@ -325,8 +325,8 @@ export interface SessionBackend {
   /** Call `onGone` the moment the host reports the session gone; returns the
    *  unsubscribe. */
   subscribeGone?(onGone: () => void): () => void;
-  /** Extra text for the stall status line (the tmux backend names the pane
-   *  and quotes its last lines). Empty when there is nothing to add. */
+  /** Extra text appended to the stall status line (where to look). No backend
+   *  sets it today; absent or empty means there is nothing to add. */
   stallHint?(): string;
 }
 
@@ -344,8 +344,8 @@ export const DETACHED_BACKEND: SessionBackend = {
 
 /** What a driver plugs into the tailer around the common machinery. */
 export interface TailerDriver {
-  /** Armed by `attachTailer` after the poll backstop and before the death
-   *  watch (tmux: the pane scraper). */
+  /** Called by `attachTailer` after the poll backstop is armed and before the
+   *  death watch starts. No driver sets it today. */
   onAttach?(): void;
   /** Stops driver-owned timers when the session dies or is disposed. */
   stopTimers?(): void;
@@ -368,7 +368,7 @@ export interface TailerDriver {
  * ────────────────────────────────────────────────────────────────────────── */
 
 /** The transcript half of a Claude session. A driver's own session state
- *  extends it (`SessionState` in `claude-tmux.ts`). */
+ *  holds one per session (`claude-sdk-driver.ts` keeps it as `this.tailer`). */
 export interface TailerState {
   taskId: string;
   /** Absolute path to the JSONL we tail for structured output. */
@@ -386,10 +386,8 @@ export interface TailerState {
    *  `POLL_IDLE_AFTER_MS`, and snaps back on the next activity. */
   pollTimer: ReturnType<typeof setTimeout> | null;
   /** `Date.now()` stamp of the last time this session "showed life": JSONL
-   *  bytes appended (`flush`), a scraped tmux pane change (`scrapeOnce`), a
-   *  turn starting (`sendTurn` / the deferred-prompt paste in
-   *  `spawnClaudeViaTmux`), a turn settling (`popEndOfTurn`), or a folded-in
-   *  follow-up paste (`pasteFollowUp`). Initialized to the construction time
+   *  bytes appended (`flush`, `drainSessionFileSync`) or a turn settling
+   *  (`popEndOfTurn`). Initialized to the construction time
    *  in `makeTailerState`, so a freshly spawned or reattached session starts
    *  its idle clock at "now" rather than epoch 0. Two consumers: the exported
    *  `sessionIdleInfo` (the reaper's idle signal, T4/orchestrator.ts) and the
@@ -399,8 +397,8 @@ export interface TailerState {
    *  events flowing through the JSONL belong to it until end_turn fires,
    *  at which point we shift it off and the next turn becomes active.
    *  Lets the user pipeline follow-up messages while claude is still
-   *  mid-response: each new send pastes the prompt into tmux (claude
-   *  queues it in its TUI input buffer) and pushes a slot here. */
+   *  mid-response: each new send pushes a slot here and the host queues the
+   *  prompt behind the running turn. */
   turnQueue: TurnSlot[];
   /** Most recently popped slot's chunk handler. Between turns claude
    *  sometimes appends a trailing `system` / `permission-mode` / `summary`
@@ -409,7 +407,7 @@ export interface TailerState {
    *  vanish. Cleared when a new slot enters the queue. */
   lastChunk: ChunkHandler | null;
   /** Set of JSONL line uuids we've already dispatched on this session. Empty
-   *  for fresh `spawnClaudeViaTmux` sessions; pre-seeded from `run_events`
+   *  for a freshly started session; pre-seeded from `run_events`
    *  on reattach so a re-read from offset 0 doesn't double-emit events that
    *  already landed in the DB during the previous agetor process. */
   seenLineUuids: Set<string>;
@@ -436,58 +434,51 @@ export interface TailerState {
    * registered; null on reattach until the JSONL replay's first
    * `system` / `permission-mode` event re-hydrates the field.
    *
-   * Two consumers read this:
-   *   - `cycleToMode` — computes how many Shift+Tab presses are needed
-   *     to land on the target mode.
-   *   - The `/approvals` route — when the value is `plan`, mutating
-   *     tools skip the saved-rule fast-path and surface as approval
-   *     interactions (so the user can never miss claude's plan-mode
-   *     safety dialog because it bypasses our PreToolUse hook).
+   * Meant for the `/approvals` route — when the value is `plan`, mutating
+   * tools skip the saved-rule fast-path and surface as approval
+   * interactions (so the user can never miss claude's plan-mode
+   * safety dialog because it bypasses our PreToolUse hook). Nothing reads
+   * it in this module or the drivers today; it is only written here.
    */
   permissionMode: string | null;
   /**
    * The mode value of the last mode-bearing JSONL line `dispatchLine`
    * processed (or the launch/reattach seed) — the baseline handed to
    * `mapParsedEventToChunks` as `lastPermissionMode` for chip-suppression
-   * purposes. Unlike `permissionMode`, this field is NEVER written from a
-   * pane scrape (`cycleToModeInner`'s Shift+Tab verification writes only
-   * `permissionMode`) — so when the user switches modes via the UI, this
-   * field still lags the live mode until claude journals the corresponding
-   * JSONL line at the next turn start, and the confirmation chip for that
-   * genuinely user-initiated change is not wrongly suppressed as a "no-op"
-   * repeat.
+   * purposes. Unlike `permissionMode`, this field is written only from
+   * JSONL lines (and the launch/reattach seed) — so when the user switches
+   * modes via the UI, it still lags the live mode until claude journals the
+   * corresponding JSONL line at the next turn start, and the confirmation
+   * chip for that genuinely user-initiated change is not wrongly suppressed
+   * as a "no-op" repeat.
    */
   lastAnnouncedPermissionMode: string | null;
-  /** Periodic poll of `tmux has-session` while a turn is in flight. Fires
+  /** Periodic liveness probe of the backend while a turn is in flight. Fires
    *  when the session dies unexpectedly mid-run (crash / external kill /
-   *  tmux server gone) so we can settle the run and flip the card to
+   *  host gone) so we can settle the run and flip the card to
    *  `blocked` LIVE, instead of leaving it stranded in `running` until the
    *  next boot's `reconcileOrphans`. Armed in `attachTailer`, cleared by
    *  `disposeTailerState` and by `signalSessionDeath` itself (one-shot —
    *  a dead session never revives). */
   deathTimer: AdaptiveDeathWatchHandle | null;
-  /** One-shot latch for the usage-limit notice: the pane keeps the notice up
-   *  for the rest of the turn, so the scrape may see it on every tick after
-   *  the first. Reset when a new turn enters the queue. */
+  /** One-shot latch for the usage-limit notice, so it is signalled at most
+   *  once per turn. Nothing sets it any more. */
   limitSignaledThisTurn: boolean;
   /** `Date.now()` stamp of the most recent successful JSONL append the
-   *  flusher dispatched. The scraper consults it to (a) suppress
-   *  matches that happened while claude was actively writing (the
-   *  "prompt" is probably transient list output, not a stable modal)
-   *  and (b) cheaply detect a truly idle session so the 1s scrape
-   *  tick can self-throttle. 0 means "no append observed yet". */
+   *  flusher dispatched. The stall watchdog reads it as the transcript's
+   *  quiet clock (see `stallFloorAt`). 0 means "no append observed yet". */
   lastJsonlAppendAt: number;
-  /** Floor for the stall watchdog's quiet clock: `Date.now()` of the most
-   *  recent prompt delivery (spawn with embedded prompt, deferred paste,
-   *  `sendTurn`, `pasteFollowUp`). The watchdog measures quiet as
+  /** Floor for the stall watchdog's quiet clock: `Date.now()` of the last
+   *  `resetStallClock` call (the construction time until then). The watchdog
+   *  measures quiet as
    *  `now - max(lastJsonlAppendAt, stallFloorAt)` — without the floor, a
    *  turn started after a long idle gap would inherit a stale
    *  `lastJsonlAppendAt` and trip the threshold on its first tick. */
   stallFloorAt: number;
   /** Latch: the stall sentinel for the current quiet period has been emitted.
    *  Cleared (with a resume sentinel if a turn is still in flight) by
-   *  `checkTurnStall` once activity returns, and reset at every prompt
-   *  delivery alongside `stallFloorAt`. */
+   *  `checkTurnStall` once activity returns, and reset alongside
+   *  `stallFloorAt`. */
   stallFired: boolean;
   /**
    * A turn-end (`stop_reason: "end_turn"`) that has been observed but not yet
@@ -521,20 +512,6 @@ export interface TailerState {
    *  been quiet for `END_TURN_IDLE_FIRE_MS`. Cleared in `popEndOfTurn` when the
    *  slot finally pops (the whole busy period is over). */
   holdUntilIdle: boolean;
-  /** First whitespace-delimited token of the current turn's prompt, iff its
-   *  FIRST line starts with `/` (e.g. `/skill-creator`) — null otherwise. Set
-   *  by every prompt-delivery point (`sendTurn`, `pasteFollowUp`, the
-   *  deferred-prompt paste and argv-prompt spawn path in
-   *  `spawnClaudeViaTmux`), which lets `scrapeOnce` arm a token-matched
-   *  lookout for claude's TUI rejecting the message with `Unknown command:
-   *  /<token>` — no JSONL is ever written for that case, so nothing else
-   *  would ever unstick the run. Cleared (a) on the next real JSONL line
-   *  (`dispatchLine` — the message was delivered/ran for real), (b) when a
-   *  turn resolves normally (`popEndOfTurn`), (c) on session death
-   *  (`signalSessionDeath`), and (d) by `signalUnknownCommand` itself, which
-   *  doubles as its one-shot re-entry guard (`scrapeOnce` only calls it while
-   *  this is non-null). */
-  pendingSlashToken: string | null;
   /**
    * Command token (e.g. `"/effort"`) of the MOST RECENT `<command-name>…
    * </command-name>` line `dispatchLine` has seen this session, via
@@ -580,7 +557,7 @@ export interface TailerState {
    *  for the run panel's read-only tabs. Armed in `attachTailer` (the handle
    *  is installed synchronously, but its seed completes cooperatively in the
    *  background — `attachTailer` awaits `handle.ready` before resolving),
-   *  released in `disposeTailerState`. Read-only — never touches tmux. Null
+   *  released in `disposeTailerState`. Read-only — never touches the agent. Null
    *  until armed (and when AGETOR_TRACK_SUBAGENTS=0, `attachSubagentWatcher`
    *  returns a no-op handle whose `ready` is already resolved). */
   subagentWatcher: SubagentWatcherHandle | null;
@@ -598,7 +575,7 @@ export interface TailerState {
    * (`dispatchLine`), when that turn resolves through the normal end-turn
    * machinery (`popEndOfTurn`), on an unexpected session death
    * (`signalSessionDeath`), and on teardown (`disposeTailerState`), mirroring
-   * how `deathTimer` / `scrapeTimer` / `pollTimer` are handled in those same
+   * how `deathTimer` / `pollTimer` are handled in those same
    * places. Content-triggered adoption arms nothing — real content already
    * arrived, so there's nothing to wait for. Null when not armed. */
   continuationWatchdog: { timer: ReturnType<typeof setTimeout>; slot: TurnSlot } | null;
@@ -680,7 +657,7 @@ export interface TurnSlot {
    * First whitespace-delimited token of THIS turn's own opening prompt, iff
    * its first line starts with `/` (via `slashTokenOf`) — null otherwise.
    * Set at the turn's own push site: the initial spawn prompt
-   * (`spawnClaudeViaTmux`'s `initialSlot`) and `sendTurn`'s fresh slot. Left
+   * (the driver's first slot for a run) and its fresh slot per send. Left
    * `null` for a slot that was never pushed FOR a human-typed prompt of its
    * own — the adopted-continuation slot (`maybeAdoptContinuation`, which
    * fires off claude's own follow-up content/notifications, not a prompt we
@@ -746,7 +723,6 @@ export function makeTailerState(o: MakeTailerStateOpts): TailerState {
     stallFired: false,
     pendingEndTurn: null,
     holdUntilIdle: false,
-    pendingSlashToken: null,
     lastLocalCommandName: null,
     lastLocalCommandArgs: null,
     subagentWatcher: null,
@@ -786,14 +762,15 @@ export function turnInFlight(state: TailerState): boolean {
 }
 
 /** The control handle of a continuation run the tailer adopts: the driver's
- *  own (tmux: Ctrl+C and the paste queue), else the backend's `interrupt`. */
+ *  own (`agentFor`; the SDK driver takes the adopted run over), else the
+ *  backend's `interrupt`. */
 function agentForState(state: TailerState, done: Promise<number>): SpawnedAgent {
   const driverAgent = state.driver.agentFor?.(done);
   if (driverAgent) return driverAgent;
   return {
     kill: () => {
       void state.backend.interrupt().catch((e: unknown) => {
-        console.error(`[claude-tmux] interrupt failed for task ${state.taskId}:`, e);
+        console.error(`[claude-tailer] interrupt failed for task ${state.taskId}:`, e);
       });
       const err = new Error("cancelled");
       state.pendingEndTurn = null;
@@ -854,7 +831,7 @@ export async function waitForJsonlAt(
 
 /**
  * Tail-cursor position for a pre-existing JSONL — used by the resume path
- * in `spawnClaudeViaTmux` to park the cursor past everything claude already
+ * of the SDK driver to park the cursor past everything claude already
  * wrote, so historical `end_turn` markers can't pop the new turn slot and
  * flip the freshly-created run to `succeeded` before claude has processed
  * the new prompt. Returns 0 when the file doesn't exist (fresh spawn) or
@@ -888,9 +865,6 @@ export function popEndOfTurn(state: TailerState): void {
   // The busy period (the active turn plus any folded follow-ups) is ending —
   // clear the hold so the next genuinely-sequential turn resolves normally.
   state.holdUntilIdle = false;
-  // The turn resolved normally (real end_turn) — whatever was armed for the
-  // unknown-command lookout no longer applies to it.
-  state.pendingSlashToken = null;
   // Same reasoning: the local-command identity gate (`lastLocalCommandName`)
   // is scoped to the turn that just settled — a fresh command name has to be
   // observed again before another local-command settle can stage.
@@ -1117,11 +1091,6 @@ function maybeAdoptContinuation(
 }
 
 export function dispatchLine(state: TailerState, line: string): void {
-  // Any JSONL line reaching us at all is proof claude accepted the
-  // last-pasted message as a real turn (an unknown-slash-command rejection
-  // never writes one) — disarm the lookout so a later, unrelated pane match
-  // can't misfire against a stale token.
-  state.pendingSlashToken = null;
   let evt: ParsedJsonlEvent;
   try {
     evt = JSON.parse(line);
@@ -1171,26 +1140,22 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
   // can compare "what the event says" against "what we last announced" and
   // suppress a same-mode repeat (see `mapParsedEventToChunks`'s
   // `lastPermissionMode` param). Deliberately read from
-  // `lastAnnouncedPermissionMode`, NOT `permissionMode`: `permissionMode` can
-  // also be written by `cycleToModeInner`'s pane-scrape verification when the
-  // USER switches modes via Shift+Tab, which happens before claude journals
-  // the corresponding JSONL line. Using `permissionMode` here would make that
-  // pane-scrape write look like "already announced" and suppress the
-  // legitimate confirmation chip once the JSONL line does arrive.
+  // `lastAnnouncedPermissionMode`, NOT `permissionMode`: the two are written
+  // from different lines (marker lines vs. the `user` fallback below), so
+  // `permissionMode` can already hold a mode whose JSONL announcement has not
+  // arrived. Using it here would make that mode look "already announced" and
+  // suppress the legitimate confirmation chip once the JSONL line does arrive.
   // `lastAnnouncedPermissionMode` is written only from JSONL lines (below and
   // at the launch/reattach seed), so it always tracks what was actually
   // announced.
   const prevAnnouncedPermissionMode = state.lastAnnouncedPermissionMode;
   if (typeof evt.permissionMode === "string") {
     if (evt.type === "system" || evt.type === "permission-mode") {
-      // Only the dedicated marker lines may write `state.permissionMode` —
-      // it's load-bearing for `cycleToModeInner`'s Shift+Tab cycle counting,
-      // and can also be written by pane-scrape verification BEFORE claude
-      // journals the corresponding JSONL line (see that function). A `user`
-      // line reporting the OLD mode can lag behind a pane-verified mode
-      // change (JSONL writes aren't synchronous with the pane), so letting a
+      // Only the dedicated marker lines may write `state.permissionMode`: a
+      // `user` line reporting the OLD mode can lag behind a mode change
+      // (JSONL writes aren't synchronous with the change), so letting a
       // `user` line write `state.permissionMode` here would let it clobber a
-      // fresher pane-verified value back to the stale one.
+      // fresher value back to the stale one.
       state.permissionMode = evt.permissionMode;
       state.lastAnnouncedPermissionMode = evt.permissionMode;
     } else if (evt.type === "user") {
@@ -1518,7 +1483,7 @@ function isReplayPromise(
 /**
  * Synchronous read+dispatch of any JSONL content past the cursor. Mirrors
  * `flush` but uses sync fs calls so it can run inside a sync code path
- * without yielding to the event loop. Used by `sendTurn` before pushing a
+ * without yielding to the event loop. Used before pushing a
  * new turn slot — guarantees that any trailing end_turn from the current
  * turn lands on the *current* slot, not on the one we're about to queue.
  *
@@ -1540,7 +1505,7 @@ function isReplayPromise(
  * a follow-up rather than risked here.
  *
  * The blocking cost this leaves behind is bounded, not unbounded: unlike the
- * tmux spawns this task converts (one full process fork+exec per call) or the
+ * subprocess spawns this task converts (one full process fork+exec per call) or the
  * SSE replay query (sorts a task's ENTIRE event history), `flushSync` only
  * reads the bytes appended to the JSONL since `state.offset` — normally a
  * single turn's worth of new lines, a few KB at most — via a plain sync
@@ -1550,7 +1515,7 @@ function isReplayPromise(
 export function flushSync(state: TailerState): void {
   const lines = readAppendedLinesSync(state);
   if (lines) dispatchLinesGuarded(state, lines);
-  // flushSync is called from sendTurn before pushing a new prompt slot.
+  // flushSync is meant to run before a new prompt slot is pushed.
   // A new human prompt is definitive proof the previous turn ended — fire any
   // staged end_turn now so it resolves on the correct (old) slot, not the one
   // we're about to push.
@@ -1639,7 +1604,7 @@ export function drainSessionFileSync(state: TailerState): boolean {
   const lines = readAppendedLinesSync(state);
   if (!lines) return false;
   // Same bookkeeping as async `flush`: stamp it before dispatching so the
-  // scraper's mid-turn-output suppression and the idle clock see the write
+  // the stall clock and the idle clock see the write
   // even if a dispatched hook reads them.
   const hasLine = lines.some((l) => l.length > 0);
   if (hasLine) {
@@ -1729,10 +1694,8 @@ export async function flush(state: TailerState): Promise<void> {
   // Advance the cursor to *just before* the partial tail so we re-read it
   // once it's complete.
   state.offset = chunk.next - Buffer.byteLength(tail, "utf8");
-  // Mark claude as actively writing — the scraper consults this to
-  // suppress false positives from numbered output that streams in mid-
-  // turn (and that one-tick-stable list-printing wouldn't normally
-  // beat the two-tick stability requirement).
+  // Mark claude as actively writing — the stall watchdog reads this as
+  // the transcript's quiet clock.
   state.lastJsonlAppendAt = Date.now();
   // JSONL bytes appended is the primary "session is alive" signal — feeds
   // the reaper's idle clock (`sessionIdleInfo`) and the pollTimer's own
@@ -1886,7 +1849,6 @@ export async function drainTranscript(
         if (!b.line) continue;
         dispatched++;
         if (b.evt) {
-          state.pendingSlashToken = null;
           dispatchEvent(state, b.evt);
         } else {
           dispatchLine(state, b.line);
@@ -2123,7 +2085,7 @@ export async function hasRead(state: TailerState, messageUuid: string): Promise<
 
 /** True when `path` was written within `windowMs` — used as a death-watch veto:
  *  a log file the agent touched a beat ago proves it's alive even if a single
- *  `has-session` probe raced a kill/recreate. Silent (false) on a missing file. */
+ *  liveness probe raced a kill/recreate. Silent (false) on a missing file. */
 export function fileWrittenWithin(path: string, windowMs: number): boolean {
   try {
     return Date.now() - fsStatSync(path).mtimeMs < windowMs;
@@ -2142,7 +2104,7 @@ export type DeathTickOutcome = "reset" | "wait" | "fire";
 
 /**
  * Pure per-tick decision for the death watch, factored out so the destructive
- * branch is unit-testable without real timers or a live tmux server. `misses`
+ * branch is unit-testable without real timers or a live host. `misses`
  * is the run of consecutive death-signalling ticks BEFORE this one.
  *
  * Only a definitive `gone` counts toward death; `alive`/`unreachable` (a busy-
@@ -2178,15 +2140,14 @@ export type StallTickOutcome = "none" | "fire" | "clear-live" | "clear-silent";
 
 /**
  * One turn-stall watchdog tick, pure (mirrors `deathTickOutcome`). The
- * watchdog catches the failure mode the pane scraper's known-modal matchers
- * can't: an interactive TUI dialog agetor has no signature for (a setup
- * wizard, a new claude prompt) freezing an in-flight turn while the card
- * shows a healthy "running" (2dot2dot code-review incident 2026-08-15,
+ * watchdog catches a turn that freezes behind something agetor has no
+ * signature for (a setup wizard, a new claude prompt, a wedged host) while
+ * the card shows a healthy "running" (2dot2dot code-review incident 2026-08-15,
  * 13 minutes invisible behind an `/auto-mode-setup` wizard).
  *
  * `quietMs` is transcript silence (`now - max(lastJsonlAppendAt,
- * stallFloorAt)`) — pane activity deliberately does NOT count, because a
- * frozen TUI still animates its spinner. `subagentsFresh` is a thunk (one
+ * stallFloorAt)`) — only the transcript counts, because a frozen host can
+ * still look busy. `subagentsFresh` is a thunk (one
  * statSync per running subagent row) consulted only once quiet has crossed
  * the threshold — a parent turn quietly waiting on live background agents is
  * normal, not a wedge.
@@ -2213,9 +2174,8 @@ export function stallTickOutcome(args: {
 }
 
 /** Reset the stall clock + latch — called at every prompt-delivery point
- *  (embedded-prompt spawn, deferred paste, `sendTurn`, `pasteFollowUp`) so a
- *  turn started after a long idle gap measures its own silence, not the
- *  gap's. */
+ *  so a turn started after a long idle gap measures its own silence, not
+ *  the gap's. Nothing in the app calls it today; only tests do. */
 export function resetStallClock(state: TailerState): void {
   state.stallFloorAt = Date.now();
   state.stallFired = false;
@@ -2255,8 +2215,7 @@ export async function checkTurnStall(state: TailerState): Promise<void> {
     return;
   }
   state.stallFired = true;
-  // The backend may add where to look (tmux: how to attach, and the last
-  // lines of the pane, so the run log answers "stuck on WHAT?").
+  // The backend may add where to look, so the run log answers "stuck on WHAT?".
   const hint = state.backend.stallHint?.() ?? "";
   onChunk?.(
     "status",
@@ -2268,22 +2227,21 @@ export async function checkTurnStall(state: TailerState): Promise<void> {
 const DEATH_POLL_MS = 400;
 /** Grace after the session disappears before we settle, so any final JSONL
  *  bytes (a real end_turn that landed just before the session died) are
- *  flushed and read first — matches codex-tmux's DEATH_GRACE_MS. */
+ *  flushed and read first. */
 const DEATH_GRACE_MS = 250;
 /** Consecutive definitive `gone` probes required before declaring death —
- *  debounces a transient tmux failure. Now that only a `gone` (server up,
- *  session absent) probe counts — an `unreachable` server hiccup resets the
- *  counter — this is ~1.6s of the session being provably absent. Exported so
- *  codex-tmux's death watch shares the exact `deathTickOutcome` contract rather
- *  than a hand-copied "mirror" that could silently drift. */
+ *  debounces a transient probe failure. Only a `gone` (host up, session
+ *  absent) probe counts — an `unreachable` hiccup resets the counter — so
+ *  this is ~1.6s of the session being provably absent. Exported so the
+ *  death-watch tests share the exact `deathTickOutcome` contract. */
 export const DEATH_MISS_THRESHOLD = 4;
 /** A log file written within this window vetoes a death: the agent is provably
  *  alive, so a lone `gone` probe that raced a kill/recreate can't settle it.
- *  Exported and shared with codex-tmux (see `DEATH_MISS_THRESHOLD`). */
+ *  Exported alongside `DEATH_MISS_THRESHOLD`. */
 export const DEATH_JSONL_QUIET_MS = 3_000;
 
 /**
- * Settle an in-flight turn (or a held task — see below) because its tmux
+ * Settle an in-flight turn (or a held task — see below) because its
  * session died unexpectedly.
  *
  * While a turn is genuinely in flight, emits the shared
@@ -2304,7 +2262,7 @@ export const DEATH_JSONL_QUIET_MS = 3_000;
  * (the turn genuinely completed a beat before the session vanished) and
  * nothing is holding the card open, there's nothing to settle — an idle
  * session dying between turns is out of scope (the card isn't "running"; a
- * re-run self-heals via spawn's pre-kill). When the task IS held, the main
+ * re-run starts a fresh session). When the task IS held, the main
  * run already resolved so there's no slot/onEndOfTurn to settle below (both
  * branches are skipped harmlessly) — this call still emits the held-death
  * status (via `state.lastChunk`, the succeeded run's handler) and,
@@ -2314,9 +2272,6 @@ export const DEATH_JSONL_QUIET_MS = 3_000;
 export function signalSessionDeath(state: TailerState): void {
   const inFlight = turnInFlight(state);
   if (!inFlight && !heldProbeSafe(state.taskId)) return;
-  // The turn (if any) is being settled by a different sentinel below — an
-  // armed slash token has nothing left to watch for.
-  state.pendingSlashToken = null;
   const slot = state.turnQueue[0];
   const onChunk = slot?.onChunk ?? state.lastChunk ?? (() => {});
   onChunk(
@@ -2347,7 +2302,7 @@ export function signalSessionDeath(state: TailerState): void {
   }
   // The session is a corpse — stop tailing it. Leave the sessions map entry +
   // the (now-empty) turnQueue intact; a subsequent re-run replaces this state
-  // via spawnClaudeViaTmux's pre-kill. Deliberately do NOT reject remaining
+  // when the driver starts the next run. Deliberately do NOT reject remaining
   // slots (the only in-flight one was just resolved) — a spurious "session
   // killed" rejection would double-settle the run.
   state.watcher?.close();
@@ -2362,7 +2317,7 @@ export function signalSessionDeath(state: TailerState): void {
   clearContinuationWatchdog(state);
   state.subagentWatcher?.detach();
   state.subagentWatcher = null;
-  // The tmux session is provably gone, so nothing will ever write another
+  // The session is provably gone, so nothing will ever write another
   // subagent transcript line for this task — a still-`running` subagent row
   // would otherwise hold the task in `running` forever waiting on an agent
   // that no longer exists. Release it the same way the run itself is
@@ -2370,7 +2325,7 @@ export function signalSessionDeath(state: TailerState): void {
   // Sync context (a death handler): the DB flip and the settle hook it fires
   // need no ordering against anything after this line, so run it detached.
   void orphanRunningSubagents(state.taskId).catch((e: unknown) => {
-    console.error(`[claude-tmux] orphaning subagents failed for task ${state.taskId}:`, e);
+    console.error(`[claude-tailer] orphaning subagents failed for task ${state.taskId}:`, e);
   });
 }
 
@@ -2392,9 +2347,9 @@ export function signalSessionDeath(state: TailerState): void {
  *
  * Mirrors `signalSessionDeath`'s in-flight settle mechanics exactly (emit
  * the sentinel via the head slot's `onChunk`, resolve the slot / fire
- * `onEndOfTurn`) but performs NONE of its teardown: the tmux session is
+ * `onEndOfTurn`) but performs NONE of its teardown: the session is
  * provably alive — a background agent errored, not the session itself — so
- * the JSONL watcher, poll/scrape timers, and the subagent watcher all stay
+ * the JSONL watcher, the poll timer, and the subagent watcher all stay
  * attached, and `orphanRunningSubagents` is deliberately NOT called. Other
  * background agents may legitimately still be running and must keep being
  * tailed (#92 semantics: only the errored subagent's own row settles).
@@ -2447,15 +2402,12 @@ export function signalSubagentApiError(
   // through unconditionally — same posture as every other probe in this
   // file when unregistered.
   if (activeRunProbe !== null && info.runId !== activeRunProbeSafe(state.taskId)) return;
-  // The turn is being settled by a different sentinel below — an armed
-  // slash token / staged end_turn / hold-until-idle latch all have nothing
-  // left to watch for. Mirrors `signalUnknownCommand`'s "queue popped ⇒
-  // nothing staged" invariant: without clearing `pendingEndTurn`, a stale
+  // The turn is being settled by a different sentinel below — a staged
+  // end_turn / hold-until-idle latch has nothing left to watch for. Without clearing `pendingEndTurn`, a stale
   // staged end_turn from BEFORE this abort could pop the user's *retry*
   // slot via the poll's empty-text flush and instantly mis-resolve the new
   // run as succeeded. `holdUntilIdle` likewise has no folded turn left to
   // wait out once the slot underneath it is gone.
-  state.pendingSlashToken = null;
   state.pendingEndTurn = null;
   state.holdUntilIdle = false;
   const slot = state.turnQueue[0];
@@ -2483,7 +2435,7 @@ export function signalSubagentApiError(
 
 /** Arm the mid-run death watch. Unlike codex (one-shot sessions), a claude
  *  session is long-lived and idle between turns, so we gate the actual
- *  liveness probe (tmux: `has-session`) on a turn being in flight — an idle session
+ *  liveness probe on a turn being in flight — an idle session
  *  dying isn't a "running task" problem (and `signalSessionDeath` would no-op
  *  anyway) UNLESS the task is being held open for background agents
  *  (`heldSessionProbe`, the #92 hold: the main run already resolved but the
@@ -2505,8 +2457,8 @@ export function startDeathWatch(state: TailerState): void {
   // blocked. Reset on any tick where the session is alive/unreachable, the
   // JSONL was just written, or no turn is running (and the task isn't held
   // open for background agents).
-  // Push-aware liveness: a backend that tracks the session itself (tmux's
-  // control client, via `%sessions-changed`) lets the watch back off to a 15s
+  // Push-aware liveness: a backend that tracks the session itself (the SDK
+  // host's own connection and records) lets the watch back off to a 15s
   // safety backstop and wake immediately on session exit; otherwise it polls
   // `backend.liveness()` every `DEATH_POLL_MS`.
   const backend = state.backend;
@@ -2551,9 +2503,8 @@ const POLL_FAST_MS = 400;
  *  callback flushes immediately, independent of this timer) — this only
  *  changes how often the cheap "did fs.watch miss anything" stat-and-read
  *  backstop runs for a session nobody is doing anything with. Never fully
- *  stops (see the scraper's own idle-throttle comment for why a hard stop
- *  would be wrong here too: a native AskUserQuestion modal writes no JSONL,
- *  so something must keep noticing when the session goes busy again). */
+ *  stops: a session that goes busy again after a quiet spell must still be
+ *  noticed even when fs.watch misses the write. */
 const POLL_SLOW_MS = 5_000;
 /** How long the session must be quiet before the backstop poll backs off
  *  from `POLL_FAST_MS` to `POLL_SLOW_MS`. */
@@ -2593,7 +2544,7 @@ function armPollTimer(state: TailerState, delayMs: number = POLL_FAST_MS): void 
       try {
         await checkTurnStall(state);
       } catch (e) {
-        console.error(`[claude-tmux] stall check failed for task ${state.taskId}:`, e);
+        console.error(`[claude-tailer] stall check failed for task ${state.taskId}:`, e);
       }
       if (state.pollTimer !== handle) return;
       const idleMs = Date.now() - state.lastActivityAt;
@@ -2606,7 +2557,7 @@ function armPollTimer(state: TailerState, delayMs: number = POLL_FAST_MS): void 
 /** Cancel whatever poll tick is pending and re-arm at `POLL_FAST_MS`
  *  immediately. Called from every place that counts as "fresh activity" for
  *  the poll cadence specifically (fs.watch events, a turn starting, a folded
- *  follow-up paste) so a session that's been backed off to `POLL_SLOW_MS`
+ *  follow-up message) so a session that's been backed off to `POLL_SLOW_MS`
  *  doesn't wait out a stale long tick before resuming full-rate backstop
  *  polling. No-op when no poll timer is armed yet (pre-`attachTailer`, or an
  *  already-disposed session) — nothing to snap back to. */
@@ -2618,7 +2569,7 @@ export function rearmPollTimerFast(state: TailerState): void {
 
 /**
  * Arm every per-session observer (main tailer, fs.watch, poll backstop,
- * scraper, death watch, subagent watcher) and resolve once the subagent
+ * death watch, subagent watcher) and resolve once the subagent
  * watcher has finished SEEDING.
  *
  * Everything but the watcher is armed synchronously, in the same order as
@@ -2696,7 +2647,7 @@ async function armSubagentWatcher(state: TailerState): Promise<{ watcherMs: numb
 /**
  * Close every watcher and timer the tailer holds for a session and reject any
  * queued turn slot so dependent promises settle. The transcript half of a
- * driver's dispose (`disposeSessionState` in `claude-tmux.ts` calls it, then
+ * driver's dispose (the SDK driver calls it from its own teardown, then
  * clears its own fields). Safe to call with `undefined`.
  *
  * `orphanSubagents` gates whether this dispose also flips the task's
@@ -2724,7 +2675,7 @@ export function disposeTailerState(state: TailerState | undefined, orphanSubagen
   // Sync context (session teardown): detached, nothing after it depends on the flip.
   if (orphanSubagents) {
     void orphanRunningSubagents(state.taskId).catch((e: unknown) => {
-      console.error(`[claude-tmux] orphaning subagents failed for task ${state.taskId}:`, e);
+      console.error(`[claude-tailer] orphaning subagents failed for task ${state.taskId}:`, e);
     });
   }
   state.onEndOfTurn = null;
@@ -2737,11 +2688,10 @@ export function disposeTailerState(state: TailerState | undefined, orphanSubagen
   state.lastModelMirrorAt = 0;
   const err = new Error("session killed");
   // Null `resolve`/`reject` after rejecting each slot — mirrors
-  // `popEndOfTurn`'s own settle convention and is what makes `sendTurn`'s
-  // onPasteFailure guard ("a non-null `reject` here means the slot is still
-  // genuinely pending") actually true: without this, a slot this function
-  // just rejected still LOOKS pending to that guard if a paste failure for it
-  // fires afterwards.
+  // `popEndOfTurn`'s own settle convention and is what makes a "non-null
+  // `reject` means the slot is still genuinely pending" guard actually true:
+  // without this, a slot this function just rejected still LOOKS pending to
+  // such a guard if a failure for it fires afterwards.
   for (const slot of state.turnQueue.splice(0)) {
     const reject = slot.reject;
     slot.resolve = null;

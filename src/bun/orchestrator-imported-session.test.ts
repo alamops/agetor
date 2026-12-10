@@ -9,7 +9,6 @@ const dataDir = mkdtempSync(path.join(tmpdir(), "agetor-imported-orch-"));
 process.env.AGETOR_DATA_DIR ??= dataDir;
 process.env.AGETOR_CLAUDE_DRIVER ??= "fake";
 process.env.AGETOR_CLAUDE_BIN ??= "/bin/echo";
-process.env.AGETOR_TMUX_BIN ??= "/bin/echo";
 
 const { db, runs, tasks, IMPORTED_CLAUDE_HELD_ELSEWHERE } = await import("./db.ts");
 const { sendInput, startTask } = await import("./orchestrator.ts");

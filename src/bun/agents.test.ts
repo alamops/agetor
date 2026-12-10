@@ -262,10 +262,9 @@ test("cursor harness without a home override sets neither HOME nor CODEX_HOME (e
 });
 
 // Claude-code launches the *interactive* REPL — `--print` is gone. The
-// argv that buildCommand returns is what we hand to tmux after `--`; the
-// initial prompt rides as the final argv element (claude's documented
-// `claude "query"` form), removing the need to paste it via tmux after
-// spawn. Follow-up turns still go via tmux paste-buffer.
+// argv that buildCommand returns is the command line claude is started with;
+// the initial prompt rides as the final argv element (claude's documented
+// `claude "query"` form), so no separate send is needed after spawn.
 
 test("claude-code with defaults launches interactive REPL with --model opus-4.7 + --permission-mode auto", () => {
   // Default `mode` is `auto`, which now maps to claude's real
@@ -419,9 +418,7 @@ test("claude-code 'haiku-5.5' maps to --model claude-haiku-5-5 and sets effort e
 // ---------------------------------------------------------------------------
 // claudeModelPickerFamily (src/bun/agents.ts) — maps an agetor claude-code
 // model id to the model-FAMILY label claude 2.1.246's bare `/model` picker
-// actually offers as a selectable row. Sole caller: reconcileTaskSession's
-// model mirror (orchestrator.ts), which feeds the result to
-// mirrorModelViaPicker (claude-tmux.ts).
+// actually offers as a selectable row.
 // ---------------------------------------------------------------------------
 
 test("claudeModelPickerFamily maps each current-release id to its picker row family", () => {
@@ -487,8 +484,8 @@ test("every curated claude-code id translates to a claude-* CLI id — the frien
 test("claude-code prefixes the prompt with `--` so a leading-dash prompt isn't parsed as a flag", () => {
   // Regression: a prompt like a markdown checklist item starts with `-`.
   // Without the `--` terminator claude's CLI errors `unknown option` and
-  // exits before writing any JSONL — the tmux driver then only sees a dead
-  // session + empty pane + 30s timeout. The `--` must sit immediately before
+  // exits before writing any JSONL — the run then only sees a dead
+  // process and no transcript until a timeout. The `--` must sit immediately before
   // the prompt and after every flag.
   const { cmd } = buildCommand(
     builtin("claude-code"),
@@ -566,7 +563,7 @@ test("claude-code with empty prompt does not append an empty argv element", () =
 
 // --- deferred prompt (CLAUDE_PROMPT_ARGV_MAX_BYTES) -------------------------
 // Above CLAUDE_PROMPT_ARGV_MAX_BYTES, embedding the prompt in argv blows
-// tmux's ~16KB client-command cap ("command too long"). buildCommand omits
+// the ~16KB client-command cap an earlier build hit ("command too long"). buildCommand omits
 // the prompt from argv entirely above the threshold and returns it as
 // `deferredPrompt` instead; at-or-below the threshold argv is byte-identical
 // to today's shape.
@@ -690,7 +687,7 @@ test("claude-code throws when effort is missing for a model that supports it", (
 // The prompt is delivered on stdin (trailing `-`), not as an argv element, so
 // the driver can pipe it in and a `-`-leading prompt can't be misparsed.
 // `--json --color never --skip-git-repo-check` are the structured-streaming +
-// clean-capture + run-anywhere flags the tmux driver depends on.
+// clean-capture + run-anywhere flags the one-shot runner depends on.
 test("codex with defaults emits --model + reasoning effort + structured-stream flags + --sandbox workspace-write, prompt via stdin", () => {
   const { cmd } = buildCommand(builtin("codex"), "hi", { ...codexDefaults });
   expect(cmd).toEqual([
@@ -1709,7 +1706,7 @@ test("aliased gemini with a home override emits GEMINI_CLI_HOME (not HOME)", () 
 });
 
 // --- fx -----------------------------------------------------------------
-// fx — driven over ACP/stdio (fx-acp.ts), never tmux. The prompt rides over
+// fx — driven over ACP/stdio (fx-acp.ts). The prompt rides over
 // the ACP session/prompt call, not argv, so there's no argv-size budget to
 // enforce here (unlike claude/gemini). Mode rides as an env var
 // (FX_PERMISSION_MODE), not an argv flag; effort is silently ignored (no

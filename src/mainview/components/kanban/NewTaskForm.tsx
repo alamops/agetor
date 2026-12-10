@@ -245,7 +245,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
   // will ACTUALLY run under (the selected profile's, a pipeline's start step's,
   // else the manual pick).
   const { overageKind, overageLabel } = launch;
-  // Gemini's one-shot tmux launch has no deferred-paste fallback for an
+  // Gemini's one-shot launch has no deferred-paste fallback for an
   // oversized prompt — surfaced here (and blocking submit) rather than letting
   // it fail at spawn time. Includes the agent-instructions preamble
   // (`composeLaunchPrompt`) so this pre-check sees the same bytes `startTask`

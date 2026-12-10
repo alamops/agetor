@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -53,19 +53,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=true with version for a real
   expect(status.available).toBe(true);
   expect(status.path).toBe("/bin/echo");
   expect(status.reason).toBeNull();
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("claude-code does not depend on tmux: a missing tmux binary changes nothing", async () => {
-  process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-  process.env.AGETOR_TMUX_BIN = "definitely-not-tmux-xyz123";
-  try {
-    const status = await checkAgent("claude-code");
-    expect(status.available).toBe(true);
-    expect(status.reason).toBeNull();
-    expect(status.installHint).toBeNull();
-  } finally {
-    delete process.env.AGETOR_TMUX_BIN;
-  }
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("returns available=false with install hint when the bin is missing", async () => {

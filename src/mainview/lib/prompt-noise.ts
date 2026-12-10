@@ -1,9 +1,9 @@
 // Noise filtering for `TmuxPromptCard`'s pane excerpt (RunPanel.tsx).
 //
-// Background: when the tmux pane scraper catches a REPL modal it hasn't
-// carved into a first-class card (plan-mode dialog aside), it registers a
-// `tmux_prompt` interaction whose `paneText` is the raw last-12-lines tail of
-// the pane (see `lines.slice(-12)` in `claude-tmux.ts`). That tail is
+// Background: when an earlier build's pane scraper caught a REPL modal it hadn't
+// carved into a first-class card (plan-mode dialog aside), it registered a
+// `tmux_prompt` interaction whose `paneText` was the raw last-12-lines tail of
+// the pane (the legacy `lines.slice(-12)`). That tail is
 // display-only chrome, not agetor's own copy, so it drags in whatever claude's
 // TUI happened to be drawing right next to the modal: keyboard-shortcut
 // footers ("esc to cancel", "↑/↓ to navigate", …) and — because the working
@@ -51,8 +51,8 @@ export function isPromptNoiseLine(line: string): boolean {
 }
 
 /**
- * Strips noise lines and collapses tmux repaint duplicates (the same line
- * emitted twice in a row as the pane redraws) from a scraped pane excerpt.
+ * Strips noise lines and collapses repaint duplicates (the same line
+ * emitted twice in a row as the pane redrew) from a scraped pane excerpt.
  */
 export function cleanPromptPane(text: string): string {
   const out: string[] = [];

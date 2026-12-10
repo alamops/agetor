@@ -338,7 +338,7 @@ async function measureTask(rawId: string): Promise<TaskMeasurement> {
   let jsonlBytes = 0;
   if (run?.claudeSessionId) {
     // Same derivation the orchestrator's reattach paths use (`jsonlPathFor` in
-    // claude-tmux.ts, configDir = the harness `home`).
+    // claude-session-path.ts, configDir = the harness `home`).
     jsonlPath = jsonlPathFor(cwd, run.claudeSessionId, harness?.home ?? null);
     try {
       jsonlBytes = statSync(jsonlPath).size;

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -164,7 +164,6 @@ async function loserExitCode(
     AGETOR_API_PORT: String(port),
     AGETOR_DAEMON_IDLE_MS: "0",
     AGETOR_HEADLESS_NOTIFICATIONS: "0",
-    AGETOR_TMUX_BIN: "/bin/echo",
     AGETOR_HARNESS_AUTO_ENABLE: "0",
   };
   delete env.AGETOR_LAUNCHED_BY;

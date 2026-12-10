@@ -1,6 +1,6 @@
 /**
  * Antigravity via `agy acp`: one `agy acp` child per turn, NDJSON JSON-RPC on
- * stdio (docs/architecture/harness-antigravity.md). No tmux, no `-p`, no
+ * stdio (docs/architecture/harness-antigravity.md). No terminal session, no `-p`, no
  * stream-json: the unmodified `agy` is wrapped through its own ACP server
  * (docs/specs/antigravity-acp-compliance.md, amendments).
  *

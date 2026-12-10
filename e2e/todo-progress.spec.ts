@@ -5,7 +5,7 @@ import { gotoApp } from "./helpers";
 
 /**
  * Mirrors `FAKE_CLAUDE_TODOS_PROMPT_MARKER` in `src/bun/agents.ts` (kept as a
- * literal, not an import: `src/bun/*.ts` pulls in `bun:sqlite`/tmux-driver
+ * literal, not an import: `src/bun/*.ts` pulls in `bun:sqlite`-dependent
  * modules that Node's ESM loader — which is what runs Playwright's own test
  * process, as opposed to the `bun` runtime the headless backend under test
  * runs on — can't resolve; `bun:`-scheme specifiers 404 the whole test file

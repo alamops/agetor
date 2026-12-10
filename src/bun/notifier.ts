@@ -34,8 +34,7 @@ import {
 } from "../shared/os-notification.ts";
 
 /**
- * The helper's executable path inside the packaged .app, mirroring
- * tmux-resolution.ts's bundled-path shape: binaries are copied under
+ * The helper's executable path inside the packaged .app: binaries are copied under
  * `Contents/Resources/app/bin` at build time (electrobun.config.ts build.copy
  * maps `vendor/notifier` there, giving `bin/AgetorNotifier.app`).
  */
@@ -63,7 +62,7 @@ function devNotifierExe(): string {
 /**
  * Single source of truth for the notifier helper path. Precedence:
  *   1. AGETOR_NOTIFIER_BIN env override (tests + power users) — returned
- *      as-is, matching AGETOR_TMUX_BIN's contract.
+ *      as-is.
  *   2. The helper bundled inside the packaged app.
  *   3. The locally-built helper under vendor/ (dev runs from source).
  *   4. The installed Agetor.app's helper (`resolveInstalledAppNotifier`), only

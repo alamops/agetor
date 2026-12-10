@@ -13,14 +13,13 @@ import type { RemoteDevicesResult, RemoteLogResult } from "../shared/remote-type
 import { REMOTE_ACCESS_PREF_KEY, type RemoteAccessStatus } from "../shared/types.ts";
 import { rmTestDataDir } from "./test-data-dir.ts";
 
-const ENV_KEYS = ["AGETOR_DATA_DIR", "AGETOR_API_PORT", "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_BIN", "AGETOR_TMUX_BIN"] as const;
+const ENV_KEYS = ["AGETOR_DATA_DIR", "AGETOR_API_PORT", "AGETOR_CLAUDE_BIN", "AGETOR_CODEX_BIN"] as const;
 const savedEnv: Record<string, string | undefined> = {};
 for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-remote-access-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 const BASE = "http://127.0.0.1:4851";
 
 let server: { stop: () => void };

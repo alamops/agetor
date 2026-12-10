@@ -14,9 +14,9 @@ import {
 } from "./opencode-map-helpers.ts";
 
 /**
- * The mapper of one `opencode run --format json` line (OpenCode 1.x, and the fake driver), with no driver, tmux or
+ * The mapper of one `opencode run --format json` line (OpenCode 1.x, and the fake driver), with no driver or
  * database in it (docs/architecture/harness-opencode.md, docs/plans/agent-host-claude-sdk.md T70). It moved here from
- * `opencode-tmux.ts`; the callers are the one-shot runner (`opencode-run.ts`), the fake driver (`agents.ts`) and the
+ * the old driver module; the callers are the one-shot runner (`opencode-run.ts`), the fake driver (`agents.ts`) and the
  * old-task follower (`legacy-tmux/logs.ts`). The helpers it builds on live in `opencode-map-helpers.ts`.
  */
 

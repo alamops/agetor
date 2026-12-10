@@ -22,7 +22,7 @@ function recorder() {
 
 /** Fresh synthetic session, same shape as claude-tailer-death.test.ts's
  *  `freshSession` — `installSession` builds a full `SessionState` via
- *  `makeSessionState` with no live tmux/timers, so `signalSubagentApiError`
+ *  `makeSessionState` with no live process/timers, so `signalSubagentApiError`
  *  can be driven directly against it. */
 function freshSession() {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-subagent-apierror-"));
@@ -51,7 +51,6 @@ test(
     // Stage everything an in-flight turn could plausibly be carrying so the
     // settle path's clearing behavior is actually exercised, not vacuously
     // true because these fields were already null/false.
-    state.pendingSlashToken = "/some-command";
     state.pendingEndTurn = { messageId: "m1", uuid: "u1", emitBanner: true, stagedAt: Date.now() };
     state.holdUntilIdle = true;
     const watchdogTimer = setTimeout(() => {}, 60_000);
@@ -90,7 +89,6 @@ test(
       // Staged-turn / follow-up latches all cleared so nothing stale can
       // mis-resolve a later, unrelated turn.
       expect(state.pendingEndTurn).toBeNull();
-      expect(state.pendingSlashToken).toBeNull();
       expect(state.holdUntilIdle).toBe(false);
 
       // The continuation watchdog (if armed) is cancelled — nothing will end
@@ -262,7 +260,7 @@ test(
 
 test(
   "signalSubagentApiError: no session teardown — unlike signalSessionDeath, the JSONL "
-  + "watcher/timers and subagent watcher are left completely alone (tmux session is alive; "
+  + "watcher/timers and subagent watcher are left completely alone (the session is alive; "
   + "only the turn aborted)",
   async () => {
     const { taskId, state } = freshSession();

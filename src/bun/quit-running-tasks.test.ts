@@ -16,7 +16,6 @@ const ENV_OVERRIDES: Record<string, string> = {
   AGETOR_DATA_DIR: dataDir,
   AGETOR_CLAUDE_DRIVER: "fake",
   AGETOR_CLAUDE_BIN: "/bin/echo",
-  AGETOR_TMUX_BIN: "/bin/echo",
   AGETOR_CLAUDE_ARGS: "",
   // Holds the task's start claim (`startingTaskIds`) for the whole test.
   AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS: "3000",

@@ -688,19 +688,18 @@ async function provisionBackend(
     AGETOR_HEADLESS_NOTIFICATIONS: "0",
     // Same fake-driver combo orchestrator.test.ts uses: with
     // AGETOR_CLAUDE_DRIVER=fake, spawnAgent's claude-code branch
-    // returns an in-process fake agent instead of shelling out to
-    // tmux. checkHarness (the start-task pre-flight) is a separate
+    // returns an in-process fake agent instead of starting the SDK
+    // host. checkHarness (the start-task pre-flight) is a separate
     // code path that doesn't know about the driver override — it
-    // still resolves a claude-shaped binary AND a tmux binary
-    // regardless — so AGETOR_CLAUDE_BIN/AGETOR_TMUX_BIN point both at
-    // `/bin/echo` (always present) purely to satisfy that probe;
+    // still resolves a claude-shaped binary regardless — so
+    // AGETOR_CLAUDE_BIN points at `/bin/echo` (always present)
+    // purely to satisfy that probe;
     // AGETOR_CLAUDE_ARGS is cleared so buildCommand's argv (recorded
     // by the fake but never executed) isn't polluted by an inherited
     // shell override. Required by quote.spec.ts; inert for the other
     // specs, which never start a run.
     AGETOR_CLAUDE_DRIVER: "fake",
     AGETOR_CLAUDE_BIN: extraEnv.AGETOR_E2E_CLAUDE_STUB === "1" ? claudeStubBinPath : "/bin/echo",
-    AGETOR_TMUX_BIN: "/bin/echo",
     AGETOR_CLAUDE_ARGS: "",
     // fx routes through the in-process fake driver (spawnAgent's fx
     // branch) exactly like claude-code above, and e2e/fx-interactions

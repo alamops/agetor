@@ -1,6 +1,6 @@
 // The mapper of `opencode run --format json` lines (opencode-run-events.ts), ported from the old tmux driver's test
 // file (docs/plans/agent-host-claude-sdk.md T70): the captured v1 and v2 fixtures, the line processor, line ids on
-// replay. Pure functions: no tmux, no host, no database.
+// replay. Pure functions: no host, no database.
 import { test, expect, describe } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";

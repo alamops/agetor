@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -11,10 +11,9 @@ import path from "node:path";
 // Top-level: db.ts captures AGETOR_DATA_DIR at first import — mirrors
 // orchestrator.test.ts's own top-of-file setup.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-at-refs-test-"));
-// Drive claude through the in-process fake instead of tmux + the real CLI.
+// Drive claude through the in-process fake instead of the real CLI.
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo"; // tmux probe in agent-status passes
 process.env.AGETOR_CLAUDE_ARGS = "";
 // Drive gemini through its own in-process fake (see orchestrator-gemini.test.ts).
 process.env.AGETOR_GEMINI_DRIVER = "fake";
@@ -166,11 +165,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sendInput (claude follow-up) expands @tokens a
   const started = await startTask(taskId);
   if ("error" in started) throw new Error(started.error);
   await settle(600); // let the first turn resolve — the fake driver never registers
-  // real tmux session state (see agents.ts's AGETOR_CLAUDE_DRIVER=fake branch),
+  // a live claude session (see agents.ts's AGETOR_CLAUDE_DRIVER=fake branch),
   // so the follow-up below always takes sendClaudeTurn's "no live session"
   // (spawnResumedSession) path rather than the fold-while-busy paste path —
   // that path is exercised by orchestrator.test.ts's own fold-while-busy test
-  // via claude-tmux.ts's `__forTest.installSession` seam, not reachable here.
+  // via claude-tailer-test-util.ts's `installSession` seam, not reachable here.
 
   const updated = tasks.get(taskId);
   expect(updated?.worktreePath).toBeTruthy();

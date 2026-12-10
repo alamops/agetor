@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -14,10 +14,9 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 // ./db.ts or ./orchestrator.ts (same convention as orchestrator-claude-plan.test.ts).
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-sent-files-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-// Drive claude through the in-process fake (no tmux, no real CLI).
+// Drive claude through the in-process fake (no real CLI).
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo"; // tmux probe in agent-status passes
 process.env.AGETOR_CLAUDE_ARGS = "";
 // Unique port, distinct from every other *.test.ts file's AGETOR_API_PORT —
 // no test here makes an HTTP call, but starting the API server mirrors the
@@ -98,7 +97,7 @@ function toolResult(
   isError = false,
   attachments?: FakeAttachment[],
 ): string {
-  // Mirrors claude-tmux.ts's exact emission: `attachments` is present only
+  // Mirrors claude-session-tailer.ts's exact emission: `attachments` is present only
   // when non-empty — `JSON.stringify` drops the `undefined` key entirely, so
   // an unrelated tool's tool_result (no attachments field at all) round-trips
   // byte-identically through this helper too.
@@ -227,7 +226,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("attachments are the authoritative delivered se
 
 // --- Fix 1: a declined/interrupted (non-error) result is not delivered ------
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("a non-error 'Declined' SendUserFile result (claude-tmux.ts's interrupt rewrite) persists nothing and fires no files-sent event", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a non-error 'Declined' SendUserFile result (the transcript's interrupt rewrite) persists nothing and fires no files-sent event", async () => {
   const { id } = await newClaudeTask();
   const runId = await startAndGetRunId(id);
   const { events, stop } = collectFilesSentEvents();
@@ -244,7 +243,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a non-error 'Declined' SendUserFile result (cl
     id,
     "claude-code",
     "tool_result",
-    // isError: false — claude-tmux.ts rewrites an interrupted/declined
+    // isError: false — claude-session-tailer.ts rewrites an interrupted/declined
     // SendUserFile tool_result to a non-error result with exactly this text.
     toolResult("toolu_s1", "Declined — Claude is waiting for your direction.", false),
   );

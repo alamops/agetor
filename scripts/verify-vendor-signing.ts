@@ -7,8 +7,8 @@
 // Contents/Frameworks/*, every Mach-O under Contents/MacOS/, *.node under
 // Contents/Resources/app/bun/, the launcher and then the outer bundle —
 // deliberately without --deep. It never touches Contents/Resources/app/bin/,
-// so whatever signature scripts/fetch-tmux.ts, scripts/build-notifier.ts and
-// scripts/build-disclaim.ts apply is the signature that ships. When
+// so whatever signature scripts/build-notifier.ts, scripts/build-disclaim.ts and
+// the other vendor scripts apply is the signature that ships. When
 // build-disclaim.ts ad-hoc signed, notarization failed on three errors against
 // that one path — after a full build and an upload to Apple.
 //
@@ -29,7 +29,6 @@ const VENDOR_DIR = path.join(REPO_ROOT, "vendor");
 
 // Which script owns each vendor subtree, so a failure names the fix site.
 const OWNERS: Record<string, string> = {
-  tmux: "scripts/fetch-tmux.ts",
   notifier: "scripts/build-notifier.ts",
   disclaim: "scripts/build-disclaim.ts",
   // Shipped in Contents/MacOS (electrobun re-signs it there), but a Developer
@@ -219,8 +218,7 @@ export async function verifyVendorSigning(
 
 if (import.meta.main) {
   if (process.platform !== "darwin") {
-    // Notarization/signing is a macOS release concern. Windows checks its
-    // vendored psmux zip hash in scripts/fetch-tmux.ts at download time.
+    // Notarization/signing is a macOS release concern; Windows vendors no binary.
     console.log("[verify-vendor] non-darwin host — macOS signature checks skipped");
     process.exit(0);
   }

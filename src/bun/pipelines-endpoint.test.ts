@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -11,7 +11,7 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 // and a unique AGETOR_API_PORT are set at module scope BEFORE `./db.ts`/
 // `./server.ts` are dynamically imported in `beforeAll`, every request
 // carries the bearer API_TOKEN, and the claude harness is driven through the
-// in-process fake driver (no tmux, no real CLI) so the step-guard tests can
+// in-process fake driver (no real CLI) so the step-guard tests can
 // actually start a pipeline run.
 import { test, expect, beforeAll, afterAll, beforeEach } from "bun:test";
 import { mkdtempSync } from "node:fs";
@@ -24,11 +24,10 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-pipelines-endpoint-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
-// Drive claude through the in-process fake (no tmux, no real CLI) — needed
+// Drive claude through the in-process fake (no real CLI) — needed
 // for the step-guard tests, which actually start a pipeline run.
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo"; // tmux probe in agent-status passes
 process.env.AGETOR_CLAUDE_ARGS = "";
 // Unique port, distinct from every other *.test.ts file's AGETOR_API_PORT
 // (checked via `grep -rhn "AGETOR_API_PORT = " src/bun/*.test.ts`); 4601 was

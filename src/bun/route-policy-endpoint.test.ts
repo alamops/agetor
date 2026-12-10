@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -677,7 +677,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP || asRoot)("path gate: POST /tasks refuses a loc
   }
 });
 
-// The tmux routes are gone (agent-host plan T72): the three paths answer 404 to every token, and a stored `tmux_source`
+// The tmux routes were removed (agent-host plan T72): the paths answer 404 to every token, and a stored `tmux_source`
 // is an ordinary preference key nothing reads, so the CLI token may write it like any other and no core state follows.
 test.skipIf(AGETOR_WINDOWS_SKIP)("the removed tmux routes answer 404, and tmux_source is an inert ordinary preference", async () => {
   for (const [method, path] of [

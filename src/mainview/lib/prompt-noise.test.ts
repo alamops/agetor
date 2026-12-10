@@ -81,8 +81,8 @@ describe("PROMPT_NOISE_RE — sanity on the exported list itself", () => {
 });
 
 describe("cleanPromptPane — end-to-end on a realistic pane capture", () => {
-  // Mirrors the shape of a real scraped pane tail (see claude-tmux.ts,
-  // `lines.slice(-12)`): a boxed modal, its keyboard-shortcut footer, and
+  // Mirrors the shape of a real scraped pane tail (the legacy
+  // `lines.slice(-12)` pane read, see prompt-noise.ts): a boxed modal, its keyboard-shortcut footer, and
   // the "is working" spinner line that sits right below it in the viewport.
   const paneLines = [
     "╭─ Plan ready ────────────────────────╮",
@@ -120,7 +120,7 @@ describe("cleanPromptPane — end-to-end on a realistic pane capture", () => {
 });
 
 describe("cleanPromptPane — repaint duplicates and edge trimming", () => {
-  test("collapses an immediately-repeated line (tmux repaint) but not distant repeats", () => {
+  test("collapses an immediately-repeated line (legacy tmux repaint) but not distant repeats", () => {
     const pane = [
       "│ Would you like to proceed?           │",
       "│ Would you like to proceed?           │",

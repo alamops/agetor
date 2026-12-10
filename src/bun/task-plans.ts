@@ -196,7 +196,7 @@ export function approvePlan(
  * a fresh `ExitPlanMode` supersedes whatever was pending before it.
  *
  * Claude plans are read-only records once created: approval stays a live
- * tmux-keystroke flow (see `resolveClaudePlan`), not a route — so unlike
+ * flow in the Claude session (see `resolveClaudePlan`), not a route — so unlike
  * cursor's `approvePlan`, nothing here ever sets `filePath`.
  */
 export function upsertClaudePlanFromExitPlanMode(

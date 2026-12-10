@@ -1,5 +1,5 @@
 // Cursor's `--output-format stream-json` mapper (cursor-events.ts), ported from the old tmux driver's test file
-// (docs/plans/agent-host-claude-sdk.md T70). Pure functions: no tmux, no host, no database. The fake Cursor
+// (docs/plans/agent-host-claude-sdk.md T70). Pure functions: no host, no database. The fake Cursor
 // driver (`AGETOR_CURSOR_DRIVER=fake`) and the ACP driver's replay use this mapper.
 import { test, expect } from "bun:test";
 import { FX_USAGE_STATUS_PREFIX, type RunEventStream } from "../shared/types.ts";

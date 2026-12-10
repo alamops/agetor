@@ -96,8 +96,7 @@ import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { abbreviateHome, cn } from "@/lib/utils";
-import { tmuxChoiceLabel, tmuxPromptAnswerKind } from "@/lib/tmux-prompt";
-import { TmuxPromptAnswerControls } from "@/components/kanban/TmuxPromptAnswerControls";
+import { tmuxChoiceLabel } from "@/lib/tmux-prompt";
 import { SubagentStopButton } from "@/components/kanban/SubagentStopButton";
 import { TrustCard } from "@/components/kanban/TrustCard";
 import { RunNotes } from "@/components/kanban/RunNotes";
@@ -1272,8 +1271,8 @@ function RunPanelBody({
     // window is occluded / minimized / on another Space. If the user
     // backgrounds agetor mid-turn, the scheduled rAF never fires, buffered
     // events pile up, and the stream looks frozen until the window is
-    // re-activated (which is why "open the tmux session" — i.e. clicking back
-    // into agetor — appeared to "refresh" it). So the buffer races the rAF
+    // re-activated (which is why clicking back into agetor appeared to
+    // "refresh" it). So the buffer races the rAF
     // against a setTimeout fallback (for when the webview isn't painting), and
     // we also drain on visibility/focus the instant the window returns. The
     // arm/flush bookkeeping (and the re-arm-after-flush invariant that fixes
@@ -2072,7 +2071,7 @@ function RunPanelBody({
   }, [latestRun?.id, latestRun?.status, latestRun?.claudeSessionId, rebuildEpoch]);
 
   /** All run ids that share `rebuilt.sessionId`. A single claude session
-   *  spans every turn within one tmux session, and each turn is its own
+   *  spans every turn within one agent host session, and each turn is its own
    *  run row, so the rebuild's events stand in for events from any run
    *  with that sessionId — not just the latest one. */
   const rebuiltRunIds = useMemo(() => {
@@ -2482,9 +2481,9 @@ function RunPanelBody({
   //   • `canControl` — Stop button is only meaningful when there's an in-flight
   //     turn (column running/blocked). Stopping a finished run is a no-op.
   //   • `canSend`   — once the task has ever been run, the user can keep
-  //     talking to it. When the tmux session is dead (orphan-reconciled, app
+  //     talking to it. When the session is dead (orphan-reconciled, app
   //     restarted, run cancelled, …), the backend's `spawnResumedSession`
-  //     spins up a fresh tmux + `claude --resume <claudeSessionId>` so the
+  //     starts a fresh agent host that resumes `<claudeSessionId>` so the
   //     conversation continues from the same JSONL transcript. `task.runId`
   //     is null in that orphan-reconciled state, so we fall back to the most
   //     recent run id to identify which task → which claude session to
@@ -2514,9 +2513,8 @@ function RunPanelBody({
   const resumableRunId = liveRunId
     ?? (kind === "claude-code" && runs.length > 0 ? runs[0]!.id : null);
   // Send is enabled whenever the task has ever been run. While a turn is
-  // in flight, the backend pastes the new prompt into the live tmux session —
-  // claude queues it in its TUI input buffer and replays it as part of the
-  // current response. The message folds into the active run (recorded in the
+  // in flight, the backend hands the new prompt to the live agent host, which
+  // queues it behind the running turn. The message folds into the active run (recorded in the
   // conversation stream, no new run row), so the task stays a single in-flight
   // run rather than stacking queued rows that could strand "running".
   // An imported session (Claude Code or OpenCode, `importedSessionOf`) can't
@@ -2528,7 +2526,7 @@ function RunPanelBody({
   // the agent is blocked on it — a typed message would go astray instead of
   // reaching the agent (and the run would hang "working"). This gate is
   // kind-agnostic over the `interactions` array: for claude, a typed message
-  // would paste into the live tmux modal instead of reaching claude; for fx,
+  // would be lost behind the open modal instead of reaching claude; for fx,
   // the turn is parked awaiting the ACP permission reply, so a follow-up
   // would only sit in `fxTurnQueue` behind an unanswered card. Either way the
   // gate keeps the UX consistent across kinds: answer via the card above, or
@@ -3443,9 +3441,9 @@ function RunPanelBody({
     const line = input.trim();
     if (!line && !sendRefs.length) return;
     if (!resumableRunId) return;
-    // Never deliver while a native modal is up: claude is blocked on it inside
-    // the tmux REPL, so the keystrokes would paste into the modal instead of
-    // reaching the agent (and the run would hang "working"). The Send button is
+    // Never deliver while a native modal is up: claude is blocked on it, so
+    // the message would not reach the agent until the modal is answered (and
+    // the run would hang "working"). The Send button is
     // already disabled here, but the textarea now stays typable while a prompt
     // is pending — so you can stash a draft — which means Enter can reach this
     // function. Guard it at the source rather than relying on the field.
@@ -4036,7 +4034,7 @@ function RunPanelBody({
     // `resolveConflictsSent` in the guard turns the 5s "Sent to agent"
     // confirmation window into a lockout, not just a label — otherwise the
     // button re-enables the instant `resolvingConflicts` resets in `finally`
-    // and a second click pastes a duplicate merge prompt into the live tmux
+    // and a second click sends a duplicate merge prompt to the live
     // session (`sendRunInput` is deliberately retry:false).
     if (!resumableRunId || modalPending || sending || backlogBusy || resolvingConflicts || resolveConflictsSent) return;
     // Belt-and-braces against the stale-`prStatus` case: even though the
@@ -4763,8 +4761,8 @@ function RunPanelBody({
 
       {/* Task details. Editable inline when the task is idle — agent / mode /
           model / effort each PATCH the task on change, and if a live claude
-          tmux session exists the backend mirrors the change via slash commands
-          so the conversation context survives the edit. */}
+          session exists the backend applies the change to it so the
+          conversation context survives the edit. */}
       <TaskDetails
         task={task}
         agents={agents}
@@ -5043,7 +5041,7 @@ function RunPanelBody({
       )}
 
       {/* Bottom-fixed input. Enabled the moment the task has had at least one
-          run — the backend reattaches to the live tmux session if there is one,
+          run — the backend reattaches to the live session if there is one,
           or spawns a fresh one seeded with the previous turn's last response
           when the original session is gone. The button is given the same fixed
           height as the textarea so they baseline together. The whole dock is
@@ -5290,7 +5288,7 @@ function RunPanelBody({
             toolbarEnd={
               // Distinguish "live session exists" from "needs resume" — not
               // "turn in flight". `liveRunId` (task.runId) stays set while the
-              // tmux session is alive (including between turns) and is only
+              // session is alive (including between turns) and is only
               // null once the session is gone (orphan-reconciled), which is the
               // resume path. Keying off `canControl` here would mislabel the
               // common "session alive, no turn in flight" state as a resume.
@@ -5340,7 +5338,7 @@ function RunPanelBody({
             // when we can't send: that's the point of "Save for later".
             // Sending is gated separately — the Send button below plus the
             // `canSend` / `modalPending` guards inside `send()` — so a
-            // keystroke can never leak into a live tmux modal. Note: the
+            // message can never be delivered behind a live modal. Note: the
             // composer internally also disables its Extensions picker on
             // `!workdir.trim()`, a condition this dock's old inline JSX
             // never checked (`task.workdir` is required at task-create
@@ -6488,7 +6486,7 @@ const RunEventList = memo(function RunEventList({
   // (mirrors what `resolveClaudePlan` server-side is about to resolve),
   // falling back to scanning `normalised` for the latest `ExitPlanMode`
   // tool_use when no matching plan record has landed yet (a brief race: the
-  // tmux scraper can catch the modal before the orchestrator's chunk handler
+  // card can arrive before the orchestrator's chunk handler
   // has processed the `tool_use` chunk that creates the plan row).
   const latestPlanMarkdown = useMemo(() => {
     for (let i = plans.length - 1; i >= 0; i--) {
@@ -7264,8 +7262,8 @@ const UserMessageBlock = memo(function UserMessageBlock({ text, taskId, pathRoot
   const handoffCards = useHandoffView().enabled;
 
   // Normalize once, up front, and feed every branch below from this single
-  // string instead of the raw wire `text`: CR→LF (tmux's paste-buffer
-  // artifact — see event-dedup.ts) then `normalizeDeliveredUserText`
+  // string instead of the raw wire `text`: CR→LF (a paste-buffer
+  // artifact of older events — see event-dedup.ts) then `normalizeDeliveredUserText`
   // (shared/user-message.ts) — which strips agetor's former typed lead-in
   // line (retired; only historical events carry it)
   // and unwraps claude CLI's `<pasted_content id="…">…</pasted_content
@@ -9533,8 +9531,8 @@ export function askAnswerReview(
 }
 
 /**
- * Card for claude's built-in AskUserQuestion (scraper-sourced from the tmux
- * pane), and for the Cursor, OpenCode and Antigravity asks (`req.source`).
+ * Card for claude's built-in AskUserQuestion (raised by the Claude agent
+ * host), and for the Cursor, OpenCode and Antigravity asks (`req.source`).
  * One claude tool call can carry multiple sub-questions; we render each with
  * its own radio/checkbox group + a text box that takes a note next to a pick,
  * or your own answer when nothing is picked. A single Send button at the
@@ -9852,15 +9850,13 @@ export function AskQuestionsCard({
 }
 
 /**
- * Card for a REPL modal the tmux pane scraper caught — typically a
- * plan-mode safety dialog, `/login`, model picker, or any prompt the
- * PreToolUse hook system never sees. Clicking a choice ships the
- * literal key (e.g. `"1"`) back to the server, which `tmux send-keys`-es
- * it into the pane so claude reads it as the user's keypress.
+ * Card for a prompt the Claude agent host raised — a permission, plan,
+ * MCP link or sign-in request. Clicking a choice ships its key
+ * (e.g. `"1"`) back to the server, which answers the host's pending request.
  *
  * The card's appearance is intentionally pane-like (monospace, dark
- * background) so the user recognises that they're looking at what's
- * actually on the tmux screen, not an agetor-synthesised question.
+ * background) so it reads as claude's own prompt rather than an
+ * agetor-synthesised question.
  */
 // claude's TUI keyboard-shortcut footers and working-spinner status line —
 // meaningless when answering through agetor's buttons, and they bury the
@@ -9917,23 +9913,10 @@ function TmuxPromptCard({
   // `PlanCard` summary button now (see `RunEventList`'s `blocks` memo),
   // not an inline expanded body, so this card is the only place the full
   // text is shown at decision time.
-  // `hideKeys` is set only for an UNNUMBERED menu (the Chrome startup prompt,
-  // the workspace-trust dialog). A genuine ExitPlanMode approval is a
-  // NUMBERED prompt, so it can never carry the flag — while an unnumbered
-  // card's wider preview could quote "written up a plan" / "Would you like to
-  // proceed" from scrollback above the dialog. Without this guard that quote
-  // would swap the card to the plan layout, whose button filter keeps only
-  // `Yes …` rows and would drop the Chrome prompt's "No, keep browser tools
-  // off" choice.
-  // Enter-only screens and the OAuth code prompt are not menus: they have
-  // their own card (T11, docs/plans/claude-enter-to-confirm-prompts.md).
-  if (tmuxPromptAnswerKind(req) !== "choice") {
-    return <TmuxPromptAnswerControls req={req} onResolved={onResolved} />;
-  }
   // The folder-trust card of a Claude run (§7.3): every repository it waits on, with "Trust" and "Don't trust".
   const trustView = trustCardView(req);
   if (trustView) return <TrustCard req={req} view={trustView} onResolved={onResolved} />;
-  const isPlan = !req.hideKeys && CLAUDE_PLAN_PROMPT_RE.test(req.paneText);
+  const isPlan = CLAUDE_PLAN_PROMPT_RE.test(req.paneText);
   if (isPlan) {
     const planLabel = (label: string): string => {
       const l = label.toLowerCase();
@@ -10010,11 +9993,6 @@ function TmuxPromptCard({
       <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md border border-border/40 bg-muted/40 p-2 font-mono text-[11px] leading-snug">
         {cleanPromptPane(req.paneText)}
       </pre>
-      {req.held === true && (
-        <p className="mt-2 text-[11px] text-warning" data-testid="tmux-prompt-held-hint">
-          Claude didn’t take the first keypress — choose again.
-        </p>
-      )}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         {req.choices.map((c) => {
           // Visual hint only: dim out the "negative" choice so it doesn't
@@ -10031,7 +10009,7 @@ function TmuxPromptCard({
               variant={isNegative ? "outline" : "secondary"}
               disabled={submitting !== null}
             >
-              {submitting === c.key ? "Sending…" : tmuxChoiceLabel(c, req.hideKeys)}
+              {submitting === c.key ? "Sending…" : tmuxChoiceLabel(c)}
             </Button>
           );
         })}
@@ -10046,7 +10024,7 @@ function TmuxPromptCard({
 /**
  * Card for fx's ACP `session/request_permission` — the ACP-native analog
  * of `TmuxPromptCard` above, but a real in-process RPC awaiter rather than
- * a scraped tmux pane: resolving the interaction (via `answerFxPermission`)
+ * a scraped screen: resolving the interaction (via `answerFxPermission`)
  * directly unblocks fx's turn, so there's no keystroke leg and no
  * "already resolved" scraper race to guard against beyond the ordinary
  * network-failure retry.

@@ -5,7 +5,7 @@
  */
 import type { PipelineHumanStep } from "./types.ts";
 
-/** A pending interaction (ask, tmux or fx/OpenCode permission card) plus the board card it belongs to. */
+/** A pending interaction (ask, terminal prompt or fx/OpenCode permission card) plus the board card it belongs to. */
 export type InboxCard<Card extends { taskId: string }> = Card & {
   /** The task shown on the board: the step's pipeline parent for a hidden step, else the card's own task. */
   parentTaskId: string;

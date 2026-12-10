@@ -5,7 +5,7 @@ import { IS_WINDOWS } from "./platform.ts";
 
 /**
  * The environment a Claude launch runs with, and where that launch reads: the pure helpers `spawnClaudeOnHost`
- * (`agents.ts`) hands the agent host. They were `claude-tmux.ts`'s; the rules did not change.
+ * (`agents.ts`) hands the agent host. They moved here from the earlier Claude driver; the rules did not change.
  */
 
 /**

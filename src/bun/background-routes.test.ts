@@ -28,7 +28,6 @@ const ENV_KEYS = [
   "AGETOR_FAKE_REMOTE_ACCESS",
   "AGETOR_CLAUDE_BIN",
   "AGETOR_CODEX_BIN",
-  "AGETOR_TMUX_BIN",
 ] as const;
 const savedEnv: Record<string, string | undefined> = {};
 for (const k of ENV_KEYS) savedEnv[k] = process.env[k];
@@ -38,7 +37,6 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 // Keep every harness probe cheap and local: no real CLI is ever spawned.
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 const HEADLESS = "http://127.0.0.1:4483";
 const NATIVE = "http://127.0.0.1:4484";
 

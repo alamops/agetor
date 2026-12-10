@@ -34,9 +34,9 @@ process.env.AGETOR_ANTIGRAVITY_BIN ??= "/nonexistent/agetor-test-agy";
  * On macOS `os.tmpdir()` resolves into `/private/var/folders/…`, and the OS
  * charges ~0.8 s for *executing* a script written there (the identical
  * script under `/tmp` starts in ~0.02 s — measured). Plenty of fixtures plant
- * `#!${process.execPath}` fake CLI binaries (`tmux`, harness CLIs, the
+ * `#!${process.execPath}` fake CLI binaries (harness CLIs, the
  * disclaim helper), spawning one per invocation; a test that makes a handful
- * of fake-`tmux` calls therefore blows its 5 s budget on that launch cost
+ * of fake-CLI calls therefore blows its 5 s budget on that launch cost
  * alone, and background chains leaked by a timed-out test can then hang the
  * whole file. Redirecting the test process's `TMPDIR` removes the tax for
  * this process's own `os.tmpdir()` (where the fixtures are written). A child
@@ -58,18 +58,6 @@ process.env.AGETOR_ANTIGRAVITY_BIN ??= "/nonexistent/agetor-test-agy";
  * would hide every fixture session under the root.
  * `AGETOR_TEST_RETAIN_TMPDIR=1` keeps this run's root for inspection.
  */
-const CLOSE_TMUX_CONTROL_HOOK = Symbol.for("agetor.closeTmuxControlClient");
-
-async function closeActiveTmuxControlClient(): Promise<void> {
-  const close = (globalThis as Record<symbol, (() => Promise<void>) | undefined>)[CLOSE_TMUX_CONTROL_HOOK];
-  if (!close) return;
-  try {
-    await close();
-  } catch {
-    /* best-effort test teardown */
-  }
-}
-
 if (process.env.AGETOR_TEST_KEEP_TMPDIR !== "1") {
   let base = tmpdir();
   if (
@@ -88,16 +76,10 @@ if (process.env.AGETOR_TEST_KEEP_TMPDIR !== "1") {
   if (process.env.AGETOR_TEST_RETAIN_TMPDIR !== "1") {
     // `bun test` fires neither `exit` nor `beforeExit` (Bun 1.3.10); an
     // `afterAll` registered in a preload runs once, after every file, even
-    // when tests fail. Close any live tmux control client first so `_agetor-ctl`
-    // doesn't leave an orphan tmux server behind when the run ends.
-    afterAll(async () => {
-      await closeActiveTmuxControlClient();
+    // when tests fail.
+    afterAll(() => {
       removeRunTmpdir(runRoot);
     });
     process.on("exit", () => removeRunTmpdir(runRoot));
-  } else {
-    afterAll(closeActiveTmuxControlClient);
   }
-} else {
-  afterAll(closeActiveTmuxControlClient);
 }

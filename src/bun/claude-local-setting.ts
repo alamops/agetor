@@ -7,10 +7,10 @@ import type { LocalSettingInfo } from "./agent-types.ts";
 /**
  * Pure parsing helpers for claude's own `/model` / `/effort` local-command
  * outcomes (see `docs/plans/model-effort-local-command-turns.md` §10). No
- * db/tmux runtime imports on purpose — this module is unit-testable in
+ * db or driver runtime imports on purpose — this module is unit-testable in
  * isolation and shared by the orchestrator's `applyClaudeLocalSetting`. The
  * `LocalSettingInfo` import above is `import type`-only: it's erased at
- * compile time, so it doesn't pull the tmux driver (or anything it imports)
+ * compile time, so it doesn't pull the driver (or anything it imports)
  * into this module's runtime graph — just its shape.
  */
 

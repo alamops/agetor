@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -15,7 +15,7 @@ import { CONTINUATION_STATUS_TEXT, type ContinuationTrigger } from "../shared/ty
 /*
  * Covers `startContinuationRun` (src/bun/orchestrator.ts, ~line 1365) — the
  * factory the orchestrator installs via `setContinuationRunFactory` at
- * module init (claude-tmux.ts wiring, see docs/plans/
+ * module init (claude-session-tailer.ts wiring, see docs/plans/
  * fix-stream-list-stalls-with-bg-agents.md sections 4/T4a and 5/TT5).
  *
  * `startContinuationRun` is NOT exported. The only way to reach it from a
@@ -34,18 +34,16 @@ import { CONTINUATION_STATUS_TEXT, type ContinuationTrigger } from "../shared/ty
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-test-"));
 
 // Every OTHER override is scoped to this file and restored afterwards — see
-// subagent-hold.test.ts's comment on why AGETOR_CLAUDE_DRIVER=fake /
-// AGETOR_TMUX_BIN=/bin/echo must not leak into files (like reconcile.test.ts)
-// that deliberately exercise the real driver.
+// subagent-hold.test.ts's comment on why AGETOR_CLAUDE_DRIVER=fake
+// must not leak into files that deliberately exercise the real driver.
 const ENV_OVERRIDES: Record<string, string> = {
   AGETOR_CLAUDE_DRIVER: "fake", // not actually used to spawn here (we call the
   // factory directly), but harmless and keeps this file consistent with its
   // siblings in case a future test in here calls startTask/sendInput's spawn
   // path.
   AGETOR_CLAUDE_BIN: "/bin/echo",
-  AGETOR_TMUX_BIN: "/bin/echo", // tmux probe + every `tmux(...)` call (pasteFollowUp,
   // sessionLiveness, etc.) becomes a no-op success — required for the
-  // fold-while-busy test (#4), which drives real claude-tmux code paths.
+  // fold-while-busy test (#4), which drives real claude-session-tailer code paths.
   AGETOR_CLAUDE_ARGS: "",
   AGETOR_CODEX_DRIVER: "fake",
   AGETOR_CODEX_BIN: "/bin/echo",
@@ -206,7 +204,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("an archived task gets no continuation run (che
   tasks.update(taskId, { archivedAt: Date.now() });
 
   // The decision that needs the row is made where the row is written: the
-  // factory answers claude-tmux synchronously, then declines the write.
+  // factory answers the tailer synchronously, then declines the write.
   await openFactory(taskId);
   expect(tasks.get(taskId)?.runId).toBe(priorRunId);
   expect(tasks.get(taskId)?.column).toBe("review");
@@ -367,7 +365,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("attachDoneHandler + a running subagent: the #9
 // ── 5. Codex — is the factory actually agent-kind-guarded? ─────────────────
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("codex task → no continuation run is adopted (agent-kind guard)", async () => {
-  // In production this factory is only ever invoked from claude-tmux.ts's
+  // In production this factory is only ever invoked from claude-session-tailer.ts's
   // `dispatchLine` — no codex driver references
   // `continuationRunFactory`/`setContinuationRunFactory` at all (grepped;
   // zero hits), so a codex task's session never reaches this path today.
@@ -389,7 +387,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("codex task → no continuation run is adopted 
   });
 
   // The kind needs the row, so the guard runs where the run row is written:
-  // the factory answers claude-tmux synchronously and the write declines.
+  // the factory answers the tailer synchronously and the write declines.
   await openFactory(taskId);
 
   const { tasks, runs } = await import("./db.ts");

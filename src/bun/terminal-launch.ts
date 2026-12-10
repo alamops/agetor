@@ -1,5 +1,5 @@
-// How the two Terminal.app routes (`POST /tasks/:id/open-tmux` and
-// `POST /harnesses/:id/open-terminal`) wait on the osascript child they spawn.
+// How a Terminal.app route (`POST /harnesses/:id/open-terminal`)
+// waits on the osascript child they spawn.
 //
 // Pure of spawning: `server.ts` keeps the raw `/usr/bin/osascript` spawn (and
 // its pinned `spawn-exempt(osascript)` marker); this module only decides what

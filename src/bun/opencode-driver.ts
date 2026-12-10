@@ -444,7 +444,7 @@ const DEFAULT_LIVENESS_MS = 30_000;
 /** The hub's `ready` can stay pending for minutes while it backs off; this turn gives up sooner. */
 const DEFAULT_READY_MS = 20_000;
 /**
- * `ensureOpencodeServer` bounds each of its steps (adopt, stop, tmux, the start budget), together
+ * `ensureOpencodeServer` bounds each of its steps (adopt, stop, host, the start budget), together
  * about 30 s at worst; past this the turn stops waiting for it.
  */
 const DEFAULT_CONNECT_MS = 45_000;
@@ -2219,7 +2219,7 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
 
   /* ── start ────────────────────────────────────────────────────────────── */
 
-  /** `ensureServer` bounded by this turn's own deadline (a wedged tmux or `ps` must not hold the turn forever). */
+  /** `ensureServer` bounded by this turn's own deadline (a wedged host call or `ps` must not hold the turn forever). */
   function ensureWithDeadline(): Promise<Awaited<ReturnType<OpencodeDriverDeps["ensureServer"]>>> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(

@@ -152,7 +152,7 @@ async function readLoginShellPath(): Promise<LoginShellProbe> {
  *  shell-injection if a future caller wires `probeCommandDir` to a DB- or
  *  user-supplied value (a harness alias `bin`, say). The hardcoded list is
  *  cheaper than runtime validation and self-documents intent. */
-const PROBEABLE_COMMANDS = ["claude", "codex", "tmux"] as const;
+const PROBEABLE_COMMANDS = ["claude", "codex"] as const;
 type ProbeableCommand = (typeof PROBEABLE_COMMANDS)[number];
 
 /**
@@ -344,11 +344,10 @@ export async function rehydratePath(): Promise<string> {
   const resolved = {
     claude: Bun.which("claude", { PATH: next }) ?? "not found",
     codex: Bun.which("codex", { PATH: next }) ?? "not found",
-    tmux: Bun.which("tmux", { PATH: next }) ?? "not found",
   };
   console.log(
     `[agetor] PATH rehydrated (login-probe=${login.path ? "ok" : "miss"}): ` +
-      `claude=${resolved.claude} codex=${resolved.codex} tmux=${resolved.tmux}`,
+      `claude=${resolved.claude} codex=${resolved.codex}`,
   );
   if (aliasHint) {
     console.log(

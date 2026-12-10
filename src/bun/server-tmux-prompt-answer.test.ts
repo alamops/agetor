@@ -8,7 +8,7 @@ import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { rmTestDataDir } from "./test-data-dir.ts";
+import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
 
 /* ────────────────────────────────────────────────────────────────────────── *
  * `POST /tmux-prompts/:id/answer` through the real `Bun.serve`, with the master and the CLI token: a closed
@@ -17,7 +17,8 @@ import { rmTestDataDir } from "./test-data-dir.ts";
  * claude-sdk-driver.test.ts. `ROUTE_POLICY` is unchanged (route-policy.test.ts stays green).
  * ────────────────────────────────────────────────────────────────────────── */
 
-const testDataDir = mkdtempSync(path.join(tmpdir(), "agetor-tmux-answer-route-"));
+const restoreEnv = snapshotTestEnv(["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR", "AGETOR_API_PORT"]);
+const testDataDir = mkdtempSync(path.join(tmpdir(), "agetor-card-answer-route-"));
 process.env.HOME = path.join(testDataDir, "home");
 process.env.CLAUDE_CONFIG_DIR = path.join(testDataDir, "claude");
 process.env.CODEX_HOME = path.join(testDataDir, "codex");
@@ -31,6 +32,7 @@ const { registerTmuxPrompt, findTmuxPromptById } = await import("./interactions.
 const server = startApiServer() as unknown as { stop: () => void };
 if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server.stop();
+  restoreEnv();
   rmTestDataDir(testDataDir);
 });
 

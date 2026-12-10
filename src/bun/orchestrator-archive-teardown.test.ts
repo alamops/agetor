@@ -6,12 +6,11 @@ import path from "node:path";
 // Top-level: db.ts captures AGETOR_DATA_DIR at first import — `beforeAll`
 // would race with any sibling test file that already imported db.ts.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-test-"));
-// Drive claude through an in-process fake instead of tmux + the real CLI.
+// Drive claude through an in-process fake instead of the real CLI.
 // AGETOR_CLAUDE_BIN is also overridden so the agent-status preflight inside
 // startTask passes without claude installed.
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo"; // tmux probe in agent-status passes
 process.env.AGETOR_CLAUDE_ARGS = "";
 
 // Standalone helper: run git in a directory (mirrors orchestrator.test.ts's

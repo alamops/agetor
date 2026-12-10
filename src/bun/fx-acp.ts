@@ -45,8 +45,7 @@ import {
  * ── Architecture ──
  *
  * `fx acp` is a stateful RPC *server* over stdio: the moment its stdin pipe or
- * parent process disappears, its session is gone, and there is no tmux pane
- * to scrape. This driver talks to it over an `AcpTransport`, one process per
+ * parent process disappears, its session is gone. This driver talks to it over an `AcpTransport`, one process per
  * turn, driven live over the pipe:
  *
  *   - **A direct child** (the default until T60 wires the host): a plain
@@ -1262,7 +1261,7 @@ function emitStatus(state: FxSessionState, data: string, seq: number = state.row
 }
 
 /** Emit a chunk through the run's `line_uuid` dedup gate, mirroring the other
- *  drivers' `seenLineUuids` pattern (as the retired tmux drivers did),
+ *  drivers' `seenLineUuids` pattern (as the other drivers do),
  *  then through the session's `FxTextCoalescer`: an `assistant`/`thinking`
  *  delta is buffered rather than delivered, and any other chunk first
  *  flushes whatever text is buffered ahead of itself — so every non-text
@@ -2731,8 +2730,7 @@ async function cancelFxTurn(state: FxSessionState): Promise<void> {
   if (!state.resolved && !state.detached) {
     killProc(state);
     // The orchestrator derives cancelled-vs-failed from its own
-    // `handle.cancelled` flag (the retired tmux Cursor driver's identical comment on
-    // `killCursorState`) — the code passed here is immaterial to the
+    // `handle.cancelled` flag — the code passed here is immaterial to the
     // recorded run status.
     state.rowSeq = state.curSeq;
     settleFx(state, 1);
@@ -3530,7 +3528,7 @@ function describeHandshakeFailure(err: unknown, step: string, timeoutMs: number)
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * Public surface — mirrors the export shape of the retired tmux drivers so
+ * Public surface — mirrors the export shape of the other drivers so
  * the orchestrator/agents.ts wiring is mechanical.
  * ────────────────────────────────────────────────────────────────────────── */
 
@@ -3647,7 +3645,7 @@ export interface FxAgent extends SpawnedAgent {
 }
 
 /**
- * Drive one fx `acp` turn over a transport (no tmux — see the file header for
+ * Drive one fx `acp` turn over a transport (see the file header for
  * why): by default a direct child with piped stdio that dies with the core, or
  * an agent host that keeps it running while the core is away (`spawnFxOnHost`,
  * `reattachFxOnHost`). Returns a `SpawnedAgent` whose `done` resolves when

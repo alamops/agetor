@@ -1,5 +1,5 @@
 /* Gate tests for the in-memory turn-stall registry — the orchestrator-side
- * half of the stall watchdog (claude-tmux emits the sentinel, the chunk
+ * half of the stall watchdog (the Claude session tailer emits the sentinel, the chunk
  * handler marks here, server.ts decorates `Task.stalledSince` from here). */
 
 import { test, expect, beforeEach } from "bun:test";

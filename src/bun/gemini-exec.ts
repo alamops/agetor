@@ -1,7 +1,7 @@
 // Gemini over the agent host (docs/plans/agent-host-claude-sdk.md T52, P14; T70 removed the old tmux driver).
 // A turn is the one-shot
-// `gemini -m <model> --output-format stream-json [--session-id|--resume <uuid>] ... -p <prompt>` the tmux
-// driver runs, but a `oneshot` host owns the process instead of a tmux session, and its log, not a tailed
+// `gemini -m <model> --output-format stream-json [--session-id|--resume <uuid>] ... -p <prompt>` the earlier
+// driver ran, but a `oneshot` host owns the process instead of a terminal session, and its log, not a tailed
 // file, is the truth (`oneshot-host.ts`).
 //
 // What the old tmux driver did and this keeps:
@@ -15,7 +15,7 @@
 //     sentinel that blocks the card.
 // What differs, on purpose:
 //   - stdin: gemini reads no prompt from it, so the host closes it at once (a CLI that waits on stdin sees
-//     the end of input; the tmux pane had a terminal there);
+//     the end of input; the earlier driver's pane had a terminal there);
 //   - every chunk id is `gemini:<run id>:<record seq>:<index>` (F36: the old ids were `message:<n>`, which
 //     repeat on every turn), and a non-JSON line has one too;
 //   - the session id: the stream's `init` event carries it, so it is reported whenever it appears, replay

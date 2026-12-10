@@ -2365,8 +2365,8 @@ export async function getTaskDiffBlob(
   if (!blob.ok) {
     return { ok: false, error: "not present at base", status: 404 };
   }
-  // Stable hash (not Bun.hash — see claude-tmux.ts's note on its algorithm
-  // not being a cross-version stability contract) of the resolved sha+path,
+  // Stable hash (not Bun.hash, whose algorithm
+  // is not a cross-version stability contract) of the resolved sha+path,
   // so this etag stays valid for the lifetime of the pinned base.
   const etag = `"${createHash("sha1").update(`${sha}:${relPath}`).digest("hex")}"`;
   return { ok: true, bytes: blob.bytes, etag };

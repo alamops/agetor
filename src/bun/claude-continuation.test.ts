@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -275,7 +275,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a /effort local-command's <command-name> line 
   // which pushes no turn slot) can flip /model or /effort on an IDLE task
   // without maybeAdoptContinuation mistaking claude's own command-echo lines
   // for genuine new content and adopting a phantom run that can never settle
-  // (see this function's doc comment in claude-tmux.ts — the observed bug
+  // (see this function's doc comment in claude-session-tailer.ts — the observed bug
   // sat `running` for 6 minutes). Contrast the assistant-content adoption
   // test above, which pins the positive case this negative case guards.
   const { taskId, jsonlPath } = freshSession();
@@ -694,7 +694,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("firing a watchdog whose armed slot is no longe
 // promise via `.then()` only runs as a queued MICROTASK — and (b) itself be
 // the adoption trigger for the continuation, whose `onAdopted` hook fires
 // synchronously inside the very same `dispatchLine` call. This test pins
-// down that ordering guarantee at the claude-tmux level: `onAdopted` (and
+// down that ordering guarantee at the session-tailer level: `onAdopted` (and
 // the background-task settle handler) provably complete before the OLD
 // run's `.then()` ever gets a turn, which is exactly the property
 // `dispatchLine`'s own comment relies on ("adopting first means the

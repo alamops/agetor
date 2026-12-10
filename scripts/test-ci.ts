@@ -16,8 +16,8 @@
  *        to keep Bun startup overhead minimal while still isolating failures.
  *      - Event-loop-lag / responsiveness tests run solo after the parallel pool
  *        drains in their shard, avoiding CPU-contention flakes.
- *   4. Gives each worker slot its own `AGETOR_TMUX_SOCKET` (and `src/test-preload.ts`
- *      already isolates `TMPDIR` per PID) so concurrent workers never collide.
+ *   4. Leaves isolation to `src/test-preload.ts`, which gives every process its own `TMPDIR`, so
+ *      concurrent workers never collide.
  *   5. Enforces a hard per-unit watchdog (`--unit-timeout-ms`, default 180s) so
  *      a hung test is killed cleanly and named immediately instead of burning
  *      a 60-minute CI timeout.
@@ -70,7 +70,6 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/caller-fs.test.ts": 7,
   "src/bun/orchestrator-multi-repo-remove.test.ts": 7,
   "src/bun/db-rpc-worker.test.ts": 7,
-  "src/bun/server-tmux-prompt-answer.test.ts": 2,
   "src/bun/agent-status.test.ts": 7,
   "src/bun/worktree-multi-repo-safety.test.ts": 7,
   "src/bun/remote/relay-link.test.ts": 6,
@@ -312,17 +311,14 @@ function parseBunCounts(output: string): { pass: number; fail: number; skip: num
   return { pass, fail, skip };
 }
 
-async function runUnit(unit: WorkUnit, workerSocket: string, timeoutMs: number): Promise<UnitResult> {
+async function runUnit(unit: WorkUnit, timeoutMs: number): Promise<UnitResult> {
   const start = performance.now();
   const absFiles = unit.files.map((f) => path.resolve(REPO_ROOT, f));
   const proc = Bun.spawn([process.execPath, "test", ...absFiles], {
     cwd: REPO_ROOT,
     stdout: "pipe",
     stderr: "pipe",
-    env: {
-      ...process.env,
-      AGETOR_TMUX_SOCKET: workerSocket,
-    },
+    env: process.env,
   });
 
   let timedOut = false;
@@ -390,17 +386,6 @@ async function runUnit(unit: WorkUnit, workerSocket: string, timeoutMs: number):
   };
 }
 
-function cleanupTmuxSockets(sockets: string[]): void {
-  if (Bun.which("tmux") === null) return;
-  for (const sock of sockets) {
-    try {
-      Bun.spawnSync(["tmux", "-L", sock, "kill-server"], { stdout: "ignore", stderr: "ignore" });
-    } catch {
-      /* best effort */
-    }
-  }
-}
-
 async function main(): Promise<void> {
   const opts = parseCliArgs(process.argv.slice(2));
   const allFiles = discoverTestFiles(REPO_ROOT);
@@ -430,8 +415,6 @@ async function main(): Promise<void> {
   const totalUnits = parallel.length + exclusive.length;
   let completed = 0;
   const results: UnitResult[] = [];
-  const usedSockets = new Set<string>();
-  const runId = `${process.pid}-${opts.shardIndex}`;
 
   const record = (res: UnitResult) => {
     completed++;
@@ -446,28 +429,20 @@ async function main(): Promise<void> {
     }
   };
 
-  try {
-    let nextIdx = 0;
-    const workerCount = Math.min(opts.workers, Math.max(1, parallel.length));
-    const workerLoop = async (workerId: number) => {
-      const sock = `agetor-test-${runId}-w${workerId}`;
-      usedSockets.add(sock);
-      while (nextIdx < parallel.length) {
-        const unit = parallel[nextIdx++]!;
-        const res = await runUnit(unit, sock, opts.unitTimeoutMs);
-        record(res);
-      }
-    };
-    await Promise.all(Array.from({ length: workerCount }, (_, w) => workerLoop(w)));
-
-    const exclusiveSock = `agetor-test-${runId}-solo`;
-    if (exclusive.length > 0) usedSockets.add(exclusiveSock);
-    for (const unit of exclusive) {
-      const res = await runUnit(unit, exclusiveSock, opts.unitTimeoutMs);
+  let nextIdx = 0;
+  const workerCount = Math.min(opts.workers, Math.max(1, parallel.length));
+  const workerLoop = async () => {
+    while (nextIdx < parallel.length) {
+      const unit = parallel[nextIdx++]!;
+      const res = await runUnit(unit, opts.unitTimeoutMs);
       record(res);
     }
-  } finally {
-    cleanupTmuxSockets([...usedSockets]);
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => workerLoop()));
+
+  for (const unit of exclusive) {
+    const res = await runUnit(unit, opts.unitTimeoutMs);
+    record(res);
   }
 
   const wallS = ((performance.now() - t0) / 1000).toFixed(1);

@@ -3,7 +3,7 @@
  * Windows release build (`bun run build:win`).
  *
  * Same pipeline as the macOS `build:steps`, with the platform-neutral vendor
- * steps (fetch-tmux downloads psmux; the Swift helpers no-op off macOS) followed
+ * steps (the Swift helpers no-op off macOS) followed
  * by Vite + Electrobun. Electrobun emits a self-extracting `Agetor-Setup.exe`
  * wrapped in `Agetor-Setup.zip` under `artifacts-win/`.
  *
@@ -111,7 +111,6 @@ async function wrapWindowsInstaller(channel: string): Promise<void> {
 }
 
 for (const step of [
-  "vendor:tmux",
   "vendor:notifier",
   "vendor:keyhelper",
   "vendor:disclaim",

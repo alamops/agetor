@@ -22,7 +22,6 @@ const ENV_KEYS = [
   "AGETOR_API_PORT",
   "AGETOR_CLAUDE_DRIVER",
   "AGETOR_CLAUDE_BIN",
-  "AGETOR_TMUX_BIN",
   "SHELL",
 ] as const;
 const SAVED_ENV: Record<string, string | undefined> = {};
@@ -36,7 +35,6 @@ beforeAll(async () => {
   process.env.AGETOR_API_PORT = String(PORT);
   process.env.AGETOR_CLAUDE_DRIVER = "fake";
   process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-  process.env.AGETOR_TMUX_BIN = "/bin/echo";
   // Terminals spawn `$SHELL -l`; keep it cheap and deterministic.
   process.env.SHELL = "/bin/sh";
   await import("./db.ts");

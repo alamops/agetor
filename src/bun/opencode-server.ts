@@ -68,9 +68,9 @@ import { escapeFreeText } from "../shared/terminal-text.ts";
  * server and its state alone (I3): a timeout is never proof of death.
  *
  * State from an older Agetor. A state file whose `tmuxSession` names this harness's session (a server an
- * earlier Agetor started in tmux) is still read and used: the server is probed, adopted and handed out like
- * any other. This module never signals it and never starts tmux; ending that session is the legacy follower's
- * job (T54). A state file whose tmux session is any other name, or whose `hostId` is not a host id, is planted.
+ * earlier build started in a terminal session) is still read and used: the server is probed, adopted and handed out like
+ * any other. This module never signals it and never starts one; ending that session is the legacy follower's
+ * job (T54). A state file whose `tmuxSession` is any other name, or whose `hostId` is not a host id, is planted.
  * The mode-bit check (nothing readable by others) is skipped on Windows, which reports 0666 for every file
  * (F24); the owner check stays where the platform has owners.
  *
@@ -80,7 +80,7 @@ import { escapeFreeText } from "../shared/terminal-text.ts";
  * ONLY when `NODE_ENV === "test"` (every `bun test` run) or the e2e backend says so with
  * `AGETOR_E2E_OPENCODE_DIRECT_HOST=1` (the e2e backend does not run under `NODE_ENV=test`); in any other
  * process the variable is ignored, so a stray value in a packaged build's environment cannot move the server
- * out of its host (and a state file with neither a host nor a tmux session stays "planted"). An env gate is
+ * out of its host (and a state file with neither a host nor a `tmuxSession` stays "planted"). An env gate is
  * enough here because setting the core's own environment already takes control of the process that launches
  * agetor, and that grants more than this seam does. What the gate must not do is let an agent that can only
  * write files turn a planted state file into an adoption or a signal, so even with the seam on, such a file is
@@ -157,7 +157,7 @@ export interface OpencodeServerHandle {
   /** `http://127.0.0.1:<port>`, from the server's own listening line. */
   url: string;
   password: string;
-  /** The tmux session of a server an earlier Agetor started (never signalled, never started again); null otherwise. */
+  /** The legacy session name of a server an earlier build started (never signalled, never started again); null otherwise. */
   tmuxSession: string | null;
   /** The agent host running the server; absent for the `direct` test host and for a server from an earlier Agetor. */
   hostId?: string;
@@ -183,7 +183,7 @@ export interface OpencodeServerSpec {
   isBusy?: () => boolean;
 }
 
-/** Where a server runs: an agent host, a test child of this core, or a tmux session of an earlier Agetor. */
+/** Where a server runs: an agent host, a test child of this core, or a legacy session of an earlier build. */
 type ServerKind = "host" | "direct" | "legacy";
 
 interface ServerRecord {
@@ -200,7 +200,7 @@ interface StateFile {
   harnessId: string;
   url: string;
   password: string;
-  /** A server of an earlier Agetor: the tmux session's name. Null for a host or direct server. */
+  /** A server of an earlier build: its legacy session's name. Null for a host or direct server. */
   tmuxSession: string | null;
   /** True for a server on an agent host. Written before the host exists, so a core that dies between the launch
    *  and the write of `hostId` leaves a file the next boot reads (and cleans up) instead of one it takes for planted. */
@@ -218,14 +218,14 @@ interface TerminateTarget {
   harnessId: string;
   /** Absent for a start that never learned its host id: the harness's server hosts are looked up instead. */
   hostId?: string;
-  /** A server an earlier Agetor started in tmux: ended by `endLegacyOpencodeServer`, never signalled here. */
+  /** A server an earlier build started (legacy session): ended by `endLegacyOpencodeServer`, never signalled here. */
   legacy?: boolean;
   hostPid?: number;
   /** The `direct` test host. */
   direct?: boolean;
 }
 
-/** Ends a server an earlier Agetor started in tmux (a test stands in for the process table). */
+/** Ends a server an earlier build started (legacy session; a test stands in for the process table). */
 let legacyEnder: typeof endLegacyOpencodeServer = endLegacyOpencodeServer;
 
 const servers = new Map<string, ServerRecord>();
@@ -262,9 +262,9 @@ const envPath = (id: string): string => path.join(serverDir(), `${safeId(id)}.en
  *  hosts in `<dataDir>/hosts`; the tag keeps each one to the servers it started. */
 const dirTag = (): string => createHash("sha256").update(path.resolve(serverDir())).digest("hex").slice(0, 8);
 /**
- * The tmux session name an earlier Agetor gave the server (`agetor-ocsrv-<tag>-<id>`). Only a state file's
+ * The legacy session name an earlier build gave the server (`agetor-ocsrv-<tag>-<id>`). Only a state file's
  * `tmuxSession` is compared with it, to tell a server of this instance from a planted file; nothing here
- * starts, asks or signals tmux.
+ * starts, asks or signals that session.
  */
 const sessionNameFor = (id: string): string => `agetor-ocsrv-${dirTag()}-${safeId(id)}`;
 
@@ -481,7 +481,7 @@ function readStateFile(file: string): StateFile | null {
     let hostId: string | undefined;
     let viaHost = false;
     if (typeof o.tmuxSession === "string") {
-      // A server an earlier Agetor started in tmux: accepted when the session is this harness's own name.
+      // A server an earlier build started (legacy session): accepted when the session is this harness's own name.
       if (o.tmuxSession !== sessionNameFor(o.harnessId)) return null;
       if (o.viaHost === true || o.hostId !== undefined) return null;
       tmuxSession = o.tmuxSession;
@@ -496,7 +496,7 @@ function readStateFile(file: string): StateFile | null {
         if (o.url !== "" && hostId === undefined) return null;
       } else if (!hostIsDirect()) {
         // A null session and no host means the direct test host; any other build writes a host id or a
-        // tmux session name, so this in a release flow is a planted file.
+        // `tmuxSession` name, so this in a release flow is a planted file.
         return null;
       }
     } else {
@@ -803,7 +803,7 @@ function launchDirect(spec: OpencodeServerSpec, password: string, logFd: number)
 // eslint-disable-next-line no-control-regex
 const ANSI_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 
-/** Text from the server's log or tmux, safe to show: the one shared redactor
+/** Text from the server's log, safe to show: the one shared redactor
  *  (`opencode-http.ts`). `password` may be unknown (empty). */
 function redact(text: string, password?: string): string {
   return redactSecrets(text, password);
@@ -1466,7 +1466,7 @@ function runningPidsSync(pids: number[]): Set<number> {
  * `<id>.json` is deleted, which makes the host end its agent and itself within
  * its state check (plan §3.1 rule 5) and needs no connection, no await and no
  * signal; the direct test host gets SIGTERM, to the child this core spawned. A
- * server of an earlier Agetor (tmux) is not ours to stop and is left as it is.
+ * server of an earlier build (legacy session) is not ours to stop and is left as it is.
  * Then one shared wait of at most `syncStopWaitMs` for the host (or child)
  * process to exit; nothing is escalated. A stop counts as done, and the
  * server's state and log files go (only from a server dir that still checks
@@ -1481,7 +1481,7 @@ export function stopIdleOpencodeServersSync(isBusy: (harnessId: string) => boole
   for (const [id, rec] of [...servers]) {
     try {
       if (starting.has(id) || busy(isBusy, id)) continue;
-      if (rec.kind === "legacy") continue; // an earlier Agetor's tmux session: the quit cannot wait on the follower; the idle sweep ends it (`terminate`)
+      if (rec.kind === "legacy") continue; // an earlier build's legacy session: the quit cannot wait on the follower; the idle sweep ends it (`terminate`)
       if (rec.kind === "host") {
         const hostId = rec.handle.hostId;
         if (!hostId) continue;

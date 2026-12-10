@@ -66,7 +66,7 @@ interface Props {
    *  are editable/approvable from this dialog (cursor writes a `.plan.md`
    *  file; copilot writes none and embeds the plan in the approval message;
    *  both send that message via the mutation routes below); claude-code plans
-   *  are read-only history — approval happens live in the tmux modal
+   *  are read-only history — approval happens live in the prompt card
    *  (`TmuxPromptCard`'s plan branch in RunPanel.tsx), so this dialog only
    *  ever displays a claude plan's content/status, never edits or approves
    *  it. Every mutation affordance (Edit, Revert, Approve, Save & Approve)
@@ -94,7 +94,7 @@ interface Props {
  * view. See `docs/plans/cursor-plan-approval.md` §3-4 for the full
  * approval-flow design this implements. A claude-code plan (`agentKind ===
  * "claude-code"`) is ALWAYS read-only regardless of status — its approval
- * lives entirely in the live tmux modal (`TmuxPromptCard`'s plan branch in
+ * lives entirely in the live prompt card (`TmuxPromptCard`'s plan branch in
  * RunPanel.tsx), so this dialog is a viewer onto `task.plans` history for
  * claude: content (edited text wins when present), status badge, no
  * edit/approve/revert affordances, per docs/plans/claude-code-plan-mode-and-todo-tracker.md T4.
@@ -103,7 +103,7 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
   const pending = plan.status === "pending";
   const approved = plan.status === "approved";
   // Claude plans are read-only history — approval already happened (or
-  // didn't) via the live tmux modal, not through this dialog. `pending`
+  // didn't) via the live prompt card, not through this dialog. `pending`
   // still means "awaiting approval" for a claude plan (set the moment
   // `ExitPlanMode` fires, cleared once the matching tool_result resolves
   // it to `approved`/`rejected`), but there's no in-dialog action that can
@@ -159,7 +159,7 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
   // still driven by `status` + `edited`, not `dirty`.
   // Gated on `!claude`: a claude plan never has a local draft (it's never
   // editable), but `editedContent` can still arrive asynchronously via the
-  // polled `plan` prop after a live tmux approval-with-edits — without this
+  // polled `plan` prop after a live approval-with-edits — without this
   // gate, `text` (seeded at mount from the pre-edit content) would diverge
   // from the freshly-polled `editedContent` with no user input involved,
   // flipping `dirty` true and trapping the user behind an "unsaved edits"
@@ -271,7 +271,7 @@ export function PlanDialog({ task, plan, agentKind, onClose, onPlanUpdated, focu
     // (gated on `editable` below), but guard the mutation itself too: these
     // are cursor-only routes (`api.approvePlan` writes a `.plan.md` file and
     // auto-sends an approval message) and a claude plan's approval already
-    // happened live in the tmux modal, so calling this would be a no-op
+    // happened live in the prompt card, so calling this would be a no-op
     // 4xx at best and a wrong second approval message at worst.
     if (readOnlyHistory || saving || sentButUnconfirmed) return;
     setSaving(true);

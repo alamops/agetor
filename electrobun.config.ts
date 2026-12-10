@@ -59,7 +59,7 @@ export default {
   },
   runtime: {
     // Don't quit the bun process when the user closes the window. Agetor
-    // hosts long-running claude/codex sessions in tmux that should survive
+    // hosts long-running agent sessions (the agent host, src/bun/host/) that should survive
     // a dismissed window — the user can bring the window back via the Dock
     // icon (handled by the `reopen` event in src/bun/index.ts). Cmd+Q is
     // the explicit quit path and goes through the `before-quit` confirm
@@ -88,10 +88,6 @@ export default {
       // production build has happened, dist/splash-logo.png doesn't exist
       // and electrobun aborts. The source path always exists.
       "src/mainview/public/splash-logo.png": "views/mainview/splash-logo.png",
-      // Bundled tmux for users without one on PATH — see scripts/fetch-tmux.ts.
-      // Lands at Contents/Resources/app/bin/ inside the .app, which is what
-      // src/bun/tmux-resolution.ts:bundledTmuxPath() points to at runtime.
-      "vendor/tmux/arm64": "bin",
       // Our own native arm64 notifier helper (AgetorNotifier.app) — posts
       // deep-linkable notifications via UNUserNotificationCenter and opens
       // agetor://task/<id> on click (built by scripts/build-notifier.ts from

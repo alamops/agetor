@@ -10,7 +10,6 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-cs-routes-"));
 process.env.AGETOR_DATA_DIR ??= DATA_DIR;
 process.env.AGETOR_CLAUDE_DRIVER ??= "fake";
 process.env.AGETOR_CLAUDE_BIN ??= "/bin/echo";
-process.env.AGETOR_TMUX_BIN ??= "/bin/echo";
 
 const BASE = "http://127.0.0.1:4648";
 const home = mkdtempSync(path.join(tmpdir(), "cc-http-home-"));

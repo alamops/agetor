@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -12,13 +12,12 @@ import { randomUUID } from "node:crypto";
 // Top-level: db.ts captures AGETOR_DATA_DIR at first import — `beforeAll`
 // would race with any sibling test file that already imported db.ts.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-test-"));
-// Drive claude through an in-process fake instead of tmux + the real CLI.
+// Drive claude through an in-process fake instead of the real CLI.
 // The fake emits a canned response and resolves end_turn so the orchestrator's
 // post-run handler fires. AGETOR_CLAUDE_BIN is also overridden so the
 // agent-status preflight inside startTask passes without claude installed.
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo"; // tmux probe in agent-status passes
 process.env.AGETOR_CLAUDE_ARGS = "";
 
 // Standalone helper: run git in a directory (mirrors worktree.test.ts's
@@ -105,7 +104,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("createTask + startTask runs to completion and 
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("task.runId survives the resolve-to-review transition (so a question raised in review can still register)", async () => {
   // Regression guard for the post-review AskUserQuestion fix: the scraper's
-  // collectAndRegisterAskCard (claude-tmux.ts) bails with `if (!runId) return`,
+  // registerAskQuestions (claude-sdk-driver.ts) bails with `if (!runId) return`,
   // so if the review transition cleared task.runId, a question raised after the
   // turn resolved would never register — the exact symptom we just fixed. The
   // updateColumn path must leave run_id intact (only reconcileOrphans / delete

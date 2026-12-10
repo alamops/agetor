@@ -15,10 +15,9 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 // These tests only exercise createTask/deleteTask, never startTask — but the
 // fake driver + /bin/echo stand-ins are set anyway, mirroring the sibling
 // orchestrator test files' convention, so a future addition that DOES call
-// startTask stays hermetic (no dependency on a real claude/tmux binary).
+// startTask stays hermetic (no dependency on a real claude binary).
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 async function git(args: string[], cwd: string): Promise<void> {
   const proc = Bun.spawn(["git", ...args], { cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe" });

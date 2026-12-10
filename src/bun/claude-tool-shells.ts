@@ -31,11 +31,9 @@
  * a signal. A probe that can't tell (no pane, `ps` failed or timed out)
  * returns `null` and each caller keeps its previous behavior.
  *
- * Imports nothing from `claude-tmux.ts`: `claude-subagents.ts` imports this
- * module, and `claude-tmux.ts` imports `claude-subagents.ts`, so a static
- * import back would close a cycle that changes module evaluation order and
- * stalled the subagent watcher in a full `bun test` run. `claude-tmux.ts`
- * registers its pane lookup instead (`setClaudePanePidResolver`).
+ * A Claude run on the SDK agent host has no pane to look in, so the default
+ * probe can't tell and answers `null`; `probeToolShellsOfPid` is what a
+ * caller with a claude pid uses.
  */
 import { coreSpawn } from "./core-spawn.ts";
 
@@ -152,28 +150,16 @@ export async function probeToolShellsOfPid(claudePid: number): Promise<ToolShell
 }
 
 type Probe = (taskId: string) => Promise<ToolShellProbe | null>;
-type PanePidResolver = (taskId: string) => Promise<number | null>;
 
-/** The pid of the claude REPL in a task's tmux session, set by
- *  `claude-tmux.ts` at load. `null` until then: the probe can't tell. */
-let panePidResolver: PanePidResolver | null = null;
-
-/** Called once by `claude-tmux.ts` at module load. */
-export function setClaudePanePidResolver(fn: PanePidResolver | null): void {
-  panePidResolver = fn;
-}
-
-async function defaultProbe(taskId: string): Promise<ToolShellProbe | null> {
-  if (!panePidResolver) return null;
-  const pid = await panePidResolver(taskId);
-  if (pid === null) return null;
-  return probeToolShellsOfPid(pid);
+/** No pid is known for a task's claude process here, so the probe can't tell. */
+async function defaultProbe(_taskId: string): Promise<ToolShellProbe | null> {
+  return null;
 }
 
 let probeImpl: Probe = defaultProbe;
 
-/** Probe the tool shells of the claude REPL in `taskId`'s tmux session.
- *  `null` when the session has no pane or the process table can't be read. */
+/** Probe the tool shells of the claude process of `taskId`.
+ *  `null` when the probe can't tell. */
 export function probeClaudeToolShells(taskId: string): Promise<ToolShellProbe | null> {
   return probeImpl(taskId);
 }
@@ -185,10 +171,6 @@ export function hasLiveToolShells(probe: ToolShellProbe | null): boolean {
 }
 
 export const __testing = {
-  /** The registered pane resolver, so a test can restore it. */
-  panePidResolver(): PanePidResolver | null {
-    return panePidResolver;
-  },
   /** Replace the probe (null restores the real one). */
   setProbe(p: Probe | null): void {
     probeImpl = p ?? defaultProbe;

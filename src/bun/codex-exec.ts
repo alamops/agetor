@@ -1,6 +1,6 @@
 // Codex over the agent host (docs/plans/agent-host-claude-sdk.md T41, P14; T70 removed the old tmux driver).
 // A turn is the one-shot `codex exec --json ... [resume <thread_id>] -`, with the prompt on stdin, but a
-// `oneshot` host owns the process instead of a tmux session, and its log, not a tailed file, is the truth
+// `oneshot` host owns the process instead of a terminal session, and its log, not a tailed file, is the truth
 // (`oneshot-host.ts`).
 //
 // What the old tmux driver did and this keeps:

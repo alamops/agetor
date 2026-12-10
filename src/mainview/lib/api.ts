@@ -283,10 +283,8 @@ export interface PendingAskQuestions {
   followupCause?: "restart" | "child-exit";
 }
 
-/** Modal the tmux pane scraper detected — typically a plan-mode safety
- *  dialog or another REPL prompt the PreToolUse hook system never sees.
- *  Each `choices[i].key` is the literal keystroke the server will
- *  `tmux send-keys` on click. */
+/** A Claude agent host's request card (a `tmux_prompt`, the kept card name): a permission, plan, MCP link or folder-trust
+ *  question. Each `choices[i].key` is the recorded key the answer route looks up. */
 export interface PendingTmuxPrompt {
   kind: "tmux_prompt";
   id: string;
@@ -296,18 +294,6 @@ export interface PendingTmuxPrompt {
   choices: Array<{ key: string; label: string }>;
   fingerprint: string;
   createdAt: number;
-  /** True when the pane's own widget shows no `N.` prefixes, so the card
-   *  hides the synthetic keys too (`matchUnnumberedModal` — issue #298's
-   *  Chrome startup prompt). Display-only: `choices[].key` is still what the
-   *  answer route validates. See `tmuxChoiceLabel`. */
-  hideKeys?: boolean;
-  /** What the card asks of the user (absent ≡ `"choice"`): `"enter"` is an
-   *  Enter-only screen (a Continue button), `"code"` the OAuth code prompt (a
-   *  one-line text box). Both carry empty `choices`. */
-  answerKind?: "choice" | "enter" | "code";
-  /** True when the dialog refused the first confirm and the card was
-   *  re-registered: the first click did not take, choose again. */
-  held?: boolean;
 }
 
 /** What `POST /app/force-quit` does with the running tasks: `keep` leaves every agent host working, `stop` stops them all. */
@@ -2053,7 +2039,7 @@ export const api = {
   // failure, …), which carries neither flag.
   sendRunInput: (runId: string, line: string) =>
     // retry: false — a replay would paste a duplicate message into a live
-    // agent tmux session.
+    // agent session.
     j<
       // `unresolvedRefs` = raw `@` tokens the server-side expansion left
       // verbatim. The webview deliberately doesn't render it post-send —
@@ -2349,13 +2335,11 @@ export const api = {
         body: JSON.stringify(body),
       },
     ),
-  /** Answer a tmux-pane-scraped REPL prompt. `key` must be one of the
-   *  keys advertised on the request — the server validates against the
-   *  recorded set before injecting keystrokes via `tmux send-keys`. */
+  /** Answer a Claude host card (a `tmux_prompt`, the kept card name): `key` must be one of the keys advertised on the
+   *  request, or `reject`. The server validates against the recorded set before the answer goes to the agent host. */
   answerTmuxPrompt: (id: string, body: TmuxPromptAnswerBody) =>
-    // `retry: false`: a replayed answer would type the keys (an Enter, an OAuth
-    // code) into the pane a second time.
-    j<{ ok: boolean; error?: string; held?: boolean }>(`/tmux-prompts/${id}/answer`, {
+    // `retry: false`: a replayed answer is a second answer to the same card.
+    j<{ ok: boolean; error?: string }>(`/tmux-prompts/${id}/answer`, {
       method: "POST",
       body: JSON.stringify(body),
     }, { retry: false }),

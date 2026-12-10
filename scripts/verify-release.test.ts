@@ -10,6 +10,7 @@ import {
   verifyBackgroundLayout,
   verifyKeyHelperLayout,
   verifyReleaseBundles,
+  verifyNoMultiplexer,
   verifyUpdateAddress,
   verifyUpdateScriptPatch,
   verifyWindowsApp,
@@ -250,6 +251,67 @@ describe("verifyWindowsApp (P23, P24, T13)", () => {
     expect(failed(await verifyWindowsApp(winApp({ host: false })))).toEqual(["daemon agent-host.js"]);
     expect(failed(await verifyWindowsApp(winApp({ baseUrl: "https://updates.example.com" }), { channel: "stable" }))).toEqual(["update address is the release address"]);
     expect(failed(await verifyWindowsApp(winApp({ baseUrl: "https://updates.example.com" }), { channel: "canary" }))).toEqual([]);
+  });
+});
+
+describe("verifyNoMultiplexer: no tmux, psmux or terminfo in a bundle", () => {
+  const NAME = "no tmux, psmux or terminfo in the app";
+  /** A hand-assembled app folder holding the given relative files (a path ending in "/" is an empty directory). */
+  function files(paths: string[]): string {
+    const root = mkdtempSync(join(tmpdir(), "agt-verify-nomux-"));
+    roots.push(root);
+    for (const p of paths) {
+      if (p.endsWith("/")) mkdirSync(join(root, p), { recursive: true });
+      else {
+        mkdirSync(join(root, p, ".."), { recursive: true });
+        writeFileSync(join(root, p), "x");
+      }
+    }
+    return root;
+  }
+
+  test("a bundle with the helpers and the daemon folder but no multiplexer passes", async () => {
+    const root = files(["Contents/MacOS/launcher", "Contents/Resources/app/bin/disclaim", "Contents/Resources/app/daemon/agent-host.js", "Resources/app/bin/bun.exe"]);
+    expect(await verifyNoMultiplexer(root)).toEqual([{ name: NAME, ok: true, detail: "none" }]);
+  });
+
+  test("a tmux or psmux binary anywhere in the tree fails, and names the path", async () => {
+    for (const bad of ["Contents/Resources/app/bin/tmux", "Resources/app/bin/tmux.exe", "Resources/app/bin/psmux.exe", "Resources/app/bin/pmux.exe", "Contents/Resources/app/bin/TMUX"]) {
+      const checks = await verifyNoMultiplexer(files(["Contents/MacOS/launcher", bad]));
+      expect(failed(checks)).toEqual([NAME]);
+      expect(checks[0]!.detail).toContain(bad);
+    }
+  });
+
+  test("a terminfo directory (even an empty one), a .terminfo file or ncurses' licence fails", async () => {
+    expect(failed(await verifyNoMultiplexer(files(["Contents/Resources/app/bin/terminfo/x/xterm-256color"])))).toEqual([NAME]);
+    expect(failed(await verifyNoMultiplexer(files(["Contents/Resources/app/bin/terminfo/"])))).toEqual([NAME]);
+    expect(failed(await verifyNoMultiplexer(files(["Contents/Resources/app/bin/xterm-256color.terminfo"])))).toEqual([NAME]);
+    expect(failed(await verifyNoMultiplexer(files(["Contents/Resources/app/bin/LICENSE-ncurses.txt"])))).toEqual([NAME]);
+  });
+
+  test("a name that only contains the word (a bundle file, a longer name) is not a multiplexer", async () => {
+    expect(failed(await verifyNoMultiplexer(files(["Contents/Resources/app/daemon/legacy-tmux.js", "Resources/app/bun/tmuxy.js", "Resources/app/bin/notmux"])))).toEqual([]);
+  });
+
+  test("a missing folder fails closed", async () => {
+    expect(failed(await verifyNoMultiplexer(join(tmpdir(), "agt-no-such-app")))).toEqual([NAME]);
+  });
+
+  test("the Windows layout check carries it: a psmux.exe in the app fails verifyWindowsApp and nothing else", async () => {
+    const root = mkdtempSync(join(tmpdir(), "agt-verify-win-nomux-"));
+    roots.push(root);
+    const app = join(root, "Agetor");
+    mkdirSync(join(app, "bin"), { recursive: true });
+    mkdirSync(join(app, "Resources", "app", "bun"), { recursive: true });
+    mkdirSync(join(app, "Resources", "app", "daemon"), { recursive: true });
+    writeFileSync(join(app, "bin", "bun.exe"), "MZ");
+    writeFileSync(join(app, "bin", "psmux.exe"), "MZ");
+    writeFileSync(join(app, "Resources", "build.json"), JSON.stringify({ bunVersion: WINDOWS_BUN_VERSION }));
+    writeFileSync(join(app, "Resources", "app", "bun", "index.js"), PATCHED_INDEX);
+    writeFileSync(join(app, "Resources", "app", "daemon", "agent-host.js"), "x");
+    writeFileSync(join(app, "Resources", "version.json"), JSON.stringify({ baseUrl: DEFAULT_UPDATE_BASE_URL }));
+    expect(failed(await verifyWindowsApp(app, { channel: "stable" }))).toEqual([NAME]);
   });
 });
 

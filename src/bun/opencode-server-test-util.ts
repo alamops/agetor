@@ -241,7 +241,6 @@ function suite(host: "direct" | "host", skip: boolean): void {
 
     beforeAll(() => {
       setEnv("AGETOR_OPENCODE_SERVER_HOST", host === "direct" ? "direct" : undefined);
-      setEnv("AGETOR_TMUX_BIN", path.join(STUB_ROOT, "no-tmux-here")); // nothing here may start tmux (a test below records any call)
     });
     // Every test gets its own server directory, so none depends on (or can see)
     // another's state files.
@@ -1004,25 +1003,6 @@ function suite(host: "direct" | "host", skip: boolean): void {
       });
     });
 
-    test("a start, a stop and a restart never call tmux, on either host", async () => {
-      const record = path.join(stubDir, "tmux-calls.log");
-      const wrapper = path.join(stubDir, "tmux-record");
-      writeFileSync(record, "");
-      writeFileSync(wrapper, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${record}"\nexit 1\n`);
-      chmodSync(wrapper, 0o755);
-      setEnv("AGETOR_TMUX_BIN", wrapper);
-      const id = newId();
-      await ensureOpencodeServer(spec(id));
-      __forTest.forget();
-      await adoptOpencodeServers();
-      stopIdleOpencodeServersSync(() => true);
-      await stopOpencodeServer(id);
-      expect(readFileSync(record, "utf8")).toBe("");
-    });
-
-
-
-
     describe("adoption is parallel and bounded", () => {
       test("slow servers are judged concurrently, not one after another", async () => {
         __forTest.setHealthCacheMs(0);
@@ -1203,7 +1183,7 @@ function suite(host: "direct" | "host", skip: boolean): void {
       expect(existsSync(__forTest.statePath(id))).toBe(false);
     }, 20_000);
 
-    test.skipIf(host !== "direct")("a state file with no tmux session is adopted only for a child this process spawned", async () => {
+    test.skipIf(host !== "direct")("a state file with no session name is adopted only for a child this process spawned", async () => {
       const sac = Bun.spawn(["sleep", "120"], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
       try {
         // A copy of a live, healthy server's state naming a pid that is not ours.
@@ -1561,7 +1541,7 @@ function suite(host: "direct" | "host", skip: boolean): void {
         expect(existsSync(__forTest.statePath(id))).toBe(true);
       });
 
-      test("a tmux session of any other name is planted: refused, and removed", async () => {
+      test("a legacy session of any other name is planted: refused, and removed", async () => {
         const id = newId();
         await legacyServer(id);
         const state = JSON.parse(readFileSync(__forTest.statePath(id), "utf8"));

@@ -16,8 +16,8 @@ import { gotoApp } from "./helpers";
  *
  * The seam: `AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS` (src/bun/agents.ts) makes
  * the in-process fake claude-code driver's `spawnAgent` call itself take
- * that long to resolve, reproducing a slow `spawnClaudeViaTmux` without
- * touching tmux. `SPAWN_RESPONSE_BUDGET_MS` (src/shared/types.ts) is 1500ms,
+ * that long to resolve, reproducing a slow launch without
+ * starting a host. `SPAWN_RESPONSE_BUDGET_MS` (src/shared/types.ts) is 1500ms,
  * so with a 10000ms delay `POST /runs/:id/input` and `POST /tasks/:id/start`
  * both return well before the underlying spawn settles, carrying
  * `pending: true` — the run row, the `running` column flip, and the initial

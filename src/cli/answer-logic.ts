@@ -1,5 +1,4 @@
 import type { AnyRequest, AskQuestion, AskQuestionsRequest, FxPermissionRequest, TmuxPromptRequest } from "../bun/interactions.ts";
-import { oauthCodeErrorText, validateOAuthCode } from "../shared/oauth-code.ts";
 import { escapeFreeText } from "../shared/terminal-text.ts";
 import { flagValue } from "./args.ts";
 
@@ -236,56 +235,27 @@ export function buildOpencodeAnswerByIndex(
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * tmux_prompt cards (docs/plans/claude-enter-to-confirm-prompts.md T12): a
- * choice card (one row per choice + Reject / Esc), an Enter-only card (Continue
- * + Reject / Esc) and the OAuth code card (one masked text field, no rows).
- * Shared by `agetor answer` and the dashboard's AnswerOverlay.
+ * `tmux_prompt` cards (the kept card kind): a Claude agent host's permission, plan, MCP link or folder-trust request. One
+ * row per choice, plus Reject. Shared by `agetor answer` and the dashboard's AnswerOverlay.
  * ────────────────────────────────────────────────────────────────────────── */
 
-export const TMUX_ENTER_VALUE = "__enter__";
-export const TMUX_REJECT_VALUE = "__reject__";
+export const CLAUDE_CARD_REJECT_VALUE = "__reject__";
 
-/** What a tmux card asks of the user (absent ≡ a choice card). */
-export function tmuxCardKind(req: Pick<TmuxPromptRequest, "answerKind">): "choice" | "enter" | "code" {
-  return req.answerKind === "enter" || req.answerKind === "code" ? req.answerKind : "choice";
-}
-
-/** The pick list for a tmux card. A code card has none (free text only). */
-export function tmuxCardRows(req: TmuxPromptRequest): Array<{ value: string; label: string }> {
-  const kind = tmuxCardKind(req);
-  if (kind === "code") return [];
-  if (kind === "enter") {
-    return [
-      { value: TMUX_ENTER_VALUE, label: "Continue (press Enter)" },
-      { value: TMUX_REJECT_VALUE, label: "Reject / Esc" },
-    ];
-  }
-  return [...req.choices.map((ch) => ({ value: ch.key, label: ch.label })), { value: TMUX_REJECT_VALUE, label: "Reject / Esc" }];
+/** The pick list for a Claude card: its choices, then Reject. */
+export function claudeCardRows(req: TmuxPromptRequest): Array<{ value: string; label: string }> {
+  return [...req.choices.map((ch) => ({ value: ch.key, label: ch.label })), { value: CLAUDE_CARD_REJECT_VALUE, label: "Reject / Esc" }];
 }
 
 /** The answer-route body for a picked row. */
-export function tmuxAnswerBody(value: string): { enter: true } | { reject: true } | { key: string } {
-  if (value === TMUX_ENTER_VALUE) return { enter: true };
-  if (value === TMUX_REJECT_VALUE) return { reject: true };
+export function claudeCardAnswerBody(value: string): { reject: true } | { key: string } {
+  if (value === CLAUDE_CARD_REJECT_VALUE) return { reject: true };
   return { key: value };
 }
 
-/** Validate a typed OAuth code locally (the route validates again): the fixed
- *  sentence on failure, never the value. */
-export function tmuxCodeProblem(raw: string): string | null {
-  const r = validateOAuthCode(raw);
-  return r.ok ? null : oauthCodeErrorText(r.error);
-}
-
-/** The hint line for a card that was re-registered after a refused confirm. */
-export const TMUX_HELD_HINT = "Claude didn't take the first keypress — choose again.";
-
-/** The sentence for an answer the route refused (never echoes a typed code).
- *  `body` is the refusal's JSON body: its `code` tells the 409s apart. */
-export function tmuxAnswerFailure(status: number, message: string | undefined, body?: unknown): string {
+/** The sentence for an answer the route refused. `body` is the refusal's JSON body: its `code` tells the 409s apart. */
+export function claudeCardAnswerFailure(status: number, message: string | undefined, body?: unknown): string {
   const code = typeof body === "object" && body !== null ? (body as { code?: unknown }).code : undefined;
   if (status === 409 && code === "answer-in-flight") return "this prompt is already being answered elsewhere — nothing was sent";
-  if (status === 409 && code === "field-not-empty") return message || "Claude's code field already has text in it";
   if (status === 409) return "the prompt changed — run `agetor answer` again";
   if (status === 410) return "the session is gone — start the task again";
   return message || "failed to answer";

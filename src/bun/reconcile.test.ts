@@ -1,11 +1,11 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
+import { test, expect, beforeAll, afterEach } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Task, Run, Subagent } from "../shared/types.ts";
@@ -34,31 +34,6 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   }
   cleanupTaskIds = [];
 });
-
-/** Write an executable fake `tmux` that always exits `code` regardless of
- *  args, then point AGETOR_TMUX_BIN at it — makes `sessionExistsByName`
- *  deterministic without depending on a real tmux server or on whatever
- *  ambient AGETOR_TMUX_BIN a sibling test file left behind in this shared
- *  process.
- *  Returns a restore fn; callers must call it (use try/finally).
- *
- *  Optional `logPath`: every invocation appends its full argv to that file
- *  (one line per call) before exiting — used by the kill-safety test below
- *  to assert `kill-session` never appears in the boot pass's tmux traffic,
- *  without needing a real tmux server or a mocked module. */
-function fakeTmux(code: number, stderr = "", logPath?: string) {
-  const dir = mkdtempSync(path.join(tmpdir(), "agetor-reconcile-faketmux-"));
-  const bin = path.join(dir, "tmux");
-  const logCmd = logPath ? `printf '%s\\n' "$*" >> ${JSON.stringify(logPath)}\n` : "";
-  writeFileSync(bin, `#!/bin/sh\n${logCmd}>&2 printf '%s' ${JSON.stringify(stderr)}\nexit ${code}\n`);
-  chmodSync(bin, 0o755);
-  const prev = process.env.AGETOR_TMUX_BIN;
-  process.env.AGETOR_TMUX_BIN = bin;
-  return () => {
-    if (prev === undefined) delete process.env.AGETOR_TMUX_BIN;
-    else process.env.AGETOR_TMUX_BIN = prev;
-  };
-}
 
 /** An earlier build's session that this core follows for every task: the only thing that keeps a Claude task's
  *  background-agent rows alive across a restart (no terminal session is asked about any more). Returns the restore. */
@@ -151,24 +126,6 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./orchestrator.ts");
 });
 
-if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
-  // Hygiene: the real-tmux cancel test below spins up sessions on the
-  // isolated test socket (NODE_ENV=test → "agetor-test"); kill that whole
-  // test server so it doesn't linger after the suite. Best-effort — never
-  // throws — and ONLY when tmuxSocketName() is non-null: we must NEVER
-  // kill-server the user's default tmux socket (that is the exact incident
-  // socket isolation exists to prevent).
-  try {
-    const { resolveTmuxBin, tmuxSocketName, tmuxSocketArgs } = await import(
-      "./tmux-resolution.ts"
-    );
-    if (tmuxSocketName() === null) return;
-    Bun.spawnSync([resolveTmuxBin(), ...tmuxSocketArgs(), "kill-server"]);
-  } catch {
-    // best-effort only — a missing tmux bin or dead server is fine.
-  }
-});
-
 test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans marks running rows as orphaned and returns tasks to ready", async () => {
   const { db, tasks, runs } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
@@ -235,7 +192,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans marks running rows as orphane
 test.skipIf(AGETOR_WINDOWS_SKIP)("reattach pre-seed SQL: detects a prior api-error status row scoped to the run", async () => {
   // Locks in the query shape used by `reconcileOrphans` to pre-seed
   // `handle.apiError` on reattach. A real reattach test would need a live
-  // tmux session + JSONL — too heavy — so we exercise the SQL directly
+  // session + JSONL — too heavy — so we exercise the SQL directly
   // against three rows: the target run with a sentinel status, a sibling
   // run on the same task with the same prefix (must NOT match — pre-seed is
   // scoped to the reattached run id), and a same-run row with the prefix
@@ -316,11 +273,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reattach pre-seed SQL: detects a prior api-err
 });
 
 // "startTask honors cancel — exit handler records status 'cancelled'" lived here
-// when Codex ran in a tmux session. Codex now runs on an agent host; the rule
+// when Codex ran in a terminal session of an earlier build. Codex now runs on an agent host; the rule
 // (Stop on a live turn records the run 'cancelled', never the exit code) is
 // protected per kind, with a real host and a real cancelRun, by
 // orchestrator-oneshot-host.test.ts "<kind>: Stop ends the host and records the
-// run cancelled, with no tmux call".
+// run cancelled".
 
 /* ────────────────────────────────────────────────────────────────────────── *
  * Boot reconciliation of tasks with a dangling `running` subagents row
@@ -347,27 +304,22 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: no host and no followed s
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
-  const restoreTmux = fakeTmux(1, "can't find session"); // no terminal session is asked about: it must not matter
-  try {
-    const taskId = `task-held-dead-${randomUUID()}`;
-    const runId = `run-held-dead-${randomUUID()}`;
-    const subId = `sub-held-dead-${randomUUID()}`;
-    cleanupTaskIds.push(taskId);
+  const taskId = `task-held-dead-${randomUUID()}`;
+  const runId = `run-held-dead-${randomUUID()}`;
+  const subId = `sub-held-dead-${randomUUID()}`;
+  cleanupTaskIds.push(taskId);
 
-    tasks.insert(heldTaskRow({ id: taskId, runId }));
-    runs.insert(succeededRun(runId, taskId));
-    subagents.insertIfAbsent(subagentRow(subId, taskId, runId));
+  tasks.insert(heldTaskRow({ id: taskId, runId }));
+  runs.insert(succeededRun(runId, taskId));
+  subagents.insertIfAbsent(subagentRow(subId, taskId, runId));
 
-    await reconcileOrphans();
-    const sub = subagents.get(subId);
-    expect(sub?.status).toBe("orphaned");
-    expect(sub?.endedAt).not.toBeNull();
+  await reconcileOrphans();
+  const sub = subagents.get(subId);
+  expect(sub?.status).toBe("orphaned");
+  expect(sub?.endedAt).not.toBeNull();
 
-    const task = tasks.get(taskId);
-    expect(task?.column).toBe("review");
-  } finally {
-    restoreTmux();
-  }
+  const task = tasks.get(taskId);
+  expect(task?.column).toBe("review");
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: a task whose terminal run is still 'running' has its run orphaned by the first pass, then its dangling subagent row orphaned by the widened second pass", async () => {
@@ -392,46 +344,41 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: a task whose terminal run
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
-  const restoreTmux = fakeTmux(1, "can't find session");
-  try {
-    const taskId = `task-notheld-running-${randomUUID()}`;
-    const runId = `run-notheld-running-${randomUUID()}`;
-    const subId = `sub-notheld-running-${randomUUID()}`;
-    cleanupTaskIds.push(taskId);
+  const taskId = `task-notheld-running-${randomUUID()}`;
+  const runId = `run-notheld-running-${randomUUID()}`;
+  const subId = `sub-notheld-running-${randomUUID()}`;
+  cleanupTaskIds.push(taskId);
 
-    tasks.insert(heldTaskRow({ id: taskId, runId }));
-    // status:'running', no tmux_session/claude_session_id → the first pass's
-    // `canTryReattach` is false, so it falls straight to orphaning — no tmux
-    // dependency needed for the RUN outcome, keeping that half deterministic
-    // regardless of the fake tmux session state above.
-    runs.insert(succeededRun(runId, taskId, {
-      status: "running", endedAt: null, exitCode: null,
-      tmuxSession: null, claudeSessionId: null,
-    }));
-    subagents.insertIfAbsent(subagentRow(subId, taskId, runId));
+  tasks.insert(heldTaskRow({ id: taskId, runId }));
+  // status:'running', no host id/claude_session_id → the first pass's
+  // `canTryReattach` is false, so it falls straight to orphaning — no
+  // other dependency is needed for the RUN outcome, keeping that half deterministic
+  // regardless of any followed earlier session.
+  runs.insert(succeededRun(runId, taskId, {
+    status: "running", endedAt: null, exitCode: null,
+    tmuxSession: null, claudeSessionId: null,
+  }));
+  subagents.insertIfAbsent(subagentRow(subId, taskId, runId));
 
-    await reconcileOrphans();
-    // Unchanged: the first pass still owns the run and the column drop.
-    const run = runs.get(runId);
-    expect(run?.status).toBe("orphaned");
-    const task = tasks.get(taskId);
-    expect(task?.column).toBe("ready");
+  await reconcileOrphans();
+  // Unchanged: the first pass still owns the run and the column drop.
+  const run = runs.get(runId);
+  expect(run?.status).toBe("orphaned");
+  const task = tasks.get(taskId);
+  expect(task?.column).toBe("ready");
 
-    // NEW: the widened second pass now reaches this task's dangling row
-    // (column is 'ready' by the time it scans, which the old
-    // `column = 'running'` source set would have missed entirely) and
-    // orphans it via the blind-spot branch.
-    const sub = subagents.get(subId);
-    expect(sub?.status).toBe("orphaned");
-    expect(sub?.endedAt).not.toBeNull();
+  // NEW: the widened second pass now reaches this task's dangling row
+  // (column is 'ready' by the time it scans, which the old
+  // `column = 'running'` source set would have missed entirely) and
+  // orphans it via the blind-spot branch.
+  const sub = subagents.get(subId);
+  expect(sub?.status).toBe("orphaned");
+  expect(sub?.endedAt).not.toBeNull();
 
-    // maybeReleaseHeldTask's settle hook fires from orphanRunningSubagents
-    // but bails immediately (task.column !== 'running'), so the column the
-    // first pass already set is left alone — it does not bounce to 'review'.
-    expect(tasks.get(taskId)?.column).toBe("ready");
-  } finally {
-    restoreTmux();
-  }
+  // maybeReleaseHeldTask's settle hook fires from orphanRunningSubagents
+  // but bails immediately (task.column !== 'running'), so the column the
+  // first pass already set is left alone — it does not bounce to 'review'.
+  expect(tasks.get(taskId)?.column).toBe("ready");
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: succeeded run with no running subagents is left untouched in running", async () => {
@@ -498,16 +445,15 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: a non-claude task's stray
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: null claudeSessionId with a followed earlier session is released, not stranded", async () => {
   // No JSONL session id means there's no watch directory to derive, so a
-  // live tmux session can't help re-arm a watcher — orchestrator.ts's
+  // followed earlier session can't help re-arm a watcher — orchestrator.ts's
   // `if (!run?.claudeSessionId)` branch treats this exactly like a dead
   // session and releases immediately rather than leaving the card held
-  // forever. `fakeTmux(0, ...)` makes "session alive" deterministic for
-  // every has-session probe regardless of the actual session name, so this
-  // doesn't depend on a real tmux server or session.
+  // forever. `legacySessionFollowed()` makes "an earlier session is followed"
+  // deterministic without any real process.
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
-  const restoreTmux = await legacySessionFollowed();
+  const restoreLegacy = await legacySessionFollowed();
   try {
     const taskId = `task-held-nosession-${randomUUID()}`;
     const runId = `run-held-nosession-${randomUUID()}`;
@@ -525,7 +471,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("held-task boot pass: null claudeSessionId with
     const sub = subagents.get(subId);
     expect(sub?.status).toBe("orphaned");
   } finally {
-    restoreTmux();
+    restoreLegacy();
   }
 });
 
@@ -544,39 +490,34 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task wit
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans, subscribeGlobal } = await import("./orchestrator.ts");
 
-  const restoreTmux = fakeTmux(1, "can't find session");
-  try {
-    const taskId = `task-review-dead-${randomUUID()}`;
-    const runId = `run-review-dead-${randomUUID()}`;
-    const subId = `sub-review-dead-${randomUUID()}`;
-    cleanupTaskIds.push(taskId);
+  const taskId = `task-review-dead-${randomUUID()}`;
+  const runId = `run-review-dead-${randomUUID()}`;
+  const subId = `sub-review-dead-${randomUUID()}`;
+  cleanupTaskIds.push(taskId);
 
-    tasks.insert(heldTaskRow({ id: taskId, runId, column: "review" }));
-    runs.insert(succeededRun(runId, taskId));
-    subagents.insertIfAbsent(subagentRow(subId, taskId, runId));
+  tasks.insert(heldTaskRow({ id: taskId, runId, column: "review" }));
+  runs.insert(succeededRun(runId, taskId));
+  subagents.insertIfAbsent(subagentRow(subId, taskId, runId));
 
-    // No `column` GlobalEvent should fire for this task: updateColumn only
-    // emits one when the column actually changes, and
-    // `maybeReleaseHeldTask` bails outright for a non-'running' column.
-    const columnEvents: unknown[] = [];
-    const unsub = subscribeGlobal((e) => {
-      if (e.kind === "column" && e.taskId === taskId) columnEvents.push(e);
-    });
+  // No `column` GlobalEvent should fire for this task: updateColumn only
+  // emits one when the column actually changes, and
+  // `maybeReleaseHeldTask` bails outright for a non-'running' column.
+  const columnEvents: unknown[] = [];
+  const unsub = subscribeGlobal((e) => {
+    if (e.kind === "column" && e.taskId === taskId) columnEvents.push(e);
+  });
 
-    await reconcileOrphans();
-    unsub();
+  await reconcileOrphans();
+  unsub();
 
-    const sub = subagents.get(subId);
-    expect(sub?.status).toBe("orphaned");
-    expect(sub?.endedAt).not.toBeNull();
+  const sub = subagents.get(subId);
+  expect(sub?.status).toBe("orphaned");
+  expect(sub?.endedAt).not.toBeNull();
 
-    const task = tasks.get(taskId);
-    expect(task?.column).toBe("review");
+  const task = tasks.get(taskId);
+  expect(task?.column).toBe("review");
 
-    expect(columnEvents).toEqual([]);
-  } finally {
-    restoreTmux();
-  }
+  expect(columnEvents).toEqual([]);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task with a followed earlier session + recoverable claudeSessionId re-arms the watcher instead of orphaning", async () => {
@@ -589,7 +530,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task wit
   const { reconcileOrphans } = await import("./orchestrator.ts");
   const { detachWatcherFor } = await import("./claude-subagents.ts");
 
-  const restoreTmux = await legacySessionFollowed();
+  const restoreLegacy = await legacySessionFollowed();
   const taskId = `task-review-live-${randomUUID()}`;
   try {
     const runId = `run-review-live-${randomUUID()}`;
@@ -611,7 +552,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task wit
     // called with `manual: true` from the boot pass) so it can't fire after
     // this test moves on.
     detachWatcherFor(taskId);
-    restoreTmux();
+    restoreLegacy();
   }
 });
 
@@ -619,7 +560,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task wit
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
-  const restoreTmux = await legacySessionFollowed();
+  const restoreLegacy = await legacySessionFollowed();
   try {
     const taskId = `task-review-nosession-${randomUUID()}`;
     const runId = `run-review-nosession-${randomUUID()}`;
@@ -637,62 +578,45 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): review-column task wit
     const task = tasks.get(taskId);
     expect(task?.column).toBe("review");
   } finally {
-    restoreTmux();
+    restoreLegacy();
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): a non-claude task's stray running subagent row is orphaned outside the running column too, with no tmux kill", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass (blind spot): a non-claude task's stray running subagent row is orphaned outside the running column too", async () => {
   // Same non-claude branch as the running-column case above, pinned against
   // the blind-spot source set: a codex task parked in `review` with a
   // (synthetic) running subagent row has its row orphaned, while the settle
   // hook's own `column !== 'running'` guard leaves the card where it is. The
-  // branch only flips DB rows, so `kill-session` never appears in the tmux
-  // call log.
+  // branch only flips DB rows.
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
-  const logDir = mkdtempSync(path.join(tmpdir(), "agetor-reconcile-tmuxlog-"));
-  const logPath = path.join(logDir, "calls.log");
-  const restoreTmux = fakeTmux(1, "can't find session", logPath);
-  try {
-    const taskId = `task-codex-review-${randomUUID()}`;
-    const runId = `run-codex-review-${randomUUID()}`;
-    const subId = `sub-codex-review-${randomUUID()}`;
-    cleanupTaskIds.push(taskId);
+  const taskId = `task-codex-review-${randomUUID()}`;
+  const runId = `run-codex-review-${randomUUID()}`;
+  const subId = `sub-codex-review-${randomUUID()}`;
+  cleanupTaskIds.push(taskId);
 
-    tasks.insert(heldTaskRow({ id: taskId, runId, column: "review", agent: "codex" }));
-    runs.insert(succeededRun(runId, taskId, {
-      agent: "codex", claudeSessionId: null, codexSessionId: `thread-${randomUUID()}`,
-    }));
-    subagents.insertIfAbsent(subagentRow(subId, taskId, runId));
+  tasks.insert(heldTaskRow({ id: taskId, runId, column: "review", agent: "codex" }));
+  runs.insert(succeededRun(runId, taskId, {
+    agent: "codex", claudeSessionId: null, codexSessionId: `thread-${randomUUID()}`,
+  }));
+  subagents.insertIfAbsent(subagentRow(subId, taskId, runId));
 
-    await reconcileOrphans();
-    const sub = subagents.get(subId);
-    expect(sub?.status).toBe("orphaned");
-    expect(sub?.endedAt).not.toBeNull();
+  await reconcileOrphans();
+  const sub = subagents.get(subId);
+  expect(sub?.status).toBe("orphaned");
+  expect(sub?.endedAt).not.toBeNull();
 
-    const task = tasks.get(taskId);
-    expect(task?.column).toBe("review");
-  } finally {
-    restoreTmux();
-  }
-  const log = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
-  expect(log).not.toContain("kill-session");
+  const task = tasks.get(taskId);
+  expect(task?.column).toBe("review");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass: never issues a tmux kill — dead and live review-column cases both leave kill-session absent from the tmux call log", async () => {
-  // HARD INVARIANT documented at the blind-spot branch in orchestrator.ts:
-  // the widened pass only ever re-arms a watcher or flips DB rows, never
-  // touches tmux beyond a has-session probe. `fakeTmux`'s optional logging
-  // captures every invocation's argv; asserting `kill-session` never
-  // appears is a direct, black-box check of that invariant across both the
-  // "orphan" and "re-arm" branches, without mocking any module.
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass: a dead review-column case is orphaned and a followed one stays running", async () => {
+  // The widened pass only ever re-arms a watcher or flips DB rows (the blind-spot branch in orchestrator.ts):  it
+  // ends no process.
   const { tasks, runs, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
   const { detachWatcherFor } = await import("./claude-subagents.ts");
-
-  const logDir = mkdtempSync(path.join(tmpdir(), "agetor-reconcile-tmuxlog-"));
-  const logPath = path.join(logDir, "calls.log");
 
   const deadTaskId = `task-nokill-dead-${randomUUID()}`;
   const deadRunId = `run-nokill-dead-${randomUUID()}`;
@@ -702,12 +626,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass: never issues a tmux kill — dead a
   runs.insert(succeededRun(deadRunId, deadTaskId));
   subagents.insertIfAbsent(subagentRow(deadSubId, deadTaskId, deadRunId));
 
-  let restoreTmux = fakeTmux(1, "can't find session", logPath);
-  try {
-    await reconcileOrphans();
-  } finally {
-    restoreTmux();
-  }
+  await reconcileOrphans();
   expect(subagents.get(deadSubId)?.status).toBe("orphaned");
 
   const liveTaskId = `task-nokill-live-${randomUUID()}`;
@@ -718,15 +637,12 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot pass: never issues a tmux kill — dead a
   runs.insert(succeededRun(liveRunId, liveTaskId));
   subagents.insertIfAbsent(subagentRow(liveSubId, liveTaskId, liveRunId));
 
-  restoreTmux = await legacySessionFollowed();
+  const restoreLegacy = await legacySessionFollowed();
   try {
     await reconcileOrphans();
   } finally {
     detachWatcherFor(liveTaskId);
-    restoreTmux();
+    restoreLegacy();
   }
   expect(subagents.get(liveSubId)?.status).toBe("running");
-
-  const log = existsSync(logPath) ? readFileSync(logPath, "utf8") : "";
-  expect(log).not.toContain("kill-session");
 });

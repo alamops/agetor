@@ -9,8 +9,8 @@ import type { AgentKind, Harness } from "../shared/types.ts";
  * §5 (U4). `agents.ts`'s fake claude-code driver branch (under
  * `AGETOR_CLAUDE_DRIVER=fake`) reads `AGETOR_FAKE_CLAUDE_SPAWN_DELAY_MS` and,
  * when it parses to a finite number > 0, awaits `Bun.sleep(N)` BEFORE
- * `spawnAgent` returns — reproducing a slow `spawnClaudeViaTmux` (e.g. a slow
- * `tmux new-session`, see the T2/U3 sibling test) without touching tmux at
+ * `spawnAgent` returns — reproducing a slow launch (e.g. a slow
+ * host start, see the T2/U3 sibling test) without starting a host at
  * all. This is distinct from `AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS`, which
  * delays a TURN's resolution once the fake agent is already running — this
  * seam delays the caller (`startTask`/`sendInput`) from ever getting a

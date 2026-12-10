@@ -13,7 +13,7 @@ import type { RunEvent } from "../../shared/types.ts";
 import { canonicalizeUserText } from "../../shared/user-message.ts";
 import { canonicalizeAttachmentText } from "../../shared/attachments.ts";
 
-/** Normalize CR-only / CRLF newlines to `\n`. tmux's paste-buffer delivers our
+/** Normalize CR-only / CRLF newlines to `\n`. A legacy (earlier build) terminal paste delivered our
  *  `\n`-separated prompt to claude as `\r`, and the JSONL stores those `\r`s
  *  verbatim — so without this the live (`\n`) and JSONL (`\r`) copies of a user
  *  message differ byte-for-byte in the first 200 chars and slip past dedup. */
@@ -25,7 +25,7 @@ const normalizeForKey = (s: string) => s.replace(/\r\n?/g, "\n");
  * `user` events drop `ts` (the live + JSONL copies carry different
  * timestamps) and normalize newlines, keying on `user|runId|first-200-chars`
  * so the two paths collapse to one bubble. Everything else keeps `ts` because
- * the polling fallback in claude-tmux flushes many JSONL events per tick, all
+ * the polling fallback in the session tailer flushes many JSONL events per tick, all
  * stamped with the same `Date.now()` ms — `ts` is what keeps genuinely
  * distinct same-tick events apart.
  *
@@ -61,7 +61,7 @@ const normalizeForKey = (s: string) => s.replace(/\r\n?/g, "\n");
  * so do two sends that differ only in boundary whitespace (`"ok"` then
  * `"ok\n"`). This is intentional — there is no
  * disambiguator that survives the live-echo↔JSONL-twin collapse — and harmless:
- * both sends are still delivered to claude (the tmux paste is independent of UI
+ * both sends are still delivered to claude (delivery is independent of UI
  * dedup). Distinct runs get distinct keys via `runId`, so repeated idle
  * follow-ups still each show.
  *

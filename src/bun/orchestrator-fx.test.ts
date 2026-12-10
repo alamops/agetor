@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -79,11 +79,10 @@ process.env.AGETOR_FX_BIN = fxBinPath;
 // The model-null fallback regression test below wants a second, non-fx kind
 // under its own fake driver to prove `task.model ?? DEFAULT_MODEL[kind]`
 // isn't an fx-specific fallback. claude-code's `checkHarness` pre-flight
-// additionally probes tmux (see agent-status.ts's TMUX_MISSING_REASON), so
+// probes the claude binary, so
 // both bins need a stand-in — same convention as orchestrator-claude-plan.test.ts.
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 // The spawn-throw hardening test below needs a kind whose FAKE spawn path
 // still calls the real `buildCommand` synchronously (gemini's does, to keep

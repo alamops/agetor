@@ -635,7 +635,7 @@ test("T42 (P21): no ceiling settles a shell of a task an agent host serves, howe
   }
 
   expect(await runShell("own", true)).toBe("running"); // the host's task list ends it, no clock does
-  expect(await runShell("tmux", false)).toBe("completed"); // positive control: the terminal path still has its ceiling
+  expect(await runShell("other", false)).toBe("completed"); // positive control: a task no host serves still has its ceiling
 });
 
 test("a quiet shell that still holds its output file open is not settled at the ceiling; it settles once the process is gone", async () => {

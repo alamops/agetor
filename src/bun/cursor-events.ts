@@ -2,7 +2,7 @@ import { FX_USAGE_STATUS_PREFIX } from "../shared/types.ts";
 import type { ChunkHandler } from "./agent-types.ts";
 
 /**
- * Cursor's event mappers, in one place with no driver, tmux or database in it
+ * Cursor's event mappers, in one place with no driver or database in it
  * (docs/architecture/harness-cursor.md, docs/plans/agent-host-claude-sdk.md T40):
  *
  *  - the `stream-json` mapper (`mapCursorEvent`) the fake driver uses. It

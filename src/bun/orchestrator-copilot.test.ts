@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -15,7 +15,7 @@ process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-copilot-or
 const { rmTestDataDir } = await import("./test-data-dir.ts");
 const dataDirForCleanup = process.env.AGETOR_DATA_DIR;
 
-// Drive copilot through the in-process fake (no tmux, no real CLI). The fake
+// Drive copilot through the in-process fake (no real CLI). The fake
 // calls `onSessionId` synchronously (`fake-copilot-session-<taskId>` on a
 // fresh turn, the resume id otherwise) and plays canned Copilot JSONL through
 // the REAL mapper, settlement and subagent sink.
@@ -595,21 +595,7 @@ async function insertRunningCopilotRun(taskId: string, sessionId: string | null)
   return runId;
 }
 
-// reconcileOrphans asks tmux whether a run's session is alive. Other test files
-// in the same `bun test` process leave AGETOR_TMUX_BIN=/bin/echo behind, which
-// answers "alive" for every session; pin a real answer for the reconcile tests.
-async function withRealTmux<T>(fn: () => Promise<T>): Promise<T> {
-  const prevBin = process.env.AGETOR_TMUX_BIN;
-  process.env.AGETOR_TMUX_BIN = Bun.which("tmux") ?? "/usr/bin/false";
-  try {
-    return await fn();
-  } finally {
-    if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
-    else process.env.AGETOR_TMUX_BIN = prevBin;
-  }
-}
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans: a running copilot run with no live session flips to orphaned, task to ready, its subagent rows to orphaned", () => withRealTmux(async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans: a running copilot run with no live session flips to orphaned, task to ready, its subagent rows to orphaned", async () => {
   const { runs, tasks, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
   const taskId = await createCopilotTask("hello");
@@ -635,7 +621,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans: a running copilot run with n
   expect(tasks.get(taskId)?.column).toBe("ready");
   expect(subagents.get(`cp-${runId}-call_x`)?.status).toBe("orphaned");
   expect(subagents.hasRunning(taskId)).toBe(false);
-}));
+});
 
 async function insertCopilotSubagentRow(taskId: string, runId: string, callId: string): Promise<string> {
   const { subagents } = await import("./db.ts");
@@ -657,7 +643,7 @@ async function insertCopilotSubagentRow(taskId: string, runId: string, callId: s
   return id;
 }
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans: a copilot subagent row left running on a TERMINAL run is retired, and a held card is released to review", () => withRealTmux(async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans: a copilot subagent row left running on a TERMINAL run is retired, and a held card is released to review", async () => {
   const { runs, tasks, subagents } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
 
@@ -682,7 +668,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans: a copilot subagent row left 
   expect(subagents.hasRunning(reviewTask)).toBe(false);
   await waitFor(() => tasks.get(heldTask)?.column === "review");
   expect(tasks.get(reviewTask)?.column).toBe("review");
-}));
+});
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans: a running copilot run whose agent host is alive is reattached, its log replayed, and it settles from the host's records", async () => {
   const { runs, tasks, subagents } = await import("./db.ts");

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -90,7 +90,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 5: no listener beyond the API", 
     for (const l of lines) {
       expect(l, "a listener that is not loopback").toMatch(/127\.0\.0\.1:\d+ \(LISTEN\)/);
     }
-    // the only one is the API port (plus the opencode/tmux helpers, which a bare core does not start)
+    // the only one is the API port (plus the opencode helpers, which a bare core does not start)
     expect(lines.some((l) => l.includes(`:${core.port} `))).toBe(true);
     expect(lines.length).toBe(1);
   }, 90_000);

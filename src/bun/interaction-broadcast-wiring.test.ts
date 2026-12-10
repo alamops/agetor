@@ -51,7 +51,6 @@ test("a fresh process emits global pending AND resolved interaction events", asy
       AGETOR_DATA_DIR: dataDir,
       AGETOR_CLAUDE_DRIVER: "fake",
       AGETOR_CLAUDE_BIN: "/bin/echo",
-      AGETOR_TMUX_BIN: "/bin/echo",
       AGETOR_CLAUDE_ARGS: "",
       NODE_ENV: "test",
     },

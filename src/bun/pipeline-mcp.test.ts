@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -444,7 +444,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("tools/call helper_status", () => {
       ...helper,
       taskId: "h-crashed",
       status: "failed",
-      error: "tmux session agetor-0123456789ab ended unexpectedly",
+      error: "session agetor-0123456789ab ended unexpectedly",
     };
     const { deps } = fakeDeps({ helperStatus: async () => helpers });
     const result = await toolResult(await send(toolCall("helper_status"), deps));

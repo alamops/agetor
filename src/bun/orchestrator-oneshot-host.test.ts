@@ -10,8 +10,8 @@ import path from "node:path";
 import type { Run } from "../shared/types.ts";
 
 // T60b-1: Codex, Gemini, Copilot and OpenCode 1.x run on an agent host. These tests drive the REAL orchestrator, the
-// REAL agent host process and the REAL drivers against the one-shot CLI stubs (fixtures/oneshot), with a tmux that
-// records every call (a run on a host never calls it).
+// REAL agent host process and the REAL drivers against the one-shot CLI stubs (fixtures/oneshot), on stubs that
+// stand in for the real CLIs.
 
 // Every test starts real host processes; a loaded machine needs more than bun's 5 s.
 setDefaultTimeout(60_000);
@@ -21,7 +21,7 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-oneshot-host-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 const { rmTestDataDir, snapshotTestEnv } = await import("./test-data-dir.ts");
 const restoreEnv = snapshotTestEnv([
-  "AGETOR_CODEX_BIN", "AGETOR_GEMINI_BIN", "AGETOR_COPILOT_BIN", "AGETOR_OPENCODE_BIN", "AGETOR_TMUX_BIN",
+  "AGETOR_CODEX_BIN", "AGETOR_GEMINI_BIN", "AGETOR_COPILOT_BIN", "AGETOR_OPENCODE_BIN",
   "AGETOR_CODEX_DRIVER", "AGETOR_GEMINI_DRIVER", "AGETOR_COPILOT_DRIVER", "AGETOR_OPENCODE_DRIVER",
   "ONESHOT_STUB_LOG", "ONESHOT_STUB_STATE_DIR", "COPILOT_HOME",
 ]);
@@ -39,14 +39,6 @@ process.env.AGETOR_CODEX_BIN = writeOneshotShim(toolDir, "codex");
 process.env.AGETOR_GEMINI_BIN = writeOneshotShim(toolDir, "gemini");
 process.env.AGETOR_COPILOT_BIN = writeOneshotShim(toolDir, "copilot");
 process.env.AGETOR_OPENCODE_BIN = writeOneshotShim(toolDir, "opencode1");
-
-// A tmux that records every call and answers like a server with no sessions.
-const TMUX_LOG = path.join(toolDir, "tmux.log");
-writeFileSync(TMUX_LOG, "");
-const tmuxBin = path.join(toolDir, "tmux");
-writeFileSync(tmuxBin, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${TMUX_LOG}'\ncase "$*" in *-V*) echo "tmux 3.4"; exit 0;; esac\nexit 1\n`);
-chmodSync(tmuxBin, 0o755);
-process.env.AGETOR_TMUX_BIN = tmuxBin;
 
 const KINDS = [
   { kind: "codex", stub: "codex", sessionColumn: "codexSessionId" },
@@ -113,10 +105,6 @@ function stubInvocations(): Array<{ kind: string; argv: string[]; stdin: string 
 function promptsSeen(): string[] {
   return stubInvocations().map((i) => `${i.stdin}\u0000${i.argv.join(" ")}`);
 }
-function tmuxSessionCalls(): string[] {
-  return readFileSync(TMUX_LOG, "utf8").split("\n").filter((c) => /new-session|send-keys|kill-session|kill-server|paste-buffer|load-buffer/.test(c));
-}
-
 /** A hang-turn task: runs on a host until something ends it. */
 async function startHung(agent: "codex" | "gemini" | "copilot" | "opencode", tag: string): Promise<{ taskId: string; runId: string; hostId: string }> {
   const taskId = await newTask(agent, `${tag} __stub_hang__`);
@@ -131,7 +119,6 @@ for (const k of KINDS) {
   test.skipIf(AGETOR_WINDOWS_SKIP)(`${k.kind}: the first prompt is saved before the launch and delivered by the host; the run names a host and no terminal session; a follow-up is a second run through a second host`, async () => {
     const { tasks } = await import("./db.ts");
     const { sendInput } = await import("./orchestrator.ts");
-    const tmuxBefore = tmuxSessionCalls().length;
     const taskId = await newTask(k.kind, `${k.kind}-first-marker`);
     const runId = await startTaskRun(taskId);
     const first = await settledRun(runId);
@@ -161,7 +148,6 @@ for (const k of KINDS) {
     ]);
     // The same conversation continues.
     expect((second as unknown as Record<string, unknown>)[k.sessionColumn]).toBe((first as unknown as Record<string, unknown>)[k.sessionColumn]);
-    expect(tmuxSessionCalls().length).toBe(tmuxBefore);
   }, 60_000);
 }
 
@@ -178,24 +164,21 @@ async function hostFilesOf(hostId: string): Promise<string[]> {
 }
 
 for (const k of KINDS) {
-  test.skipIf(AGETOR_WINDOWS_SKIP)(`${k.kind}: Stop ends the host and records the run cancelled, with no tmux call`, async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`${k.kind}: Stop ends the host and records the run cancelled`, async () => {
     const { tasks } = await import("./db.ts");
     const { cancelRun } = await import("./orchestrator.ts");
-    const tmuxBefore = tmuxSessionCalls().length;
     const { taskId, runId, hostId } = await startHung(k.kind, `${k.kind}-stop-marker`);
     expect(await hostIsDead(hostId)).toBe(false);
     expect(await cancelRun(runId)).toBe(true);
     expect((await settledRun(runId)).status).toBe("cancelled");
     await waitFor(() => hostIsDead(hostId), 20_000, "the host to be gone");
     expect((await tasks.get(taskId))?.column).toBe("ready");
-    expect(tmuxSessionCalls().length).toBe(tmuxBefore);
   }, 60_000);
 }
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("delete ends the host of a running turn, removes its files with the task, and calls no tmux", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("delete ends the host of a running turn, removes its files with the task", async () => {
   const { tasks, runs } = await import("./db.ts");
   const { deleteTask } = await import("./orchestrator.ts");
-  const tmuxBefore = tmuxSessionCalls().length;
   const { taskId, hostId } = await startHung("codex", "delete-marker");
   expect((await hostFilesOf(hostId)).length).toBeGreaterThan(0);
   await deleteTask(taskId);
@@ -203,7 +186,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("delete ends the host of a running turn, remove
   expect(await runs.listForTask(taskId)).toHaveLength(0);
   expect(await hostIsDead(hostId)).toBe(true);
   await waitFor(async () => (await hostFilesOf(hostId)).length === 0, 20_000, "the host's files to be removed");
-  expect(tmuxSessionCalls().length).toBe(tmuxBefore);
 }, 60_000);
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("archive with Stop ends the host of a running turn", async () => {

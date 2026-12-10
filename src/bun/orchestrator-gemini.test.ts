@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -10,7 +10,7 @@ import path from "node:path";
 
 // db.ts captures AGETOR_DATA_DIR at first import.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-gemini-orch-"));
-// Drive gemini through the in-process fake (no tmux, no real CLI). Unlike
+// Drive gemini through the in-process fake (no real CLI). Unlike
 // codex's fake (which discovers a synthetic thread id later, from a
 // simulated `thread.started`), gemini's real spawn calls onSessionId
 // synchronously — the fake preserves that contract with a predictable value

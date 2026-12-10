@@ -79,7 +79,7 @@ export function effectiveOpencodeServer(a: {
  */
 export type OpencodeTurnServer = OpencodeServerMode | "agetor";
 
-/** How an OpenCode turn is carried: the agetor-owned HTTP server, or one-shot `opencode run` in tmux. */
+/** How an OpenCode turn is carried: the agetor-owned HTTP server, or one-shot `opencode run` on a host. */
 export type OpencodeTransport = "server" | "run";
 
 /**

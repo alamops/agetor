@@ -76,11 +76,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a run the boot orphans is announced: the notif
   const notifier = path.join(root, "notifier");
   writeFileSync(notifier, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(calls)}\nexit 0\n`);
   chmodSync(notifier, 0o755);
-  // A tmux that records every call: boot never starts or asks tmux (C6, T54), so its log stays empty.
-  const tmuxCalls = path.join(root, "tmux-calls.log");
-  const tmuxBin = path.join(root, "tmux");
-  writeFileSync(tmuxBin, `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(tmuxCalls)}\ncase "$*" in *-V*) echo "tmux 3.4"; exit 0;; esac\nexit 1\n`);
-  chmodSync(tmuxBin, 0o755);
   const seeded = await seed(dir);
   // An ephemeral port: found by binding port 0 and letting it go, so a fixed number cannot collide with another process.
   const probe = Bun.serve({ port: 0, fetch: () => new Response("") });
@@ -96,7 +91,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a run the boot orphans is announced: the notif
       CODEX_HOME: path.join(root, "codex"),
       AGETOR_DATA_DIR: dir,
       AGETOR_API_PORT: String(port),
-      AGETOR_TMUX_BIN: tmuxBin,
       AGETOR_API_TOKEN: MASTER_TOKEN,
       AGETOR_DAEMON_IDLE_MS: "0",
       AGETOR_HEADLESS_NOTIFICATIONS: "1",
@@ -145,8 +139,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a run the boot orphans is announced: the notif
     const res = await fetch(`${base}/daemon/shutdown`, { method: "POST", headers: { authorization: `Bearer ${MASTER_TOKEN}` } });
     expect(res.status).toBe(200);
     expect(await proc.exited).toBe(0);
-    // The whole boot and the stop never ran tmux: no start-server, no has-session, nothing.
-    expect(existsSync(tmuxCalls) ? readFileSync(tmuxCalls, "utf8") : "").toBe("");
   } finally {
     proc.kill();
     await proc.exited;

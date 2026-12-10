@@ -1,5 +1,5 @@
 // Codex's `exec --json` event mapper (codex-events.ts), ported from the old tmux driver's test file
-// (docs/plans/agent-host-claude-sdk.md T70). Pure functions: no tmux, no host, no database.
+// (docs/plans/agent-host-claude-sdk.md T70). Pure functions: no host, no database.
 import { test, expect } from "bun:test";
 import { mapCodexEvent } from "./codex-events.ts";
 import type { RunEventStream } from "../shared/types.ts";

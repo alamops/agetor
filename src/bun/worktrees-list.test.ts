@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -12,12 +12,11 @@ import path from "node:path";
 // Top-level: db.ts captures AGETOR_DATA_DIR at first import — `beforeAll`
 // would race with any sibling test file that already imported db.ts.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-test-"));
-// Drive claude through an in-process fake instead of tmux + the real CLI.
+// Drive claude through an in-process fake instead of the real CLI.
 // AGETOR_CLAUDE_BIN is also overridden so the agent-status preflight inside
 // startTask passes without claude installed.
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo"; // tmux probe in agent-status passes
 process.env.AGETOR_CLAUDE_ARGS = "";
 
 // Standalone helper: run git in a directory (mirrors orchestrator.test.ts's
@@ -369,7 +368,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask force bypasses the done-only colum
 test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask force still rejects an active run", async () => {
   // The active-run guard in archiveTask runs unconditionally, before the
   // `opts?.force` column-gate bypass is even consulted — force only waives
-  // the done-only column check, never the "don't kill tmux out from under a
+  // the done-only column check, never the "don't kill a session out from under a
   // live run" defence. Verified here against a REAL in-flight run (via the
   // fake claude driver), following the same timing-sensitive pattern
   // orchestrator.test.ts uses ("sendInput folds a follow-up into the

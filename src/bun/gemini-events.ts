@@ -1,9 +1,9 @@
 import type { ChunkHandler } from "./agent-types.ts";
 
 /**
- * Gemini's `--output-format stream-json` event mapper, in one place with no driver, tmux or database in it
+ * Gemini's `--output-format stream-json` event mapper, in one place with no driver or database in it
  * (docs/architecture/harness-gemini.md, docs/plans/agent-host-claude-sdk.md T70). It moved here from
- * `gemini-tmux.ts`; the callers are the one-shot runner (`gemini-exec.ts`) and the old-task follower
+ * the old Gemini driver; the callers are the one-shot runner (`gemini-exec.ts`) and the old-task follower
  * (`legacy-tmux/logs.ts`).
  */
 

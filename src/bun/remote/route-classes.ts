@@ -8,7 +8,7 @@
  *   action   a session-only mutation (switch account)
  *   content  text that will be acted on (an answer, a follow-up, a backlog entry): the unlock window when the task runs without asking
  *   consent  an allow: a signed decision bound to the exact content shown
- *   never    refused: "answer on your Mac" (an always-allow, an unknown tmux row, the OAuth code card, a cancel of an OpenCode card)
+ *   never    refused: "answer on your Mac" (an always-allow, an unknown choice row, the OAuth code card, a cancel of an OpenCode card)
  *
  * It only ever RAISES what the base policy asks (never lowers it) and fails closed: anything not named here keeps the base policy's step-up
  * and gets `content` if the route writes, so a new route cannot become easier than its policy by omission.
@@ -30,10 +30,10 @@ export interface ClassifyInput {
 /** The live facts the rules need. Every lookup returns null for something that no longer exists. */
 export interface ClassifyLookups {
   /**
-   * The pending tmux card with this id. `trustCard` is true only when the card is the folder-trust card Agetor itself registered for a run
+   * The pending Claude host card (a `tmux_prompt`) with this id. `trustCard` is true only when the card is the folder-trust card Agetor itself registered for a run
    * (its id is the one `trustCardId(runId)` derives); absent counts as false, so a lookup that cannot tell never opens the "Trust" rows.
    */
-  tmuxPrompt(id: string): Promise<{ taskId: string; paneText: string; choices: Array<{ key: string; label: string }>; answerKind: string | null; trustCard?: boolean } | null>;
+  tmuxPrompt(id: string): Promise<{ taskId: string; paneText: string; choices: Array<{ key: string; label: string }>; trustCard?: boolean } | null>;
   fxPermission(id: string): Promise<{ taskId: string; harness: "fx" | "opencode" | "antigravity"; options: Array<{ optionId: string; kind?: string }> } | null>;
   /** The task a run belongs to. */
   runTask(runId: string): Promise<string | null>;
@@ -167,7 +167,7 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
     }
 
     case "POST /tmux-prompts/:id/answer":
-      return classifyTmuxAnswer(input, body, policy, lookups);
+      return classifyCardAnswer(input, body, policy, lookups);
     case "POST /fx-permissions/:id/answer":
       return classifyFxAnswer(input, body, policy, lookups);
 
@@ -181,20 +181,16 @@ export async function classifyRoute(input: ClassifyInput, policy: RemotePolicy, 
   return never(policy, "no class rule for this route");
 }
 
-async function classifyTmuxAnswer(input: ClassifyInput, body: Record<string, unknown>, policy: RemotePolicy, lookups: ClassifyLookups): Promise<Classified> {
+async function classifyCardAnswer(input: ClassifyInput, body: Record<string, unknown>, policy: RemotePolicy, lookups: ClassifyLookups): Promise<Classified> {
   const card = await lookups.tmuxPrompt(input.params.id!);
   if (!card) return gone(policy);
   const given = ["key", "reject", "enter", "code"].filter((k) => body[k] !== undefined);
   if (given.length !== 1) return never(policy, "exactly one answer");
-  // The OAuth code card takes free text typed into the REPL: never from a phone.
-  if (body.code !== undefined || card.answerKind === "code") return never(policy, NEVER_REASON);
+  // An Enter-only or code answer no longer exists on the host (the route refuses both): a phone never sends one.
+  if (body.enter !== undefined || body.code !== undefined) return never(policy, NEVER_REASON);
   const target = (kind: "tmux-card"): ContentTarget => ({ kind, taskId: card.taskId, promptId: input.params.id! });
 
   if (body.reject !== undefined) return remove(policy, card.taskId);
-  if (body.enter !== undefined) {
-    if (card.answerKind !== "enter") return never(policy, "not an enter-only card");
-    return base(policy, { class: "consent", stepUp: "signed", taskId: card.taskId, target: target("tmux-card") });
-  }
   const key = String(body.key);
   const choice = card.choices.find((c) => c.key === key);
   if (!choice) return never(policy, "unknown row");

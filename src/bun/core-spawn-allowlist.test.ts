@@ -19,11 +19,10 @@ import path from "node:path";
 const ROOT = path.resolve(import.meta.dir, "..", "..");
 const SCAN_DIRS = ["src/bun", "src/shared"];
 const WRAPPER = "src/bun/core-spawn.ts";
-const CATEGORIES = ["osascript", "terminal-tab", "notifier", "capture-helper"] as const;
+const CATEGORIES = ["osascript", "terminal-tab", "notifier"] as const;
 
 /** The pinned exemption list: `<file>:<category>` repeated once per site. */
 const EXPECTED_EXEMPTIONS = [
-  "src/bun/run-capture.ts:capture-helper",
   "src/bun/server.ts:osascript",
   "src/bun/task-notifier.ts:notifier",
   "src/bun/terminals.ts:terminal-tab",
@@ -107,10 +106,9 @@ interface Hit {
   reasonOk: boolean;
 }
 
-function scan(): { hits: Hit[]; disclaimArgvCalls: string[]; tmuxClientEnv: string[] } {
+function scan(): { hits: Hit[]; disclaimArgvCalls: string[] } {
   const hits: Hit[] = [];
   const disclaimArgvCalls: string[] = [];
-  const tmuxClientEnv: string[] = [];
   for (const dir of SCAN_DIRS) {
     for (const file of listSources(dir)) {
       const raw = readFileSync(path.join(ROOT, file), "utf8").split(/\r?\n/);
@@ -119,7 +117,6 @@ function scan(): { hits: Hit[]; disclaimArgvCalls: string[]; tmuxClientEnv: stri
         if (/\bdisclaimArgv\(/.test(text) && file !== WRAPPER && file !== "src/bun/disclaim.ts") {
           disclaimArgvCalls.push(`${file}:${idx + 1}`);
         }
-        if (/\btmuxClientEnv\b/.test(text)) tmuxClientEnv.push(`${file}:${idx + 1}`);
         if (file === WRAPPER) return;
         if (!SPAWN_PATTERNS.some((re) => re.test(text))) return;
         const marker = idx > 0 ? MARKER.exec(raw[idx - 1]!) : null;
@@ -133,11 +130,11 @@ function scan(): { hits: Hit[]; disclaimArgvCalls: string[]; tmuxClientEnv: stri
       });
     }
   }
-  return { hits, disclaimArgvCalls, tmuxClientEnv };
+  return { hits, disclaimArgvCalls };
 }
 
 describe("core spawn allowlist", () => {
-  const { hits, disclaimArgvCalls, tmuxClientEnv } = scan();
+  const { hits, disclaimArgvCalls } = scan();
 
   test("the scan sees the wrapper and the source tree (guards against a vacuous pass)", () => {
     const files = SCAN_DIRS.flatMap(listSources);
@@ -170,11 +167,7 @@ describe("core spawn allowlist", () => {
 
   test("disclaimArgv is only called from core-spawn.ts", () => {
     // Call sites must not wrap themselves, or the helper would be exec'd twice
-    // (tmux server start, fx). disclaim.ts only DEFINES it.
+    // (an agent host start, fx). disclaim.ts only DEFINES it.
     expect(disclaimArgvCalls).toEqual([]);
-  });
-
-  test("tmuxClientEnv is gone (replaced by childEnv)", () => {
-    expect(tmuxClientEnv).toEqual([]);
   });
 });

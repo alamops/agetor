@@ -220,7 +220,7 @@ describe("no clock ends a turn that is open on a host (runtime: every long timer
   const notification = (id: string): string =>
     JSON.stringify({ type: "queue-operation", operation: "enqueue", content: `<task-notification><task-id>${id}</task-id><summary>done</summary></task-notification>` }) + "\n";
 
-  async function openContinuation(kind: "sdk-host" | "tmux"): Promise<{ chunks: string[]; slotStillOpen: () => boolean; held: Array<{ cb: () => void; ms: number }>; cleanup: () => void }> {
+  async function openContinuation(kind: "sdk-host" | "other"): Promise<{ chunks: string[]; slotStillOpen: () => boolean; held: Array<{ cb: () => void; ms: number }>; cleanup: () => void }> {
     const tailer = await import("./claude-session-tailer.ts");
     const dir = mkdtempSync(path.join(ROOT, "tail-"));
     const jsonlPath = path.join(dir, "s.jsonl");
@@ -250,7 +250,7 @@ describe("no clock ends a turn that is open on a host (runtime: every long timer
   }
 
   test("positive control: on a terminal session the adopted turn arms a 10-minute watchdog, and firing it settles the run (that clock exists)", async () => {
-    const o = await openContinuation("tmux");
+    const o = await openContinuation("other");
     try {
       expect(o.held.map((h) => h.ms)).toEqual([600_000]);
       expect(o.slotStillOpen()).toBe(true);

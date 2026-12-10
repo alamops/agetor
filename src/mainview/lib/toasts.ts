@@ -165,7 +165,7 @@ export function toastApiError(args: ToastArgs): void {
 }
 
 /** Variant of `toastPending` for the `blocked → session-died` transition —
- *  the task's tmux session ended unexpectedly mid-run. Reads as an unexpected
+ *  the task's agent session ended unexpectedly mid-run. Reads as an unexpected
  *  interruption to re-run, not "the agent is waiting on you." */
 export function toastSessionEnded(args: ToastArgs): void {
   showBlockingToast({ method: toast.error, heading: "Session ended", kind: "session-ended" }, args);

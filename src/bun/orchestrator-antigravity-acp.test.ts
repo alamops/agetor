@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -23,15 +23,10 @@ const STUB = path.resolve(import.meta.dir, "fixtures/antigravity/agy-acp-stub.ts
 const WRAPPER = path.join(WORK, "agy");
 writeFileSync(WRAPPER, `#!/bin/sh\nexec "${process.execPath}" "${STUB}" "$@"\n`);
 chmodSync(WRAPPER, 0o755);
-const TMUX_LOG = path.join(WORK, "tmux.log");
-const TMUX_STUB = path.join(WORK, "tmux");
-writeFileSync(TMUX_STUB, `#!/bin/sh\necho "$@" >> "${TMUX_LOG}"\nexit 0\n`);
-chmodSync(TMUX_STUB, 0o755);
 
 const ENV: Record<string, string | undefined> = {
   AGETOR_ANTIGRAVITY_BIN: WRAPPER,
   AGETOR_ANTIGRAVITY_DRIVER: undefined,
-  AGETOR_TMUX_BIN: TMUX_STUB,
   // New enough for the end-of-turn `agy usage` read.
   AGY_STUB_VERSION: "1.5.22",
 };
@@ -352,7 +347,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("reconcile and the boot sweep (C9)", () => 
     const logsDir = path.join(dataDir, "antigravity-logs");
     mkdirSync(logsDir, { recursive: true });
     writeFileSync(path.join(logsDir, `${runId}.jsonl`), "{}\n");
-    writeFileSync(TMUX_LOG, "");
     const handed: string[] = [];
     const restore = __testing.setLegacyForTest({
       follow: (async (run: { kind: string; runId: string }) => {
@@ -369,8 +363,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("reconcile and the boot sweep (C9)", () => 
     expect(handed).toEqual([`antigravity:${runId}`]);
     expect(runs.get(runId)!.status).toBe("orphaned");
     expect(tasks.get(taskId)!.column).toBe("ready");
-    // Agetor asks tmux nothing about this run: not to kill it, not to list sessions.
-    expect(readFileSync(TMUX_LOG, "utf8")).toBe("");
     await waitFor(() => !existsSync(logsDir));
   });
 
@@ -394,15 +386,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("reconcile and the boot sweep (C9)", () => 
 });
 
 // A run on an agent host is ended by every teardown that leaves Antigravity (delete, archive, a switch to another
-// harness): the host is stopped and confirmed before the worktree goes, and agetor asks tmux nothing.
-describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown ends the agent host and asks tmux nothing (C9)", () => {
+// harness): the host is stopped and confirmed before the worktree goes, .
+describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown ends the agent host (C9)", () => {
   const heldTask = async (): Promise<{ taskId: string; runId: string; hostId: string }> => {
     const log = stubLog();
     const { runs } = await import("./db.ts");
     const taskId = await newTask({ prompt: "__stub_permission__ __stub_steerable__[2]", mode: "askAll" });
     const runId = await startInFlight(taskId, log);
     const hostId = await waitFor(() => (runs.get(runId) as { hostId?: string | null } | null)?.hostId ?? undefined);
-    writeFileSync(TMUX_LOG, "");
     return { taskId, runId, hostId };
   };
   const hostGone = async (hostId: string): Promise<boolean> => {
@@ -410,7 +401,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown ends the agent host and asks tmux
     const { dataDir } = await import("./db-path.ts");
     return (await hostLiveness(dataDir, hostId)).kind === "dead";
   };
-  const tmuxCalls = (): string[] => readFileSync(TMUX_LOG, "utf8").split("\n").filter(Boolean);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("deleteTask", async () => {
     const { taskId, hostId } = await heldTask();
@@ -419,7 +409,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown ends the agent host and asks tmux
     const { dataDir } = await import("./db-path.ts");
     await deleteTask(taskId);
     expect((await listHosts(dataDir)).map((h) => h.id)).not.toContain(hostId);
-    expect(tmuxCalls()).toEqual([]);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("archiveTask", async () => {
@@ -433,7 +422,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown ends the agent host and asks tmux
     const archived = await archiveTask(taskId, { awaitTeardown: true });
     expect("error" in archived).toBe(false);
     expect(await hostGone(hostId)).toBe(true);
-    expect(tmuxCalls()).toEqual([]);
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a switch from Antigravity to another harness (reconcileTaskSession)", async () => {
@@ -446,7 +434,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("teardown ends the agent host and asks tmux
     await reconcileTaskSession(taskId, before, after);
     expect(await hostGone(hostId)).toBe(true);
     await waitFor(() => runs.get(runId)!.status !== "running");
-    expect(tmuxCalls()).toEqual([]);
   });
 });
 

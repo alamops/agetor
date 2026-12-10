@@ -3,8 +3,8 @@
  * predicates that classify a line (end of turn, local command, task
  * notification, interrupt, continuation content) and the mapper that turns a
  * line into stream chunks. Everything here is a pure function of the line (no
- * I/O, no session state, no tmux), so the tmux driver and the SDK driver read
- * a transcript the same way.
+ * I/O, no session state), so every driver that follows a transcript reads
+ * it the same way.
  */
 
 import { PERMISSION_MODE_STATUS_PREFIX } from "../shared/types.ts";
@@ -176,8 +176,8 @@ export interface ParsedJsonlEvent {
 /** Status-chunk prefix the orchestrator looks for to flip a claude task into
  *  the `blocked` column when the agent hit an API error mid-turn. The colon +
  *  space act as a separator so a future status starting with the word "api"
- *  can't accidentally match. Centralised so the producer (claude-tmux) and
- *  consumer (orchestrator) can't drift. */
+ *  can't accidentally match. Centralised so the producer (the session tailer's
+ *  line dispatch) and consumer (orchestrator) can't drift. */
 export const CLAUDE_API_ERROR_STATUS_PREFIX = "api error: ";
 
 /** Human-readable detail appended after `CLAUDE_API_ERROR_STATUS_PREFIX`.
@@ -192,13 +192,6 @@ export function formatApiErrorDetail(status: number | undefined): string {
     ? `HTTP ${status} — turn aborted; blocked for manual retry`
     : "turn aborted; blocked for manual retry";
 }
-
-/** Status-chunk prefix for the "claude's TUI rejected the message as an
- *  unknown slash command" sentinel — mirrors `CLAUDE_API_ERROR_STATUS_PREFIX`
- *  exactly (producer here, consumer in orchestrator.ts's `makeChunkHandler`).
- *  See `signalUnknownCommand` for the emit site and `matchUnknownCommand` /
- *  `slashTokenOf` for detection. */
-export const CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX = "unknown command: ";
 
 /**
  * True for an assistant JSONL line that claims to end a turn. Used by
@@ -626,7 +619,7 @@ export function mapJsonlEventToChunks(
  * emitted first with that SAME uuid, so reusing it here would collide on
  * the `(run_id, IFNULL(subagent_id,''), line_uuid)` partial unique index
  * and the status row would be silently dropped via INSERT OR IGNORE (see
- * the dedicated test in claude-tmux.test.ts). `mapJsonlEventToChunks`
+ * the "synthetic isApiErrorMessage line" test in claude-transcript-map.test.ts). `mapJsonlEventToChunks`
  * passes `true` for its one real caller, the subagent tailer: a subagent's
  * own api-error line needs a durable `line_uuid` so reattach seeding
  * (`seenLineUuidsForSubagent`) reliably recognizes a replayed api-error
@@ -656,7 +649,7 @@ export function mapParsedEventToChunks(
   // Claude stamps a uuid on every event line. Forward it as the third arg
   // to onChunk so the orchestrator can persist it as the run_events row's
   // dedup key — that's what makes a re-read of the JSONL on reattach (after
-  // agetor restarts and finds the tmux session still alive) idempotent.
+  // agetor restarts and finds the session still alive) idempotent.
   const uuid = typeof evt.uuid === "string" ? evt.uuid : undefined;
 
   switch (evt.type) {
@@ -738,7 +731,7 @@ export function mapParsedEventToChunks(
         }
         // Strip a leading wrapper tag (`<task-notification>`, …) so the
         // breadcrumb reads as prose rather than raw markup.
-        // Split on any newline form — tmux/claude can leak `\r`-only
+        // Split on any newline form — claude can leak `\r`-only
         // separators into synthetic entries (same root cause as the
         // human-turn CR normalization above), and `split("\n")` alone
         // would leave the whole blob as one mashed line.
@@ -781,9 +774,9 @@ export function mapParsedEventToChunks(
       // (runId, data) only (ignoring ts), so the live + JSONL paths
       // collapse into one bubble per message.
       //
-      // Normalize CR-only / CRLF newlines to `\n` before emitting. tmux's
-      // paste-buffer delivers our `\n`-separated prompt to claude's TUI as
-      // `\r`, and claude transcribes those `\r` characters into the JSONL
+      // Normalize CR-only / CRLF newlines to `\n` before emitting. a
+      // prompt pasted into claude's terminal UI arrives with `\r` in place of
+      // our `\n`s, and claude transcribes those `\r` characters into the JSONL
       // verbatim. The live emit uses `\n`, so without this normalization
       // the live and JSONL `data` strings differ byte-for-byte and the
       // panel's dedup (keyed on `data.slice(0,200)`) misses → duplicate
@@ -891,7 +884,7 @@ export function mapParsedEventToChunks(
       // typical api-error line has both), and the `(run_id,
       // IFNULL(subagent_id,''), line_uuid)` partial unique index would
       // silently drop this status row via INSERT OR IGNORE if we reused it
-      // — verified against `claude-tmux.test.ts`'s
+      // — verified against `claude-transcript-map.test.ts`'s
       // "synthetic isApiErrorMessage line" test, which asserts exactly this.
       // The NULL key path inserts unconditionally, so the breadcrumb still
       // shows up on panel reload, just under a different (non-deduped) row.
@@ -930,7 +923,7 @@ export function mapParsedEventToChunks(
       // top-level `content` (no `message` wrapper) — every later command in
       // the same session uses the `user`-shaped envelope the `case "user"`
       // branch above already renders. Render this flat variant as a `user`
-      // chunk too (CR-normalised like the human-turn path — tmux can leak
+      // chunk too (CR-normalised like the human-turn path — claude can leak
       // `\r`-only line endings into these lines the same way it does for
       // real prompts) so the shared `src/shared/user-message.ts` parser
       // produces the identical command/command-output bubbles regardless of

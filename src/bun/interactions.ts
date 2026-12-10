@@ -182,12 +182,6 @@ export interface TmuxPromptRequest {
   /** The request's identity: a card is registered once per fingerprint, and a replay of the same request is the same card. */
   fingerprint: string;
   createdAt: number;
-  /** What the card asks of the user. Absent ≡ `"choice"` (one button per `choices` row). `"enter"` and `"code"` were the
-   *  Enter-only and OAuth-code screens of the terminal driver; nothing registers them any more, and the clients that
-   *  still render them (CLI, TUI, app) go with their removal. */
-  answerKind?: "choice" | "enter" | "code";
-  /** Set by a card that comes back after a refused confirm. Nothing registers one any more; see `answerKind`. */
-  held?: boolean;
 }
 
 export interface TmuxPromptAnswer {
@@ -1500,7 +1494,7 @@ export function answerAntigravityAsk(
  * cancelRun (Stop button), deleteTask, and archiveTask — including an
  * archive that has no live run. A Cursor card writes `cancelled` on
  * `cursor_asks` (never `skipped`) and a `tool_result` for that tool call,
- * so the ask block can close. If we just kill the tmux session without
+ * so the ask block can close. If we just kill the agent's session without
  * doing this first, the in-flight curl / MCP children would hang until
  * their HTTP timeout instead of returning cleanly.
  */

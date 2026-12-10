@@ -26,7 +26,7 @@ import { buildClaudeSessionEnv, claudeReadRootsForLaunch, pinClaudeConfigDir } f
 import { spawnClaudeSdk } from "./claude-sdk-driver.ts";
 import { assertClaudeTrustGrant, type ClaudeTrustGrant } from "./claude-trust.ts";
 import { childEnv } from "./core-spawn.ts";
-import { CLAUDE_API_ERROR_STATUS_PREFIX, CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } from "./claude-transcript.ts";
+import { CLAUDE_API_ERROR_STATUS_PREFIX } from "./claude-transcript.ts";
 import { encodeProjectPath, jsonlPathFor } from "./claude-session-path.ts";
 import { toClaudeModeString } from "./claude-modes.ts";
 import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
@@ -72,13 +72,11 @@ export interface AgentCommand {
   env?: Record<string, string>;
   /**
    * Set only by the claude-code branch of `buildCommand`, when the prompt is
-   * too large to ride in `tmux new-session`'s argv (see
-   * `CLAUDE_PROMPT_ARGV_MAX_BYTES`). `spawnAgent` forwards this to
-   * `spawnClaudeViaTmux` as `ClaudeLaunchOptions.deferredPrompt`, which
-   * delivers it post-launch via the same load-buffer/paste-buffer machinery
-   * live-session follow-ups use, gated on the composer being idle. Always
-   * undefined for codex — its prompt already rides on stdin, never argv, so
-   * it has no size-driven argv problem.
+   * larger than `CLAUDE_PROMPT_ARGV_MAX_BYTES` and so is left out of argv.
+   * `spawnAgent` does not read it: the Claude agent host takes the run's
+   * first prompt as its first message (`spawnClaudeOnHost`), not as an argv
+   * element. Always undefined for codex — its prompt already rides on stdin,
+   * never argv, so it has no size-driven argv problem.
    */
   deferredPrompt?: string;
   /**
@@ -128,26 +126,22 @@ export interface AgentCommand {
  * Prompts up to this size stay embedded in the claude-code launch argv
  * (today's behavior, byte-identical). Above it, `buildCommand` omits the
  * prompt from argv entirely and returns it as `AgentCommand.deferredPrompt`
- * instead, so `spawnAgent` can route it through `spawnClaudeViaTmux`'s
- * post-launch paste path.
+ * instead (the Claude agent host takes the first prompt as its first message,
+ * so nothing is lost).
  *
- * Why: tmux serializes the WHOLE client command — `new-session` flags, every
- * `-e KEY=VAL` env pair, and the trailing argv — as a single message over its
- * control socket, and tmux 3.6a rejects anything past its ~16KB imsg cap with
- * a literal `command too long` (empirically measured: 14KB ok, 16KB fails).
- * Budgeting 4KB to the prompt alone leaves generous headroom in that same
- * message for the env block and flags, which ride alongside it regardless of
- * prompt size.
+ * Why: the whole launch command — flags, every env pair, and the trailing
+ * argv — travels as one message, and a very large one can exceed what the
+ * launcher accepts. Budgeting 4KB to the prompt alone leaves generous
+ * headroom in that same message for the env block and flags, which ride
+ * alongside it regardless of prompt size.
  */
 export const CLAUDE_PROMPT_ARGV_MAX_BYTES = 4096;
 
 /**
- * Same tmux-imsg-cap constraint as {@link CLAUDE_PROMPT_ARGV_MAX_BYTES}
- * (gemini's prompt rides in argv; it ran in a detached tmux session before T70),
- * but gemini has no deferred-paste fallback: unlike claude's persistent REPL,
- * gemini's tmux session is one-shot (dies at end of turn), so there's no
- * live composer to paste an oversized prompt into after launch the way
- * `deferredPrompt` does for claude. `buildCommand` throws above this budget
+ * Same argv-size constraint as {@link CLAUDE_PROMPT_ARGV_MAX_BYTES}
+ * (gemini's prompt rides in argv), but gemini has no fallback: its turn is
+ * one-shot (the process ends with the turn), so there's no live session to
+ * hand an oversized prompt to after launch. `buildCommand` throws above this budget
  * instead of silently mis-delivering a truncated prompt.
  *
  * Gemini's `--help` notes `-p`'s value is "Appended to input on stdin (if
@@ -232,7 +226,7 @@ export interface AgentRunOptions {
    * embeds a deterministic `--log-file <dataDir>/fx-logs/<runId>.log` path
    * (fx owns and writes that log itself — see fx-acp.ts's header — this just
    * gives it somewhere to open). Every other kind ignores this field; codex
-   * and cursor instead take a `runId` directly as a `spawnAgent`/tmux-driver
+   * and cursor instead take a `runId` directly as a `spawnAgent`/driver
    * argument for the same per-turn log/prompt-file purpose, since their
    * per-kind command-building functions (`buildCodexCommand`) already have a
    * dedicated seam for cwd/run-scoped values. fx's is simpler (no fs calls
@@ -371,9 +365,9 @@ export function claudeModelIdFromArg(arg: string): string | null {
  * null bucket alongside `opus-5`, `sonnet-5` and `fable-5`. `mythos-5.2`,
  * `mythos-5.1` and `mythos-5` all have no picker row
  * at all — claude's picker has no Mythos row of any kind. An unknown/future
- * raw id also returns `null` rather than guess. Sole caller:
- * `reconcileTaskSession`'s model mirror (`orchestrator.ts`), which feeds the
- * result to `mirrorModelViaPicker` (`claude-tmux.ts`).
+ * raw id also returns `null` rather than guess. No production code calls
+ * it today: it fed the model mirror that drove claude's `/model` picker in an
+ * earlier build.
  */
 export function claudeModelPickerFamily(id: string): "Opus" | "Sonnet" | "Fable" | "Haiku" | null {
   const discovered = getDiscoveredModels("claude-code");
@@ -446,7 +440,7 @@ function checkedEffort(kind: AgentKind, model: string, effort: string, harnessId
  *
  * The PATH lookup goes through `Bun.which` with an explicit `{ PATH }` to
  * dodge Bun's startup PATH cache (see agent-status.ts). Without this, codex
- * (which is spawned via `Bun.spawn` directly, not through tmux) would fail
+ * would fail
  * to launch from a packaged .app even though `claude` finds it during
  * `agent-status.checkHarness()`.
  */
@@ -709,17 +703,17 @@ function opencodeTitleArg(title: string | null | undefined): string | null {
 
 /**
  * Build the launch argv for a harness. For claude-code this is the
- * interactive REPL — no `--print`. The driver (tmux) drops these args after
- * `tmux new-session ... -- <argv>`. For codex this is `codex exec ...`,
- * still one-shot.
+ * interactive launch — no `--print`; `spawnClaudeOnHost` hands these args to
+ * the agent host. For codex this is `codex exec ...`, still one-shot.
  *
  * Env handling: extra args for built-ins still come from
  * `AGETOR_CLAUDE_ARGS` / `AGETOR_CODEX_ARGS` (back-compat). Per-harness
  * `env` + `home` ride in the returned `env` block; the caller is
- * responsible for merging it onto `process.env` (codex) or `tmux -e` (claude).
+ * responsible for merging it onto `process.env` (codex) or the host's launch
+ * env (claude).
  *
- * For claude-code, `prompt` is ignored — the prompt is delivered as keystrokes
- * via tmux, not as an argv element. For codex the prompt is the final argv.
+ * For claude-code, an oversized `prompt` is left out of argv (see
+ * `AgentCommand.deferredPrompt`). For codex the prompt is the final argv.
  */
 export function buildCommand(
   harness: Harness,
@@ -732,9 +726,8 @@ export function buildCommand(
   if (harness.kind === "claude-code") {
     // Turn off Claude Code's prompt suggestions. Spike (claude 2.1.296): the
     // var suppresses both the post-turn suggestion AND the startup
-    // `Try "…"` sample, which otherwise render as dim text on the `❯` row of
-    // the tmux pane (the scraper then has to tell that placeholder apart
-    // from a real draft). The env var wins over the user's own
+    // `Try "…"` sample, which otherwise render as dim placeholder text in
+    // the composer, where it could be mistaken for a real draft. The env var wins over the user's own
     // `promptSuggestionEnabled` setting. `??=` keeps a harness whose own env
     // map sets the var (e.g. to "true") in charge of its own launches.
     // Both the fresh and the `resumeSessionId` launches pass through here.
@@ -780,11 +773,9 @@ export function buildCommand(
     //     behavior so the launch transcript is unchanged.
     //
     // agetor installs no PreToolUse hook, so the mode
-    // only drives these launch flags — claude's own permission engine and
-    // its TUI prompts (surfaced through the tmux pane scraper) handle every
-    // tool call. claude's TUI prompts are invisible in detached tmux, so
-    // agetor's scraper-driven UI cards are the user's window into per-call
-    // decisions.
+    // only drives these launch flags — claude's own permission engine
+    // handles every tool call, and its requests reach the user as cards
+    // raised by the agent host.
     const mode = opts.mode ?? defaultModeFor(harness.kind);
     if (mode === "bypass") {
       args.push("--dangerously-skip-permissions");
@@ -819,18 +810,13 @@ export function buildCommand(
     // "- [ ] do the thing", or any "--flag-like" instruction) is treated as a
     // positional and not misparsed by claude's CLI as an unknown option.
     // Without `--`, claude errors `unknown option '<prompt>'` and exits
-    // before writing any JSONL — which the tmux driver only observes as a
-    // dead session + empty pane + 30s boot timeout (the run just fails with
-    // no visible cause). `--` is a no-op for prompts that don't lead with a
+    // before writing any JSONL, so the run would fail with no visible
+    // cause. `--` is a no-op for prompts that don't lead with a
     // dash.
     //
-    // Above CLAUDE_PROMPT_ARGV_MAX_BYTES, embedding the prompt here blows
-    // tmux's client-command cap and `tmux new-session` fails outright with
-    // `command too long` before claude ever starts — worse than the
-    // unknown-option case above, since there's no session at all to inspect.
-    // Skip the argv entirely and hand the raw prompt back as
-    // `deferredPrompt`; `spawnAgent` forwards it to `spawnClaudeViaTmux`,
-    // which pastes it in once claude's composer is up.
+    // Above CLAUDE_PROMPT_ARGV_MAX_BYTES the prompt stays out of argv and
+    // is handed back as `deferredPrompt`; `spawnAgent` does not read it,
+    // since the host takes the run's first prompt as its first message.
     let deferredPrompt: string | undefined;
     if (prompt) {
       if (Buffer.byteLength(prompt, "utf8") > CLAUDE_PROMPT_ARGV_MAX_BYTES) {
@@ -933,15 +919,14 @@ export function buildCommand(
 
     // Prompt rides in argv (`-p <prompt>`) — no confirmed stdin-only
     // delivery path exists yet (see GEMINI_PROMPT_ARGV_MAX_BYTES). Gemini's
-    // one-shot tmux launch has no deferred-paste fallback the way claude's
-    // persistent REPL does, so fail loudly above the safe budget instead of
+    // one-shot launch has no fallback for an oversized prompt, so fail loudly above the safe budget instead of
     // silently mis-delivering a truncated prompt.
     if (!prompt) {
       throw new Error("prompt is required for gemini");
     }
     if (Buffer.byteLength(prompt, "utf8") > GEMINI_PROMPT_ARGV_MAX_BYTES) {
       throw new Error(
-        `prompt exceeds ${GEMINI_PROMPT_ARGV_MAX_BYTES} bytes — gemini's one-shot tmux launch has no `
+        `prompt exceeds ${GEMINI_PROMPT_ARGV_MAX_BYTES} bytes — gemini's one-shot launch has no `
           + `deferred-paste fallback for an oversized prompt (see GEMINI_PROMPT_ARGV_MAX_BYTES)`,
       );
     }
@@ -1003,10 +988,10 @@ export function buildCommand(
   }
 
   if (harness.kind === "fx") {
-    // fx — driven over ACP/stdio via fx-acp.ts, no tmux involved at all (see
+    // fx — driven over ACP/stdio via fx-acp.ts, no terminal involved at all (see
     // that file's header). The prompt is NOT an argv element: it rides over
     // the `session/prompt` JSON-RPC call the driver issues after the
-    // handshake, so unlike claude/gemini there's no tmux-imsg-cap-style
+    // handshake, so unlike gemini there's no
     // argv-size budget to enforce here. `fx acp` flags re-verified 0.0.9 and
     // 0.0.10 (binary probe 2026-09-14): still exactly `--model` and
     // `--log-file` (source: cli_surface.zig parseAcpArgs, byte-identical
@@ -1170,7 +1155,7 @@ export function buildCommand(
     for (const dir of opts.extraDirectories ?? []) args.push("--add-dir", dir);
     args.push(...extra);
 
-    // The long-lived tmux server's env may belong to another process, and the
+    // The ambient env may name another account's Copilot home, and the
     // plan-file reader must look where Copilot writes: always pin the home.
     env.COPILOT_HOME = copilotHome({ harnessHome: harness.home, harnessEnv: harness.env });
     // Allow-all rides the env too (Auto only); a value the harness env map
@@ -1221,8 +1206,8 @@ export function buildCommand(
     }
 
     // Structured streaming + deterministic capture: `--json` emits NDJSON events
-    // on stdout (tailed by the driver); `--color never` guarantees clean JSON
-    // even though codex runs under a tmux pty; `--skip-git-repo-check` lets a
+    // on stdout (tailed by the driver); `--color never` keeps colour
+    // codes out of the JSON; `--skip-git-repo-check` lets a
     // task run in a non-git workdir (agetor has no sandbox philosophy).
     args.push("--json", "--color", "never", "--skip-git-repo-check");
 
@@ -1285,7 +1270,7 @@ export function buildCommand(
  * `codexExternalGitDirs` (the source repo's `.git` for a linked worktree) so
  * `buildCommand` can decide whether to escalate the sandbox to full access. This
  * is the seam `spawnAgent` uses — kept separate from the pure `buildCommand` so
- * the cwd→sandbox wiring is unit-testable without standing up tmux.
+ * the cwd→sandbox wiring is unit-testable without launching a real host.
  *
  * A multi-repository task's cwd is its non-git workspace root; its
  * repositories' source `.git` dirs are found only through
@@ -1333,7 +1318,7 @@ export function opencodeEffectiveServerFor(
 
 /**
  * How an OpenCode turn is carried (plan D3/D10): the agetor-owned HTTP server
- * (`"server"`, OpenCode 2.x) or one-shot `opencode run` in tmux (`"run"`: OpenCode
+ * (`"server"`, OpenCode 2.x) or one-shot `opencode run` on an agent host (`"run"`: OpenCode
  * 1.x, the `AGETOR_OPENCODE_TRANSPORT=run` kill switch, and the in-process fake
  * driver, which replays `opencode run` NDJSON). The one place this is decided:
  * `spawnAgent`, the turn breadcrumb and the Ask-mode status line all read it.
@@ -1410,7 +1395,7 @@ export function opencodeDriverHooks(a: {
 /**
  * Optional test hook: when `AGETOR_CLAUDE_DRIVER=fake` the claude branch
  * returns an in-process SpawnedAgent that emits canned events on a tick
- * rather than touching tmux. Keeps orchestrator integration tests fast and
+ * rather than launching a real host. Keeps orchestrator integration tests fast and
  * isolated from a real CLI.
  */
 type FakeDriverInstance = SpawnedAgent & {
@@ -2882,7 +2867,7 @@ async function makeFakeAgent(
   // Test hook: simulate a claude code API error mid-turn so orchestrator
   // tests can exercise the api-error → `blocked` column flip without having
   // to plumb a real synthetic-message JSONL through the driver. Mirrors what
-  // claude-tmux.ts emits on an `isApiErrorMessage` line: the user-facing
+  // the Claude transcript mapper (claude-transcript.ts) emits on an `isApiErrorMessage` line: the user-facing
   // text on the assistant stream + the sentinel api-error status chunk that
   // makeChunkHandler pattern-matches on. Resolves the turn with code 0
   // because that's what popEndOfTurn does — the orchestrator distinguishes
@@ -2979,7 +2964,7 @@ async function makeFakeAgent(
     });
     after(resolveDelayMs, () => { resolveDone(0); });
   } else if (process.env.AGETOR_FAKE_CLAUDE_SESSION_DIED === "1") {
-    // Test hook: simulate the tmux session dying mid-turn. Mirrors what the
+    // Test hook: simulate the agent process dying mid-turn. Mirrors what the
     // real drivers emit from their death watch — the `SESSION_DIED_STATUS_PREFIX`
     // sentinel status chunk that makeChunkHandler pattern-matches to flip the
     // column to `blocked`, then resolves the turn with code 0 (the handle
@@ -2988,25 +2973,7 @@ async function makeFakeAgent(
     // between the column flip and the done resolution.
     const resolveDelayMs = Number(process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS ?? 5) || 5;
     after(5, () => {
-      onChunk("status", `${SESSION_DIED_STATUS_PREFIX}tmux session agetor-fake ended unexpectedly — task blocked`);
-    });
-    after(resolveDelayMs, () => { resolveDone(0); });
-  } else if (process.env.AGETOR_FAKE_CLAUDE_UNKNOWN_COMMAND === "1") {
-    // Test hook: simulate claude's TUI rejecting the message as an unknown
-    // slash command. Mirrors what `signalUnknownCommand` (claude-tmux.ts)
-    // emits from the pane scraper — the `CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX`
-    // sentinel status chunk that makeChunkHandler pattern-matches to flip the
-    // column to `blocked`, then resolves the turn with code 0 (the handle
-    // `unknownCommand` flag, not the exit code, drives the failed/blocked
-    // outcome). Optional resolve delay lets cancellation-precedence tests
-    // fire cancelRun between the column flip and the done resolution.
-    const resolveDelayMs = Number(process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS ?? 5) || 5;
-    after(5, () => {
-      onChunk(
-        "status",
-        `${CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX}/fake-command — claude treated the message as a `
-          + `slash command; it was not delivered. Edit the message so it doesn't start with "/" and resend.`,
-      );
+      onChunk("status", `${SESSION_DIED_STATUS_PREFIX}session agetor-fake ended unexpectedly — task blocked`);
     });
     after(resolveDelayMs, () => { resolveDone(0); });
   } else if (resolveFakeRealWatcherSpec(prompt, storedPrompt) !== null) {
@@ -3260,7 +3227,7 @@ async function makeFakeAgent(
     // Test hook: simulate a Task-tools (`TaskCreate`/`TaskUpdate`) session so
     // orchestrator/RunPanel/board-badge tests can drive the todo tracker
     // (src/shared/todo-progress.ts) end to end without a real claude CLI.
-    // Chunk shapes match exactly what claude-tmux.ts's real mapper produces:
+    // Chunk shapes match exactly what claude-transcript.ts's real mapper produces:
     // a `tool_use` chunk's `data` is `{id, name, input, serverSide}`, and its
     // matching `tool_result` chunk's `data` is `{toolUseId, content,
     // isError}` — `deriveTodoProgress` joins the two on `toolUseId ===
@@ -3347,7 +3314,7 @@ async function makeFakeAgent(
     // — see FAKE_CLAUDE_MONITOR_PROMPT_MARKER's doc comment above for why
     // this scenario inserts/settles the `subagents` row itself instead of
     // relying on claude-subagents.ts's JSONL-tailing discovery. Chunk shapes
-    // match exactly what claude-tmux.ts's real mapper produces for a Monitor
+    // match exactly what claude-transcript.ts's real mapper produces for a Monitor
     // launch: a `tool_use` chunk's `data` is `{id, name, input, serverSide}`,
     // its matching `tool_result` chunk's `data` is `{toolUseId, content,
     // isError}` with `content` echoing the real "Monitor started (task <id>,
@@ -3786,10 +3753,10 @@ async function makeFakeAgent(
     // docs/plans/send-files-to-user.md) so orchestrator/RunPanel/board-badge/
     // CLI tests can drive the sent-files card, the board's paperclip badge,
     // and the error-card path end to end without a real claude CLI. Chunk
-    // shapes match exactly what claude-tmux.ts's real mapper produces: a
+    // shapes match exactly what claude-transcript.ts's real mapper produces: a
     // `tool_use` chunk's `data` is `{id, name, input, serverSide}` and its
     // matching `tool_result` chunk's `data` is `{toolUseId, content,
-    // isError, attachments?}` — `attachments` (T3, `claude-tmux.ts`) is
+    // isError, attachments?}` — `attachments` (T3, `claude-transcript.ts`) is
     // present only on a successful result (claude's structured
     // `toolUseResult.attachments`, sanitized via
     // `sanitizeToolResultAttachments`); an errored result's `toolUseResult`
@@ -4874,8 +4841,8 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       // is distinct from `AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS` above, which
       // delays a turn's *resolution* once the fake agent is already running;
       // this one delays the caller (`startTask`/`sendInput`) from ever
-      // getting a `SpawnedAgent` back, reproducing a slow `spawnClaudeViaTmux`
-      // (e.g. a slow `tmux new-session`) without touching tmux at all. Exists
+      // getting a `SpawnedAgent` back, reproducing a slow host launch
+      // without starting a real host. Exists
       // for `docs/plans/task-details-blank-while-session-restores.md`'s
       // bounded-spawn-await work (§3.1) and its tests. Unset/0/non-finite →
       // no delay, byte-identical to today.
@@ -4982,8 +4949,8 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
       onSessionId?.(sessionId);      return makeFakeAgent(taskId, prompt, onChunk, { runId, mode: opts.mode ?? defaultModeFor(harness.kind), cwd });    }
     // Pre-generate a session uuid when we're not resuming — mirrors claude's
     // pattern (`--session-id` up front) rather than codex's discover-later
-    // pattern, even though the tmux HOSTING strategy below (one-shot per
-    // turn, detached session, reattach-while-in-flight) mirrors codex.
+    // pattern, even though the HOSTING strategy below (one-shot per
+    // turn on an agent host) mirrors codex.
     const sessionId = opts.resumeSessionId ?? crypto.randomUUID();
     const built = buildCommand(harness, prompt, {
       ...opts,
@@ -5088,7 +5055,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
   }
 
   if (harness.kind === "fx") {
-    // fx — driven over ACP through an agent host (fx-acp.ts), no tmux involved: the host
+    // fx — driven over ACP through an agent host (fx-acp.ts): the host
     // outlives the core and a restart replays its log.
     if (process.env.AGETOR_FX_DRIVER === "fake") {
       // Build the command anyway so the fake records the prompt going by and

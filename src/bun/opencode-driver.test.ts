@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -21,14 +21,8 @@ function setEnv(k: string, v: string | undefined): void {
   if (v === undefined) delete process.env[k];
   else process.env[k] = v;
 }
-// The server manager hosts the stub's fake server as a child of this process: no tmux needed.
+// The server manager hosts the stub's fake server as a child of this process.
 setEnv("AGETOR_OPENCODE_SERVER_HOST", "direct");
-// `bun test` runs every file in one process and many siblings leave `AGETOR_TMUX_BIN=/bin/echo` behind:
-// whatever tmux the manager still calls is the real one, on a socket of this file's own (restored in afterAll).
-if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
-  setEnv("AGETOR_TMUX_BIN", undefined);
-  setEnv("AGETOR_TMUX_SOCKET", `agetor-test-ocdrv-${process.pid}`);
-});
 
 const WORK = path.join(DATA_DIR, "work");
 mkdirSync(WORK, { recursive: true });

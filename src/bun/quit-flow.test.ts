@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -28,7 +28,6 @@ const ENV_OVERRIDES: Record<string, string> = {
   AGETOR_DATA_DIR: dataDir,
   AGETOR_CLAUDE_DRIVER: "fake",
   AGETOR_CLAUDE_BIN: "/bin/echo",
-  AGETOR_TMUX_BIN: "/bin/echo",
   AGETOR_CLAUDE_ARGS: "",
   // Holds the task's start claim, i.e. one launch in flight. Long enough that
   // the whole held-quit sequence below fits inside it even under load.

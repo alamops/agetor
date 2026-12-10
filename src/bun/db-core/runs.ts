@@ -309,12 +309,6 @@ export function makeRuns(conn: Database) {
         .all(since)
         .map((r) => ({ runId: r.runId, taskId: r.taskId, agent: r.agent, sessionId: r.sessionId, archived: r.archived === 1 }));
     },
-    /** Set (or clear) the tmux session name a run is recorded under. `update`
-     *  leaves the column alone; only an OpenCode follow-up whose transport
-     *  turned out different from the one guessed at insert corrects it. */
-    setTmuxSession(id: string, name: string | null): void {
-      conn.run(`UPDATE runs SET tmux_session = ? WHERE id = ?`, [name, id]);
-    },
     update(id: string, patch: Partial<Run>): Run | null {
       const row = conn.query<RunRow, [string]>(`SELECT * FROM runs WHERE id = ?`).get(id);
       if (!row) return null;
@@ -496,9 +490,9 @@ export function makeRuns(conn: Database) {
       );
     },
     /**
-     * Find a run's persisted `tool_use` event by its `id` (claude-tmux's
+     * Find a run's persisted `tool_use` event by its `id` (the
      * `{ id, name, input, serverSide }` shape — see the `case "tool_use"`
-     * branch in `claude-tmux.ts`). Backs the sent-files map-miss fallback in
+     * branch in `claude-transcript.ts`). Backs the sent-files map-miss fallback in
      * the orchestrator (plan §3, decision 4): the in-memory
      * `toolUseId → SentFilesRequest` map is per-run and non-persistent, so an
      * agetor restart mid-flight or a reattach replay can miss it, and this is
@@ -1170,11 +1164,11 @@ export function makeRuns(conn: Database) {
       return row != null;
     },
     /** Return every JSONL line uuid already persisted across *every* run of
-     *  this task. Used by `reattachSession` to seed the in-memory dedup set so
+     *  this task. Used by `followLegacyRunOf` to seed the in-memory dedup set so
      *  re-tailing the per-session JSONL from offset 0 (after an agetor
      *  restart) skips events we already streamed in the previous process.
      *
-     *  Scoped to the task (not just the reattached run) on purpose: one tmux
+     *  Scoped to the task (not just the reattached run) on purpose: one Claude
      *  session = one JSONL file = all of a task's turns. The replay from
      *  offset 0 will encounter end_turn lines from prior, already-`succeeded`
      *  run rows; without those uuids in the dedup set the dispatcher would

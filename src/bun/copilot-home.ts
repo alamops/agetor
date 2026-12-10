@@ -5,7 +5,7 @@ import path from "node:path";
  * Where GitHub Copilot CLI keeps its state (`config.json`, `session-state/`,
  * `skills/`, `mcp-config.json`, `agents/`) for one harness. Shared by
  * `buildCommand` (which pins the result as `COPILOT_HOME` on every spawn),
- * the tmux driver (plan-file reader), capability discovery and the
+ * the plan-file reader (`copilot-events.ts`), capability discovery and the
  * orchestrator's "does this session still exist under this account" check, so
  * they can never disagree about the directory.
  *

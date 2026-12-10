@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -37,7 +37,6 @@ const ENV: Record<string, string> = {
   AGETOR_CODEX_DRIVER: "fake",
   AGETOR_CODEX_BIN: "/bin/echo",
   AGETOR_CODEX_ARGS: "",
-  AGETOR_TMUX_BIN: "/bin/echo",
 };
 const previousEnv = Object.fromEntries(Object.keys(ENV).map((k) => [k, process.env[k]]));
 Object.assign(process.env, ENV);
@@ -1136,7 +1135,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a helper whose error line names the product re
   const run = tasks.get(s.parentId)!.pipelineRun!;
   run.history[0]!.delegations![0]!.helpers.push({
     taskId: randomUUID(), profileId: s.persona.id, persona: s.personaName, task: "earlier",
-    status: "failed", error: "tmux session agetor-0123456789ab ended unexpectedly",
+    status: "failed", error: "session agetor-0123456789ab ended unexpectedly",
   });
   await __forTest.persist(s.parentId, run);
   const helpers = await helperStatus(s.stepTaskId);

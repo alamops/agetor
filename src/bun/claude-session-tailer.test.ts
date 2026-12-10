@@ -1,15 +1,14 @@
 /* ────────────────────────────────────────────────────────────────────────── *
  * The Claude session-file reader behind `SessionBackend` (T20).
  *
- * Nothing here starts tmux: a state is built with `makeTailerState` and a fake
+ * Nothing here starts a process: a state is built with `makeTailerState` and a fake
  * backend, and fed real files in a temp directory. What is pinned:
- *   1. the tailer module imports nothing from tmux-control / tmux-attach;
- *   2. `drainUntil`: only lines stamped up to a time (§3.4 rule 1, replay);
- *   3. `drainForTurnEnd`: the rest of the file, bounded in time (rule 1, live);
- *   4. `switchFile`: `/clear` moves the conversation to a new session file (F8);
- *   5. `hasRead`: a message id is a user line `uuid` or a `queued_command`
+ *   1. `drainUntil`: only lines stamped up to a time (§3.4 rule 1, replay);
+ *   2. `drainForTurnEnd`: the rest of the file, bounded in time (rule 1, live);
+ *   3. `switchFile`: `/clear` moves the conversation to a new session file (F8);
+ *   4. `hasRead`: a message id is a user line `uuid` or a `queued_command`
  *      attachment's `source_uuid` (rule 4, F5);
- *   6. the death watch asks the backend, not tmux, and names the backend's host.
+ *   5. the death watch asks the backend and names the backend's host.
  * ────────────────────────────────────────────────────────────────────────── */
 
 import { afterAll, afterEach, expect, test } from "bun:test";
@@ -111,19 +110,7 @@ afterEach(() => {
   delete process.env.AGETOR_TURN_STALL_MS;
 });
 
-/* ── 1. no tmux ─────────────────────────────────────────────────────────── */
-
-test("the tailer module imports nothing from tmux-control, tmux-attach or tmux-resolution", () => {
-  const source = readFileSync(path.join(import.meta.dir, "claude-session-tailer.ts"), "utf8");
-  const imports = [...source.matchAll(/^\s*(?:import|export)\b[^;]*?from\s+"([^"]+)"/gm)].map((m) => m[1]!);
-  expect(imports.length).toBeGreaterThan(5);
-  for (const spec of imports) {
-    expect(spec).not.toMatch(/tmux-(control|attach|resolution)/);
-    expect(spec).not.toMatch(/claude-tmux/);
-  }
-});
-
-/* ── 2. drainUntil ──────────────────────────────────────────────────────── */
+/* ── 1. drainUntil ──────────────────────────────────────────────────────── */
 
 test("drainUntil dispatches only the lines stamped up to the given time and leaves the rest unread", async () => {
   const dir = tmpDir();
@@ -203,7 +190,7 @@ test("drainUntil leaves a half-written last line for later", async () => {
   expect(rec.out.filter((c) => c.stream === "assistant").map((c) => c.data)).toEqual(["whole", "half"]);
 });
 
-/* ── 3. drainForTurnEnd ─────────────────────────────────────────────────── */
+/* ── 2. drainForTurnEnd ─────────────────────────────────────────────────── */
 
 test("drainForTurnEnd waits for a half-written last line to finish, within its bound", async () => {
   const dir = tmpDir();
@@ -251,7 +238,7 @@ test("drainForTurnEnd on a caught-up file returns at once and a missing file is 
   expect(gone.dispatched).toBe(0);
 });
 
-/* ── 4. switchFile ──────────────────────────────────────────────────────── */
+/* ── 3. switchFile ──────────────────────────────────────────────────────── */
 
 test("switchFile drains the old file, starts the new one at its first byte and keeps the turn slot", async () => {
   const dir = tmpDir();
@@ -560,7 +547,7 @@ test("a drain that dispatched lines and then lost the file reports what it read 
   expect(r.atEnd).toBe(false);
 });
 
-/* ── 5. hasRead ─────────────────────────────────────────────────────────── */
+/* ── 4. hasRead ─────────────────────────────────────────────────────────── */
 
 test("lineReadsMessage: found as a user line uuid", () => {
   const id = randomUUID();
@@ -672,7 +659,7 @@ test("hasRead keeps looking in a bounded number of earlier files, the most recen
   expect(await tailer.hasRead(state, msgs[0]!)).toBe(false);
 }, 30_000);
 
-/* ── 6. the backend ─────────────────────────────────────────────────────── */
+/* ── 5. the backend ─────────────────────────────────────────────────────── */
 
 test("signalSessionDeath names the backend's host and settles the turn", async () => {
   const dir = tmpDir();
@@ -730,7 +717,7 @@ test("the death watch settles a turn after four `gone` answers from the backend,
   }
 }, 15_000);
 
-test("the stall line carries the backend's own hint, and nothing tmux-specific without one", async () => {
+test("the stall line carries the backend's own hint, and nothing from the earlier build's tmux wording without one", async () => {
   process.env.AGETOR_TURN_STALL_MS = "10";
   const dir = tmpDir();
   const file = path.join(dir, "s.jsonl");
@@ -741,7 +728,7 @@ test("the stall line carries the backend's own hint, and nothing tmux-specific w
   await tailer.checkTurnStall(state);
   const plain = rec.out.find((c) => c.data.includes("no transcript activity"));
   expect(plain).toBeDefined();
-  expect(plain!.data).not.toContain("tmux");
+  expect(plain!.data).not.toContain("tmux"); // the earlier build's tmux wording
   expect(plain!.data.endsWith("while a turn is in flight")).toBe(true);
 
   const { state: s2, rec: r2 } = newState(file);

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -33,7 +33,6 @@ const PINNED_BIN_ENVS = [
   "AGETOR_ANTIGRAVITY_BIN",
   "AGETOR_OPENCODE_BIN",
   "AGETOR_COPILOT_BIN",
-  "AGETOR_TMUX_BIN",
 ] as const;
 let restoreBins = (): void => {};
 

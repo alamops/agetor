@@ -2,7 +2,7 @@ import type { QuitTasksChoice } from "../shared/types.ts";
 
 /**
  * Holds the app's quit while agent launches are still in progress
- * (docs/plans/always-on-host.md). Quitting lets every tmux-hosted session keep
+ * (docs/plans/always-on-host.md). Quitting lets every session on an agent host keep
  * running — under the background core when it is on, or until the next launch
  * reattaches them — but a launch THIS process is still in the middle of dies
  * with it: a claude session waiting for its > 4 KB first prompt to be pasted,

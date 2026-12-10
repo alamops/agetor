@@ -1,5 +1,5 @@
 // Gemini's `--output-format stream-json` event mapper (gemini-events.ts), ported from the old tmux driver's test
-// file (docs/plans/agent-host-claude-sdk.md T70). Pure functions: no tmux, no host, no database.
+// file (docs/plans/agent-host-claude-sdk.md T70). Pure functions: no host, no database.
 import { test, expect } from "bun:test";
 import { mapGeminiEvent } from "./gemini-events.ts";
 import type { RunEventStream } from "../shared/types.ts";

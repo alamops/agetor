@@ -48,8 +48,8 @@ beforeAll(async () => {
   server = startApiServer() as unknown as { stop: () => void; port: number };
   token = API_TOKEN;
   // Deferred until after db.ts/server.ts are loaded (and AGETOR_DATA_DIR is
-  // already captured) — claude-tmux.ts statically imports `{ tasks }` from
-  // db.ts, so a top-level static import here would risk winning the
+  // already captured) — claude-session-tailer.ts statically imports `{ tasks }` from
+  // db-async.ts (which loads db.ts under test), so a top-level static import here would risk winning the
   // module-load race against this file's own env-var assignment above.
   ({ encodeProjectPath } = await import("./claude-session-path.ts"));
 });
@@ -307,7 +307,7 @@ function makeClaudeHarnessAlias(): { id: string; home: string } {
 
 /** Seeds a task + run whose `claudeSessionId` points at a synthetic JSONL
  *  file written under the alias harness's `home`, at the exact path
- *  `jsonlPathFor`/`encodeProjectPath` (claude-tmux.ts) would resolve for
+ *  `jsonlPathFor`/`encodeProjectPath` (claude-session-path.ts) would resolve for
  *  this (cwd, sessionId, configDir) triple. `lineCount` assistant-text
  *  lines of `lineLen` bytes each, prefixed `L###-` for content-based
  *  window assertions. */

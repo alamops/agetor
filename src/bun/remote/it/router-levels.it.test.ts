@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -12,7 +12,6 @@ import { body, concretePath, pinDataDir, principal } from "./inproc.ts";
 const DATA = pinDataDir("levels");
 process.env.AGETOR_API_PORT = "4853";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 const { startApiServer } = await import("../../server.ts");
 const { ROUTE_POLICY } = await import("../../route-policy.ts");
 const { createRouter } = await import("../router.ts");

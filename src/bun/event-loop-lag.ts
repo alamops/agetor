@@ -4,7 +4,7 @@
  *
  * The Bun main process is ONE thread: a synchronous stretch of work (a
  * `bun:sqlite` query, a big `readFileSync` + `JSON.parse`, a `VACUUM`) stalls
- * every HTTP route, SSE stream, tmux op and pipeline runner at once. Before
+ * every HTTP route, SSE stream, host call and pipeline runner at once. Before
  * this module existed such a stall was invisible — the only symptom was every
  * other task panel sitting on `Loading messages…` — so this is the breadcrumb
  * that names the operation responsible.
@@ -32,7 +32,7 @@
  *     on every chunk is one problem, not forty log lines.
  *
  * Deliberately a leaf: ZERO imports from the rest of `src/bun`, so db.ts,
- * claude-subagents.ts, claude-tmux.ts, the orchestrator and the server can all
+ * claude-subagents.ts, claude-session-tailer.ts, the orchestrator and the server can all
  * import it without a cycle.
  *
  * Enablement: on by default, EXCEPT under `bun test` (`NODE_ENV === "test"`)

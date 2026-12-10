@@ -13,7 +13,7 @@
 //            have one too.
 //   thread   the adapter reports a session or thread id whenever one appears in the stream, replay
 //            included, so a crash before the id was saved loses nothing: a reattach finds it again.
-//   settle   the adapter's terminal event settles the run at once (as the tmux drivers do) and the driver then
+//   settle   the adapter's terminal event settles the run at once (as the earlier drivers did) and the driver then
 //            sends `stop` if the agent has not exited a moment later, so a CLI that prints its last event and lingers (a child holding its pipes, a hung
 //            shutdown) still ends and its host leaves; lines that arrive until the `exit` record still become
 //            rows. Otherwise the `exit` record settles it with the real exit code, and `fail` fails it with the message.
@@ -452,7 +452,7 @@ export async function attachOneshotOnHost(
  * Start one turn on a new host and follow it. Rejects, before an agent exists, when `launchHost` refuses
  * (the task has a live host, or a launch is in progress) or cannot start a host. A host that starts but
  * never starts its agent (`fail`, or the host ended with no record) settles the run with code 1 and the
- * message in a stderr chunk, like the tmux driver does when its session cannot start.
+ * message in a stderr chunk, like the earlier driver did when its session could not start.
  */
 export async function startOneshotOnHost(adapter: OneshotAdapter, opts: OneshotStartOptions): Promise<OneshotHostAgent> {
   const launched = await launchHost({

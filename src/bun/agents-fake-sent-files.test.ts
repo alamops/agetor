@@ -32,7 +32,7 @@ function builtinClaude(): Harness {
 
 test(
   "AGETOR_CLAUDE_DRIVER=fake + FAKE_CLAUDE_SENT_FILES_PROMPT_MARKER emits a delivered " +
-    "two-file SendUserFile call and an errored whole-folder call, in claude-tmux's exact wire shape",
+    "two-file SendUserFile call and an errored whole-folder call, in the transcript's exact wire shape",
   async () => {
     process.env.AGETOR_CLAUDE_DRIVER = "fake";
     process.env.AGETOR_CLAUDE_BIN = "claude";

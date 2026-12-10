@@ -3,7 +3,7 @@
  *
  * The desktop app and the headless core both restore state at boot
  * (`reconcileOrphans`, `reconcilePipelineRuns`, `rearmFxAutoResumes`), and that
- * restore acts on the shared DB and the shared tmux socket. It must only ever
+ * restore acts on the shared DB and the agent hosts. It must only ever
  * run in the process that OWNS the API port: when the app opens while a
  * background core is live, a restore that ran before the handoff would act on
  * runs the core is still driving (kill a just-spawned claude session whose

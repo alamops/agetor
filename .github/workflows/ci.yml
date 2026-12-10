@@ -4,13 +4,15 @@
 #
 #   - typecheck, lint:async, and remote-protocol run on `ubuntu-latest` (4 vCPU / 16 GB RAM, off the macOS cap).
 #   - native (`test:scripts` + Swift keyhelper `selftest-vectors`) runs on 1 `macos-15` runner.
-#   - the Windows cross-platform gate (`bun run test:win`) runs on `windows-latest`.
+#   - the Windows cross-platform gate (`bun run test:win`, which includes the agent host and terminal tests) runs on `windows-latest`
+#     with the Bun version the Windows app bundles (`WINDOWS_BUN_VERSION`, scripts/build-channel.ts); a step fails if the two drift.
 #   - `src/` unit & integration tests run natively on 4 weighted `macos-15` shards (5 macOS jobs total =
 #     zero queueing under GitHub's 5-macOS concurrency limit), with 4 parallel `bun test` worker processes
 #     per shard and a 180 s per-unit watchdog (`scripts/test-ci.ts`).
 #
 # Playwright is not part of CI: the e2e suite stays local (docs/plans/remote-readiness.md A-2).
-# `CI=true` makes environment-guarded tests (tmux, swiftc) fail loudly instead of skipping.
+# `CI=true` makes environment-guarded tests (swiftc) fail loudly instead of skipping.
+# No job installs tmux or psmux: agents run under the agent host (src/bun/host/), which needs neither.
 name: CI
 
 on:
@@ -153,22 +155,6 @@ jobs:
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
 
-      # The terminal tests attach to a real tmux session, so the runner needs one.
-      # Skip Homebrew auto-update spikes and retry once on a transient mirror stall.
-      - name: Install tmux
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
-          HOMEBREW_NO_ENV_HINTS: "1"
-        run: |
-          for attempt in 1 2; do
-            if perl -e 'alarm 90; exec @ARGV' brew install tmux </dev/null; then
-              exit 0
-            fi
-            echo "::warning::brew install tmux failed or timed out (attempt $attempt)"
-          done
-          exit 1
-
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
@@ -182,6 +168,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The version the Windows app bundles (WINDOWS_BUN_VERSION in scripts/build-channel.ts): the host and terminal tests must run on it.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5
@@ -195,7 +182,14 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Windows cross-platform gate
+      - name: Bun is the version the app bundles
+        shell: bash
+        run: |
+          # The JavaScript holds its own template strings, nothing for bash to expand.
+          # shellcheck disable=SC2016
+          bun -e 'import { WINDOWS_BUN_VERSION } from "./scripts/build-channel.ts"; if (Bun.version !== WINDOWS_BUN_VERSION) { console.error(`CI runs Bun ${Bun.version} but the Windows app bundles ${WINDOWS_BUN_VERSION}: change bun-version in .github/workflows/ci.yml and release-windows.yml together`); process.exit(1); } console.log(`Bun ${Bun.version} matches the bundled version`);'
+
+      - name: Windows cross-platform gate (host, terminal and platform tests)
         run: bun run test:win
 
   # Required status check aggregator: branch protection pins `check`.

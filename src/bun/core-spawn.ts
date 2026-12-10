@@ -44,8 +44,7 @@ export const SCRUBBED_ENV_KEYS: readonly string[] = ["AGETOR_API_TOKEN"];
  * It must be the LIVE `process.env`: `Bun.spawn` without an `env` option hands
  * the child the env snapshot Bun captured at process start, so the PATH that
  * `rehydratePath()` builds at boot never reached children when Agetor was
- * launched from Finder (launchd's minimal `/usr/bin:/bin`). See the same note
- * on tmux-resolution.ts's former `tmuxClientEnv()`.
+ * launched from Finder (launchd's minimal `/usr/bin:/bin`).
  */
 export function childEnv(
   extra?: Record<string, string | undefined>,

@@ -29,25 +29,15 @@ export interface SpawnedAgent {
    */
   done: Promise<number>;
   /**
-   * Terminal outcome of the PASTE that delivered this turn's prompt into
-   * claude's composer — `{ ok: true }` once the text (and, on the bracketed
-   * path, its trailing Enter) actually went out, else the failing
-   * `PasteOutcome` (a tmux error, or one of `queuePaste`'s modal-guard
-   * withholds). NEVER rejects, and always settles exactly once, including
-   * when the queued tmux op is dropped without running (see
-   * `PASTE_DROPPED_OUTCOME`).
+   * Terminal outcome of delivering this turn's prompt to the agent —
+   * `{ ok: true }` once the text actually went out, else the failing
+   * `PasteOutcome`. NEVER rejects, and always settles exactly once.
    *
-   * Distinct from `done`, which reports what CLAUDE did with the turn: this
-   * reports whether the turn's text ever reached claude at all. A caller that
-   * needs to know "did my message land" — to decide whether to keep an
-   * optimistic user bubble, re-stash the text, or word a status line — should
-   * await this rather than inferring it from `done`'s rejection.
+   * Distinct from `done`, which reports what the agent did with the turn:
+   * this reports whether the turn's text ever reached the agent at all.
    *
-   * Optional because only the paths that actually paste populate it: today
-   * `sendTurn` (via `makeAgent`'s third argument). `spawnClaudeViaTmux`,
-   * `reattachSession` and `rejectedAgent` leave it undefined — the first
-   * usually embeds its prompt in argv rather than pasting, and the other two
-   * never paste at all.
+   * Optional, and no driver populates it today, so callers must treat
+   * undefined as "no separate delivery signal; rely on `done`".
    */
   pasteOutcome?: Promise<PasteOutcome>;
   /**
@@ -129,29 +119,23 @@ export interface LocalSettingInfo {
   viaMirror: boolean;
 }
 
-/** Result of `pastePrompt` / the deferred bracketed-paste Enter in
- *  `queuePaste`, PLUS the guard's own synthesized withhold. `ok: false` for
- *  `op: "load-buffer" | "paste-buffer" | "send-keys"` means the tmux
- *  subprocess for `op` exited non-zero — a real signal that the paste didn't
- *  land (dead server, socket gone, session vanished mid-op), not just
- *  "nothing happened yet". `op: "modal-guard"` is different in kind: it's
- *  synthesized by `queuePaste` itself (never by `pastePrompt`, and never
- *  the result of an actual tmux call) when the paste — or its deferred
- *  bracketed Enter — is withheld because a live claude modal is still on the
- *  pane after the guard's grace window; see the guard blocks in `queuePaste`.
+/** Outcome of delivering a turn's prompt into an agent's input. `ok: false`
+ *  for `op: "load-buffer" | "paste-buffer" | "send-keys"` means that step of
+ *  a terminal paste exited non-zero, so the text didn't land. `op:
+ *  "modal-guard"` is different in kind: it is synthesized by a guard (never
+ *  by a real paste step) when the paste, or its deferred Enter, is withheld
+ *  because a live modal is still showing after the guard's grace window.
  *  Modeled as one union member per `op` (rather than a single failure member
- *  with a union-typed `op` field) specifically so `TmuxPasteFailure` below
- *  can `Exclude` the synthesized member and leave real narrowing behind —
- *  see its own doc. The `modal-guard` member alone carries `phase` (finding
- *  #2, docs/plans/model-effort-local-command-turns.md §10 review) — WHICH of
- *  `queuePaste`'s three withhold sites produced it: `"pre-paste"` (the
- *  before-any-tmux-call guard), `"pre-enter"` (the TOCTOU re-check right
- *  before the bracketed Enter — the text already landed in claude's
- *  composer), or `"composer-dirty"` (a NEW paste's own composer-clear check
- *  found the box still holding an earlier withheld message). Callers use
- *  `phase` to tailor what they tell the user — e.g. `"pre-enter"` and
- *  `"composer-dirty"` both mean the message is already sitting in claude's
- *  input box, so re-sending it would duplicate rather than deliver it. */
+ *  with a union-typed `op` field) so the synthesized member can be excluded
+ *  and leave real narrowing behind. The `modal-guard` member alone carries
+ *  `phase`, naming WHICH withhold site produced it: `"pre-paste"` (before
+ *  anything was pasted), `"pre-enter"` (the re-check right before the Enter —
+ *  the text already landed in the composer), or `"composer-dirty"` (a NEW
+ *  paste's composer-clear check found the box still holding an earlier
+ *  withheld message). Callers use `phase` to tailor what they tell the user —
+ *  e.g. `"pre-enter"` and `"composer-dirty"` both mean the message is already
+ *  sitting in the input box, so re-sending it would duplicate rather than
+ *  deliver it. */
 export type PasteOutcome =
   | { ok: true }
   | { ok: false; op: "load-buffer"; stderr: string }

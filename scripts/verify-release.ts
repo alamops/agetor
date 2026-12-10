@@ -297,6 +297,35 @@ export async function verifyReleaseBundles(app: string, opts: { companion?: bool
   return checks;
 }
 
+// --- no tmux, psmux or terminfo in any bundle ----------------------------------------------------------------------------
+
+/** File names that mean a terminal multiplexer shipped: `tmux`, `psmux`, `pmux` (with or without `.exe`), `tmux-*`, `*.terminfo`, ncurses' licence. */
+const MULTIPLEXER_FILE = /^(?:(?:tmux|psmux|pmux)(?:\.exe)?|tmux-.*|.*\.terminfo|license-ncurses.*)$/i;
+
+/**
+ * The app holds no tmux or psmux binary and no terminfo database: agents run under the agent host, which needs neither. Walks the whole
+ * tree under `root` (symlinks are not followed) and fails with the first few offending paths, so a copy step that comes back to
+ * electrobun.config.ts, or a vendor folder that reappears, cannot ship unnoticed. A missing `root` fails closed.
+ */
+export async function verifyNoMultiplexer(root: string): Promise<LayoutCheck[]> {
+  const name = "no tmux, psmux or terminfo in the app";
+  if (!existsSync(root)) return [{ name, ok: false, detail: `${root} is missing` }];
+  const found: string[] = [];
+  async function walk(dir: string): Promise<void> {
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      const full = join(dir, e.name);
+      if (e.isDirectory()) {
+        if (/^terminfo$/i.test(e.name)) found.push(full.slice(root.length + 1));
+        else await walk(full);
+      } else if (MULTIPLEXER_FILE.test(e.name)) {
+        found.push(full.slice(root.length + 1));
+      }
+    }
+  }
+  await walk(root);
+  return [{ name, ok: found.length === 0, detail: found.length ? `found ${found.slice(0, 5).join(", ")}${found.length > 5 ? ` and ${found.length - 5} more` : ""}` : "none" }];
+}
+
 // --- the agent host's packaging, the patched update script, the Windows Bun -----------------------------------------------
 
 /**
@@ -337,7 +366,7 @@ export async function verifyUpdateAddress(versionJson: string, channel: string):
 
 /**
  * A built Windows app folder (the one holding bin/ and Resources/): it bundles the Bun the Windows build pins (1.4.5, never older than
- * 1.3.14: P23), carries the patched update script, ships daemon/agent-host.js and holds the right update address. Never throws: every
+ * 1.3.14: P23), carries the patched update script, ships daemon/agent-host.js, holds the right update address and holds no tmux, psmux or terminfo. Never throws: every
  * problem is a failed check.
  */
 export async function verifyWindowsApp(app: string, opts: { channel?: string } = {}): Promise<LayoutCheck[]> {
@@ -363,6 +392,7 @@ export async function verifyWindowsApp(app: string, opts: { channel?: string } =
   const host = join(resources, "app", "daemon", "agent-host.js");
   add("daemon agent-host.js", existsSync(host), existsSync(host) ? "Resources/app/daemon/agent-host.js" : "Resources/app/daemon/agent-host.js is missing");
   checks.push(...(await verifyUpdateAddress(join(resources, "version.json"), opts.channel ?? "stable")));
+  checks.push(...(await verifyNoMultiplexer(app)));
   return checks;
 }
 
@@ -434,8 +464,8 @@ async function verifyArtifacts() {
     }
     console.log("    codesign:  app satisfies its Designated Requirement");
 
-    // The nested binaries we ship under Contents/Resources/app/bin/ (tmux + its
-    // dylibs, AgetorNotifier.app, disclaim) are NOT signed by electrobun — its
+    // The nested binaries we ship under Contents/Resources/app/bin/ (AgetorNotifier.app,
+    // AgetorKeyHelper.app, disclaim) are NOT signed by electrobun — its
     // codesign pass covers Frameworks, Contents/MacOS/**, Resources/app/bun/
     // *.node, the launcher and the outer bundle, without --deep. They must
     // therefore be Developer ID + hardened runtime + secure timestamp before the
@@ -494,6 +524,7 @@ async function verifyArtifacts() {
       const hostChecks = [
         ...(await verifyUpdateScriptPatch(join(resourcesDir, "app/bun/index.js"))),
         ...(await verifyUpdateAddress(join(resourcesDir, "version.json"), channel)),
+        ...(await verifyNoMultiplexer(inner3.app)),
       ];
       if (!printChecks(hostChecks, "      ")) {
         const bad = hostChecks.filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail ?? ""}`);

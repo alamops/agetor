@@ -11,8 +11,8 @@ import { type ChunkHandler } from "./agent-types.ts";
 
 /**
  * GitHub Copilot's `--output-format json` event mapper, the usage-file and plan helpers and the turn's settle-order
- * tail, in one place with no driver, tmux or database in it (docs/architecture/harness-copilot.md,
- * docs/plans/agent-host-claude-sdk.md T70). They moved here from `copilot-tmux.ts`; the callers are the one-shot
+ * tail, in one place with no driver or database in it (docs/architecture/harness-copilot.md,
+ * docs/plans/agent-host-claude-sdk.md T70). They moved here from the old Copilot driver; the callers are the one-shot
  * runner (`copilot-exec.ts`), the fake driver (`copilot-fake.ts`), `orchestrator.ts` and the old-task follower
  * (`legacy-tmux/logs.ts`).
  */

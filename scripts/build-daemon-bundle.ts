@@ -78,10 +78,6 @@ const ENTRIES = [
   path.join(REPO_ROOT, "src", "bun", "login-daemon.ts"),
   path.join(REPO_ROOT, "src", "bun", "headless.ts"),
   path.join(REPO_ROOT, "src", "bun", "core-worker.ts"),
-  // Windows one-shot agent hosting: psmux runs this helper, which redirects
-  // stdio with an argv array instead of a `sh -c` script (capture-command.ts).
-  // Built on every platform so the bundle set stays identical to ship.
-  path.join(REPO_ROOT, "src", "bun", "run-capture.ts"),
 ];
 
 /** The agent host's entry and the one file it is built into (src/bun/host/entry.ts looks for this name). */

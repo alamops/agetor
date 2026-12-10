@@ -918,17 +918,17 @@ test("refreshOpencodeSubagents is a no-op for a turn carried by the agetor serve
   expect(exported).toEqual([]);
   expect(row(running).status).toBe("running");
 
-  // A tmux-driven row on the same task (its own turn) is still refreshed.
-  const tmuxRun = `run-ocsub-${randomUUID()}`;
+  // A row from an earlier (tmux-based) build on the same task (its own turn) is still refreshed.
+  const legacyRun = `run-ocsub-${randomUUID()}`;
   db.runs.insert({
-    id: tmuxRun, taskId, agent: "opencode", status: "running", startedAt: Date.now(), endedAt: null, exitCode: null,
+    id: legacyRun, taskId, agent: "opencode", status: "running", startedAt: Date.now(), endedAt: null, exitCode: null,
     tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
   });
-  seedBreadcrumb(tmuxRun, 2, "shared");
-  const tmuxChild = childId("tmuxc");
-  await mod.registerOpencodeSubagent({ taskId, runId: tmuxRun, notice: notice(tmuxChild) });
+  seedBreadcrumb(legacyRun, 2, "shared");
+  const legacyChild = childId("legacyc");
+  await mod.registerOpencodeSubagent({ taskId, runId: legacyRun, notice: notice(legacyChild) });
   await mod.refreshOpencodeSubagents(refreshArgs(taskId));
-  expect(exported).toEqual([tmuxChild]);
+  expect(exported).toEqual([legacyChild]);
 });
 
 test("orphanRunningOpencodeSubagents leaves an agetor-server child orphaned, never failed (the server outlives the turn)", async () => {

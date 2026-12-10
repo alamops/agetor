@@ -33,7 +33,6 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 const ENV_OVERRIDES: Record<string, string> = {
   AGETOR_CLAUDE_DRIVER: "fake",
   AGETOR_CLAUDE_BIN: "/bin/echo",
-  AGETOR_TMUX_BIN: "/bin/echo",
   AGETOR_CLAUDE_ARGS: "",
 };
 const savedEnv: Record<string, string | undefined> = {};

@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -10,7 +10,7 @@ import path from "node:path";
 
 // db.ts captures AGETOR_DATA_DIR at first import.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-codex-orch-"));
-// Drive codex through the in-process fake (no tmux, no real CLI). The fake
+// Drive codex through the in-process fake (no real CLI). The fake
 // emits canned chunks and calls onSessionId with a synthetic thread id, so we
 // can exercise the orchestrator's codex session bookkeeping + multi-turn
 // routing deterministically.

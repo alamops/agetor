@@ -600,7 +600,7 @@ export async function stopOpencodeServerTurnsOfTask(taskId: string, reason: stri
 
 /**
  * Reattach to a server-transport turn that was running when agetor stopped
- * (boot reconcile). The server lives in its own tmux session and keeps the
+ * (boot reconcile). The server lives on its own agent host and keeps the
  * turn going, so this joins it: null (→ the run is orphaned) when no server
  * was adopted for the harness or it no longer has the session (`probe`, taken
  * for all runs at once by {@link probeOpencodeSessionsAtBoot}). An unreachable
@@ -753,10 +753,10 @@ export async function reconcileOpencodeServerRuns(stale: OpencodeBootRunRow[]): 
   return {
     isServerRun,
     reattach(row, task, alreadyReattached) {
-      // The turn lives in the server's own tmux session, not a per-run one
+      // The turn lives on the server (its own agent host), not a per-run one
       // (plan D9), so it reattaches over HTTP. `shared`/`standalone` runs (a v2
       // turn from before this driver, or the kill switch) keep the caller's
-      // tmux reattach.
+      // reattach.
       if (task === null || alreadyReattached || !isServerRun(row)) return null;
       const endLag = beginLagLabel(`boot reattach · task ${row.task_id}`, { taskId: row.task_id, runId: row.id });
       try {
@@ -1608,7 +1608,7 @@ async function mintOpencodeWakeRun(
     startedAt: now,
     endedAt: null,
     exitCode: null,
-    // The execution runs inside the server's own tmux session, not one of its own.
+    // The execution runs on the server's own host, not one of its own.
     tmuxSession: null,
     claudeSessionId: null,
     codexSessionId: null,
@@ -1913,8 +1913,8 @@ export function startOpencodeServerDriver(): void {
 
 /**
  * The process is going away or handing over: stop the driver's background
- * parts and close the hub's streams. The servers are left running (they live in
- * their own tmux sessions; the next core adopts them), and so are the turns.
+ * parts and close the hub's streams. The servers are left running (they live on
+ * their own agent hosts; the next core adopts them), and so are the turns.
  */
 export function stopOpencodeServerDriver(): void {
   opencodeDriverStarted = false;

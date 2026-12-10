@@ -10,7 +10,6 @@ const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-orch-base-branch-data-"
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 
 const dirs: string[] = [];
 afterAll(() => {

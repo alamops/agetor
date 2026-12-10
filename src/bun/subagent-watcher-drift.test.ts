@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -17,7 +17,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
  * 0 as ONE synchronous block inside the spawn / reattach / boot path, so a task
  * that had run for weeks (hundreds of subagents, hundreds of MB of
  * transcripts) froze Bun's single main thread — every HTTP route, SSE stream,
- * tmux op and pipeline step — for seconds to minutes. The fix splits the start-
+ * session op and pipeline step — for seconds to minutes. The fix splits the start-
  * up into two cooperative jobs (seed + first cycle) stepped in ~20 ms slices
  * with a `setImmediate` yield between them.
  *
@@ -235,12 +235,10 @@ async function eventCount(taskId: string, subagentOnly: boolean): Promise<number
 }
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
-  for (const k of ["AGETOR_TMUX_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_ARGS"]) {
+  for (const k of ["AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_ARGS"]) {
     saved[k] = process.env[k];
   }
-  // tmux probes (`has-session`) answer "alive" (exit 0) and the claude pre-flight passes
-  // without the real CLI installed.
-  process.env.AGETOR_TMUX_BIN = "/bin/echo";
+  // the claude pre-flight passes without the real CLI installed.
   process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
   process.env.AGETOR_CLAUDE_ARGS = "";
   await import("./db.ts");

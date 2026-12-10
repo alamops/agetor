@@ -1,4 +1,4 @@
-// Grammar for the "image attachment" shapes claude-code's tmux TUI produces
+// Grammar for the "image attachment" shapes claude-code's interactive TUI produces
 // when a user sends a message with an image path in it. Shared by both
 // processes — must stay free of runtime imports from either side.
 //
@@ -37,10 +37,9 @@
 // module does no newline normalization of its own.
 import { REFS_HEADING } from "./refs.ts";
 
-/** Canonical image-file extensions, kept in sync with `IMAGE_PATH_RE` in
- *  `src/bun/claude-tmux.ts` and the `IMAGE` set in
- *  `src/mainview/lib/file-icons.tsx` — when adding an extension to either of
- *  those, add it here too. */
+/** Canonical image-file extensions, kept in sync with the `IMAGE` set in
+ *  `src/mainview/lib/file-icons.tsx` — when adding an extension to it, add it
+ *  here too. */
 const IMAGE_EXTENSIONS = [
   "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "ico", "avif", "heic",
 ];

@@ -4,7 +4,7 @@
 // (`Bun.spawn` with a `terminal` option, shipped in Bun 1.3.5) — NOT node-pty,
 // which loads under Bun but whose libuv-based read loop never delivers data
 // here (verified by spike). Bun.Terminal uses openpty(3) directly, so output,
-// resize, and raw-mode all work without a native module or a tmux shim.
+// resize, and raw-mode all work without a native module.
 //
 // State is intentionally NOT persisted: the PTYs are children of this Bun
 // process and die with it, so a durable list would be stale at boot (same

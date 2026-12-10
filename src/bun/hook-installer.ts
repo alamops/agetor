@@ -7,8 +7,7 @@ import { isValidPermissionEntry } from "../shared/claude-permissions.ts";
  * Keeps a per-task `<cwd>/.claude/settings.local.json` clean for claude's
  * interactive session. agetor is non-invasive: it installs NO PreToolUse
  * hook, NO MCP server, and NO CLAUDE.md addendum. AskUserQuestion /
- * ExitPlanMode / tool-permission prompts all run natively in the tmux pane
- * and are surfaced through the scraper.
+ * ExitPlanMode / tool-permission prompts are left to claude itself.
  *
  * What this module still does on every spawn:
  *  - STRIPS any stale agetor PreToolUse hook entry a previous build wrote
@@ -58,7 +57,7 @@ export async function ensureInstalled(cwd: string): Promise<InstalledPaths | nul
 
 /**
  * Conservative installer: only writes the settings file when the cwd is
- * inside agetor's owned worktree namespace. Used by claude-tmux to avoid
+ * inside agetor's owned worktree namespace. Meant to avoid
  * accidentally touching a user's source repo when isolation is off.
  */
 export async function ensureInstalledIfOwned(cwd: string): Promise<InstalledPaths | null> {
@@ -203,8 +202,7 @@ async function applyAgetorSettings(
 
   // Hooks: agetor never installs a PreToolUse hook. The two modal-deadlock
   // tools (AskUserQuestion / ExitPlanMode) run natively now, and tool-call
-  // approvals fall to claude's own permission modals — both surfaced through
-  // the tmux pane scraper. We still STRIP any stale agetor hook entry a
+  // approvals fall to claude's own permission modals. We still STRIP any stale agetor hook entry a
   // previous build wrote, so upgrading installs clean up the old interception
   // on the next spawn (and never POST to the removed /approvals endpoint). If
   // that leaves PreToolUse empty, drop the key so we don't leave an empty
@@ -269,7 +267,7 @@ async function applyAgetorSettings(
 /**
  * Always-install entry point. Picks the right strategy based on whether
  * cwd is one of our worktrees (self-heal-safe) or the user's source repo
- * (refuse-on-malformed merge). Used by `spawnClaudeViaTmux` regardless of
+ * (refuse-on-malformed merge). Meant to run regardless of
  * isolation mode so stale agetor interception gets cleaned up on both paths.
  * The `mode` argument is accepted for call-site compatibility but no longer
  * influences behaviour — agetor installs nothing mode-specific any more.

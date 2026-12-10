@@ -123,7 +123,7 @@ export function createLiveContentSources(): ContentSources {
     async tmuxCard(taskId, promptId) {
       const card = (await pending(taskId)).find((r) => r.id === promptId && r.kind === "tmux_prompt");
       if (!card || card.kind !== "tmux_prompt") return null;
-      return { question: card.paneText, choices: card.choices.map((c) => ({ key: c.key, label: c.label })), mode: await modeOf(taskId), answerKind: card.answerKind ?? null };
+      return { question: card.paneText, choices: card.choices.map((c) => ({ key: c.key, label: c.label })), mode: await modeOf(taskId), answerKind: null };
     },
     async fxPermission(taskId, permissionId) {
       const card = (await pending(taskId)).find((r) => r.id === permissionId && r.kind === "fx_permission");

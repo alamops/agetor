@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -25,7 +25,6 @@ process.env.AGETOR_DATA_DIR = DATA_DIR;
 // Keep every harness probe cheap and local: no real CLI is ever spawned.
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 process.env.AGETOR_CODEX_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 // fx can't be /bin/echo (its probe requires the "coding agent" marker): a
 // stub that reports no login, so the planner sees a logged-out fx harness.
 // It answers neither `models --json` nor anything else, so fx discovery is

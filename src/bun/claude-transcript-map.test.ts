@@ -380,9 +380,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: user.content[].text →
   expect(out).toEqual([{ stream: "user", data: "hello there" }]);
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: CR/LF in user content is normalized to \\n (tmux paste-buffer delivers \\n as \\r, dedup keys on bytes)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: CR/LF in user content is normalized to \\n (a legacy tmux paste-buffer delivered \\n as \\r, dedup keys on bytes)", () => {
   // String-form: claude transcribes the pasted prompt verbatim, including
-  // the `\r` characters tmux substituted for our `\n`s. Without normalization
+  // the `\r` characters a legacy tmux paste-buffer substituted for our `\n`s. Without normalization
   // the JSONL emit's data differs byte-for-byte from the live `sendInput`
   // emit (which has the original `\n`s), breaking the run panel's dedup.
   const s = recorder();

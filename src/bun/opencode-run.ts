@@ -1,12 +1,12 @@
 // OpenCode 1.x over the agent host (docs/plans/agent-host-claude-sdk.md T53, P14; T70 removed the old tmux driver).
 // A turn is the one-shot `opencode run --format json ...`, with the prompt on stdin, but a `oneshot` host owns the
-// process instead of a tmux session and its log, not a tailed file, is the truth (`oneshot-host.ts`).
+// process instead of a terminal session, and the process, not a tailed log file, is the truth (`oneshot-host.ts`).
 //
 // What the old tmux driver did and this keeps:
 //   - the argv `buildCommand` made (`opencode run --format json --thinking ... [-s <id>] [--title=<t>]`);
 //   - the prompt on stdin, byte for byte (a positional prompt reaches the model wrapped in quotes);
 //   - the environment: this process's environment (PATH included) with the harness env map on top;
-//   - the parser: `createOpencodeLineProcessor` over every line of stdout and stderr (the tmux log held both),
+//   - the parser: `createOpencodeLineProcessor` over every line of stdout and stderr (the old log held both),
 //     the session id `ses_...` of the first line that carries one, an ANSI-stripped `Error: ...` line as the
 //     failure message, "Session not found" as the resume failure;
 //   - the verdict: exit 0 is success unless an `error` event was seen, there is no terminal event (the exit
@@ -46,7 +46,7 @@ import {
 /** The first part of every row id of this driver. */
 export const OPENCODE_RUN_KIND = "opencode";
 
-/** `beforeSettle` (the turn-end subagent refresh) may delay the settle this long, never hang it (the tmux driver's bound). */
+/** `beforeSettle` (the turn-end subagent refresh) may delay the settle this long, never hang it (the earlier driver's bound). */
 export const BEFORE_SETTLE_TIMEOUT_MS = 120_000;
 /** Bound on the v2 missing-`step_finish` usage reconciliation export. */
 const RECONCILE_EXPORT_TIMEOUT_MS = 10_000;
@@ -111,10 +111,10 @@ export function createOpencodeRunParser(opts: OpencodeParserOptions): OpencodeRu
       let settled: number;
       if (stopped) {
         // A Stop ends the turn on purpose: the orchestrator decides cancelled from its own flag. OpenCode 1.x dies
-        // from SIGINT, so the usual record is a signal and no code; the tmux driver's `trap` made that 130.
+        // from SIGINT, so the usual record is a signal and no code; the earlier driver's `trap` made that 130.
         settled = code ?? 130;
       } else if (code === null) {
-        // Killed by something other than our Stop: the tmux driver's "session ended unexpectedly" blocked card.
+        // Killed by something other than our Stop: the earlier driver's "session ended unexpectedly" blocked card.
         out("status", `${SESSION_DIED_STATUS_PREFIX}opencode ended unexpectedly (${describeEnd(code, signal)}) — task blocked`);
         return 1;
       } else {
@@ -204,9 +204,9 @@ export interface OpencodeHostLaunch {
 }
 
 /**
- * The argv, environment and stdin of an OpenCode turn on a host: `launchTmux` made the same ones into a tmux
- * `new-session` (argv inside `"$@" < prompt`, this process's PATH and the harness env map as `-e` pairs on top of
- * the tmux server's environment). `processEnv` is this process's environment (a test passes its own).
+ * The argv, environment and stdin of an OpenCode turn on a host: the same ones the earlier driver put into a
+ * terminal-session launch (argv inside `"$@" < prompt`, this process's PATH and the harness env map on top).
+ * `processEnv` is this process's environment (a test passes its own).
  */
 export function buildOpencodeHostLaunch(
   opts: Pick<OpencodeHostLaunchOptions, "argv" | "env" | "promptText">,

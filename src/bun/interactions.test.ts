@@ -471,7 +471,7 @@ test("listPendingForTask returns fx_permission entries alongside the other kinds
   });
   registerTmuxPrompt({
     taskId: "tFxMixed", runId: "rM",
-    paneText: "?", choices: [{ key: "1", label: "Y" }], fingerprint: "fp-fx-mixed-tmux",
+    paneText: "?", choices: [{ key: "1", label: "Y" }], fingerprint: "fp-fx-mixed-card",
   });
   await makeFxPermission("tFxMixed", "rM");
 
@@ -534,7 +534,7 @@ test("registerTmuxPrompt rolls back the same way when the broadcaster throws (si
   let thrown: unknown;
   try {
     registerTmuxPrompt({
-      taskId: "tTmuxThrow", runId: "r1",
+      taskId: "tCardThrow", runId: "r1",
       paneText: "?", choices: [{ key: "1", label: "Yes" }], fingerprint: "fp-throw",
     });
   } catch (err) {
@@ -544,10 +544,10 @@ test("registerTmuxPrompt rolls back the same way when the broadcaster throws (si
   expect((thrown as Error).message).toBe("kaboom");
 
   expect(__testing.tmuxPromptsSize()).toBe(0);
-  expect(listPendingForTask("tTmuxThrow")).toHaveLength(0);
+  expect(listPendingForTask("tCardThrow")).toHaveLength(0);
 
   expect(resolved).toHaveLength(1);
-  expect(resolved[0]).toEqual({ id: resolved[0]!.id, taskId: "tTmuxThrow", kind: "tmux_prompt" });
+  expect(resolved[0]).toEqual({ id: resolved[0]!.id, taskId: "tCardThrow", kind: "tmux_prompt" });
 });
 
 /* ── nav passthrough (claude 2.1.245 /effort slider) ──────────────────── */

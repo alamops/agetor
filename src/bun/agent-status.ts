@@ -961,7 +961,7 @@ const COPILOT_WRONG_BINARY_REASON =
  * **Pass `{ PATH: process.env.PATH }` explicitly.** Without it, `Bun.which`
  * uses the PATH snapshot Bun captured at process startup, which on a packaged
  * macOS .app is launchd's minimal `/usr/bin:/bin:/usr/sbin:/sbin` — none of
- * `claude` / `codex` / `tmux` live there. `rehydratePath()` (called at boot)
+ * `claude` / `codex` live there. `rehydratePath()` (called at boot)
  * mutates `process.env.PATH` to include the user's login-shell PATH, but
  * `Bun.which`'s internal cache won't see the mutation. The options object
  * forces a fresh lookup against whatever we currently have on `process.env`.

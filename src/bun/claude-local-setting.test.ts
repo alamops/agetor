@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -10,15 +10,14 @@ import path from "node:path";
 import type { Task } from "../shared/types.ts";
 
 // db.ts opens its sqlite connection at module-load time, and orchestrator.ts
-// (transitively, via claude-tmux.ts / agents.ts / …) imports db.ts. Set
+// (transitively, via claude-session-tailer.ts / agents.ts / …) imports db.ts. Set
 // AGETOR_DATA_DIR before any of that loads — same pattern as
 // orchestrator.test.ts / agents.test.ts — and drive claude through the fake
-// in-process driver rather than a real tmux + CLI so `createTask`/`startTask`
+// in-process driver rather than a real CLI so `createTask`/`startTask`
 // never touch the filesystem outside this mkdtemp dir.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-local-setting-test-"));
 process.env.AGETOR_CLAUDE_DRIVER = "fake";
 process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
-process.env.AGETOR_TMUX_BIN = "/bin/echo";
 process.env.AGETOR_CLAUDE_ARGS = "";
 
 const { claudeModelIdFromArg } = await import("./agents.ts");
@@ -1234,7 +1233,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("applyClaudeLocalSetting never re-mirrors the c
   // Per the plan (docs/plans/model-effort-local-command-turns.md §10):
   // applyClaudeLocalSetting is the mirror image of reconcileTaskSession's
   // /model and /effort branch — that path pushes an agetor-side dropdown
-  // change INTO a live tmux session via sendSlashCommand; this path pulls a
+  // change INTO a live claude session via sendSlashCommand; this path pulls a
   // session-side change back ONTO the task row and must never call
   // sendSlashCommand / cycleToMode / reconcileTaskSession itself (that would
   // pop a spurious second "Switch model?"/"Change effort level?" confirm off
@@ -1245,7 +1244,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("applyClaudeLocalSetting never re-mirrors the c
   //
   // applyClaudeLocalSetting is a plain function that only calls
   // tasks.get/tasks.update/runs.listForTask/runs.appendEvent/emit — reading
-  // its body confirms there is no tmux call site to spy on. As a runtime
+  // its body confirms there is no session-write call site to spy on. As a runtime
   // regression guard: no in-memory SessionState exists for this task (we
   // never started a real session), so if a future edit accidentally routed
   // through sendSlashCommand/cycleToMode it would either no-op (both bail

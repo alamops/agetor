@@ -22,8 +22,6 @@ import { adoptOpencodeServers } from "./opencode-server.ts";
 import { startLagMonitor, stopLagMonitor } from "./event-loop-lag.ts";
 import { scheduleRetention, stopRetentionTimers } from "./retention.ts";
 import { requestPreviewTwinSweep } from "./preview-twins.ts";
-import { loadTmuxSource } from "./tmux-resolution.ts";
-import { closeTmuxControlClient } from "./tmux-control.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { startApiServer, attachedClientCount } from "./server.ts";
@@ -87,8 +85,8 @@ const IDLE_CHECK_MS = 30_000;
  *  `AGETOR_TRACK_SUBAGENTS=0` is set are no-op stubs nothing will ever flip
  *  to `completed`. Without a ceiling either one pins the daemon alive
  *  forever. Past this ceiling the daemon may idle-exit exactly as it did
- *  before this feature existed: the detached tmux session survives the exit,
- *  and the next boot's `reconcileOrphans` reattaches or orphans it. */
+ *  before this feature existed: the agent's host survives the exit, and the
+ *  next boot's `reconcileOrphans` reattaches or orphans it. */
 const SUBAGENT_HOLD_MAX_MS = 6 * 60 * 60 * 1000; // 6h
 
 /** Set once a swallowed `hasRunningWork` error has been logged, so a
@@ -214,7 +212,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
     }
   }
   // OpenCode: detach the turns and close the hub streams. The servers and their
-  // turns live on in their own tmux sessions for the next core (a handoff is not a quit).
+  // turns live on in their own processes for the next core (a handoff is not a quit).
   stopOpencodeServerDriver();
   // The agents. A stop keeps them by default: only the connections to the agent hosts close, every agent goes on in its host,
   // and what an earlier version left in terminal sessions is kept for the next core to follow (§7.5). `agetor daemon stop
@@ -224,9 +222,6 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
     () => undefined,
     (err: unknown) => daemonLog(`applying the choice about the tasks failed: ${String(err)}`),
   ).finally(() => disposeSdkSessions());
-  const closingTmuxControl = closeTmuxControlClient({
-    killControlIfSole: Boolean(opts.realStop),
-  }).catch(() => undefined);
   // Remove the creds file only when it is still ours: the pid check also
   // covers a successor (the app taking over) that already rewrote it.
   if (ownsCreds && readCoreCreds(dataDir)?.pid === process.pid) {
@@ -240,7 +235,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
   // stuck worker can never hold the shutdown. `process.exit` is the only way out.
   // The freeze's backlog writes land first (bounded too).
   void Promise.race([
-    Promise.all([freezing, closingTmuxControl, endingTasks]),
+    Promise.all([freezing, endingTasks]),
     Bun.sleep(opts.stopTasks === true ? SHUTDOWN_STOP_TASKS_WAIT_MS : SHUTDOWN_FREEZE_WAIT_MS),
   ])
     .then(() => drainCoreForQuit())
@@ -288,7 +283,7 @@ export async function runDaemon(): Promise<void> {
   }
 
   // Same PATH hydration + orphan reconciliation the app does at boot, so the
-  // daemon can find claude/codex/tmux and doesn't leave stale "running" cards.
+  // daemon can find claude/codex and doesn't leave stale "running" cards.
   // Same order as index.ts's desktop boot path (boot-gate.ts): bind, then
   // restore, then `markBootReady()`. Routes wait on the ready signal, so the
   // API never serves `/tasks`/`/runs` while a `status='running'` row from a
@@ -418,8 +413,8 @@ export async function runDaemon(): Promise<void> {
   // A restore that throws must not leave a bound server whose routes wait on a
   // ready signal that never comes.
   try {
-    // Boot never starts or asks tmux (C6): the sessions an earlier version left are followed from the process table and
-    // their files (`legacy-tmux/`).
+    // Boot starts nothing in a terminal multiplexer (C6): the sessions an earlier version left are followed from the process
+    // table and their files (`legacy-tmux/`).
     //
     // The disclaim switch is decided first (docs/plans/master-token-agent-read.md
     // P4/P5, D6): headless has no dialog, so the switch is always on and a stored
@@ -430,8 +425,6 @@ export async function runDaemon(): Promise<void> {
       writePref: (v) => preferences.set(DISCLAIM_PREF_KEY, v),
       log: daemonLog,
     });
-    // The stored tmux binary choice is read (a preference read, no tmux command) so a later tmux command resolves the right one.
-    await loadTmuxSource().catch((err: unknown) => daemonLog(`tmux source load failed: ${String(err)}`));
     // Same ordering as index.ts's desktop boot path: wire the pipeline runner
     // to the global lifecycle stream before reconcileOrphans() so a step
     // task's boot-time orphan→ready transition reaches it too.

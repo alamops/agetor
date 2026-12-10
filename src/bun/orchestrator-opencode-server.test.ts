@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// POSIX-only test suite (shell/ssh stubs, POSIX paths or permissions).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -12,7 +12,7 @@ import type { Run, Task } from "../shared/types.ts";
 // The orchestrator's wiring of the OpenCode v2 server driver
 // (docs/plans/opencode-server-driver.md, T11): the REAL driver, hub and server
 // manager against the fake OpenCode server (`fixtures/opencode/fake-serve.ts`,
-// hosted by the stub binary as a child of this process, no tmux). Covers
+// hosted by the stub binary as a child of this process). Covers
 // start, steer, queued steer, Stop, restart reattach, server wake (its
 // deferral, and plan R3: a wake after a Stop or onto a parked card runs, one
 // with no card is interrupted), the transports that must NOT take the server
@@ -38,7 +38,7 @@ const STUB_BIN = path.resolve(import.meta.dir, "fixtures/opencode/stub-opencode.
 const WORKDIR = path.join(DATA_DIR, "work");
 mkdirSync(WORKDIR, { recursive: true });
 
-/** A binary that answers `--version` / `auth` like an OpenCode 1.x build (the tmux path is chosen, never launched). */
+/** A binary that answers `--version` / `auth` like an OpenCode 1.x build (the one-shot `run` path is chosen). */
 const V1_BIN = path.join(DATA_DIR, "opencode-v1");
 writeFileSync(V1_BIN, ['#!/bin/sh', 'if [ "$1" = "--version" ]; then echo "1.19.4"; exit 0; fi', 'if [ "$1" = "auth" ]; then echo "[]"; exit 0; fi', "exit 0", ""].join("\n"));
 chmodSync(V1_BIN, 0o755);
@@ -47,10 +47,6 @@ const SLOW_VERSION_FLAG = path.join(DATA_DIR, "slow-version");
 const SLOW_VERSION_BIN = path.join(DATA_DIR, "opencode-slow-version");
 writeFileSync(SLOW_VERSION_BIN, ["#!/bin/sh", `if [ "$1" = "--version" ] && [ -f "${SLOW_VERSION_FLAG}" ]; then sleep 3; fi`, `exec "${STUB_BIN}" "$@"`, ""].join("\n"));
 chmodSync(SLOW_VERSION_BIN, 0o755);
-/** A tmux that refuses everything: a launch through the legacy driver fails at once, after its breadcrumb is written. */
-const NO_TMUX = path.join(DATA_DIR, "tmux-refuses");
-writeFileSync(NO_TMUX, "#!/bin/sh\nexit 1\n");
-chmodSync(NO_TMUX, 0o755);
 
 let db: typeof import("./db.ts");
 let orch: typeof import("./orchestrator.ts");
@@ -66,7 +62,7 @@ let fakeMarkers: typeof import("./fixtures/opencode/fake-serve.ts").FAKE_OC_MARK
 let restoreHarnesses: (() => void) | undefined;
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
-  // Other files in this process leave their own values behind (the fake driver, a fake tmux, a stub bin).
+  // Other files in this process leave their own values behind (the fake driver, a stub bin).
   setEnv("AGETOR_OPENCODE_DRIVER", undefined);
   setEnv("AGETOR_OPENCODE_TRANSPORT", undefined);
   setEnv("AGETOR_OPENCODE_BIN", STUB_BIN);
@@ -75,9 +71,6 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   setEnv("FAKE_OC_SPEED", "0.1");
   // Well under the hub's 45 s stall watchdog, so a quiet stream is never read as stalled.
   setEnv("FAKE_OC_HEARTBEAT_MS", "2000");
-  // Sibling files leave a fake tmux (often /bin/echo) behind: this file's
-  // servers run on the direct host, and the legacy-path tests pin their own.
-  setEnv("AGETOR_TMUX_BIN", undefined);
   db = await import("./db.ts");
   restoreHarnesses = (await import("./test-harness-state.ts")).snapshotHarnessState();
   orch = await import("./orchestrator.ts");
@@ -532,7 +525,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a wake after the user's Stop becomes an agent 
     const woke = runsOf(task.id)[expected - 1]!;
     expect(woke.origin).toBe("agent");
     expect(woke.opencodeSessionId).toBe(sid);
-    expect(woke.tmuxSession).toBeNull(); // a server turn has no tmux session of its own
+    expect(woke.tmuxSession).toBeNull(); // a server turn has no session name of its own
     expect(db.tasks.get(task.id)!.column).toBe("running");
     expect(db.tasks.get(task.id)!.runId).toBe(woke.id);
     await waitFor(() => eventsOf(woke.id, "tool_use").length > 0, 30_000, "the woken turn's tool step");
@@ -887,7 +880,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("restart with changed harness settings: the rea
   const runId = await start(task);
   await waitFor(() => pending(task.id).length === 1, 30_000, "the permission card");
   const before = serverMod.getOpencodeServer("opencode-fp2")!;
-  expect(db.runs.get(runId)!.tmuxSession).toBeNull(); // a server turn has no tmux session of its own
+  expect(db.runs.get(runId)!.tmuxSession).toBeNull(); // a server turn has no session name of its own
   orch.stopOpencodeServerDriver();
   interactions.__testing.reset();
   serverMod.__forTest.forget();
@@ -1057,8 +1050,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("delete with a permission card open cancels the
   await expectInterrupted(sid);
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("the kill switch sends an OpenCode 2 turn down the legacy tmux path (no server, breadcrumb without agetor)", async () => {
-  setEnv("AGETOR_TMUX_BIN", NO_TMUX);
+test.skipIf(AGETOR_WINDOWS_SKIP)("the kill switch sends an OpenCode 2 turn down the one-shot `run` path (no server, breadcrumb without agetor)", async () => {
   setEnv("AGETOR_OPENCODE_TRANSPORT", "run");
   try {
     db.harnesses.insert({ id: "opencode-ks", kind: "opencode", label: "OpenCode (kill switch)", bin: STUB_BIN });
@@ -1074,25 +1066,19 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("the kill switch sends an OpenCode 2 turn down 
     expect(statusOf(runId).some((l) => l.includes("Ask mode needs OpenCode 2"))).toBe(false);
   } finally {
     setEnv("AGETOR_OPENCODE_TRANSPORT", undefined);
-    setEnv("AGETOR_TMUX_BIN", undefined);
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("an OpenCode 1.x CLI takes the tmux path; Ask there runs without approvals and says so", async () => {
-  setEnv("AGETOR_TMUX_BIN", NO_TMUX);
-  try {
-    db.harnesses.insert({ id: "opencode-v1", kind: "opencode", label: "OpenCode 1", bin: V1_BIN });
-    db.harnesses.setEnabled("opencode-v1", true);
-    const task = await newTask({ agent: "opencode-v1", mode: "ask" });
-    const res = await orch.startTask(task.id);
-    const runId = "runId" in res ? res.runId : (db.runs.listForTask(task.id)[0]?.id ?? "");
-    await settled(task.id);
-    expect(statusOf(runId)[0]).toMatch(/^opencode 1\.x · server=n\/a · /);
-    expect(statusOf(runId).some((s) => s.includes("Ask mode needs OpenCode 2"))).toBe(true);
-    expect(serverMod.getOpencodeServer("opencode-v1")).toBeNull();
-  } finally {
-    setEnv("AGETOR_TMUX_BIN", undefined);
-  }
+test.skipIf(AGETOR_WINDOWS_SKIP)("an OpenCode 1.x CLI takes the one-shot `run` path; Ask there runs without approvals and says so", async () => {
+  db.harnesses.insert({ id: "opencode-v1", kind: "opencode", label: "OpenCode 1", bin: V1_BIN });
+  db.harnesses.setEnabled("opencode-v1", true);
+  const task = await newTask({ agent: "opencode-v1", mode: "ask" });
+  const res = await orch.startTask(task.id);
+  const runId = "runId" in res ? res.runId : (db.runs.listForTask(task.id)[0]?.id ?? "");
+  await settled(task.id);
+  expect(statusOf(runId)[0]).toMatch(/^opencode 1\.x · server=n\/a · /);
+  expect(statusOf(runId).some((s) => s.includes("Ask mode needs OpenCode 2"))).toBe(true);
+  expect(serverMod.getOpencodeServer("opencode-v1")).toBeNull();
 });
 
 /* ── A Stop's undelivered steers (K3), the wake input rebuild, the persisted watch ── */

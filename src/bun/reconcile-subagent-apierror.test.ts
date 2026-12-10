@@ -15,7 +15,7 @@ import path from "node:path";
 // hit an API error itself. The fix adds `AND subagent_id IS NULL` so only the
 // main tailer's own api-error rows can pre-seed the flag.
 //
-// A full reconcileOrphans() reattach needs a live tmux session + a real
+// A full reconcileOrphans() reattach needs a live agent host + a real
 // claude JSONL fixture (see reconcile.test.ts's "reattach pre-seed SQL" test,
 // which already exercises the un-scoped predecessor of this same query end to
 // end via the SQL-replication approach — full reattach wiring is covered

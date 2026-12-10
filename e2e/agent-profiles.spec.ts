@@ -34,7 +34,7 @@ import { gotoApp } from "./helpers";
  * polling) and `e2e/tagged-user-messages.spec.ts` (opening a task's run
  * panel and reading its rendered transcript). The fake claude-code driver
  * (`AGETOR_CLAUDE_DRIVER=fake`, wired by `e2e/fixtures.ts`'s `backend`
- * fixture) stands in for tmux + the real CLI — `startTask` unconditionally
+ * fixture) stands in for the real CLI — `startTask` unconditionally
  * echoes the (preamble-prefixed, once a profile is attached) prompt back as
  * a `user` stream event regardless of driver, which is what lets scenario 2
  * and 3 assert on the injected "Agent instructions" block without needing a

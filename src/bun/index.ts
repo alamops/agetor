@@ -45,7 +45,6 @@ import { stopAllAutoRetryTimers } from "./harness-failover.ts";
 import { disposeSdkSessions } from "./claude-sdk-driver.ts";
 import { applyQuitTasks } from "./quit-tasks.ts";
 import { defaultUpdateBackgroundDeps, resumeBackgroundAfterUpdate } from "./update-background.ts";
-import { loadTmuxSource } from "./tmux-resolution.ts";
 import { createQuitLaunchGate, decideBeforeQuit } from "./quit-launch-gate.ts";
 import { adoptOpencodeServers } from "./opencode-server.ts";
 import { startClaudeSessionLaunchScan } from "./claude-session-launch.ts";
@@ -56,7 +55,6 @@ import { initPipelineRunner, reconcilePipelineRuns } from "./pipeline-runner.ts"
 import { beginLagLabel, startLagMonitor, stopLagMonitor } from "./event-loop-lag.ts";
 import { scheduleRetention, stopRetentionTimers } from "./retention.ts";
 import { requestPreviewTwinSweep } from "./preview-twins.ts";
-import { closeTmuxControlClient, terminateTmuxControlClientSync } from "./tmux-control.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { coreSpawn } from "./core-spawn.ts";
@@ -186,7 +184,7 @@ async function getMainViewUrl(): Promise<string> {
 // launchd hands the process a minimal PATH that's missing every place users
 // actually install dev CLIs (/opt/homebrew/bin, ~/.nvm/…, ~/.npm-global/bin,
 // asdf shims, …). Source the user's login-shell PATH once at boot so
-// `Bun.which("claude")` / "codex" / "tmux" can find what's there. Has to run
+// `Bun.which("claude")` / "codex" can find what's there. Has to run
 // before the API server starts handling /agents probes. Idempotent and safe
 // in dev runs — the merge dedupes.
 await rehydratePath();
@@ -450,8 +448,8 @@ async function confirmKeepOff(): Promise<boolean> {
 
 // Decide the disclaim switch BEFORE any agent host starts (P5): it stays ON
 // while the question is open, and only an explicit "Keep it off" turns it off.
-// Boot never starts or asks tmux (C6): the sessions an earlier version left are followed from the process table and
-// their files (`legacy-tmux/`), so nothing here prepares a tmux server.
+// Boot starts nothing in a terminal multiplexer (C6): the sessions an earlier version left are followed from the process
+// table and their files (`legacy-tmux/`), so nothing here prepares a server for them.
 // The db worker opens the database and runs migrations while the rest of boot
 // proceeds; the gate stays shut until it is ready (awaited before
 // reconcileOrphans below). /health and /info answer meanwhile. A failure is
@@ -475,9 +473,6 @@ try {
     confirmKeepOff: IS_MAC ? confirmKeepOff : undefined,
     log: (m) => console.log(m),
   });
-  // The stored tmux binary choice is read (a preference read, no tmux command), so the first tmux command a later path
-  // runs (the control client's close, an OpenCode server of an earlier version) resolves the right binary.
-  await loadTmuxSource().catch((err: unknown) => console.error("[agetor] tmux source load failed:", err));
   // Subscribe the pipeline runner to the global lifecycle stream BEFORE
   // reconcileOrphans() runs, so a step task's boot-time orphan→ready
   // transition (an ordinary `run-status` "orphaned" event, fired by
@@ -527,7 +522,7 @@ try {
   failBoot(err);
 }
 
-// Heal any archive/delete teardown (tmux kill, terminal shells, worktree
+// Heal any archive/delete teardown (terminal shells, worktree
 // detach) that was deferred to the in-memory teardown queue but never ran
 // because agetor quit or crashed before the job fired. Fire-and-forget — it
 // only enqueues jobs onto that queue, keyed to this instance's own task ids.
@@ -810,10 +805,6 @@ const quitSequencer = createQuitSequencer({
         // version left in terminal sessions is kept for the next core to follow (§7.5). "stop" is "Stop all and quit": every
         // task is stopped, `stop` goes to every host of this data folder (2 s), the old sessions are ended (verified).
         await applyQuitTasks(decision.tasks);
-        await Promise.race([
-          closeTmuxControlClient({ killControlIfSole: completely || !backgroundArmed }),
-          Bun.sleep(500),
-        ]).catch(() => undefined);
         removeCoreCreds(dataDir);
       },
     });
@@ -908,7 +899,6 @@ process.on("exit", disposeSdkSessions);
 // chunks; trimmed rows stay trimmed and the next boot resumes) and the lag
 // sampler.
 process.on("exit", () => {
-  terminateTmuxControlClientSync();
   stopRetentionTimers();
   stopLagMonitor();
 });

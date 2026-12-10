@@ -198,7 +198,7 @@ import {
   setBackgroundTaskSettledHandler,
   setLocalSettingChangedHandler,
 } from "./claude-session-tailer.ts";
-import { CLAUDE_API_ERROR_STATUS_PREFIX, CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } from "./claude-transcript.ts";
+import { CLAUDE_API_ERROR_STATUS_PREFIX } from "./claude-transcript.ts";
 import { type ContinuationHooks, type LocalSettingInfo } from "./agent-types.ts";
 import { jsonlPathFor } from "./claude-session-path.ts";
 import {
@@ -439,8 +439,8 @@ interface ActiveRun {
   kill: () => void;
   cancelled: boolean;
   /**
-   * Send a follow-up user message. For claude-code this routes through tmux
-   * (paste-buffer + Enter) and creates a brand-new run row in `sendInput`.
+   * Send a follow-up user message. For claude-code the message goes through
+   * the agent host (`sendSdkTurn`) and creates a brand-new run row in `sendInput`.
    * For codex it writes to the spawned process's stdin and stays within the
    * same run row.
    */
@@ -479,19 +479,12 @@ interface ActiveRun {
    *  turn that still completed (exit 0) dismisses its own signal; the settle
    *  then clears exactly that row, and nothing another task wrote since. */
   limitRecorded: { harnessId: string; model: string | null; updatedAt: number } | null;
-  /** Set when the run's tmux session died unexpectedly mid-turn (the driver
+  /** Set when the run's session died unexpectedly mid-turn (the driver
    *  emitted the `SESSION_DIED_STATUS_PREFIX` sentinel). Like `apiError`, the
    *  chunk handler flips the column to `blocked` immediately and the done
    *  handler reads this on resolution to keep it there (record the run as
    *  `failed`, not bounce to `ready`). */
   sessionDied: boolean;
-  /** Set when claude's TUI rejected the pasted message as an unknown slash
-   *  command (the driver emitted the `CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX`
-   *  sentinel — no JSONL line was ever written for that turn). Like
-   *  `apiError`/`sessionDied`, the chunk handler flips the column to
-   *  `blocked` immediately and the done handler reads this on resolution to
-   *  keep it there (record the run as `failed`, not bounce to `ready`). */
-  unknownCommand: boolean;
   /** Chunk-handler work that needs the database (recording a limit signal,
    *  asking whether a stacked task fails over). The handler is synchronous, so
    *  it chains that work here in order and the done handler waits for it
@@ -529,11 +522,11 @@ async function settleChunkWork(handle: ActiveRun | undefined): Promise<void> {
   if (handle && handle.chunkWorkPending > 0) await handle.chunkWork;
 }
 
-// Archive/delete teardown (tmux session kill, terminal teardown, worktree
+// Archive/delete teardown (agent host stop, terminal teardown, worktree
 // detach/remove) is deferred onto a per-source-workdir FIFO queue so
 // `archiveTask` can flip the DB column and respond in milliseconds instead of
-// blocking on tmux kills (async `Bun.spawn` since the fix-task-details-load-
-// delay conversion, but still real wall-clock latency, not free) and `git
+// blocking on ending sessions (awaited, real wall-clock latency, not
+// free) and `git
 // worktree remove --force`/`prune`. The serialization is deliberate, not
 // incidental: concurrent `git
 // worktree remove`/`prune` invocations against the SAME source repo contend
@@ -876,7 +869,7 @@ export function emitRunEvent(e: RunEvent): void {
   emit(e);
 }
 
-// The subagent watcher (armed inside the claude-tmux tailer) persists its
+// The subagent watcher (armed inside the claude-session-tailer) persists its
 // tagged events itself but needs the orchestrator's SSE fan-out to reach the
 // run panel. Register `emit` as its sink once, at module load — there's exactly
 // one listener set and the subagent stream rides the same `/tasks/:id/events`
@@ -909,7 +902,7 @@ setParkedDiscoveryHandler(pullBackParkedTask);
 // (§7.5): nothing there ends a row on a guess either, the follower ends the session when the rows have settled themselves.
 setSdkOwnedTaskPredicate((taskId) => sdkHoldOf(taskId) !== null || legacy.busy(taskId));
 
-// Continuation-run adoption: claude-tmux calls this when a genuinely-new
+// Continuation-run adoption: the claude-session-tailer calls this when a genuinely-new
 // content line arrives on a task's session with no turn in flight — the case
 // a post-`end_turn` background-task auto-continuation produces. See
 // `startContinuationRun` below.
@@ -933,8 +926,8 @@ setLagStallSink((stall) => {
   });
 });
 
-// Death-watch during a #92 hold: keep polling `tmux has-session` even though
-// no turn is in flight, so a session dying mid-hold is caught instead of
+// Death-watch during a #92 hold: keep polling the session's liveness even
+// though no turn is in flight, so a session dying mid-hold is caught instead of
 // silently stranding the card in `running` until the next boot. Reuses the
 // existing DB-derived hold predicate — no new state to track. A turn that
 // failed while its background agents kept running is watched too: if that
@@ -1060,7 +1053,7 @@ setLocalSettingChangedHandler((taskId, info) => {
 // records everything else as activity. Tolerant by design: an id matching no
 // row, or a duplicate fired again on reattach replay, is a no-op.
 setBackgroundTaskSettledHandler((taskId, agentId, body, lineTimestampMs) =>
-  // Returns the promise: the claude-tmux dispatch does not wait for it but logs
+  // Returns the promise: the tailer's dispatch does not wait for it but logs
   // a rejection, and tests await it.
   handleBackgroundTaskNotification(taskId, agentId, body, lineTimestampMs),
 );
@@ -1084,7 +1077,7 @@ export function subscribeGlobal(fn: GlobalListener): () => void {
  * learn that a handoff may have landed on it (docs/plans/handoff-
  * identification-fix.md RC3). This is a module-level setter, NOT a
  * `GlobalEvent`: no SSE client, toast, OS notification, TUI or `logs --notify`
- * consumer can see it (O6). Same setter pattern as the claude-tmux seams;
+ * consumer can see it (O6). Same setter pattern as the claude-session-tailer seams;
  * it also avoids an orchestrator ↔ pipeline-runner import cycle.
  */
 export type DisplacedStepRunSettledHandler = (
@@ -1286,7 +1279,7 @@ export function publishGlobalEvent(e: GlobalEvent): void {
 }
 
 /** Canonicalize CR/LF in user-supplied text before it's emitted as a
- *  `user` stream event. The JSONL emit path in claude-tmux.ts does the
+ *  `user` stream event. The JSONL emit path in claude-transcript.ts does the
  *  same — keeping both sides symmetric guarantees the panel's dedup
  *  (keyed on `data.slice(0,200)`) collapses live + JSONL into one
  *  bubble even when the input arrived with Windows line endings
@@ -1671,21 +1664,22 @@ wireInteractionBroadcast();
 
 /**
  * Decide what to do with runs left in `status='running'` from a previous
- * agetor process. For claude-code runs whose tmux session is still alive
- * (the REPL is detached — it survives our exit), we *reattach* and resume
- * tailing claude's JSONL; the run stays in `running` and the user picks up
- * where they left off. Anything else (tmux gone, JSONL missing, codex run
- * whose child process died with us) is flipped to `orphaned`.
+ * agetor process. A run an agent host serves (the host is detached — it
+ * survives our exit) is reconnected to its host and replayed from the host's
+ * log, or started again; the run stays in `running` and the user picks up
+ * where they left off. A run an earlier, tmux-based build started is followed
+ * from its files (`legacy-tmux/`). Anything else (host gone, transcript
+ * missing, a process that died with us) is flipped to `orphaned`.
  *
- * We never enumerate-and-kill `agetor-*` sessions here. Agetor runs on the
- * user's *shared* default tmux socket, so a blind sweep would reap sessions
- * belonging to a different agetor instance (dev vs release DB) or to a
- * `bun test` run — the bug this deliberately avoids. Every kill agetor issues
- * is keyed to a specific task id from *this* instance's own DB (see
- * `killTaskSession` on delete/archive, and
- * codex's own teardown), so it can never touch a foreign instance's sessions.
- * A genuinely-leaked session (crash artifact, or a task deleted while agetor
- * was offline) is simply left alive rather than risk killing a live one.
+ * We never enumerate-and-kill sessions or processes by name here. Several
+ * agetor instances (dev vs release DB) and `bun test` runs share one machine,
+ * so a blind sweep would reap work belonging to a different instance — the
+ * bug this deliberately avoids. Every end agetor issues is keyed to a
+ * specific task id from *this* instance's own DB (see `dropSession` on
+ * delete/archive, and `dropOneshotHost`), so it can never touch a foreign
+ * instance's sessions. A genuinely-leaked session (crash artifact, or a task
+ * deleted while agetor was offline) is simply left alive rather than risk
+ * killing a live one.
  *
  * Called once at boot from `src/bun/index.ts`.
  */
@@ -1696,7 +1690,7 @@ export async function reconcileOrphans(): Promise<number> {
   // marking Run1 succeeded, the DB has two `running` rows for the same
   // task; only the latest reflects the user's current intent. Older
   // siblings get flipped to orphaned so we never have two SessionState
-  // objects fighting for the same tmux session.
+  // objects fighting for the same session.
   const stale = await op("orchestrator.runningRuns", []);
 
   const reattachedTaskIds = new Set<string>();
@@ -1864,17 +1858,17 @@ export async function reconcileOrphans(): Promise<number> {
   // The message queue (P20): what a crash left `sending` is settled, and what waits is started again.
   await bootQueueSweep().catch((err: unknown) => console.warn("[agetor] sweeping the message queue failed:", err));
   // Every row of an earlier build has been handed over: the idle sessions of that build no run follows are ended, then
-  // its tmux server when only the control client is left in it (§7.5). Never starts tmux; never throws.
+  // that build's terminal-session server when only its control client is left (§7.5). Starts nothing; never throws.
   await legacy.sweep().catch((err: unknown) => console.warn("[agetor] sweeping the sessions of an earlier version failed:", err));
 
-  // Deliberately NO straggler sweep here. Sessions live on the shared default
-  // tmux socket, so enumerating + killing every un-reattached `agetor-*`
+  // Deliberately NO straggler sweep here. Sessions are shared across the
+  // machine, so enumerating + killing every un-reattached `agetor-*`
   // session would reap a sibling instance's (dev vs release DB) or a test
   // run's live sessions. We reattach what we can, orphan the rest in the DB,
   // and leave any unaccounted-for session alive.
-  const tmuxReattached = reattachedTaskIds.size - hostTaskIds.size;
-  if (tmuxReattached > 0) {
-    console.log(`[agetor] reattached to ${tmuxReattached} live tmux session(s)`);
+  const otherReattached = reattachedTaskIds.size - hostTaskIds.size;
+  if (otherReattached > 0) {
+    console.log(`[agetor] reattached to ${otherReattached} running turn(s) outside an agent host`);
   }
   if (hostTaskIds.size > 0) {
     console.log(`[agetor] reconnected to the agent host of ${hostTaskIds.size} task(s)`);
@@ -1922,8 +1916,8 @@ export async function reconcileOrphans(): Promise<number> {
     // OpenCode rows are settled by whatever drives the session: on the
     // agetor-owned server the driver settles each child live (and a lingering
     // handle keeps doing so after the root turn ends); on `opencode run` the
-    // export refresh in the tmux driver's `beforeSettle` does it at turn end.
-    // Only a reattached tmux tail, a reattached server turn or a boot linger
+    // export refresh in the `opencode run` driver's `beforeSettle` does it at turn end.
+    // Only a reattached `opencode run` host, a reattached server turn or a boot linger
     // (above) will still settle them; with none — the turn died with the
     // restart, or the task has since switched harness — nothing ever will, so
     // orphan them now. The settle hook then releases a held card. Runs before
@@ -1989,7 +1983,7 @@ export async function reconcileOrphans(): Promise<number> {
     // A Claude task that never ran on a host: a session of an earlier build, or a fake. Only a session this core
     // follows (`legacy.busy`) can still be working and show its end in the files, so only then is the watcher armed
     // again from the run's session id. With no such session nothing will ever settle the rows (an earlier build's idle
-    // process is ended by the sweep below): they are orphaned and the card released. Nothing here asks tmux.
+    // process is ended by the sweep below): they are orphaned and the card released. Nothing here asks a terminal session.
     if (!legacy.busy(heldId)) {
       await orphanRunningSubagents(heldId);
       released++;
@@ -2376,8 +2370,8 @@ async function raceSpawnBudget<T>(
  * `tasks.update`. A second overlapping call can read that same stale "idle"
  * snapshot before the first call's DB write lands, race in behind it, and
  * reach its own mint path too: two run rows, two spawned agents — or worse,
- * the second spawn's unconditional tmux pre-kill (`spawnClaudeViaTmux` et
- * al.) tearing down the first turn's session mid-spawn — for one task.
+ * the second spawn tearing down the first turn's session or host mid-spawn
+ * — for one task.
  *
  * ONE module-level set closes this window for every caller that mints a
  * fresh run without an existing one to fold into:
@@ -2400,7 +2394,7 @@ async function raceSpawnBudget<T>(
  * Whichever call claims a taskId first proceeds through its whole function;
  * every other overlapping call for the same taskId is rejected immediately
  * with a friendly "try again" result instead of racing through the awaits
- * behind it. Trade-off, accepted: a permanently wedged tmux op (its owner
+ * behind it. Trade-off, accepted: a permanently wedged session operation (its owner
  * declined to add a timeout) leaves the claim held and that task un-startable
  * / un-sendable for the remaining lifetime of the process — strictly better
  * than the old app-wide synchronous hang this replaced, and scoped to one
@@ -2505,7 +2499,7 @@ let launchesFrozenFlag = false;
  * - the pipeline runner leaves step settles to the next owner's
  *   `reconcilePipelineRuns` (`launchesFrozen()`).
  *
- * Runs already in flight keep going: their tmux sessions outlive the process
+ * Runs already in flight keep going: their agent hosts outlive the process
  * and the next owner reattaches them.
  */
 export async function freezeLaunches(): Promise<void> {
@@ -2617,11 +2611,11 @@ async function releaseStartingClaim(taskId: string): Promise<void> {
  * register — the one hook every spawn path that inserts a run row BEFORE an
  * `await` must call (`startTaskInner`/`spawnResumedSessionInner` do it
  * inline, `spawnCodexTurnNow`/`spawnCursorTurnNow`/`spawnGeminiTurnNow`/
- * `spawnFxRun` and the claude idle mint in `sendTurnInExistingSession` call
+ * `spawnFxRun` and the claude idle mint in `sendSdkTurn` call
  * this). Returns `false` — nothing consumed — in the common case. When a
  * Stop was recorded: kills the just-spawned agent (`dropClaudeSession`
- * additionally tears down a claude tmux session that was created for this
- * run only — NOT for a turn pasted into a pre-existing live session, where
+ * additionally tears down a claude session that was created for this
+ * run only — NOT for a turn sent into a pre-existing live session, where
  * Stop means "interrupt", same as `stopActiveHandle`), records the run
  * `cancelled`, and — when the run is still the task's current one — returns
  * the task to `ready` with a status line. The caller must then skip
@@ -3555,7 +3549,7 @@ async function startTaskInner(
  *  are rare (most chunks are assistant text, thinking, or unrelated tool
  *  calls), so a plain substring check keeps the hot path a single `includes`
  *  away from a no-op. Markers are the literal serialized `"name":"<Tool>"`
- *  envelope form (see `claude-tmux.ts`'s `JSON.stringify` of `tool_use`
+ *  envelope form (see `claude-transcript.ts`'s `JSON.stringify` of `tool_use`
  *  blocks — no spaces), not a bare tool name substring: agetor dogfoods
  *  itself, so an assistant/tool_result chunk quoting "TaskCreate" in prose
  *  (e.g. describing this very code) is a real false positive with the bare
@@ -3638,7 +3632,7 @@ async function maybeUpdateTodoProgress(taskId: string): Promise<void> {
  * majority, and a large `tool_result` — a big file read, a long command's
  * output — is exactly the case where an unconditional parse is wasteful):
  *  - `tool_use`: skip unless `data` contains the literal `"name":"ExitPlanMode"`
- *    envelope substring (see `claude-tmux.ts`'s unspaced `JSON.stringify`).
+ *    envelope substring (see `claude-transcript.ts`'s unspaced `JSON.stringify`).
  *  - `tool_result`: skip unless the task already has a `pending` claude plan
  *    — `resolveClaudePlan` only ever acts on a `tool_result` whose
  *    `toolUseId` matches an existing pending plan, so with none pending
@@ -3835,7 +3829,7 @@ async function maybeTrackClaudePlan(taskId: string, runId: string, stream: RunEv
 }
 
 /** Literal envelope substring for a `SendUserFile` tool_use chunk (see
- *  `claude-tmux.ts`'s unspaced `JSON.stringify({ id, name, input, … })`) —
+ *  `claude-transcript.ts`'s unspaced `JSON.stringify({ id, name, input, … })`) —
  *  same cheap-prefilter idea as `TODO_FAMILY_TOOL_USE_MARKERS`, keeping the
  *  common case (every other tool) a single `includes` away from a no-op. */
 const SENT_FILES_TOOL_USE_MARKER = '"name":"SendUserFile"';
@@ -3881,7 +3875,7 @@ function rememberSentFilesRequest(runId: string, toolUseId: string, req: SentFil
  * stream — plan §3 decision 4, `docs/plans/send-files-to-user.md`. Runs for
  * EVERY agent kind (unlike claude-only plan tracking): the fx driver emits
  * a synthetic `SendUserFile` tool_use/tool_result pair in the exact same
- * wire shape claude-tmux uses (`fx-acp.ts`'s dormant `resource_link`
+ * wire shape claude-transcript.ts uses (`fx-acp.ts`'s dormant `resource_link`
  * mapping), so gating this on `kind` would silently drop fx's sends.
  *
  * - `tool_use` whose data matches {@link SENT_FILES_TOOL_USE_MARKER} and
@@ -4210,7 +4204,7 @@ function makeChunkHandlerInner(
         }
       }
     }
-    // Claude API-error path: claude-tmux emits a sentinel status chunk on
+    // Claude API-error path: the claude transcript reader and the SDK driver emit a sentinel status chunk on
     // synthetic `isApiErrorMessage` lines (529, 400, …) and resolves the
     // turn. Flip to `blocked` so the card stops sitting in `running`, and
     // mark the handle so `attachDoneHandler` doesn't bounce it back to
@@ -4247,27 +4241,15 @@ function makeChunkHandlerInner(
         });
       }
     }
-    // Session-died and unknown-command sentinels mark the handle now, so a
-    // done handler that runs right after reads them; their `blocked` column
-    // flip is chunk follow-up work below.
+    // The session-died sentinel marks the handle now, so a done handler that
+    // runs right after reads it; its `blocked` column flip is chunk follow-up
+    // work below.
     let flipSessionDied = false;
     if (stream === "status" && data.startsWith(SESSION_DIED_STATUS_PREFIX)) {
       const handle = active.get(runId);
       if (handle && !handle.sessionDied) {
         handle.sessionDied = true;
         flipSessionDied = true;
-      }
-    }
-    let flipUnknownCommand = false;
-    if (
-      kind === "claude-code"
-      && stream === "status"
-      && data.startsWith(CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX)
-    ) {
-      const handle = active.get(runId);
-      if (handle && !handle.unknownCommand) {
-        handle.unknownCommand = true;
-        flipUnknownCommand = true;
       }
     }
     queueRunChunkWork(runId, async () => {
@@ -4332,7 +4314,7 @@ function makeChunkHandlerInner(
         // Never let sent-files detection break run settlement.
       }
       // Session-died path (both agents): the driver emits this sentinel when a
-      // running turn's tmux session vanished. Flip to `blocked` so the card
+      // running turn's session vanished. Flip to `blocked` so the card
       // stops sitting in `running`; the handle (marked above) keeps it there
       // (and records `failed`) when the run settles a beat later. Guarded on
       // the run still being the task's current one at the write.
@@ -4353,15 +4335,6 @@ function makeChunkHandlerInner(
       if (stream === "status" && data.startsWith(TURN_STALL_RESUMED_STATUS_PREFIX)) {
         clearStalled(taskId);
       }
-      // Unknown-slash-command path (claude-code only): claude's TUI rejected
-      // the pasted message as an unknown slash command — no JSONL line was
-      // ever written for it, so claude-tmux's pane scraper is the only source
-      // of this sentinel. Flip to `blocked` so the card stops sitting in
-      // `running`; the handle (marked above) keeps `attachDoneHandler` from
-      // bouncing it back to `ready` when the resolution lands a moment later.
-      if (flipUnknownCommand) {
-        await updateColumn(taskId, runId, "blocked", "unknown-command", { runId });
-      }
     });
   };
 }
@@ -4369,7 +4342,7 @@ function makeChunkHandlerInner(
 /**
  * What {@link startContinuationRun} needs to know synchronously about a task
  * whose run registered in this process (the harness and mode it ran with):
- * claude-tmux only asks for a continuation on a session such a run started or
+ * the claude-session-tailer only asks for a continuation on a session such a run started or
  * reattached. One entry per task, replaced on every registration and dropped
  * when the task is archived or deleted.
  */
@@ -4450,7 +4423,6 @@ function registerActiveRun(
     limitHit: null,
     limitRecorded: null,
     sessionDied: false,
-    unknownCommand: false,
     chunkWork: Promise.resolve(),
     chunkWorkPending: 0,
     writeInput: (line) => agent.writeInput(line),
@@ -4536,7 +4508,7 @@ type OrchestratorSubagentSink = {
   [K in keyof CopilotSubagentSink]: (...args: Parameters<CopilotSubagentSink[K]>) => Promise<void>;
 };
 
-/** Copilot-only: the sink `spawnCopilotViaTmux` (and the fake driver, and the
+/** Copilot-only: the sink the copilot turn driver (and the fake driver, and the
  *  reattach path) feed. */
 function makeCopilotSubagentSink(runId: string, taskId: string): OrchestratorSubagentSink {
   return makeInlineSubagentSink({ harness: "copilot", parentKind: "copilot_subagent", idPrefix: "cp" }, runId, taskId);
@@ -6052,7 +6024,7 @@ function harnessSessionColumnFor(kind: AgentKind): SessionIdColumn | null {
 
 /**
  * A manual stack move (or a prepare-time move) changed the account behind a
- * persistent CLI session. The old tmux/REPL session belongs to the previous
+ * persistent CLI session. The old session or host belongs to the previous
  * account's config dir; leaving it alive would make the next turn reuse it
  * and silently stay on the limited/unavailable account. Drop it after the
  * transfer so the spawn starts on the new account.
@@ -7052,7 +7024,6 @@ function attachDoneHandler(
       const wasCancelled = handle?.cancelled ?? false;
       const wasApiError = handle?.apiError ?? false;
       const wasSessionDied = handle?.sessionDied ?? false;
-      const wasUnknownCommand = handle?.unknownCommand ?? false;
       // Out of `active` as soon as `done` resolved (the run is no longer live
       // for any busy check), exactly as before the database moved threads.
       active.delete(runId);
@@ -7138,7 +7109,7 @@ function attachDoneHandler(
         }
       }
 
-      // API error / session-death / unknown-command override the exit-code
+      // API error / session-death override the exit-code
       // mapping: the driver resolves the turn with code 0 (a clean end_turn
       // was staged), but the run really failed — record it as such so the
       // badge and history are honest. A limit that did not produce a swap is
@@ -7146,7 +7117,7 @@ function attachDoneHandler(
       const newStatus: RunStatus = wasCancelled
         ? "cancelled"
         : limitFailed ? "failed"
-        : (wasApiError || wasSessionDied || wasUnknownCommand) ? "failed"
+        : (wasApiError || wasSessionDied) ? "failed"
         : code === 0 ? "succeeded" : "failed";
       await runs.update(runId, { status: newStatus, endedAt: Date.now(), exitCode: code });
       /** Whether the card is held in `running` by the work an agent host still runs (set below, read by the `run-status` emit). */
@@ -7208,7 +7179,7 @@ function attachDoneHandler(
         // clock has a say, so a command moved to the background after two minutes holds the card for as long as it runs.
         const hostHold = sdkHoldOf(taskId);
         const hostHolding = hostHold !== null && (hostHold.known ? hostHold.holding : true);
-        const cleanSuccess = newStatus === "succeeded" && !wasCancelled && !wasApiError && !wasSessionDied && !wasUnknownCommand;
+        const cleanSuccess = newStatus === "succeeded" && !wasCancelled && !wasApiError && !wasSessionDied;
         heldOnHost = cleanSuccess && hostHolding;
         const holdForSubagents = cleanSuccess && (hostHold !== null ? hostHolding : await subagents.hasRunning(taskId));
         if (holdForSubagents) {
@@ -7224,7 +7195,7 @@ function attachDoneHandler(
           // `blocked` just because it had previously hit an API error.
           const nextColumn: ColumnId = wasCancelled
             ? "ready"
-            : (wasApiError || wasSessionDied || wasUnknownCommand) ? "blocked"
+            : (wasApiError || wasSessionDied) ? "blocked"
             : newStatus === "succeeded" ? "review" : "ready";
           // Only while this run is still the task's current one: a follow-up
           // minted during the awaits above owns the column now.
@@ -7263,7 +7234,6 @@ function attachDoneHandler(
       await settleChunkWork(handle);
       const wasCancelled = handle?.cancelled ?? false;
       const wasSessionDied = handle?.sessionDied ?? false;
-      const wasUnknownCommand = handle?.unknownCommand ?? false;
       active.delete(runId);
       settlingTurnRuns.set(runId, taskId);
       followUpDrainPendingRuns.add(runId);
@@ -7312,11 +7282,10 @@ function attachDoneHandler(
       const task = await tasks.get(taskId);
       const isTerminalRun = !!task && task.runId === runId;
       if (isTerminalRun) {
-        // A session-death / unknown-command that reaches the reject path (not
-        // the case today — both drivers resolve on these — but keep the
-        // column consistent with the resolve path if a future refactor ever
-        // rejects instead).
-        await updateColumn(taskId, runId, (wasSessionDied || wasUnknownCommand) ? "blocked" : "ready", undefined, { runId });
+        // A session-death that reaches the reject path (not the case today:
+        // the drivers resolve on it) keeps the column consistent with the
+        // resolve path.
+        await updateColumn(taskId, runId, wasSessionDied ? "blocked" : "ready", undefined, { runId });
       }
       await saveStatusLineQuietly(
         runId,
@@ -7754,13 +7723,13 @@ export function crossKindPickReset(to: Pick<Harness, "kind" | "home" | "env">): 
 }
 
 /**
- * Apply inline config edits to a live tmux session where possible — keeps
+ * Apply inline config edits to a live agent-host session where possible — keeps
  * the claude conversation alive (and its accumulated context) across
  * mode/model/effort changes. Called by the PATCH /tasks/:id route after the
  * DB row is updated.
  *
- *   • Agent change (claude ↔ codex ↔ cursor ↔ gemini): kills any claude tmux
- *     session we had for this task. The new agent will spawn fresh on next Run.
+ *   • Agent change (claude ↔ codex ↔ cursor ↔ gemini): ends any claude
+ *     session or host we had for this task. The new agent will spawn fresh on next Run.
  *     EXCEPTION — an explicit switch to another account of the SAME stack:
  *     the provider conversation is copied onto the new account (handoff) and
  *     the old session dropped, so the task continues where it left off. The
@@ -7768,19 +7737,11 @@ export function crossKindPickReset(to: Pick<Harness, "kind" | "home" | "env">): 
  *     that lands mid-copy is refused instead of reaching the old REPL or
  *     minting a session the handoff would displace (review S3).
  *   • Same-agent mode / model / effort change on a live claude session: the
- *     permission mode has no slash command, so we call `cycleToMode` which
- *     sends Shift+Tab keystrokes (or `/plan` when the target is plan). Model
- *     is mirrored via claude 2.1.246's `/model` PICKER, confirmed with `s`
- *     (session-only — see `mirrorModelViaPicker` in claude-tmux.ts), never a
- *     typed `/model <id>` (that rewrites the user's global claude default).
- *     Effort is NEVER mirrored into the live session at all — a smoke test on
- *     2.1.246 showed `CLAUDE_CODE_EFFORT_LEVEL` (the env var agetor pins at
- *     spawn) takes precedence over every `/effort` form, so the old
- *     slash-command mirror just desynced the row instead of changing
- *     anything; only a breadcrumb records that the new value takes effect on
- *     the NEXT run (docs/plans/model-effort-local-command-turns.md §10, owner
- *     decisions 1 & 2). The session keeps running with the new posture in
- *     every case.
+ *     changed values go to the agent host (`applyLiveSettingsOnHost`), which
+ *     applies them from Claude Code's next step; nothing is typed into the
+ *     session. A breadcrumb says what was applied, what was refused and what
+ *     takes effect on the NEXT run (docs/plans/model-effort-local-command-turns.md
+ *     §10, owner decisions 1 & 2). The session keeps running in every case.
  *   • Anything else (codex, cursor, gemini; no live session): no-op — the
  *     change just persists for the next spawn.
  */
@@ -7822,7 +7783,7 @@ async function reconcileTaskSessionNow(
   const afterKind = afterHarness?.kind ?? null;
   // Treat any harness id change as a session-killing event for claude — the
   // alias's HOME/env block changes, so the on-disk JSONL & login differ. Even
-  // same-kind alias swaps (claude-work → claude-personal) need a fresh tmux.
+  // same-kind alias swaps (claude-work → claude-personal) need a fresh session.
   if (before.agent !== after.agent) {
     // A manual switch BETWEEN accounts of the same stack is a failover by
     // hand: preserve the conversation (handoff) and keep the queued
@@ -8113,7 +8074,7 @@ function effortFallbackForModelChange(
  * reports the same line but must NOT overwrite a next-run model the user
  * deliberately chose in the dropdown (typically one the installed picker
  * can't select at all) — that case emits a breadcrumb naming both values and
- * returns false. See `SessionState.lastModelMirrorAt` in claude-tmux.ts for
+ * returns false. See `TailerState.lastModelMirrorAt` in claude-session-tailer.ts for
  * how the attribution is established, and `ClaudeLocalModelOutcome` for why
  * the parse can't make this call itself.
  *
@@ -8249,9 +8210,8 @@ export async function applyClaudeLocalSetting(taskId: string, info: LocalSetting
 }
 
 /**
- * Stop the active handle `h`'s task. `kill()` sends Ctrl+C to the tmux
- * session, which also clears claude's queued-input buffer, so every queued
- * run in this task is going down too. Mark each active handle as cancelled
+ * Stop the active handle `h`'s task. `kill()` interrupts the turn that is
+ * running, so every queued run in this task is going down too. Mark each active handle as cancelled
  * so their done handlers record "cancelled" (not "failed") when their
  * slot's reject fires. Resolve any in-flight approval / question for this
  * task BEFORE the interrupt — otherwise the hook script's curl and the MCP
@@ -9328,8 +9288,8 @@ export async function cancelRun(runId: string): Promise<boolean> {
  * when that has nothing to stop, the newest run still registered in `active`
  * (a displaced continuation). Only ONE run is cancelled: `stopActiveHandle`
  * already flags every handle of the task cancelled, and for claude every run
- * of a task shares one tmux session, where a second Ctrl+C on an idle prompt
- * would exit the REPL. When the task only holds a spawn claim (no run minted
+ * of a task shares one agent-host session, so a single interrupt covers them
+ * all. When the task only holds a spawn claim (no run minted
  * yet), the Stop is recorded against the claim instead
  * ({@link pendingCancelTaskIds}). Returns whether anything was stopped.
  */
@@ -9371,8 +9331,8 @@ export async function cancelLiveRunOfTask(taskId: string): Promise<boolean> {
  * `savedToBacklog` reports that re-stash truthfully: `false` when it was
  * skipped because the task was deleted or archived underneath the send, and
  * always for a verbatim send, which is never stashed ({@link SendInputOptions}).
- * A genuine tmux subprocess failure (not a modal
- * withhold) keeps this plain `{ delivered: false, reason }` shape with no
+ * A genuine delivery failure (not a withheld
+ * message) keeps this plain `{ delivered: false, reason }` shape with no
  * `withheld`/`savedToBacklog` flags.
  *
  * `unresolvedRefs` (delivered variant only, omitted when empty): the raw
@@ -9483,8 +9443,8 @@ function isCursorTurnMiss(value: unknown): value is CursorTurnMiss {
  * agent kind:
  *
  *   • claude-code: when the session is idle, each user message is its own
- *     turn → its own run row (paste into the live tmux session + a new turn
- *     slot via `sendTurn`). When a turn is already in flight, the message is
+ *     turn → its own run row (a new run on the live agent host, or a new host
+ *     that resumes the conversation, via `sendSdkTurn`). When a turn is already in flight, the message is
  *     *folded* into the active run instead (`pasteFollowUp` — paste into the
  *     session, record a user event on the current run, no new row/slot). This
  *     keeps at most one in-flight run per task so claude coalescing queued
@@ -10297,8 +10257,8 @@ export async function minCliVersionError(
 
 /**
  * Spawn a fresh codex turn that resumes the task's prior conversation via
- * `codex exec resume <thread_id>`. New run row, new tmux session (the previous
- * turn's exited), same `thread_id` carried forward.
+ * `codex exec resume <thread_id>`. New run row, new one-shot turn on an agent
+ * host (the previous turn's exited), same `thread_id` carried forward.
  *
  * Re-runs Pre-flight 1b (`minCliVersionError`) before minting the run row:
  * codex is one-shot per turn, so every follow-up spawns `codex exec --model
@@ -10326,7 +10286,7 @@ async function spawnCodexTurnNow(
   // closes: a second overlapping call could otherwise race in behind
   // `tasks.update` below and reach `spawnAgentOrFail` too, minting a second
   // run row and (via the driver's own session pre-kill) tearing down this
-  // turn's tmux session mid-spawn. `null` is unambiguous here — every other
+  // turn's host mid-spawn. `null` is unambiguous here — every other
   // return path below yields `newRunId`, so a caller seeing `null` knows
   // this call never touched the DB and should treat it as "try again".
   if (startingTaskIds.has(taskId)) return null;
@@ -10657,8 +10617,8 @@ async function sendGeminiTurn(
 
 /**
  * Spawn a fresh gemini turn that resumes the task's prior conversation via
- * `gemini --resume <uuid>`. New run row, new tmux session (the previous
- * turn's exited), same self-issued session uuid carried forward — unlike
+ * `gemini --resume <uuid>`. New run row, new one-shot turn on an agent host
+ * (the previous turn's exited), same self-issued session uuid carried forward — unlike
  * codex's thread id (discovered post-hoc from `thread.started`), gemini's
  * session id is already known synchronously, so it's stamped on the new run
  * row directly rather than via an `onSessionId` re-stamp.
@@ -10888,7 +10848,7 @@ async function sendAntigravityTurn(
 
 /**
  * Spawn a fresh antigravity turn: a new run row and a new `agy acp` child (the
- * previous turn's exited, and ACP has no tmux session), carrying the prior
+ * previous turn's exited, and ACP has no persistent session to reuse), carrying the prior
  * session id forward so the driver resumes the conversation over ACP.
  */
 async function spawnAntigravityTurnNow(
@@ -11037,8 +10997,8 @@ async function sendOpencodeTurn(
 /**
  * Spawn a fresh OpenCode turn that resumes the task's prior session — the
  * newest `opencode_session_id` recorded by THIS harness (D-15): a prompt on
- * the agetor-owned server (2.x), or `opencode run -s <id>` in a new tmux
- * session. Always a new run row. The CLI line, and with it the transport,
+ * the agetor-owned server (2.x), or `opencode run -s <id>` as a new one-shot
+ * turn on an agent host. Always a new run row. The CLI line, and with it the transport,
  * comes from the cached `--version` probe (D-2: a follow-up must not pay a
  * 2 s probe per message).
  */
@@ -11219,7 +11179,7 @@ initOpencodeServerOrchestrator({
  * `running` forever (`isTaskHeldByBackgroundAgents`).
  */
 async function dropOpencodeTask(taskId: string, reason: string, opts: { withTask?: boolean } = {}): Promise<void> {
-  // A server-transport turn has no tmux session: it is stopped over HTTP
+  // A server-transport turn has no `opencode run` process of its own: it is stopped over HTTP
   // (the driver's `kill` interrupts the session) and its open cards cancelled.
   // Delete, archive and an agent switch leave no card for this session: an
   // execution the server starts on it later is interrupted, not woken
@@ -11444,8 +11404,8 @@ async function resolveCopilotResume(taskId: string, harness: Harness): Promise<{
 
 /**
  * Spawn a fresh copilot turn that resumes the task's prior session via
- * `--session-id <prior>` (see `resolveCopilotResume`). New run row, new tmux
- * session (the previous turn's exited). Re-runs Pre-flight 1b before minting
+ * `--session-id <prior>` (see `resolveCopilotResume`). New run row, new one-shot
+ * turn on an agent host (the previous turn's exited). Re-runs Pre-flight 1b before minting
  * the run row — the model is PATCH-able between turns — and returns a
  * `CopilotTurnDecline` with nothing written on a refusal.
  */
@@ -11556,7 +11516,7 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, raw
 
 /*
  * Follow-up lines received while an fx turn is in flight wait in the task's queue (`queued_inputs`). fx is driven over
- * ACP/stdio (`fx-acp.ts`), one turn per spawn — no persistent REPL, no tmux session — so exactly like
+ * ACP/stdio (`fx-acp.ts`), one turn per spawn — no persistent REPL or session — so exactly like
  * codex/cursor/gemini the message waits and a fresh resumed turn starts once the active turn resolves (`pumpTaskQueue`,
  * called from `attachDoneHandler`). On fx 0.0.13 or later a follow-up usually steers the running turn instead
  * (`ActiveRun.steer`) and only waits when steering isn't possible (older fx, still in the handshake, over 64 KiB), when an
@@ -11874,7 +11834,7 @@ type FxTurn =
 
 /**
  * Spawn a fresh fx turn that resumes the task's prior conversation via fx's
- * ACP session id. New run row, new spawn — fx has no persistent tmux session
+ * ACP session id. New run row, new spawn — fx has no persistent session
  * to reuse (see fx-acp.ts) — same session id carried forward. Like codex's
  * thread id, fx's session id is DISCOVERED post-hoc (from ACP's `session/new`
  * response), so it's carried forward on the insert below and re-stamped
@@ -12811,7 +12771,7 @@ async function stashFollowUpBatch(taskId: string, textsInAddOrder: readonly stri
 
 /**
  * Factory installed via `setContinuationRunFactory` (module init, above).
- * claude-tmux's `dispatchLine` calls this when a genuinely-new content line
+ * claude-session-tailer.ts's `dispatchLine` calls this when a genuinely-new content line
  * arrives on a task's session with no turn in flight and nothing queued to
  * receive it — the case a post-`end_turn` background-task auto-continuation
  * produces (claude legitimately resolved the visible turn, then kept talking
@@ -12823,7 +12783,7 @@ async function stashFollowUpBatch(taskId: string, textsInAddOrder: readonly stri
  * with.
  *
  * Returns `null` for a task the caller can't safely adopt a run for, which
- * falls back to claude-tmux's pre-existing `lastChunk` routing:
+ * falls back to the tailer's pre-existing `lastChunk` routing:
  *   - the synthetic `"__rebuild__"` taskId `rebuildEventsFromJsonl` uses for
  *     its local, DB-detached synthetic SessionState — that id can never
  *     resolve to a real task row via `tasks.get` either, but the check is
@@ -12835,7 +12795,7 @@ async function stashFollowUpBatch(taskId: string, textsInAddOrder: readonly stri
  *     background-task auto-continuation observed via `dispatchLine`'s tail of
  *     the session's own JSONL); codex is one-shot per turn and has no
  *     equivalent notion of "kept talking after end_turn", so there's nothing
- *     to adopt a run for. Only claude-tmux's `dispatchLine` calls this
+ *     to adopt a run for. Only the tailer's `dispatchLine` calls this
  *     factory today, so this is defense in depth rather than a live path.
  *
  * `trigger` names what started the turn, so the run's opening status line
@@ -12848,7 +12808,7 @@ async function stashFollowUpBatch(taskId: string, textsInAddOrder: readonly stri
  *     attached terminal → `turn started from the terminal`.
  *   - `"assistant"` — an `assistant` line with no turn open → `Claude
  *     continued on its own`.
- * Claude's compaction-summary `user` lines never reach here: claude-tmux's
+ * Claude's compaction-summary `user` lines never reach here: claude-transcript.ts's
  * `isContinuationContentEvent` excludes them.
  */
 function startContinuationRun(
@@ -12866,7 +12826,7 @@ function startContinuationRun(
   // tailer's `lastChunk` routing, then `sendTurn` pushes its slot and the
   // rest of the (folded) turn lands on the minted run.
   if (startingTaskIds.has(taskId)) return null;
-  // claude-tmux asks synchronously and dispatches the triggering line right
+  // The tailer asks synchronously and dispatches the triggering line right
   // after, so the decision is made from what this process knows now: the task
   // is not being archived or deleted, and a run of it registered in this
   // process (the session being tailed is that run's). Whether the row still
@@ -12952,7 +12912,7 @@ function startContinuationRun(
 }
 
 /**
- * Spawn a brand-new tmux session for the task, resuming the previous run's
+ * Start a brand-new agent host for the task, resuming the previous run's
  * claude conversation via `claude --resume <sessionId>`. claude loads the
  * full prior conversation from its own JSONL (text + thinking + tool_use +
  * tool_result history) so we don't have to prepend any context text to the
@@ -13114,7 +13074,7 @@ async function spawnResumedSessionInner(
       // been deleted, archived, or this run may no longer be the task's
       // current run (replaced by a later send/start, or cancelled) while the
       // spawn was still in flight. Registering against a stale or archived
-      // task would leak a live tmux session nothing else knows about — a
+      // task would leak a live session nothing else knows about — a
       // force-archive (`archiveTask`'s `active.has(task.runId)` guard is
       // false during this exact pending window, since `registerActiveRun`
       // hasn't run yet) must be treated the same as delete/replace here.
@@ -13884,7 +13844,7 @@ export async function createTask(
 }
 
 /**
- * Shared teardown job for archiving a task — tmux/codex session kill, then
+ * Shared teardown job for archiving a task — session or host stop, then
  * open terminal tabs, then `detachWorktree` — in that exact order, because a
  * live shell cwd'd inside the worktree would block `git worktree remove`.
  * Both `archiveTask` (the fresh-archive path AND the already-archived
@@ -13949,7 +13909,7 @@ function enqueueArchiveTeardown(
       return;
     }
     // Terminals → sessions → worktree. Terminal tabs hold only PTYs rooted
-    // in the worktree dir, not a tmux session, so they can die independently
+    // in the worktree dir, not an agent session, so they can die independently
     // of (and, under the scheduler, sooner than) the drop*Session awaits
     // below — killing them first is what keeps `killTerminalsForTask`'s own
     // completion honest relative to the drop*Session ordering guarantee the
@@ -13957,8 +13917,8 @@ function enqueueArchiveTeardown(
     // worktree is detached/removed.
     await killTerminalsForTask(cur.id);
     // Same contract as deleteTask: dropSession is non-throwing (it
-    // best-efforts tmux teardown internally). Don't wrap — a silent catch
-    // would hide a regression in claude-tmux from the next reviewer. Awaited
+    // best-efforts its teardown internally). Don't wrap — a silent catch
+    // would hide a regression in the session teardown from the next reviewer. Awaited
     // (wave 1 made every drop* async) so the session kill genuinely completes
     // BEFORE detachWorktree below — ordering rule from
     // docs/plans/fix-archive-teardown-queue.md, still load-bearing now that
@@ -14007,7 +13967,7 @@ function enqueueArchiveTeardown(
 }
 
 /**
- * Archive a finished task: stamp `archivedAt`, kill its claude tmux session
+ * Archive a finished task: stamp `archivedAt`, end its claude session
  * AND any open terminal tabs (both best-effort) so no background shell outlives
  * the user's interest in the task — once archived the card is hidden, so the
  * user can no longer reach those shells to close them — then **detach** the
@@ -14079,7 +14039,7 @@ export async function archiveTask(
   }
   // Defence-in-depth: column='done' should imply no live run, but column is
   // freely PATCHable (drag-to-Done on a running card is allowed today). If a
-  // run is still active, refuse rather than killing tmux out from under it —
+  // run is still active, refuse rather than ending its session out from under it —
   // the exit handler would then flip the now-archived task to 'ready' and
   // leave the row in a contradictory state — UNLESS the caller explicitly
   // asked us to stop it first (`stopRun`), in which case we do exactly what
@@ -14197,11 +14157,11 @@ export async function archiveTask(
   // Same for a pending fx auto-resume schedule — an archived task has
   // nothing left to resume (plan §3 T2 item 8).
   await clearFxRecovery(taskId);
-  // Deferred: the actual teardown (tmux kill, terminal shells, worktree
+  // Deferred: the actual teardown (session stop, terminal shells, worktree
   // detach) is pushed onto this task's source-workdir teardown queue rather
   // than awaited here, so `archiveTask` can flip the DB column and return in
   // milliseconds. Archiving several tasks against the same workdir back-to-
-  // back no longer blocks each POST on tmux kills (async `Bun.spawn` now,
+  // back no longer blocks each POST on ending sessions (awaited,
   // but still real wall-clock latency) or `git worktree remove --force`/
   // `prune` — those still run (serialized per
   // workdir, see `enqueueTeardown`), just off the request's critical path;
@@ -14799,7 +14759,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   if (task.runId && active.has(task.runId)) active.get(task.runId)?.kill();
   // Resolve any pending interactions for this task so hook scripts / MCP
   // children blocked on agetor unblock immediately. Done before dropSession
-  // so the curl / fetch awaiters return before tmux kills them.
+  // so the curl / fetch awaiters return before the session is ended.
   cancelPendingForTask(taskId, "task deleted");
   forgetPipelineParent(taskId);
   registeredRunTasks.delete(taskId);
@@ -14809,9 +14769,9 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   heldProbeAnswers.delete(taskId);
   heldProbeFalseAt.delete(taskId);
   hostBackedTasks.delete(taskId);
-  // Before tearing down the worktree, end what the task still runs: claude's tmux session outlives individual runs, and
-  // a codex/gemini/copilot turn lives in a tmux session only while it runs. Cursor, fx, Antigravity and the one-shot
-  // kinds on an agent host have no tmux session; their host is ended through the run's handle (`stopOneshotHostOfTask`).
+  // Before tearing down the worktree, end what the task still runs: claude's agent host outlives individual runs, and
+  // a codex/gemini/copilot turn lives in its one-shot host only while it runs. Cursor, fx, Antigravity and the other
+  // kinds on an agent host have no session beyond the turn; their host is ended through the run's handle (`stopOneshotHostOfTask`).
   // No-op when nothing exists.
   const deleteKind = (await resolveHarness(task.agent))?.kind;
   // A delete removes what waits in the queue and what was held in a swap window: nothing may start a turn on a task that is going away.
@@ -14829,7 +14789,7 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   // at the same time. A delete against an unrelated workdir is unaffected.
   await enqueueTeardownMany(taskId, teardownKeysForTask(task), async () => {
     // Terminals → sessions → worktree. Terminal tabs hold only PTYs rooted
-    // in the worktree dir, not a tmux session, so they can die independently
+    // in the worktree dir, not an agent session, so they can die independently
     // of (and sooner than) the drop*Session awaits below — kill them first,
     // then the drop*Session calls (awaited — wave 1 made every drop* async —
     // so the session kill genuinely completes, not just gets kicked off,
@@ -14964,7 +14924,7 @@ export function discardRefusedWorktree(
  * anything already in flight for that source repo without waiting on
  * unrelated repos' backlogs. Kills are always keyed to a specific task id
  * from this instance's own DB; this never enumerates or kills `agetor-*`
- * tmux sessions directly (the shared-socket rule reconcileOrphans documents
+ * sessions directly (the by-name rule reconcileOrphans documents
  * above applies here too).
  *
  * Fire-and-forget from the caller's perspective — returns the count enqueued,
@@ -15222,8 +15182,8 @@ async function removeEmptyWorkspace(dir: string): Promise<void> {
  * Awaits `pendingTeardown(id)` before touching the directory — the fleet
  * invariant every worktree-touching path follows, in case a stale teardown
  * from a task that used to own this id is still draining. Never kills any
- * tmux session: an orphan has no owning task, and the fleet rule forbids
- * enumerate-and-kill of `agetor-*` sessions on the shared tmux socket.
+ * session: an orphan has no owning task, and the fleet rule forbids
+ * enumerate-and-kill of `agetor-*` sessions by name.
  */
 export async function deleteOrphanWorktree(id: string): Promise<{ ok: true } | { error: string }> {
   const resolved = resolveWorktreeRef(id);
@@ -15380,7 +15340,7 @@ function pendingFxAutoResume(taskId: string): boolean {
 /** Test seams for the account-switch claim's live-run refusal: register / drop
  *  an `active` handle for a task without driving a real spawn. */
 function registerActiveRunForTest(runId: string, taskId: string): void {
-  active.set(runId, { taskId, agent: "claude-code", kill: () => {}, cancelled: false, apiError: false, limitHit: null, limitRecorded: null, sessionDied: false, unknownCommand: false } as unknown as ActiveRun);
+  active.set(runId, { taskId, agent: "claude-code", kill: () => {}, cancelled: false, apiError: false, limitHit: null, limitRecorded: null, sessionDied: false } as unknown as ActiveRun);
 }
 function dropActiveRunForTest(runId: string): void {
   active.delete(runId);

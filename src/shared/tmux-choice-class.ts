@@ -1,5 +1,5 @@
 /**
- * Classifies one choice of a tmux card (`TmuxPromptChoice {key, label}`) for the phone router (grill D8, D9).
+ * Classifies one choice of a prompt card (`TmuxPromptChoice {key, label}`) for the phone router (grill D8, D9).
  *
  * FAIL CLOSED. Only EXACT known label shapes are `once` or `reject`; a label with an extra word, a different wording
  * or a missing "Yes" is `unknown`, and an always-style row ("don't ask again", "allow all", "during this session") is

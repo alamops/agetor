@@ -26,8 +26,7 @@ let getDisclaimSwitch: () => boolean;
 let hasUncommittedChanges: (dir: string) => Promise<boolean | null>;
 let checkHarness: (h: Harness) => Promise<{ available: boolean; version: string | null }>;
 let agentStatusTesting: { clearStatusCache: () => void };
-let spawnTmuxNewSession: (tmux: string, args: string[]) => Promise<{ status: number | null; stderr: string }>;
-let resetTmuxServerEnvCleared: () => void;
+let coreSpawn: typeof import("./core-spawn.ts").coreSpawn;
 
 beforeAll(async () => {
   ({ setDisclaimSwitch, getDisclaimSwitch } = await import("./disclaim.ts"));
@@ -35,9 +34,7 @@ beforeAll(async () => {
   const status = await import("./agent-status.ts");
   checkHarness = status.checkHarness;
   agentStatusTesting = status.__testing;
-  const tmuxRes = await import("./tmux-resolution.ts");
-  spawnTmuxNewSession = tmuxRes.spawnTmuxNewSession;
-  resetTmuxServerEnvCleared = tmuxRes.__resetTmuxServerEnvClearedForTest;
+  ({ coreSpawn } = await import("./core-spawn.ts"));
 });
 
 afterAll(() => {
@@ -48,10 +45,8 @@ afterAll(() => {
 // file changes, per test.
 const ENV_KEYS = [
   "AGETOR_DISCLAIM_BIN",
-  "AGETOR_TMUX_BIN",
   "AGETOR_CODEX_BIN",
   "AGETOR_API_TOKEN",
-  "AGETOR_TMUX_SOCKET",
 ] as const;
 const savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>> = {};
 let savedSwitch = true;
@@ -150,32 +145,25 @@ suite("core spawns run through the disclaim helper", () => {
     expect(logLines().some((l) => l.includes(stubBin) && l.includes("--version"))).toBe(true);
   });
 
-  test("a tmux client call runs through the helper without the master token", async () => {
-    const envLog = path.join(scratch, "tmux-env.log");
-    const tmuxStub = script(
-      "fake-tmux",
+  test("a client call through coreSpawn runs through the helper without the master token", async () => {
+    const envLog = path.join(scratch, "client-env.log");
+    const clientStub = script(
+      "fake-client",
       `printf 'argv=%s token=%s\\n' "$*" "\${AGETOR_API_TOKEN-unset}" >> '${envLog}'\nexit 0`,
     );
-    process.env.AGETOR_TMUX_BIN = tmuxStub;
-    process.env.AGETOR_TMUX_SOCKET = "agetor-disclaim-int";
     process.env.AGETOR_API_TOKEN = "master-token-for-test";
-    resetTmuxServerEnvCleared();
 
-    const res = await spawnTmuxNewSession(tmuxStub, ["new-session", "-d", "-s", "probe"]);
-    expect(res.status).toBe(0);
+    const child = coreSpawn([clientStub, "status", "--probe"], { stdout: "pipe", stderr: "pipe" });
+    expect(await child.exited).toBe(0);
 
-    // The client call itself (D22) and the server start both went via the helper.
-    const lines = logLines().filter((l) => l.includes(tmuxStub));
-    expect(lines.some((l) => l.includes("new-session -d -s probe"))).toBe(true);
-    expect(lines.some((l) => l.includes("start-server"))).toBe(true);
-    // The helper is invoked with the target already resolved to an absolute path.
-    expect(lines.every((l) => l.startsWith(`${tmuxStub} `))).toBe(true);
+    // The call went via the helper, with the target already resolved to an absolute path.
+    const lines = logLines().filter((l) => l.includes(clientStub));
+    expect(lines.length).toBe(1);
+    expect(lines[0]).toBe(`${clientStub} status --probe`);
 
-    // No tmux client saw the token, and the stale-server cleanup ran once.
+    // The client did not see the token, although the core's own environment holds it.
     const envRecords = readFileSync(envLog, "utf8").split("\n").filter(Boolean);
-    expect(envRecords.length).toBeGreaterThanOrEqual(3);
-    expect(envRecords.every((r) => r.endsWith("token=unset"))).toBe(true);
-    expect(envRecords.some((r) => r.includes("set-environment -g -u AGETOR_API_TOKEN"))).toBe(true);
+    expect(envRecords).toEqual(["argv=status --probe token=unset"]);
   });
 
   test("with the switch off nothing goes through the helper", async () => {

@@ -1,6 +1,6 @@
 // GitHub Copilot's `--output-format json` mapper, the usage-file and plan helpers and the turn's settle-order tail
 // (copilot-events.ts), ported from the old tmux driver's test file (docs/plans/agent-host-claude-sdk.md T70).
-// Plain files under a temp dir; no tmux, no host, no database (copilot-events.ts only computes the log folder).
+// Plain files under a temp dir; no host, no database (copilot-events.ts only computes the log folder).
 import { test, expect, describe, afterAll } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

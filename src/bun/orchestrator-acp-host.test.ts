@@ -10,8 +10,8 @@ import path from "node:path";
 import type { Run } from "../shared/types.ts";
 
 // T60b-2: Cursor, Antigravity and fx run on an agent host. These tests drive the REAL orchestrator, the REAL agent host
-// process and the REAL drivers against the ACP stubs (fixtures/cursor, fixtures/fx, fixtures/antigravity), with a tmux
-// that records every call (a run on a host never calls it).
+// process and the REAL drivers against the ACP stubs (fixtures/cursor, fixtures/fx, fixtures/antigravity), on stubs
+// that stand in for the real CLIs.
 
 setDefaultTimeout(150_000);
 
@@ -20,7 +20,7 @@ setDefaultTimeout(150_000);
 const { rmTestDataDir, snapshotTestEnv } = await import("./test-data-dir.ts");
 const restoreEnv = snapshotTestEnv([
   "HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "AGETOR_DATA_DIR",
-  "AGETOR_CURSOR_BIN", "AGETOR_FX_BIN", "AGETOR_ANTIGRAVITY_BIN", "AGETOR_TMUX_BIN",
+  "AGETOR_CURSOR_BIN", "AGETOR_FX_BIN", "AGETOR_ANTIGRAVITY_BIN",
   "AGETOR_CURSOR_DRIVER", "AGETOR_FX_DRIVER", "AGETOR_ANTIGRAVITY_DRIVER",
   "CURSOR_FAKE_SCENARIO", "CURSOR_FAKE_CAPTURE", "FX_FAKE_SCENARIO", "FX_FAKE_CAPTURE_FILE", "AGY_STUB_LOG", "AGY_STUB_SCENARIO", "AGY_STUB_VERSION",
   "AGETOR_HOST_STATE_CHECK_MS",
@@ -58,14 +58,6 @@ writeFileSync(AGY, `#!/bin/sh\nexec "${process.execPath}" "${AGY_STUB}" "$@"\n`)
 chmodSync(AGY, 0o755);
 process.env.AGETOR_ANTIGRAVITY_BIN = AGY;
 process.env.AGY_STUB_VERSION = "1.5.22";
-
-// A tmux that records every call and answers like a server with no sessions.
-const TMUX_LOG = path.join(toolDir, "tmux.log");
-writeFileSync(TMUX_LOG, "");
-const tmuxBin = path.join(toolDir, "tmux");
-writeFileSync(tmuxBin, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${TMUX_LOG}'\ncase "$*" in *-V*) echo "tmux 3.4"; exit 0;; esac\nexit 1\n`);
-chmodSync(tmuxBin, 0o755);
-process.env.AGETOR_TMUX_BIN = tmuxBin;
 
 type Kind = "cursor" | "fx" | "antigravity";
 const KINDS: ReadonlyArray<{
@@ -143,10 +135,6 @@ function promptsSeen(): string[] {
 /** What the stub captured, whole (label and message), for assertions on steers and replies. */
 function captured(): string {
   return readFileSync(captureFile, "utf8");
-}
-
-function tmuxSessionCalls(): string[] {
-  return readFileSync(TMUX_LOG, "utf8").split("\n").filter((c) => /new-session|send-keys|kill-session|kill-server|paste-buffer|load-buffer/.test(c));
 }
 
 async function newTask(agent: string, prompt: string, mode?: string | null): Promise<string> {
@@ -236,7 +224,6 @@ for (const k of KINDS) {
       const { tasks } = await import("./db.ts");
       const { sendInput } = await import("./orchestrator.ts");
       arm(k);
-      const tmuxBefore = tmuxSessionCalls().length;
       const taskId = await newTask(k.kind, `${k.kind}-first-marker`);
       const runId = await startTaskRun(taskId);
       const first = await settledRun(runId);
@@ -261,26 +248,22 @@ for (const k of KINDS) {
         ["launch", `${k.kind}-first-marker`, "delivered", runId],
         ["turn", `${k.kind}-second-marker`, "delivered", secondId],
       ]);
-      expect(tmuxSessionCalls().length).toBe(tmuxBefore);
     });
 
-    test("Stop ends the host and records the run cancelled, with no tmux call", async () => {
+    test("Stop ends the host and records the run cancelled", async () => {
       const { tasks } = await import("./db.ts");
       const { cancelRun } = await import("./orchestrator.ts");
-      const tmuxBefore = tmuxSessionCalls().length;
       const { taskId, runId, hostId } = await startHeld(k);
       expect(await hostIsDead(hostId)).toBe(false);
       expect(await cancelRun(runId)).toBe(true);
       expect((await settledRun(runId)).status).toBe("cancelled");
       await waitHostGone(hostId);
       expect((await tasks.get(taskId))?.column).toBe("ready");
-      expect(tmuxSessionCalls().length).toBe(tmuxBefore);
     });
 
-    test("delete ends the host of a running turn, removes its files with the task, and calls no tmux", async () => {
+    test("delete ends the host of a running turn, removes its files with the task", async () => {
       const { tasks, runs } = await import("./db.ts");
       const { deleteTask } = await import("./orchestrator.ts");
-      const tmuxBefore = tmuxSessionCalls().length;
       const { taskId, hostId } = await startHeld(k);
       expect((await hostFilesOf(hostId)).length).toBeGreaterThan(0);
       await deleteTask(taskId);
@@ -288,7 +271,6 @@ for (const k of KINDS) {
       expect(await runs.listForTask(taskId)).toHaveLength(0);
       expect(await hostIsDead(hostId)).toBe(true);
       await waitFor(async () => (await hostFilesOf(hostId)).length === 0, 20_000, "the host's files to be removed");
-      expect(tmuxSessionCalls().length).toBe(tmuxBefore);
     });
 
     test("archive with Stop ends the host of a running turn", async () => {

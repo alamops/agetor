@@ -1,4 +1,4 @@
-// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// POSIX-only test suite (shell/ssh stubs and macOS paths).
 // Windows runs its cross-platform core suites via `bun run test:win`;
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
@@ -9,12 +9,12 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-// fx-acp.ts (unlike the retired tmux drivers) does NOT import
+// fx-acp.ts (unlike the earlier, removed drivers) does NOT import
 // db.ts/dataDir — it's a plain Bun.spawn driver over stdio with no on-disk
 // NDJSON log of its own (fx writes its own --log-file, which this driver
 // never reads). So there is no AGETOR_DATA_DIR-before-import dance needed
 // here; confirmed by reading fx-acp.ts's imports (node:fs, node:path, "bun",
-// ../shared/types.ts, and a TYPE-ONLY import from ./claude-tmux.ts that is
+// ../shared/types.ts, and a TYPE-ONLY import that is
 // erased at compile time and never pulls db.ts in at runtime).
 import {
   dropFxSession,

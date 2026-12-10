@@ -15,7 +15,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
  * `spawnAgent`'s claude branch is the single launch path for start, follow-up, swap and retry. A resume of a transcript
  * that does not exist starts fresh under the SAME id (`--session-id <id>`) and says so, because claude exits 1 on
  * `--resume <unknown id>`. A run records its session id when the host reports that the session started, never before.
- * Real launcher, real detached host, the T24 `claude` stub: no terminal and no tmux.
+ * Real launcher, real detached host, the T24 `claude` stub: no terminal.
  * ────────────────────────────────────────────────────────────────────────── */
 
 const ROOT = realpathSync(mkdtempSync(path.join(tmpdir(), "agetor-claude-session-fresh-")));

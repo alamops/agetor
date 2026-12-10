@@ -721,7 +721,7 @@ function authed<F extends (req: any) => Response | Promise<Response>>(fn: F): F 
  *  `agetor answer` at once) is refused before it can type into the pane: the
  *  drive's identity check can't tell an Enter-only or code screen from the
  *  same screen still on the pane a moment after the first answer. */
-const tmuxAnswersInFlight = new Set<string>();
+const cardAnswersInFlight = new Set<string>();
 
 const WS_TICKET_TTL_MS = 30_000;
 const wsTickets = new Map<string, { terminalId: string; expiresAt: number }>();
@@ -4665,7 +4665,7 @@ export function startApiServer(
       // so every other database call (nearly every request) waits for its
       // duration (the stats' `compactEstimateSec`). It is refused while any
       // run is live — a stalled writer would freeze the streaming transcripts
-      // and miss tmux/JSONL events — and while a retention pass is mid-yield
+      // and miss transcript events — and while a retention pass is mid-yield
       // (its writes would interleave with the rebuild). Opts out of the idle
       // timeout: a large database can take minutes.
       "/db/compact": {
@@ -8246,27 +8246,17 @@ export function startApiServer(
         }),
       },
 
-      // ─── Interactions: claude built-in AskUserQuestion (scraper-sourced) ──
-      // The native modal is live on the tmux pane; there's no promise. Plan
-      // the keystrokes from the user's picks and drive them into the modal
-      // (planAskAnswers + driveAskAnswers, which verifies-and-retries the
-      // review-screen confirm rather than trusting send-keys exit codes). A
-      // typed custom answer is driven too: it is typed into the modal's native
-      // `Type something` row (or, beside a pick in the preview layout, Claude's
-      // own notes field) and verified on the pane before Enter; line breaks are
-      // allowed. Only what can't be driven — over-long or control-character
-      // custom text, text with no pick for a question with no `Type something`
-      // row (the preview layout), an unknown option, an arity mismatch — falls back to
-      // Esc'ing the modal (dismissAskModalForMessage, which verifies the modal
-      // left the pane and clears any leftover composer draft) and posting the
-      // answer as a normal follow-up turn. The same fallback runs when the drive returns
-      // `"typed-abort"`: the typed step couldn't be delivered or verified, so
-      // the modal (now holding stray text) is dismissed and the answer goes as
-      // a follow-up message instead. A drive that returns `"notes-abort"` could not
-      // confirm Claude's notes field or that its cursor is on the picked option:
-      // nothing is sent to Claude, the answer text is
-      // saved to the task's Messages tray (`withheld`, `savedToBacklog`). Then drop
-      // the card.
+      // ─── Interactions: question cards (AskUserQuestion and the other agents' forms) ──
+      // One route answers every kind of question card; the card's `source`
+      // picks the path. A question a Claude agent host holds open gets an
+      // `answer` command (the host writes the `answered` record itself, which
+      // withdraws the card). An Antigravity elicitation form, an OpenCode form
+      // and a Cursor question each release the driver's awaiter with the
+      // answer mapped to that agent's wire shape; a Cursor card whose child has
+      // exited takes the answer as a follow-up message instead. The fake
+      // Claude driver's question (tests and e2e only) is answered the same way
+      // as a host's. A card that closed meanwhile returns `{ ok: false }` and
+      // the UI drops it.
       "/ask-questions/:id/answer": {
         POST: authed(async (req) => {
           const body = (await req.json().catch(() => ({}))) as Partial<AskQuestionsAnswer> & { skip?: unknown };
@@ -8501,14 +8491,14 @@ export function startApiServer(
           if (given !== 1) {
             return json({ error: "exactly one of key or reject" }, { status: 400, headers: corsHeaders(req) });
           }
-          if (tmuxAnswersInFlight.has(pending.id)) {
+          if (cardAnswersInFlight.has(pending.id)) {
             // `code` tells the clients this 409 apart from "the prompt changed".
             return json(
               { ok: false, error: "this prompt is already being answered", code: "answer-in-flight" },
               { status: 409, headers: corsHeaders(req) },
             );
           }
-          tmuxAnswersInFlight.add(pending.id);
+          cardAnswersInFlight.add(pending.id);
           try {
             const choice = {
               ...(typeof body.key === "string" ? { key: body.key } : {}),
@@ -8534,20 +8524,20 @@ export function startApiServer(
             // A card no host holds: its run ended and its host is gone, so the answer has nowhere to go.
             return json({ ok: false }, { headers: corsHeaders(req) });
           } finally {
-            tmuxAnswersInFlight.delete(pending.id);
+            cardAnswersInFlight.delete(pending.id);
           }
         }),
       },
 
       // ─── Interactions: fx ACP permission requests ────────────────────
       // fx's `session/request_permission` blocks the driver's in-process
-      // awaiter (`fx-acp.ts`) until we resolve it here — unlike the tmux
-      // kinds above there is no pane and no keystroke leg; resolving the
+      // awaiter (`fx-acp.ts`) until we resolve it here — unlike the
+      // host-card kinds above there is no pane and no keystroke leg; resolving the
       // interaction directly unblocks the awaiter, which sends the ACP
       // JSON-RPC response back to the fx child.
       //
       // Not-found and lost-race outcomes return `{ ok: false }` at HTTP 200,
-      // mirroring the tmux-prompt sibling above: either the request was
+      // mirroring the `tmux_prompt` sibling above: either the request was
       // already resolved by someone else (a concurrent answer, or fx
       // auto-cancelling) or the id is unknown, and in both cases the UI
       // should just drop the card on its next poll rather than treat it as
@@ -8599,7 +8589,7 @@ export function startApiServer(
             return json({ error: "optionId required" }, { status: 400, headers: corsHeaders(req) });
           }
           // Reject anything not in the recorded option set — mirrors the
-          // tmux route's key validation: the request ships the exact
+          // `tmux_prompt` route's key validation: the request ships the exact
           // option ids fx offered, and an unknown id here is an attempt
           // to inject an arbitrary outcome into the ACP reply.
           if (!pending.options.some((o) => o.optionId === optionId)) {
