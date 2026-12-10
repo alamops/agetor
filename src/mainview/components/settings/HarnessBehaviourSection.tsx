@@ -4,7 +4,6 @@ import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { FX_AUTO_RESUME_MAX, parseFxAutoResumeDelayInput } from "@/lib/fx-auto-resume-prefs";
-import { CLAUDE_AUTO_TRUST_PREF, isClaudeAutoTrustOn } from "../../../shared/claude-auto-trust.ts";
 import {
   CLAUDE_SESSIONS_LAUNCH_SCAN_PREF,
   FX_AUTO_RESUME_MAX_DELAY_SEC,
@@ -99,11 +98,6 @@ export function HarnessBehaviourSection({
     (stored) => stored !== "0",
     (on) => (on ? "1" : "0"),
   );
-  const [autoTrust, setAutoTrust] = useBooleanPreference(
-    CLAUDE_AUTO_TRUST_PREF,
-    isClaudeAutoTrustOn,
-    (on) => (on ? "1" : "0"),
-  );
 
   // Local text mirror of `fxAutoResume.delaySec` so the field can hold an
   // in-progress keystroke (e.g. a momentarily-empty box while retyping)
@@ -147,26 +141,6 @@ export function HarnessBehaviourSection({
           <p className="text-[11px] text-muted-foreground">
             Claude Code runs through a tmux session per task. Switch to the bundled
             binary if you don't want to install tmux system-wide.
-          </p>
-        </div>
-
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-4">
-            <label htmlFor="claude-auto-trust" className="text-xs text-muted-foreground">
-              Auto-trust a task's repositories
-            </label>
-            <Switch
-              id="claude-auto-trust"
-              data-testid="claude-auto-trust"
-              checked={autoTrust}
-              onCheckedChange={setAutoTrust}
-              aria-label="Auto-trust a task's repositories"
-            />
-          </div>
-          <p className="text-[11px] text-muted-foreground">
-            When a task spans several repositories, Claude Code asks you to trust each checkout every time it starts or
-            resumes. With this on, Agetor answers "Yes, add it" for the checkouts it created for the task, for that
-            session only. Turn it off to be asked each time.
           </p>
         </div>
 

@@ -839,6 +839,18 @@ function isHarnessLimitReason(v: unknown): v is HarnessLimitReason {
 export const HARNESS_LIMIT_STATUS_PREFIX = "harness-limit: ";
 
 /**
+ * The word every driver `status` line that says "the agent host is being reconnected to" carries ("reconnecting to the agent
+ * host", "the agent host is still starting — reconnecting"). The run panel reads a last status line that has it as the state
+ * "reconnecting" (`isReconnectingStatusText`); the drivers and the orchestrator build their lines with it.
+ */
+export const RECONNECTING_STATUS_MARKER = "reconnecting";
+
+/** Whether a `status` line says the host is being reconnected to (a short line carrying `RECONNECTING_STATUS_MARKER` as a word). */
+export function isReconnectingStatusText(data: string): boolean {
+  return data.length <= 200 && new RegExp(`\\b${RECONNECTING_STATUS_MARKER}\\b`, "i").test(data);
+}
+
+/**
  * Sentinel prefix for the `status` chunk a Claude agent host's driver emits when the account is signed out or its sign-in
  * failed (`ClaudeSignInStatus` JSON after the prefix). The run panel and the CLI turn it into the existing "Sign in"
  * action (`POST /harnesses/:id/open-terminal` for the task's harness: a terminal with the account's environment, where
@@ -7201,6 +7213,32 @@ export const REMOTE_ACCESS_PREF_KEY = "remoteAccess";
  *  `webview:<action>`; both sides validate against this list. */
 export const APP_MENU_ACTIONS = ["settings", "pipelines", "worktrees", "git", "import-sessions"] as const;
 export type AppMenuAction = (typeof APP_MENU_ACTIONS)[number];
+
+/**
+ * What a quit does about the agents that are running (docs/plans/agent-host-claude-sdk.md T62, §7.2): "keep" closes
+ * this core's connections to the agent hosts and leaves the agents working (an earlier build's terminal sessions are
+ * kept too); "stop" is "Stop all and quit": every host of this data folder is told to stop, the runs are cancelled and
+ * the old sessions are ended. `POST /app/force-quit` carries it as `tasks`; `agetor daemon stop --stop-tasks` is "stop".
+ */
+export type QuitTasksChoice = "keep" | "stop";
+export const QUIT_TASKS_CHOICES: readonly QuitTasksChoice[] = ["keep", "stop"];
+
+/**
+ * `GET /app/quit-info`: the counts the quit dialog shows next to its two choices.
+ *   runningTasks      tasks with a running run (the set the quit prompt names)
+ *   hostedRuns        running runs whose agent runs on an agent host: they survive a plain quit, "Stop all" ends them
+ *   legacyRuns        running runs an earlier build left in a terminal session this core still follows: kept by a plain
+ *                     quit, ended by "Stop all"
+ *   runningTaskTitles up to ten of the running tasks' titles
+ *   backgroundArmed   a parked background supervisor will take the port when the app quits
+ */
+export interface QuitInfo {
+  runningTasks: number;
+  hostedRuns: number;
+  legacyRuns: number;
+  runningTaskTitles: string[];
+  backgroundArmed: boolean;
+}
 
 /**
  * App-level events the webview subscribes to over `GET /app/events`. Used

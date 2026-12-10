@@ -315,6 +315,30 @@ export interface PendingTmuxPrompt {
   held?: boolean;
 }
 
+/** What `POST /app/force-quit` does with the running tasks: `keep` leaves every agent host working, `stop` stops them all. */
+export type ForceQuitTasks = "keep" | "stop";
+
+/** One item of `GET /tasks/:id/background-tasks`: a command, monitor, workflow or subagent the task's agent host reports. */
+export interface BackgroundTaskItem {
+  /** The host's task id: what the stop route takes. */
+  id: string;
+  /** The SDK's `task_type`, e.g. `local_bash` (a command), `local_workflow`, `local_agent` (a subagent). */
+  type: string;
+  description: string;
+  runId?: string;
+  subagentType?: string;
+  parentId?: string;
+  /** Claude's own housekeeping: shown nowhere and not stoppable (the stop route answers 409). */
+  ambient: boolean;
+}
+
+/** The answer of `GET /tasks/:id/background-tasks`. */
+export interface BackgroundTasksResponse {
+  tasks: BackgroundTaskItem[];
+  /** How many wake-ups Claude scheduled. */
+  wakeups: number;
+}
+
 /** Body of `POST /tmux-prompts/:id/answer` (the shared exact-one type). */
 export type { TmuxPromptAnswerBody };
 
@@ -2010,6 +2034,20 @@ export const api = {
    *  read-only per-subagent tab strip. Polled like `listRuns`; live deltas
    *  also arrive on the task SSE as `stream: "subagent"` events. */
   listSubagents: (taskId: string) => j<Subagent[]>(`/tasks/${taskId}/subagents`),
+  /** End one background agent, monitor or command of the task and leave the main turn running (`POST /tasks/:id/subagents/:subId/stop`).
+   *  404: no such task or tab; 409: this harness cannot stop that item alone; 502: the host did not take the command; 503: reconnecting. */
+  stopSubagent: (taskId: string, subagentId: string) =>
+    j<{ ok: boolean }>(`/tasks/${encodeURIComponent(taskId)}/subagents/${encodeURIComponent(subagentId)}/stop`, { method: "POST" }, { retry: false }),
+  /** The background work the task's agent host reports (`GET /tasks/:id/background-tasks`): commands, monitors, subagents and
+   *  the wake-ups Claude scheduled. 409 when no agent host serves the task in this core. */
+  listBackgroundTasks: (taskId: string) => j<BackgroundTasksResponse>(`/tasks/${encodeURIComponent(taskId)}/background-tasks`),
+  /** Stop one item of that list (`POST /tasks/:id/background-tasks/:bgId/stop`); the main turn goes on. 409: an ambient item or no live host. */
+  stopBackgroundTask: (taskId: string, backgroundTaskId: string) =>
+    j<{ ok: boolean }>(
+      `/tasks/${encodeURIComponent(taskId)}/background-tasks/${encodeURIComponent(backgroundTaskId)}/stop`,
+      { method: "POST" },
+      { retry: false },
+    ),
   /** Everything the task's worktree changed vs its pinned base. Empty `files`
    *  + a `note` when there's no worktree or no diff. */
   getTaskDiff: (taskId: string, repo?: string | null) =>
@@ -2446,17 +2484,19 @@ export const api = {
     );
   },
 
-  /** Tell the main process to quit despite running tasks. Used by the
-   *  QuitConfirmDialog after the user picks "Quit anyway". Fire-and-forget
-   *  — the response races process exit. `completely` also stops the
-   *  background core ("Quit Agetor Completely", plan §3.6). `retry: false`:
-   *  the process is going away, a replay would only chase a dead socket. */
-  forceQuit: (opts?: { completely?: boolean }) =>
+  /** Tell the main process to quit, with the choice the user made in the
+   *  QuitConfirmDialog: `tasks: "keep"` ("Quit and keep tasks running") leaves
+   *  every agent host working; `"stop"` ("Stop all tasks and quit") stops
+   *  them. Fire-and-forget: the response races process exit. `completely`
+   *  repeats the "Quit Agetor Completely" intent of the `quit_request` that
+   *  raised the dialog (the background core stops too). `retry: false`: the
+   *  process is going away, a replay would only chase a dead socket. */
+  forceQuit: (opts: { tasks: ForceQuitTasks; completely?: boolean }) =>
     j<{ ok: boolean }>(
       "/app/force-quit",
       {
         method: "POST",
-        ...(opts?.completely ? { body: JSON.stringify({ completely: true }) } : {}),
+        body: JSON.stringify({ tasks: opts.tasks, ...(opts.completely ? { completely: true } : {}) }),
       },
       { retry: false },
     ),

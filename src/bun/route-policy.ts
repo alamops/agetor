@@ -484,6 +484,7 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   "/tasks/:id/subagents": { GET: remote("observe") },
   "/tasks/:id/background-tasks": { GET: CLI },
   "/tasks/:id/background-tasks/:bgId/stop": { POST: CLI },
+  "/tasks/:id/subagents/:subId/stop": { POST: CLI },
   "/tasks/:id/diff": { GET: CLI },
   "/tasks/:id/diff/blob": { GET: APP },
   "/tasks/:id/open-tmux": { POST: APP },
@@ -552,6 +553,7 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   // upgrade is NOT here (it lives in `fetch()`, P11); `ws-ticket` mints its ticket.
   "/notifications": { POST: CLI },
   "/app/events": SSE_LEGACY,
+  "/app/quit-info": { GET: APP },
   "/app/force-quit": { POST: app({ headless501: true }) },
   "/daemon/shutdown": { POST: CLI },
   // Background (the login item) and remote access — docs/plans/always-on-host.md §3.5.

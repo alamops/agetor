@@ -115,6 +115,7 @@ test("a run claimed in memory but not yet in the snapshot still produces the qui
     decideBeforeQuit({
       consumeForceQuit: guard.consumeForceQuit,
       consumeQuitCompletely: guard.consumeQuitCompletely,
+      consumeQuitStopTasks: guard.consumeQuitStopTasks,
       gate,
       hasSupervisor: false,
       runningTaskIds,

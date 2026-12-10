@@ -1,7 +1,8 @@
 import { Updater } from "electrobun/bun";
 import { publishGlobalEvent } from "./orchestrator.ts";
 import { dataDir } from "./db-path.ts";
-import { writeHandbackMarker } from "./login-daemon-state.ts";
+import { armForceQuit, consumeForceQuit } from "./quit-guard.ts";
+import { defaultUpdateBackgroundDeps, prepareBackgroundForUpdate } from "./update-background.ts";
 import type { UpdateStatus } from "../shared/types.ts";
 
 /**
@@ -120,15 +121,26 @@ export async function checkForUpdate(): Promise<void> {
  * back to the client at that point.
  */
 export async function applyUpdate(): Promise<void> {
-  // Tell the background supervisor this quit is an update (D8): it takes the
-  // port back and waits for the relaunch instead of reading the app's
-  // disappearance as a crash. Never blocks the update.
+  // An update never asks about tasks and never stops them: the agents live in their hosts. What it does about the background
+  // supervisor: on macOS it tells it this quit is an update (D8), so it takes the port back and waits for the relaunch instead of
+  // reading the app's disappearance as a crash; on Windows the supervisor (a `bun.exe`, which the updater waits for with no end)
+  // and its core are stopped first, and the new app starts them again (P6, update-background.ts). Never blocks the update for
+  // more than the bounded wait.
   try {
-    writeHandbackMarker("update", dataDir);
+    await prepareBackgroundForUpdate(defaultUpdateBackgroundDeps(dataDir));
   } catch (err) {
-    console.warn("[agetor] failed to write the update handback marker:", err);
+    console.warn("[agetor] preparing the background supervisor for the update failed:", err);
   }
-  await Updater.applyUpdate();
+  // The quit the update makes never asks and never stops the tasks (§7.2): the force-quit flag is armed for it with
+  // "keep", so `before-quit` lets it through without the dialog and the agents go on in their hosts.
+  armForceQuit({ completely: false, tasks: "keep" });
+  try {
+    await Updater.applyUpdate();
+  } catch (err) {
+    // The update did not quit the app: the flag is not left armed for the user's next, ordinary quit.
+    consumeForceQuit();
+    throw err;
+  }
 }
 
 /**

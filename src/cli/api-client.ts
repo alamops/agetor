@@ -542,13 +542,17 @@ export class AgetorClient {
   turnOffRemoteAccess(): Promise<RemoteAccessStatus> {
     return this.req("DELETE", "/remote-access");
   }
-  /** `POST /daemon/shutdown`. No `mode` sends no body, which the core reads as
-   *  `"stop"`; `"handoff"` is what the app sends a background core it is
-   *  taking the port from. The core usually exits before answering, so a
-   *  dropped connection surfaces as an `ApiError` with status 0 — callers that
-   *  mean "stop it and move on" swallow it. */
-  async shutdownCore(mode?: "stop" | "handoff"): Promise<void> {
-    await this.req<unknown>("POST", "/daemon/shutdown", mode ? { mode } : undefined);
+  /** `POST /daemon/shutdown`. No `mode` and no option sends no body, which the core reads as
+   *  `"stop"` with the tasks left running; `"handoff"` is what the app sends a background core it is
+   *  taking the port from. `stopTasks` (`agetor daemon stop --stop-tasks`) also stops the tasks: it is sent
+   *  only when true, so an older core, which ignores the field, behaves as a plain stop. The core usually
+   *  exits before answering, so a dropped connection surfaces as an `ApiError` with status 0 — callers
+   *  that mean "stop it and move on" swallow it. */
+  async shutdownCore(mode?: "stop" | "handoff", opts: { stopTasks?: boolean } = {}): Promise<void> {
+    const body: { mode?: "stop" | "handoff"; stopTasks?: true } = {};
+    if (mode) body.mode = mode;
+    if (opts.stopTasks === true) body.stopTasks = true;
+    await this.req<unknown>("POST", "/daemon/shutdown", Object.keys(body).length > 0 ? body : undefined);
   }
 
   // ── database maintenance (docs/plans/non-blocking-session-restore.md §2.4) ─

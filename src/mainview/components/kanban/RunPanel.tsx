@@ -98,6 +98,14 @@ import { Textarea } from "@/components/ui/textarea";
 import { abbreviateHome, cn } from "@/lib/utils";
 import { tmuxChoiceLabel, tmuxPromptAnswerKind } from "@/lib/tmux-prompt";
 import { TmuxPromptAnswerControls } from "@/components/kanban/TmuxPromptAnswerControls";
+import { SubagentStopButton } from "@/components/kanban/SubagentStopButton";
+import { TrustCard } from "@/components/kanban/TrustCard";
+import { RunNotes } from "@/components/kanban/RunNotes";
+import { BackgroundCommands } from "@/components/kanban/BackgroundCommands";
+import { QueuedMessages } from "@/components/kanban/QueuedMessages";
+import { shouldPollBackgroundCommands } from "@/lib/background-commands";
+import { runIsReconnecting } from "@/lib/run-notes";
+import { trustCardView } from "@/lib/trust-card";
 import {
   formatHarnessSwapNotice,
   isHarnessStackContinuation,
@@ -4823,6 +4831,7 @@ function RunPanelBody({
 
       {showSubagentTabs && (
         <SubagentTabs
+          taskId={task.id}
           subagents={subagentList}
           active={activeStream}
           onSelect={(id) => {
@@ -4831,6 +4840,12 @@ function RunPanelBody({
           }}
         />
       )}
+
+      {/* Notes about the run itself (legacy start, reconnecting, sign in) and the
+          background commands the host still runs, each with its own Stop. Both
+          render nothing when there is nothing to say. */}
+      <RunNotes runs={runs} events={events} />
+      <BackgroundCommands key={`background-commands-${task.id}`} taskId={task.id} enabled={shouldPollBackgroundCommands(task, kind)} />
 
       {/* Full-bleed section with inner padding, matching RunsList /
           TerminalsSection above — the card itself is rounded, so it needs the
@@ -4987,6 +5002,17 @@ function RunPanelBody({
           )}
         </div>
       </div>
+
+      {/* The task's message queue: what was typed that no turn has read yet, and
+          what may not have been delivered (Send again / Dismiss). Main stream only. */}
+      {activeStream === "main" && !task.pipelineId && (
+        <QueuedMessages
+          key={`queued-messages-${task.id}`}
+          taskId={task.id}
+          enabled={!archived}
+          reconnecting={runIsReconnecting(events, latestRun)}
+        />
+      )}
 
       {/* Messages backlog — saved drafts to send later. Sits just above the
           composer so the "stash a thought / send it when ready" loop is one
@@ -5921,14 +5947,35 @@ export function TranscriptContent({ subagent, empty, children }: {
   );
 }
 
+/**
+ * One tab with its Stop button beside it. The button is a sibling of the tab
+ * button (never nested in it), and it is there only for a running item the
+ * harness can end alone (`canStopSubagentTab`).
+ */
+export function SubagentTabItem({ s, selected, onSelect, taskId }: {
+  s: Subagent;
+  selected: boolean;
+  onSelect: (id: string) => void;
+  taskId: string;
+}) {
+  return (
+    <div role="presentation" className="flex shrink-0 items-center">
+      <SubagentTab s={s} selected={selected} onSelect={onSelect} />
+      <SubagentStopButton taskId={taskId} subagent={s} />
+    </div>
+  );
+}
+
 function SubagentTabs({
   subagents,
   active,
   onSelect,
+  taskId,
 }: {
   subagents: Subagent[];
   active: string;
   onSelect: (id: string) => void;
+  taskId: string;
 }) {
   // Running agents sort first, right after Main, so what's live is always the
   // closest thing to hand (see `sortSubagentTabs`). Then collapse a large
@@ -5969,7 +6016,7 @@ function SubagentTabs({
         Main
       </button>
       {shown.map((s) => (
-        <SubagentTab key={s.id} s={s} selected={active === s.id} onSelect={onSelect} />
+        <SubagentTabItem key={s.id} s={s} selected={active === s.id} onSelect={onSelect} taskId={taskId} />
       ))}
       {overflow.length > 0 && (
         <button
@@ -9924,6 +9971,9 @@ function TmuxPromptCard({
   if (tmuxPromptAnswerKind(req) !== "choice") {
     return <TmuxPromptAnswerControls req={req} onResolved={onResolved} />;
   }
+  // The folder-trust card of a Claude run (§7.3): every repository it waits on, with "Trust" and "Don't trust".
+  const trustView = trustCardView(req);
+  if (trustView) return <TrustCard req={req} view={trustView} onResolved={onResolved} />;
   const isPlan = req.unparsable !== true && !req.hideKeys && CLAUDE_PLAN_PROMPT_RE.test(req.paneText);
   if (isPlan) {
     const planLabel = (label: string): string => {

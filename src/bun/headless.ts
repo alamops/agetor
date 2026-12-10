@@ -3,7 +3,6 @@ import { API_TOKEN, CLI_TOKEN, formatHostForUrl, getApiPort, resolveApiHost } fr
 import { dataDir } from "./db-path.ts";
 import { disposeSdkSessions } from "./claude-sdk-driver.ts";
 import {
-  detachOneshotHostsOnQuit,
   freezeLaunches,
   launchesInFlight,
   startOpencodeServerDriver,
@@ -31,7 +30,7 @@ import { startApiServer, attachedClientCount } from "./server.ts";
 import { rehydratePath } from "./login-path.ts";
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
 import { reapLiveFxProcs } from "./fx-acp.ts";
-import { endLegacyOnQuit } from "./legacy-tmux/index.ts";
+import { applyQuitTasks, QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS } from "./quit-tasks.ts";
 import {
   writeCoreCreds,
   removeCoreCreds,
@@ -128,6 +127,8 @@ let shuttingDown = false;
 let handingOff = false;
 /** Upper bound on waiting for `freezeLaunches`' backlog writes at shutdown. */
 const SHUTDOWN_FREEZE_WAIT_MS = 3_000;
+/** The shutdown of `agetor daemon stop --stop-tasks` also waits for Stop all (its own bound, `QUIT_STOP_ALL_MAX_MS`, plus the old sessions). */
+const SHUTDOWN_STOP_TASKS_WAIT_MS = QUIT_STOP_ALL_MAX_MS + QUIT_LEGACY_MAX_MS;
 
 /**
  * The app asked for the port (`/daemon/shutdown {mode:"handoff"}`). Exiting
@@ -215,16 +216,14 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
   // OpenCode: detach the turns and close the hub streams. The servers and their
   // turns live on in their own tmux sessions for the next core (a handoff is not a quit).
   stopOpencodeServerDriver();
-  // An agent host keeps running past the core: only the connections to it close.
-  disposeSdkSessions();
-  detachOneshotHostsOnQuit();
-  // What an earlier version left in terminal sessions goes on through a daemon stop as through a hand-over (§7.5): the next
-  // core follows it again. It is ended (verified, never by name) only when the stop also stops the tasks, which only
-  // `agetor daemon stop --stop-tasks` will ask (T62). Bounded like the rest of this tail.
-  const endingLegacy = endLegacyOnQuit({ stopTasks: opts.stopTasks === true }).then(
+  // The agents. A stop keeps them by default: only the connections to the agent hosts close, every agent goes on in its host,
+  // and what an earlier version left in terminal sessions is kept for the next core to follow (§7.5). `agetor daemon stop
+  // --stop-tasks` also stops the tasks: every task is stopped, `stop` goes to every host of this data folder (2 s) and the old
+  // sessions are ended (verified, never by name). The sessions are closed after, so the stop still has its connections.
+  const endingTasks = applyQuitTasks(opts.stopTasks === true ? "stop" : "keep").then(
     () => undefined,
-    (err: unknown) => daemonLog(`ending the sessions of an earlier version failed: ${String(err)}`),
-  );
+    (err: unknown) => daemonLog(`applying the choice about the tasks failed: ${String(err)}`),
+  ).finally(() => disposeSdkSessions());
   const closingTmuxControl = closeTmuxControlClient({
     killControlIfSole: Boolean(opts.realStop),
   }).catch(() => undefined);
@@ -241,8 +240,8 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
   // stuck worker can never hold the shutdown. `process.exit` is the only way out.
   // The freeze's backlog writes land first (bounded too).
   void Promise.race([
-    Promise.all([freezing, closingTmuxControl, endingLegacy]),
-    Bun.sleep(SHUTDOWN_FREEZE_WAIT_MS),
+    Promise.all([freezing, closingTmuxControl, endingTasks]),
+    Bun.sleep(opts.stopTasks === true ? SHUTDOWN_STOP_TASKS_WAIT_MS : SHUTDOWN_FREEZE_WAIT_MS),
   ])
     .then(() => drainCoreForQuit())
     .finally(() => process.exit(code));
@@ -348,9 +347,9 @@ export async function runDaemon(): Promise<void> {
       // can take the port from a core that is still booting) waits for the
       // boot restore below.
       ready: bootReady,
-      onShutdownRequest: (request) => {
+      onShutdownRequest: (request, shutdownOpts) => {
         const reason = `shutdown request (${request})`;
-        if (request !== "handoff") return shutdown(reason, 0, { realStop: true });
+        if (request !== "handoff") return shutdown(reason, 0, { realStop: true, stopTasks: shutdownOpts?.stopTasks === true });
         void handOffPort(reason, isLoginItem ? CORE_EXIT_PARK : 0);
       },
     });

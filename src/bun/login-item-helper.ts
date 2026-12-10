@@ -347,6 +347,38 @@ function cmdSet(name: string, value: string): string {
   return `set "${name}=${value.replace(/%/g, "%%")}"`;
 }
 
+/** True when the Windows Startup entry that runs the supervisor exists (the background option is on). */
+export function windowsStartupEntryExists(): boolean {
+  return IS_WINDOWS && existsSync(windowsStartupCmd());
+}
+
+/**
+ * Start the Windows supervisor (a `bun.exe` running the login daemon) the way the Startup command would. Used when the
+ * background option is switched on, and by the new app after an update that stopped the old supervisor (P6: while a
+ * `bun.exe` of the old install runs, Electrobun's updater waits for it with no end). Never throws; false when the process
+ * could not be started (the next login runs the Startup command, and the status reads `stopped` until then).
+ */
+export function startWindowsSupervisor(dataDir: string): boolean {
+  const paths = windowsHelperPaths();
+  const channel = readBundleChannel() ?? "dev";
+  const port = process.env.AGETOR_API_PORT ?? (channel === "stable" ? "4317" : "4318");
+  try {
+    const proc = coreSpawn([paths.bun, paths.loginDaemon], {
+      stdin: "ignore",
+      stdout: "ignore",
+      stderr: "ignore",
+      detached: true,
+      env: childEnvForWindowsSupervisor(dataDir, paths.coreEntry, port),
+    });
+    proc.unref();
+    return true;
+  } catch {
+    // Registration still succeeds: the next login runs the command. The
+    // status probe reports `stopped` until it does.
+    return false;
+  }
+}
+
 function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
   const paths = windowsHelperPaths();
   const channel = readBundleChannel() ?? "dev";
@@ -366,19 +398,7 @@ function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
   });
 
   const spawnSupervisor = (): void => {
-    try {
-      const proc = coreSpawn([paths.bun, paths.loginDaemon], {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-        detached: true,
-        env: childEnvForWindowsSupervisor(dataDir, paths.coreEntry, port),
-      });
-      proc.unref();
-    } catch {
-      // Registration still succeeds: the next login runs the command. The
-      // status probe reports `stopped` until it does.
-    }
+    startWindowsSupervisor(dataDir);
   };
 
   const register = (): HelperResult => {

@@ -500,7 +500,7 @@ export const USAGE: Record<string, string> = {
   reviews (gates), active step executions, and full step history. Decide a
   pending gate with 'agetor pipeline review <task-id>'.`,
 
-  daemon: `usage: agetor daemon <status | start | stop | background [status | off]>
+  daemon: `usage: agetor daemon <status | start | stop [--stop-tasks] | background [status | off]>
 
   Control the headless core (used when the desktop app isn't open).
 
@@ -508,6 +508,8 @@ export const USAGE: Record<string, string> = {
                     running in the background" state.
   start             Start a core; brings back a stopped background core.
   stop              Stop the core. A background core starts again at next login.
+                    Running tasks keep working in their agent hosts (the next
+                    core picks them up); add --stop-tasks to stop them too.
   background status Print the background state (works with no core running).
   background off    Turn off "Keep Agetor running in the background". Only the
                     Agetor app can turn it on.`,

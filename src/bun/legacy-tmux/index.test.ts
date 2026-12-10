@@ -176,12 +176,16 @@ describe("followLegacyRun: what T60 gets back", () => {
     expect(legacy.legacyBusy(run.taskId)).toBe(false);
   });
 
-  test("both quit paths reach the old processes only through endLegacyOnQuit, never endAllLegacy directly", async () => {
+  test("both quit paths reach the old processes only through quit-tasks.ts's endLegacyOnQuit, never endAllLegacy directly", async () => {
     const { readFileSync } = await import("node:fs");
-    for (const file of ["../index.ts", "../headless.ts"]) {
+    for (const file of ["../index.ts", "../headless.ts", "../quit-tasks.ts"]) {
       const source = readFileSync(path.join(import.meta.dir, file), "utf8");
       expect(source).not.toMatch(/\bendAllLegacy\(/);
-      expect(source).toMatch(/endLegacyOnQuit\(\{ stopTasks: /);
+    }
+    expect(readFileSync(path.join(import.meta.dir, "../quit-tasks.ts"), "utf8")).toMatch(/endLegacyOnQuit\(opts\)/);
+    expect(readFileSync(path.join(import.meta.dir, "../quit-tasks.ts"), "utf8")).toMatch(/deps\.endLegacy\(\{ stopTasks \}\)/);
+    for (const file of ["../index.ts", "../headless.ts"]) {
+      expect(readFileSync(path.join(import.meta.dir, file), "utf8")).toMatch(/applyQuitTasks\(/);
     }
   });
 

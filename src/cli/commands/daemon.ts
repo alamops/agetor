@@ -27,7 +27,22 @@ import { c, out, printJson } from "../output.ts";
 import type { Flags } from "../context.ts";
 
 const DAEMON_USAGE =
-  "usage: agetor daemon <status | start | stop | background [status | off]>";
+  "usage: agetor daemon <status | start | stop [--stop-tasks] | background [status | off]>";
+
+/** `daemon stop --stop-tasks`: the agents are stopped with the core. Without it they keep working in their hosts. */
+const STOP_TASKS_FLAG = "--stop-tasks";
+
+/** `stopCore` that can also ask the core to stop the tasks (`POST /daemon/shutdown {stopTasks: true}`). */
+async function stopCoreAndTasks(dataDir?: string): Promise<{ stopped: boolean; launchedBy?: CoreInfo["launchedBy"] }> {
+  const core = await discoverCore(dataDir);
+  if (!core) return { stopped: false };
+  try {
+    await new AgetorClient(core).shutdownCore("stop", { stopTasks: true });
+  } catch {
+    /* the core drops the connection as it exits — expected */
+  }
+  return { stopped: true, launchedBy: core.launchedBy };
+}
 
 /** How long `daemon start` waits for the login-item core to come up after
  *  re-registering it (plan C17). */
@@ -163,7 +178,9 @@ export async function cmdDaemon(args: string[], flags: Flags): Promise<void> {
   const dataDir = flags.dataDir ?? resolveDataDir();
   // `parseArgs` leaves any non-global flag in the positionals, so a stray
   // `--foo` lands here and is refused the way the house commands refuse it.
-  if (sub !== "background" && args.length > 1) throw new Error(DAEMON_USAGE);
+  const stopTasks = sub === "stop" && args.slice(1).includes(STOP_TASKS_FLAG);
+  if (sub !== "background" && args.length > (stopTasks ? 2 : 1)) throw new Error(DAEMON_USAGE);
+  if (sub === "stop" && args.length === 2 && !stopTasks) throw new Error(DAEMON_USAGE);
   switch (sub) {
     case "start": {
       const live = await discoverCore(flags.dataDir);
@@ -204,14 +221,15 @@ export async function cmdDaemon(args: string[], flags: Flags): Promise<void> {
       return;
     }
     case "stop": {
-      const { stopped, launchedBy } = await stopCore(flags.dataDir);
+      const { stopped, launchedBy } = stopTasks ? await stopCoreAndTasks(flags.dataDir) : await stopCore(flags.dataDir);
       if (stopped) {
-        if (flags.json) return printJson({ stopped, launchedBy: launchedBy ?? null });
+        if (flags.json) return printJson(stopTasks ? { stopped, launchedBy: launchedBy ?? null, stopTasks } : { stopped, launchedBy: launchedBy ?? null });
         out(
           launchedBy === "login-item"
             ? `${c.yellow("○")} stopped — the background core starts again at next login (turn it off with \`agetor daemon background off\`)`
             : `${c.yellow("○")} shutdown requested`,
         );
+        if (stopTasks) out(c.dim("  the tasks were stopped too (--stop-tasks)"));
         return;
       }
       // No core, but the login-item supervisor may be idling between children

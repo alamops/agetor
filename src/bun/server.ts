@@ -58,7 +58,7 @@ import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, detachPhoneTerminal, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, quitRunCounts, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -332,9 +332,13 @@ import type {
   MirrorRestoreResult,
   SwitchAccountRefusal,
   SwitchAccountResult,
+  QuitInfo,
+  QuitTasksChoice,
 } from "../shared/types.ts";
-import { REMOTE_ACCESS_PREF_KEY, validateBranchName } from "../shared/types.ts";
-import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, subscribeAppEvents } from "./quit-guard.ts";
+import { QUIT_TASKS_CHOICES, REMOTE_ACCESS_PREF_KEY, validateBranchName } from "../shared/types.ts";
+import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, requestQuitStopTasks, subscribeAppEvents } from "./quit-guard.ts";
+import { quitRunningTasks } from "./running-tasks-snapshot.ts";
+import { liveSupervisor } from "./login-daemon-state.ts";
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
 import {
   BackgroundStartError,
@@ -1953,7 +1957,7 @@ export function startApiServer(
      *  core, `"handoff"` is the app taking the port over (a login-item core
      *  parks instead of exiting). Without it the route keeps its original
      *  remove-creds-and-exit behavior. */
-    onShutdownRequest?: (mode: "stop" | "handoff") => void;
+    onShutdownRequest?: (mode: "stop" | "handoff", opts?: { stopTasks?: boolean }) => void;
     /** Resolves once the caller's boot restore is done (boot-gate.ts). Until
      *  then every route but the ownership probes waits, so a core can bind —
      *  claim the port, take it over from a live core — before it restores. */
@@ -7721,6 +7725,19 @@ export function startApiServer(
         }),
       },
 
+      // Stop one tab of a task: a subagent (or a command or monitor the run panel lists as a tab). The same mechanism as the
+      // route above (the host's `stop-task`); the main turn goes on. 200 `{ok:true}` once the host took it and confirmed;
+      // otherwise `{error}`: 404 the subagent is not known, 409 it is not running or this harness cannot stop one item,
+      // 503 the host is being reconnected, 502 the host did not confirm.
+      "/tasks/:id/subagents/:subId/stop": {
+        POST: authed(async (req) => {
+          if (!(await tasks.get(req.params.id))) return json({ error: "task not found" }, { status: 404, headers: corsHeaders(req) });
+          const res = await stopSubagent(req.params.id, req.params.subId);
+          if (!res.ok) return json({ error: res.error }, { status: res.status, headers: corsHeaders(req) });
+          return json({ ok: true }, { headers: corsHeaders(req) });
+        }),
+      },
+
       // Everything the task's worktree changed vs its pinned base ref. Returns
       // a friendly `note` (empty `files`) when there's no worktree or no diff.
       "/tasks/:id/diff": {
@@ -10186,24 +10203,45 @@ export function startApiServer(
         });
       }),
 
-      // Confirm-on-quit follow-up. The QuitConfirmDialog POSTs here when the
-      // user picks "Quit anyway"; we arm the force-quit flag and re-issue
-      // Utils.quit(), which fires `before-quit` again — index.ts sees the
-      // flag and allows the second pass through. Desktop-only (master token,
-      // never the CLI token) so neither a foreign page that knows the port nor
+      // What the quit dialog shows next to its two choices (`QuitInfo`): how many tasks run, how many of those are on an agent
+      // host (they keep working through a plain quit) and how many on a session an earlier build left in a terminal.
+      "/app/quit-info": {
+        GET: authed(async (req) => {
+          const running = quitRunningTasks(await runs.runningTasks().catch(() => []), liveRunTaskIds());
+          const counts = await quitRunCounts();
+          const supervisor = liveSupervisor(dataDir);
+          const info: QuitInfo = {
+            runningTasks: running.length,
+            hostedRuns: counts.hostedRuns,
+            legacyRuns: counts.legacyRuns,
+            runningTaskTitles: running.map((t) => t.title).filter((t) => t.length > 0).slice(0, 10),
+            backgroundArmed: supervisor !== null && (supervisor.state === "parked" || supervisor.state === "waiting"),
+          };
+          return json(info, { headers: corsHeaders(req) });
+        }),
+      },
+
+      // Confirm-on-quit follow-up. The QuitConfirmDialog POSTs here with its choice: `{tasks: "keep"}` quits and leaves the
+      // agents working in their hosts (an earlier build's terminal sessions are kept too); `{tasks: "stop"}` is "Stop all
+      // and quit" (every host of this data folder is stopped, the runs are cancelled, the old sessions are ended). A body
+      // without a valid `tasks` is a 400. `completely: true` also stops the background core. We arm the force-quit flag and
+      // re-issue Utils.quit(), which fires `before-quit` again — index.ts sees the flag and allows the second pass
+      // through. Desktop-only (master token, never the CLI token) so neither a foreign page that knows the port nor
       // an agent holding the credentials file can forcibly close the app.
       "/app/force-quit": {
         POST: authed(async (req) => {
           if (!native) return notAvailableHeadless(req);
+          const body = (await req.json().catch(() => null)) as { tasks?: unknown; completely?: unknown } | null;
+          const tasksChoice = body !== null && typeof body === "object" ? body.tasks : undefined;
+          if (typeof tasksChoice !== "string" || !(QUIT_TASKS_CHOICES as readonly string[]).includes(tasksChoice)) {
+            return json({ error: 'tasks must be "keep" or "stop"' }, { status: 400, headers: corsHeaders(req) });
+          }
           // Only the first call queues Utils.quit() — subsequent POSTs
           // (rapid double-click on "Quit anyway", a buggy/looping caller,
           // etc.) short-circuit. Electrobun's own `isQuitting` guard is a
           // backstop, but no point spawning extra timers + log-spamming in
           // the meantime.
-          // The confirm dialog's "Quit completely" button sends `completely:
-          // true`; absent/invalid bodies mean a plain quit-anyway.
-          const body = (await req.json().catch(() => ({}))) as { completely?: unknown };
-          const armed = armForceQuit({ completely: body?.completely === true });
+          const armed = armForceQuit({ completely: body?.completely === true, tasks: tasksChoice as QuitTasksChoice });
           if (!armed) {
             return json({ ok: true, alreadyArmed: true }, { headers: corsHeaders(req) });
           }
@@ -10227,8 +10265,8 @@ export function startApiServer(
       // lets the 200 flush before the process goes away (same pattern as
       // force-quit).
       //
-      // Optional body `{mode?: "stop" | "handoff"}` (missing, empty or invalid
-      // → "stop"; never a 400). "handoff" is the app asking a running headless
+      // Optional body `{mode?: "stop" | "handoff", stopTasks?: boolean}` (missing, empty or invalid
+      // → "stop" and the tasks keep running; never a 400). "handoff" is the app asking a running headless
       // core to give up the port: a core the login item launched parks instead
       // of exiting (`deps.onShutdownRequest("handoff")` in headless.ts decides),
       // so the supervisor can bring it back when the app quits. "stop" is
@@ -10236,8 +10274,10 @@ export function startApiServer(
       // through its own before-quit flow either way.
       "/daemon/shutdown": {
         POST: authed(async (req) => {
-          const body = (await req.json().catch(() => null)) as { mode?: unknown } | null;
+          const body = (await req.json().catch(() => null)) as { mode?: unknown; stopTasks?: unknown } | null;
           const mode: "stop" | "handoff" = body?.mode === "handoff" ? "handoff" : "stop";
+          // `agetor daemon stop --stop-tasks`: the agents are stopped too. Absent, or anything but `true`, they keep working.
+          const stopTasks = mode === "stop" && body?.stopTasks === true;
           setTimeout(() => {
             // On the app, quitting goes through the before-quit confirm, which
             // removes the creds file only once the quit is actually allowed —
@@ -10248,8 +10288,10 @@ export function startApiServer(
               // just take the port back (a handoff). "handoff" never reaches an
               // app in practice — only cores hand off to the app.
               if (mode === "stop") requestQuitCompletely();
+              // A quit with tasks running still asks first; its dialog's answer decides. One that asks nothing stops them.
+              if (stopTasks) requestQuitStopTasks();
               native.quit();
-            } else if (deps.onShutdownRequest) deps.onShutdownRequest(mode);
+            } else if (deps.onShutdownRequest) deps.onShutdownRequest(mode, { stopTasks });
             else {
               removeCoreCreds(dataDir);
               process.exit(0);

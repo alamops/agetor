@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { basename, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import {
   op,
   tasks,
@@ -105,7 +105,7 @@ import {
   pipelineMcpUrl,
   releasePipelineMcp,
 } from "./pipeline-mcp-registration.ts";
-import { HARNESS_LIMIT_STATUS_PREFIX, HARNESS_SWAP_STATUS_PREFIX, type HarnessLimitSignal, type HarnessMemberReason, type HarnessStack, type HarnessStackMember, type HarnessSwapEvent, type HarnessSwapNotice, type SwitchAccountRefusal, type SwitchAccountResult, type TaskHarnessState } from "../shared/types.ts";
+import { HARNESS_LIMIT_STATUS_PREFIX, HARNESS_SWAP_STATUS_PREFIX, RECONNECTING_STATUS_MARKER, type HarnessLimitSignal, type HarnessMemberReason, type HarnessStack, type HarnessStackMember, type HarnessSwapEvent, type HarnessSwapNotice, type SwitchAccountRefusal, type SwitchAccountResult, type TaskHarnessState } from "../shared/types.ts";
 import { classifyHarnessLimitSignal, parseHarnessLimitSignal } from "../shared/harness-limits.ts";
 import {
   composeHarnessStackContinuationPrompt,
@@ -432,8 +432,6 @@ import { antigravityAcpModeId, antigravityDefaultMode, antigravitySignInClass } 
 import type { QueuedInput } from "./queued-inputs.ts";
 import { bootSweep, claimForRun, clearQueue, dismiss as dismissUncertain, enqueueMessage, listForTask, markDelivered, moveToTray, moveWaitingToTray, releaseHold, removeQueued, reorderQueue, requeue, revokeDelivery, sendAgain, startRunForMessage, waitingTurns } from "./queued-inputs.ts";
 import type { RunStartWrite, StaleRunningRun } from "./db-core/ops/orchestrator-ops.ts";
-import { CLAUDE_AUTO_TRUST_PREF, isClaudeAutoTrustOn } from "../shared/claude-auto-trust.ts";
-import type { AutoTrustDirectory } from "./claude-prompt-screens.ts";
 import {
   SENT_FILES_DELIVERED_RE,
   parseSentFilesToolResult,
@@ -2161,47 +2159,11 @@ export async function withTaskRepositoryRoots(
     (r): r is TaskRepository & { worktreePath: string } => Boolean(r.worktreePath) && existsSync(r.worktreePath!),
   );
   if (materialized.length === 0) return opts;
-  const autoTrust = isClaudeAutoTrustOn(await preferences.get(CLAUDE_AUTO_TRUST_PREF))
-    ? autoTrustDirectoriesFor(materialized)
-    : undefined;
   return {
     ...opts,
     extraDirectories: materialized.map((r) => r.worktreePath),
     codexWorkspaceRepos: materialized.map((r) => ({ worktreePath: r.worktreePath, repoPath: r.path })),
-    ...(autoTrust ? { autoTrustDirectories: autoTrust } : {}),
   };
-}
-
-/**
- * The directories claude's startup `Adding a new directory:` dialog may be
- * auto-confirmed for: the task's own checkouts, exactly as `--add-dir` passes
- * them, plus the same path under the REAL path of agetor's worktrees root (the
- * dialog prints the path claude resolved, so a symlinked data dir — `/tmp` is
- * `/private/tmp` on macOS — must not defeat the equality). Only the
- * agetor-owned root is resolved; nothing inside a checkout is stat-ed here.
- * Pure data, so every spawn path (start, follow-up, swap, retry) gets the same
- * list through `withTaskRepositoryRoots`.
- */
-function autoTrustDirectoriesFor(
-  materialized: Array<TaskRepository & { worktreePath: string }>,
-): AutoTrustDirectory[] {
-  let realRoot: string | null = null;
-  try {
-    realRoot = realpathSync(WORKTREES_DIR);
-  } catch {
-    /* the root is missing: only the as-passed spelling can match */
-  }
-  return materialized.map((r) => {
-    const paths = [r.worktreePath];
-    if (realRoot) {
-      const rel = relative(WORKTREES_DIR, r.worktreePath);
-      if (rel !== "" && !rel.startsWith("..") && !isAbsolute(rel)) {
-        const real = join(realRoot, rel);
-        if (!paths.includes(real)) paths.push(real);
-      }
-    }
-    return { name: r.name, paths };
-  });
 }
 
 /** Largest codex `config.toml` read to look for a server-name clash. */
@@ -15763,6 +15725,116 @@ export function detachOneshotHostsOnQuit(): number {
   return detachLiveOneshotHosts();
 }
 
+// -- Stop all and quit (T62, §7.2) ------------------------------------------------------------------------------------
+
+/** "Stop all and quit" waits at most this long for the agents to answer; a host that did not is ended by force, verified. */
+export const STOP_ALL_WAIT_MS = 2000;
+/** The share of that time the cancels of the running tasks get before the hosts that are left are asked directly. */
+const STOP_ALL_CANCEL_SHARE = 0.75;
+
+export interface StopAllResult {
+  /** Tasks whose live run was stopped the way a Stop button does it. */
+  tasksStopped: number;
+  /** Hosts of this data folder that were sent `stop` (verified: a record that names no live host process is not asked). */
+  hostsAsked: number;
+  /** Hosts that did not answer within the time and were ended by force (`endVerified`: pid, start time and command line). */
+  hostsForced: number;
+  /** Runs still `running` after that, marked cancelled here. */
+  runsMarkedCancelled: number;
+}
+
+/** Resolves with `p`'s value, or `undefined` after `ms` (the work goes on; nothing is cancelled). */
+function boundedWait<T>(p: Promise<T>, ms: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), Math.max(0, ms));
+  });
+  return Promise.race([p, timeout]).finally(() => { if (timer) clearTimeout(timer); });
+}
+
+/**
+ * "Stop all and quit" (`POST /app/force-quit {tasks: "stop"}`, `agetor daemon stop --stop-tasks`). In order, all inside
+ * `waitMs` (2 s): every task with a live run is stopped as its Stop button does it (the run is recorded cancelled, its
+ * queue goes to the tray, a pipeline step waits for a retry); then `stop` is sent to every agent host of THIS data folder
+ * (`listHosts`, each one verified by `stopHost`: a record whose process is not the recorded host is never signalled, and
+ * nothing is ever found by name or pattern); a host that has not answered by the end of the time is ended by force
+ * (§7.2 footnote 1), verified; a run still `running` is marked cancelled. The old build's sessions are ended by the
+ * caller (`endLegacyOnQuit({ stopTasks: true })`). Never throws.
+ */
+export async function stopAllOnQuit(opts: { waitMs?: number } = {}): Promise<StopAllResult> {
+  const waitMs = opts.waitMs ?? STOP_ALL_WAIT_MS;
+  const deadline = Date.now() + waitMs;
+  const left = (): number => Math.max(0, deadline - Date.now());
+  const out: StopAllResult = { tasksStopped: 0, hostsAsked: 0, hostsForced: 0, runsMarkedCancelled: 0 };
+
+  // 1. Each task with a live run, as a Stop does it. Launches are frozen by now, so nothing new starts while this goes on.
+  const taskIds = new Set<string>(liveRunTaskIds());
+  for (const row of await runningRunRows().catch(() => [] as StaleRunningRun[])) taskIds.add(row.task_id);
+  const stopping = Promise.all([...taskIds].map(async (taskId) => {
+    try {
+      if (await cancelLiveRunOfTask(taskId)) out.tasksStopped += 1;
+    } catch (err) {
+      console.warn(`[agetor] stopping task ${taskId} on quit failed:`, err);
+    }
+  }));
+  await boundedWait(stopping, waitMs * STOP_ALL_CANCEL_SHARE);
+
+  // 2. Every host that is still there (an idle Claude host, one a task's Stop did not reach, an OpenCode server's).
+  const hosts = await boundedWait(listHosts(dataDir).catch(() => []), left());
+  const unanswered: string[] = [];
+  await boundedWait(Promise.all((hosts ?? []).map(async (h) => {
+    if (!h.hasState && !h.hasLaunch) return;
+    const res = await stopHost(dataDir, h.id, { force: false, answerWaitMs: Math.max(1, left()), exitWaitMs: 1 }).catch(() => null);
+    if (res === null || (res.kind === "still-running" && !res.answered)) {
+      unanswered.push(h.id);
+      return;
+    }
+    if (res.kind === "stopped" || res.kind === "still-running") out.hostsAsked += 1;
+  })), left() + 50);
+
+  // 3. A host that did not answer: ended by force, at once. `stopHost` checks pid, start time and command line first and
+  // releases (deletes `<id>.json`, so it ends itself within 30 s) one it cannot verify.
+  await Promise.all(unanswered.map(async (id) => {
+    const res = await stopHost(dataDir, id, { force: true, answerWaitMs: 1, exitWaitMs: 0 }).catch(() => null);
+    if (res && (res.kind === "ended" || res.kind === "released")) out.hostsForced += 1;
+  }));
+
+  // 4. What is still `running` was not settled by its stop in time: it is cancelled here and its queue goes to the tray.
+  const stillRunning = await runningRunRows().catch(() => [] as StaleRunningRun[]);
+  const tasksOfRows = new Set<string>();
+  for (const row of stillRunning) {
+    try {
+      const fresh = await runs.get(row.id);
+      if (!fresh || fresh.status !== "running") continue;
+      await runs.update(row.id, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
+      await saveStatusLineQuietly(row.id, row.task_id, "stopped by Stop all and quit");
+      tasksOfRows.add(row.task_id);
+      if (await updateColumn(row.task_id, row.id, "ready", undefined, { runId: row.id })) {
+        await emitGlobal({ kind: "run-status", taskId: row.task_id, runId: row.id, status: "cancelled", ts: Date.now() });
+      }
+      out.runsMarkedCancelled += 1;
+    } catch (err) {
+      console.warn(`[agetor] marking run ${row.id} cancelled on quit failed:`, err);
+    }
+  }
+  for (const taskId of tasksOfRows) {
+    await moveToTray(taskId, { hostMayRead: true }).catch((err: unknown) => console.warn(`[agetor] moving the queue of task ${taskId} to the tray failed:`, err));
+  }
+  return out;
+}
+
+/** What `GET /app/quit-info` answers besides the prompt's own list (§7.2): how many running runs are on a host, how many on an old session. */
+export async function quitRunCounts(): Promise<{ hostedRuns: number; legacyRuns: number }> {
+  const rows = await runningRunRows().catch(() => [] as StaleRunningRun[]);
+  const hosted = new Set((await runs.listRunningWithHost().catch(() => [])).map((r) => r.id));
+  let legacyRuns = 0;
+  for (const row of rows) {
+    if (hosted.has(row.id)) continue;
+    if (row.tmux_session !== null && legacy.busy(row.task_id)) legacyRuns += 1;
+  }
+  return { hostedRuns: hosted.size, legacyRuns };
+}
+
 /** Test seam: take the task's start claim (as a start in flight would); the returned function gives it back. */
 export function __holdStartClaimForTest(taskId: string): () => Promise<void> {
   startingTaskIds.add(taskId);
@@ -15912,6 +15984,37 @@ export function backgroundTasksOf(taskId: string): { tasks: Array<{ id: string; 
 /** Stop one subagent or command of a task an agent host serves (`POST /tasks/:id/background-tasks/:bgId/stop`). */
 export function stopBackgroundTask(taskId: string, backgroundTaskId: string): ReturnType<typeof stopSdkBackgroundTask> {
   return stopSdkBackgroundTask(taskId, backgroundTaskId);
+}
+
+/** The subagent kinds a Claude host reports in its `tasks` list and stops with `stop-task`; every other kind is not stoppable by its tab. */
+const HOST_STOPPABLE_SUBAGENT_KINDS: ReadonlySet<Subagent["parentKind"]> = new Set(["subagent", "bg_session", "workflow", "workflow_agent", "monitor"]);
+
+/**
+ * Stop one tab of a task (`POST /tasks/:id/subagents/:subId/stop`): the subagent's row is matched to the item the task's
+ * Claude host lists (the host reports a subagent under the id of its transcript, and when it does not, the one running item
+ * with the same description and type) and stopped through `stopBackgroundTask`, the same mechanism as
+ * `POST /tasks/:id/background-tasks/:bgId/stop`. The main turn goes on. Answers: 404 the task's subagent is not known (and
+ * the host lists no such item); 409 it is not running, the harness cannot stop one tab, or no host of this core serves the
+ * task; 503 the host is being reconnected; 502 the host did not take or confirm the command.
+ */
+export async function stopSubagent(taskId: string, subId: string): ReturnType<typeof stopSdkBackgroundTask> {
+  const row = (await subagents.listForTask(taskId)).find((s) => s.id === subId) ?? null;
+  const list = sdkBackgroundTasks(taskId);
+  const direct = list?.tasks.find((t) => t.taskId === subId) ?? null;
+  if (!row && !direct) return { ok: false, status: 404, error: "that subagent is not known for this task" };
+  if (row && !HOST_STOPPABLE_SUBAGENT_KINDS.has(row.parentKind)) return { ok: false, status: 409, error: "this harness cannot stop one item on its own" };
+  if (row && row.status !== "running") return { ok: false, status: 409, error: "that subagent is not running" };
+  if (!list) return { ok: false, status: 409, error: "no live agent host serves this task in this core" };
+  let target = direct;
+  if (!target && row) {
+    const same = list.tasks.filter((t) => t.ambient !== true && t.description === (row.description ?? "") && (t.subagentType ?? null) === (row.agentType ?? null));
+    if (same.length === 1) target = same[0]!;
+  }
+  if (!target) return { ok: false, status: 409, error: "that subagent is not running on the agent host" };
+  const res = await stopBackgroundTask(taskId, target.taskId);
+  // The item left the host's list between the two reads: it is not running any more, which is what the caller is told.
+  if (!res.ok && res.status === 404) return { ok: false, status: 409, error: "that subagent is not running" };
+  return res;
 }
 
 /** Whether an agent host serves this task: the one a session names, or the one its latest run was started on. */
@@ -16390,7 +16493,7 @@ async function bootSdkRun(
     registerActiveRun(row.id, row.task_id, task, attached.agent);
     if (!late) bootLimitHold.add(row.id);
     attachDoneHandler(row.id, row.task_id, attached.agent);
-    onChunk("status", attached.liveness.kind === "dead" ? "reading what the agent host logged while agetor was away" : attached.liveness.kind === "unknown" && late ? "the agent host is still starting — reconnecting" : "reconnected to the agent host after agetor restart");
+    onChunk("status", attached.liveness.kind === "dead" ? "reading what the agent host logged while agetor was away" : attached.liveness.kind === "unknown" && late ? `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}` : "reconnected to the agent host after agetor restart");
     return true;
   };
   if (hostId === null) {
@@ -16560,7 +16663,7 @@ async function bootOneshotRun(
     // Registered in `active` BEFORE the replay settles anything (attachDoneHandler begins it).
     registerActiveRun(row.id, row.task_id, task, agent);
     attachDoneHandler(row.id, row.task_id, agent);
-    onChunk("status", live === "dead" ? "reading what the agent host logged while agetor was away" : live === "unknown" && late ? "the agent host is still starting — reconnecting" : "reconnected to the agent host after agetor restart");
+    onChunk("status", live === "dead" ? "reading what the agent host logged while agetor was away" : live === "unknown" && late ? `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}` : "reconnected to the agent host after agetor restart");
     return true;
   };
   if (hostId === null) {
@@ -16640,7 +16743,7 @@ async function bootAcpRun(
     // Registered in `active` BEFORE the replay settles anything (attachDoneHandler begins it).
     registerActiveRun(row.id, row.task_id, task, agent as LaunchedAgent);
     attachDoneHandler(row.id, row.task_id, agent as LaunchedAgent);
-    onChunk("status", live === "dead" ? "reading what the agent host logged while agetor was away" : live === "unknown" && late ? "the agent host is still starting — reconnecting" : "reconnected to the agent host after agetor restart");
+    onChunk("status", live === "dead" ? "reading what the agent host logged while agetor was away" : live === "unknown" && late ? `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}` : "reconnected to the agent host after agetor restart");
     return true;
   };
   if (hostId === null) {
@@ -16671,7 +16774,7 @@ async function attachOrKeepTrying(o: {
 }): Promise<boolean> {
   const first = await o.attach(o.hostId, false);
   if (first !== "wait") return first;
-  o.onChunk("status", "the agent host is still starting — reconnecting");
+  o.onChunk("status", `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}`);
   void (async () => {
     let delay = 200;
     for (;;) {
@@ -16904,7 +17007,7 @@ async function followHostlessRun(o: {
       return;
     }
   })().catch((err: unknown) => console.warn(`[agetor] following the agent host of run ${row.id} failed:`, err));
-  onChunk("status", "the agent host is still starting — reconnecting");
+  onChunk("status", `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}`);
   return { kind: "done", handled: true };
 }
 

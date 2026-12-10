@@ -24,7 +24,6 @@ import { countTerminals, terminalCountsByTask } from "./terminals.ts";
 import { pidFilePath, dataDir } from "./db-path.ts";
 import { createRunningTasksSnapshot, quitRunningTasks } from "./running-tasks-snapshot.ts";
 import {
-  detachOneshotHostsOnQuit,
   freezeLaunches,
   startOpencodeServerDriver,
   stopOpencodeServersOnQuit,
@@ -44,7 +43,8 @@ import {
 import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
 import { disposeSdkSessions } from "./claude-sdk-driver.ts";
-import { endLegacyOnQuit } from "./legacy-tmux/index.ts";
+import { applyQuitTasks } from "./quit-tasks.ts";
+import { defaultUpdateBackgroundDeps, resumeBackgroundAfterUpdate } from "./update-background.ts";
 import { loadTmuxSource } from "./tmux-resolution.ts";
 import { createQuitLaunchGate, decideBeforeQuit } from "./quit-launch-gate.ts";
 import { adoptOpencodeServers } from "./opencode-server.ts";
@@ -60,7 +60,7 @@ import { closeTmuxControlClient, terminateTmuxControlClientSync } from "./tmux-c
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
 import { coreSpawn } from "./core-spawn.ts";
-import { USAGE_POLL_SWEEP_MS, FONT_SIZE_DEFAULT, FONT_SIZE_BASE_PX } from "../shared/types.ts";
+import { USAGE_POLL_SWEEP_MS, FONT_SIZE_DEFAULT, FONT_SIZE_BASE_PX, type QuitTasksChoice } from "../shared/types.ts";
 import { pollAllUsage } from "./usage/poller.ts";
 import { resolveThemePreference, resolveFontSizePreference, buildWindowHash } from "./window-url.ts";
 import {
@@ -68,6 +68,7 @@ import {
   broadcastAppEvent,
   consumeForceQuit,
   consumeQuitCompletely,
+  consumeQuitStopTasks,
   hasAppEventListeners,
   requestQuitCompletely,
 } from "./quit-guard.ts";
@@ -752,8 +753,8 @@ const quitLaunchGate = createQuitLaunchGate({
   launchesInFlight,
   waitForLaunchesToSettle,
   freezeLaunches: freezeLaunchesForQuit,
-  requeueQuit: ({ completely }) => {
-    armForceQuit({ completely });
+  requeueQuit: ({ completely, tasks }) => {
+    armForceQuit({ completely, tasks });
     Utils.quit();
   },
   timeoutMs: HANDOFF_LAUNCH_SETTLE_MS,
@@ -761,10 +762,17 @@ const quitLaunchGate = createQuitLaunchGate({
 });
 // The quit effects read the decision of the pass that starts the sequence, so
 // the handler records it before its first `allowQuit` call.
-let quitDecision = { completely: false, stopSupervisor: false, backgroundArmed: false, stopTasks: false };
+let quitDecision: { completely: boolean; stopSupervisor: boolean; backgroundArmed: boolean; tasks: QuitTasksChoice } = {
+  completely: false,
+  stopSupervisor: false,
+  backgroundArmed: false,
+  tasks: "keep",
+};
 const quitSequencer = createQuitSequencer({
-  run: () =>
-    runQuitSequence({
+  run: () => {
+    // The sequence acts on the decision of the pass that started it: a later pass (a second Cmd+Q) must not change it.
+    const decision = { ...quitDecision };
+    return runQuitSequence({
       // Every effect is synchronous today; the sequence awaits whatever one
       // returns, so an effect that becomes async (a db-async write) is awaited
       // here before the worker is closed.
@@ -776,7 +784,7 @@ const quitSequencer = createQuitSequencer({
         await Promise.race([launchesFreezing, Bun.sleep(3_000)]);
         // Sessions end and the relay link closes before the process goes (a quit hands the mailbox to whoever serves the port next).
         await Promise.race([remoteGateway?.stop() ?? Promise.resolve(), Bun.sleep(1_000)]).catch(() => undefined);
-        const { completely, stopSupervisor, backgroundArmed } = quitDecision;
+        const { completely, stopSupervisor, backgroundArmed } = decision;
         // Only when a supervisor is alive to read it (`stopSupervisor`): a request
         // written with none running would otherwise linger for the next supervisor
         // to start (the background turned on later, or the next login).
@@ -798,26 +806,18 @@ const quitSequencer = createQuitSequencer({
         } catch (err) {
           console.warn("[agetor] stopping idle OpenCode servers on quit failed:", err);
         }
-        // The agents of Cursor, Antigravity, fx and every other kind that runs on an agent host go on in their hosts: only
-        // this core's connections to them close (the choice to stop them with the quit is T62's).
-        try {
-          detachOneshotHostsOnQuit();
-        } catch (err) {
-          console.warn("[agetor] closing the connections to the agent hosts on quit failed:", err);
-        }
-        // What an earlier version left in terminal sessions goes on through a quit, whether it is a plain one or a hand-over
-        // to the background core (§7.5): the next core follows it again. It is ended (verified, never by name) only when the
-        // quit stops the tasks, a choice no quit offers yet (T62 passes it here).
-        await Promise.race([endLegacyOnQuit({ stopTasks: quitDecision.stopTasks }), Bun.sleep(3_000)]).catch((err: unknown) => {
-          console.warn("[agetor] ending the sessions of an earlier version on quit failed:", err);
-        });
+        // The agents. "keep": only the connections to the agent hosts close, every agent goes on in its host, and what an earlier
+        // version left in terminal sessions is kept for the next core to follow (§7.5). "stop" is "Stop all and quit": every
+        // task is stopped, `stop` goes to every host of this data folder (2 s), the old sessions are ended (verified).
+        await applyQuitTasks(decision.tasks);
         await Promise.race([
           closeTmuxControlClient({ killControlIfSole: completely || !backgroundArmed }),
           Bun.sleep(500),
         ]).catch(() => undefined);
         removeCoreCreds(dataDir);
       },
-    }),
+    });
+  },
   requeue: ({ completely }) => {
     armForceQuit({ completely });
     Utils.quit();
@@ -835,6 +835,7 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
   const decision = decideBeforeQuit({
     consumeForceQuit,
     consumeQuitCompletely,
+    consumeQuitStopTasks,
     gate: quitLaunchGate,
     hasSupervisor: supervisor !== null,
     // This hook cannot await. The database snapshot (`runningTasksSnapshot`)
@@ -873,8 +874,7 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
     completely: decision.completely,
     stopSupervisor: decision.stopSupervisor,
     backgroundArmed,
-    // No quit stops the tasks yet; T62's "Stop all and quit" sets it.
-    stopTasks: false,
+    tasks: decision.tasks,
   };
   event.response = { allow: quitSequencer.allowQuit(decision.completely) };
 });
@@ -917,6 +917,14 @@ process.on("exit", () => {
 // that the UI subscribes to via SSE to render the "update ready" banner.
 // Defers its first probe 5s past boot so it doesn't slow window open.
 startUpdaterLoop();
+
+// Windows: an update stopped the background supervisor so the installer would not wait for its `bun.exe` (P6). This new app
+// starts it again when the background option is still on. A no-op everywhere else and when no update stopped it.
+try {
+  if (resumeBackgroundAfterUpdate(defaultUpdateBackgroundDeps(dataDir))) console.log("[agetor] started the background supervisor again after the update");
+} catch (err) {
+  console.warn("[agetor] starting the background supervisor again after the update failed:", err);
+}
 
 /** Lifecycle wrapper around BrowserWindow construction. Handles:
  *   - idempotency (concurrent reopen events share one in-flight build),

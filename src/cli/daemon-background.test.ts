@@ -81,6 +81,8 @@ let preferences: typeof import("../bun/db.ts").preferences;
 let getBackgroundStatus: typeof import("../bun/background.ts").getBackgroundStatus;
 let CLI_TOKEN = "";
 const shutdownRequests: string[] = [];
+/** The `stopTasks` flag of each shutdown request, in the same order. */
+const shutdownStopTasks: boolean[] = [];
 
 if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   const db = await import("../bun/db.ts");
@@ -92,8 +94,9 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // `onShutdownRequest` is the seam the headless core uses; recording it keeps
   // `POST /daemon/shutdown` from calling process.exit inside the test runner.
   server = startApiServer({
-    onShutdownRequest: (mode) => {
+    onShutdownRequest: (mode, opts) => {
       shutdownRequests.push(mode);
+      shutdownStopTasks.push(opts?.stopTasks === true);
     },
   }) as unknown as { stop: () => void };
 });
@@ -261,6 +264,7 @@ async function waitFor(cond: () => boolean, ms = 5000): Promise<boolean> {
 
 if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   shutdownRequests.length = 0;
+  shutdownStopTasks.length = 0;
   clearDir(SERVER_DIR);
   clearDir(OFFLINE_DIR);
 });
@@ -417,6 +421,29 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("daemon stop on an ordinary daemon keeps the pl
   expect(res.stdout).not.toContain("next login");
   expect(await waitFor(() => shutdownRequests.length > 0)).toBe(true);
   expect(shutdownRequests).toEqual(["stop"]);
+  expect(shutdownStopTasks).toEqual([false]); // tasks keep running unless --stop-tasks says otherwise
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("daemon stop --stop-tasks asks the core to stop the tasks too, and says so", async () => {
+  await seedLive("notRegistered");
+  writeCreds(SERVER_DIR);
+  const res = await agetor(["daemon", "stop", "--stop-tasks"], SERVER_DIR);
+  expect(res.code).toBe(0);
+  expect(res.stdout).toContain("shutdown requested");
+  expect(res.stdout).toContain("the tasks were stopped too");
+  expect(await waitFor(() => shutdownRequests.length > 0)).toBe(true);
+  expect(shutdownRequests).toEqual(["stop"]);
+  expect(shutdownStopTasks).toEqual([true]);
+  const json = await agetor(["daemon", "stop", "--stop-tasks", "--json"], SERVER_DIR);
+  expect(JSON.parse(json.stdout)).toMatchObject({ stopped: true, stopTasks: true });
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("--stop-tasks belongs to `daemon stop` only; any other extra argument is still refused", async () => {
+  const onStart = await agetor(["daemon", "status", "--stop-tasks"], SERVER_DIR);
+  expect(onStart.code).not.toBe(0);
+  const extra = await agetor(["daemon", "stop", "--nonsense"], SERVER_DIR);
+  expect(extra.code).not.toBe(0);
+  expect(shutdownRequests).toEqual([]);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("daemon stop with no core but a waiting supervisor asks it to stand down", async () => {

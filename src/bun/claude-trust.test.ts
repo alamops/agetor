@@ -69,6 +69,17 @@ describe("decideTrust: the table of section 7.3", () => {
     ).toEqual({ kind: "ask", paths: ["/r/b"] });
   });
 
+  test("a repository removed from the task is no longer part of the decision: the card lists only the new ones that remain, and nothing is read from an auto-trust setting", () => {
+    const isTrusted = trustedSet("/r/a");
+    const before = ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }, { given: "/r/b", real: "/r/b" }, { given: "/r/c", real: "/r/c" }], isTrusted });
+    expect(before).toEqual({ kind: "ask", paths: ["/r/b", "/r/c"] });
+    // /r/b was removed from the task: its path is not asked again
+    const after = ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }, { given: "/r/c", real: "/r/c" }], isTrusted });
+    expect(after).toEqual({ kind: "ask", paths: ["/r/c"] });
+    // and when only trusted ones remain there is no card at all
+    expect(ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }], isTrusted }).kind).toBe("trusted");
+  });
+
   test("the lookup failed: ask about the path as given, even when that very string is stored", () => {
     const decision = ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: null }], isTrusted: trustedSet("/r/a") });
     expect(decision).toEqual({ kind: "ask", paths: ["/r/a"] });

@@ -572,12 +572,12 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("withTaskRepositoryRoots names only checkouts t
   }
 });
 
-// ── auto-trust: the dirs claude's add-dir dialog may be answered for ─────
+// ── the removed auto-trust setting: ignored, never read ─────────────────
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("withTaskRepositoryRoots hands the claude driver the auto-trust directories only while the preference is on", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("withTaskRepositoryRoots no longer reads the old auto-trust setting: the roots are the same whatever it holds, and no auto-trust list is built", async () => {
   const { withTaskRepositoryRoots } = await import("./orchestrator.ts");
   const { preferences } = await import("./db.ts");
-  const { CLAUDE_AUTO_TRUST_PREF } = await import("../shared/claude-auto-trust.ts");
+  const KEY = "claude_auto_trust_repositories"; // the removed setting's key (trust is asked per folder now, §7.3)
   const a = await makeRepo("frontend");
   const b = await makeRepo("backend");
   let id = "";
@@ -585,24 +585,18 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("withTaskRepositoryRoots hands the claude drive
     const task = await materialize(await createMulti("autotrust", [a, b]));
     id = task.id;
     const opts = { mode: null };
-    // Default on (no stored value): one entry per checkout, named after the repository.
-    const on = (await withTaskRepositoryRoots(id, opts))!;
-    expect(on.autoTrustDirectories?.map((d) => d.name)).toEqual(task.repositories!.map((r) => r.name));
-    for (const [i, d] of on.autoTrustDirectories!.entries()) {
-      expect(d.paths[0]).toBe(task.repositories![i]!.worktreePath!);
-      // The realpath spelling of the same checkout is accepted too (a symlinked data dir).
-      for (const p of d.paths) expect(p.endsWith(`/${task.repositories![i]!.name}`)).toBe(true);
+    const results: Array<Awaited<ReturnType<typeof withTaskRepositoryRoots>>> = [];
+    for (const stored of ["1", "0", "off", "garbage"]) {
+      preferences.set(KEY, stored);
+      results.push(await withTaskRepositoryRoots(id, opts));
     }
-    // The argv roots are unchanged by the preference.
-    expect(on.extraDirectories).toEqual(task.repositories!.map((r) => r.worktreePath!));
-    preferences.set(CLAUDE_AUTO_TRUST_PREF, "0");
-    const off = (await withTaskRepositoryRoots(id, opts))!;
-    expect(off.autoTrustDirectories).toBeUndefined();
-    expect(off.extraDirectories).toEqual(on.extraDirectories);
-    preferences.set(CLAUDE_AUTO_TRUST_PREF, "1");
-    expect((await withTaskRepositoryRoots(id, opts))!.autoTrustDirectories).toHaveLength(2);
+    for (const r of results) {
+      expect((r as { autoTrustDirectories?: unknown }).autoTrustDirectories).toBeUndefined();
+      expect(r!.extraDirectories).toEqual(task.repositories!.map((x) => x.worktreePath!));
+      expect(r).toEqual(results[0]!);
+    }
   } finally {
-    preferences.set(CLAUDE_AUTO_TRUST_PREF, "1"); // back to the default (on) for later tests
+    preferences.set(KEY, "1");
     cleanup(id ? await workspaceOf(id) : undefined, a, b);
   }
 });
