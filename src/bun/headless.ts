@@ -23,7 +23,7 @@ import { adoptOpencodeServers } from "./opencode-server.ts";
 import { startLagMonitor, stopLagMonitor } from "./event-loop-lag.ts";
 import { scheduleRetention, stopRetentionTimers } from "./retention.ts";
 import { requestPreviewTwinSweep } from "./preview-twins.ts";
-import { ensureDisclaimedServer } from "./tmux-resolution.ts";
+import { loadTmuxSource } from "./tmux-resolution.ts";
 import { closeTmuxControlClient } from "./tmux-control.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
@@ -31,7 +31,7 @@ import { startApiServer, attachedClientCount } from "./server.ts";
 import { rehydratePath } from "./login-path.ts";
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
 import { reapLiveFxProcs } from "./fx-acp.ts";
-import { endAllLegacy } from "./legacy-tmux/index.ts";
+import { endLegacyOnQuit } from "./legacy-tmux/index.ts";
 import {
   writeCoreCreds,
   removeCoreCreds,
@@ -162,7 +162,7 @@ async function handOffPort(reason: string, code: number): Promise<void> {
 let ownsCreds = false;
 /** The Companion gateway of this core (null until started, and with the Companion compiled out it is a no-op object). */
 let remoteGateway: RemoteGateway | null = null;
-function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): void {
+function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTasks?: boolean } = {}): void {
   if (shuttingDown) return;
   shuttingDown = true;
   daemonLog(`shutting down (${reason})`);
@@ -218,11 +218,13 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean } = {}): 
   // An agent host keeps running past the core: only the connections to it close.
   disposeSdkSessions();
   detachOneshotHostsOnQuit();
-  // A real stop ends what an earlier version left in terminal sessions (verified, never by name); a hand-over leaves it for
-  // the next core to follow. Bounded like the rest of this tail.
-  const endingLegacy = opts.realStop
-    ? endAllLegacy().catch((err: unknown) => daemonLog(`ending the sessions of an earlier version failed: ${String(err)}`))
-    : Promise.resolve();
+  // What an earlier version left in terminal sessions goes on through a daemon stop as through a hand-over (§7.5): the next
+  // core follows it again. It is ended (verified, never by name) only when the stop also stops the tasks, which only
+  // `agetor daemon stop --stop-tasks` will ask (T62). Bounded like the rest of this tail.
+  const endingLegacy = endLegacyOnQuit({ stopTasks: opts.stopTasks === true }).then(
+    () => undefined,
+    (err: unknown) => daemonLog(`ending the sessions of an earlier version failed: ${String(err)}`),
+  );
   const closingTmuxControl = closeTmuxControlClient({
     killControlIfSole: Boolean(opts.realStop),
   }).catch(() => undefined);
@@ -417,11 +419,8 @@ export async function runDaemon(): Promise<void> {
   // A restore that throws must not leave a bound server whose routes wait on a
   // ready signal that never comes.
   try {
-    // Must run before reconcileOrphans(): reconciliation issues `has-session`
-    // probes against agetor's tmux socket, and the first tmux command to
-    // touch a socket auto-starts its server — un-disclaimed, if this didn't
-    // run first — leaving every session that server ever hosts un-disclaimed
-    // too.
+    // Boot never starts or asks tmux (C6): the sessions an earlier version left are followed from the process table and
+    // their files (`legacy-tmux/`).
     //
     // The disclaim switch is decided first (docs/plans/master-token-agent-read.md
     // P4/P5, D6): headless has no dialog, so the switch is always on and a stored
@@ -432,7 +431,8 @@ export async function runDaemon(): Promise<void> {
       writePref: (v) => preferences.set(DISCLAIM_PREF_KEY, v),
       log: daemonLog,
     });
-    await ensureDisclaimedServer();
+    // The stored tmux binary choice is read (a preference read, no tmux command) so a later tmux command resolves the right one.
+    await loadTmuxSource().catch((err: unknown) => daemonLog(`tmux source load failed: ${String(err)}`));
     // Same ordering as index.ts's desktop boot path: wire the pipeline runner
     // to the global lifecycle stream before reconcileOrphans() so a step
     // task's boot-time orphan→ready transition reaches it too.

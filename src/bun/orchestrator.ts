@@ -286,6 +286,7 @@ import {
   stopOneshotHostOfTask,
   superviseOneshot,
   deliveredHook,
+  LaunchCancelledError,
   type OneshotHandle,
   type SupervisedOneshot,
 } from "./oneshot-turn.ts";
@@ -387,6 +388,7 @@ import { ARCHIVE_UNCOMMITTED_CHANGES_CODE, CONTINUATION_STATUS_TEXT, TMUX_MISSIN
 import {
   attachIdleSdkHost,
   attachSdkRun,
+  awaitDeadHostReplays,
   applySdkSettings,
   drainSdkTranscript,
   sdkBackgroundTasks,
@@ -402,6 +404,7 @@ import {
   openSdkRunOf,
   releaseSdkBegins,
   sdkHostIdOfTask,
+  messageReadInTranscript,
   sdkSendGate,
   sdkSessionOpen,
   setSdkDriverHooks,
@@ -924,7 +927,9 @@ setOpencodeSubagentSettleHook(maybeReleaseHeldTask);
 setParkedDiscoveryHandler(pullBackParkedTask);
 // A task on an agent host is held by the host's own task list: none of the watcher's quiet-period or ceiling clocks
 // (10, 30 or 60 minutes) may end a row for it (§7.8, P21).
-setSdkOwnedTaskPredicate((taskId) => sdkHoldOf(taskId) !== null);
+// The same holds for a task whose run an earlier build started in a terminal session and this core follows from its files
+// (§7.5): nothing there ends a row on a guess either, the follower ends the session when the rows have settled themselves.
+setSdkOwnedTaskPredicate((taskId) => sdkHoldOf(taskId) !== null || legacy.busy(taskId));
 
 // Continuation-run adoption: claude-tmux calls this when a genuinely-new
 // content line arrives on a task's session with no turn in flight — the case
@@ -1755,7 +1760,16 @@ export async function reconcileOrphans(): Promise<number> {
     // process is followed from its files and ended once it is done (`legacy-tmux/`); nothing here starts or asks tmux.
     const hostRow = hostRows.get(row.id);
     if (kind !== null && LEGACY_FOLLOWED_KINDS.has(kind) && hostRow === undefined && row.tmux_session !== null) {
-      const followed = task ? await followLegacyRunOf(row, task, kind, makeChunkHandler(row.id, row.task_id, kind, task.mode)) : null;
+      // A throw here (an unreadable log, a process table that cannot be read) orphans this run with the reason: it must
+      // not end the whole boot with the sdk begins still held.
+      let legacyFailed: string | null = null;
+      const followed = task
+        ? await followLegacyRunOf(row, task, kind, makeChunkHandler(row.id, row.task_id, kind, task.mode)).catch((err: unknown) => {
+            console.warn(`[agetor] following run ${row.id} of an earlier version failed:`, err);
+            legacyFailed = LEGACY_FOLLOW_FAILED_TEXT;
+            return null;
+          })
+        : null;
       if (followed && followed.kind === "follow") {
         // The reattach replay cannot re-emit an api-error status the earlier process already saved: seed the handle.
         const priorApiError = await runs.hasPriorApiErrorStatus(row.id, CLAUDE_API_ERROR_STATUS_PREFIX);
@@ -1769,7 +1783,13 @@ export async function reconcileOrphans(): Promise<number> {
         makeChunkHandler(row.id, row.task_id, kind, task!.mode)("status", "following a session an earlier version of Agetor started — it is ended when it is done");
         continue;
       }
-      orphaned.push({ id: row.id, task_id: row.task_id, prevColumn, kind, ...(followed ? { statusText: LEGACY_ORPHAN_TEXT[followed.reason] } : {}) });
+      orphaned.push({
+        id: row.id,
+        task_id: row.task_id,
+        prevColumn,
+        kind,
+        ...(followed ? { statusText: LEGACY_ORPHAN_TEXT[followed.reason] } : legacyFailed ? { statusText: legacyFailed } : {}),
+      });
       continue;
     }
     // OpenCode 2.x on the agetor-owned server (plan D9, breadcrumb `server=agetor`): reattached over HTTP, or orphaned.
@@ -1860,6 +1880,9 @@ export async function reconcileOrphans(): Promise<number> {
   } finally {
     releaseSdkBegins(); // the replays start now, every run registered
   }
+  // The log of a host that is dead ends: its replay is awaited, and so is the settle of every run it ended, before the
+  // routes open (§3.3). Nothing waits on a host that is alive or not verified; no clock ends work here.
+  await settleDeadHostReplays();
   // Every row of an earlier build has been handed over: the idle sessions of that build no run follows are ended, then
   // its tmux server when only the control client is left in it (§7.5). Never starts tmux; never throws.
   await legacy.sweep().catch((err: unknown) => console.warn("[agetor] sweeping the sessions of an earlier version failed:", err));
@@ -2224,6 +2247,13 @@ interface SpawnAgentOrFailOptions {
   suppressFailureStatus?: boolean;
 }
 
+/** Whether a launch that waits for an earlier host of the task to leave is taken away: the user's Stop (recorded for the run), a delete, an archive, or a run that is no longer the task's. */
+async function launchWaitCancelled(taskId: string, runId: string): Promise<boolean> {
+  if (pendingCancelRunIds.has(runId) || deletingTaskIds.has(taskId)) return true;
+  const task = await tasks.get(taskId);
+  return !task || task.archivedAt != null || task.runId !== runId;
+}
+
 async function spawnAgentOrFail(
   args: SpawnAgentArgs,
   opts: SpawnAgentOrFailOptions = {},
@@ -2242,6 +2272,9 @@ async function spawnAgentOrFail(
           opts: { ...baseOpts, harnessFailover: await harnessFailoverEnabledFor(await tasks.get(args.taskId)) },
         }
       : { ...args, opts: baseOpts };
+    // A launch the registry refuses while an earlier host of the task has not left waits for it, with no end of its own
+    // (§7.8); a Stop, a delete, an archive or a run that is no longer the task's ends the wait.
+    spawnArgs.launchCancelled ??= () => launchWaitCancelled(args.taskId, args.runId);
     // Claude on an agent host never starts in a folder the user has not trusted (§7.3): the grant is the proof.
     if (args.harness.kind === "claude-code" && process.env.AGETOR_CLAUDE_DRIVER !== "fake") {
       spawnArgs.trustGrant = await claudeTrustGrantFor(args.taskId, args.runId);
@@ -2249,10 +2282,15 @@ async function spawnAgentOrFail(
     return { agent: await spawnAgent(spawnArgs) };
   } catch (err) {
     const { runId, taskId, onChunk } = args;
-    if (err instanceof ClaudeTrustWithdrawnError) {
-      // Stop, delete, archive or a harness switch took the run away while the trust card was open: nothing started.
+    if (err instanceof ClaudeTrustWithdrawnError || err instanceof LaunchCancelledError) {
+      // Stop, delete, archive or a harness switch took the run away while the trust card was open, or while its launch
+      // waited for an earlier host of the task to leave: nothing started.
       pendingCancelRunIds.delete(runId);
       onChunk("status", err.message);
+      // A one-shot run on an agent host that never started: its message was not read, so it does not stay `sending`.
+      if (args.messageId !== undefined && PER_TURN_HOST_KINDS.has(args.harness.kind)) {
+        await settleUnlaunchedOneshotMessage(taskId, args.messageId).catch(() => undefined);
+      }
       const wasCurrent = (await tasks.get(taskId))?.runId === runId;
       await runs.update(runId, { status: "cancelled", endedAt: Date.now(), exitCode: 130 });
       // Only a card this run still owns goes back to Ready: a run started meanwhile (the user moved on while the card was
@@ -3427,9 +3465,17 @@ async function startTaskInner(
       // registration below: a Stop recorded during the read is seen here.
       const cancelledWhilePending = pendingCancelRunIds.delete(runId);
       if (!fresh || fresh.archivedAt != null || fresh.runId !== runId || cancelledWhilePending) {
+        // The agent was launched on a host: it is ended and confirmed (a kill of the handle is not), whatever its kind, and
+        // the message it was launched with was never read by a run that registers: it does not stay `sending` (P19).
+        agent.done.catch(() => {});
         agent.kill();
-        if (harness.kind === "claude-code") await dropSession(taskId);
+        // (A host of a task a newer run took over is that run's: only this run's own handle is ended then.)
+        if (harness.kind === "claude-code" || !fresh || fresh.runId === runId) await dropHostOfSwap(harness.kind, taskId);
+        if (launchMessageId !== null && PER_TURN_HOST_KINDS.has(harness.kind)) {
+          await settleUnlaunchedOneshotMessage(taskId, launchMessageId).catch(() => undefined);
+        }
         await runs.update(runId, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
+        if (fresh && fresh.runId === runId) await moveToTray(taskId, { hostMayRead: false }).catch(() => undefined);
         if (cancelledWhilePending && fresh && fresh.runId === runId) {
           // A user Stop, not a delete/replace: settle the task like the done
           // handler would for a cancelled run (`ready`, this run stays its
@@ -6076,8 +6122,7 @@ function harnessSessionColumnFor(kind: AgentKind): SessionIdColumn | null {
 async function dropSessionAfterAccountMove(taskId: string, fromHarnessId: string): Promise<void> {
   const kind = (await resolveHarness(fromHarnessId))?.kind;
   try {
-    if (kind === "claude-code") await dropSession(taskId);
-    else if (kind === "codex") await dropOneshotHost(taskId);
+    await dropHostOfSwap(kind, taskId);
   } catch (err) {
     console.warn(`[agetor] dropping the previous account's session for ${taskId} failed:`, err);
   }
@@ -6287,8 +6332,7 @@ async function settleHarnessLimitInClaim(
     console.warn(`[agetor] cancelling cards for ${taskId} failed:`, err);
   }
   try {
-    if (fromKind === "claude-code") await dropSession(taskId);
-    else if (fromKind === "codex") await dropOneshotHost(taskId);
+    await dropHostOfSwap(fromKind, taskId);
   } catch (err) {
     console.warn(`[agetor] dropping the limited session for ${taskId} failed:`, err);
   }
@@ -6688,6 +6732,18 @@ async function blockStackTask(
   await updateColumn(taskId, runId, "blocked", reason);
 }
 
+/**
+ * The swap's own prompt (hidden, never typed by the user) of a successor that never launched: it was not read, so it does not
+ * stay `sending` and is not left in the tray either.
+ */
+async function dropSwapMessage(messageId: string | null): Promise<void> {
+  if (messageId === null) return;
+  const row = await queuedInputs.get(messageId).catch(() => null);
+  if (!row || row.state === "delivered") return;
+  await requeue(messageId).catch(() => undefined);
+  await removeQueued(messageId).catch(() => undefined);
+}
+
 /** What happened to the successor run a swap tried to start. */
 export type SwapSpawnOutcome = "started" | "stopped" | "failed";
 
@@ -6775,9 +6831,12 @@ async function spawnSwapContinuation(args: {
   harnessSwapPromptHook?.(taskId, prompt);
   const newRunId = randomUUID();
   const now = Date.now();
-  // One transaction (op `orchestrator.insertRunAndPoint`): the successor run
-  // row, the task pointed at it in `running`, and the column it had before.
-  const prevColumn = (await op("orchestrator.insertRunAndPoint", [{
+  // A successor on an agent host names no terminal session (boot row 9 would take it for a run an earlier build left) and
+  // starts through a saved message (P20): the swap's prompt is saved before the launch, and the run row and the message's
+  // move to `sending` are one write, so a crash leaves a run that boot row 6 can start again with the same message.
+  const opencodeOnServer = kind === "opencode" && opencodeTransportOfTurn(await cachedCliVersion(harness).catch(() => null)) === "server";
+  const hostBacked = runsOnOneshotHost(kind, opencodeOnServer ? "server" : undefined);
+  const successor: Run = {
     id: newRunId,
     taskId,
     agent: to,
@@ -6785,7 +6844,7 @@ async function spawnSwapContinuation(args: {
     startedAt: now,
     endedAt: null,
     exitCode: null,
-    tmuxSession: PER_TURN_HOST_KINDS.has(kind) ? null : sessionNameFor(taskId),
+    tmuxSession: hostBacked || opencodeOnServer ? null : sessionNameFor(taskId),
     // Keeps its pre-stamp (docs/plans/claude-enter-to-confirm-prompts.md T7/P-3):
     // `resumeSessionId` is the destination account's TRANSFERRED session, whose
     // file was copied before this insert, so it names a real session; boot
@@ -6800,7 +6859,19 @@ async function spawnSwapContinuation(args: {
     fxSessionId: null,
     antigravitySessionId: null,
     origin: "harness-swap",
-  }])) ?? "running";
+  };
+  let swapMessageId: string | null = null;
+  let prevColumn: ColumnId;
+  if (hostBacked) {
+    prevColumn = (await tasks.get(taskId))?.column ?? args.task.column;
+    const startedRun = await startOneshotTurnRun(args.task, harness, prompt, prompt, successor, true, { hidden: true });
+    if (startedRun === null) return "stopped"; // the task is gone
+    swapMessageId = startedRun.messageId;
+  } else {
+    // One transaction (op `orchestrator.insertRunAndPoint`): the successor run row, the task pointed at it in `running`,
+    // and the column it had before.
+    prevColumn = (await op("orchestrator.insertRunAndPoint", [successor])) ?? "running";
+  }
   // Stamp the retry marker with the run it belongs to so boot can tell a
   // settled-for-a-non-limit-reason retry (stop retrying) from a crash
   // mid-spawn (re-arm). A user swap has no `allExhausted` marker.
@@ -6842,8 +6913,8 @@ async function spawnSwapContinuation(args: {
   const settleSuccessorCancelled = async (statusLine: string): Promise<void> => {
     agentHandle?.done.catch(() => {});
     agentHandle?.kill();
-    if (kind === "claude-code") await dropSession(taskId);
-    else if (kind === "codex") await dropOneshotHost(taskId);
+    await dropHostOfSwap(kind, taskId);
+    await dropSwapMessage(swapMessageId);
     await runs.update(newRunId, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
     await saveStatusLineQuietly(newRunId, taskId, statusLine);
     // The successor never ran: the retry's follow-ups and everything queued or
@@ -6935,6 +7006,7 @@ async function spawnSwapContinuation(args: {
         maxMode: args.task.maxMode,
         resumeSessionId,
       },
+      ...(swapMessageId ? { messageId: swapMessageId } : {}),
     },
     // The swap owns the successor's visible failure settlement below: its own
     // reason-tagged `run-status` is the only terminal event a consumer may see
@@ -6943,6 +7015,7 @@ async function spawnSwapContinuation(args: {
   );
   agentHandle = agent;
   if (!agent) {
+    await dropSwapMessage(swapMessageId);
     pendingCancelRunIds.delete(newRunId);
     // A Stop that landed during the failed spawn still belongs to THIS swap;
     // leaving it in the set would cancel the next, unrelated swap. A firing
@@ -6981,8 +7054,8 @@ async function spawnSwapContinuation(args: {
     pendingCancelRunIds.delete(newRunId);
     swapCancelRequested.delete(taskId);
     agent.kill();
-    if (kind === "claude-code") await dropSession(taskId);
-    else if (kind === "codex") await dropOneshotHost(taskId);
+    await dropHostOfSwap(kind, taskId);
+    await dropSwapMessage(swapMessageId);
     await runs.update(newRunId, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
     // A replacement run that is live owns the queues; otherwise nothing will
     // drain what was queued or held for this successor.
@@ -7025,7 +7098,7 @@ function attachDoneHandler(
   beginSdkAgent(agent);
   // The settle chain is per run (one `done` per agent) and ordered; its own
   // failures are logged at the end of the chain, never left unhandled.
-  void agent.done
+  const settleChain = agent.done
     // Async: `drainCodexQueue`/`drainCursorQueue`/`drainGeminiQueue`/
     // `drainFxQueue` below now await their own spawn (wave 1's async
     // `spawnAgentOrFail`). This callback is never itself awaited by anything
@@ -7343,7 +7416,21 @@ function attachDoneHandler(
       followUpDrainPendingRuns.delete(runId);
       return endTurnSettle(runId, taskId);
     });
+  // Boot waits for the settle of a run its replay of a dead host's log ended (`settleDeadHostReplays`).
+  doneChains.set(runId, settleChain);
+  void settleChain.then(
+    () => {
+      if (doneChains.get(runId) === settleChain) doneChains.delete(runId);
+    },
+    (err: unknown) => {
+      if (doneChains.get(runId) === settleChain) doneChains.delete(runId);
+      console.error(`[agetor] the end of run ${runId} of task ${taskId} failed:`, err);
+    },
+  );
 }
+
+/** Per run: the whole settle chain `attachDoneHandler` started, until it is over. */
+const doneChains = new Map<string, Promise<unknown>>();
 
 /**
  * Runs whose done handler has taken them out of `active` but has not drained
@@ -9463,6 +9550,28 @@ function frozenSendResult(onlyIfIdle: boolean): SendInputResult {
 /** A send's answer when the task was archived while it was still awaiting. */
 const SEND_ARCHIVED_REASON = "task was archived before the message could be sent";
 
+/** Test seam: runs after the awaits of a send that starts a run, right before the check below (see `sdkSendWindowRefusal`). */
+let sdkSendWindowHook: ((taskId: string) => void | Promise<void>) | null = null;
+export function __setSdkSendWindowHookForTest(hook: ((taskId: string) => void | Promise<void>) | null): ((taskId: string) => void | Promise<void>) | null {
+  const prev = sdkSendWindowHook;
+  sdkSendWindowHook = hook;
+  return prev;
+}
+
+/**
+ * A send that starts a run has awaited several reads by the time it writes the run: a freeze (this process is about to exit),
+ * a delete or an archive that landed in those awaits must get no new run. Read the task last and decide in the same
+ * synchronous step; the write follows at once. Null: the run may start.
+ */
+async function sdkSendWindowRefusal(taskId: string): Promise<string | null> {
+  await sdkSendWindowHook?.(taskId);
+  const task = await tasks.get(taskId);
+  if (launchesFrozenFlag) return LAUNCHES_FROZEN_REASON;
+  if (deletingTaskIds.has(taskId) || !task) return "the task no longer exists";
+  if (task.archivedAt != null) return SEND_ARCHIVED_REASON;
+  return null;
+}
+
 /** What a per-kind `send*Turn` helper returns for an idle-only send it
  *  refused (see {@link SendInputResult}'s `busy`). */
 interface IdleOnlyBusy {
@@ -10121,7 +10230,7 @@ async function settleUnlaunchedOneshotMessage(taskId: string, messageId: string)
   const row = await queuedInputs.get(messageId).catch(() => null);
   if (!row || row.state === "delivered") return;
   await requeue(messageId).catch(() => undefined);
-  if (row.source === "launch") await removeQueued(messageId).catch(() => undefined);
+  if (row.source === "launch" || row.hidden) await removeQueued(messageId).catch(() => undefined);
   else await queuedInputs.moveToBacklog(taskId, [messageId]).catch(() => undefined);
 }
 
@@ -13376,7 +13485,7 @@ async function spawnResumedSession(
   taskId: string,
   line: string,
   messageId?: string,
-): Promise<{ runId: string; pending?: true }> {
+): Promise<{ runId: string; pending?: true; refused?: string }> {
   try {
     return await spawnResumedSessionInner(task, taskId, line, messageId);
   } catch (err) {
@@ -13399,7 +13508,7 @@ async function spawnResumedSessionInner(
   taskId: string,
   line: string,
   messageId?: string,
-): Promise<{ runId: string; pending?: true }> {
+): Promise<{ runId: string; pending?: true; refused?: string }> {
   const priorSessionId = await lastSessionIdForTask(task, "claude_session_id");
   const cwd = task.worktreePath ?? task.workdir;
 
@@ -13426,6 +13535,12 @@ async function spawnResumedSessionInner(
     antigravitySessionId: null,
   };
   if (messageId) {
+    // A freeze, delete or archive that landed during the awaits above gets no new run; the claim is given back.
+    const refusal = await sdkSendWindowRefusal(taskId);
+    if (refusal !== null) {
+      await releaseStartingClaim(taskId);
+      return { runId: task.runId ?? "", refused: refusal };
+    }
     // An agent host: the run row and the message's move to `sending` are one write (P20).
     const started = await startRunForMessage(messageId, { taskId, taskPatch: { column: "running", runId: newRunId }, run: resumedRun });
     if (!started.started) {
@@ -15835,6 +15950,8 @@ function setLegacyForTest(over: Partial<typeof legacy>): () => void {
 }
 export const __testing = {
   setLegacyForTest,
+  dropHostOfSwap,
+  maybeReleaseHeldTask,
   spawnFxRun,
   pendingFxAutoResume,
   noteFxRunSettled,
@@ -15860,6 +15977,15 @@ export const __testing = {
  * and the processes of an earlier build a follower still holds for it (verified, never by name). Safe with neither.
  * `skipIfAttached` leaves a task that still has a session on a host alone.
  */
+/**
+ * End the agent host a limited or superseded run of a swap was on, whatever its kind: a Claude host, or the one-shot or ACP
+ * host of a per-turn kind. A kind that is not on a host has nothing to end here.
+ */
+async function dropHostOfSwap(kind: AgentKind | null | undefined, taskId: string): Promise<void> {
+  if (kind === "claude-code") await dropSession(taskId);
+  else if (kind && PER_TURN_HOST_KINDS.has(kind)) await dropOneshotHost(taskId);
+}
+
 async function dropSession(taskId: string, opts?: { skipIfAttached?: boolean; withTask?: boolean }): Promise<boolean> {
   if (opts?.skipIfAttached && hasSdkSession(taskId)) return false;
   await stopSdkTask(taskId, { withTask: opts?.withTask === true });
@@ -15925,11 +16051,6 @@ export function releaseBootLimitSettlements(): void {
     if (held.has(deferred.runId)) runDeferredLimitSettlement(taskId);
   }
 }
-
-/** Hooks a later task wires: the folder-trust card for a run whose host waits for the user's answer (§3.3 row 2). */
-export const sdkBootHooks: { onAwaitingTrust: (info: { taskId: string; runId: string; hostId: string }) => void } = {
-  onAwaitingTrust: () => {},
-};
 
 /** Per task: the pending release of a held card after its last background task ended (see `holdChanged`). */
 const releaseGraceTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -16273,7 +16394,8 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
   }
 
   // The host ended: a new host resumes the conversation. `spawnResumedSession` releases the claim.
-  const { runId, pending } = await spawnResumedSession(task, taskId, line, head.id);
+  const { runId, pending, refused } = await spawnResumedSession(task, taskId, line, head.id);
+  if (refused !== undefined) return { runId, delivered: false, withheld: false, reason: refused };
   return { runId, delivered: true, ...(pending ? { pending: true as const } : {}) };
 }
 
@@ -16284,6 +16406,8 @@ async function startRunOnLiveSdkHost(task: Task, row: { id: string; expanded: st
   const newRunId = randomUUID();
   const now = Date.now();
   const inherited = await lastSessionIdForTask(task, "claude_session_id");
+  const refusal = await sdkSendWindowRefusal(taskId);
+  if (refusal !== null) return { runId: task.runId ?? "", delivered: false, withheld: false, reason: refusal };
   const started = await startRunForMessage(row.id, {
     taskId,
     taskPatch: { column: "running", runId: newRunId },
@@ -16296,6 +16420,9 @@ async function startRunOnLiveSdkHost(task: Task, row: { id: string; expanded: st
       endedAt: null,
       exitCode: null,
       tmuxSession: null,
+      // The live host's id is part of the same write: a core that ends right after this row was written boots a run that
+      // names its host (§3.3 row 4), not one nothing can match to the host that serves the task.
+      hostId: sdkHostIdOfTask(taskId),
       claudeSessionId: inherited,
       codexSessionId: null,
       cursorSessionId: null,
@@ -16339,16 +16466,29 @@ async function startRunOnLiveSdkHost(task: Task, row: { id: string; expanded: st
   return { runId: newRunId, delivered: true };
 }
 
+/** The writes of runs a boot replay orphaned (row 8): boot waits for them with the settles of the replays (`settleDeadHostReplays`). */
+const bootOrphanWrites = new Set<Promise<void>>();
+
+/** Wait for the replays of dead hosts, the settle chain of each run they ended, and the orphan writes of the rows they gave up. */
+async function settleDeadHostReplays(): Promise<void> {
+  const ended = await awaitDeadHostReplays();
+  await Promise.all(ended.map(async (id) => await doneChains.get(id)?.catch(() => undefined)));
+  // A run orphaned by a replay is orphaned from inside the chain of a record: its write is in the set by now.
+  while (bootOrphanWrites.size > 0) await Promise.all([...bootOrphanWrites]);
+}
+
 /** §3.3 row 8: the host is dead and its log has no end for the run: orphaned, the card to Ready. */
 function orphanSdkRun(row: { id: string; task_id: string }, prevColumn: ColumnId | null, kind: AgentKind | null = "claude-code"): void {
   active.delete(row.id);
-  void (async () => {
+  const write = (async () => {
     const now = Date.now();
     await op("orchestrator.orphanRuns", [[{ id: row.id, task_id: row.task_id, copilot: kind === "copilot" }], now, "orphaned — the agent host stopped while Agetor was closed"]);
     await emitGlobal({ kind: "run-status", taskId: row.task_id, runId: row.id, status: "orphaned", ts: now });
     if (prevColumn === "running") await emitGlobal({ kind: "column", taskId: row.task_id, runId: null, column: "ready", prev: prevColumn, ts: now });
     await moveToTray(row.task_id, { hostMayRead: false });
   })().catch((err: unknown) => console.warn(`[agetor] orphaning run ${row.id} failed:`, err));
+  bootOrphanWrites.add(write);
+  void write.finally(() => bootOrphanWrites.delete(write));
 }
 
 /** What the follower of an OpenCode run an earlier build started needs: the CLI line and the subagent hooks its turn had. */
@@ -16418,6 +16558,9 @@ const LEGACY_ORPHAN_TEXT: Record<Extract<LegacyFollow, { kind: "orphan" }>["reas
   "retired-driver": "orphaned — agetor restarted while this run was active",
 };
 
+/** The status line of a run of an earlier build whose follower threw (S6): the run is orphaned, the boot goes on. */
+const LEGACY_FOLLOW_FAILED_TEXT = "orphaned — Agetor could not follow the session an earlier version started";
+
 /** Hand one run of an earlier, tmux-based build to the follower (§3.3 row 9, §7.5). */
 async function followLegacyRunOf(row: StaleRunRow, task: Task, kind: AgentKind, onChunk: ReturnType<typeof makeChunkHandler>): Promise<LegacyFollow> {
   const harness = await resolveHarness(task.agent);
@@ -16484,20 +16627,25 @@ async function bootSdkRun(
     // A run that waited for the user's answer to the folder-trust card never launched anything: asking again is not a
     // second attempt at the message (`awaitingTrust`), so it is not counted and not refused for it.
     if (!first || (!awaitingTrust && first.attempts >= 2)) return false;
-    if (awaitingTrust) {
-      // The relaunch waits for the user's answer to the card, and boot must not: every route (the card's own answer
-      // included) waits for the boot gate. The run is followed in the background; a failure to start it orphans it.
-      void relaunchSdkRun(task, row.id, first.id, first.expanded, { claimed: false, awaitingTrust: true })
-        .then((started) => {
-          if (!started) orphan(row);
-        })
-        .catch((err: unknown) => {
-          console.warn(`[agetor] asking again for trust in run ${row.id} failed:`, err);
-          orphan(row);
-        });
-      return true;
+    // A message Claude's transcript shows it read is not sent again, whatever the registry says about the host that took it:
+    // the run's end is not in any log (§3.3 row 8), so it is orphaned and the message is delivered, never run twice.
+    if (!awaitingTrust && await messageReadInTranscript({ cwd: task.worktreePath ?? task.workdir, sessionId: row.claude_session_id ?? "", readConfigDir: claudeConfigDirFor(harness), messageId: first.id })) {
+      await markDelivered(first.id, row.id).catch(() => undefined);
+      return false;
     }
-    return relaunchSdkRun(task, row.id, first.id, first.expanded, { claimed: false });
+    // The relaunch is never awaited here: it can ask the folder-trust card (a folder with no recorded trust, a trust lookup
+    // that failed, a new repository) and wait for the user's answer without a timer, and boot must not: every route (the
+    // card's own answer included) waits for the boot gate, which opens after this pass. The run is followed in the
+    // background and is `running` meanwhile; a failure to start it orphans it, and the card is answerable once the routes open.
+    void relaunchSdkRun(task, row.id, first.id, first.expanded, { claimed: false, awaitingTrust })
+      .then((started) => {
+        if (!started) orphan(row);
+      })
+      .catch((err: unknown) => {
+        console.warn(`[agetor] starting run ${row.id} again after the restart failed:`, err);
+        orphan(row);
+      });
+    return true;
   };
   const cwd = task.worktreePath ?? task.workdir;
   const onChunk = makeChunkHandler(row.id, row.task_id, "claude-code", task.mode);
@@ -16520,7 +16668,6 @@ async function bootSdkRun(
       await cleanupHostFiles(dataDir, id, { allRunsSettled: true }).catch(() => undefined);
       return await restart();
     }
-    if (awaitingTrust) sdkBootHooks.onAwaitingTrust({ taskId: row.task_id, runId: row.id, hostId: id });
     // Registered in `active` BEFORE the replay starts (attachDoneHandler begins it), so a settle finds its run.
     registerActiveRun(row.id, row.task_id, task, attached.agent);
     if (!late) bootLimitHold.add(row.id);
@@ -16529,7 +16676,7 @@ async function bootSdkRun(
     return true;
   };
   if (hostId === null) {
-    const found = await followHostlessRun({ row, task, modes: ["claude-sdk"], first, awaitingTrust, onChunk, attach, restart, orphan });
+    const found = await followHostlessRun({ row, task, modes: ["claude-sdk"], sharedHost: true, first, awaitingTrust, onChunk, attach, restart, orphan });
     if (found.kind === "done") return found.handled;
     hostId = found.hostId;
   }
@@ -16664,16 +16811,18 @@ async function bootOneshotRun(
     attachDoneHandler(row.id, row.task_id, agent);
     return true;
   };
-  const attach = async (id: string, late: boolean): Promise<boolean> => {
+  const attach = async (id: string, late: boolean): Promise<boolean | "wait"> => {
     const facts = await readOneshotHostFacts(id);
     const live = (await hostLiveness(dataDir, id)).kind;
     if (!facts.starting && !facts.ended && live === "dead") {
       await endHostLeftovers(dataDir, id).catch(() => undefined);
       await cleanupHostFiles(dataDir, id, { allRunsSettled: true }).catch(() => undefined);
-      return await restart();
+      return await restartAtBoot(task, row, restart, orphan);
     }
     const handle = await reattachOneshotKind(row, task, harness, id, onChunk, deliveredHook(first?.id ?? null, row.id));
-    if (!handle) return await restart();
+    // No driver handle: a host that is alive or not verified either way is followed again, never started over or stopped
+    // (§3.2); only a host verified dead is started again (row 6, once).
+    if (!handle) return live === "dead" ? await restartAtBoot(task, row, restart, orphan) : "wait";
     const agent = superviseOneshot({
       kind,
       dataDir,
@@ -16701,7 +16850,7 @@ async function bootOneshotRun(
     if (found.kind === "done") return found.handled;
     hostId = found.hostId;
   }
-  return await attach(hostId, false);
+  return await attachOrKeepTrying({ row, task, hostId, attach, onChunk, orphan });
 }
 
 /**
@@ -16735,18 +16884,25 @@ async function bootAcpRun(
     attachDoneHandler(row.id, row.task_id, agent as LaunchedAgent);
     return true;
   };
-  const attach = async (id: string, late: boolean): Promise<boolean> => {
+  const attach = async (id: string, late: boolean): Promise<boolean | "wait"> => {
     const live = (await hostLiveness(dataDir, id)).kind;
     if (live === "dead" && first) {
       const facts = await readAcpLogFacts(dataDir, id);
       if (!facts.ended && !facts.sent.has(first.id)) {
         await endHostLeftovers(dataDir, id).catch(() => undefined);
         await cleanupHostFiles(dataDir, id, { allRunsSettled: true }).catch(() => undefined);
-        return await restart();
+        return await restartAtBoot(task, row, restart, orphan);
       }
     }
     const handle = await reattachAcpKind(row, harness, id, onChunk);
-    if (!handle) return await restart();
+    if (!handle) {
+      // The host's state or first prompt could not be read: a host that is alive, still starting (only a `.launch`, or a
+      // state with no prompt logged yet) or not verified either way is followed again with a growing pause, never started
+      // over (a second agent on the conversation) and never stopped (§3.2, §3.3 row 5). A host verified dead that sent the
+      // message has nothing left to replay with this driver (row 8): the run is orphaned. The unreadable-options case
+      // (`bad-driver`) waits too: a log-only follow of it needs the driver files (reported as a remainder).
+      return live === "dead" ? false : "wait";
+    }
     if (kind === "cursor") markCursorRunHostServed(row.id);
     const agent = superviseAcp({
       kind,
@@ -16773,7 +16929,66 @@ async function bootAcpRun(
     if (found.kind === "done") return found.handled;
     hostId = found.hostId;
   }
-  return await attach(hostId, false);
+  return await attachOrKeepTrying({ row, task, hostId, attach, onChunk, orphan });
+}
+
+/** What an attach of a run's host answers: attached or not (`false`: orphan the run), or `"wait"`: ask again later. */
+type HostAttachResult = boolean | "wait";
+
+/**
+ * The first attach of a run's host at boot. A host that is alive or not verified either way but cannot be followed yet
+ * (its state file is not written, the first prompt is not in its log) answers `"wait"`: the run stays `running` and is
+ * followed in the background, with the pause `followHostlessRun` uses, until the host can be followed (attached) or is
+ * verified dead (started again once, or orphaned). Nothing is started beside it and nothing is stopped on a guess, and
+ * boot does not wait for it.
+ */
+async function attachOrKeepTrying(o: {
+  row: StaleRunRow;
+  task: Task;
+  hostId: string;
+  attach: (hostId: string, late: boolean) => Promise<HostAttachResult>;
+  onChunk: ReturnType<typeof makeChunkHandler>;
+  orphan: (row: StaleRunRow) => void;
+}): Promise<boolean> {
+  const first = await o.attach(o.hostId, false);
+  if (first !== "wait") return first;
+  o.onChunk("status", "the agent host is still starting — reconnecting");
+  void (async () => {
+    let delay = 200;
+    for (;;) {
+      await new Promise((r) => setTimeout(r, delay));
+      delay = Math.min(delay * 2, 2000);
+      const current = await runs.get(o.row.id).catch(() => null);
+      if (!current || current.status !== "running" || (await tasks.get(o.row.task_id).catch(() => null)) == null) return;
+      const result = await o.attach(o.hostId, true);
+      if (result === "wait") continue;
+      if (!result) o.orphan(o.row);
+      return;
+    }
+  })().catch((err: unknown) => console.warn(`[agetor] following the agent host of run ${o.row.id} failed:`, err));
+  return true;
+}
+
+/**
+ * Row 6 at boot for a host verified dead: the run starts again through a new host, once. When another host of the task is
+ * still alive or not verified dead (the launcher would refuse and wait), the start is deferred to a background wait so that
+ * boot, which holds the route gate, is not held with it; the run is followed meanwhile and orphaned if it may not start.
+ */
+async function restartAtBoot(task: Task, row: StaleRunRow, restart: () => Promise<boolean>, orphan: (row: StaleRunRow) => void): Promise<boolean> {
+  if (!(await taskHasUnverifiedHost(task.id))) return await restart();
+  void (async () => {
+    let delay = 200;
+    for (;;) {
+      await new Promise((r) => setTimeout(r, delay));
+      delay = Math.min(delay * 2, 2000);
+      const current = await runs.get(row.id).catch(() => null);
+      if (!current || current.status !== "running" || (await tasks.get(row.task_id).catch(() => null)) == null) return;
+      if (await taskHasUnverifiedHost(task.id)) continue;
+      if (!(await restart())) orphan(row);
+      return;
+    }
+  })().catch((err: unknown) => console.warn(`[agetor] starting run ${row.id} again failed:`, err));
+  return true;
 }
 
 /** The handle of a reattach that is ready; any other outcome is logged with its reason and the run goes on to §3.3 row 6. */
@@ -16877,21 +17092,31 @@ async function followHostlessRun(o: {
   modes: ReadonlyArray<HostMode>;
   first: { attempts: number } | null;
   awaitingTrust: boolean;
+  /** One host serves every run of the task (Claude): a run that names no host is found by its task. */
+  sharedHost?: boolean;
   onChunk: ReturnType<typeof makeChunkHandler>;
-  attach: (hostId: string, late: boolean) => Promise<boolean>;
+  attach: (hostId: string, late: boolean) => Promise<HostAttachResult>;
   restart: () => Promise<boolean>;
   orphan: (row: StaleRunRow) => void;
 }): Promise<{ kind: "found"; hostId: string } | { kind: "done"; handled: boolean }> {
   const { row, task, first, awaitingTrust, onChunk, attach, restart, orphan } = o;
   /** The host this run started, if one exists: by its state file, or (not up yet) by the `.launch` that names the run. */
   const hostOfRun = async (): Promise<string | null> => {
+    const sharedCandidates: string[] = [];
     for (const h of await listHosts(dataDir)) {
       if (h.hasState) {
         const st = readHostState(dataDir, h.id);
-        if (st.kind === "ok" && o.modes.includes(st.state.mode) && st.state.runId === row.id) return h.id;
+        if (st.kind !== "ok" || !o.modes.includes(st.state.mode)) continue;
+        if (st.state.runId === row.id) return h.id;
+        if (o.sharedHost && st.state.taskId === row.task_id) sharedCandidates.push(h.id);
       } else if (h.hasLaunch && launchFileRunId(h.id) === row.id) {
         return h.id;
       }
+    }
+    // A Claude host serves every run of its task: its state names the first run, so a follow-up that crashed between its row
+    // and the host's id is found by the task. A host verified dead is not a candidate (the run is started again or orphaned).
+    for (const id of sharedCandidates) {
+      if ((await hostLiveness(dataDir, id)).kind !== "dead") return id;
     }
     return null;
   };
@@ -16912,7 +17137,9 @@ async function followHostlessRun(o: {
       const started = await hostOfRun();
       if (started !== null) {
         await runs.setHostId(row.id, started);
-        if (!(await attach(started, true))) orphan(row);
+        const result = await attach(started, true);
+        if (result === "wait") continue; // found, but not followable yet: asked again
+        if (!result) orphan(row);
         return;
       }
       if (await taskHasUnverifiedHost(task.id)) continue;

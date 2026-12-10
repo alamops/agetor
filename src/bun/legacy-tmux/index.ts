@@ -177,6 +177,19 @@ export async function endAllLegacy(): Promise<void> {
   await Promise.all([...heldByTask.keys()].map((t) => dropLegacyTask(t)));
 }
 
+/**
+ * What a quit or a daemon stop does about the old processes this core follows. §7.5: one is ended only on Stop, delete,
+ * archive, a harness switch or an explicit "Stop all and quit"; a plain quit keeps it and the next core follows it
+ * again. `stopTasks` is that explicit choice: both quit paths (`index.ts`, `headless.ts`) pass it, and today none
+ * offers it, so it is false there (T62 adds the choice and `agetor daemon stop --stop-tasks`). Returns whether the old
+ * processes were ended.
+ */
+export async function endLegacyOnQuit(opts: { stopTasks: boolean }): Promise<boolean> {
+  if (!opts.stopTasks) return false;
+  await endAllLegacy();
+  return true;
+}
+
 // -- the entry points ----------------------------------------------------------------------------------------------
 
 const ONE_SHOT: ReadonlySet<AgentKind> = new Set<AgentKind>(["codex", "gemini", "copilot", "opencode"]);

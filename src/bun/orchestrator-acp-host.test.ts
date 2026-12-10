@@ -4,7 +4,7 @@
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Run } from "../shared/types.ts";
@@ -23,6 +23,7 @@ const restoreEnv = snapshotTestEnv([
   "AGETOR_CURSOR_BIN", "AGETOR_FX_BIN", "AGETOR_ANTIGRAVITY_BIN", "AGETOR_TMUX_BIN",
   "AGETOR_CURSOR_DRIVER", "AGETOR_FX_DRIVER", "AGETOR_ANTIGRAVITY_DRIVER",
   "CURSOR_FAKE_SCENARIO", "CURSOR_FAKE_CAPTURE", "FX_FAKE_SCENARIO", "FX_FAKE_CAPTURE_FILE", "AGY_STUB_LOG", "AGY_STUB_SCENARIO", "AGY_STUB_VERSION",
+  "AGETOR_HOST_STATE_CHECK_MS",
 ]);
 const ROOT = mkdtempSync(path.join(tmpdir(), "agetor-acp-host-"));
 process.env.HOME = path.join(ROOT, "home");
@@ -32,6 +33,9 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 for (const d of [process.env.HOME, process.env.CLAUDE_CONFIG_DIR, process.env.CODEX_HOME, process.env.AGETOR_DATA_DIR]) mkdirSync(d, { recursive: true });
 const DATA_DIR = process.env.AGETOR_DATA_DIR;
 for (const k of ["CURSOR", "FX", "ANTIGRAVITY"]) delete process.env[`AGETOR_${k}_DRIVER`];
+// A host whose `<id>.json` is gone ends itself at its next check (§3.1 rule 5): the tests that take the file away for a moment
+// (a host that is still starting) must not race that check.
+process.env.AGETOR_HOST_STATE_CHECK_MS = "600000";
 
 const toolDir = mkdtempSync(path.join(tmpdir(), "agetor-acp-host-bin-"));
 const WORK = mkdtempSync(path.join(tmpdir(), "agetor-acp-host-work-"));
@@ -348,6 +352,79 @@ for (const k of KINDS) {
       expect([message.state, message.deliveredRunId]).toEqual(["delivered", runId]);
       expect(promptsSeen().filter((p) => p.includes(`${k.kind}-replay-marker`))).toHaveLength(1);
       expect(await runs.listForTask(taskId)).toHaveLength(1);
+    });
+
+    test("boot (T60 review M2): a live host whose state file is not there yet is followed, never started over or stopped; it is attached once when its state appears", async () => {
+      const { reconcileOrphans, detachOneshotHostsOnQuit, cancelRun, __testing } = await import("./orchestrator.ts");
+      const { readHostState } = await import("./host/registry.ts");
+      const { hostPaths } = await import("./host/paths.ts");
+      const { dataDir } = await import("./db-path.ts");
+      const { db } = await import("./db.ts");
+      const { runId, taskId, hostId } = await startHeld(k);
+      const st = readHostState(dataDir, hostId);
+      if (st.kind !== "ok") throw new Error("no host state");
+      const hostPid = st.state.host.pid;
+      detachOneshotHostsOnQuit();
+      __testing.dropActiveRunForTest(runId);
+      // The core ended while the host was still starting: only its `.launch` names the run, the run row has no host id yet.
+      const p = hostPaths(dataDir, hostId);
+      renameSync(p.state, `${p.state}.held`);
+      writeFileSync(p.launch, JSON.stringify({ runId, taskId }), { mode: 0o600 });
+      db.query("UPDATE runs SET host_id = NULL WHERE id = ?").run(runId);
+      const promptsBefore = promptsSeen().length;
+      try {
+        await reconcileOrphans();
+        expect((await runOf(runId)).status).toBe("running");
+        await Bun.sleep(1500); // the background follow has asked more than once
+        expect((await runOf(runId)).status).toBe("running");
+        expect(() => process.kill(hostPid, 0)).not.toThrow(); // the host was not stopped
+        expect(promptsSeen()).toHaveLength(promptsBefore); // and no second agent was started beside it
+        expect((await statusLinesOf(runId)).filter((l) => l.includes("starting it again"))).toEqual([]);
+        expect((await messagesOf(taskId)).map((m) => m.attempts)).toEqual([1]); // the launch was not counted again
+      } finally {
+        renameSync(`${p.state}.held`, p.state); // the host's state appears
+      }
+      await waitFor(async () => (await statusLinesOf(runId)).some((l) => l === "reconnected to the agent host after agetor restart"), 20_000, "the run to be attached once its state appeared");
+      expect((await statusLinesOf(runId)).filter((l) => l === "reconnected to the agent host after agetor restart")).toHaveLength(1);
+      expect((await runOf(runId)).status).toBe("running");
+      expect(await cancelRun(runId)).toBe(true);
+      expect((await settledRun(runId)).status).toBe("cancelled");
+      await waitHostGone(hostId);
+    });
+
+    test("boot (T60 review M2): a live host whose frozen options this version cannot read keeps its run: not started over, not stopped, followed once the options read", async () => {
+      const { reconcileOrphans, detachOneshotHostsOnQuit, cancelRun, __testing } = await import("./orchestrator.ts");
+      const { readHostState } = await import("./host/registry.ts");
+      const { hostPaths } = await import("./host/paths.ts");
+      const { dataDir } = await import("./db-path.ts");
+      const { runId, taskId, hostId } = await startHeld(k);
+      const st = readHostState(dataDir, hostId);
+      if (st.kind !== "ok") throw new Error("no host state");
+      const hostPid = st.state.host.pid;
+      detachOneshotHostsOnQuit();
+      __testing.dropActiveRunForTest(runId);
+      const p = hostPaths(dataDir, hostId);
+      const original = readFileSync(p.state, "utf8");
+      const damaged = { ...JSON.parse(original), driver: { version: "from a newer build" } };
+      writeFileSync(`${p.state}.tmp`, JSON.stringify(damaged), { mode: 0o600 });
+      renameSync(`${p.state}.tmp`, p.state);
+      const promptsBefore = promptsSeen().length;
+      try {
+        await reconcileOrphans();
+        await Bun.sleep(1500);
+        expect((await runOf(runId)).status).toBe("running");
+        expect(() => process.kill(hostPid, 0)).not.toThrow();
+        expect(promptsSeen()).toHaveLength(promptsBefore);
+        expect((await statusLinesOf(runId)).filter((l) => l.includes("starting it again"))).toEqual([]);
+        expect((await messagesOf(taskId)).map((m) => m.attempts)).toEqual([1]);
+      } finally {
+        writeFileSync(`${p.state}.tmp`, original, { mode: 0o600 });
+        renameSync(`${p.state}.tmp`, p.state);
+      }
+      await waitFor(async () => (await statusLinesOf(runId)).some((l) => l === "reconnected to the agent host after agetor restart"), 20_000, "the run to be attached once its options read");
+      expect(await cancelRun(runId)).toBe(true);
+      expect((await settledRun(runId)).status).toBe("cancelled");
+      await waitHostGone(hostId);
     });
 
     test("boot row 8: a host that died with no end in its log orphans the run, the card goes to Ready, and nothing is sent again", async () => {

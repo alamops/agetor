@@ -1469,6 +1469,263 @@ describe.skipIf(WINDOWS_SKIP)("T42: the trust card across a restart of the core"
   }, 120_000);
 });
 
+describe.skipIf(WINDOWS_SKIP)("T60 review M3: a boot restart that asks for trust does not hold the route gate", () => {
+  test("a row-6 run (not awaiting trust) in a folder with no recorded trust: boot returns with the card open, and the answer starts the run once", async () => {
+    const dir = realpathSync(mkdtempSync(path.join(ROOT, "untrusted-")));
+    const created = await orchestrator.createTask({ title: "m3", prompt: "m3 after the restart", agent: "claude-code", workdir: dir, isolation: "none", model: "haiku-4.5", effort: "low", mode: "bypass" });
+    if ("error" in created) throw new Error(created.error);
+    const id = created.task.id;
+    const before = stubLaunches().length;
+    const runId = await start(id);
+    const { trustCardId } = await import("./claude-cards.ts");
+    await until(async () => interactions.findTmuxPromptById(trustCardId(runId)) !== null, 15_000, "the trust card");
+    await crashDuringTrustCard(id, runId);
+    // The crash happened between the run's insert and the card (or the trust lookup failed): the run does not say it waits for trust.
+    const { db } = await import("./db.ts");
+    db.query("UPDATE runs SET awaiting_trust = 0 WHERE id = ?").run(runId);
+    expect(stubLaunches().length).toBe(before);
+    // Boot (`reconcileOrphans`) must return while the card waits: the routes, the card's own answer included, open only after it.
+    const booted = await Promise.race([restartCore().then(() => "returned" as const), Bun.sleep(10_000).then(() => "held-the-gate" as const)]);
+    expect(booted).toBe("returned");
+    expect((await runs.get(runId))?.status).toBe("running"); // followed in the background, not orphaned
+    await until(async () => interactions.findTmuxPromptById(trustCardId(runId)) !== null, 15_000, "the card, asked again");
+    expect(stubLaunches().length).toBe(before);
+    expect(await orchestrator.answerTrustCard(trustCardId(runId), { key: "1" })).toEqual({ ok: true });
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 60_000, "the same run to be started and finish");
+    expect((await runs.listForTask(id)).length).toBe(1);
+    expect(stubLaunches().length).toBe(before + 1);
+    await orchestrator.deleteTask(id);
+  }, 120_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("T60 review S7: rules of the tests that were deleted, on the host stub driver", () => {
+  test("RC1: a task-notification already on disk when a held card is released is adopted by the release's own drain: the card stays Running, nothing is released", async () => {
+    const id = await newTask("rc1", "start a long job __stub_bg_300000__");
+    const runId = await start(id);
+    await until(async () => (await runs.get(runId))?.status === "succeeded", 20_000, "the turn to end");
+    expect(await columnOf(id)).toBe("running");
+    const session = driver.__sdkSessionForTest(id)!;
+    await session.__injectRecordForTest({ seq: ++injectedSeq, at: Date.now(), k: "sdk", ev: { ev: "tasks", tasks: [] } } as never);
+    // The line is on disk and nothing has read it yet: the release reads it before it decides.
+    appendNotification(session, "rc1-done");
+    await orchestrator.__testing.maybeReleaseHeldTask(id);
+    expect(await columnOf(id)).toBe("running");
+    const open = (await runs.listForTask(id)).find((r) => r.status === "running");
+    expect(open?.origin).toBe("continuation");
+    expect((await tasks.get(id))?.runId).toBe(open?.id);
+    await orchestrator.cancelRun(open!.id);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("RC2 and orchestrator-continuation: a message sent while a continuation run is open folds into it: no second run, and it is the continuation's message", async () => {
+    const t = await idleTask("rc2");
+    appendNotification(t.session, "rc2-done");
+    await until(async () => (await runs.listForTask(t.id)).some((r) => r.status === "running" && r.origin === "continuation"), 10_000, "the continuation run to open");
+    const continuation = (await runs.listForTask(t.id)).find((r) => r.status === "running" && r.origin === "continuation")!;
+    const sent = await orchestrator.sendInput(continuation.id, "added while the continuation works");
+    expect(sent.delivered).toBe(true);
+    expect((await runs.listForTask(t.id)).length).toBe(2); // the first run and the continuation: nothing else was opened
+    const row = (await messagesOf(t.id)).find((m) => m.raw === "added while the continuation works")!;
+    expect(["sending", "delivered"]).toContain(row.state);
+    expect((await runs.listForTask(t.id)).filter((r) => r.status === "running").map((r) => r.id)).toEqual([continuation.id]);
+    await orchestrator.cancelRun(continuation.id);
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+
+  test("orchestrator-at-refs: a message with an @file waits in the queue as typed, and Stop puts it in the tray exactly as typed (not expanded)", async () => {
+    const id = await newTask("atrefs", "ask me __stub_ask__", "ask");
+    const runId = await start(id);
+    await until(async () => interactions.activeAskQuestionsForTask(id).length === 1, 15_000, "the question card");
+    const dir = (await tasks.get(id))!.workdir;
+    writeFileSync(path.join(dir, "notes.txt"), "notes");
+    const raw = "please read @notes.txt first";
+    const sent = await orchestrator.sendInput(runId, raw);
+    expect(sent.delivered).toBe(true);
+    const waiting = (await messagesOf(id)).find((m) => m.raw === raw)!;
+    expect(waiting.state).toBe("queued");
+    const { listForTask } = await import("./queued-inputs.ts");
+    expect((await listForTask(id)).find((m) => m.id === waiting.id)?.expanded).toContain(path.join(dir, "notes.txt"));
+    expect(await orchestrator.cancelRun(runId)).toBe(true);
+    await until(async () => (await trayTexts(id)).includes(raw), 15_000, "the message in the tray as typed");
+    expect((await trayTexts(id)).some((t) => t.includes(path.join(dir, "notes.txt")))).toBe(false);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("D12: a notification that lands while a send is minting its run does not displace it: it stays the task's run, one run in flight, no continuation row", async () => {
+    const t = await idleTask("d12");
+    const prev = orchestrator.__setSdkSendWindowHookForTest(async () => {
+      appendNotification(t.session, "d12-done"); // on disk inside the mint window, before the run is written
+      await Bun.sleep(1_200); // the window stays open while the tailer reads the line: the send still holds the task's claim
+    });
+    let minted = "";
+    try {
+      const sent = await orchestrator.sendInput(t.runId, "checking back in");
+      expect(sent.delivered).toBe(true);
+      if (sent.delivered) minted = sent.runId;
+    } finally {
+      orchestrator.__setSdkSendWindowHookForTest(prev);
+    }
+    await Bun.sleep(1_500); // the tailer has read the line by now
+    const rows = await runs.listForTask(t.id);
+    expect(rows.filter((r) => r.id !== t.runId).map((r) => r.id)).toEqual([minted]);
+    expect(rows.some((r) => r.origin === "continuation")).toBe(false);
+    expect((await tasks.get(t.id))?.runId).toBe(minted);
+    await orchestrator.cancelRun(minted);
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+
+  test("a freeze that lands while a send is starting a run gets no new run: nothing launched, nothing queued, the card stays as it was", async () => {
+    const t = await idleTask("freeze");
+    const runsBefore = (await runs.listForTask(t.id)).length;
+    const launches = stubLaunches().length;
+    const prev = orchestrator.__setSdkSendWindowHookForTest(() => {
+      void orchestrator.freezeLaunches(); // the flag is set at once
+    });
+    try {
+      const sent = await orchestrator.sendInput(t.runId, "typed as the process freezes");
+      expect(sent.delivered).toBe(false);
+    } finally {
+      orchestrator.__setSdkSendWindowHookForTest(prev);
+      orchestrator.__resetLaunchFreezeForTest();
+    }
+    expect((await runs.listForTask(t.id)).length).toBe(runsBefore);
+    expect(stubLaunches().length).toBe(launches);
+    expect((await messagesOf(t.id)).filter((m) => m.state === "queued" || m.state === "sending")).toEqual([]);
+    expect(await columnOf(t.id)).toBe("review");
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+
+  test("an archive that lands while a send is starting a run gets no new run", async () => {
+    const t = await idleTask("archive-window");
+    const runsBefore = (await runs.listForTask(t.id)).length;
+    const launches = stubLaunches().length;
+    const prev = orchestrator.__setSdkSendWindowHookForTest(async (taskId) => {
+      await tasks.update(taskId, { archivedAt: Date.now() });
+    });
+    try {
+      const sent = await orchestrator.sendInput(t.runId, "typed as the task is archived");
+      expect(sent.delivered).toBe(false);
+    } finally {
+      orchestrator.__setSdkSendWindowHookForTest(prev);
+    }
+    expect((await runs.listForTask(t.id)).length).toBe(runsBefore);
+    expect(stubLaunches().length).toBe(launches);
+    expect((await messagesOf(t.id)).filter((m) => m.state === "queued" || m.state === "sending")).toEqual([]);
+    await orchestrator.deleteTask(t.id);
+  }, 60_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("T60 review S2: a follow-up run that crashed between its row and its host id", () => {
+  test("a follow-up run with no host id on a live shared host is attached to that host at boot: not started again beside it, not orphaned", async () => {
+    const { startRunForMessage, enqueueMessage } = await import("./queued-inputs.ts");
+    const { db } = await import("./db.ts");
+    const id = await newTask("s2a", "first turn");
+    const first = await start(id);
+    await waitColumn(id, "review");
+    const hostId = await hostIdOf(first);
+    // The follow-up run's row and its message's move to `sending` were written (one write); the host's id never was.
+    const task = (await tasks.get(id))!;
+    const msg = await enqueueMessage({ taskId: id, harnessId: task.agent, source: "turn", raw: "second turn", expanded: "second turn" });
+    const followUp = crypto.randomUUID();
+    const wrote = await startRunForMessage(msg!.id, {
+      taskId: id,
+      taskPatch: { column: "running", runId: followUp },
+      run: {
+        id: followUp, taskId: id, agent: task.agent, status: "running", startedAt: Date.now(), endedAt: null, exitCode: null, tmuxSession: null,
+        claudeSessionId: (await runs.get(first))!.claudeSessionId, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null, antigravitySessionId: null,
+      },
+    });
+    expect(wrote.started).toBe(true);
+    expect(((await runs.get(followUp)) as { hostId?: string | null }).hostId ?? null).toBeNull();
+    const launchesBefore = stubLaunches().length;
+    await restartCore();
+    // Followed on the host that serves the task: the run names it, is still running, and no second agent started beside it.
+    await until(async () => ((await runs.get(followUp)) as { hostId?: string | null }).hostId === hostId, 10_000, "the follow-up to name the task's host");
+    expect((await runs.get(followUp))?.status).toBe("running");
+    expect(stubLaunches().length).toBe(launchesBefore);
+    expect(db.query("SELECT COUNT(*) AS n FROM runs WHERE task_id = ?").get(id)).toMatchObject({ n: 2 });
+    await orchestrator.cancelRun(followUp);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("a follow-up run on a live host is written with the host's id in the same write as its row", async () => {
+    const id = await newTask("s2c", "first turn");
+    const first = await start(id);
+    await waitColumn(id, "review");
+    const hostId = await hostIdOf(first);
+    // The chunk handler of the new run is made right after its row was written and before anything else names its host.
+    const seen: Array<Promise<unknown>> = [];
+    const prev = orchestrator.__setChunkHandlerTapForTest((runId) => {
+      if (runId !== first) seen.push(Promise.resolve(runs.get(runId)).then((r) => ({ runId, hostId: (r as { hostId?: string | null } | null)?.hostId ?? null })));
+    });
+    try {
+      const sent = await orchestrator.sendInput(first, "second turn");
+      expect(sent.delivered).toBe(true);
+    } finally {
+      orchestrator.__setChunkHandlerTapForTest(prev);
+    }
+    const atRow = (await Promise.all(seen)) as Array<{ runId: string; hostId: string | null }>;
+    expect(atRow.length).toBeGreaterThan(0);
+    expect(atRow[0]!.hostId).toBe(hostId);
+    await waitColumn(id, "review");
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+
+  test("a run whose message Claude's transcript shows it read is not sent again at boot, whatever the registry says: orphaned, the message delivered, no second agent", async () => {
+    const id = await newTask("s2b", "read before the crash __stub_hang__");
+    const runId = await start(id);
+    await until(async () => (await eventsOf(id)).some((e) => e.includes("Bash") || e.includes("Read")), 10_000, "the agent to work on the message");
+    const hostId = await hostIdOf(runId);
+    const hostPid = await hostPidOf(hostId);
+    driver.__disposeSdkDriverForTest(); // the core is away
+    process.kill(hostPid, "SIGKILL");
+    await until(async () => !pidAlive(hostPid), 10_000, "the host to die");
+    // The host's files are gone and the run never named it (a crash before its id was written, files swept): nothing finds a host.
+    for (const f of hostFilesOf(hostId)) rmSync(path.join(DATA, "hosts", f), { force: true, recursive: true });
+    const { db } = await import("./db.ts");
+    db.query("UPDATE runs SET host_id = NULL WHERE id = ?").run(runId);
+    const launchesBefore = stubLaunches().length;
+    await restartCore();
+    await until(async () => (await runs.get(runId))?.status === "orphaned", 20_000, "the run to be orphaned");
+    expect(stubLaunches().length).toBe(launchesBefore); // not run twice
+    expect((await messagesOf(id)).map((m) => m.state)).toEqual(["delivered"]);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+});
+
+describe.skipIf(WINDOWS_SKIP)("T60 review S5: the replay of a dead host's log is over before the routes open", () => {
+  test("a run whose turn the log of a dead host holds is settled when reconcileOrphans returns, not a moment after", async () => {
+    const id = await newTask("s5", "slow work __stub_sleep_1200__");
+    const runId = await start(id);
+    await until(async () => (await eventsOf(id)).some((e) => e.includes("stub sleep")), 10_000, "the tool call");
+    driver.__disposeSdkDriverForTest(); // the core is away
+    const hostId = await hostIdOf(runId);
+    const hostPid = await hostPidOf(hostId);
+    await until(async () => readRecords(DATA, hostId).some((r) => r.k === "turn"), 15_000, "the host to log the turn");
+    process.kill(hostPid, "SIGKILL"); // the host is dead, with the turn's record in its log
+    await until(async () => !pidAlive(hostPid), 10_000, "the host to die");
+    expect((await runs.get(runId))?.status).toBe("running");
+    // The boot step that follows the replays (the sweep of an earlier build's sessions) looks at the run: by then the replay
+    // of the dead host's log must be over, because nothing after it waits for the replay either.
+    let atNextStep: string | undefined;
+    const restore = orchestrator.__testing.setLegacyForTest({
+      sweep: (async () => {
+        atNextStep = (await runs.get(runId))?.status;
+      }) as never,
+    });
+    try {
+      await orchestrator.reconcileOrphans(); // the gate opens when this returns
+    } finally {
+      restore();
+    }
+    expect(atNextStep).toBe("succeeded");
+    // No waiting: the board must not show this run `running` once the routes are open.
+    expect((await runs.get(runId))?.status).toBe("succeeded");
+    expect(await columnOf(id)).toBe("review");
+    await orchestrator.deleteTask(id);
+  }, 60_000);
+});
+
 describe.skipIf(WINDOWS_SKIP)("T42: the release after the last task waits for Claude's own answer (T33 long2: two 'succeeded' notifications)", () => {
   test("the end of the list with a turn starting right after releases nothing; the end of the list with the host idle releases once, after the grace", async () => {
     const id = await newTask("grace", "start a long job __stub_bg_300000__");
@@ -1984,6 +2241,74 @@ describe.skipIf(WINDOWS_SKIP)("T60a: runs an earlier build started in a terminal
     }
     await orchestrator.deleteTask(id);
   }, 90_000);
+
+  test("T60 review S6: a follower that throws orphans that run with the reason, the boot goes on, and the next row is still followed", async () => {
+    const bad = await seedOldRun({ sessionId: null });
+    const good = await seedOldRun();
+    let finish!: (code: number) => void;
+    const done = new Promise<number>((res) => { finish = res; });
+    const restore = orchestrator.__testing.setLegacyForTest({
+      follow: (async (run: { runId: string }) => {
+        if (run.runId === bad.runId) throw new Error("process table unreadable");
+        return { kind: "follow", note: null, agent: { kill: () => {}, writeInput: () => false, done } } as LegacyAnswer;
+      }) as never,
+    });
+    try {
+      await orchestrator.reconcileOrphans(); // does not reject: a throw here would end the whole boot
+      expect((await runs.get(bad.runId))?.status).toBe("orphaned");
+      expect(await columnOf(bad.taskId)).toBe("ready");
+      expect((await eventsOf(bad.taskId, "status")).some((l) => l === "orphaned — Agetor could not follow the session an earlier version started")).toBe(true);
+      expect((await runs.get(good.runId))?.status).toBe("running"); // the row after it was handed over
+      // the replays of the hosts were let go of (a later boot step would hang on the held begins otherwise)
+      const t = await newTask("s6-after", "first turn after");
+      await start(t);
+      await waitColumn(t, "review");
+      await orchestrator.deleteTask(t);
+    } finally {
+      finish(0);
+      restore();
+    }
+  }, 60_000);
+
+  test("T60 review S4: no clock of the transcript watcher settles a row of a task whose old session this core follows; once it is not followed the same silence settles it", async () => {
+    const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
+    const { subagents } = await import("./db.ts");
+    const old = await seedOldRun();
+    const sessionId = (await runs.get(old.runId))!.claudeSessionId!;
+    const { jsonlPathFor } = await import("./claude-session-path.ts");
+    const file = jsonlPathFor(old.cwd, sessionId, CONFIG);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const stamp = new Date().toISOString();
+    const outputPath = path.join(DATA, "bg-out", "s4.output");
+    mkdirSync(path.dirname(outputPath), { recursive: true });
+    writeFileSync(file, [
+      { type: "assistant", timestamp: stamp, message: { content: [{ type: "tool_use", id: "toolu_s4", name: "Bash", input: { command: "sleep 99", run_in_background: true, timeout: 1000 } }] } },
+      {
+        type: "user", timestamp: stamp,
+        message: { content: [{ type: "tool_result", tool_use_id: "toolu_s4", content: `Command running in background with ID: s4. Output is being written to: ${outputPath}`, is_error: false }] },
+        toolUseResult: { stdout: "", stderr: "", interrupted: false, backgroundTaskId: "s4" },
+      },
+    ].map((l) => JSON.stringify(l) + "\n").join(""));
+    const THREE_HOURS = 3 * 3_600_000;
+    async function silence(followed: boolean): Promise<string> {
+      const restore = orchestrator.__testing.setLegacyForTest({ busy: (t: string) => followed && t === old.taskId });
+      setSubagentEmitter(() => {});
+      const w = attachSubagentWatcher({ taskId: old.taskId, jsonlPath: file, manual: true });
+      try {
+        await w.ready;
+        const t0 = Date.now();
+        await w.pump(t0);
+        expect(subagents.get("s4")!.status).toBe("running");
+        await w.pump(t0 + THREE_HOURS); // far past every ceiling
+        return subagents.get("s4")!.status;
+      } finally {
+        w.detach();
+        restore();
+      }
+    }
+    expect(await silence(true)).toBe("running"); // followed: the files and the session decide, no clock
+    expect(await silence(false)).toBe("completed"); // positive control: the same rows with nothing following still have their ceiling
+  }, 60_000);
 
   test("a run the follower still follows carries its note on GET /tasks/:id/runs; a run it does not follow carries none", async () => {
     const legacy = await import("./legacy-tmux/index.ts");

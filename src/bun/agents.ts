@@ -4504,6 +4504,12 @@ export interface SpawnAgentArgs {
    */
   trustGrant?: ClaudeTrustGrant;
   /**
+   * Every kind that starts on a host: asked between two tries of a launch the registry refuses because an earlier host of
+   * the task has not left (or cannot be told dead). True ends that wait with `LaunchCancelledError` (the user's Stop, a
+   * delete, an archive). The wait has no end of its own (§7.8): waiting for a host is never a failure.
+   */
+  launchCancelled?: () => boolean | Promise<boolean>;
+  /**
    * Fires with the agent's session uuid. For claude-code and gemini, both of
    * which take a self-issued `--session-id`, this fires synchronously before
    * the CLI has even written its first event — useful for persisting the id
@@ -4807,7 +4813,11 @@ async function spawnOneshotOnHost(
   const messageId = args.messageId ?? crypto.randomUUID();
   const saved = args.messageId !== undefined;
   const hooks = { messageId, onLaunched: deliveredHook(saved ? messageId : null, runId), onHostId: hostIdHook(runId) };
-  const begin = (): Promise<OneshotHandle> => launchWhenFree(() => start(hooks));
+  const begin = (): Promise<OneshotHandle> =>
+    launchWhenFree(() => start(hooks), {
+      ...(args.launchCancelled ? { cancelled: args.launchCancelled } : {}),
+      onWaiting: () => onChunk("status", "the agent host of the previous turn has not left yet — the agent starts when it has"),
+    });
   const first = await begin();
   return superviseOneshot({
     kind: harness.kind,
@@ -4864,7 +4874,10 @@ async function spawnAcpOnHost(
   const messageId = args.messageId ?? crypto.randomUUID();
   const saved = args.messageId !== undefined;
   const begin = async (): Promise<AcpHandle | "refused" | null> => {
-    const res = await launchWhenFree(() => start({ messageId }));
+    const res = await launchWhenFree(() => start({ messageId }), {
+      ...(args.launchCancelled ? { cancelled: args.launchCancelled } : {}),
+      onWaiting: () => onChunk("status", "the agent host of the previous turn has not left yet — the agent starts when it has"),
+    });
     if (res.outcome === "refused") return "refused";
     hostIdHook(runId)(res.hostId);
     if (res.outcome === "failed") {

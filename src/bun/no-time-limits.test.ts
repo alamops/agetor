@@ -142,6 +142,7 @@ describe("no clock that ends working work", () => {
     { ms: 15_000, why: "the wait for a host's answer to one command (sendTimeoutMs): the command fails, the run is not touched" },
     { ms: null, why: "stopAndConfirm's wait (its own argument, 5 s) for the host to exit after Stop: the run already ended" },
     { ms: 250, why: "launchHostWhenFree's fixed step (250 ms x attempt; the scan reads attempt as its first value) between two attempts to start a host the registry has not yet verified dead: the start waits, it does not fail" },
+    { ms: 100, why: "awaitDeadHostReplays: the pause between two looks at a dead host's replay that boot waits for before the routes open; a replay that is moving is waited for without end, one that has not moved for 20 s is let go of (it ends no work, boot goes on)" },
     { ms: 100, why: "cleanupHostFilesWhenDead: the pause between two looks at whether an exited host's process is gone (its own waitMs bounds the loop; it deletes files, it ends no work)" },
   ];
 

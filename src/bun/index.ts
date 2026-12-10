@@ -44,7 +44,8 @@ import {
 import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
 import { disposeSdkSessions } from "./claude-sdk-driver.ts";
-import { endAllLegacy } from "./legacy-tmux/index.ts";
+import { endLegacyOnQuit } from "./legacy-tmux/index.ts";
+import { loadTmuxSource } from "./tmux-resolution.ts";
 import { createQuitLaunchGate, decideBeforeQuit } from "./quit-launch-gate.ts";
 import { adoptOpencodeServers } from "./opencode-server.ts";
 import { startClaudeSessionLaunchScan } from "./claude-session-launch.ts";
@@ -55,7 +56,6 @@ import { initPipelineRunner, reconcilePipelineRuns } from "./pipeline-runner.ts"
 import { beginLagLabel, startLagMonitor, stopLagMonitor } from "./event-loop-lag.ts";
 import { scheduleRetention, stopRetentionTimers } from "./retention.ts";
 import { requestPreviewTwinSweep } from "./preview-twins.ts";
-import { ensureDisclaimedServer } from "./tmux-resolution.ts";
 import { closeTmuxControlClient, terminateTmuxControlClientSync } from "./tmux-control.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
@@ -449,10 +449,8 @@ async function confirmKeepOff(): Promise<boolean> {
 
 // Decide the disclaim switch BEFORE any agent host starts (P5): it stays ON
 // while the question is open, and only an explicit "Keep it off" turns it off.
-// Must also run before reconcileOrphans(): reconciliation issues `has-session`
-// probes against agetor's tmux socket, and the first tmux command to touch
-// a socket auto-starts its server — un-disclaimed, if ensureDisclaimedServer()
-// didn't run first — leaving every session that server ever hosts un-disclaimed too.
+// Boot never starts or asks tmux (C6): the sessions an earlier version left are followed from the process table and
+// their files (`legacy-tmux/`), so nothing here prepares a tmux server.
 // The db worker opens the database and runs migrations while the rest of boot
 // proceeds; the gate stays shut until it is ready (awaited before
 // reconcileOrphans below). /health and /info answer meanwhile. A failure is
@@ -476,7 +474,9 @@ try {
     confirmKeepOff: IS_MAC ? confirmKeepOff : undefined,
     log: (m) => console.log(m),
   });
-  await ensureDisclaimedServer();
+  // The stored tmux binary choice is read (a preference read, no tmux command), so the first tmux command a later path
+  // runs (the control client's close, an OpenCode server of an earlier version) resolves the right binary.
+  await loadTmuxSource().catch((err: unknown) => console.error("[agetor] tmux source load failed:", err));
   // Subscribe the pipeline runner to the global lifecycle stream BEFORE
   // reconcileOrphans() runs, so a step task's boot-time orphan→ready
   // transition (an ordinary `run-status` "orphaned" event, fired by
@@ -761,7 +761,7 @@ const quitLaunchGate = createQuitLaunchGate({
 });
 // The quit effects read the decision of the pass that starts the sequence, so
 // the handler records it before its first `allowQuit` call.
-let quitDecision = { completely: false, stopSupervisor: false, backgroundArmed: false };
+let quitDecision = { completely: false, stopSupervisor: false, backgroundArmed: false, stopTasks: false };
 const quitSequencer = createQuitSequencer({
   run: () =>
     runQuitSequence({
@@ -805,13 +805,12 @@ const quitSequencer = createQuitSequencer({
         } catch (err) {
           console.warn("[agetor] closing the connections to the agent hosts on quit failed:", err);
         }
-        // A real quit ends what an earlier version left in terminal sessions (verified, never by name); a hand-over to the
-        // background core leaves it for that core to follow.
-        if (completely || !backgroundArmed) {
-          await Promise.race([endAllLegacy(), Bun.sleep(3_000)]).catch((err: unknown) => {
-            console.warn("[agetor] ending the sessions of an earlier version on quit failed:", err);
-          });
-        }
+        // What an earlier version left in terminal sessions goes on through a quit, whether it is a plain one or a hand-over
+        // to the background core (§7.5): the next core follows it again. It is ended (verified, never by name) only when the
+        // quit stops the tasks, a choice no quit offers yet (T62 passes it here).
+        await Promise.race([endLegacyOnQuit({ stopTasks: quitDecision.stopTasks }), Bun.sleep(3_000)]).catch((err: unknown) => {
+          console.warn("[agetor] ending the sessions of an earlier version on quit failed:", err);
+        });
         await Promise.race([
           closeTmuxControlClient({ killControlIfSole: completely || !backgroundArmed }),
           Bun.sleep(500),
@@ -874,6 +873,8 @@ Electrobun.events.on("before-quit", (event: { response?: { allow: boolean } }) =
     completely: decision.completely,
     stopSupervisor: decision.stopSupervisor,
     backgroundArmed,
+    // No quit stops the tasks yet; T62's "Stop all and quit" sets it.
+    stopTasks: false,
   };
   event.response = { allow: quitSequencer.allowQuit(decision.completely) };
 });

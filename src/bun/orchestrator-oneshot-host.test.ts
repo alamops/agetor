@@ -513,12 +513,13 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a launch that throws (the agent cannot be star
   }
 }, 60_000);
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("a launch the registry keeps refusing (a host of the task is still alive) fails the run after the wait, returns the card to ready, and takes the unsent first prompt out of the queue", async () => {
-  const { startTask } = await import("./orchestrator.ts");
+test.skipIf(AGETOR_WINDOWS_SKIP)("a launch the registry keeps refusing (a host of the task is still alive) stays pending with no end of its own; Stop ends the wait, cancels the run and takes the unsent first prompt out of the queue", async () => {
+  const { startTask, cancelRun } = await import("./orchestrator.ts");
   const { tasks } = await import("./db.ts");
   const { launchHost, stopHost } = await import("./host/launcher.ts").then(async (l) => ({ launchHost: l.launchHost, stopHost: (await import("./host/registry.ts")).stopHost }));
   const { dataDir } = await import("./db-path.ts");
   const { fakeAgentArgv } = await import("./host/host-test-util.ts");
+  const { LAUNCH_FREE_WAIT_MS } = await import("./oneshot-turn.ts");
   const taskId = await newTask("codex", "refused-marker");
   // A host of this task that does not go away: the launcher refuses a second one beside it.
   const blocker = await launchHost({
@@ -530,8 +531,17 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a launch the registry keeps refusing (a host o
     const started = await startTask(taskId);
     const runId = "runId" in started ? started.runId : null;
     expect(runId).not.toBeNull();
-    const run = await settledRun(runId!, 45_000);
-    expect(run.status).toBe("failed");
+    // Waiting for a host is never a failure (§7.8): well past the old 15 s bound the run is still pending, the card is
+    // still Running, and nothing was started beside the host that is in the way.
+    await Bun.sleep(LAUNCH_FREE_WAIT_MS + 3_000);
+    const pending = (await (await import("./db.ts")).runs.get(runId!))!;
+    expect(pending.status).toBe("running");
+    expect((await tasks.get(taskId))?.column).toBe("running");
+    expect(promptsSeen().some((p) => p.includes("refused-marker"))).toBe(false);
+    // Stop ends the wait.
+    expect(await cancelRun(runId!)).toBe(true);
+    const run = await settledRun(runId!, 20_000);
+    expect(run.status).toBe("cancelled");
     expect((await tasks.get(taskId))?.column).toBe("ready");
     // The prompt was never read by any agent: it is not left `sending` or `queued` for a run that is gone.
     expect((await messagesOf(taskId)).filter((m) => m.state !== "delivered")).toEqual([]);
@@ -539,6 +549,40 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a launch the registry keeps refusing (a host o
   } finally {
     await stopHost(dataDir, blockerId, { force: true }).catch(() => undefined);
   }
+}, 70_000);
+
+for (const kind of ["gemini", "copilot", "opencode"] as const) {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`T60 review S3: the host of a limited ${kind} run is ended and confirmed by the swap's drop, not only Claude's and Codex's`, async () => {
+    const { __testing } = await import("./orchestrator.ts");
+    const { dataDir } = await import("./db-path.ts");
+    const { hostLiveness } = await import("./host/registry.ts");
+    const { taskId, hostId } = await startHung(kind, `swap-drop-${kind}`);
+    expect((await hostLiveness(dataDir, hostId)).kind).toBe("alive");
+    await __testing.dropHostOfSwap(kind, taskId);
+    expect((await hostLiveness(dataDir, hostId)).kind).toBe("dead");
+  }, 60_000);
+}
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("T60 review S9: a Stop that lands while the host is being launched ends the host and confirms it before the run is cancelled, and no message is left sending", async () => {
+  const { startTask, cancelLiveRunOfTask } = await import("./orchestrator.ts");
+  const { tasks } = await import("./db.ts");
+  const { dataDir } = await import("./db-path.ts");
+  const { findHostsOfTask, hostLiveness } = await import("./host/registry.ts");
+  const taskId = await newTask("codex", "stop-in-spawn-marker __stub_hang__");
+  const startP = startTask(taskId);
+  // The Stop comes while the task's start holds its claim: no run row yet, or the run row with its host still launching.
+  await waitFor(async () => (await (await import("./orchestrator.ts")).isAnyRunOfTaskLive(taskId)), 10_000, "the start's claim");
+  expect(await cancelLiveRunOfTask(taskId)).toBe(true);
+  const started = await startP;
+  if (!("runId" in started)) throw new Error("no runId");
+  const run = await settledRun(started.runId, 30_000);
+  expect(run.status).toBe("cancelled");
+  // At the moment the run is cancelled no host of the task is left running: the Stop confirmed it, it did not just signal it.
+  const { owned } = await findHostsOfTask(dataDir, taskId);
+  for (const id of owned) expect((await hostLiveness(dataDir, id)).kind).toBe("dead");
+  expect((await tasks.get(taskId))?.column).toBe("ready");
+  // Nothing is left `sending` for a run that never registered; whatever the agent did not read is in the tray, not the queue.
+  expect((await messagesOf(taskId)).filter((m) => m.state === "sending" || m.state === "queued")).toEqual([]);
 }, 60_000);
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a launch the registry refuses only because the previous host has not left yet is tried again, and then goes through", async () => {

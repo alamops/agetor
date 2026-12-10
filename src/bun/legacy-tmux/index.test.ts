@@ -159,6 +159,32 @@ describe("followLegacyRun: what T60 gets back", () => {
     expect(legacy.legacyBusy(run.taskId)).toBe(false);
   });
 
+  test("a plain quit or a daemon stop keeps a followed old session working (§7.5); only an explicit stop-tasks choice ends it", async () => {
+    transcript(user, working);
+    claudeUp();
+    const run = claudeRun();
+    const out = await legacy.followLegacyRun(run, deps());
+    if (out.kind !== "follow") throw new Error("expected follow");
+    void out.agent.done.catch(() => undefined);
+    // What both quit paths do today (`index.ts`, `headless.ts`): no stop-tasks choice exists, so none is passed.
+    expect(await within(legacy.endLegacyOnQuit({ stopTasks: false }))).toBe(false);
+    expect(procs.signals).toEqual([]);
+    expect(legacy.legacyBusy(run.taskId)).toBe(true);
+    // The explicit choice (T62's "Stop all and quit", `daemon stop --stop-tasks`) ends it.
+    expect(await within(legacy.endLegacyOnQuit({ stopTasks: true }))).toBe(true);
+    expect(procs.signalled(200)).toBe(true);
+    expect(legacy.legacyBusy(run.taskId)).toBe(false);
+  });
+
+  test("both quit paths reach the old processes only through endLegacyOnQuit, never endAllLegacy directly", async () => {
+    const { readFileSync } = await import("node:fs");
+    for (const file of ["../index.ts", "../headless.ts"]) {
+      const source = readFileSync(path.join(import.meta.dir, file), "utf8");
+      expect(source).not.toMatch(/\bendAllLegacy\(/);
+      expect(source).toMatch(/endLegacyOnQuit\(\{ stopTasks: /);
+    }
+  });
+
   test("cursor's retired tmux driver: what is left of it is ended by its log, then the run is an orphan", async () => {
     const run = { ...ids(), kind: "cursor" as const, harnessId: "h1", cwd: CWD, mode: null, onChunk, seenLineUuids: new Set<string>() };
     const log = path.join(DATA, "cursor-logs", `${run.runId}.jsonl`);

@@ -33,6 +33,7 @@ import {
   drainUntil,
   hasRead,
   makeTailerState,
+  transcriptHasRead,
   resumeJsonlOffset,
   switchFile,
   type SessionBackend,
@@ -288,6 +289,13 @@ export class SdkSession {
   /** The host's last record when the client connected: records up to it are a replay. Null until known. */
   private replayUntil: number | null = null;
   private replayFinished: boolean;
+  /** Resolves when the replay reached its end or the session was dropped (boot waits for it for a host that is dead: `awaitDeadHostReplays`). */
+  readonly replayDone: Promise<void>;
+  private resolveReplayDone: () => void = () => {};
+  /** When a record was last handled or the replay last moved: a replay that stalls is not waited for. */
+  progressAt = Date.now();
+  /** The runs this session settled (their `done` resolved), by id. */
+  readonly settledRunIds = new Set<string>();
   /**
    * `ask` records the host wrote that no card was made for yet: one replayed from the log (cards are made once the replay
    * is over), or one that arrived while no run of ours was open (a continuation turn the transcript has not opened yet).
@@ -311,6 +319,10 @@ export class SdkSession {
     this.cwd = init.cwd;
     this.replayMode = init.replay;
     this.replayFinished = !init.replay;
+    this.replayDone = new Promise<void>((r) => {
+      this.resolveReplayDone = r;
+    });
+    if (this.replayFinished) this.resolveReplayDone();
     this.onSessionId = init.onSessionId;
     this.exited = new Promise<void>((r) => {
       this.resolveExited = r;
@@ -416,6 +428,11 @@ export class SdkSession {
 
   // -- starting ------------------------------------------------------------------------------------------------------------
 
+  /** The work queued behind the records handled so far (boot waits for it to drain). */
+  pendingWork(): Promise<void> {
+    return this.chain;
+  }
+
   /** Connect and start handling records (from record 1). */
   begin(): void {
     if (this.begun) return;
@@ -460,6 +477,8 @@ export class SdkSession {
   private finishReplay(): void {
     if (this.replayFinished) return;
     this.replayFinished = true;
+    this.progressAt = Date.now();
+    this.resolveReplayDone();
     // The cards of the open asks come first, and only then do waiting messages go: a message must not pass the gate
     // (`gate` reads the cards) between the end of the replay and the card of a question that was open (§7.4).
     this.chain = this.chain.then(async () => {
@@ -706,6 +725,7 @@ export class SdkSession {
 
   private async handle(r: HostRecord): Promise<void> {
     if (this.disposed) return;
+    this.progressAt = Date.now();
     this.feedResultWatchers(r);
     try {
       await this.handleOne(r);
@@ -967,6 +987,7 @@ export class SdkSession {
     if (at >= 0) this.tailer.turnQueue.splice(at, 1);
     run.slot = null;
     this.runs.splice(this.runs.indexOf(run), 1);
+    this.settledRunIds.add(run.runId);
     run.resolve(code);
     await this.maybeCleanup();
   }
@@ -1133,6 +1154,7 @@ export class SdkSession {
   /** Close the client and the tailer without stopping the host: a core quit with "keep", or a test's simulated restart. */
   disposeWithoutStopping(): void {
     this.disposed = true;
+    this.resolveReplayDone();
     for (const u of this.unsubscribers) u();
     this.unsubscribers = [];
     this.client.close();
@@ -1514,6 +1536,7 @@ export async function attachSdkRun(a: SdkAttachArgs): Promise<SdkAttachResult> {
     sessions.set(a.taskId, session);
   }
   const { agent } = session.addRun({ runId: a.runId, onChunk: a.onChunk, msgId: null, msgIds: a.msgIds, bootReplay: true, onOrphan: a.onOrphan });
+  if (liveness.kind === "dead") deadHostReplays.add(session);
   if (liveness.kind === "unknown") a.onChunk("status", "reconnecting to the agent host");
   return { kind: "attached", agent, liveness };
 }
@@ -1550,7 +1573,57 @@ export async function attachIdleSdkHost(a: SdkIdleAttachArgs): Promise<{ begin: 
     sessions.set(a.taskId, session);
   }
   const s = session;
+  if (liveness.kind === "dead") deadHostReplays.add(s);
   return { begin: () => s.begin(), liveness };
+}
+
+/** The replays of a dead host's log that boot waits for before the routes open (S5). */
+const deadHostReplays = new Set<SdkSession>();
+/** A replay that handled nothing and did not move for this long is not waited for any more (the wait is the gate's, never an end for the work). */
+const DEAD_REPLAY_STALL_MS = 20_000;
+
+/**
+ * Boot, §3.3 rows 7 and 8 and the second pass: a host that is dead has a log that ends, so its replay always reaches an
+ * end. Wait for every such replay (and the work queued behind its records) before the routes open, so a run whose end the
+ * log holds is settled when the board shows it, not `running` for a moment after it. Hosts that are alive or not verified
+ * are not waited for (their replay is live), and no clock ends anything: a replay that is making progress is waited for
+ * as long as it takes; only one that has not moved for `DEAD_REPLAY_STALL_MS` is let go of, and it carries on after the
+ * routes open. Resolves to the ids of the runs the replays settled.
+ */
+export async function awaitDeadHostReplays(): Promise<string[]> {
+  const sessionsNow = [...deadHostReplays];
+  deadHostReplays.clear();
+  const settled: string[] = [];
+  for (const s of sessionsNow) {
+    let done = false;
+    void s.replayDone.then(() => {
+      done = true;
+    });
+    while (!done) {
+      await Promise.race([s.replayDone, new Promise<void>((r) => setTimeout(r, 100))]);
+      if (!done && Date.now() - s.progressAt > DEAD_REPLAY_STALL_MS) {
+        console.warn(`[claude-sdk-driver] the replay of host ${s.hostId} did not move for ${DEAD_REPLAY_STALL_MS} ms: boot goes on without it`);
+        break;
+      }
+    }
+    if (!done) continue;
+    let queued: Promise<void>;
+    do {
+      queued = s.pendingWork();
+      await queued.catch(() => undefined);
+    } while (queued !== s.pendingWork());
+    for (const id of s.settledRunIds) settled.push(id);
+  }
+  return settled;
+}
+
+/**
+ * Whether Claude's transcript shows it read the message with this id (the id is the SDK `uuid`, P10). Boot reads it before it
+ * sends a message again after a restart: a message the transcript holds was read, and sending it again would run it twice.
+ */
+export async function messageReadInTranscript(a: { cwd: string; sessionId: string; readConfigDir: string; messageId: string }): Promise<boolean> {
+  if (!a.sessionId) return false;
+  return await transcriptHasRead(jsonlPathFor(a.cwd, a.sessionId, a.readConfigDir), a.messageId).catch(() => false);
 }
 
 /** Whether a host of this task is known to this process (the session map). */

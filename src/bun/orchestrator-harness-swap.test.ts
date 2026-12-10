@@ -192,6 +192,14 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(runs[1]!.agent).toBe(idB);
     expect(runs[1]!.origin).toBe("harness-swap");
     expect(runs[1]!.claudeSessionId).toBe(`fake-swap-${task.id}`);
+    // A successor on an agent host names no terminal session (boot row 9 would take it for a run an earlier build left) and
+    // starts through a saved message: its continuation prompt is in the queue, hidden, for this run (T60 review S3).
+    expect(runs[1]!.tmuxSession ?? null).toBeNull();
+    const { listAllForTask } = await import("./queued-inputs.ts");
+    const swapMessages = (await listAllForTask(task.id)).filter((m) => m.echoedRunId === runs[1]!.id || m.deliveredRunId === runs[1]!.id);
+    expect(swapMessages).toHaveLength(1);
+    expect(swapMessages[0]!.hidden).toBe(true);
+    expect(swapMessages[0]!.raw).toContain("harness-stack-continuation");
 
     const noticeRaw = statusLines(runs[1]!.id).find((l) => l.startsWith("harness-swap: "));
     expect(noticeRaw).toBeTruthy();
@@ -288,6 +296,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
       expect(successor!.codexSessionId).toBe(threadId);
       const { composeHarnessStackContinuationPrompt, parseHarnessSwapNotice } = await import("../shared/harness-stack.ts");
       expect(prompts).toEqual([composeHarnessStackContinuationPrompt([])]);
+      // The continuation prompt was saved before the launch and is delivered to the successor, which names no terminal session.
+      expect(successor!.tmuxSession ?? null).toBeNull();
+      const { listAllForTask } = await import("./queued-inputs.ts");
+      const swapMessage = (await listAllForTask(task.id)).find((m) => m.deliveredRunId === successor!.id);
+      expect(swapMessage?.state).toBe("delivered");
+      expect(swapMessage?.hidden).toBe(true);
       expect(existsSync(path.join(rootB, rel))).toBe(true);
       expect(db.harnessSessionHandoffs.get(task.id, idB, "codex_session_id")?.sessionId).toBe(threadId);
       // The real prose classified as quota with its parsed 3 PM reset, which
