@@ -31,7 +31,6 @@ import { claudeConfigDirFor, codexHomeFor } from "./harness-config-root.ts";
 import {
   spawnAgent,
   toClaudeModelArg,
-  claudeModelPickerFamily,
   opencodeDriverHooks,
   opencodeEffectiveServerFor,
   opencodeTransportOfTurn,
@@ -193,33 +192,12 @@ import {
   forgetPipelineParent,
 } from "./interactions.ts";
 import {
-  cycleToMode,
-  type CycleResult,
-  dropSession as dropTmuxSession,
-  reattachSession,
-  pasteFollowUp,
-  sendTurn,
-  mirrorModelViaPicker,
-  getSessionLaunchEffort,
-  hasSessionState,
-  drainSessionJsonl,
-  sessionHasTurn,
-  sessionExists,
-  sessionExistsByName,
-  sessionIdleInfo,
-  sessionLiveness,
-  sessionNameFor,
-  probeSessionActivity,
-  probeAllSessionActivities,
-  interruptTaskSession,
   setContinuationRunFactory,
   setHeldSessionProbe,
   setActiveRunProbe,
   setBackgroundTaskSettledHandler,
   setLocalSettingChangedHandler,
-  claudeBootsInFlight,
-  claudeTmuxOpsInFlight,
-} from "./claude-tmux.ts";
+} from "./claude-session-tailer.ts";
 import { CLAUDE_API_ERROR_STATUS_PREFIX, CLAUDE_UNKNOWN_COMMAND_STATUS_PREFIX } from "./claude-transcript.ts";
 import { type ContinuationHooks, type LocalSettingInfo } from "./agent-types.ts";
 import { jsonlPathFor } from "./claude-session-path.ts";
@@ -361,7 +339,6 @@ import {
   type ClaudeTrustGrant,
 } from "./claude-trust.ts";
 import { killTerminalsForTask } from "./terminals.ts";
-import { ensureInstalledForCwd } from "./hook-installer.ts";
 import type {
   AgentProfile,
   AgentProfileSnapshot,
@@ -2474,18 +2451,12 @@ export function liveRunTaskIds(): string[] {
 
 /**
  * How many launches this process is still in the middle of: spawns that hold
- * a task's start claim (`startingTaskIds`, which covers the codex/cursor/…
- * one-shot launches and claude's own pre-JSONL spawn), claude sessions that
- * haven't written their JSONL yet (`claudeBootsInFlight` — the deferred
- * > 4 KB first-prompt paste and the startup-dialog confirm both run in this
- * process), and claude tmux op chains still running (`claudeTmuxOpsInFlight` —
- * a follow-up paste between its text and its Enter, an ask-card drive). A
- * launch interrupted by the process exiting leaves a session the next owner
- * can't reattach or a composer holding half a message, so a core handing the
+ * a task's start claim (`startingTaskIds`, which covers every kind's launch). A
+ * launch interrupted by the process exiting leaves a half-started host, so a core handing the
  * port off — and the app before it lets a quit through — waits for these.
  */
 export function launchesInFlight(): number {
-  return startingTaskIds.size + claudeBootsInFlight() + claudeTmuxOpsInFlight();
+  return startingTaskIds.size;
 }
 
 /** Poll cadence of `waitForLaunchesToSettle`. */
@@ -3358,12 +3329,8 @@ async function startTaskInner(
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      // A run on an agent host names no terminal session, and neither does an OpenCode 2.x turn on the agetor-owned
-      // server (it runs inside the server's own host): null, so nothing offers to attach to one.
-      tmuxSession:
-        sdkRun || (harness.kind === "opencode" && opencodeTransportOfTurn(status.version) === "server")
-          ? null
-          : sessionNameFor(taskId),
+      // No run names a terminal session any more (`runs.tmux_session` stays for the rows of older builds).
+      tmuxSession: null,
       // Filled in by spawnAgent's onSessionId callback once the session id is
       // known: claude's JSONL uuid → claudeSessionId, codex's thread_id →
       // codexSessionId, cursor's session_id → cursorSessionId, gemini's
@@ -6815,7 +6782,7 @@ async function spawnSwapContinuation(args: {
     startedAt: now,
     endedAt: null,
     exitCode: null,
-    tmuxSession: hostBacked || opencodeOnServer ? null : sessionNameFor(taskId),
+    tmuxSession: null,
     // Keeps its pre-stamp (docs/plans/claude-enter-to-confirm-prompts.md T7/P-3):
     // `resumeSessionId` is the destination account's TRANSFERRED session, whose
     // file was copied before this insert, so it names a real session; boot
@@ -8075,94 +8042,6 @@ async function applyLiveSettingsOnHost(taskId: string, before: Task, after: Task
 }
 
 /**
- * Surface a live-session model mirror that claude 2.1.246's `/model` picker
- * can't perform exactly for this id (see `claudeModelPickerFamily`'s doc).
- * The task row already has the new value — the PATCH that triggered this
- * reconcile already committed — this is purely informational: the NEXT spawn
- * (or a later change that lands on a picker-representable id) will pick it
- * up. Mirrors `emitModeChangeStatus`'s append+emit pattern.
- */
-async function emitModelMirrorUnsupportedStatus(taskId: string, modelId: string): Promise<void> {
-  const recent = (await runs.listForTask(taskId))[0];
-  if (!recent) return;
-  const data = `model ${modelId} applies on the next run — claude's picker can't select it for this session`;
-  await saveAndEmit({ runId: recent.id, taskId, stream: "status", data });
-}
-
-/**
- * `mirrorModelViaPicker` reasons that mean "the mirror never got a chance to
- * run at all" rather than "it ran and failed" (finding #4, §10 re-review):
- * there was no live session to drive, or claude was mid-turn and opening the
- * picker would have stepped on it. Both get the same informational
- * next-run wording `emitModelMirrorNextRunStatus` gives a picker-
- * incompatible id, NOT the ⚠️ framing `emitModelMirrorFailureStatus` reserves
- * for an attempt that actually broke (a withheld keystroke, the picker never
- * appearing, the target family not offered, or a keystroke itself failing).
- *
- * Deliberately a runtime `Set<string>` membership check rather than a
- * `result.reason === "no live session" || result.reason === "turn in
- * flight"` literal comparison: claude-tmux.ts (owned by a different agent in
- * this same review pass) is concurrently adding `"turn in flight"` to
- * `MirrorModelFailureReason`. A literal comparison against a string not yet
- * in that union is a TS2367 compile error until that lands; `.has()` takes a
- * plain `string` argument, so it type-checks either way and needs no
- * follow-up edit once the union catches up.
- */
-const MODEL_MIRROR_NEXT_RUN_REASONS = new Set(["no live session", "turn in flight"]);
-
-/**
- * Surface a `mirrorModelViaPicker` outcome where the mirror never ran at all
- * — see `MODEL_MIRROR_NEXT_RUN_REASONS`'s doc for which reasons land here vs.
- * `emitModelMirrorFailureStatus`. The task row already has the new value;
- * this is purely informational, mirroring `emitModelMirrorUnsupportedStatus`'s
- * "applies on the next run" framing for a picker-incompatible id. Mirrors
- * `emitModeChangeStatus`'s append+emit pattern.
- */
-async function emitModelMirrorNextRunStatus(taskId: string, modelId: string, reason: string): Promise<void> {
-  const recent = (await runs.listForTask(taskId))[0];
-  if (!recent) return;
-  const detail = reason === "turn in flight" ? "claude is mid-turn" : reason;
-  const data = `model ${modelId} applies on the next run — ${detail}`;
-  await saveAndEmit({ runId: recent.id, taskId, stream: "status", data });
-}
-
-/**
- * Surface a `mirrorModelViaPicker` failure that actually attempted and broke
- * — a withheld keystroke (a blocking claude modal was still on the pane),
- * the picker never rendering, the target family not being offered, or a
- * keystroke itself failing. (`"no live session"` / `"turn in flight"` route
- * to `emitModelMirrorNextRunStatus` instead — see
- * `MODEL_MIRROR_NEXT_RUN_REASONS`.) The task row already has the new value;
- * the live session kept its previous one until the user (or a later
- * successful mirror) fixes it. Mirrors `emitModeChangeStatus`'s append+emit
- * pattern.
- */
-async function emitModelMirrorFailureStatus(taskId: string, modelId: string, reason: string): Promise<void> {
-  const recent = (await runs.listForTask(taskId))[0];
-  if (!recent) return;
-  const data = `⚠️ model change not applied — ${reason}; the task's model is ${modelId} but the session kept its previous one`;
-  await saveAndEmit({ runId: recent.id, taskId, stream: "status", data });
-}
-
-/**
- * Surface that an `after.effort` change was recorded on the task row but
- * deliberately never pushed into the live session — see this function's call
- * site in `reconcileTaskSession` for why (`CLAUDE_CODE_EFFORT_LEVEL` always
- * wins over every `/effort` form on claude 2.1.246). `getSessionLaunchEffort`
- * reports what the live session was ACTUALLY pinned to at spawn;
- * `beforeEffort` is only a fallback for the (shouldn't-happen) case where the
- * in-memory session state has already been disposed. Mirrors
- * `emitModeChangeStatus`'s append+emit pattern.
- */
-async function emitEffortPinnedStatus(taskId: string, effortId: string, beforeEffort: string | null): Promise<void> {
-  const recent = (await runs.listForTask(taskId))[0];
-  if (!recent) return;
-  const pinned = getSessionLaunchEffort(taskId) ?? beforeEffort ?? "its launch effort";
-  const data = `effort ${effortId} applies on the next run — this session is pinned to ${pinned} by CLAUDE_CODE_EFFORT_LEVEL`;
-  await saveAndEmit({ runId: recent.id, taskId, stream: "status", data });
-}
-
-/**
  * Mirrors kanban/RunPanel.tsx's own effort-fallback effect (~4917-4928)
  * EXACTLY, INCLUDING the retain rule (see plan §3 "Cascade rule" in
  * docs/plans/add-gpt-6-astra.md): when a task's model changes, the
@@ -8367,89 +8246,6 @@ export async function applyClaudeLocalSetting(taskId: string, info: LocalSetting
 
   await announce(breadcrumb);
   return true;
-}
-
-/**
- * Surface a `cycleToMode` outcome on the task's most recent run so the user
- * sees it in the run panel. Both success and skip ride the `status` stream
- * — skipping is an orchestrator-side decision (e.g. asking for `bypass` on
- * a session that wasn't launched with the flag), not an agent error, so
- * `stderr` would mislead the user into thinking claude crashed. We
- * disambiguate with a "⚠️" prefix on the skip case. Silent when there's no
- * run row to attach to (shouldn't happen — a live tmux session implies at
- * least one prior run — but defensive).
- */
-async function emitModeChangeStatus(
-  taskId: string,
-  agetorMode: string,
-  result: CycleResult,
-): Promise<void> {
-  const recent = (await runs.listForTask(taskId))[0];
-  if (!recent) return;
-  const runId = recent.id;
-  const data = result.ok
-    ? (result.via === "noop"
-      ? null
-      : `mode → ${agetorMode} (${result.via === "slash-plan" ? "via /plan" : `via Shift+Tab ×${result.presses}`})`)
-    : formatModeChangeFailure(agetorMode, result);
-  if (!data) return;
-  await saveAndEmit({ runId, taskId, stream: "status", data });
-}
-
-/**
- * Tell the user when the PreToolUse hook matcher couldn't be rewritten
- * after a successful mode change. The mode itself did take effect on the
- * live session, so the user sees claude responding to the new posture —
- * but the on-disk matcher is stale, which on the next spawn (or on a
- * mid-session settings-reread, if claude does that) would surface routine
- * tools as approvals (or, in the other direction, swallow ones the user
- * wanted prompts for). The most common cause is the user having
- * hand-edited `.claude/settings.local.json` into malformed JSON — point
- * them at the file so they can fix it.
- */
-async function emitMatcherRefreshFailure(taskId: string, cwd: string): Promise<void> {
-  const recent = (await runs.listForTask(taskId))[0];
-  if (!recent) return;
-  const data = `⚠️ mode took effect but the hook matcher couldn't be refreshed — check ${cwd}/.claude/settings.local.json for malformed JSON. The matcher will sync on the next session start.`;
-  await saveAndEmit({ runId: recent.id, taskId, stream: "status", data });
-}
-
-/**
- * Build the user-facing warning string for an unsuccessful `cycleToMode`
- * outcome. Switch is exhaustive on `result.reason` (a literal union); the
- * TS compiler flags any future reason that isn't handled here. The
- * verification-* reasons carry the most diagnostic value — we surface
- * the observed mode so the user can see exactly where claude landed.
- */
-function formatModeChangeFailure(agetorMode: string, result: Extract<CycleResult, { ok: false }>): string {
-  const seen = result.lastObserved ?? "unknown";
-  switch (result.reason) {
-    case "verification timed out": {
-      // The auto opt-in modal is by far the most common reason a press
-      // produces no JSONL event, but only when the target is `auto`. For
-      // any other target the modal advice is misleading, so we drop it.
-      const tail = agetorMode === "auto"
-        ? " If this is the first time cycling to auto on this account, accept the opt-in prompt in the run panel and try again."
-        : "";
-      return `⚠️ mode change to ${agetorMode}: claude didn't acknowledge after ${result.attempts ?? "?"} attempt(s) (last seen: ${seen}).${tail}`;
-    }
-    case "verification mismatch":
-      return `⚠️ mode change to ${agetorMode} failed after ${result.attempts ?? "?"} attempt(s) (claude landed on ${seen}). Your account may not have access to this mode — pick a different one in the task details.`;
-    case "mode not in cycle":
-      return `⚠️ mode change to ${agetorMode} skipped: '${result.target ?? agetorMode}' isn't in this session's Shift+Tab cycle — stop the run and start again with that mode at launch.`;
-    case "no live session":
-    case "current mode unknown":
-      return `⚠️ mode change to ${agetorMode} skipped: ${result.reason} — stop the run and start again to apply.`;
-    // T7's paste guard (docs/plans/model-effort-local-command-turns.md §10):
-    // `cycleToMode`'s `/plan` path withheld its own paste because a blocking
-    // claude modal (permission prompt, AskUserQuestion, another confirm) was
-    // still on the pane when the grace window elapsed — no keystrokes were
-    // sent at all, so the mode never changed. `ensureInstalledForCwd` is
-    // correctly skipped for this case too: it only runs under `result.ok`
-    // above, and this branch is exclusively reachable via `result.ok === false`.
-    case "paste withheld":
-      return `⚠️ ${agetorMode} mode not applied — claude is waiting on a prompt; answer it (or the terminal), then change the mode again.`;
-  }
 }
 
 /**
@@ -10560,7 +10356,7 @@ async function spawnCodexTurnNow(
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      tmuxSession: hostBacked ? null : sessionNameFor(taskId),
+      tmuxSession: null,
       claudeSessionId: null,
       // Carry the thread id forward up front so a reattach mid-turn finds it even
       // before this run's own `thread.started` re-emits it. onSessionId below
@@ -10891,7 +10687,7 @@ async function spawnGeminiTurnNow(task: Task, taskId: string, line: string, queu
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      tmuxSession: hostBacked ? null : sessionNameFor(taskId),
+      tmuxSession: null,
       claudeSessionId: null,
       codexSessionId: null,
       cursorSessionId: null,
@@ -11682,7 +11478,7 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, raw
       startedAt: now,
       endedAt: null,
       exitCode: null,
-      tmuxSession: hostBacked ? null : sessionNameFor(taskId),
+      tmuxSession: null,
       claudeSessionId: null,
       codexSessionId: null,
       cursorSessionId: null,
@@ -13111,7 +12907,7 @@ function startContinuationRun(
         startedAt: now,
         endedAt: null,
         exitCode: null,
-        tmuxSession: sdkHostId ? null : sessionNameFor(taskId),
+        tmuxSession: null,
         // Keeps its pre-stamp (T7/P-3): see the sibling insert above (a real, recorded
         // session id; a legacy one heals in `spawnAgent`).
         claudeSessionId: inheritedSessionId,
@@ -13226,7 +13022,7 @@ async function spawnResumedSessionInner(
     startedAt: now,
     endedAt: null,
     exitCode: null,
-    tmuxSession: messageId ? null : sessionNameFor(taskId),
+    tmuxSession: null,
     // Keeps its pre-stamp (T7/P-3): `priorSessionId` was recorded only once its file
     // existed. If it names none (a row an older build stamped before the file),
     // `spawnAgent` starts fresh under the same id and `onSessionFileReady` re-stamps.

@@ -22,7 +22,7 @@ import { appendAndEmit } from "./run-emit-queue.ts";
 import { createTask, emitRunEvent } from "./orchestrator.ts";
 import { claudeModelIdFromArg } from "./agents.ts";
 import { coreSpawn } from "./core-spawn.ts";
-import { replayJsonlLines } from "./claude-tmux.ts";
+import { replayJsonlLines } from "./claude-session-tailer.ts";
 import { type JsonlReplayLine } from "./claude-transcript.ts";
 import { broadcastAppEvent } from "./quit-guard.ts";
 import {

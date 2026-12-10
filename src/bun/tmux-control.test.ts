@@ -10,7 +10,6 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
   CONTROL_MAX_COMMAND_BYTES,
-  CONTROL_SESSION_NAME,
   TmuxControlParser,
   __tmuxControlDebugState,
   closeTmuxControlClient,
@@ -24,7 +23,6 @@ import {
   subscribeSessionGone,
   type TmuxControlEvent,
 } from "./tmux-control.ts";
-import { parseAllSessionActivities } from "./claude-tmux.ts";
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("quoteTmuxArg & formatTmuxControlCommand", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("quotes tricky characters safely and rejects newlines / NUL", () => {
@@ -181,15 +179,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("isControlModeEligible", () => {
       if (prevSock === undefined) delete process.env.AGETOR_TMUX_SOCKET;
       else process.env.AGETOR_TMUX_SOCKET = prevSock;
     }
-  });
-});
-
-describe.skipIf(AGETOR_WINDOWS_SKIP)("parseAllSessionActivities filters internal control session", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("excludes _agetor-ctl from activity map", () => {
-    const out = `${CONTROL_SESSION_NAME}\t1:1700000100\nagetor-abc\t0:1700000200\n`;
-    const map = parseAllSessionActivities(out);
-    expect(map.has(CONTROL_SESSION_NAME)).toBe(false);
-    expect(map.get("agetor-abc")).toEqual({ attached: false, activityAt: 1700000200 * 1000 });
   });
 });
 

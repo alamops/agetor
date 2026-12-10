@@ -11,8 +11,7 @@ import {
   type TmuxChoiceClass,
 } from "./tmux-choice-class.ts";
 
-// Every row below was seen in src/bun/claude-tmux-scraper.test.ts, claude-prompt-screens.ts or
-// claude-tmux-card-drive.test.ts; project names and paths are synthetic.
+// Every row below was seen on Claude's terminal prompts (the retired terminal driver's screens); project names and paths are synthetic.
 const ROWS: Array<{ prompt: string; label: string; want: TmuxChoiceClass }> = [
   // Permission prompts
   { prompt: "Do you want to proceed?", label: "Yes", want: "once" },

@@ -63,7 +63,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   // `setContinuationRunFactory(startContinuationRun)`) to have run before we
   // try to capture the factory.
   await import("./orchestrator.ts");
-  const { setContinuationRunFactory } = await import("./claude-tmux.ts");
+  const { setContinuationRunFactory } = await import("./claude-session-tailer.ts");
   realFactory = setContinuationRunFactory(null);
   setContinuationRunFactory(realFactory); // restore immediately — see file header.
   if (!realFactory) {
@@ -243,7 +243,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("happy path: new run row (origin continuation, 
   expect(newRun?.status).toBe("running");
   expect(newRun?.origin).toBe("continuation");
   expect(newRun?.claudeSessionId).toBe(priorSessionId);
-  expect(newRun?.tmuxSession).not.toBeNull();
+  expect(newRun?.tmuxSession).toBeNull(); // a continuation run has no terminal session of its own
 
   const events = runs.events(newRunId);
   expect(

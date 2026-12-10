@@ -15,7 +15,7 @@ import { rmTestDataDir } from "./test-data-dir.ts";
 // launches it is still in the middle of before it exits
 // (docs/plans/always-on-host.md; headless.ts `handOffPort`,
 // quit-launch-gate.ts). A slow fake claude spawn holds the task's start claim,
-// and a tmux op chain counts as in flight, which is exactly what the wait has
+// and the wait is bounded, which is exactly what the wait has
 // to see.
 
 const dataDir = mkdtempSync(path.join(tmpdir(), "agetor-launch-settle-"));
@@ -112,23 +112,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a slow spawn counts as in flight until it regi
   const result = await started;
   expect("error" in result).toBe(false);
   if ("runId" in result && result.runId) await cancelRun(result.runId);
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("a claude tmux op chain (a paste between its text and its Enter) counts as in flight", async () => {
-  const { launchesInFlight, waitForLaunchesToSettle } = await import("./orchestrator.ts");
-  const { __forTest, claudeTmuxOpsInFlight } = await import("./claude-tmux.ts");
-  let release!: () => void;
-  const gate = new Promise<void>((r) => {
-    release = r;
-  });
-  const op = __forTest.queueTmuxOp("launch-settle-tmux-op", () => gate);
-  expect(claudeTmuxOpsInFlight()).toBe(1);
-  expect(launchesInFlight()).toBe(1);
-  expect(await waitForLaunchesToSettle(100)).toBe(false);
-  release();
-  await op;
-  expect(await waitForLaunchesToSettle(1_000)).toBe(true);
-  expect(claudeTmuxOpsInFlight()).toBe(0);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("freezeLaunches: new starts, sends and fx resumes are refused; queued follow-ups move to the backlog and never drain", async () => {

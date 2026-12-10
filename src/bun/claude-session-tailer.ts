@@ -35,7 +35,7 @@ import {
   subagentActivityWithin,
   type SubagentWatcherHandle,
 } from "./claude-subagents.ts";
-import { createAdaptiveDeathWatch, type AdaptiveDeathWatchHandle } from "./session-liveness.ts";
+import { createAdaptiveDeathWatch, type AdaptiveDeathWatchHandle } from "./session-death-watch.ts";
 import { openReadNoFollow, READ_NOFOLLOW } from "./no-follow.ts";
 import type { ContinuationTrigger } from "../shared/types.ts";
 import {
@@ -2264,9 +2264,7 @@ export async function checkTurnStall(state: TailerState): Promise<void> {
   );
 }
 
-/** How often the death watch ticks. A tick is a `kill(pid, 0)` syscall on the
- *  pane's process — the `tmux has-session` fork only runs to confirm a dead
- *  pid or on the periodic re-validation (`createDeathProbe`). */
+/** How often the death watch ticks, when the backend gives no push signal of its own. */
 const DEATH_POLL_MS = 400;
 /** Grace after the session disappears before we settle, so any final JSONL
  *  bytes (a real end_turn that landed just before the session died) are

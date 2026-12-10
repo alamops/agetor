@@ -34,7 +34,6 @@ mkdirSync(testDataDir, { recursive: true });
 process.env.AGETOR_DATA_DIR = testDataDir;
 
 const { spawnTmuxNewSession, ensureDisclaimedServer } = await import("./tmux-resolution.ts");
-const { sessionExistsByName } = await import("./claude-tmux.ts");
 
 const ENV_KEYS = ["PATH", "AGETOR_TMUX_BIN", "AGETOR_TMUX_SOCKET"] as const;
 let saved: Record<string, string | undefined> = {};
@@ -126,15 +125,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("ensureDisclaimedServer: a post-startup PATH mu
   const log = installPathRecordingTmux();
   const marker = mutatePath();
   await ensureDisclaimedServer();
-  const seen = readLog(log);
-  expect(seen.length).toBeGreaterThan(0);
-  for (const p of seen) expect(p.split(":")).toContain(marker);
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("claude-tmux runner: a post-startup PATH mutation reaches the tmux client", async () => {
-  const log = installPathRecordingTmux();
-  const marker = mutatePath();
-  await sessionExistsByName("agetor-spawn-env-probe");
   const seen = readLog(log);
   expect(seen.length).toBeGreaterThan(0);
   for (const p of seen) expect(p.split(":")).toContain(marker);

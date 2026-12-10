@@ -3809,7 +3809,7 @@ interface LiveRun {
  *  `active` handle — and hold it open until the test calls `finish()`, so the
  *  order in which overlapping runs end is exactly the test's. */
 async function openLiveRun(taskId: string, reply: string | null, trigger: "notification" | "user" = "notification"): Promise<LiveRun> {
-  const { openContinuationRun } = await import("./claude-tmux.ts");
+  const { openContinuationRun } = await import("./claude-session-tailer.ts");
   const { tasks, runs } = await import("./db.ts");
   const hooks = openContinuationRun(taskId, trigger);
   if (!hooks) throw new Error("no continuation run factory is installed");

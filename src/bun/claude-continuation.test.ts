@@ -18,8 +18,8 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   expect(backgroundErrors.splice(0)).toEqual([]);
 });
 
-// Pre-set AGETOR_DATA_DIR before claude-tmux.ts's transitive db.ts import —
-// same convention as claude-tmux-queue.test.ts / claude-tmux-death.test.ts.
+// Pre-set AGETOR_DATA_DIR before the tailer's transitive db.ts import —
+// same convention as claude-tailer-queue.test.ts / claude-tailer-death.test.ts.
 process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-continuation-"));
 
 const {
@@ -29,14 +29,13 @@ const {
   setContinuationWatchdogMs,
   drainSessionJsonl,
   sessionHasTurn,
-  sendTurn,
-} = await import("./claude-tmux.ts");
+} = await import("./claude-tailer-test-util.ts");
 import type { ContinuationHooks, SpawnedAgent, ChunkHandler } from "./agent-types.ts";
 import type { ContinuationTrigger } from "../shared/types.ts";
 
 // Safety net for the whole file: several tests below arm a REAL
 // notification-triggered watchdog (a real `setTimeout`, per
-// `armContinuationWatchdog` — see claude-tmux.ts). Every such test cancels
+// `armContinuationWatchdog` — see claude-session-tailer.ts). Every such test cancels
 // its own timer explicitly (see `clearArmedWatchdog` below), but shrinking
 // the default window here too means a test that forgets can't leave a real
 // ~10-minute timer pending past this file's run — which would otherwise
@@ -1491,42 +1490,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sessionHasTurn truth table: false with no sess
     }
   } finally {
     __forTest.uninstallSession(taskId);
-  }
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("setBeforeSendTurnFlush fires exactly once, with the task id, right before sendTurn's flushSync, and returns the previous hook", async () => {
-  const prevBin = process.env.AGETOR_TMUX_BIN;
-  // A tmux that always succeeds: this test is about call order, not pasting.
-  process.env.AGETOR_TMUX_BIN = "/usr/bin/true";
-  const { taskId, jsonlPath } = freshSession();
-  const state = __forTest.installSession(taskId, jsonlPath);
-  const calls: Array<{ taskId: string; offsetAtCall: number }> = [];
-  const prev = __forTest.setBeforeSendTurnFlush((tid) => {
-    calls.push({ taskId: tid, offsetAtCall: state.offset });
-    // Land a line on disk in the window between the hook and the flush.
-    appendFileSync(jsonlPath, assistantLineId("appended in the window", "msg-win", "uuid-win"));
-  });
-  try {
-    expect(prev).toBeNull();
-    const agent = await sendTurn(taskId, "hello", () => {});
-    await agent.pasteOutcome;
-    expect(calls).toEqual([{ taskId, offsetAtCall: 0 }]);
-    // The line the hook appended was consumed by sendTurn's flushSync, which
-    // therefore ran AFTER the hook.
-    expect(state.offset).toBeGreaterThan(0);
-
-    // Restoring the previous hook (null) stops further calls.
-    const mine = __forTest.setBeforeSendTurnFlush(null);
-    expect(typeof mine).toBe("function");
-    state.turnQueue.length = 0;
-    const agent2 = await sendTurn(taskId, "again", () => {});
-    await agent2.pasteOutcome;
-    expect(calls.length).toBe(1);
-  } finally {
-    __forTest.setBeforeSendTurnFlush(null);
-    __forTest.uninstallSession(taskId);
-    if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
-    else process.env.AGETOR_TMUX_BIN = prevBin;
   }
 });
 

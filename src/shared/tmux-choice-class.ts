@@ -7,8 +7,7 @@
  * `reject` as removal. The ExitPlanMode modal's three rows are `plan-auto`, `plan-manual` and `plan-revise`, but only
  * when the prompt text really is that modal.
  *
- * The labels come from rows seen in src/bun/claude-tmux-scraper.test.ts, claude-prompt-screens.ts and
- * claude-tmux-card-drive.test.ts. Extend the tables here (and add a fixture) when a new exact shape needs a phone answer.
+ * The labels come from rows seen on Claude's terminal prompts (the screens of the retired terminal driver). Extend the tables here (and add a fixture) when a new exact shape needs a phone answer.
  *
  * The one card Agetor writes itself is the Claude folder-trust card (docs/plans/agent-host-claude-sdk.md, 7.3, row "Phone":
  * a signed answer, like a permission card). Its two labels, "Trust" and "Don't trust", are accepted ONLY when the prompt text

@@ -53,9 +53,9 @@ import {
   answerTmuxPrompt,
   findTmuxPromptById,
   getAskQuestionsById,
-  registerScrapedAskQuestions,
+  registerAskQuestions,
   registerTmuxPrompt,
-  resolveScrapedAskQuestions,
+  resolveAskQuestions,
   type AskQuestionsAnswer,
 } from "./interactions.ts";
 import {
@@ -885,7 +885,7 @@ export class SdkSession {
         info.payload = payload;
       }
       hostCards.set(cardId, info);
-      registerScrapedAskQuestions({ taskId: this.taskId, runId: run.runId, questions, fingerprint, hostCard: { id: cardId } });
+      registerAskQuestions({ taskId: this.taskId, runId: run.runId, questions, fingerprint, hostCard: { id: cardId } });
       return;
     }
     const card = r.kind === "permission" ? buildPermissionCard(payload) : r.kind === "plan" ? buildPlanCard(payload) : buildLinkCard(payload);
@@ -900,7 +900,7 @@ export class SdkSession {
     const info = hostCards.get(cardId);
     if (!info) return;
     hostCards.delete(cardId);
-    if (info.kind === "question" || info.form) resolveScrapedAskQuestions(cardId);
+    if (info.kind === "question" || info.form) resolveAskQuestions(cardId);
     else if (findTmuxPromptById(cardId)) answerTmuxPrompt(cardId, { key: "__external__" });
     // A message that waited for the card goes now (§7.4).
     this.kick();
@@ -1168,7 +1168,7 @@ export class SdkSession {
     for (const [id, info] of [...hostCards]) {
       if (info.session !== this) continue;
       hostCards.delete(id);
-      if (info.kind === "question" || info.form) resolveScrapedAskQuestions(id);
+      if (info.kind === "question" || info.form) resolveAskQuestions(id);
       else if (findTmuxPromptById(id)) answerTmuxPrompt(id, { key: "__external__" });
     }
     if (sessions.get(this.taskId) === this) sessions.delete(this.taskId);

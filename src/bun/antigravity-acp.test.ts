@@ -3,7 +3,7 @@
 // this file skips explicitly on win32 instead of failing on missing /bin/sh.
 const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
-import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1171,34 +1171,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("version helpers", () => {
 });
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("dropAntigravitySession and sweepAntigravityLogs (C9)", () => {
-  let tmuxLog = "";
-  let prevBin: string | undefined;
-  beforeEach(() => {
-    tmuxLog = path.join(work, `tmux-${seq++}.log`);
-    const bin = path.join(work, "tmux-stub");
-    writeFileSync(bin, `#!/bin/sh\necho "$@" >> "${tmuxLog}"\nexit 0\n`);
-    chmodSync(bin, 0o755);
-    prevBin = process.env.AGETOR_TMUX_BIN;
-    process.env.AGETOR_TMUX_BIN = bin;
-  });
-  afterEach(() => {
-    if (prevBin === undefined) delete process.env.AGETOR_TMUX_BIN;
-    else process.env.AGETOR_TMUX_BIN = prevBin;
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("it kills a live child and the task's own tmux session by name", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("it kills a live child", async () => {
     const r = launch({ prompt: "__stub_hang__" });
     await waitFor(() => r.log.calls().some((c) => c.method === "session/prompt"));
     await acp.dropAntigravitySession(r.taskId);
     expect(await r.agent.done).toBe(1);
-    const line = readFileSync(tmuxLog, "utf8");
-    expect(line).toContain("kill-session");
-    expect(line).toContain(`=agetor-${r.taskId.slice(0, 12)}`);
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("with no live child it still kills the leftover tmux session of the task id", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with no live child it does nothing", async () => {
     await acp.dropAntigravitySession("task-leftover-1");
-    expect(readFileSync(tmuxLog, "utf8")).toContain("=agetor-task-leftove");
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the sweep removes the logs directory, and removes a symlink as a link", async () => {

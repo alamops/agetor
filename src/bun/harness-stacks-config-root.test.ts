@@ -18,7 +18,7 @@ process.env.AGETOR_DATA_DIR ??= mkdtempSync(path.join(tmpdir(), "agetor-config-r
 const root = await import("./harness-config-root.ts");
 const { claudeConfigDirsToScan } = await import("./claude-session-scan.ts");
 const { buildCommand, harnessEnv, fakeTranscriptDirFor } = await import("./agents.ts");
-const { pinClaudeConfigDir, buildClaudeSessionEnv, claudeReadRootsForLaunch } = await import("./claude-tmux.ts");
+const { pinClaudeConfigDir, buildClaudeSessionEnv, claudeReadRootsForLaunch } = await import("./claude-launch-env.ts");
 const shared = await import("../shared/harness-config-root.ts");
 
 const KEYS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME"] as const;

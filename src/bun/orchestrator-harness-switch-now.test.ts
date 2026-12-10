@@ -1251,7 +1251,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a FAILED turn's background agents are stop
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the claude death watch keeps probing the REPL while they run", async () => {
-    const { setHeldSessionProbe } = await import("./claude-tmux.ts");
+    const { setHeldSessionProbe } = await import("./claude-session-tailer.ts");
     const { stack, task, subagentId } = await failedWithAgent("q1probe");
     const probe = setHeldSessionProbe(null);
     setHeldSessionProbe(probe);
@@ -1378,7 +1378,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("only a held card or a FAILED blocked one i
   }, 20_000);
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("a FAILED turn on a blocked card still holds, and the death watch probes it; a stopped card is not probed", async () => {
-    const { setHeldSessionProbe } = await import("./claude-tmux.ts");
+    const { setHeldSessionProbe } = await import("./claude-session-tailer.ts");
     const probe = setHeldSessionProbe(null);
     setHeldSessionProbe(probe);
     const failed = await cardWithAgent("a1failed", "blocked", "failed");
@@ -1400,7 +1400,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("only a held card or a FAILED blocked one i
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("the held-session probe is one worker call per tick and returns no Task row (review S4)", async () => {
-    const { setHeldSessionProbe } = await import("./claude-tmux.ts");
+    const { setHeldSessionProbe } = await import("./claude-session-tailer.ts");
     const probe = setHeldSessionProbe(null);
     setHeldSessionProbe(probe);
     const { spyOn } = await import("bun:test");

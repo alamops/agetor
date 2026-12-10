@@ -58,22 +58,22 @@ async function seedCursorTask(taskId: string, runId: string): Promise<void> {
   });
 }
 
-test("scraper answer still plans keystrokes", async () => {
-  const { __testing, registerScrapedAskQuestions, listPendingForTask } = await import("./interactions.ts");
+test("a Claude card is answered by its own branch, not the Cursor one: no turn holds it, so the answer has nowhere to go", async () => {
+  const { __testing, registerAskQuestions, listPendingForTask } = await import("./interactions.ts");
   __testing.reset();
-  const cwd = mkdtempSync(path.join(tmpdir(), "agetor-cursor-ask-scraper-"));
+  const cwd = mkdtempSync(path.join(tmpdir(), "agetor-cursor-ask-claude-"));
   const { tasks } = await import("./db.ts");
   tasks.insert({
-    id: "t-scraper", title: "t-scraper", prompt: "", column: "running",
+    id: "t-claude-card", title: "t-claude-card", prompt: "", column: "running",
     agent: "claude-code", workdir: cwd, isolation: "none", taskType: "task",
     branch: null, branchSource: "created", worktreePath: null, baseRef: null, prUrl: null, mode: null,
     model: "opus-4.7", effort: null, speed: "off", maxMode: false, opencodeServer: "shared",
-    references: [], backlog: [], plans: [], draft: null, runId: "run-scraper",
+    references: [], backlog: [], plans: [], draft: null, runId: "run-claude-card",
     createdAt: Date.now(), updatedAt: Date.now(), hasOpenableRun: false,
     pendingInteractionCount: 0, openTerminalCount: 0, archivedAt: null,
   });
-  const req = registerScrapedAskQuestions({
-    taskId: "t-scraper", runId: "run-scraper", fingerprint: "fp-scraper",
+  const req = registerAskQuestions({
+    taskId: "t-claude-card", runId: "run-claude-card", fingerprint: "fp-claude-card",
     questions: [{ question: "Pick", multiSelect: false, options: [{ label: "Red" }, { label: "Green" }] }],
   });
   const res = await fetch(url(`/ask-questions/${req.id}/answer`), {
@@ -82,8 +82,8 @@ test("scraper answer still plans keystrokes", async () => {
     body: JSON.stringify({ answers: [{ selected: ["Green"] }] }),
   });
   expect(res.status).toBe(200);
-  expect((await res.json()).delivery).toBe("drive");
-  expect(listPendingForTask("t-scraper")).toHaveLength(0);
+  expect(await res.json()).toEqual({ ok: false });
+  expect(listPendingForTask("t-claude-card")).toHaveLength(1);
 });
 
 test("cursor submit maps the label to the option id", async () => {

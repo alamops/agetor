@@ -60,6 +60,8 @@ const { claudeLimits: claudeLimitsForTest } = await import("./claude-sdk-options
 const orchestrator = await import("./orchestrator.ts");
 const driver = await import("./claude-sdk-driver.ts");
 const interactions = await import("./interactions.ts");
+/** The `tmux_prompt` cards (permission, plan, MCP link) a task has open. */
+const tmuxCardsOf = (taskId: string) => interactions.listPendingForTask(taskId).filter((r): r is import("./interactions.ts").TmuxPromptRequest => r.kind === "tmux_prompt");
 const registry = await import("./host/registry.ts");
 
 driver.__setHostEnvForTest({ AGETOR_HOST_STATE_CHECK_MS: "600000", AGETOR_HOST_TERM_WAIT_MS: "500", AGETOR_HOST_PIPE_DRAIN_MS: "500", AGETOR_HOST_EXIT_FLUSH_MS: "500" });
@@ -304,8 +306,8 @@ describe.skipIf(WINDOWS_SKIP)("cards, restart, stop and delete", () => {
   test("(e) a permission card: allow, then deny", async () => {
     const id = await newTask("e", "run it __stub_perm__", "ask");
     const runId = await start(id);
-    await until(async () => interactions.activeTmuxPromptsForTask(id).length === 1, 15_000, "the permission card");
-    const card = interactions.activeTmuxPromptsForTask(id)[0]!;
+    await until(async () => tmuxCardsOf(id).length === 1, 15_000, "the permission card");
+    const card = tmuxCardsOf(id)[0]!;
     expect(card.choices.map((c) => c.label)[0]).toBe("Yes");
     expect(card.choices[card.choices.length - 1]!.label).toBe("No");
     const yes = card.choices[0]!.key;
@@ -315,8 +317,8 @@ describe.skipIf(WINDOWS_SKIP)("cards, restart, stop and delete", () => {
 
     const second = await orchestrator.sendInput(runId, "again __stub_perm__");
     expect(second.delivered).toBe(true);
-    await until(async () => interactions.activeTmuxPromptsForTask(id).length === 1, 15_000, "the second permission card");
-    const card2 = interactions.activeTmuxPromptsForTask(id)[0]!;
+    await until(async () => tmuxCardsOf(id).length === 1, 15_000, "the second permission card");
+    const card2 = tmuxCardsOf(id)[0]!;
     const no = card2.choices[card2.choices.length - 1]!.key;
     expect((await post(`/tmux-prompts/${card2.id}/answer`, { key: no })).status).toBe(200);
     await until(async () => !(await runs.listForTask(id)).some((r) => r.status === "running"), 20_000, "the refused turn to end");
@@ -335,8 +337,8 @@ describe.skipIf(WINDOWS_SKIP)("cards, restart, stop and delete", () => {
   test("(f) a plan card has the three rows and approval continues the turn", async () => {
     const id = await newTask("f", "plan it __stub_plan__", "plan");
     await start(id);
-    await until(async () => interactions.activeTmuxPromptsForTask(id).length === 1, 15_000, "the plan card");
-    const card = interactions.activeTmuxPromptsForTask(id)[0]!;
+    await until(async () => tmuxCardsOf(id).length === 1, 15_000, "the plan card");
+    const card = tmuxCardsOf(id)[0]!;
     expect(card.choices.map((c) => c.label)).toEqual(["Yes, and use auto mode", "Yes, manually approve edits", "Tell Claude what to change"]);
     expect((await post(`/tmux-prompts/${card.id}/answer`, { key: card.choices[1]!.key })).status).toBe(200);
     await waitColumn(id, "review");
@@ -973,8 +975,8 @@ describe.skipIf(WINDOWS_SKIP)("cards: rows, idempotence, withdrawal", () => {
   test("(f) the plan rows map to the modes: auto, manual approve, and Tell Claude what to change refuses", async () => {
     const id = await newTask("f-auto", "plan it __stub_plan__", "plan");
     await start(id);
-    await until(async () => interactions.activeTmuxPromptsForTask(id).length === 1, 15_000, "the plan card");
-    const card = interactions.activeTmuxPromptsForTask(id)[0]!;
+    await until(async () => tmuxCardsOf(id).length === 1, 15_000, "the plan card");
+    const card = tmuxCardsOf(id)[0]!;
     expect((await post(`/tmux-prompts/${card.id}/answer`, { key: card.choices[0]!.key })).status).toBe(200);
     await waitColumn(id, "review");
     const auto = answersSeen().at(-1)!;
@@ -984,8 +986,8 @@ describe.skipIf(WINDOWS_SKIP)("cards: rows, idempotence, withdrawal", () => {
 
     const id2 = await newTask("f-revise", "plan it __stub_plan__", "plan");
     await start(id2);
-    await until(async () => interactions.activeTmuxPromptsForTask(id2).length === 1, 15_000, "the plan card");
-    const card2 = interactions.activeTmuxPromptsForTask(id2)[0]!;
+    await until(async () => tmuxCardsOf(id2).length === 1, 15_000, "the plan card");
+    const card2 = tmuxCardsOf(id2)[0]!;
     expect((await post(`/tmux-prompts/${card2.id}/answer`, { key: card2.choices[2]!.key })).status).toBe(200);
     await until(async () => !(await runs.listForTask(id2)).some((r) => r.status === "running"), 20_000, "the revised turn to end");
     const revise = answersSeen().at(-1)!;
@@ -993,6 +995,22 @@ describe.skipIf(WINDOWS_SKIP)("cards: rows, idempotence, withdrawal", () => {
     expect(revise.message).toBe(CLAUDE_REJECT_MESSAGE);
     await orchestrator.deleteTask(id2);
   }, 90_000);
+
+  test("a plan card answered twice at once sends one command: the second answer is refused (409) or finds the card gone", async () => {
+    const id = await newTask("f-twice", "plan it __stub_plan__", "plan");
+    const runId = await start(id);
+    await until(async () => tmuxCardsOf(id).length === 1, 15_000, "the plan card");
+    const card = tmuxCardsOf(id)[0]!;
+    const hostId = await hostIdOf(runId);
+    const body = { key: card.choices[0]!.key };
+    const [one, two] = await Promise.all([post(`/tmux-prompts/${card.id}/answer`, body), post(`/tmux-prompts/${card.id}/answer`, body)]);
+    for (const r of [one, two]) expect([200, 409]).toContain(r.status);
+    const results = await Promise.all([one, two].map(async (r) => ((await r.json().catch(() => ({}))) as { ok?: boolean }).ok === true));
+    expect(results.filter(Boolean)).toHaveLength(1);
+    await waitColumn(id, "review");
+    expect(readRecords(DATA, hostId).filter((r) => r.k === "answered").length).toBe(1);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
 
   test("a card answered twice, and a late answer after the turn ended, send one command and the late one is refused", async () => {
     const id = await newTask("idem", "ask me __stub_ask__", "ask");

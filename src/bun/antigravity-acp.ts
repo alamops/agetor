@@ -91,7 +91,6 @@ import {
   antigravityToolResultData,
   antigravityToolUseData,
 } from "./antigravity-events.ts";
-import { killSessionByName, sessionNameFor } from "./claude-tmux.ts";
 import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { dataDir } from "./db-path.ts";
 import { queuedInputs, runs } from "./db-async.ts";
@@ -1765,9 +1764,7 @@ function rpcErrorOf(error: unknown, seq: number): RpcError {
   return new RpcError(asString(e.message) ?? "rpc error", typeof e.code === "number" ? e.code : undefined, seq);
 }
 
-/** Stop a live ACP child for a task (agent switch, archive, delete), and kill
- *  a leftover `agy -p` tmux session from before this driver — keyed to the task
- *  id on this instance's own tmux socket, never enumerated. */
+/** Stop a live ACP child for a task (agent switch, archive, delete). */
 export async function dropAntigravitySession(taskId: string): Promise<void> {
   const live = liveAgents.get(taskId);
   if (live) {
@@ -1777,7 +1774,6 @@ export async function dropAntigravitySession(taskId: string): Promise<void> {
       /* already gone */
     }
   }
-  await killSessionByName(sessionNameFor(taskId));
 }
 
 /** Remove `<dataDir>/antigravity-logs/`, the log directory of the retired

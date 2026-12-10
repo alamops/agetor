@@ -72,7 +72,7 @@ if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
     process.env[k] = v;
   }
   await import("./orchestrator.ts");
-  const { setContinuationRunFactory } = await import("./claude-tmux.ts");
+  const { setContinuationRunFactory } = await import("./claude-session-tailer.ts");
   realFactory = setContinuationRunFactory(null);
   setContinuationRunFactory(realFactory);
   if (!realFactory) throw new Error("orchestrator.ts did not register a continuation-run factory");
@@ -167,14 +167,6 @@ async function openFactory(taskId: string): Promise<ContinuationHooks | null> {
   return hooks;
 }
 
-async function installSession(taskId: string) {
-  const { __forTest } = await import("./claude-tmux.ts");
-  const dir = mkdtempSync(path.join(tmpdir(), "agetor-idle-only-sess-"));
-  const jsonlPath = path.join(dir, `${randomUUID()}.jsonl`);
-  writeFileSync(jsonlPath, "");
-  return __forTest.installSession(taskId, jsonlPath);
-}
-
 /** Register `hooks`' continuation run as live. Its `kill` resolves `done`, so
  *  `cancelRun` really settles and unregisters it. */
 function adoptLive(hooks: ContinuationHooks): void {
@@ -237,8 +229,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle on the no-session (mint) br
     const started = await startTask(taskId);
     if ("error" in started) throw new Error(started.error);
     const firstRunId = started.runId;
-    // No claude-tmux SessionState exists for a fake-driver task, so the send
-    // takes sendClaudeTurn's dead/no-session mint branch.
+    // No live session exists for a fake-driver task, so the send takes
+    // sendClaudeTurn's dead/no-session mint branch.
     const refused = await sendInput(firstRunId, "reminder", { onlyIfIdle: true });
     expect(refused.delivered).toBe(false);
     if (!refused.delivered) expect(refused.busy).toBe(true);
@@ -248,31 +240,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle on the no-session (mint) br
   } finally {
     if (prevResolve === undefined) delete process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS;
     else process.env.AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS = prevResolve;
-  }
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("claude: onlyIfIdle on an idle task with a live session is delivered as a new turn", async () => {
-  const taskId = await createTaskOf("claude-code", "idle-only-claude-idle");
-  const priorRunId = await seedPriorClaudeRun(taskId);
-  const { runs, tasks } = await import("./db.ts");
-  const { sendInput, cancelRun } = await import("./orchestrator.ts");
-  const { __forTest } = await import("./claude-tmux.ts");
-  const prevGap = __forTest.setBracketedEnterGapMs(0);
-  const prevSettle = __forTest.setSlashCommandSettleMs(0);
-  await installSession(taskId);
-  try {
-    const sent = await sendInput(priorRunId, "idle reminder", { onlyIfIdle: true });
-    expect(sent.delivered).toBe(true);
-    if (!sent.delivered) return;
-    expect(sent.runId).not.toBe(priorRunId);
-    expect(tasks.get(taskId)!.runId).toBe(sent.runId);
-    expect(runs.listForTask(taskId).length).toBe(2);
-    expect(userBubbles(runs, taskId, "idle reminder").length).toBe(1);
-    await cancelRun(sent.runId);
-  } finally {
-    __forTest.uninstallSession(taskId);
-    __forTest.setBracketedEnterGapMs(prevGap);
-    __forTest.setSlashCommandSettleMs(prevSettle);
   }
 });
 

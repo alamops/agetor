@@ -359,7 +359,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("regression guard: a codex task with no subagen
 test.skipIf(AGETOR_WINDOWS_SKIP)("notification: the real setBackgroundTaskSettledHandler wiring settles a container and releases the hold, exactly like a live <task-notification> line would", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
-  const { setBackgroundTaskSettledHandler } = await import("./claude-tmux.ts");
+  const { setBackgroundTaskSettledHandler } = await import("./claude-session-tailer.ts");
 
   const taskId = await createClaudeTask("wf-notification");
   const dir = mkWorkflowDir();

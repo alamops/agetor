@@ -3,7 +3,6 @@ import { homedir } from "node:os";
 import path from "node:path";import { antigravityModelArg, cursorModelArg, DEFAULT_MODEL, defaultModeFor, defaultModeForHarness, FX_PROVIDER_STATUS_PREFIX, FX_RECOVERY_STATUS_PREFIX, FX_SESSION_TITLE_STATUS_PREFIX, FX_USAGE_STATUS_PREFIX, HARNESS_LIMIT_STATUS_PREFIX, MODEL_EFFORT_SUPPORT, SESSION_DIED_STATUS_PREFIX, type AgentKind, type FxRecoveryPayload, type Harness, type OpencodeServerMode, type Speed } from "../shared/types.ts";
 import { normalizeAntigravityDiscovered } from "../shared/antigravity-catalog.ts";
 import { classifyHarnessLimitSignal } from "../shared/harness-limits.ts";
-import type { AutoTrustDirectory } from "./claude-prompt-screens.ts";
 import { claudeCliModelFor, claudeIdFromCliModel } from "../shared/claude-model-id.ts";
 import { EFFORT_ID_RE, effortPassesSpawnCheck } from "../shared/effort-check.ts";
 import { DISCOVERED_SPEED_KINDS } from "../shared/speed.ts";
@@ -22,17 +21,8 @@ import { DELEGATE_TAG, HANDOFF_TAG, PIPELINE_MCP_SERVER_NAME, PIPELINE_MCP_TOOLS
 import { acpMcpServer, claudeMcpArgs, codexMcpArgs } from "./pipeline-mcp-registration.ts";
 import { GEMINI_PROMPT_ARGV_MAX_BYTES } from "../shared/prompt-limits.ts";
 import { attachSubagentWatcher, settleSubagentById, type SubagentWatcherHandle } from "./claude-subagents.ts";
-import {
-  clearFakeAskQuestions,
-  clearFakePromptPane,
-  openContinuationRun,
-  registerFakeAskQuestions,
-  registerFakePromptPane,
-  spawnClaudeViaTmux,
-  buildClaudeSessionEnv,
-  claudeReadRootsForLaunch,
-  pinClaudeConfigDir,
-} from "./claude-tmux.ts";
+import { openContinuationRun } from "./claude-session-tailer.ts";
+import { buildClaudeSessionEnv, claudeReadRootsForLaunch, pinClaudeConfigDir } from "./claude-launch-env.ts";
 import { spawnClaudeSdk } from "./claude-sdk-driver.ts";
 import { assertClaudeTrustGrant, type ClaudeTrustGrant } from "./claude-trust.ts";
 import { childEnv } from "./core-spawn.ts";
@@ -70,7 +60,8 @@ import { spawnCopilotOnHost } from "./copilot-exec.ts";
 import { spawnOpencodeOnHost } from "./opencode-run.ts";
 import { refusedAcpAgent, superviseAcp, type AcpHandle, type SupervisedAcp } from "./acp-turn.ts";
 import { deliveredHook, hostIdHook, markLaunchDelivered, launchWhenFree, superviseOneshot, trackHostedRun, type OneshotHandle } from "./oneshot-turn.ts";
-import { answerFxPermission, registerCursorAskQuestions, registerFxPermission, type AskQuestion } from "./interactions.ts";
+import { answerFxPermission, registerAskQuestions, registerCursorAskQuestions, registerFxPermission, resolveAskQuestions, type AskQuestion } from "./interactions.ts";
+import type { ClaudeAnswer } from "./host/protocol.ts";
 import { gitWritableRoots } from "./worktree.ts";
 import { antigravityFallbackBin } from "./antigravity-bin.ts";
 
@@ -194,15 +185,6 @@ export interface AgentRunOptions {
    * codex, copilot, antigravity); every other kind ignores it and relies on the cwd.
    */
   extraDirectories?: string[];
-  /**
-   * Claude Code only: the subset of `extraDirectories` agetor may answer
-   * Claude 2.1.326's `Adding a new directory:` trust dialog for (the task's own
-   * checkouts), present only while the "Auto-trust a task's repositories"
-   * preference is on. Set by `withTaskRepositoryRoots`; never consulted by
-   * `buildCommand` (it changes no argv byte), only forwarded to the tmux
-   * driver's boot poller.
-   */
-  autoTrustDirectories?: AutoTrustDirectory[];
   /**
    * Existing session id to resume a prior conversation on a follow-up turn.
    * For claude-code: the JSONL session uuid, resumed via `claude --resume
@@ -1485,46 +1467,31 @@ export const FAKE_CLAUDE_API_LIMIT_PROMPT_MARKER = "__agetor_fake_claude_api_lim
 export const FAKE_CODEX_LIMIT_PROMPT_MARKER = "__agetor_fake_codex_limit__";
 
 /**
- * Enter-only / OAuth-code card seams (docs/plans/claude-enter-to-confirm-
- * prompts.md T13). The fake claude turn registers a fake pane
- * (`registerFakePromptPane`, claude-tmux.ts, honoured only under
- * `AGETOR_CLAUDE_DRIVER=fake`) that goes through the SAME matcher chain the real
- * scraper uses, so an e2e drives the real answer route, its closed allow-list,
- * the matcher and the card. The turn is held until the card is answered:
+ * Fake Claude question card (plan docs/plans/claude-answer-notes.md, T7): the fake driver registers a REAL ask card
+ * (source `claude-fake`) and holds the turn until the real answer route answers it. The route turns the user's picks and
+ * notes into the answer an agent host would be sent (`questionAnswer`, `claude-cards.ts`: the picks, and a note beside a
+ * pick as that question's annotation) and hands it to the turn (`answerFakeClaudeAsk`), which emits `ask answer: <JSON>`
+ * as an assistant message and ends, so an e2e can assert exactly what Claude would receive. Honoured only under
+ * `AGETOR_CLAUDE_DRIVER=fake`.
  *
- * - `ENTER`: the pane is the binary-shaped `Login successful. Press Enter to
- *   continue…`. An `Enter` key clears the pane and completes the turn with the
- *   assistant text `continued`.
- * - `PASTE_CODE`: the pane is the OAuth `Paste code here if prompted >` screen.
- *   The typed text then `Enter` completes the turn with `code received (<n>
- *   chars)`; the code itself is never emitted anywhere.
- *
- * Like every other marker these ride `task.prompt`, since the fixture backend's
- * env is fixed per worker.
- */
-export const FAKE_CLAUDE_ENTER_PROMPT_MARKER = "__agetor_fake_claude_enter_prompt__";
-export const FAKE_CLAUDE_PASTE_CODE_PROMPT_MARKER = "__agetor_fake_claude_paste_code__";
-
-/**
- * Fake Claude question card (plan docs/plans/claude-answer-notes.md, T7): Claude's
- * native AskUserQuestion modal needs a real tmux pane, which e2e does not have, so
- * this marker registers a REAL `scraper` card (`registerFakeAskQuestions`) and
- * holds the turn until the real answer route answers it. `driveAskAnswers` hands
- * the plan it would have typed to the fake instead of tmux; the turn then emits
- * `ask steps: <JSON>` as an assistant message and ends, so an e2e can assert the
- * exact key and text sequence. Honoured only under `AGETOR_CLAUDE_DRIVER=fake`.
- *
- * `__agetor_fake_claude_ask__` is one ordinary single-choice question
- * (Red / Green / Blue). Suffixes, in any order: `:preview` makes it the preview
- * layout (options with previews, no Type row, so a note goes to claude's own
- * notes field), `:multi` a multiple-choice question, `:two` a preview question
- * followed by an ordinary one, and `:fail` makes the FIRST drive answer
- * `"notes-abort"` (the answer is saved to the Messages tray and nothing is sent),
- * after which the same questions are registered again, as the scraper would.
+ * `__agetor_fake_claude_ask__` is one ordinary single-choice question (Red / Green / Blue). Suffixes, in any order:
+ * `:preview` makes it the preview layout (options with previews), `:multi` a multiple-choice question and `:two` a
+ * preview question followed by an ordinary one.
  */
 export const FAKE_CLAUDE_ASK_PROMPT_MARKER = "__agetor_fake_claude_ask__";
-const FAKE_CLAUDE_ASK_RE = new RegExp(`${FAKE_CLAUDE_ASK_PROMPT_MARKER}((?::(?:preview|multi|two|fail))*)`);
-const FAKE_ASK_REREGISTER_MS = 400;
+const FAKE_CLAUDE_ASK_RE = new RegExp(`${FAKE_CLAUDE_ASK_PROMPT_MARKER}((?::(?:preview|multi|two))*)`);
+
+/** The open fake question cards: card id -> the fake turn waiting for its answer. */
+const fakeAskAnswerers = new Map<string, (answer: ClaudeAnswer) => void>();
+
+/** Hand the answer of a `claude-fake` question card to the fake turn that is holding it. False: no turn holds that card. */
+export function answerFakeClaudeAsk(cardId: string, answer: ClaudeAnswer): boolean {
+  const answerer = fakeAskAnswerers.get(cardId);
+  if (!answerer) return false;
+  fakeAskAnswerers.delete(cardId);
+  answerer(answer);
+  return true;
+}
 
 function fakeClaudeAskQuestions(flags: Set<string>): AskQuestion[] {
   const ordinary: AskQuestion = {
@@ -1536,7 +1503,6 @@ function fakeClaudeAskQuestions(flags: Set<string>): AskQuestion[] {
       { label: "Green", description: "A natural color" },
       { label: "Blue", description: "A cool color" },
     ],
-    hasTypeRow: true,
   };
   const preview: AskQuestion = {
     question: "Which layout do you prefer?",
@@ -1547,26 +1513,18 @@ function fakeClaudeAskQuestions(flags: Set<string>): AskQuestion[] {
       { label: "Topbar", preview: "+------------------+\n| Nav              |\n| Content          |\n+------------------+" },
       { label: "Tabs", preview: "+--+--+--+\n|A |B |C |\n+--+--+--+" },
     ],
-    hasTypeRow: false,
   };
   const multi: AskQuestion = {
     question: "Which toppings?",
     header: "Toppings",
     multiSelect: true,
     options: [{ label: "Ham" }, { label: "Egg" }, { label: "Cheese" }],
-    hasTypeRow: true,
   };
   if (flags.has("two")) return [preview, ordinary];
   if (flags.has("multi")) return [multi];
   if (flags.has("preview")) return [preview];
   return [ordinary];
 }
-
-const FAKE_ENTER_ONLY_PANE = "\n Login successful. Press Enter to continue…\n";
-const FAKE_PASTE_CODE_PANE =
-  "\n Browser didn't open? Use the url below to sign in\n\n"
-  + " https://claude.ai/oauth/authorize?code=true&client_id=00000000-0000-0000-0000-000000000000\n\n"
-  + " Paste code here if prompted > \n";
 
 /** Per-task turn counter for the fake failover scenario. Stamped so a
  *  long-lived test process can prune entries for tasks no longer in play — the
@@ -2907,6 +2865,8 @@ async function makeFakeAgent(
   // `kill()` returns, since `answerFxPermission` there just settles the
   // registry entry — it doesn't synchronously flush this driver's `.then`).
   let killed = false;
+  // Set only by the FAKE_CLAUDE_ASK scenario: the id of the question card this turn holds open.
+  let fakeAskCardId: string | null = null;
   // Read once, ahead of the branch chain below.
   const delegateTurn = resolveFakeDelegateTurn(prompt, storedPrompt);
   // Set only by the FAKE_CLAUDE_REAL_WATCHER scenario: the real watcher this
@@ -3769,53 +3729,22 @@ async function makeFakeAgent(
       onChunk("status", "turn complete");
       resolveDone(0);
     });
-  } else if (
-    fakeOpts.kind !== "codex"
-    && (prompt.includes(FAKE_CLAUDE_ENTER_PROMPT_MARKER) || prompt.includes(FAKE_CLAUDE_PASTE_CODE_PROMPT_MARKER))
-  ) {
-    // Held until the card is answered; see the marker constants' doc comment.
-    const wantsCode = prompt.includes(FAKE_CLAUDE_PASTE_CODE_PROMPT_MARKER);
-    const typed: string[] = [];
-    const finish = (): void => {
-      if (killed) return;
-      clearFakePromptPane(taskId);
-      onChunk("assistant", wantsCode ? `code received (${typed.join("").length} chars)` : "continued");
-      onChunk("status", "turn complete");
-      resolveDone(0);
-    };
-    after(20, () => {
-      void registerFakePromptPane(taskId, {
-        text: wantsCode ? FAKE_PASTE_CODE_PANE : FAKE_ENTER_ONLY_PANE,
-        onKeys: (keys) => {
-          for (const key of keys) {
-            if (key === "Enter") finish();
-            else typed.push(key); // the OAuth code text: counted, never emitted
-          }
-        },
-      }).catch((err: unknown) => console.warn("[agetor] fake prompt pane failed:", err));
-    });
   } else if (fakeOpts.kind !== "codex" && FAKE_CLAUDE_ASK_RE.test(prompt)) {
     // Held until the card is answered; see FAKE_CLAUDE_ASK_PROMPT_MARKER's doc comment.
     const flags = new Set((FAKE_CLAUDE_ASK_RE.exec(prompt)![1] ?? "").split(":").filter(Boolean));
     const questions = fakeClaudeAskQuestions(flags);
-    let failOnce = flags.has("fail");
-    const register = (): void => {
-      void registerFakeAskQuestions(taskId, questions, (plan) => {
-        if (failOnce) {
-          failOnce = false;
-          timers.push(setTimeout(() => { if (!killed) register(); }, FAKE_ASK_REREGISTER_MS));
-          return "notes-abort";
-        }
-        clearFakeAskQuestions(taskId);
-        if (!killed) {
-          onChunk("assistant", `ask steps: ${JSON.stringify(plan.steps)}`);
-          onChunk("status", "turn complete");
-          resolveDone(0);
-        }
-        return true;
-      }).catch((err: unknown) => console.warn("[agetor] fake ask card failed:", err));
-    };
-    after(20, register);
+    after(20, () => {
+      const card = registerAskQuestions({ taskId, runId: fakeOpts.runId ?? "", questions, fingerprint: `fake-ask:${taskId}` });
+      fakeAskCardId = card.id;
+      fakeAskAnswerers.set(card.id, (answer) => {
+        resolveAskQuestions(card.id);
+        fakeAskCardId = null;
+        if (killed) return;
+        onChunk("assistant", `ask answer: ${JSON.stringify(answer)}`);
+        onChunk("status", "turn complete");
+        resolveDone(0);
+      });
+    });
   } else if (prompt.includes(FAKE_CLAUDE_DONE_REJECT_PROMPT_MARKER)) {
     // Test hook: reject `done` (see FAKE_CLAUDE_DONE_REJECT_PROMPT_MARKER's
     // doc comment). The orchestrator has already echoed the prompt by now;
@@ -4048,8 +3977,11 @@ async function makeFakeAgent(
       // (clearTimeout on an elapsed timer, resolveDone on an already-settled
       // promise).
       for (const t of timers) clearTimeout(t);
-      clearFakePromptPane(taskId);
-      clearFakeAskQuestions(taskId);
+      if (fakeAskCardId) {
+        fakeAskAnswerers.delete(fakeAskCardId);
+        resolveAskQuestions(fakeAskCardId);
+        fakeAskCardId = null;
+      }
       realWatcherHandle?.detach();
       realWatcherHandle = undefined;
       // Mirror the real fx driver's settlement discipline: a still-open

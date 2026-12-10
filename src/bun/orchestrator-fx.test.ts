@@ -980,7 +980,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileTaskSession preserves mode/model/effo
 test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans has no reattach path for fx: a mid-boot running fx run always flips to orphaned, task back to ready", async () => {
   const { db, tasks, runs, harnesses } = await import("./db.ts");
   const { reconcileOrphans } = await import("./orchestrator.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
   harnesses.setEnabled("fx", true);
 
   const taskId = `task-fx-orphan-${crypto.randomUUID()}`;
@@ -1026,7 +1025,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans has no reattach path for fx: 
     startedAt: now,
     endedAt: null,
     exitCode: null,
-    tmuxSession: sessionNameFor(taskId),
+    tmuxSession: `agetor-${taskId.slice(0, 12)}`, // a legacy row: the column outlives the terminal driver
     claudeSessionId: null,
     codexSessionId: null,
     cursorSessionId: null,
@@ -1491,7 +1490,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("resumeFxRecovery: an fx task whose latest run 
 test.skipIf(AGETOR_WINDOWS_SKIP)("resumeFxRecovery: an fx task with a failed run but no recovery sentinel → 400 'no paused fx response to resume'", async () => {
   const { resumeFxRecovery } = await import("./orchestrator.ts");
   const { tasks, runs, harnesses } = await import("./db.ts");
-  const { sessionNameFor } = await import("./claude-tmux.ts");
   harnesses.setEnabled("fx", true);
 
   const taskId = `task-fx-plain-fail-${crypto.randomUUID()}`;
@@ -1512,7 +1510,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("resumeFxRecovery: an fx task with a failed run
     startedAt: now,
     endedAt: now,
     exitCode: 1,
-    tmuxSession: sessionNameFor(taskId),
+    tmuxSession: `agetor-${taskId.slice(0, 12)}`, // a legacy row: the column outlives the terminal driver
     claudeSessionId: null,
     codexSessionId: null,
     cursorSessionId: null,

@@ -30,7 +30,6 @@ const {
 } = await import("./claude-local-setting.ts");
 const { createTask, applyClaudeLocalSetting } = await import("./orchestrator.ts");
 const { tasks, runs } = await import("./db.ts");
-const { hasSessionState } = await import("./claude-tmux.ts");
 const { DEFAULT_MODEL, AGENT_OPTIONS } = await import("../shared/types.ts");
 
 // ---------------------------------------------------------------------------
@@ -1251,10 +1250,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("applyClaudeLocalSetting never re-mirrors the c
   // never started a real session), so if a future edit accidentally routed
   // through sendSlashCommand/cycleToMode it would either no-op (both bail
   // out immediately when `sessions.get(taskId)` is undefined) or throw —
-  // either way hasSessionState must stay false and the call must not throw.
+  // either way the call must not throw.
   const task = await makeClaudeTask("opus-4.8", "xhigh");
-  expect(hasSessionState(task.id)).toBe(false);
-
   // Resolves (a rejection would fail the test here).
   await applyClaudeLocalSetting(task.id, {
     setting: "effort",
@@ -1262,6 +1259,4 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("applyClaudeLocalSetting never re-mirrors the c
     stdout: "Set effort level to high (saved as your default for new sessions): …",
     viaMirror: false,
   });
-
-  expect(hasSessionState(task.id)).toBe(false);
 });

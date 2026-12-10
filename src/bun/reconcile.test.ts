@@ -39,7 +39,7 @@ if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
  *  args, then point AGETOR_TMUX_BIN at it — makes `sessionExistsByName`
  *  deterministic without depending on a real tmux server or on whatever
  *  ambient AGETOR_TMUX_BIN a sibling test file left behind in this shared
- *  process. Mirrors the `fakeTmux` helper in claude-tmux-death.test.ts.
+ *  process.
  *  Returns a restore fn; callers must call it (use try/finally).
  *
  *  Optional `logPath`: every invocation appends its full argv to that file

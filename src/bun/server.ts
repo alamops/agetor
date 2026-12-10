@@ -110,6 +110,7 @@ import { buildTaskDelta } from "./task-delta-route.ts";
 import { readDragPasteboardPaths } from "./drag-pasteboard.ts";
 import { listGitHubTokens, setGitHubToken, deleteGitHubToken } from "./github-tokens.ts";
 import {
+  answerFakeClaudeAsk,
   buildHarnessTerminalCommand,
   harnessEnv,
   isValidEnvKey,
@@ -118,17 +119,9 @@ import {
 } from "./agents.ts";
 import type { UpdaterSnapshot } from "./updater.ts";
 import { awaitTerminalLaunch, spawnWindowsTerminal, terminalLaunchErrorMessage, usesWindowsTerminalLauncher } from "./terminal-launch.ts";
-import {
-  answerTmuxPromptInPane,
-  dismissAskModalForMessage,
-  driveAskAnswers,
-  rebuildEventsFromJsonl,
-  resolveAskCard,
-  sessionExists,
-  type PromptAction,
-} from "./claude-tmux.ts";
+import { rebuildEventsFromJsonl } from "./claude-session-tailer.ts";
+import { questionAnswer } from "./claude-cards.ts";
 import { jsonlPathFor } from "./claude-session-path.ts";
-import { formatAnswersMessage, planAskAnswers } from "./claude-questions.ts";
 import { CURSOR_ASK_SKIP_FOLLOWUP, cursorAskAnswersFromLabels, cursorAskReply, formatCursorAskFollowup } from "../shared/cursor-ask.ts";
 import {
   MULTI_REPO_CONCURRENCY,
@@ -145,7 +138,6 @@ import {
   repoRoot,
 } from "./worktree.ts";
 import { isMultiRepoTask } from "../shared/multi-repo.ts";
-import { oauthCodeErrorText, validateOAuthCode } from "../shared/oauth-code.ts";
 import {
   attachSocket,
   closeTerminal,
@@ -245,13 +237,10 @@ import {
   normalizeReplyText,
   opencodeAskAnswerFromBody,
   recordCursorAskToolResult,
-  answerTmuxPrompt,
   findFxPermissionById,
   findTmuxPromptById,
   getAskQuestionsById,
   listPendingForTask,
-  TMUX_CODE_ANSWER,
-  TMUX_ENTER_ANSWER,
   pendingCountsByTask,
   type AskQuestionsAnswer,
 } from "./interactions.ts";
@@ -8476,160 +8465,41 @@ export function startApiServer(
           if (sanitised.length === 0) {
             return json({ error: "answers required" }, { status: 400, headers: corsHeaders(req) });
           }
-          if (pending.source === "scraper") {
-            // Claimed synchronously, before the first answer-delivery await: a
-            // second request for the same card must not send keys or a
-            // message. The loser gets a 409 here, before touching anything
-            // else — same contract as the plan-approve route's claim.
-            if (askAnswersInFlight.has(req.params.id)) {
-              return json(
-                { error: "this question is already being answered" },
-                { status: 409, headers: corsHeaders(req) },
-              );
-            }
-            askAnswersInFlight.add(req.params.id);
-            try {
-              const specs = pending.questions.map((q) => ({
-                question: q.question,
-                multiSelect: !!q.multiSelect,
-                options: q.options.map((o) => o.label),
-                hasTypeRow: q.hasTypeRow,
-              }));
-              const plan = planAskAnswers(specs, sanitised);
-              let ok = false;
-              // Only the message-mode fallback routes through `sendInput`
-              // (which is the only thing capable of reporting a withhold — the
-              // "drive" path types keys straight into an already-open modal via
-              // tmux send-keys, with no composer paste for a blocking modal to
-              // hold up). Left undefined on a successful/failed drive; the
-              // response only carries these when the fallback actually ran.
-              let withheld: true | undefined;
-              let savedToBacklog: boolean | undefined;
-              let reason: string | undefined;
-              // Which path actually delivered (or attempted) the answer — lets
-              // the UI word a failure toast accurately.
-              let delivery: "drive" | "message" = "drive";
-              // Message-mode fallback — shared by the planner's `mode: "message"`
-              // and a drive that aborted its typed step (`"typed-abort"`):
-              // dismiss the native modal, then deliver the answer as a follow-up
-              // turn.
-              const deliverAsMessage = async (): Promise<void> => {
-                delivery = "message";
-                // Escape the modal, verify it left the pane and clear any
-                // leftover draft from claude's composer before pasting, so the
-                // paste isn't eaten by a dismissing modal or appended to stray
-                // typed text. When a clean composer can't be reached, do NOT
-                // paste: the card still resolves below and the scraper
-                // re-collects a modal that is still open.
-                const clean = await dismissAskModalForMessage(pending.taskId);
-                if (!clean) {
-                  ok = false;
-                  reason = "the question modal could not be dismissed cleanly — answer it in the terminal";
-                  return;
-                }
-                const r = await sendInput(pending.runId, formatAnswersMessage(specs, sanitised));
-                ok = r.delivered;
-                // A withheld paste (e.g. a DIFFERENT blocking modal came up
-                // while the Escape above was settling) must not read to the UI
-                // as an ordinary failure with no indication the answer was
-                // safely saved to the backlog tray rather than lost outright.
-                // Thread the full shape through so the UI can toast the
-                // informational "saved to backlog" framing exactly like
-                // `sendRunInput`'s withheld branch, instead of a bare error.
-                if (!r.delivered) {
-                  withheld = r.withheld;
-                  savedToBacklog = r.savedToBacklog;
-                  reason = r.reason;
-                }
-              };
-              // `"notes-abort"`: the drive could not confirm Claude's notes field or the picked option. Nothing is
-              // sent to Claude (no Escape, no message): the answer text goes to the task's
-              // Messages tray so the user's words are not lost, and the response says so.
-              const saveWithheldNotes = async (): Promise<void> => {
-                let saved = false;
-                try {
-                  saved = (await dbOp("orchestrator.restashText", [pending.taskId, formatAnswersMessage(specs, sanitised)])) === "saved";
-                } catch (err) {
-                  // Unknown is not "saved": never claim a save the tray did not confirm.
-                  console.warn("[agetor] notes-abort: could not save the answer to the Messages tray:", err);
-                }
-                ok = false;
-                if (saved) {
-                  withheld = true;
-                  savedToBacklog = true;
-                  reason = "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent — your answer is saved in the Messages tray";
-                } else {
-                  savedToBacklog = false;
-                  reason = "Claude's notes field or the picked option couldn't be confirmed, so nothing was sent";
-                }
-              };
-              if (plan.mode === "drive") {
-                const driven = await driveAskAnswers(pending.taskId, plan);
-                if (driven === "typed-abort") {
-                  await deliverAsMessage();
-                } else if (driven === "notes-abort") {
-                  await saveWithheldNotes();
-                } else {
-                  ok = driven;
-                }
-              } else {
-                await deliverAsMessage();
-              }
-              // Drop the card either way — including a withheld answer. On the
-              // fallback path the Escape above dismissed the ORIGINAL
-              // AskUserQuestion modal; a withhold there means some OTHER
-              // blocking modal came up while delivering the follow-up turn, an
-              // unrelated problem the "saved to backlog" toast covers. On the
-              // drive path no Escape is sent, and a FAILED drive can leave the
-              // modal still open: `resolveAskCard` also clears the session's
-              // `askCardId` tracker, so the scraper re-collects a fresh card on
-              // its next tick (without clearing it, the `!askCardId` gate would
-              // block re-registration and strand the modal with no card).
-              resolveAskCard(req.params.id, pending.taskId);
-              return json({ ok, withheld, savedToBacklog, reason, delivery }, { headers: corsHeaders(req) });
-            } finally {
-              askAnswersInFlight.delete(req.params.id);
-            }
+          if (pending.source === "claude-fake") {
+            // The fake Claude driver's question (tests and e2e only): the answer is built exactly as it is for an agent host
+            // (`questionAnswer`: the picks, and a note beside a pick as that question's annotation) and handed to the fake
+            // turn that holds the card. Nothing is awaited here, so a second submit finds the card already gone.
+            const made = questionAnswer(pending.questions.map((q) => q.question), { answers: sanitised, skip: body.skip === true });
+            if (!made.ok) return json({ error: made.error }, { status: 400, headers: corsHeaders(req) });
+            const ok = answerFakeClaudeAsk(req.params.id, made.answer);
+            return json({ ok }, { headers: corsHeaders(req) });
           }
-          // No scraper-sourced card matched this id (and there are no
-          // hook-sourced ask cards any more) — nothing to drive.
+          // No card of a source this route answers matched this id: nothing to answer.
           return json({ ok: false }, { headers: corsHeaders(req) });
         }),
       },
 
-      // ─── Interactions: tmux pane scraper (catch-all REPL prompts) ────
-      // No real Claude run is in a terminal pane any more (every one is on an agent host; a card of a host goes through the
-      // host branch of the routes here). The cards that reach the pane path come from the in-process `AGETOR_CLAUDE_DRIVER=fake`
-      // pane (`registerFakePromptPane`, e2e), which `answerTmuxPromptInPane` answers without a terminal. T70 moves that
-      // seam out of claude-tmux.ts together with this path.
-      // The scraper detects modals the PreToolUse hook never sees
-      // (plan-mode safety dialogs that bypass hooks, `/login`, model
-      // picker, …). Answering ships the chosen key — typically a single
-      // digit — back into the tmux pane via send-keys so claude reads
-      // it as the user's keypress and dismisses the modal.
+      // ─── Interactions: Claude cards (`tmux_prompt`, the kept name) ───
+      // Every Claude run is on an agent host, so a card here is a host's request (permission, plan, MCP link) or the
+      // folder-trust question of a run that has no host yet. The route and the card kind keep their names: the app, the
+      // CLI, the TUI and the phone answer through them.
       "/tmux-prompts/:id/answer": {
         POST: authed(async (req) => {
           const body = (await req.json().catch(() => ({}))) as {
             key?: unknown;
             reject?: unknown;
-            enter?: unknown;
-            code?: unknown;
           };
           const pending = findTmuxPromptById(req.params.id);
           if (!pending) {
-            // Either the prompt was auto-cancelled (scraper saw the pane
-            // change) or the id is unknown. Either way return ok:false so
-            // the UI can drop the card on its next poll.
+            // The card was withdrawn (its request ended) or the id is unknown. Either way return ok:false so the UI can
+            // drop the card on its next poll.
             return json({ ok: false }, { headers: corsHeaders(req) });
           }
-          // Closed allow-list. EXACTLY one of `key` (a recorded choice),
-          // `reject`, `enter` (an Enter-only card) or `code` (the OAuth code
-          // card). Anything else is a 400 that never echoes a submitted value:
-          // a key here becomes a keystroke in the user's REPL, and `code` is
-          // free text typed into it.
-          const given = [body.key, body.reject, body.enter, body.code].filter((v) => v !== undefined).length;
+          // Closed allow-list: EXACTLY one of `key` (a recorded choice) or `reject`. Anything else is a 400 that never
+          // echoes a submitted value.
+          const given = [body.key, body.reject].filter((v) => v !== undefined).length;
           if (given !== 1) {
-            return json({ error: "exactly one of key, reject, enter or code" }, { status: 400, headers: corsHeaders(req) });
+            return json({ error: "exactly one of key or reject" }, { status: 400, headers: corsHeaders(req) });
           }
           if (tmuxAnswersInFlight.has(pending.id)) {
             // `code` tells the clients this 409 apart from "the prompt changed".
@@ -8640,148 +8510,29 @@ export function startApiServer(
           }
           tmuxAnswersInFlight.add(pending.id);
           try {
+            const choice = {
+              ...(typeof body.key === "string" ? { key: body.key } : {}),
+              ...(body.reject === true ? { reject: true } : {}),
+            };
+            if (body.reject !== undefined && body.reject !== true) {
+              return json({ error: "reject must be true" }, { status: 400, headers: corsHeaders(req) });
+            }
             // The folder-trust question of a run that has no host yet: "Trust" or "Don't trust", by the row's label.
-            if (body.enter === undefined && body.code === undefined) {
-              const trusted = await answerTrustCard(pending.id, {
-                ...(typeof body.key === "string" ? { key: body.key } : {}),
-                ...(body.reject === true ? { reject: true } : {}),
-              });
-              if (trusted) {
-                if (!trusted.ok) return json({ ok: false, error: trusted.error }, { status: trusted.status, headers: corsHeaders(req) });
-                return json({ ok: true }, { headers: corsHeaders(req) });
-              }
+            const trusted = await answerTrustCard(pending.id, choice);
+            if (trusted) {
+              if (!trusted.ok) return json({ ok: false, error: trusted.error }, { status: trusted.status, headers: corsHeaders(req) });
+              return json({ ok: true }, { headers: corsHeaders(req) });
             }
             if (hostCardOf(pending.id)) {
-              // A card an agent host holds open: an `answer` command with
-              // a fixed id, so a second click is the same command. No pane is driven; the host's `answered` record
-              // withdraws the card.
-              if (body.enter !== undefined || body.code !== undefined) {
-                return json({ error: "this prompt takes a choice or a refusal" }, { status: 400, headers: corsHeaders(req) });
-              }
-              const sent = await answerHostPrompt(pending.id, {
-                ...(typeof body.key === "string" ? { key: body.key } : {}),
-                ...(body.reject === true ? { reject: true } : {}),
-              });
+              // A card an agent host holds open: an `answer` command with a fixed id, so a second click is the same
+              // command. The host's `answered` record withdraws the card.
+              const sent = await answerHostPrompt(pending.id, choice);
               if (!sent) return json({ ok: false }, { headers: corsHeaders(req) });
               if (!sent.ok) return json({ ok: false, error: sent.error }, { status: sent.status, headers: corsHeaders(req) });
               return json({ ok: true }, { headers: corsHeaders(req) });
             }
-            const cardKind = pending.answerKind ?? "choice";
-            // Reject: the user wants none of the options. Esc the modal and drop
-            // the card. Once no card is pending the message box re-enables, so
-            // the user sends their redirect as a normal, separate turn — no
-            // in-flight Esc-then-send interrupt (which is what corrupts the run
-            // accounting). The modal having been Esc'd, the message reaches claude.
-            // The Escape goes through the same live-pane drive as every answer:
-            // only while the pane still shows THIS card (an Escape on a pane that
-            // moved on would interrupt claude's turn), and a failed send leaves
-            // the card up.
-            let action: PromptAction;
-            let sentinel: string;
-            if (body.reject !== undefined) {
-              if (body.reject !== true) {
-                return json({ error: "reject must be true" }, { status: 400, headers: corsHeaders(req) });
-              }
-              action = { kind: "reject" };
-              sentinel = "__external__";
-            } else if (body.enter !== undefined) {
-              if (body.enter !== true || cardKind !== "enter") {
-                return json({ error: "this prompt does not take Enter" }, { status: 400, headers: corsHeaders(req) });
-              }
-              action = { kind: "enter" };
-              sentinel = TMUX_ENTER_ANSWER;
-            } else if (body.code !== undefined) {
-              if (cardKind !== "code") {
-                return json({ error: "this prompt does not take a code" }, { status: 400, headers: corsHeaders(req) });
-              }
-              const checked = validateOAuthCode(body.code);
-              if (!checked.ok) {
-                // A fixed sentence per error code: the value is never quoted back.
-                return json({ error: oauthCodeErrorText(checked.error) }, { status: 400, headers: corsHeaders(req) });
-              }
-              action = { kind: "code", code: checked.code };
-              sentinel = TMUX_CODE_ANSWER;
-            } else {
-              const key = typeof body.key === "string" ? body.key : "";
-              if (!key) {
-                return json({ error: "key required" }, { status: 400, headers: corsHeaders(req) });
-              }
-              if (cardKind !== "choice") {
-                return json({ error: "this prompt takes no choice" }, { status: 400, headers: corsHeaders(req) });
-              }
-              // Reject anything not in the recorded choice set — the request
-              // ships the exact keys we want the user to be able to send, and
-              // the UI is the only legitimate caller, so an unknown key here
-              // is an attempt to inject arbitrary keystrokes. Letting it
-              // through would let any code that reaches this endpoint type
-              // into the user's REPL.
-              if (!pending.choices.some((c) => c.key === key)) {
-                return json(
-                  { error: `key '${key}' is not one of the registered choices` },
-                  { status: 400, headers: corsHeaders(req) },
-                );
-              }
-              action = { kind: "choice", key };
-              sentinel = key;
-            }
-            // Drive tmux FIRST. If the session is gone or send-keys
-            // fails, we must not resolve the interaction — doing so would
-            // remove the card from the UI while leaving claude paused on
-            // the modal. The user clicks "Yes", the card vanishes, and
-            // nothing actually happens. Surface the failure so the UI
-            // can leave the card up for retry.
-            if (!(await sessionExists(pending.taskId))) {
-              return json(
-                { ok: false, error: "tmux session is gone — cancel the run and start a new one" },
-                { status: 410, headers: corsHeaders(req) },
-              );
-            }
-            const driven = await answerTmuxPromptInPane(pending, action);
-            if (!driven.ok) {
-              if (driven.reason === "no-session") {
-                return json(
-                  { ok: false, error: "tmux session is gone — cancel the run and start a new one" },
-                  { status: 410, headers: corsHeaders(req) },
-                );
-              }
-              if (driven.reason === "dialog-changed") {
-                return json(
-                  { ok: false, error: "the prompt changed on screen — the card will refresh" },
-                  { status: 409, headers: corsHeaders(req) },
-                );
-              }
-              if (driven.reason === "wrong-kind") {
-                return json({ error: "this prompt does not take that answer" }, { status: 400, headers: corsHeaders(req) });
-              }
-              if (driven.reason === "field-not-empty") {
-                // A fixed sentence: whatever is in the field is never quoted.
-                return json(
-                  {
-                    ok: false,
-                    error: "Claude's code field already has text in it — clear it in the terminal, then answer again",
-                    code: "field-not-empty",
-                  },
-                  { status: 409, headers: corsHeaders(req) },
-                );
-              }
-              return json(
-                { ok: false, error: "failed to deliver keystroke to tmux" },
-                { status: 500, headers: corsHeaders(req) },
-              );
-            }
-            // The drive already stamped the fingerprint as just-answered on the
-            // session that received the keys, so the next scrape tick (which may
-            // catch the modal still on screen mid-repaint) doesn't register a
-            // ghost duplicate. See `markTmuxPromptAnswered`.
-            // A refused confirm already replaced this card with a held one. The
-            // card may also have been settled while the add-dir drive verified the
-            // dialog left (the boot poller / scraper sweeps a card whose dialog is
-            // gone): the keys were delivered, so that is still a success, never
-            // `{ ok: false }` (which the CLI and TUI print as "failed").
-            if (!driven.recarded) answerTmuxPrompt(req.params.id, { key: sentinel });
-            // `held`: claude refused the confirm and the card came back; the CLI
-            // and TUI say so instead of "answered" (the app sees the new card).
-            return json({ ok: true, ...(driven.recarded ? { held: true } : {}) }, { headers: corsHeaders(req) });
+            // A card no host holds: its run ended and its host is gone, so the answer has nowhere to go.
+            return json({ ok: false }, { headers: corsHeaders(req) });
           } finally {
             tmuxAnswersInFlight.delete(pending.id);
           }

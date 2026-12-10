@@ -251,7 +251,7 @@ export interface HarnessModelMap {
   byHarness: Record<string, DiscoveredModel[]>;
 }
 
-/** Pending multi-question card. Claude's scraper cards omit the Cursor
+/** Pending multi-question card. Claude's cards omit the Cursor
  *  fields; a Cursor `cursor/ask_question` card sets `source: "cursor"`. */
 export interface PendingAskQuestions {
   kind: "ask_questions";
@@ -270,7 +270,7 @@ export interface PendingAskQuestions {
   createdAt: number;
   /** `"opencode"` is an OpenCode v2 form; `"antigravity"` is an `agy` ACP
    *  elicitation form. Both are the same card shape and answer body. */
-  source?: "scraper" | "cursor" | "opencode" | "antigravity";
+  source?: "claude-fake" | "claude-host" | "cursor" | "opencode" | "antigravity";
   /** Form cards: at least one field takes typed free text. */
   allowCustom?: boolean;
   /** OpenCode cards only: Skip may carry a reason the user types. An
@@ -2315,7 +2315,7 @@ export const api = {
     return body as { path: string; basename: string };
   },
 
-  /** Answer claude's AskUserQuestion (scraper-sourced). One entry per
+  /** Answer claude's AskUserQuestion (an agent host's card). One entry per
    *  question in the original tool input, in the same order.
    *
    *  Mirrors `sendRunInput`'s shape for the withheld outcome. Two paths can

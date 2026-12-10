@@ -1,0 +1,65 @@
+// POSIX-only test suite (temp files and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
+import { test, expect } from "bun:test";
+import { homedir, tmpdir } from "node:os";
+import { mkdtempSync } from "node:fs";
+import path from "node:path";
+import { encodeProjectPath, jsonlPathFor } from "./claude-session-path.ts";
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("jsonlPathFor with home=null falls back to the system homedir", () => {
+  const prev = process.env.CLAUDE_CONFIG_DIR;
+  delete process.env.CLAUDE_CONFIG_DIR;
+  try {
+    const p = jsonlPathFor("/a/b", "session-uuid", null);
+    expect(p.startsWith(homedir())).toBe(true);
+    expect(p).toBe(`${homedir()}/.claude/projects/${encodeProjectPath("/a/b")}/session-uuid.jsonl`);
+  } finally {
+    if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = prev;
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("jsonlPathFor with home=null honors CLAUDE_CONFIG_DIR", () => {
+  const prev = process.env.CLAUDE_CONFIG_DIR;
+  const dir = mkdtempSync(path.join(tmpdir(), "claude-config-"));
+  process.env.CLAUDE_CONFIG_DIR = dir;
+  try {
+    const p = jsonlPathFor("/a/b", "session-uuid", null);
+    expect(p).toBe(`${dir}/projects/${encodeProjectPath("/a/b")}/session-uuid.jsonl`);
+  } finally {
+    if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = prev;
+  }
+});
+
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("jsonlPathFor honors a per-harness CLAUDE_CONFIG_DIR override", () => {
+  // claude treats CLAUDE_CONFIG_DIR as the `.claude/` equivalent, so the
+  // override path itself is the root — no `.claude/` segment in between.
+  const p = jsonlPathFor("/a/b", "session-uuid", "/tmp/alt-home");
+  expect(p).toBe(`/tmp/alt-home/projects/${encodeProjectPath("/a/b")}/session-uuid.jsonl`);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("encodeProjectPath turns every slash and dot into a dash", () => {
+  expect(encodeProjectPath("/Users/foo/bar")).toBe("-Users-foo-bar");
+  expect(encodeProjectPath("/")).toBe("-");
+  expect(encodeProjectPath("/a/b/c/d")).toBe("-a-b-c-d");
+  // Dot segments (e.g. `.agetor`) collapse to double-dash where they meet
+  // a separator — matches claude code's own directory naming under
+  // ~/.claude/projects/. Without this, JSONL discovery looks at the wrong dir.
+  expect(encodeProjectPath("/Users/foo/.agetor/worktrees/bar"))
+    .toBe("-Users-foo--agetor-worktrees-bar");
+  expect(encodeProjectPath("/x/y.z/q")).toBe("-x-y-z-q");
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("encodeProjectPath also replaces underscores and other non-alphanumerics", () => {
+  // Claude Code names the dir with every non-alphanumeric char turned into `-`;
+  // keeping `_` made JSONL discovery time out for repos like `my_repo`.
+  expect(encodeProjectPath("/Users/foo/git/my_repo"))
+    .toBe("-Users-foo-git-my-repo");
+  expect(encodeProjectPath("/Users/foo/my repo")).toBe("-Users-foo-my-repo");
+});
+
