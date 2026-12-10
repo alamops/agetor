@@ -83,6 +83,7 @@ import {
   type TaskRepository,
   type RepoTeardownPlan,
   type TaskRepositoryInput,
+  type QueuedInputView,
 } from "../shared/types.ts";
 import { cliVersionSatisfies, formatMinCliVersionError, formatModelNotOfferedError } from "../shared/cli-version.ts";
 import { buildModelOptions, CLI_AUTHORITATIVE_CATALOG_KINDS, modelCatalogVerdict, resolveDefaultModel } from "../shared/model-catalog.ts";
@@ -427,7 +428,9 @@ import type { HostMode } from "./host/protocol.ts";
 import { readTextNoFollow } from "./no-follow.ts";
 import { isOpencodeServerHostState } from "./opencode-server.ts";
 import type { OpencodeFollowDeps } from "./legacy-tmux/logs.ts";
-import { claimForRun, enqueueMessage, listForTask, markDelivered, moveToTray, removeQueued, requeue, startRunForMessage } from "./queued-inputs.ts";
+import { antigravityAcpModeId, antigravityDefaultMode, antigravitySignInClass } from "../shared/antigravity-gate.ts";
+import type { QueuedInput } from "./queued-inputs.ts";
+import { bootSweep, claimForRun, clearQueue, dismiss as dismissUncertain, enqueueMessage, listForTask, markDelivered, moveToTray, moveWaitingToTray, releaseHold, removeQueued, reorderQueue, requeue, revokeDelivery, sendAgain, startRunForMessage, waitingTurns } from "./queued-inputs.ts";
 import type { RunStartWrite, StaleRunningRun } from "./db-core/ops/orchestrator-ops.ts";
 import { CLAUDE_AUTO_TRUST_PREF, isClaudeAutoTrustOn } from "../shared/claude-auto-trust.ts";
 import type { AutoTrustDirectory } from "./claude-prompt-screens.ts";
@@ -1883,6 +1886,8 @@ export async function reconcileOrphans(): Promise<number> {
   // The log of a host that is dead ends: its replay is awaited, and so is the settle of every run it ended, before the
   // routes open (§3.3). Nothing waits on a host that is alive or not verified; no clock ends work here.
   await settleDeadHostReplays();
+  // The message queue (P20): what a crash left `sending` is settled, and what waits is started again.
+  await bootQueueSweep().catch((err: unknown) => console.warn("[agetor] sweeping the message queue failed:", err));
   // Every row of an earlier build has been handed over: the idle sessions of that build no run follows are ended, then
   // its tmux server when only the control client is left in it (§7.5). Never starts tmux; never throws.
   await legacy.sweep().catch((err: unknown) => console.warn("[agetor] sweeping the sessions of an earlier version failed:", err));
@@ -2052,6 +2057,58 @@ export async function reconcileOrphans(): Promise<number> {
   void sweepAntigravityLogs();
 
   return orphaned.length;
+}
+
+/**
+ * After a crash (3.3, after every run row was handled): what each message in the queue is.
+ *  - `sending`: one a live or unknown host serves (its run is registered again) stays; Claude's stays (P10: the transcript
+ *    decides); any other has no host reading it and was not started again (row 6 did that already for the ones it could),
+ *    so it becomes `uncertain` ("May not have been delivered"), with a line on its run, and is never sent again by itself.
+ *    A message whose harness is gone goes to the tray.
+ *  - `swap-hold`: the window it waited for died with the process: the hold is released into the queue.
+ *  - `queued`: nothing drains it after a crash, so it is pumped, behind an earlier build's session too (once that is gone).
+ *    An archived task's go to its tray.
+ */
+async function bootQueueSweep(): Promise<void> {
+  const swept = await bootSweep({
+    facts: async (row) => {
+      const harness = await resolveHarness(row.harnessId ?? (row.echoedRunId ? (await runs.get(row.echoedRunId))?.agent ?? "" : ""));
+      return {
+        agentKind: harness?.kind ?? null,
+        startsAgain: false,
+        hostServes: row.echoedRunId !== null && active.has(row.echoedRunId),
+      };
+    },
+  });
+  for (const id of swept.uncertain) {
+    const row = await queuedInputs.get(id);
+    const runId = row?.echoedRunId ?? (row ? (await tasks.get(row.taskId))?.runId : null) ?? null;
+    if (row && runId) {
+      await saveStatusLineQuietly(runId, row.taskId, "a message may not have been delivered — send it again from the queue or dismiss it");
+    }
+  }
+  const heldTasks = new Set(await tasksWithHeldFollowUps());
+  const waiting = new Set((await queuedInputs.listByState(["queued"])).map((r) => r.taskId));
+  for (const taskId of new Set([...heldTasks, ...waiting])) {
+    try {
+      const task = await tasks.get(taskId);
+      if (!task) continue;
+      if (task.archivedAt != null) {
+        await stashSwapFollowUps(taskId);
+        await moveToTray(taskId, { hostMayRead: true });
+        continue;
+      }
+      // Nothing holds a swap window now: the held ones are the queue's.
+      if (heldTasks.has(taskId)) await releaseHold(taskId);
+      if (legacy.busy(taskId)) {
+        void legacy.whenGone(taskId).then(() => pumpTaskQueue(taskId)).catch((err: unknown) => console.warn(`[agetor] sending the queued messages of task ${taskId} failed:`, err));
+      } else {
+        pumpTaskQueueSoon(taskId);
+      }
+    } catch (err) {
+      console.warn(`[agetor] starting the queued messages of task ${taskId} failed:`, err);
+    }
+  }
 }
 
 /**
@@ -2289,7 +2346,7 @@ async function spawnAgentOrFail(
       onChunk("status", err.message);
       // A one-shot run on an agent host that never started: its message was not read, so it does not stay `sending`.
       if (args.messageId !== undefined && PER_TURN_HOST_KINDS.has(args.harness.kind)) {
-        await settleUnlaunchedOneshotMessage(taskId, args.messageId).catch(() => undefined);
+        await settleUnlaunchedOneshotMessage(taskId, args.messageId, { stoppedRunId: runId }).catch(() => undefined);
       }
       const wasCurrent = (await tasks.get(taskId))?.runId === runId;
       await runs.update(runId, { status: "cancelled", endedAt: Date.now(), exitCode: 130 });
@@ -2305,8 +2362,9 @@ async function spawnAgentOrFail(
     const message = err instanceof Error ? err.message : String(err);
     onChunk("stderr", `failed to start agent: ${message}`);
     // A one-shot run on an agent host that never started: its message was not read, so it does not stay `sending`.
+    // It waits in its place: the caller moves the queue to the tray next (`dropQueuedFollowUpsAfterPendingCancel`), in send order.
     if (args.messageId !== undefined && PER_TURN_HOST_KINDS.has(args.harness.kind)) {
-      await settleUnlaunchedOneshotMessage(taskId, args.messageId).catch(() => undefined);
+      await settleUnlaunchedOneshotMessage(taskId, args.messageId, { tray: false, stoppedRunId: runId }).catch(() => undefined);
     }
     // H1: capture "was this the task's current run" BEFORE the row update
     // below clears `runId`, so the terminal `run-status` emit can be gated on
@@ -2505,9 +2563,10 @@ let launchesFrozenFlag = false;
  * - fx auto-resume timers and harness-stack retry timers stop (the next owner
  *   re-arms both from the DB);
  * - follow-ups queued behind a running one-shot turn, and messages held during
- *   a harness-stack swap/retry window — memory-only, so they would die with
- *   the process — move to their task's backlog tray now, and a turn that
- *   settles during the wait stashes its queue instead of draining it;
+ *   a harness-stack swap/retry window, move to their task's backlog tray now
+ *   (the rows would survive, but a turn the next owner started from them would
+ *   run with no one to watch it), and a turn that settles during the wait
+ *   stashes its queue instead of draining it;
  * - a harness-stack swap that has not spawned its successor yet stops and
  *   leaves its persisted `pendingSwap` for the next owner's boot reconcile;
  * - the pipeline runner leaves step settles to the next owner's
@@ -2529,16 +2588,19 @@ export async function freezeLaunches(): Promise<void> {
   } catch (err) {
     console.warn("[agetor] stopping harness retry timers failed:", err);
   }
-  for (const taskId of [...swapFollowUps.keys()]) {
+  for (const taskId of await tasksWithHeldFollowUps()) {
     try {
       await stashSwapFollowUps(taskId);
     } catch (err) {
       console.warn(`[agetor] stashing held follow-ups for task ${taskId} failed:`, err);
     }
   }
-  for (const taskId of tasksWithQueuedFollowUps()) {
+  for (const taskId of await tasksWithQueuedFollowUps()) {
     try {
-      await stashQueuedFollowUps(taskId, (await tasks.get(taskId))?.runId ?? null, "Agetor stopped before it could run");
+      const task = await tasks.get(taskId);
+      // A Claude task keeps its queue: its pump sends it when the next owner connects (P10, P20).
+      if ((await resolveHarness(task?.agent ?? ""))?.kind === "claude-code") continue;
+      await stashQueuedFollowUps(taskId, task?.runId ?? null, "Agetor stopped before it could run");
     } catch (err) {
       console.warn(`[agetor] stashing queued follow-ups for task ${taskId} failed:`, err);
     }
@@ -3472,7 +3534,7 @@ async function startTaskInner(
         // (A host of a task a newer run took over is that run's: only this run's own handle is ended then.)
         if (harness.kind === "claude-code" || !fresh || fresh.runId === runId) await dropHostOfSwap(harness.kind, taskId);
         if (launchMessageId !== null && PER_TURN_HOST_KINDS.has(harness.kind)) {
-          await settleUnlaunchedOneshotMessage(taskId, launchMessageId).catch(() => undefined);
+          await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { stoppedRunId: runId }).catch(() => undefined);
         }
         await runs.update(runId, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
         if (fresh && fresh.runId === runId) await moveToTray(taskId, { hostMayRead: false }).catch(() => undefined);
@@ -4872,26 +4934,15 @@ async function noteRunSettledCheckout(taskId: string): Promise<void> {
   }
 }
 
-/**
- * Follow-ups typed while a run start / swap holds the task's start claim.
- * `startingTaskIds` blocks a competing run, so the message waits here and is
- * replayed (in order) once the new run settles. Never dropped: a Stop,
- * archive or delete re-stashes it to the task's backlog.
+/*
+ * Follow-ups typed while a run start / swap holds the task's start claim are `queued_inputs` rows of source `swap-hold`.
+ * `startingTaskIds` blocks a competing run, so the message waits there (the pump leaves a hold alone) and goes out, in
+ * order, once the window closes with a live successor (`releaseHold`, then the pump). Never dropped: a Stop, archive or
+ * delete during the window moves them to the tray (`stashSwapFollowUps`); a crash leaves them as rows, which boot releases.
+ * `hidden` marks agetor's own clean-retry remainder (review N2: the folded follow-ups that ride after a slash command sent
+ * alone): its `raw` is the user's own words, wrapped in the hidden continuation only when it is delivered
+ * (`turnLineOf`), so a stash puts the plain words back in the tray (a wrapper there would be refused on resend).
  */
-const swapFollowUps = new Map<string, HeldFollowUp[]>();
-
-/**
- * One message held during a start/swap window. `hidden` marks agetor's own
- * clean-retry remainder (review N2: the folded follow-ups that ride after a
- * slash command sent alone); its `text` is the user's own words, wrapped in
- * the hidden continuation only when it is delivered, so a stash puts the
- * plain words back in the tray (a wrapper there would be refused on resend).
- */
-interface HeldFollowUp {
-  text: string;
-  at: number;
-  hidden?: boolean;
-}
 
 /**
  * A Stop pressed while a swap has failed the old run but not yet spawned the
@@ -5621,47 +5672,41 @@ export function __setHarnessSwapPromptHookForTest(
   return prev;
 }
 
-function pushSwapFollowUp(taskId: string, text: string, hidden = false): void {
-  const q = swapFollowUps.get(taskId) ?? [];
-  q.push({ text, at: Date.now(), ...(hidden ? { hidden: true } : {}) });
-  swapFollowUps.set(taskId, q);
+/** Hold a message typed while a start or a swap holds the task's claim. `front`: ahead of the ones already held (the hidden remainder was typed before them). */
+async function holdFollowUp(taskId: string, text: string, o: { hidden?: boolean; front?: boolean } = {}): Promise<boolean> {
+  const task = await tasks.get(taskId);
+  if (!task) return false;
+  const harness = await resolveHarness(task.agent);
+  const row = await enqueueMessage({
+    taskId,
+    harnessId: harness?.id ?? null,
+    source: "swap-hold",
+    raw: text,
+    expanded: text,
+    ...(o.hidden ? { hidden: true } : {}),
+    ...(o.front ? { at: "front" as const } : {}),
+  });
+  return row !== null;
 }
 
-/** Send one held message on `runId` through the normal follow-up path (fold
- *  into a live Claude turn, queue behind a live Codex turn, …). A `hidden`
- *  item goes out as the hidden continuation, which only agetor may send. */
-function sendHeldFollowUp(runId: string, item: HeldFollowUp, bypassSwapHold: boolean): Promise<SendInputResult> {
-  if (item.hidden) {
-    return sendInputWith(
-      runId,
-      wrapHarnessStackContinuation(neutralizeHarnessStackContinuationTags(item.text)),
-      {},
-      { allowHiddenContinuation: true, bypassSwapHold },
-    );
-  }
-  return sendInputWith(runId, item.text, {}, { bypassSwapHold });
+/** Every task id with a message held in a swap window. */
+async function tasksWithHeldFollowUps(): Promise<string[]> {
+  return [...new Set((await queuedInputs.listByState(["queued"])).filter((r) => r.source === "swap-hold").map((r) => r.taskId))];
 }
 
 /** Deliver the follow-ups held during a start/swap, one turn at a time. The
  *  settle-time fallback: {@link deliverHeldFollowUpsToSuccessor} normally
  *  hands them to the live successor long before this runs. */
 async function drainSwapFollowUps(taskId: string): Promise<void> {
-  const q = swapFollowUps.get(taskId);
-  if (!q || q.length === 0) return;
-  swapFollowUps.delete(taskId);
-  for (let i = 0; i < q.length; i++) {
-    const item = q[i]!;
-    const task = await tasks.get(taskId);
-    if (!task?.runId) {
-      await stashFollowUpBatch(taskId, q.slice(i).map((rest) => rest.text));
-      return;
-    }
-    const result = await sendHeldFollowUp(task.runId, item, false);
-    if (!result.delivered) {
-      await stashFollowUpBatch(taskId, q.slice(i).map((rest) => rest.text));
-      return;
-    }
+  const held = (await listForTask(taskId)).filter((m) => m.state === "queued" && m.source === "swap-hold");
+  if (held.length === 0) return;
+  const task = await tasks.get(taskId);
+  if (!task?.runId) {
+    await stashSwapFollowUps(taskId);
+    return;
   }
+  await releaseHold(taskId);
+  await pumpTaskQueue(taskId);
 }
 
 /**
@@ -5675,42 +5720,43 @@ async function drainSwapFollowUps(taskId: string): Promise<void> {
  *
  * Runs while the window is still open (the caller holds the claim), so a
  * message typed meanwhile is held and delivered by the next iteration rather
- * than racing ahead. Delivery bypasses the hold (`bypassSwapHold`) — sending
- * through `sendInput` would only put it back in the queue. When the successor
- * is no longer live the rest stay queued for the settle-time drain or the
- * window-close stash (the existing fallback); a refused send puts the rest in
- * the backlog tray.
+ * than racing ahead. When the successor is no longer live the rest stay held for the settle-time drain or the
+ * window-close stash (the existing fallback); a message the pump cannot send stays queued, in order, for the next turn.
  */
 async function deliverHeldFollowUpsToSuccessor(taskId: string, runId: string): Promise<void> {
   for (;;) {
-    const q = swapFollowUps.get(taskId);
-    if (!q || q.length === 0) {
-      swapFollowUps.delete(taskId);
-      return;
-    }
+    const held = (await listForTask(taskId)).filter((m) => m.state === "queued" && m.source === "swap-hold");
+    if (held.length === 0) return;
+    // A send waits for an archive's teardown of the task to finish before it materializes anything, so the delivery does too
+    // (the window stays open meanwhile).
+    await pendingTeardown(taskId);
     // An archive in between must not be undone by a send (`sendInput`
     // un-archives); the window-close stash puts the rest in the tray.
     const current = await tasks.get(taskId);
     if (!active.has(runId) || current?.runId !== runId || current.archivedAt != null || launchesFrozenFlag) return;
-    const item = q.shift()!;
-    if (q.length === 0) swapFollowUps.delete(taskId);
-    const result = await sendHeldFollowUp(runId, item, true);
-    if (!result.delivered) {
-      // Back at the head, then everything goes to the tray in typed order.
-      const rest = swapFollowUps.get(taskId) ?? [];
-      swapFollowUps.set(taskId, [item, ...rest]);
-      await stashSwapFollowUps(taskId);
-      return;
+    const released = await releaseHold(taskId);
+    // A kind that queues behind a live turn shows each message on the run it waits behind, as a typed one does.
+    if (!(await isClaudeTask(taskId))) {
+      for (const id of released) {
+        const row = await queuedInputs.get(id);
+        if (row) await saveAndEmit({ runId, taskId, stream: "user", data: normalizeUserText(turnLineOf(row)) });
+      }
     }
+    await pumpTaskQueue(taskId);
+    // Messages typed while the pump awaited are held again: look once more, until nothing new arrives.
+    if ((await listForTask(taskId)).every((m) => !(m.state === "queued" && m.source === "swap-hold"))) return;
   }
+}
+
+/** Whether the task's harness is Claude Code. */
+async function isClaudeTask(taskId: string): Promise<boolean> {
+  const task = await tasks.get(taskId);
+  return task != null && (await resolveHarness(task.agent))?.kind === "claude-code";
 }
 
 /** Re-stash every held follow-up (Stop/archive/delete during the window). */
 async function stashSwapFollowUps(taskId: string): Promise<void> {
-  const q = swapFollowUps.get(taskId);
-  if (!q || q.length === 0) return;
-  swapFollowUps.delete(taskId);
-  await stashFollowUpBatch(taskId, [...q].reverse().map((item) => item.text));
+  await moveWaitingToTray(taskId, ["swap-hold"]);
 }
 
 /**
@@ -5952,89 +5998,49 @@ async function settleDeferredLimit(taskId: string, runId: string, signal: Harnes
 }
 
 /**
- * Follow-ups pasted into a Claude REPL while its turn was running, per run.
- * Claude queues such a paste in its input box and only writes it to the
- * session JSONL when it processes it. If the account then hits its limit, the
- * transfer swap copies the transcript WITHOUT that text and drops the REPL, so
- * the message was lost (review S16). The transfer branch reads the ones that
- * never got a JSONL twin and hands them to the successor. In memory only:
- * a swap settles in the same process as the turn it continues.
+ * Follow-ups typed into a Claude turn while it was running are `queued_inputs` rows `sending` for that run (`foldIntoSdkRun`
+ * hands them to the host; the driver marks one `delivered` once Claude has read it: its id is in the transcript or in a
+ * `turn` record). If the account then hits its limit, the transfer swap copies the transcript WITHOUT the ones Claude never
+ * read and drops the session, so they would be lost (review S16): the transfer branch hands them to the successor.
  */
-const midTurnFollowUps = new Map<string, string[]>();
-
-function noteMidTurnFollowUp(runId: string, text: string): void {
-  const list = midTurnFollowUps.get(runId) ?? [];
-  list.push(text);
-  midTurnFollowUps.set(runId, list);
+async function unreadMidTurnRows(runId: string): Promise<QueuedInput[]> {
+  const run = await runs.get(runId);
+  if (!run) return [];
+  // The message the run was started with is the first one saved of those that echo to it: the agent has read it before it
+  // could hit a limit. Only a message folded into the running turn after it can be unread.
+  const own = (await queuedInputs.list(run.taskId, { includeDelivered: true })).filter((m) => m.echoedRunId === runId);
+  const starter = own.reduce<QueuedInput | null>((a, m) => (a === null || m.createdAt < a.createdAt ? m : a), null);
+  return own.filter((m) => m.state === "sending" && m.id !== starter?.id);
 }
 
-/**
- * The mid-turn follow-ups of `runId` that never reached the transcript: a
- * delivered one is paired by claude's JSONL twin row (`twin: true`) with its
- * live echo, an undelivered one has only the echo. Pairing is by multiset per
- * canonical text, as `cleanRetryParts` does: the echoes that are not
- * follow-ups (the run's own prompt) take their twins first, and the twins left
- * over mark the oldest noted follow-ups of that text as delivered, so two
- * identical unread sends are never counted as one delivered pair.
- */
+/** The mid-turn follow-ups of `runId` that Claude never read, in the order they were sent. A hidden clean-retry remainder is handed on as the user's own words, never the wrapper. */
 async function undeliveredMidTurnFollowUps(runId: string): Promise<string[]> {
-  const noted = midTurnFollowUps.get(runId);
-  if (!noted || noted.length === 0) return [];
-  const echoes = new Map<string, number>();
-  const twins = new Map<string, number>();
-  for (const row of await runs.mainUserRows(runId)) {
-    const key = composeCleanRetryText([row.data]);
-    if (key === null) continue;
-    const m = row.twin ? twins : echoes;
-    m.set(key, (m.get(key) ?? 0) + 1);
-  }
-  const notedCounts = new Map<string, number>();
-  for (const text of noted) {
-    const key = composeCleanRetryText([text]);
-    if (key !== null) notedCounts.set(key, (notedCounts.get(key) ?? 0) + 1);
-  }
-  // Delivered follow-ups per text still to be consumed, oldest first.
-  const delivered = new Map<string, number>();
-  for (const [key, n] of notedCounts) {
-    const otherEchoes = Math.max(0, (echoes.get(key) ?? 0) - n);
-    delivered.set(key, Math.min(n, Math.max(0, (twins.get(key) ?? 0) - otherEchoes)));
-  }
-  const out: string[] = [];
-  for (const text of noted) {
-    const key = composeCleanRetryText([text]);
-    if (key === null) continue;
-    const left = delivered.get(key) ?? 0;
-    if (left > 0) {
-      delivered.set(key, left - 1);
-      continue;
-    }
-    // A hidden clean-retry remainder (N2) carries the user's own words inside
-    // the wrapper; hand on (or stash) the words, never the wrapper.
-    out.push(isHarnessStackContinuation(text) ? stripHarnessStackContinuation(text) : text);
-  }
-  return out;
+  return (await unreadMidTurnRows(runId)).map((m) => (m.hidden ? m.raw : m.expanded));
+}
+
+/** The successor carries the unread follow-ups of `runId` (the transfer prompt lists them, a clean retry re-sends every user text): they are handed on, not stashed. */
+async function forgetMidTurnFollowUps(runId: string): Promise<void> {
+  for (const m of await unreadMidTurnRows(runId)) await markDelivered(m.id, runId).catch(() => undefined);
 }
 
 /**
  * Put the mid-turn follow-ups of `runId` that Claude never read into the
- * task's backlog tray, then forget them (review R-S12). Called whenever a
+ * task's backlog tray (review R-S12). Called whenever a
  * limit settlement ends without a successor that carries them — a block (all
  * exhausted, transfer failed, the destination vanished), a Stop, a superseded
  * or frozen swap, a successor that never started, a paused REPL dropped on the
- * passthrough branch. Without it the REPL that held them in its input box was
- * dropped and the text was gone although the sender saw it as sent.
+ * passthrough branch. Without it the session that held them was dropped and the text was gone although the sender
+ * saw it as sent.
  */
 async function stashUndeliveredMidTurnFollowUps(taskId: string, runId: string): Promise<void> {
-  const texts = await undeliveredMidTurnFollowUps(runId);
-  midTurnFollowUps.delete(runId);
-  if (texts.length === 0) return;
-  // `backlog.add` PREPENDS: restash newest first so the tray reads in send order.
-  const saved = await stashFollowUpBatch(taskId, [...texts].reverse());
-  if (saved === 0) return;
+  const rows = await unreadMidTurnRows(runId);
+  if (rows.length === 0) return;
+  const moved = (await queuedInputs.moveToBacklog(taskId, rows.map((m) => m.id))).moved.length;
+  if (moved === 0) return;
   await saveStatusLineQuietly(
     runId,
     taskId,
-    `${saved === 1 ? "a message claude had not read yet" : `${saved} messages claude had not read yet`} — saved to your backlog, resend from the tray`,
+    `${moved === 1 ? "a message claude had not read yet" : `${moved} messages claude had not read yet`} — saved to your backlog, resend from the tray`,
   );
 }
 
@@ -6089,10 +6095,15 @@ export function limitSignalForSettle(
   return signal;
 }
 
-/** Test-only: record a mid-turn Claude follow-up exactly as the busy-session
- *  paste path does (see `midTurnFollowUps`). */
-export function __noteMidTurnFollowUpForTest(runId: string, text: string): void {
-  noteMidTurnFollowUp(runId, text);
+/** Test-only: a message typed into `runId`'s turn, as `foldIntoSdkRun` leaves it: a row `sending` for the run, or `delivered` when Claude read it. */
+export async function __noteMidTurnFollowUpForTest(runId: string, text: string, o: { delivered?: boolean } = {}): Promise<string> {
+  const run = await runs.get(runId);
+  if (!run) throw new Error(`no run ${runId}`);
+  const row = await enqueueMessage({ taskId: run.taskId, harnessId: run.agent, source: "turn", raw: text, expanded: text });
+  if (!row) throw new Error(`no task ${run.taskId}`);
+  await queuedInputs.markSending(row.id, runId);
+  if (o.delivered) await markDelivered(row.id, runId);
+  return row.id;
 }
 
 /** The harness kind of the account a run executed on (not `task.agent`,
@@ -6444,7 +6455,7 @@ async function settleHarnessLimitInClaim(
   // may skip the tray (the settlement's `finally` stashes the rest, R-S12).
   const retryArmed = (persisted?.allExhausted?.nextAttemptAt ?? 0) > 0;
   const retryCarriesThem = retryArmed && fromKind === "claude-code" && cleanRetry;
-  if (retryCarriesThem) midTurnFollowUps.delete(runId);
+  if (retryCarriesThem) await forgetMidTurnFollowUps(runId);
   // Messages typed during the swap are put back in the tray now, timer or
   // not: a retry can be hours away and the in-memory hold would die with the
   // process while the sender was told `delivered` (review M6). They then run
@@ -6663,7 +6674,7 @@ async function executeStackSwap(args: {
   // transfer prompt lists them, a clean retry re-sends every user text), so
   // the settlement must not also stash them (R-S12). Any other outcome leaves
   // them for the settlement's stash.
-  if (spawned === "started") midTurnFollowUps.delete(runId);
+  if (spawned === "started") await forgetMidTurnFollowUps(runId);
   if (spawned === "failed" && carried) {
     // The carried retry marker has no retry behind it here (only the
     // all-exhausted handler re-arms after a failed spawn): the blocked card
@@ -7078,7 +7089,7 @@ async function spawnSwapContinuation(args: {
   // The folded follow-ups of a slash command sent alone go first: they were
   // typed before anything held during this window (N2).
   if (slashRemainder !== null) {
-    swapFollowUps.set(taskId, [{ text: slashRemainder, at: now, hidden: true }, ...(swapFollowUps.get(taskId) ?? [])]);
+    await holdFollowUp(taskId, slashRemainder, { hidden: true, front: true });
   }
   // Messages held during the window reach the live successor now, through
   // the ordinary mid-turn path, not when its whole turn settles (R-S13).
@@ -7314,7 +7325,7 @@ function attachDoneHandler(
       await settleScheduledSwitchAtTurnEnd(taskId, runId, newStatus, wasCancelled);
       scheduledSwitchTestHooks.turnDrain?.(taskId, runId);
       // Steers the agent handed back are queued by now (before `done`, and the run's event queue was waited for): the rest were kept.
-      await agent.deliverSteers?.();
+      await (agent.deliverSteers ? agent.deliverSteers() : deliverKeptSteers(taskId, runId));
       await drainFollowUpQueues(taskId, runId, wasCancelled);
       followUpDrainPendingRuns.delete(runId);
       await settleHarnessStateAndFollowUps(taskId, runId, newStatus, wasCancelled);
@@ -7401,7 +7412,7 @@ function attachDoneHandler(
       await settleScheduledSwitchAtTurnEnd(taskId, runId, newStatus, wasCancelled);
       scheduledSwitchTestHooks.turnDrain?.(taskId, runId);
       // Steers the agent handed back are queued by now (before `done`, and the run's event queue was waited for): the rest were kept.
-      await agent.deliverSteers?.();
+      await (agent.deliverSteers ? agent.deliverSteers() : deliverKeptSteers(taskId, runId));
       await drainFollowUpQueues(taskId, runId, wasCancelled);
       followUpDrainPendingRuns.delete(runId);
       await settleHarnessStateAndFollowUps(taskId, runId, newStatus, wasCancelled);
@@ -7500,8 +7511,6 @@ async function settleHarnessStateAndFollowUps(
       });
     }
   }
-  // The run is over: its mid-turn follow-up bookkeeping (S16) has no reader.
-  midTurnFollowUps.delete(runId);
   if (task?.harnessState) {
     const exhausted = task.harnessState.allExhausted;
     if (status === "succeeded" || wasCancelled) {
@@ -7526,48 +7535,36 @@ async function settleHarnessStateAndFollowUps(
   }
 }
 
+/** The kinds whose follow-ups wait in the task's queue behind a running turn and start a turn of their own: one host per turn. Claude has its own pump (`pumpSdkQueueOnce`). */
+const QUEUED_TURN_KINDS: ReadonlySet<AgentKind> = new Set<AgentKind>(["codex", "cursor", "gemini", "antigravity", "opencode", "copilot", "fx"]);
+
 /**
- * After a run settles: spawn the next queued codex/cursor/gemini/antigravity/
- * opencode/copilot/fx follow-up, if any (each drain is a no-op for a task of a different
- * kind) — except when the run was stopped on a pipeline step task. Nothing
- * may run on a stopped step's behalf, and a turn the queue started would read
- * as the user resuming the step (a run with no `origin`), silently undoing
- * the Stop the user pressed AFTER typing the message. Those follow-ups go to
- * the step's backlog tray instead ({@link stashQueuedFollowUpsOfStoppedStep}).
- * A Stop on an ordinary task keeps draining, as before.
+ * After a run settles: start the next queued follow-up (`pumpTaskQueue`, every kind), if any — except when the run was
+ * stopped on a pipeline step task. Nothing may run on a stopped step's behalf, and a turn the queue started would read
+ * as the user resuming the step (a run with no `origin`), silently undoing the Stop the user pressed AFTER typing the
+ * message. Those follow-ups go to the step's backlog tray instead ({@link stashQueuedFollowUpsOfStoppedStep}). A Stop on
+ * an ordinary task keeps draining, as before. A process that is about to exit (`freezeLaunches`) moves them to the tray
+ * too: a turn it started would be cut off.
  */
 async function drainFollowUpQueues(
   taskId: string,
   runId: string,
   wasCancelled: boolean,
 ): Promise<void> {
+  const claude = (await resolveHarness((await tasks.get(taskId))?.agent ?? ""))?.kind === "claude-code";
   if (launchesFrozenFlag) {
-    // This process is exiting (`freezeLaunches`): a drained turn would be cut
-    // off, and an undrained queue dies with the process — keep the text.
-    pendingSteers.delete(runId);
     // The tray prepends: the newer held messages go in first.
     await drainHeldBehindQueue(taskId, true);
-    await stashQueuedFollowUps(taskId, runId, "Agetor stopped before it could run");
+    if (!claude) await stashQueuedFollowUps(taskId, runId, "Agetor stopped before it could run");
     return;
   }
   if (wasCancelled && await isPipelineStepTaskId(taskId)) {
-    // Dropped steers (fx, antigravity) were re-queued in send order before
-    // `done` resolved.
-    pendingSteers.delete(runId);
+    // Dropped steers (fx, antigravity) were handed back in send order before `done` resolved.
     await drainHeldBehindQueue(taskId, true);
-    await stashQueuedFollowUpsOfStoppedStep(taskId, runId);
+    if (!claude) await stashQueuedFollowUpsOfStoppedStep(taskId, runId);
     return;
   }
-  await drainCodexQueue(taskId);
-  await drainCursorQueue(taskId);
-  await drainGeminiQueue(taskId);
-  await drainAntigravityQueue(taskId);
-  await drainOpencodeQueue(taskId);
-  await drainCopilotQueue(taskId);
-  // Every steer this run accepted has now been reported (dropped ones before
-  // `done` resolved) or absorbed — forget the bookkeeping.
-  pendingSteers.delete(runId);
-  await drainFxQueue(taskId);
+  await pumpTaskQueue(taskId);
   // The messages held during a turn-end account move come last: they are newer
   // than everything the turn had queued.
   await drainHeldBehindQueue(taskId, false);
@@ -7578,92 +7575,236 @@ async function isPipelineStepTaskId(taskId: string): Promise<boolean> {
 }
 
 /**
- * Remove and return every follow-up still queued for `taskId`, oldest first,
- * as the text to put back in the backlog tray. Only one queue is ever
- * non-empty for a task (one harness kind). Codex and Copilot keep the raw
- * pre-`@`-expansion text (see `QueuedCodexLine`, `QueuedCopilotLine`); the
- * other queues only hold the text the turn would have executed.
- */
-function takeQueuedFollowUps(taskId: string): string[] {
-  // A steer handed back to the queue was saved (P20): the text goes to the tray, so its saved message goes too.
-  forgetSteerMessages([...(antigravityTurnQueue.get(taskId) ?? []), ...(fxTurnQueue.get(taskId) ?? [])]);
-  const lines = [
-    ...(codexTurnQueue.get(taskId) ?? []).map((q) => q.raw),
-    ...(cursorTurnQueue.get(taskId) ?? []),
-    ...(geminiTurnQueue.get(taskId) ?? []),
-    ...(antigravityTurnQueue.get(taskId) ?? []).map((q) => q.line),
-    ...(opencodeTurnQueue.get(taskId) ?? []),
-    ...(copilotTurnQueue.get(taskId) ?? []).map((q) => q.raw),
-    ...(fxTurnQueue.get(taskId) ?? []).map((q) => q.line),
-  ];
-  codexTurnQueue.delete(taskId);
-  cursorTurnQueue.delete(taskId);
-  geminiTurnQueue.delete(taskId);
-  antigravityTurnQueue.delete(taskId);
-  opencodeTurnQueue.delete(taskId);
-  copilotTurnQueue.delete(taskId);
-  fxTurnQueue.delete(taskId);
-  return lines;
-}
-
-/**
  * A pipeline step task's run was stopped: move its queued follow-ups (and the
- * steers the cancelled turn dropped, which `requeueDroppedSteer` put back in
- * the queue in send order) into the step's backlog tray, in send order,
+ * steers the cancelled turn dropped, which `requeueDroppedSteer` handed back in
+ * send order) into the step's backlog tray, in send order,
  * and say so on the stopped run. Their `user` bubbles were written when they
  * were sent, so nothing is lost; resending one from the tray resumes the
- * step. A task gone or archived meanwhile keeps nothing
- * (`restashPasteWithheldText`), and then no line is written.
+ * step.
  */
 async function stashQueuedFollowUpsOfStoppedStep(taskId: string, runId: string): Promise<void> {
   await stashQueuedFollowUps(taskId, runId, "this pipeline step was stopped", "to continue it");
 }
 
 /**
- * Move every follow-up queued for `taskId` into its backlog tray, in send
+ * Move every follow-up waiting for `taskId`'s next turn into its backlog tray, in send
  * order, and say why on `runId` (when given): `<n> queued message(s) not sent
- * — <why>; saved to your backlog, resend from the tray<tail>`. A task gone or
- * archived keeps nothing (`restashPasteWithheldText`), and then no line is
- * written.
+ * — <why>; saved to your backlog, resend from the tray<tail>`. The tray keeps
+ * them on an archived task too: nothing is dropped.
  */
 async function stashQueuedFollowUps(taskId: string, runId: string | null, why: string, tail = ""): Promise<void> {
-  const lines = takeQueuedFollowUps(taskId);
-  if (lines.length === 0) return;
-  // `backlog.add` PREPENDS, so restash newest first (see `drainCodexQueue`).
-  const saved = await stashFollowUpBatch(taskId, [...lines].reverse()) > 0;
-  if (!saved || runId === null) return;
-  const what = lines.length === 1 ? "queued message not sent" : `${lines.length} queued messages not sent`;
+  const moved = await moveWaitingToTray(taskId, ["turn", "steer"]);
+  if (moved.length === 0 || runId === null) return;
+  const what = moved.length === 1 ? "queued message not sent" : `${moved.length} queued messages not sent`;
   const data = `${what} — ${why}; saved to your backlog, resend from the tray${tail ? ` ${tail}` : ""}`;
   await saveAndEmit({ runId, taskId, stream: "status", data });
 }
 
-/** Every task id with at least one queued follow-up, any harness. */
-function tasksWithQueuedFollowUps(): string[] {
+/** Every task id with at least one follow-up waiting for its next turn. */
+async function tasksWithQueuedFollowUps(): Promise<string[]> {
   const ids = new Set<string>();
-  for (const q of [
-    codexTurnQueue,
-    cursorTurnQueue,
-    geminiTurnQueue,
-    antigravityTurnQueue,
-    opencodeTurnQueue,
-    copilotTurnQueue,
-    fxTurnQueue,
-  ] as Map<string, unknown[]>[]) {
-    for (const [taskId, lines] of q) if (lines.length > 0) ids.add(taskId);
+  for (const row of await queuedInputs.listByState(["queued"])) {
+    if (row.source === "turn" || row.source === "steer") ids.add(row.taskId);
   }
   return [...ids];
 }
 
 /**
  * The follow-ups queued behind a turn whose Stop landed before its agent
- * launched (`consumePendingCancel`): `attachDoneHandler` never runs for that
- * run, so they are dropped — or, on a pipeline step task, kept in its backlog
- * tray like any other stopped step's queue
- * ({@link stashQueuedFollowUpsOfStoppedStep}).
+ * launched (`consumePendingCancel`), or whose launch failed: `attachDoneHandler`
+ * never runs for that run, so nothing drains them. They go to the task's backlog
+ * tray (with a line on the run on a pipeline step, and on a failed start).
  */
-async function dropQueuedFollowUpsAfterPendingCancel(taskId: string, runId: string): Promise<void> {
-  if (await isPipelineStepTaskId(taskId)) await stashQueuedFollowUpsOfStoppedStep(taskId, runId);
-  else takeQueuedFollowUps(taskId);
+async function dropQueuedFollowUpsAfterPendingCancel(taskId: string, runId: string, o: { failed?: boolean } = {}): Promise<void> {
+  if (o.failed) await stashQueuedFollowUps(taskId, runId, "the agent could not be started");
+  else if (await isPipelineStepTaskId(taskId)) await stashQueuedFollowUpsOfStoppedStep(taskId, runId);
+  else await stashQueuedFollowUps(taskId, runId, "the run was stopped before it started");
+}
+
+// ---------------------------------------------------------------------------
+// The queue routes (T61): read, reorder, take back, send again, dismiss
+// ---------------------------------------------------------------------------
+
+/** The messages of a task's queue as the UI shows them: waiting, handed to the agent, or maybe not delivered; in the order they will be sent. A swap hold shows as a waiting message. */
+export async function queuedInputViews(taskId: string): Promise<QueuedInputView[]> {
+  return (await queuedInputs.list(taskId)).map((r) => ({
+    id: r.id,
+    state: r.state === "delivered" ? "sending" : r.state,
+    source: r.source,
+    text: r.raw,
+    hidden: r.hidden,
+    pos: r.pos,
+    echoedRunId: r.echoedRunId,
+    createdAt: r.createdAt,
+  }));
+}
+
+export type QueueRouteResult = { ok: true; queuedInputs: QueuedInputView[] } | { ok: false; status: 404 | 409 | 400; error: string };
+
+/** The run a status line about the queue goes on: the task's current one, else its latest. */
+async function queueNoteRunId(taskId: string): Promise<string | null> {
+  const task = await tasks.get(taskId);
+  return task?.runId ?? (await runs.listForTask(taskId))[0]?.id ?? null;
+}
+
+/** A line on the run (so the panel shows the change as it happens) about the message that was `text`. */
+async function noteQueueChange(taskId: string, what: string, text: string): Promise<void> {
+  const runId = await queueNoteRunId(taskId);
+  if (!runId) return;
+  const shown = text.length > 80 ? `${text.slice(0, 77)}...` : text;
+  await saveStatusLineQuietly(runId, taskId, `${what}: ${shown}`);
+}
+
+/** `PUT /tasks/:id/queue`: the waiting messages go in the order given (the others keep their slots). */
+export async function reorderQueuedInputs(taskId: string, order: string[]): Promise<QueueRouteResult> {
+  if (!(await tasks.get(taskId))) return { ok: false, status: 404, error: "not found" };
+  const waiting = new Set((await queuedInputs.list(taskId)).filter((r) => r.state === "queued").map((r) => r.id));
+  const unknown = order.filter((id) => !waiting.has(id));
+  if (unknown.length > 0) return { ok: false, status: 409, error: "only messages that are still waiting can be reordered" };
+  await reorderQueue(taskId, order);
+  return { ok: true, queuedInputs: await queuedInputViews(taskId) };
+}
+
+/** `DELETE /tasks/:id/queue/:messageId`: take back a waiting message, or dismiss one that may not have been delivered. A message the agent holds cannot be taken back. */
+export async function removeQueuedInput(taskId: string, messageId: string): Promise<QueueRouteResult> {
+  if (!(await tasks.get(taskId))) return { ok: false, status: 404, error: "not found" };
+  const row = await queuedInputs.get(messageId);
+  if (!row || row.taskId !== taskId) return { ok: false, status: 404, error: "message not found" };
+  const gone = row.state === "uncertain" ? await dismissUncertain(messageId) : await removeQueued(messageId);
+  if (!gone) return { ok: false, status: 409, error: "the message is no longer waiting" };
+  await noteQueueChange(taskId, row.state === "uncertain" ? "message dismissed" : "message removed from the queue", row.raw);
+  return { ok: true, queuedInputs: await queuedInputViews(taskId) };
+}
+
+/** `POST /tasks/:id/queue/:messageId/send-again`: an `uncertain` message goes back in the queue, in its place, and the queue is pumped. */
+export async function sendQueuedInputAgain(taskId: string, messageId: string): Promise<QueueRouteResult> {
+  if (!(await tasks.get(taskId))) return { ok: false, status: 404, error: "not found" };
+  const row = await queuedInputs.get(messageId);
+  if (!row || row.taskId !== taskId) return { ok: false, status: 404, error: "message not found" };
+  const again = await sendAgain(messageId);
+  if (!again) return { ok: false, status: 409, error: "only a message that may not have been delivered can be sent again" };
+  await noteQueueChange(taskId, "sending again", row.raw);
+  pumpTaskQueueSoon(taskId);
+  return { ok: true, queuedInputs: await queuedInputViews(taskId) };
+}
+
+// ---------------------------------------------------------------------------
+// The queue pump: one per task, every kind (docs/plans/agent-host-claude-sdk.md, P20, 3.3 row 6, 7.4)
+// ---------------------------------------------------------------------------
+
+/**
+ * Save a message typed while a turn runs and put its `user` bubble on that run, so the panel reflects it right away; the
+ * turn that answers it lands as a later run row. The message is a `queued_inputs` row from this moment on (P20): the pump
+ * starts the next turn from it once the active one resolves, and a crash leaves it queued for boot's pump.
+ */
+async function queueBehindTurn(task: Task, harnessId: string | null, runId: string, line: string, rawLine: string): Promise<string | null> {
+  const row = await enqueueMessage({ taskId: task.id, harnessId, source: "turn", raw: rawLine, expanded: line });
+  if (!row) return null;
+  await saveAndEmit({ runId, taskId: task.id, stream: "user", data: normalizeUserText(line) });
+  // The turn may have ended while the message was being saved: nothing else would start it.
+  pumpTaskQueueSoon(task.id);
+  return runId;
+}
+
+/** Pump the task's queue without waiting for it (a failure is logged: the rows stay queued for the next pump). */
+function pumpTaskQueueSoon(taskId: string): void {
+  void pumpTaskQueue(taskId).catch((err: unknown) => console.warn(`[agetor] sending the queued messages of task ${taskId} failed:`, err));
+}
+
+const taskPumps = new Map<string, Promise<unknown>>();
+
+/**
+ * Start what waits in the task's queue when the task is ready for its next turn. One pump per task at a time: the queue
+ * is sent in order. `ourId` is the message a Claude caller is waiting on. Claude's turns fold into a live run, start on the
+ * live host or on a new one (`pumpSdkQueueOnce`); every other kind starts one turn of its own from the head message
+ * (`pumpTurnQueueOnce`). A freeze, archive or delete that lands in the pump's awaits refuses the new run
+ * (`sdkSendWindowRefusal`) and the message stays queued.
+ */
+function pumpTaskQueue(taskId: string, ourId?: string): Promise<ClaudeTurnResult | null> {
+  const prev = taskPumps.get(taskId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(async () => {
+    const task = await tasks.get(taskId);
+    if (!task) return null;
+    const harness = await resolveHarness(task.agent);
+    if (harness && QUEUED_TURN_KINDS.has(harness.kind)) {
+      await pumpTurnQueueOnce(taskId);
+      return null;
+    }
+    return pumpSdkQueueOnce(taskId, ourId);
+  });
+  const tail = next.catch(() => undefined);
+  taskPumps.set(taskId, tail);
+  void tail.then(() => {
+    if (taskPumps.get(taskId) === tail) taskPumps.delete(taskId);
+  });
+  return next;
+}
+
+/** Whether a one-shot kind's task is ready for its next turn: no run of it is live, no start holds its claim, no earlier build's session still works on it. */
+function readyForNextTurn(task: Task): boolean {
+  if (task.runId && active.has(task.runId)) return false;
+  return !startingTaskIds.has(task.id) && !legacy.busy(task.id);
+}
+
+/** What the turn that starts from `row` sends: a hidden continuation (the clean-retry remainder) is wrapped as the successor expects, any other message goes out as typed. */
+function turnLineOf(row: { raw: string; expanded: string; hidden: boolean }): string {
+  return row.hidden ? wrapHarnessStackContinuation(neutralizeHarnessStackContinuationTags(row.raw)) : row.expanded;
+}
+
+async function pumpTurnQueueOnce(taskId: string): Promise<void> {
+  for (let started = 0; started < 5; started += 1) {
+    const task = await tasks.get(taskId);
+    if (!task || deletingTaskIds.has(taskId)) return;
+    const head = (await waitingTurns(taskId))[0];
+    if (!head) return;
+    // The process is exiting: the messages go to the tray (`freezeLaunches`, `drainFollowUpQueues`), not to a turn that would be cut off.
+    if (launchesFrozenFlag) return;
+    if (task.archivedAt != null || isTaskTearingDown(taskId)) {
+      // Archived or being torn down: keep the text in the tray (an unarchive shows it), never run it on a card the user put away.
+      await stashQueuedFollowUps(taskId, task.runId, task.archivedAt != null ? "the task was archived" : "the task is being archived");
+      return;
+    }
+    const harness = await resolveHarness(task.agent);
+    if (!harness || !QUEUED_TURN_KINDS.has(harness.kind)) return;
+    if (!readyForNextTurn(task)) return;
+    // A freeze, archive or delete that landed in the awaits above gets no new run.
+    if (await sdkSendWindowRefusal(taskId) !== null) return;
+    const queued: QueuedTurn = { id: head.id, raw: head.raw, echoed: head.echoedRunId !== null };
+    const line = turnLineOf(head);
+    const result = await startQueuedTurn(harness.kind, task, line, queued);
+    // Refused before a run was minted (Pre-flight 1b: the task's model needs a newer CLI): every message queued behind it
+    // would be refused the same way, so all go to the tray, the refused one first, and the run says why.
+    if (typeof result === "object" && result !== null && "declined" in result && typeof result.declined === "string") {
+      if (harness.kind === "codex" || harness.kind === "copilot") await stashDeclinedQueue(taskId, result.declined);
+      return;
+    }
+    // Another start holds the claim, or the message no longer waits (taken back, or sent by something else): look again only if the head moved.
+    if (result === null && (await waitingTurns(taskId))[0]?.id === head.id) return;
+    if (result !== null) return; // a turn is running for it now
+  }
+}
+
+function startQueuedTurn(kind: AgentKind, task: Task, line: string, queued: QueuedTurn): Promise<unknown> {
+  const taskId = task.id;
+  switch (kind) {
+    case "codex": return spawnCodexTurnNow(task, taskId, line, queued, queued.raw);
+    case "cursor": return spawnCursorTurnNow(task, taskId, line, queued);
+    case "gemini": return spawnGeminiTurnNow(task, taskId, line, queued);
+    case "antigravity": return spawnAntigravityTurnNow(task, taskId, line, queued);
+    case "opencode": return spawnOpencodeTurnNow(task, taskId, line, queued.echoed, queued);
+    case "copilot": return spawnCopilotTurnNow(task, taskId, line, queued.raw, queued);
+    case "fx": return spawnFxRun(task, taskId, { line, ...(queued.echoed ? { echoed: true } : {}), msg: queued.id });
+    default: return Promise.resolve(null);
+  }
+}
+
+/** Pre-flight 1b refused a queued follow-up: it and every message behind it go to the tray, and the last run says why. */
+async function stashDeclinedQueue(taskId: string, declined: string): Promise<void> {
+  const moved = await moveWaitingToTray(taskId, ["turn", "steer"]);
+  const lastRunId = (await runs.listForTask(taskId))[0]?.id;
+  if (moved.length === 0 || !lastRunId) return;
+  const what = moved.length === 1 ? "queued message not sent" : `${moved.length} queued messages not sent`;
+  await saveAndEmit({ runId: lastRunId, taskId, stream: "status", data: `${what} — saved to your backlog; resend from the tray after upgrading. ${declined}` });
 }
 
 /**
@@ -7877,12 +8018,9 @@ async function reconcileTaskSessionNow(
           await stashQueuedFollowUps(taskId, statusRunId, "the conversation could not be moved to the new account");
         }
       }
-      // Any queued codex/cursor/gemini/antigravity/opencode/copilot/fx follow-ups
-      // belong to the old agent — drop them so a later drain doesn't spawn
-      // them against the new harness. Cleared BEFORE the session teardown
-      // below: OpenCode's graceful drop waits up to 5 s, and an in-flight
-      // turn settling inside that window would otherwise drain the queue
-      // onto the new harness.
+      // The queue is kept (7.2): the messages are rows, and the pump starts them as the next turn of whatever the task is on
+      // now. A turn that was in flight when the agent changed ends with the switch, and what it handed back (a steer its
+      // agent did not take) goes to the tray, since it belongs to the old agent's session (`requeueDroppedSteer`).
       //
       // Failover state ends here, but the copied provider-session files and
       // their handoff rows stay (review M3). After a swap the copy on the
@@ -7895,14 +8033,6 @@ async function reconcileTaskSessionNow(
       const endedCleanRetry = await unrunCleanRetryOf(taskId);
       await clearFailoverState(taskId);
       if (endedCleanRetry) await stashCleanRetryFollowUps(taskId, endedCleanRetry);
-      forgetSteerMessages([...(antigravityTurnQueue.get(taskId) ?? []), ...(fxTurnQueue.get(taskId) ?? [])]);
-      codexTurnQueue.delete(taskId);
-      cursorTurnQueue.delete(taskId);
-      geminiTurnQueue.delete(taskId);
-      antigravityTurnQueue.delete(taskId);
-      opencodeTurnQueue.delete(taskId);
-      copilotTurnQueue.delete(taskId);
-      fxTurnQueue.delete(taskId);
       if (beforeKind === "claude-code") await dropSession(taskId);
       else if (beforeKind === "codex") await dropOneshotHost(taskId);
       // A live Cursor turn ends with the switch (its host is stopped and confirmed), like every other kind's.
@@ -7937,6 +8067,8 @@ async function reconcileTaskSessionNow(
       return;
     } finally {
       if (releaseSwitchClaim) await releaseTaskAccountSwitch(taskId);
+      // What waits in the queue goes on as the next turn of the new agent.
+      pumpTaskQueueSoon(taskId);
     }
   }
   if (afterKind !== "claude-code") return;
@@ -9721,14 +9853,10 @@ export interface SendInputOptions {
  * a caller of the exported `sendInput` (the HTTP route, the CLI, the tray):
  *  - `allowHiddenContinuation`: agetor's own clean-retry remainder (N2) goes
  *    out as the hidden wrapper the S1 refusal keeps every user path from
- *    sending;
- *  - `bypassSwapHold`: delivering a held message to the live successor while
- *    the swap window is still open (R-S13) — through the hold it would only be
- *    queued again.
+ *    sending.
  */
 interface SendInputInternal {
   allowHiddenContinuation?: boolean;
-  bypassSwapHold?: boolean;
 }
 
 async function sendInputWith(
@@ -9769,7 +9897,7 @@ async function sendInputWith(
   // tray item was saved with, which is what the re-stash dedupes against.
   const rawLine = line;
   const sendStartedAt = Date.now();
-  const inner = sendInputInner(row, task, line, { onlyIfIdle, verbatim, bypassSwapHold: internal.bypassSwapHold === true }).catch(
+  const inner = sendInputInner(row, task, line, { onlyIfIdle, verbatim }).catch(
     (err): SendInputResult => ({
       delivered: false,
       reason: err instanceof Error ? err.message : String(err),
@@ -9839,7 +9967,7 @@ async function sendInputInner(
   row: { task_id: string; agent: string },
   task: Task,
   line: string,
-  { onlyIfIdle, verbatim, bypassSwapHold }: { onlyIfIdle: boolean; verbatim: boolean; bypassSwapHold: boolean },
+  { onlyIfIdle, verbatim }: { onlyIfIdle: boolean; verbatim: boolean },
 ): Promise<SendInputResult> {
   // The claim column, not the JSON blob. Migration 070 (and 078 for
   // OpenCode) leaves a duplicate's losing row with the provenance set and
@@ -9873,7 +10001,7 @@ async function sendInputInner(
   // nor a fresh session (the handoff would displace it) may receive this
   // message. Declining is honest: nothing was delivered and the send can be
   // retried once the switch settles (review S3).
-  if (switchNowTaskIds.has(row.task_id) && !bypassSwapHold) {
+  if (switchNowTaskIds.has(row.task_id)) {
     // A held message is delivered, or stashed, as a typed one.
     if (verbatim) return idleOnlyBusyResult();
     // The claim belongs to "Switch to next account" (idle or at turn end):
@@ -9882,7 +10010,7 @@ async function sendInputInner(
     const heldRunId = (await tasks.get(row.task_id))?.runId ?? task.runId;
     if (!heldRunId) return { delivered: false, reason: "the task is starting" };
     const hidden = isHiddenContinuationUserText(line);
-    pushSwapFollowUp(row.task_id, hidden ? stripHarnessStackContinuation(line) : line, hidden);
+    if (!(await holdFollowUp(row.task_id, hidden ? stripHarnessStackContinuation(line) : line, { hidden }))) return { delivered: false, reason: "task not found" };
     return { delivered: true, runId: heldRunId };
   }
   if (accountSwitchTaskIds.has(row.task_id)) {
@@ -9901,7 +10029,7 @@ async function sendInputInner(
   // run that will actually execute it, so exactly one user bubble exists.
   // Writing one here too (on the OLD/displaced run) duplicated the message
   // once the drain sent it on the successor.
-  if (swapWindowTaskIds.has(row.task_id) && !bypassSwapHold) {
+  if (swapWindowTaskIds.has(row.task_id)) {
     if (verbatim) return idleOnlyBusyResult();
     const heldRunId = (await tasks.get(row.task_id))?.runId ?? task.runId;
     if (!heldRunId) return { delivered: false, reason: "the task is starting" };
@@ -9909,7 +10037,7 @@ async function sendInputInner(
     // refusal stops every user path): hold its words with the flag, so a
     // later stash restores plain text and a delivery re-wraps it once.
     const hidden = isHiddenContinuationUserText(line);
-    pushSwapFollowUp(row.task_id, hidden ? stripHarnessStackContinuation(line) : line, hidden);
+    if (!(await holdFollowUp(row.task_id, hidden ? stripHarnessStackContinuation(line) : line, { hidden }))) return { delivered: false, reason: "task not found" };
     // The response contract still names the run the message is addressed to;
     // it only becomes the successor's own bubble when the drain sends it.
     return { delivered: true, runId: heldRunId };
@@ -10181,11 +10309,20 @@ async function sendInputInner(
   return { delivered: false, reason: `unknown agent kind for "${row.agent}"` };
 }
 
+/** A message that waited in the task's queue and starts a turn (`drainTurnQueue`): the turn is started FROM this row, the same id once (P20). */
+interface QueuedTurn {
+  id: string;
+  /** What the user typed: what the tray gets back when the turn does not start. */
+  raw: string;
+  /** A steer the running turn did not take: its bubble is already on the run it steered, so this turn writes none. */
+  echoed: boolean;
+}
+
 /**
  * The run row of a one-shot turn, and the task's move to `running` with it. A turn on an agent host is saved first (P20):
  * the message is enqueued and its move to `sending` is the same write as the run row, so a crash leaves it `queued` (no
  * run) or `sending` with its run (boot decides), never lost. Anything else (a harness that is gone, an OpenCode turn on
- * the agetor-owned server) is the plain insert. Null when the task is gone.
+ * the agetor-owned server) is the plain insert. Null when the task is gone, or when the message is no longer waiting.
  */
 async function startOneshotTurnRun(
   task: Task,
@@ -10195,26 +10332,30 @@ async function startOneshotTurnRun(
   run: Run,
   hostBacked: boolean,
   /**
-   * `message`: a message that was saved already starts this run (a steer a turn did not take, handed back to the queue),
-   * put back to `queued` first. `hidden`: the turn has no text of its own (an fx continue-recovery turn), so its message
-   * is not shown.
+   * `message`: a message that was saved already starts this run (one that waited behind a turn, a steer a turn did not
+   * take, a send that waited for an earlier session). `hidden`: the turn has no text of its own (an fx continue-recovery
+   * turn), so its message is not shown.
    */
   extra: { message?: string; hidden?: boolean } = {},
 ): Promise<{ messageId: string | null } | null> {
   const write: RunStartWrite = { taskId: task.id, taskPatch: { column: "running", runId: run.id }, run };
+  if (extra.message) {
+    // A freeze, an archive or a delete that landed while the spawn awaited gets no new run: the message stays queued.
+    if (await sdkSendWindowRefusal(task.id) !== null) return null;
+    const started = await startRunForMessage(extra.message, write);
+    // Removed (the user took it back) or sent by something else in between: nothing is written, nothing starts.
+    if (!started.started) {
+      if (started.reason === "no-message" || started.reason === "not-startable") return null;
+      throw new Error(`the message could not start a run (${started.reason})`);
+    }
+    return { messageId: extra.message };
+  }
   if (!hostBacked || harness === null) {
     await runs.insert(run);
     await tasks.update(task.id, { column: "running", runId: run.id });
     return { messageId: null };
   }
-  // A message a held send saved already starts this run; any other turn is saved here.
-  const held = legacyHeldMessages.get(task.id);
-  legacyHeldMessages.delete(task.id);
-  const fresh = (): ReturnType<typeof enqueueMessage> =>
-    enqueueMessage({ taskId: task.id, harnessId: harness.id, source: "turn", raw: rawLine, expanded: line, ...(extra.hidden ? { hidden: true } : {}) });
-  let row: Awaited<ReturnType<typeof enqueueMessage>>;
-  if (extra.message) row = (await queuedInputs.requeue(extra.message)) ?? (await fresh());
-  else row = held ? await queuedInputs.get(held) : await fresh();
+  const row = await enqueueMessage({ taskId: task.id, harnessId: harness.id, source: "turn", raw: rawLine, expanded: line, ...(extra.hidden ? { hidden: true } : {}) });
   if (!row) return null;
   const started = await startRunForMessage(row.id, write);
   if (!started.started) throw new Error(`the message could not start a run (${started.reason})`);
@@ -10222,42 +10363,34 @@ async function startOneshotTurnRun(
 }
 
 /**
- * A one-shot run that could not be launched (the spawn threw before an agent host took the message): the message was
- * never read, so it does not stay `sending` for a failed run. A first prompt is the task's own prompt and is dropped; a
- * follow-up goes to the backlog tray, where the user can send it again.
+ * A one-shot run that could not be launched (the spawn threw before an agent host took the message, or a Stop landed
+ * first): the message was never read, so it does not stay `sending` for a failed run. A first prompt is the task's own
+ * prompt and is dropped; a follow-up goes to the backlog tray, where the user can send it again.
  */
-async function settleUnlaunchedOneshotMessage(taskId: string, messageId: string): Promise<void> {
+async function settleUnlaunchedOneshotMessage(taskId: string, messageId: string, o: { tray?: boolean; stoppedRunId?: string } = {}): Promise<void> {
   const row = await queuedInputs.get(messageId).catch(() => null);
-  if (!row || row.state === "delivered") return;
-  await requeue(messageId).catch(() => undefined);
+  if (!row) return;
+  if (row.state === "delivered") {
+    // The launch delivered it, and a Stop then ended that run before it registered: the agent was stopped before it read the message.
+    if (o.stoppedRunId === undefined || (await revokeDelivery(messageId, o.stoppedRunId).catch(() => null)) === null) return;
+  } else {
+    await requeue(messageId).catch(() => undefined);
+  }
   if (row.source === "launch" || row.hidden) await removeQueued(messageId).catch(() => undefined);
-  else await queuedInputs.moveToBacklog(taskId, [messageId]).catch(() => undefined);
+  // `tray: false`: the caller moves the whole queue next, this message first (it keeps its place in the queue).
+  else if (o.tray !== false) await queuedInputs.moveToBacklog(taskId, [messageId]).catch(() => undefined);
 }
 
 /**
- * Per-task queue of follow-up lines received while a codex turn is in flight.
- * codex `exec` can't take conversational input mid-turn (it's not a REPL), so
- * we hold the message and spawn a fresh `codex exec resume` turn for it once
- * the active turn resolves (`drainCodexQueue`, called from
- * `attachDoneHandler`). This is the codex analogue of claude's fold-while-busy
- * — but codex turns are discrete processes, so it's a real FIFO, not a
- * paste-into-the-live-session fold.
+ * Follow-up lines received while a codex turn is in flight wait in the task's queue (`queued_inputs`, source `turn`).
+ * codex `exec` can't take conversational input mid-turn (it's not a REPL), so the message waits and a fresh `codex exec
+ * resume` turn starts for it once the active turn resolves (`pumpTaskQueue`, called from `attachDoneHandler`). This is
+ * the codex analogue of claude's fold-while-busy: codex turns are discrete processes, so it's a real FIFO, not a
+ * paste-into-the-live-session fold. The row keeps `raw` (what the user typed) apart from `expanded` (what the turn
+ * executes: the `@`-token-expanded text `sendInput` produced), so a refused queued turn is restashed into the backlog
+ * tray under the exact text a draft/tray item was saved with (`restashPasteWithheldText` dedupes on byte equality, and
+ * the expanded absolute paths would never match; same rule as claude's withheld pastes, see `sendInput`'s `rawLine`).
  */
-const codexTurnQueue = new Map<string, QueuedCodexLine[]>();
-
-/**
- * One queued codex follow-up. `expanded` is what the turn executes (the
- * `@`-token-expanded text `sendInput` produced); `raw` is the pre-expansion
- * text the user typed, kept so a refused queued turn can be restashed into
- * the backlog tray under the exact text a draft/tray item was saved with —
- * `restashPasteWithheldText` dedupes on byte equality, and the expanded
- * absolute paths would never match (same rule as claude's withheld pastes,
- * see `sendInput`'s `rawLine`).
- */
-interface QueuedCodexLine {
-  raw: string;
-  expanded: string;
-}
 
 /**
  * `spawnCodexTurnNow`'s "refused before minting a run" result — today only
@@ -10296,15 +10429,7 @@ async function sendCodexTurn(
   // the user event or a spawn — same synchronous section as the busy check.
   if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) return { busy: true };
   if (task.runId && active.has(task.runId)) {
-    const q = codexTurnQueue.get(taskId) ?? [];
-    q.push({ raw: rawLine, expanded: line });
-    codexTurnQueue.set(taskId, q);
-    // Record the user bubble on the active run so the panel reflects it right
-    // away; the queued turn that answers it lands as a later run row.
-    const runId = task.runId;
-    const data = normalizeUserText(line);
-    await saveAndEmit({ runId, taskId, stream: "user", data });
-    return runId;
+    return queueBehindTurn(task, snap.harness?.id ?? null, task.runId, line, rawLine);
   }
   return spawnCodexTurnNow(task, taskId, line, undefined, rawLine);
 }
@@ -10426,21 +10551,20 @@ export async function minCliVersionError(
  * misleading ChatGPT-account 400 after the run row exists. A refusal returns
  * a `CodexTurnDecline` with nothing written.
  *
- * `drained` is the queued follow-up `drainCodexQueue` took off the queue to
- * spawn this turn. When a pipeline Stop recorded against this call's claim
- * (during the floor probe) cancels the turn before it launches, the message
- * never reached the agent, so it goes back to the head of the queue and on
- * to the step's backlog tray with the rest
+ * `queued` is the queued follow-up the pump starts this turn from. When a Stop
+ * recorded against this call's claim (during the floor probe) cancels the turn
+ * before it launches, the message never reached the agent, so it goes back to
+ * the queue and on to the tray with the rest
  * ({@link dropQueuedFollowUpsAfterPendingCancel}). A user send passes none.
  */
 async function spawnCodexTurnNow(
   task: Task,
   taskId: string,
   line: string,
-  drained?: QueuedCodexLine,
+  queued?: QueuedTurn,
   rawText?: string,
 ): Promise<string | CodexTurnDecline | null> {
-  const rawLine = rawText ?? drained?.raw ?? line;
+  const rawLine = rawText ?? queued?.raw ?? line;
   // Claim the unified "starting" slot before touching the DB — see
   // `startingTaskIds`'s doc (near `startTask`) for the double-mint race this
   // closes: a second overlapping call could otherwise race in behind
@@ -10487,11 +10611,11 @@ async function spawnCodexTurnNow(
       fxSessionId: null,
       antigravitySessionId: null,
     };
-    const started = await startOneshotTurnRun(task, harness, line, rawLine, turnRun, hostBacked);
-    if (started === null) return null; // the task is gone
+    const started = await startOneshotTurnRun(task, harness, line, rawLine, turnRun, hostBacked, queued ? { message: queued.id } : {});
+    if (started === null) return null; // the task is gone, or the message no longer waits
     const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
-    const stoppedDuringClaim = adoptPendingTaskCancel(taskId, newRunId);
+    adoptPendingTaskCancel(taskId, newRunId);
     if (prevColumn !== "running") {
       await emitGlobal({ kind: "column", taskId, runId: newRunId, column: "running", prev: prevColumn, ts: now });
     }
@@ -10534,25 +10658,19 @@ async function spawnCodexTurnNow(
     });
     if (!agent) {
       // spawnAgentOrFail already failed this run row and bounced the task to
-      // `ready` — attachDoneHandler (the only caller of drainCodexQueue) never
-      // runs, so any follow-ups queued behind this one would otherwise be
-      // stranded and resurface out of order on a later, unrelated turn. The
-      // dropped messages were already recorded as `user` events on their
-      // originating run, so dropping the queue here is more honest than
-      // re-delivering them later.
+      // `ready` — attachDoneHandler never runs, so any follow-ups queued behind
+      // this one would otherwise be stranded and resurface out of order on a
+      // later, unrelated turn. A failed start moves them to the tray: nothing is dropped.
       pendingCancelRunIds.delete(newRunId); // an adopted Stop has nothing left to cancel
-      codexTurnQueue.delete(taskId);
+      await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return newRunId;
     }
     if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
       // Stop landed while the spawn was in flight (see `pendingCancelRunIds`):
-      // the run is settled `cancelled` and attachDoneHandler never runs, so
-      // the queue is dropped here (kept in the backlog on a pipeline step).
-      // A drained follow-up stopped during the claim goes first, in send
-      // order (see this function's doc).
-      if (stoppedDuringClaim && drained && await isPipelineStepTaskId(taskId)) {
-        codexTurnQueue.set(taskId, [drained, ...(codexTurnQueue.get(taskId) ?? [])]);
-      }
+      // the run is settled `cancelled` and attachDoneHandler never runs. The
+      // message this turn was started from was never read: it and the queue
+      // behind it go to the tray (in send order, with a line on a pipeline step).
+      if (launchMessageId !== null) await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId);
       return newRunId;
     }
@@ -10564,62 +10682,11 @@ async function spawnCodexTurnNow(
   }
 }
 
-/**
- * After a codex turn resolves, spawn the next queued follow-up (if any) as a
- * fresh resume turn. No-op for claude tasks (their queue is always empty) and
- * while a run is still active for the task.
+/*
+ * Follow-up lines received while a cursor turn is in flight wait in the task's queue (`queued_inputs`). Each turn is one
+ * `cursor-agent acp` child (not a REPL), so the message waits and the next turn starts once the active one resolves
+ * (`pumpTaskQueue`, called from `attachDoneHandler`). That turn resumes with ACP `session/load` of the stored session id.
  */
-async function drainCodexQueue(taskId: string): Promise<void> {
-  const q = codexTurnQueue.get(taskId);
-  if (!q || q.length === 0) return;
-  const task = await tasks.get(taskId);
-  // Task vanished, or its agent was switched away from codex while a turn was
-  // in flight — abandon the stale queue. Without this guard, draining after a
-  // codex→claude switch would spawn the follow-up against the new claude
-  // harness with a codex thread id (`claude --resume <codexThreadId>`), which
-  // claude rejects.
-  if (!task || (await resolveHarness(task.agent))?.kind !== "codex") {
-    codexTurnQueue.delete(taskId);
-    return;
-  }
-  if (task.runId && active.has(task.runId)) return;
-  const next = q.shift();
-  if (q.length === 0) codexTurnQueue.delete(taskId);
-  if (next === undefined) return;
-  const result = await spawnCodexTurnNow(task, taskId, next.expanded, next);
-  if (result === null || typeof result !== "object") return;
-  // Pre-flight 1b refused the queued follow-up (the task's model needs a
-  // newer codex CLI — e.g. the model was changed to a GPT-6 row while the
-  // previous turn ran). Every message still queued behind it would be
-  // refused the same way, so move them all — the refused one first — to the
-  // backlog tray (they were already shown as `user` bubbles when queued, so
-  // nothing is lost and they can be resent after upgrading) and explain why
-  // on the task's most recent run.
-  const stranded = [next, ...(codexTurnQueue.get(taskId) ?? [])];
-  codexTurnQueue.delete(taskId);
-  // `backlog.add` PREPENDS (newest draft on top), so restash in reverse send
-  // order: the refused line lands on top and the tray reads chronologically.
-  // Restash the RAW text (see `QueuedCodexLine`) so the tray's dedupe matches
-  // a draft saved with the same `@token`s.
-  for (const item of [...stranded].reverse()) await restashPasteWithheldText(taskId, item.raw);
-  const lastRunId = (await runs.listForTask(taskId))[0]?.id;
-  if (lastRunId) {
-    const what = stranded.length === 1 ? "queued message not sent" : `${stranded.length} queued messages not sent`;
-    const data = `${what} — saved to your backlog; resend from the tray after upgrading. ${result.declined}`;
-    await saveAndEmit({ runId: lastRunId, taskId, stream: "status", data });
-  }
-}
-
-
-/**
- * Per-task queue of follow-up lines received while a cursor turn is in
- * flight. Each turn is one `cursor-agent acp` child (not a REPL), so we
- * hold the message and spawn the next turn once the active one resolves
- * (`drainCursorQueue`, called from `attachDoneHandler`). That turn resumes
- * with ACP `session/load` of the stored session id. Structural clone of
- * `codexTurnQueue` — see that comment for the full rationale.
- */
-const cursorTurnQueue = new Map<string, string[]>();
 
 /**
  * Send a follow-up to a cursor task. Each follow-up is its own run row and
@@ -10647,15 +10714,7 @@ async function sendCursorTurn(
   // `sendCodexTurn`).
   if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) return { busy: true };
   if (task.runId && active.has(task.runId)) {
-    const q = cursorTurnQueue.get(taskId) ?? [];
-    q.push(line);
-    cursorTurnQueue.set(taskId, q);
-    // Record the user bubble on the active run so the panel reflects it right
-    // away; the queued turn that answers it lands as a later run row.
-    const runId = task.runId;
-    const data = normalizeUserText(line);
-    await saveAndEmit({ runId, taskId, stream: "user", data });
-    return runId;
+    return queueBehindTurn(task, snap.harness?.id ?? null, task.runId, line, line);
   }
   return spawnCursorTurnNow(task, taskId, line);
 }
@@ -10666,7 +10725,7 @@ async function sendCursorTurn(
  * is carried forward as `resumeSessionId`, and the ACP driver resumes with
  * `session/load`.
  */
-async function spawnCursorTurnNow(task: Task, taskId: string, line: string): Promise<string | CursorTurnMiss | null> {
+async function spawnCursorTurnNow(task: Task, taskId: string, line: string, queued?: QueuedTurn): Promise<string | CursorTurnMiss | null> {
   // Claim the unified "starting" slot before touching the DB — see
   // `startingTaskIds`'s doc (near `startTask`) and the matching comment in
   // `spawnCodexTurnNow` for the double-mint race this closes. `null` is
@@ -10700,8 +10759,8 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string): Pro
       geminiSessionId: null,
       fxSessionId: null,
       antigravitySessionId: null,
-    }, hostBacked);
-    if (started === null) return null; // the task is gone
+    }, hostBacked, queued ? { message: queued.id } : {});
+    if (started === null) return null; // the task is gone, or the message no longer waits
     const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
     adoptPendingTaskCancel(taskId, newRunId);
@@ -10752,11 +10811,10 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string): Pro
     });
     if (!agent) {
       // See the matching comment in spawnCodexTurnNow: spawnAgentOrFail already
-      // failed this run and attachDoneHandler (the only caller of
-      // drainCursorQueue) never runs, so drop the queue rather than let queued
-      // follow-ups resurface out of order on a later turn.
+      // failed this run and attachDoneHandler never runs, so the queue goes to the tray
+      // rather than resurface out of order on a later turn.
       pendingCancelRunIds.delete(newRunId); // an adopted Stop has nothing left to cancel
-      cursorTurnQueue.delete(taskId);
+      await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return { declined: message };
     }
     // Ownership guard, the same rule as `startTaskInner`'s continuation.
@@ -10772,8 +10830,9 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string): Pro
     if (pendingCancelRunIds.has(newRunId)) {
       await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false });
       // Stop landed while the spawn was in flight (see `pendingCancelRunIds`):
-      // the run is settled `cancelled` and attachDoneHandler never runs, so
-      // the queue is dropped here (kept in the backlog on a pipeline step).
+      // the run is settled `cancelled` and attachDoneHandler never runs, so the
+      // unread message and the queue behind it go to the tray.
+      if (launchMessageId !== null) await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId);
       return { declined: "the turn was cancelled before Cursor started" };
     }
@@ -10781,10 +10840,11 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string): Pro
       agent.done.catch(() => {});
       agent.kill();
       await runs.update(newRunId, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
-      // This run never registers, so nothing will drain the follow-up queue.
-      // Delete and archive already dropped it; a runId mismatch means a
-      // newer turn owns the task and must keep whatever it queued.
-      if (!fresh || fresh.archivedAt != null) cursorTurnQueue.delete(taskId);
+      // This run never registers, so its message was never read: it goes back to
+      // the queue and, on a task that is gone or archived, to the tray with the rest (a runId mismatch means a newer turn owns
+      // the task and keeps whatever it queued).
+      if (launchMessageId !== null) await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
+      if (fresh && fresh.archivedAt != null) await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId);
       if (fresh && fresh.runId === newRunId) {
         // This run never registers, so `attachDoneHandler` — which is what
         // moves a cancelled terminal run to `ready` — will not run. Archive
@@ -10805,39 +10865,11 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string): Pro
   }
 }
 
-/**
- * After a cursor turn resolves, spawn the next queued follow-up (if any) as a
- * fresh resume turn. No-op for claude/codex/gemini tasks (their queue is
- * always empty) and while a run is still active for the task.
+/*
+ * Follow-up lines received while a gemini turn is in flight wait in the task's queue (`queued_inputs`). Gemini's CLI is
+ * one-shot per turn (not a REPL), so — exactly like codex — the message waits and a fresh `--resume <uuid>` turn starts
+ * for it once the active turn resolves (`pumpTaskQueue`, called from `attachDoneHandler`).
  */
-async function drainCursorQueue(taskId: string): Promise<void> {
-  const q = cursorTurnQueue.get(taskId);
-  if (!q || q.length === 0) return;
-  const task = await tasks.get(taskId);
-  // Task vanished, or its agent was switched away from cursor while a turn
-  // was in flight — abandon the stale queue. Without this guard, draining
-  // after a cursor→claude/codex/gemini switch would spawn the follow-up
-  // against the new harness with a cursor session id, which the new harness
-  // rejects.
-  if (!task || (await resolveHarness(task.agent))?.kind !== "cursor") {
-    cursorTurnQueue.delete(taskId);
-    return;
-  }
-  if (task.runId && active.has(task.runId)) return;
-  const next = q.shift();
-  if (q.length === 0) cursorTurnQueue.delete(taskId);
-  if (next !== undefined) await spawnCursorTurnNow(task, taskId, next);
-}
-
-
-/**
- * Per-task queue of follow-up lines received while a gemini turn is in
- * flight. Gemini's CLI is one-shot per turn (not a REPL), so — exactly like
- * codex — we hold the message and spawn a fresh `--resume <uuid>` turn for it
- * once the active turn resolves (`drainGeminiQueue`, called from
- * `attachDoneHandler`).
- */
-const geminiTurnQueue = new Map<string, string[]>();
 
 /**
  * Send a follow-up to a gemini task. Each follow-up is its own run row + its
@@ -10862,15 +10894,7 @@ async function sendGeminiTurn(
   // `sendCodexTurn`).
   if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) return { busy: true };
   if (task.runId && active.has(task.runId)) {
-    const q = geminiTurnQueue.get(taskId) ?? [];
-    q.push(line);
-    geminiTurnQueue.set(taskId, q);
-    // Record the user bubble on the active run so the panel reflects it right
-    // away; the queued turn that answers it lands as a later run row.
-    const runId = task.runId;
-    const data = normalizeUserText(line);
-    await saveAndEmit({ runId, taskId, stream: "user", data });
-    return runId;
+    return queueBehindTurn(task, snap.harness?.id ?? null, task.runId, line, line);
   }
   return spawnGeminiTurnNow(task, taskId, line);
 }
@@ -10883,7 +10907,7 @@ async function sendGeminiTurn(
  * session id is already known synchronously, so it's stamped on the new run
  * row directly rather than via an `onSessionId` re-stamp.
  */
-async function spawnGeminiTurnNow(task: Task, taskId: string, line: string): Promise<string | null> {
+async function spawnGeminiTurnNow(task: Task, taskId: string, line: string, queued?: QueuedTurn): Promise<string | null> {
   const rawLine = line;
   // Claim the unified "starting" slot before touching the DB — see
   // `startingTaskIds`'s doc (near `startTask`) and the matching comment in
@@ -10915,8 +10939,8 @@ async function spawnGeminiTurnNow(task: Task, taskId: string, line: string): Pro
       fxSessionId: null,
       antigravitySessionId: null,
     };
-    const started = await startOneshotTurnRun(task, harness, line, rawLine, turnRun, hostBacked);
-    if (started === null) return null; // the task is gone
+    const started = await startOneshotTurnRun(task, harness, line, rawLine, turnRun, hostBacked, queued ? { message: queued.id } : {});
+    if (started === null) return null; // the task is gone, or the message no longer waits
     const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
     adoptPendingTaskCancel(taskId, newRunId);
@@ -10967,18 +10991,18 @@ async function spawnGeminiTurnNow(task: Task, taskId: string, line: string): Pro
     });
     if (!agent) {
       // See the matching comment in spawnCodexTurnNow: spawnAgentOrFail already
-      // failed this run and attachDoneHandler (the only caller of
-      // drainGeminiQueue) never runs, so drop the queue rather than let queued
-      // follow-ups resurface out of order on a later turn. Reachable in
-      // practice via GEMINI_PROMPT_ARGV_MAX_BYTES on a long follow-up.
+      // failed this run and attachDoneHandler never runs, so the queue goes to the tray rather
+      // than resurface out of order on a later turn. Reachable in practice via
+      // GEMINI_PROMPT_ARGV_MAX_BYTES on a long follow-up.
       pendingCancelRunIds.delete(newRunId); // an adopted Stop has nothing left to cancel
-      geminiTurnQueue.delete(taskId);
+      await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return newRunId;
     }
     if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
       // Stop landed while the spawn was in flight (see `pendingCancelRunIds`):
-      // the run is settled `cancelled` and attachDoneHandler never runs, so
-      // the queue is dropped here (kept in the backlog on a pipeline step).
+      // the run is settled `cancelled` and attachDoneHandler never runs, so the
+      // unread message and the queue behind it go to the tray.
+      if (launchMessageId !== null) await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId);
       return newRunId;
     }
@@ -10990,43 +11014,14 @@ async function spawnGeminiTurnNow(task: Task, taskId: string, line: string): Pro
   }
 }
 
-/**
- * After a gemini turn resolves, spawn the next queued follow-up (if any) as a
- * fresh resume turn. No-op while a run is still active for the task, or if
- * the task's agent was switched away from gemini mid-flight.
+/*
+ * Follow-up lines received while an antigravity turn is in flight and could not join it wait in the task's queue
+ * (`queued_inputs`). A follow-up usually steers the running turn (`ActiveRun.steerAcked`); it waits when an earlier one is
+ * already waiting (a later message never steers past it), when the turn can't be steered, or when `agy` didn't take the
+ * steer (`requeueDroppedSteer`). One `agy` took and then lost with the turn never waits here
+ * (`stashUnfinishedAntigravitySteers`). Each turn is its own short-lived `agy acp` child, so a queued line becomes a fresh
+ * turn that resumes the session once the active one resolves (`pumpTaskQueue`, called from `attachDoneHandler`).
  */
-async function drainGeminiQueue(taskId: string): Promise<void> {
-  const q = geminiTurnQueue.get(taskId);
-  if (!q || q.length === 0) return;
-  const task = await tasks.get(taskId);
-  // Task vanished, or its agent was switched away from gemini while a turn
-  // was in flight — abandon the stale queue. Without this guard, draining
-  // after a gemini→claude switch would spawn the follow-up against the new
-  // claude harness with a gemini session id, which claude rejects.
-  if (!task || (await resolveHarness(task.agent))?.kind !== "gemini") {
-    geminiTurnQueue.delete(taskId);
-    return;
-  }
-  if (task.runId && active.has(task.runId)) return;
-  const next = q.shift();
-  if (q.length === 0) geminiTurnQueue.delete(taskId);
-  if (next !== undefined) await spawnGeminiTurnNow(task, taskId, next);
-}
-
-
-/**
- * Per-task queue of follow-up lines received while an antigravity turn is in
- * flight and could not join it. A follow-up usually steers the running turn
- * (`ActiveRun.steerAcked`); it lands here when an earlier one is already
- * waiting (a later message never steers past it), when the turn can't be
- * steered, or when `agy` didn't take the steer (`requeueDroppedSteer`). One
- * `agy` took and then lost with the turn never lands here
- * (`stashUnfinishedAntigravitySteers`). Each turn is its own short-lived
- * `agy acp` child, so a queued line becomes a fresh turn that resumes the
- * session once the active one resolves (`drainAntigravityQueue`, called from
- * `attachDoneHandler`).
- */
-const antigravityTurnQueue = new Map<string, QueuedSteerLine[]>();
 
 /** The line written when a message sent mid-turn didn't make it into the turn. */
 const ANTIGRAVITY_STEER_DROPPED_STATUS =
@@ -11035,7 +11030,7 @@ const ANTIGRAVITY_STEER_DROPPED_STATUS =
 /** Put a steer `agy` never took back on the queue, in send order. */
 function requeueAntigravitySteer(taskId: string, runId: string, harnessId: string, text: string, msg?: string): void {
   requeueDroppedSteer(
-    { kind: "antigravity", queue: antigravityTurnQueue, status: ANTIGRAVITY_STEER_DROPPED_STATUS },
+    { kind: "antigravity", status: ANTIGRAVITY_STEER_DROPPED_STATUS },
     { taskId, runId, harnessId },
     text,
     msg ? { msg } : {},
@@ -11091,19 +11086,18 @@ async function sendAntigravityTurn(
   if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) return { busy: true };
   const activeHandle = task.runId ? active.get(task.runId) : undefined;
   if (task.runId && activeHandle) {
-    const seq = ++steerSendSeq;
     const runId = task.runId;
+    const harnessId = snap.harness?.id ?? task.agent;
     // P20: a message that may join the turn is saved before it is sent, as `sending` for this run.
-    const steerable = activeHandle.steerAcked !== undefined && (antigravityTurnQueue.get(taskId)?.length ?? 0) === 0;
-    const msg = steerable ? await saveSteerMessage(taskId, snap.harness?.id ?? task.agent, runId, line) : null;
+    const steerable = activeHandle.steerAcked !== undefined && (await waitingTurns(taskId)).length === 0;
+    const msg = steerable ? await saveSteerMessage(taskId, harnessId, runId, line) : null;
     // Never steer past a non-empty queue: an earlier message that had to wait
     // must reach the model before this one does. (Checked again: the save awaited.)
-    if (msg !== null && activeHandle.steerAcked && active.get(runId) === activeHandle && (antigravityTurnQueue.get(taskId)?.length ?? 0) === 0) {
+    const nothingWaiting = msg !== null && (await waitingTurns(taskId)).length === 0;
+    let steered = false;
+    if (msg !== null && nothingWaiting && activeHandle.steerAcked && active.get(runId) === activeHandle) {
+      steered = true;
       const steeredRunId = runId;
-      const harnessId = task.agent;
-      const pending = pendingSteers.get(steeredRunId) ?? [];
-      pending.push({ text: line, seq });
-      pendingSteers.set(steeredRunId, pending);
       // Not awaited: the send answers now, and the driver settles this before
       // the run's `done`, so a refused line is queued ahead of the drain.
       activeHandle.steerAcked(line, msg).then(
@@ -11118,17 +11112,19 @@ async function sendAntigravityTurn(
       ).catch((err: unknown) => {
         console.warn(`[agetor] re-queueing an antigravity steer for task ${taskId} failed:`, err);
       });
-    } else {
-      if (msg !== null) await queuedInputs.requeue(msg);
-      const q = antigravityTurnQueue.get(taskId) ?? [];
-      q.push({ line, seq, ...(msg !== null ? { msg } : {}) });
-      antigravityTurnQueue.set(taskId, q);
+    } else if (msg !== null) {
+      // The steer was saved but may not join: it waits in its place, as the next turn.
+      await queuedInputs.requeue(msg);
+    } else if (!(await enqueueMessage({ taskId, harnessId, source: "turn", raw: line, expanded: line }))) {
+      return null;
     }
     // Record the user bubble on the active run so the panel reflects it right
     // away; a queued turn that answers it lands as a later run row. Queued on
     // the run's events here, so it precedes any "didn't take it" line.
     const data = normalizeUserText(line);
     await saveAndEmit({ runId, taskId, stream: "user", data, ...(msg !== null ? { lineUuid: msg } : {}) });
+    // The turn may have ended while the message was being saved: nothing else would start it.
+    if (!steered) pumpTaskQueueSoon(taskId);
     return runId;
   }
   return spawnAntigravityTurnNow(task, taskId, line);
@@ -11143,11 +11139,10 @@ async function spawnAntigravityTurnNow(
   task: Task,
   taskId: string,
   line: string,
-  /** A dropped steer: its `user` bubble was written on the run it steered. */
-  echoed = false,
-  /** A dropped steer's saved message: this turn starts from it. */
-  heldMessage?: string,
+  /** The message this turn starts from (a queued one, or a steer the turn did not take: `echoed`, its bubble is on the run it steered). */
+  queued?: QueuedTurn,
 ): Promise<string | null> {
+  const echoed = queued?.echoed === true;
   if (startingTaskIds.has(taskId)) return null;
   startingTaskIds.add(taskId);
   try {
@@ -11175,8 +11170,8 @@ async function spawnAntigravityTurnNow(
       geminiSessionId: null,
       fxSessionId: null,
       antigravitySessionId: priorSessionId,
-    }, hostBacked, heldMessage ? { message: heldMessage } : {});
-    if (started === null) return null; // the task is gone
+    }, hostBacked, queued ? { message: queued.id } : {});
+    if (started === null) return null; // the task is gone, or the message no longer waits
     const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
     adoptPendingTaskCancel(taskId, newRunId);
@@ -11224,11 +11219,11 @@ async function spawnAntigravityTurnNow(
     });
     if (!agent) {
       pendingCancelRunIds.delete(newRunId); // an adopted Stop has nothing left to cancel
-      forgetSteerMessages(antigravityTurnQueue.get(taskId) ?? []);
-      antigravityTurnQueue.delete(taskId);
+      await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return newRunId;
     }
     if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
+      if (launchMessageId !== null) await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId);
       return newRunId;
     }
@@ -11240,42 +11235,14 @@ async function spawnAntigravityTurnNow(
   }
 }
 
-/**
- * After an antigravity turn resolves, spawn the next queued follow-up (if any) as a
- * fresh resume turn. No-op while a run is still active for the task, or if
- * the task's agent was switched away from antigravity mid-flight.
+/*
+ * Follow-up lines received while an OpenCode turn is in flight and could not join it wait in the task's queue
+ * (`queued_inputs`). On the legacy `opencode run` transport (1.x, or the kill switch) every mid-turn message waits: the
+ * turn is one-shot, so — like antigravity/gemini/codex — the line waits for a fresh resume turn once the active one
+ * resolves (`pumpTaskQueue`, called from `attachDoneHandler`). On the agetor-owned server (2.x) a message steers into the
+ * running turn instead, and waits only when the server could not take it (`steerOpencodeServerTurn`). Archive keeps the
+ * queue in the tray; a delete removes it.
  */
-async function drainAntigravityQueue(taskId: string): Promise<void> {
-  const q = antigravityTurnQueue.get(taskId);
-  if (!q || q.length === 0) return;
-  const task = await tasks.get(taskId);
-  if (!task || (await resolveHarness(task.agent))?.kind !== "antigravity") {
-    forgetSteerMessages(q);
-    antigravityTurnQueue.delete(taskId);
-    return;
-  }
-  // A send that claimed the start while this turn was settling would make
-  // `spawnAntigravityTurnNow` return without sending: the line stays queued and
-  // drains when that send's turn ends. Checked with nothing awaited before the
-  // claim.
-  if ((task.runId && active.has(task.runId)) || startingTaskIds.has(taskId)) return;
-  const next = q.shift();
-  if (q.length === 0) antigravityTurnQueue.delete(taskId);
-  if (next !== undefined) await spawnAntigravityTurnNow(task, taskId, next.line, next.echoed, next.msg);
-}
-
-/**
- * Per-task queue of follow-up lines received while an OpenCode turn is in
- * flight and could not join it. On the legacy `opencode run` transport (1.x,
- * or the kill switch) every mid-turn message lands here: the turn is one-shot,
- * so — like antigravity/gemini/codex — the line waits for a fresh resume turn
- * once the active one resolves (`drainOpencodeQueue`, called from
- * `attachDoneHandler`). On the agetor-owned server (2.x) a message steers into
- * the running turn instead, and queues here only when the server could not
- * take it (`steerOpencodeServerTurn`). Cleared on delete, archive and agent
- * switch.
- */
-const opencodeTurnQueue = new Map<string, string[]>();
 
 /**
  * Send a follow-up to an OpenCode task. With no turn running it spawns at once
@@ -11306,12 +11273,7 @@ async function sendOpencodeTurn(
     // can't take it right now.
     const serverRun = opencodeServerTurnForRun(runId);
     if (serverRun) return steerOpencodeServerTurn(taskId, runId, serverRun.turn, line);
-    const q = opencodeTurnQueue.get(taskId) ?? [];
-    q.push(line);
-    opencodeTurnQueue.set(taskId, q);
-    const data = normalizeUserText(line);
-    await saveAndEmit({ runId, taskId, stream: "user", data });
-    return runId;
+    return queueBehindTurn(task, snap.harness?.id ?? null, runId, line, line);
   }
   return spawnOpencodeTurnNow(task, taskId, line);
 }
@@ -11324,7 +11286,7 @@ async function sendOpencodeTurn(
  * comes from the cached `--version` probe (D-2: a follow-up must not pay a
  * 2 s probe per message).
  */
-async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, alreadyEchoed = false): Promise<string | null> {
+async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, alreadyEchoed = false, queued?: QueuedTurn): Promise<string | null> {
   if (startingTaskIds.has(taskId)) return null;
   // Defence in depth: nothing starts a turn on a task that is archived, being
   // torn down or being deleted (a Stop that is part of the archive, delete or
@@ -11363,8 +11325,8 @@ async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, al
       antigravitySessionId: null,
       opencodeSessionId: priorSessionId,
     };
-    const started = await startOneshotTurnRun(task, harness, line, line, turnRun, guessedHostBacked);
-    if (started === null) return null; // the task is gone
+    const started = await startOneshotTurnRun(task, harness, line, line, turnRun, guessedHostBacked, queued ? { message: queued.id } : {});
+    if (started === null) return null; // the task is gone, or the message no longer waits
     const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
     adoptPendingTaskCancel(taskId, newRunId);
@@ -11422,12 +11384,13 @@ async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, al
     });
     if (!agent) {
       pendingCancelRunIds.delete(newRunId); // an adopted Stop has nothing left to cancel
-      opencodeTurnQueue.delete(taskId);
+      await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return newRunId;
     }
     if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
-      // Stop landed while the spawn was in flight (see `pendingCancelRunIds`):
-      // the queue is dropped here (kept in the backlog on a pipeline step).
+      // Stop landed while the spawn was in flight (see `pendingCancelRunIds`): the unread message and the queue
+      // behind it go to the tray.
+      if (launchMessageId !== null && transport !== "server") await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId);
       return newRunId;
     }
@@ -11439,61 +11402,10 @@ async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, al
   }
 }
 
-/**
- * After an OpenCode turn resolves, spawn the next queued follow-up (if any)
- * as a fresh resume turn. No-op while a run is still active for the task, or
- * if the task's agent was switched away from opencode mid-flight.
- */
-async function drainOpencodeQueue(taskId: string): Promise<void> {
-  const q = opencodeTurnQueue.get(taskId);
-  if (!q || q.length === 0) return;
-  const task = await tasks.get(taskId);
-  if (!task || deletingTaskIds.has(taskId) || (await resolveHarness(task.agent))?.kind !== "opencode") {
-    opencodeTurnQueue.delete(taskId);
-    return;
-  }
-  if (launchesFrozenFlag) {
-    // This process is exiting (`freezeLaunches`), as in `drainFollowUpQueues`:
-    // the queue goes to the tray instead of a turn that would be cut off.
-    await stashQueuedFollowUps(taskId, task.runId, "Agetor stopped before it could run");
-    return;
-  }
-  if (!await canTakeOpencodeTurn(taskId)) {
-    // Archived or being torn down: keep the text in the tray (an unarchive
-    // shows it), never run it on a card the user put away.
-    await keepQueuedOpencodeFollowUps(taskId, task.runId, task.archivedAt != null ? "the task was archived" : "the task is being archived");
-    return;
-  }
-  if (task.runId && active.has(task.runId)) return;
-  const next = q.shift();
-  if (q.length === 0) opencodeTurnQueue.delete(taskId);
-  if (next !== undefined) await spawnOpencodeTurnNow(task, taskId, next);
-}
-
-
 /** Whether an OpenCode follow-up turn may start on the task now: it exists, and is not archived, torn down or being deleted. */
 async function canTakeOpencodeTurn(taskId: string): Promise<boolean> {
   const task = await tasks.get(taskId);
   return task != null && task.archivedAt == null && !isTaskTearingDown(taskId);
-}
-
-/**
- * Move the task's queued OpenCode follow-ups into its backlog tray, keeping
- * them on an archived task too (`stashQueuedFollowUps` keeps nothing there):
- * newest restashed first, an identical draft not added twice, and a status
- * line on `runId` saying why.
- */
-async function keepQueuedOpencodeFollowUps(taskId: string, runId: string | null, why: string): Promise<void> {
-  const lines = opencodeTurnQueue.get(taskId) ?? [];
-  opencodeTurnQueue.delete(taskId);
-  if (lines.length === 0) return;
-  // The dedupe and the writes are one transaction (op `backlog.stashTexts`,
-  // same rules: newest restashed first, an identical draft not added twice,
-  // nothing kept for a task that is gone).
-  const saved = await op("backlog.stashTexts", [taskId, lines]);
-  if (!saved || runId === null) return;
-  const what = lines.length === 1 ? "queued message not sent" : `${lines.length} queued messages not sent`;
-  await saveAndEmit({ runId, taskId, stream: "status", data: `${what} — ${why}; saved to your backlog, resend from the tray` });
 }
 
 /*
@@ -11526,8 +11438,18 @@ initOpencodeServerOrchestrator({
   saveStatusLineQuietly,
   normalizeUserText,
   spawnFollowUpTurn: spawnOpencodeTurnNow,
-  followUpQueue: opencodeTurnQueue,
-  drainFollowUpQueue: drainOpencodeQueue,
+  waitingFollowUps: async (taskId) => (await waitingTurns(taskId)).length,
+  queueFollowUp: async (taskId, line, o) => {
+    const task = await tasks.get(taskId);
+    if (!task) return false;
+    const harness = await resolveHarness(task.agent);
+    // A message a Stop took back out of OpenCode's inbox is a steer handed back: it goes ahead of what was queued after it.
+    const row = await enqueueMessage({ taskId, harnessId: harness?.id ?? null, source: o?.front ? "steer" : "turn", raw: line, expanded: line, ...(o?.front ? { at: "front" as const } : {}) });
+    return row !== null;
+  },
+  drainFollowUpQueue: async (taskId) => {
+    await pumpTaskQueue(taskId);
+  },
   isPipelineStepTaskId,
   stashQueuedFollowUpsOfStoppedStep,
   opencodeTurnBreadcrumb,
@@ -11656,17 +11578,6 @@ async function lastSessionIdForTask(task: Task, column: SessionIdColumn): Promis
 }
 
 /**
- * One queued copilot follow-up — same raw/expanded split as
- * `QueuedCodexLine`: `expanded` is what the turn executes, `raw` is the text
- * the user typed, kept so a floor-refused queued turn restashes under the
- * exact text a draft/tray item was saved with.
- */
-interface QueuedCopilotLine {
-  raw: string;
-  expanded: string;
-}
-
-/**
  * `spawnCopilotTurnNow`'s "refused before minting a run" result — Pre-flight
  * 1b (`minCliVersionError`): the task's model needs a newer Copilot CLI than
  * the one installed. Distinct from the `null` "another turn is already
@@ -11676,15 +11587,12 @@ interface CopilotTurnDecline {
   declined: string;
 }
 
-/**
- * Per-task queue of follow-up lines received while a copilot turn is in
- * flight. `copilot -p` is one-shot per invocation (not a REPL), so — queue
- * semantics modelled on codex's, incl. the per-model CLI-floor re-check and
- * `declined` handling — the message is held and a fresh `copilot --session-id
- * <id>` turn is spawned for it once the active turn resolves
- * (`drainCopilotQueue`, called from `attachDoneHandler`).
+/*
+ * Follow-up lines received while a copilot turn is in flight wait in the task's queue (`queued_inputs`).
+ * `copilot -p` is one-shot per invocation (not a REPL), so — queue semantics modelled on codex's, incl. the per-model
+ * CLI-floor re-check and `declined` handling — the message waits and a fresh `copilot --session-id <id>` turn starts for it
+ * once the active turn resolves (`pumpTaskQueue`, called from `attachDoneHandler`).
  */
-const copilotTurnQueue = new Map<string, QueuedCopilotLine[]>();
 
 /**
  * Send a follow-up to a copilot task. Each follow-up is its own run row + its
@@ -11710,15 +11618,7 @@ async function sendCopilotTurn(
   // `sendCodexTurn`).
   if (onlyIfIdle && anyRunOfTaskLiveFrom(taskId, snap)) return { busy: true };
   if (task.runId && active.has(task.runId)) {
-    const q = copilotTurnQueue.get(taskId) ?? [];
-    q.push({ raw: rawLine, expanded: line });
-    copilotTurnQueue.set(taskId, q);
-    // Record the user bubble on the active run so the panel reflects it right
-    // away; the queued turn that answers it lands as a later run row.
-    const runId = task.runId;
-    const data = normalizeUserText(line);
-    await saveAndEmit({ runId, taskId, stream: "user", data });
-    return runId;
+    return queueBehindTurn(task, snap.harness?.id ?? null, task.runId, line, rawLine);
   }
   return spawnCopilotTurnNow(task, taskId, line, rawLine);
 }
@@ -11793,7 +11693,7 @@ async function resolveCopilotResume(taskId: string, harness: Harness): Promise<{
  * the run row — the model is PATCH-able between turns — and returns a
  * `CopilotTurnDecline` with nothing written on a refusal.
  */
-async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, rawText?: string): Promise<string | CopilotTurnDecline | null> {
+async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, rawText?: string, queued?: QueuedTurn): Promise<string | CopilotTurnDecline | null> {
   const rawLine = rawText ?? line;
   // Claim the unified "starting" slot — see `spawnCodexTurnNow`.
   if (startingTaskIds.has(taskId)) return null;
@@ -11834,8 +11734,8 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, raw
       // this turn starts fresh — `onSessionId` fills in the minted uuid.
       copilotSessionId: priorSessionId,
     };
-    const started = await startOneshotTurnRun(task, harness, line, rawLine, turnRun, hostBacked);
-    if (started === null) return null; // the task is gone
+    const started = await startOneshotTurnRun(task, harness, line, rawLine, turnRun, hostBacked, queued ? { message: queued.id } : {});
+    if (started === null) return null; // the task is gone, or the message no longer waits
     const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
     adoptPendingTaskCancel(taskId, newRunId);
@@ -11877,16 +11777,16 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, raw
     });
     if (!agent) {
       // spawnAgentOrFail already failed this run row and bounced the task to
-      // `ready` (a tmux launch failure surfaces here too). attachDoneHandler —
-      // the only drain caller — never runs, so drop the queue rather than
+      // `ready`. attachDoneHandler never runs, so the queue goes to the tray rather than
       // strand follow-ups that would resurface out of order on a later turn.
       pendingCancelRunIds.delete(newRunId); // an adopted Stop has nothing left to cancel
-      copilotTurnQueue.delete(taskId);
+      await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return newRunId;
     }
     if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
-      // Stop landed while the spawn was in flight (see `pendingCancelRunIds`):
-      // the queue is dropped here (kept in the backlog on a pipeline step).
+      // Stop landed while the spawn was in flight (see `pendingCancelRunIds`): the unread message and the queue
+      // behind it go to the tray.
+      if (launchMessageId !== null) await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId);
       return newRunId;
     }
@@ -11898,85 +11798,24 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, raw
   }
 }
 
-/**
- * After a copilot turn resolves, spawn the next queued follow-up (if any) as a
- * fresh resume turn. No-op while a run is still active for the task, and the
- * stale queue is abandoned if the task's agent was switched away from copilot
- * mid-flight. A queued follow-up Pre-flight 1b refuses moves — with everything
- * queued behind it — to the backlog tray with a status line, as codex's does.
+/*
+ * Follow-up lines received while an fx turn is in flight wait in the task's queue (`queued_inputs`). fx is driven over
+ * ACP/stdio (`fx-acp.ts`), one turn per spawn — no persistent REPL, no tmux session — so exactly like
+ * codex/cursor/gemini the message waits and a fresh resumed turn starts once the active turn resolves (`pumpTaskQueue`,
+ * called from `attachDoneHandler`). On fx 0.0.13 or later a follow-up usually steers the running turn instead
+ * (`ActiveRun.steer`) and only waits when steering isn't possible (older fx, still in the handshake, over 64 KiB), when an
+ * earlier follow-up is already waiting (a later message never steers past it) — or when fx didn't take the steer before
+ * the turn ended (`fxSteerDroppedHandler`, handed back in the place it was sent, unless the task was torn down or moved to
+ * another fx harness). A message's place is its `pos`: a steer handed back keeps the one it was saved with, so it goes
+ * ahead of messages queued after it.
  */
-async function drainCopilotQueue(taskId: string): Promise<void> {
-  const q = copilotTurnQueue.get(taskId);
-  if (!q || q.length === 0) return;
-  const task = await tasks.get(taskId);
-  if (!task || (await resolveHarness(task.agent))?.kind !== "copilot") {
-    copilotTurnQueue.delete(taskId);
-    return;
-  }
-  if (task.runId && active.has(task.runId)) return;
-  const next = q.shift();
-  if (q.length === 0) copilotTurnQueue.delete(taskId);
-  if (next === undefined) return;
-  const result = await spawnCopilotTurnNow(task, taskId, next.expanded, next.raw);
-  if (result === null) {
-    // Another spawn holds the `startingTaskIds` claim; its own done handler
-    // drains the queue, so put the line back at the front instead of losing it.
-    const rest = copilotTurnQueue.get(taskId) ?? [];
-    copilotTurnQueue.set(taskId, [next, ...rest]);
-    return;
-  }
-  if (typeof result !== "object") return;
-  const stranded = [next, ...(copilotTurnQueue.get(taskId) ?? [])];
-  copilotTurnQueue.delete(taskId);
-  // `backlog.add` PREPENDS, so restash in reverse send order: the refused line
-  // lands on top and the tray reads chronologically. RAW text, so the tray's
-  // dedupe matches a draft saved with the same `@token`s.
-  for (const item of [...stranded].reverse()) await restashPasteWithheldText(taskId, item.raw);
-  const lastRunId = (await runs.listForTask(taskId))[0]?.id;
-  if (lastRunId) {
-    const what = stranded.length === 1 ? "queued message not sent" : `${stranded.length} queued messages not sent`;
-    const data = `${what} — saved to your backlog; resend from the tray after upgrading. ${result.declined}`;
-    await saveAndEmit({ runId: lastRunId, taskId, stream: "status", data });
+
+/** The turn is over: the steers its agent kept (a run that is not on a host has no log to say when) were read; the ones it handed back are queued again by now. */
+async function deliverKeptSteers(taskId: string, runId: string): Promise<void> {
+  for (const m of await queuedInputs.list(taskId)) {
+    if (m.state === "sending" && m.source === "steer" && m.echoedRunId === runId) await markDelivered(m.id, runId).catch(() => undefined);
   }
 }
-
-/**
- * Per-task queue of follow-up lines received while an fx turn is in flight.
- * fx is driven over ACP/stdio (`fx-acp.ts`), one turn per spawn — no
- * persistent REPL, no tmux session — so exactly like codex/cursor/gemini we
- * hold the message and spawn a fresh resumed turn once the active turn
- * resolves (`drainFxQueue`, called from `attachDoneHandler`). On fx 0.0.13 or
- * later a follow-up usually steers the running turn instead
- * (`ActiveRun.steer`) and only lands here when steering isn't possible (older
- * fx, still in the handshake, over 64 KiB), when an earlier follow-up is
- * already waiting here (a later message never steers past it) — or when fx
- * didn't take the steer before the turn ended (`fxSteerDroppedHandler`,
- * re-queued in send order unless the task was torn down or moved to another
- * fx harness).
- */
-const fxTurnQueue = new Map<string, QueuedSteerLine[]>();
-
-/** One queued follow-up of a kind that steers (fx, antigravity). `echoed` marks
- *  a dropped steer: its `user` bubble was already written on the run it
- *  steered, so the turn that sends it must not write a second one. `seq` is the
- *  order the user sent it in (`steerSendSeq`) — a dropped steer re-enters the
- *  queue at the position it was sent, not behind follow-ups queued after it. */
-interface QueuedSteerLine {
-  line: string;
-  seq: number;
-  echoed?: boolean;
-  /** The `queued_inputs` id the steer was saved under (P20); the turn that sends it later starts from that same message. */
-  msg?: string;
-}
-
-/** Monotonic send order across every such follow-up (queued or steered). */
-let steerSendSeq = 0;
-
-/** Steers sent into a still-running run, keyed by that run's id, with the send
- *  order each was given — so `requeueDroppedSteer` can re-queue a dropped one
- *  in place. Absorbed steers are never reported back; the run's entry is
- *  forgotten once it settles (`drainFollowUpQueues`). */
-const pendingSteers = new Map<string, { text: string; seq: number }[]>();
 
 /**
  * P20: a steer is saved before it is sent, as `sending` for the run it joins (the host's log records its id, so a replay
@@ -11988,43 +11827,20 @@ async function saveSteerMessage(taskId: string, harnessId: string | null, runId:
   return (await queuedInputs.markSending(row.id, runId)) ? row.id : null;
 }
 
-/** The saved messages of queue entries that will not be sent as a turn (the text goes to the backlog tray, or is dropped). */
-function forgetSteerMessages(entries: readonly { msg?: string }[]): void {
-  for (const e of entries) {
-    if (e.msg) void removeQueued(e.msg).catch((err: unknown) => console.warn(`[agetor] removing the saved steer ${e.msg} failed:`, err));
-  }
-}
-
-/** Inserts `item` into `q` keeping it ordered by `seq`. */
-function insertBySendOrder(q: QueuedSteerLine[], item: QueuedSteerLine): void {
-  const at = q.findIndex((existing) => existing.seq > item.seq);
-  if (at === -1) q.push(item);
-  else q.splice(at, 0, item);
-}
-
 /**
- * Put a steer the turn didn't take back on `spec.queue` as the task's next turn
- * (no second `user` bubble), and say so with `spec.status`. Called before the
- * run's `done` resolves, so the drain `attachDoneHandler` runs after every
- * settle (cancelled included) picks it up. Dropped instead when the task is
- * gone, archived, being deleted, or no longer on the harness the run was
- * spawned with (`harnessId`) — the teardowns that clear the queue outright. A
- * switch to ANOTHER account of the same kind counts as a teardown too: the
- * queued turn would resume the old account's session id under the new one. A
- * Stop is not a teardown: its dropped steers re-queue and drain like any other
- * queued follow-up — except on a pipeline step task, whose queue a Stop moves
- * into the backlog tray (`drainFollowUpQueues`): the steer is still queued in
- * send order so it lands there with the rest, and no line is written.
+ * Put a steer the turn didn't take back in the task's queue, in the place it was sent (no second `user` bubble), and say so
+ * with `spec.status`. Called before the run's `done` resolves, so the pump `attachDoneHandler` runs after every settle
+ * (cancelled included) picks it up. Not queued when the task is gone, archived, being deleted, or no longer on the
+ * harness the run was spawned with (`harnessId`): a switch to ANOTHER account of the same kind counts as a teardown too,
+ * the queued turn would resume the old account's session id under the new one; the text goes to the tray then. A Stop is
+ * not a teardown: its dropped steers go back and run like any other queued follow-up — except on a pipeline step task,
+ * whose queue a Stop moves into the backlog tray (`drainFollowUpQueues`).
  *
- * Callers can't wait, so the task row is not read here: a delete or archive in
- * progress is known in memory (`isTaskTearingDown`), and the entry is queued at
- * once, in send order. Whether the task still exists, is unarchived and is
- * still on `harnessId` is then read in the run's event queue (the done handler
- * waits for that queue before its drain); an entry that fails it is taken back
- * out of the queue.
+ * Callers can't wait: the task row is read in the run's event queue (the done handler waits for that queue before its
+ * drain), and the message is handed back there.
  */
 function requeueDroppedSteer(
-  spec: { kind: "fx" | "antigravity"; queue: Map<string, QueuedSteerLine[]>; status: string },
+  spec: { kind: "fx" | "antigravity"; status: string },
   run: { taskId: string; runId: string; harnessId: string },
   text: string,
   /** `msg`: the steer's saved message. `replayed`: found in the log of a run this core read after a restart, where the
@@ -12032,44 +11848,32 @@ function requeueDroppedSteer(
   info: { msg?: string; replayed?: boolean } = {},
 ): void {
   const { taskId, runId, harnessId } = run;
-  // Recover the send order this steer was given when it was sent.
-  const pending = pendingSteers.get(runId);
-  const idx = pending?.findIndex((p) => p.text === text) ?? -1;
-  const seq = idx >= 0 ? pending!.splice(idx, 1)[0]!.seq : ++steerSendSeq;
-  // `isTaskTearingDown` covers the window where a delete has started (its
-  // queue clear already ran) but the row still exists — `deleteTask` kills
-  // the run and drops its session before `tasks.delete`.
+  // `isTaskTearingDown` covers the window where a delete has started (its queue clear already ran) but the row still
+  // exists — `deleteTask` kills the run and drops its session before `tasks.delete`.
   if (isTaskTearingDown(taskId)) return;
-  const entry: QueuedSteerLine = { line: text, seq, echoed: true, ...(info.msg ? { msg: info.msg } : {}) };
-  const q = spec.queue.get(taskId) ?? [];
-  insertBySendOrder(q, entry);
-  spec.queue.set(taskId, q);
-  // The handle is still registered here: a stopped step's queue goes to the
-  // backlog, not a turn.
+  // The handle is still registered here: a stopped step's queue goes to the backlog, not a turn.
   const cancelled = active.get(runId)?.cancelled === true;
-  // Exiting (`freezeLaunches`): the drain stashes it into the backlog
-  // instead of sending it as the next turn, so it is not announced.
+  // Exiting (`freezeLaunches`): the drain moves it into the backlog instead of sending it as the next turn, so it is
+  // not announced.
   const frozen = launchesFrozenFlag;
   saveAndEmit(
     { runId, taskId, stream: "status", data: spec.status },
     async () => {
+      const msg = info.msg ?? (await listForTask(taskId)).find((m) => m.state === "sending" && m.source === "steer" && m.echoedRunId === runId && m.raw === text)?.id;
+      const row = msg ? await queuedInputs.get(msg).catch(() => null) : null;
+      if (!row || row.taskId !== taskId) return false;
+      // A steer found again in a replay whose message was handed back or sent meanwhile is not this call's to queue.
+      const stillWaiting = !info.replayed || row.state === "sending";
       const snap = await readTaskSnapshot(taskId);
       const task = snap.task;
-      // A steer found again in a replay whose message was handed back or sent meanwhile is not this call's to queue.
-      const stillWaiting = info.msg === undefined || !info.replayed || (await queuedInputs.get(info.msg).catch(() => null))?.state === "sending";
       const valid = stillWaiting && task != null && task.archivedAt == null && snap.harness?.kind === spec.kind && snap.harness.id === harnessId;
       if (!valid) {
-        const queued = spec.queue.get(taskId);
-        const at = queued?.indexOf(entry) ?? -1;
-        if (queued && at >= 0) {
-          queued.splice(at, 1);
-          if (queued.length === 0) spec.queue.delete(taskId);
-        }
-        if (stillWaiting) forgetSteerMessages([entry]);
+        // Not this task's to run any more: the text is kept in the tray, never lost.
+        if (stillWaiting && task != null && row.state === "sending") await queuedInputs.moveToBacklog(taskId, [row.id]).catch(() => undefined);
         return false;
       }
-      // The message waits for the next turn: `queued` again, taken by the turn that sends it.
-      if (info.msg) await queuedInputs.requeue(info.msg).catch(() => null);
+      // The message waits for the next turn, in the place it was sent: `queued` again, taken by the turn that sends it.
+      await queuedInputs.requeue(row.id, { keepEcho: true }).catch(() => null);
       if (frozen) return false;
       return !(cancelled && task.pipelineParentId != null);
     },
@@ -12090,7 +11894,7 @@ function requeueDroppedSteer(
 function fxSteerDroppedHandler(taskId: string, runId: string, harnessId: string): (text: string, info?: { msg?: string; replayed: boolean }) => boolean {
   return (text, info) => {
     requeueDroppedSteer(
-      { kind: "fx", queue: fxTurnQueue, status: FX_STEER_DROPPED_STATUS },
+      { kind: "fx", status: FX_STEER_DROPPED_STATUS },
       { taskId, runId, harnessId },
       text,
       info ?? {},
@@ -12247,7 +12051,7 @@ async function sendFxTurn(
   // schedule (plan §3.4 / T2 item 8) — whichever branch below runs, the
   // pause chain is over. The full row clear happens once the turn actually
   // spawns, via `spawnFxRun`'s `{ line }` row lifecycle (immediately below
-  // for the idle branch, or later via `drainFxQueue` for the queued one) —
+  // for the idle branch, or later via the queue pump for the queued one) —
   // here it's just the timer, so a still-in-flight schedule can't fire while
   // this follow-up is in transit.
   cancelFxAutoResumeTimer(taskId);
@@ -12261,29 +12065,29 @@ async function sendFxTurn(
     // steer past a non-empty queue: an earlier message that had to queue
     // (sent during the handshake, over 64 KiB, or still waiting behind a turn
     // the queue started) must reach the model before this one does.
-    const seq = ++steerSendSeq;
     const runId = task.runId;
+    const harnessId = snap.harness?.id ?? task.agent;
     // P20: a message that may join the turn is saved before it is sent, as `sending` for this run.
-    const steerable = activeHandle.steer !== undefined && (fxTurnQueue.get(taskId)?.length ?? 0) === 0;
-    const msg = steerable ? await saveSteerMessage(taskId, snap.harness?.id ?? task.agent, runId, line) : null;
+    const steerable = activeHandle.steer !== undefined && (await waitingTurns(taskId)).length === 0;
+    const msg = steerable ? await saveSteerMessage(taskId, harnessId, runId, line) : null;
     // (Checked again: the save awaited.)
-    const queueEmpty = (fxTurnQueue.get(taskId)?.length ?? 0) === 0;
+    const queueEmpty = msg !== null && (await waitingTurns(taskId)).length === 0;
+    let steered = false;
     if (msg !== null && queueEmpty && active.get(runId) === activeHandle && activeHandle.steer?.(line, msg) === true) {
-      const pending = pendingSteers.get(runId) ?? [];
-      pending.push({ text: line, seq });
-      pendingSteers.set(runId, pending);
-      // An agent that is not on a host reads the steer at once; on a host its log says when it was sent.
-      if (!activeHandle.onHost) void markDelivered(msg, runId).catch(() => undefined);
-    } else {
-      if (msg !== null) await queuedInputs.requeue(msg);
-      const q = fxTurnQueue.get(taskId) ?? [];
-      q.push({ line, seq, ...(msg !== null ? { msg } : {}) });
-      fxTurnQueue.set(taskId, q);
+      steered = true;
+      // The steer stays `sending` until the turn is over: an agent can still hand it back unread (`deliverKeptSteers`).
+    } else if (msg !== null) {
+      // The steer was saved but may not join: it waits in its place, as the next turn.
+      await queuedInputs.requeue(msg);
+    } else if (!(await enqueueMessage({ taskId, harnessId, source: "turn", raw: line, expanded: line }))) {
+      return null;
     }
     // Record the user bubble on the active run so the panel reflects it right
     // away; a queued turn that answers it lands as a later run row.
     const data = normalizeUserText(line);
     await saveAndEmit({ runId, taskId, stream: "user", data, ...(msg !== null ? { lineUuid: msg } : {}) });
+    // The turn may have ended while the message was being saved: nothing else would start it.
+    if (!steered) pumpTaskQueueSoon(taskId);
     return runId;
   }
   // `spawnFxRun` now returns `{ runId, spawned, error? }` (Phase 8 review
@@ -12309,7 +12113,7 @@ async function sendFxTurn(
  * tell an automatic resume apart from a manual click.
  */
 type FxTurn =
-  | { line: string; echoed?: boolean; /** A dropped steer's saved message: this turn starts from it. */ msg?: string }
+  | { line: string; echoed?: boolean; /** The saved message this turn starts from (a queued one, or a steer handed back). */ msg?: string }
   | { continueRecovery: true; origin?: "manual" | "auto"; attempt?: number; max?: number };
 
 /**
@@ -12389,7 +12193,7 @@ async function spawnFxRun(
       ...("line" in turn && turn.msg ? { message: turn.msg } : {}),
       ...("continueRecovery" in turn ? { hidden: true } : {}),
     });
-    if (started === null) return null; // the task is gone
+    if (started === null) return null; // the task is gone, or the message no longer waits
     const launchMessageId = started.messageId;
     const prevColumn: ColumnId = task.column;
     adoptPendingTaskCancel(taskId, newRunId);
@@ -12472,12 +12276,10 @@ async function spawnFxRun(
     });
     if (!agent) {
       // See the matching comment in spawnCodexTurnNow: spawnAgentOrFail already
-      // failed this run and attachDoneHandler (the only caller of
-      // drainFxQueue) never runs, so drop the queue rather than let queued
-      // follow-ups resurface out of order on a later turn.
+      // failed this run and attachDoneHandler never runs, so the queue goes to the tray
+      // rather than resurface out of order on a later turn.
       pendingCancelRunIds.delete(newRunId); // an adopted Stop has nothing left to cancel
-      forgetSteerMessages(fxTurnQueue.get(taskId) ?? []);
-      fxTurnQueue.delete(taskId);
+      await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return {
         runId: newRunId,
         spawned: false,
@@ -12486,8 +12288,9 @@ async function spawnFxRun(
     }
     if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
       // Stop landed while the spawn was in flight (see `pendingCancelRunIds`):
-      // the run is settled `cancelled` and attachDoneHandler never runs, so
-      // the queue is dropped here (kept in the backlog on a pipeline step).
+      // the run is settled `cancelled` and attachDoneHandler never runs, so the
+      // unread message and the queue behind it go to the tray.
+      if (launchMessageId !== null) await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId);
       return { runId: newRunId, spawned: false, error: "cancelled by user before the agent launched" };
     }
@@ -12498,37 +12301,6 @@ async function spawnFxRun(
     await releaseStartingClaim(taskId);
   }
 }
-
-/**
- * After an fx turn resolves, spawn the next queued follow-up (if any) as a
- * fresh resume turn. No-op while a run is still active for the task, or if
- * the task's agent was switched away from fx mid-flight.
- */
-async function drainFxQueue(taskId: string): Promise<void> {
-  const q = fxTurnQueue.get(taskId);
-  if (!q || q.length === 0) return;
-  const task = await tasks.get(taskId);
-  // Task vanished, or its agent was switched away from fx while a turn was
-  // in flight — abandon the stale queue. Without this guard, draining after
-  // an fx→claude switch would spawn the follow-up against the new claude
-  // harness with an fx session id, which claude rejects.
-  if (!task || (await resolveHarness(task.agent))?.kind !== "fx") {
-    forgetSteerMessages(q);
-    fxTurnQueue.delete(taskId);
-    return;
-  }
-  if (task.runId && active.has(task.runId)) return;
-  const next = q.shift();
-  if (q.length === 0) fxTurnQueue.delete(taskId);
-  if (next !== undefined) {
-    await spawnFxRun(task, taskId, {
-      line: next.line,
-      ...(next.echoed ? { echoed: true } : {}),
-      ...(next.msg ? { msg: next.msg } : {}),
-    });
-  }
-}
-
 
 /**
  * The single source of truth for "does this task have a resumable fx pause
@@ -12683,11 +12455,11 @@ async function recordFxPause(taskId: string, runId: string, payload: FxRecoveryP
 
   // A follow-up is already queued for this task — it will consume the
   // checkpoint (and clear this row via `spawnFxRun`'s `{ line }` row
-  // lifecycle) a beat from now, via `drainFxQueue` right after this hook
+  // lifecycle) a beat from now, via the queue pump right after this hook
   // returns. Persist the row so `autoResumeCount` still carries forward if
   // THAT turn also pauses, but skip the schedule/status-line/event — there's
   // nothing here for the user to act on (plan §3 T2 item 4).
-  if ((fxTurnQueue.get(taskId)?.length ?? 0) > 0) {
+  if ((await waitingTurns(taskId)).length > 0) {
     await tasks.setFxRecovery(taskId, base);
     return;
   }
@@ -13199,13 +12971,11 @@ async function sendClaudeTurn(
   }
 }
 
-/** The message a held send (`queueBehindLegacyOneshot`) starts: its run is written for this id instead of a new message. */
-const legacyHeldMessages = new Map<string, string>();
-
 /**
  * `queueBehindLegacySession` for the one-shot kinds: the message is saved (`queued`), and once the earlier build's
- * process for the task is gone (`whenLegacyGone`) the turn starts for that same message. An idle-only send is refused as
- * busy: the old process is working.
+ * process for the task is gone (`whenLegacyGone`) the queue pump starts the turn for that same message. An idle-only send
+ * is refused as busy: the old process is working. A restart of this core while the old process still works re-arms the
+ * wait at boot (`bootQueueSweep`).
  */
 async function queueBehindLegacyOneshot(
   task: Task,
@@ -13219,37 +12989,10 @@ async function queueBehindLegacyOneshot(
   const taskId = task.id;
   const row = await enqueueMessage({ taskId, harnessId: harness.id, source: "turn", raw: rawLine, expanded: line });
   if (!row) return { delivered: false, reason: "task not found" };
-  const kind = harness.kind;
   void legacy.whenGone(taskId)
-    .then(async () => {
-      const waiting = await queuedInputs.get(row.id);
-      if (!waiting || waiting.state !== "queued") return;
-      const current = await tasks.get(taskId);
-      if (!current || current.archivedAt != null || (current.runId && active.has(current.runId))) {
-        // Nothing can start it now: a turn that is running takes the text as a queued line, a gone task drops it.
-        await removeQueued(row.id).catch(() => undefined);
-        if (current && current.archivedAt == null) await dispatchOneshotTurn(kind, taskId, line, rawLine);
-        return;
-      }
-      legacyHeldMessages.set(taskId, row.id);
-      try {
-        await dispatchOneshotTurn(kind, taskId, line, rawLine);
-      } finally {
-        legacyHeldMessages.delete(taskId);
-      }
-    })
+    .then(() => pumpTaskQueue(taskId))
     .catch((err: unknown) => console.warn(`[agetor] sending the message that waited for task ${taskId}'s earlier session failed:`, err));
   return { delivered: true, runId: task.runId ?? "", pending: true, ...(unresolvedRefs.length ? { unresolvedRefs: [...unresolvedRefs] } : {}) };
-}
-
-function dispatchOneshotTurn(kind: AgentKind, taskId: string, line: string, rawLine: string): Promise<unknown> {
-  switch (kind) {
-    case "codex": return sendCodexTurn(taskId, line, rawLine);
-    case "gemini": return sendGeminiTurn(taskId, line);
-    case "opencode": return sendOpencodeTurn(taskId, line);
-    case "copilot": return sendCopilotTurn(taskId, line, rawLine);
-    default: return Promise.resolve(null);
-  }
 }
 
 /**
@@ -13267,7 +13010,7 @@ async function queueBehindLegacySession(taskId: string, line: string, rawLine: s
   const row = await enqueueMessage({ taskId, harnessId: harness?.id ?? null, source: "turn", raw: rawLine ?? line, expanded: line });
   if (!row) return { runId: task.runId ?? "", delivered: false, withheld: false, reason: "the task no longer exists" };
   void legacy.whenGone(taskId)
-    .then(() => pumpSdkQueue(taskId))
+    .then(() => pumpTaskQueue(taskId))
     .catch((err: unknown) => console.warn(`[agetor] sending the message that waited for task ${taskId}'s earlier session failed:`, err));
   return { runId: task.runId ?? "", delivered: true, pending: true };
 }
@@ -14708,16 +14451,10 @@ export async function archiveTask(
   if (updated.pipelineId) {
     await withPipelineLock(updated.id, () => cascadePipelineArchive(updated.id));
   }
-  // Turn queues are cheap in-memory bookkeeping (no I/O), so they're dropped
-  // inline rather than folded into the deferred job.
-  forgetSteerMessages([...(antigravityTurnQueue.get(taskId) ?? []), ...(fxTurnQueue.get(taskId) ?? [])]);
-  codexTurnQueue.delete(taskId);
-  cursorTurnQueue.delete(taskId);
-  geminiTurnQueue.delete(taskId);
-  antigravityTurnQueue.delete(taskId);
-  opencodeTurnQueue.delete(taskId);
-  copilotTurnQueue.delete(taskId);
-  fxTurnQueue.delete(taskId);
+  // What waits in the queue goes to the tray (an unarchive shows it) instead of being dropped, and what was held during a
+  // swap window with it. A message that is `sending` stays: its run settles it (a Stop hands back what the agent never read).
+  await stashSwapFollowUps(taskId).catch((err: unknown) => console.warn(`[agetor] stashing held follow-ups for archived task ${taskId} failed:`, err));
+  await moveToTray(taskId, { hostMayRead: true }).catch((err: unknown) => console.warn(`[agetor] moving the queue of archived task ${taskId} to the tray failed:`, err));
   // Same for a pending fx auto-resume schedule — an archived task has
   // nothing left to resume (plan §3 T2 item 8).
   await clearFxRecovery(taskId);
@@ -15340,13 +15077,8 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
   // kinds on an agent host have no tmux session; their host is ended through the run's handle (`stopOneshotHostOfTask`).
   // No-op when nothing exists.
   const deleteKind = (await resolveHarness(task.agent))?.kind;
-  codexTurnQueue.delete(taskId);
-  cursorTurnQueue.delete(taskId);
-  geminiTurnQueue.delete(taskId);
-  antigravityTurnQueue.delete(taskId);
-  opencodeTurnQueue.delete(taskId);
-  copilotTurnQueue.delete(taskId);
-  fxTurnQueue.delete(taskId);
+  // A delete removes what waits in the queue and what was held in a swap window: nothing may start a turn on a task that is going away.
+  await clearQueue(taskId).catch((err: unknown) => console.warn(`[agetor] clearing the queue of deleted task ${taskId} failed:`, err));
   // Same for a pending fx auto-resume schedule, before the task row itself
   // goes (plan §3 T2 item 8).
   await clearFxRecovery(taskId);
@@ -15932,14 +15664,14 @@ function releaseSwitchClaimForTest(taskId: string): void {
 /** Test seam: raise one of the two marks under which `sendInput` holds a
  *  message for an account switch. Returns the release, which also forgets what
  *  was held. */
-function holdSendsForTest(taskId: string, mark: "swap-window" | "switch-now"): () => HeldFollowUp[] {
+function holdSendsForTest(taskId: string, mark: "swap-window" | "switch-now"): () => Promise<Array<{ text: string; hidden?: true }>> {
   const set = mark === "swap-window" ? swapWindowTaskIds : switchNowTaskIds;
   set.add(taskId);
-  return () => {
+  return async () => {
     set.delete(taskId);
-    const held = swapFollowUps.get(taskId) ?? [];
-    swapFollowUps.delete(taskId);
-    return held;
+    const held = (await listForTask(taskId)).filter((m) => m.state === "queued" && m.source === "swap-hold");
+    for (const m of held) await queuedInputs.remove(m.id);
+    return held.map((m) => ({ text: m.raw, ...(m.hidden ? { hidden: true as const } : {}) }));
   };
 }
 /** Test seam: stand in for the earlier-build follower (its process table and files); returns the restore. */
@@ -16064,7 +15796,7 @@ setSdkDriverHooks({
     return relaunchSdkRun(task, runId, message.id, message.expanded, { claimed: false });
   },
   queueMayDrain: (taskId) => {
-    void pumpSdkQueue(taskId).catch((err: unknown) => console.warn(`[agetor] sending the messages that waited for task ${taskId} failed:`, err));
+    void pumpTaskQueue(taskId).catch((err: unknown) => console.warn(`[agetor] sending the messages that waited for task ${taskId} failed:`, err));
   },
   holdChanged: (taskId, holding) => {
     // The host's task list decides (P21): work that appears after the turn ended pulls a Review card back to Running, and
@@ -16305,21 +16037,7 @@ async function sendSdkTurn(
   const harness = await resolveHarness(task.agent);
   const row = await enqueueMessage({ taskId, harnessId: harness?.id ?? null, source: "turn", raw: rawLine ?? line, expanded: line });
   if (!row) return { runId: task.runId ?? "", delivered: false, withheld: false, reason: "the task no longer exists" };
-  return (await pumpSdkQueue(taskId, row.id)) ?? { runId: task.runId ?? "", delivered: true, pending: true };
-}
-
-const sdkPumps = new Map<string, Promise<unknown>>();
-
-/** One pump per task at a time: the queue is sent in order. `ourId` is the message the caller is waiting on. */
-function pumpSdkQueue(taskId: string, ourId?: string): Promise<ClaudeTurnResult | null> {
-  const prev = sdkPumps.get(taskId) ?? Promise.resolve();
-  const next = prev.catch(() => undefined).then(() => pumpSdkQueueOnce(taskId, ourId));
-  const tail = next.catch(() => undefined);
-  sdkPumps.set(taskId, tail);
-  void tail.then(() => {
-    if (sdkPumps.get(taskId) === tail) sdkPumps.delete(taskId);
-  });
-  return next;
+  return (await pumpTaskQueue(taskId, row.id)) ?? { runId: task.runId ?? "", delivered: true, pending: true };
 }
 
 async function pumpSdkQueueOnce(taskId: string, ourId?: string): Promise<ClaudeTurnResult | null> {
@@ -16355,7 +16073,7 @@ async function pumpSdkQueueOnce(taskId: string, ourId?: string): Promise<ClaudeT
 /** Send the message at the head of the queue (state `queued`). `held`: it stays; `again`: look at the queue again. */
 async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listForTask>>[number]): Promise<ClaudeTurnResult | "held" | "again"> {
   const taskId = task.id;
-  const line = head.expanded;
+  const line = turnLineOf(head);
   // Working: fold. The messages waiting go to the host in queue order.
   const foldRunId = openSdkRunOf(taskId);
   if (foldRunId !== null) {
@@ -16363,7 +16081,7 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
     if (!next) return "again";
     let folded: { runId: string } | null = null;
     try {
-      folded = await foldIntoSdkRun(taskId, { msg: next.id, text: next.expanded });
+      folded = await foldIntoSdkRun(taskId, { msg: next.id, text: turnLineOf(next) });
     } catch (err) {
       // The host did not answer in time: the message waits (it may have taken it: its id is the command id, so a
       // second send is the same command).
@@ -16375,7 +16093,7 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
       await requeue(next.id, { front: true }).catch(() => undefined); // the run ended meanwhile
       return "again";
     }
-    await saveAndEmit({ runId: folded.runId, taskId, stream: "user", data: normalizeUserText(next.expanded), lineUuid: next.id });
+    await saveAndEmit({ runId: folded.runId, taskId, stream: "user", data: normalizeUserText(turnLineOf(next)), lineUuid: next.id });
     return { runId: folded.runId, delivered: true };
   }
 
@@ -16399,9 +16117,9 @@ async function dispatchSdkHead(task: Task, head: Awaited<ReturnType<typeof listF
   return { runId, delivered: true, ...(pending ? { pending: true as const } : {}) };
 }
 
-async function startRunOnLiveSdkHost(task: Task, row: { id: string; expanded: string }): Promise<ClaudeTurnResult> {
+async function startRunOnLiveSdkHost(task: Task, row: { id: string; raw: string; expanded: string; hidden: boolean }): Promise<ClaudeTurnResult> {
   const taskId = task.id;
-  const line = row.expanded;
+  const line = turnLineOf(row);
   const harness = await resolveHarness(task.agent);
   const newRunId = randomUUID();
   const now = Date.now();
@@ -16894,13 +16612,14 @@ async function bootAcpRun(
         return await restartAtBoot(task, row, restart, orphan);
       }
     }
-    const handle = await reattachAcpKind(row, harness, id, onChunk);
+    const handle = await reattachAcpKind(row, harness, id, onChunk, task);
     if (!handle) {
-      // The host's state or first prompt could not be read: a host that is alive, still starting (only a `.launch`, or a
-      // state with no prompt logged yet) or not verified either way is followed again with a growing pause, never started
+      // The host's state file is missing or unreadable, or it is still starting (only a `.launch`, or a state with no prompt
+      // logged yet): a host that is alive or not verified either way is followed again with a growing pause, never started
       // over (a second agent on the conversation) and never stopped (§3.2, §3.3 row 5). A host verified dead that sent the
-      // message has nothing left to replay with this driver (row 8): the run is orphaned. The unreadable-options case
-      // (`bad-driver`) waits too: a log-only follow of it needs the driver files (reported as a remainder).
+      // message has nothing left to replay with this driver (row 8): the run is orphaned. A host whose options the driver
+      // cannot read (`bad-driver`) is followed log-only by the fallback above, and the transport itself ends it and asks for a
+      // restart when it never read a prompt.
       return live === "dead" ? false : "wait";
     }
     if (kind === "cursor") markCursorRunHostServed(row.id);
@@ -17008,11 +16727,19 @@ async function reattachAcpKind(
   harness: Harness,
   hostId: string,
   onChunk: ReturnType<typeof makeChunkHandler>,
+  task: Task,
 ): Promise<AcpHandle | null> {
   const common = { dataDir, hostId, onChunk, onSessionId: (id: string) => recordRunSessionId(row.id, harness.kind, id) };
+  const cwd = task.worktreePath ?? task.workdir;
+  // A live host the driver cannot rebuild from its own options (unreadable or of another driver version, or no first prompt
+  // logged) is followed log-only from these facts (§3.1 rule 5): never restarted, never stopped.
   switch (harness.kind) {
     case "cursor": {
-      const r = await reattachCursorOnHost({ ...common, registerAsk: (a) => registerCursorAskQuestions(a) });
+      const r = await reattachCursorOnHost({
+        ...common,
+        registerAsk: (a) => registerCursorAskQuestions(a),
+        logOnlyFallback: { taskId: row.task_id, runId: row.id, cwd, mode: task.mode ?? null, model: task.model ?? DEFAULT_MODEL.cursor, resumeSessionId: null },
+      });
       return readyAcp(row.id, hostId, r);
     }
     case "fx": {
@@ -17020,14 +16747,44 @@ async function reattachAcpKind(
         ...common,
         onSteerDropped: fxSteerDroppedHandler(row.task_id, row.id, harness.id),
         registerPermission: (a) => registerFxPermission(a),
+        logOnlyFallback: {
+          taskId: row.task_id,
+          runId: row.id,
+          cwd,
+          mode: task.mode ?? defaultModeFor("fx"),
+          model: task.model ?? null,
+          resumeSessionId: null,
+          continueRecovery: false,
+          effort: task.effort ?? null,
+          speed: task.speed ?? null,
+          profileMcpServers: null,
+          pipelineStepTaskId: null,
+        },
       });
       return readyAcp(row.id, hostId, r);
     }
     case "antigravity": {
+      const signInClass = antigravitySignInClass(harness);
+      const mode = task.mode ?? antigravityDefaultMode(signInClass);
+      const model = task.model ?? DEFAULT_MODEL.antigravity;
       const r = await reattachAntigravityOnHost({
         ...common,
         ...antigravityHooksFor(row.task_id, row.id, harness.id),
         registerPermission: (a) => registerFxPermission(a),
+        logOnlyFallback: {
+          taskId: row.task_id,
+          runId: row.id,
+          cwd,
+          mode,
+          acpMode: antigravityAcpModeId(mode),
+          signInClass,
+          modelId: model,
+          baseModel: model,
+          effort: task.effort ?? null,
+          modelIsDefault: task.model == null,
+          resumeSessionId: null,
+          elicitation: false,
+        },
       });
       return readyAcp(row.id, hostId, r);
     }

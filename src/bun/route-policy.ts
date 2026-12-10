@@ -523,6 +523,10 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
     // Deleting a draft only removes: no unlock needed.
     DELETE: remote("respond"),
   },
+  // The task's message queue (T61): app and CLI. The plan opens no phone route for it.
+  "/tasks/:id/queue": { GET: CLI, PUT: CLI },
+  "/tasks/:id/queue/:messageId": { DELETE: CLI },
+  "/tasks/:id/queue/:messageId/send-again": { POST: CLI },
   "/tasks/:id/agent-profile": { DELETE: CLI },
   "/tasks/:id/seen": {
     POST: remote("respond"),

@@ -2088,19 +2088,44 @@ describe.skipIf(WINDOWS_SKIP)("T42 review 12: the host's answer to a stop of one
     await orchestrator.deleteTask(id);
   }, 90_000);
 
-  test("a start that finds a host not yet verified dead pauses a fixed step between its attempts, and tries three times", async () => {
+  test("a start that finds a host not yet verified dead waits with a growing pause, says it is waiting once, and is never failed by the number of tries (7.8)", async () => {
     const { HostLaunchRefusedError } = await import("./host/launcher.ts");
     const calls: number[] = [];
-    const started = Date.now();
+    const pauses: number[] = [];
+    const chunks: Array<[string, string]> = [];
     const fake = (async () => {
-      calls.push(Date.now() - started);
+      calls.push(calls.length);
+      // seven refusals in a row: the old loop gave up after three and threw "not verified dead"
+      if (calls.length <= 7) throw new HostLaunchRefusedError("host-unverified", null);
+      return { id: "h-ok", outcome: "launched" } as never;
+    }) as never;
+    const args = { taskId: "t-backoff", runId: "r-backoff", messageId: "m", prompt: "p", cwd: workdir("backoff"), claudeBin: "/bin/true", env: {}, envConfigDir: null, readConfigDir: CONFIG, session: { id: "s", resume: false }, mode: null, model: "haiku-4.5", effort: null, onChunk: (stream: string, data: string) => chunks.push([stream, data]) } as never;
+    let clock = 0;
+    const launched = await driver.__launchHostWhenFreeForTest(args, fake, {
+      sleep: async (ms) => { pauses.push(ms); clock += 2_500; },
+      now: () => clock,
+    });
+    expect((launched as { id: string }).id).toBe("h-ok");
+    expect(calls.length).toBe(8);
+    expect(chunks.filter(([s, d]) => s === "status" && /has not left yet/.test(d)).length).toBe(1);
+    // a fixed step while the previous host has been in the way for under 15 s, then the slow step: it never stops asking
+    expect(pauses[0]).toBe(250);
+    expect(Math.max(...pauses)).toBeGreaterThan(250);
+  });
+
+  test("the wait for a host to leave ends only by the user's Stop (LaunchCancelledError), with no host started", async () => {
+    const { HostLaunchRefusedError } = await import("./host/launcher.ts");
+    const { LaunchCancelledError } = await import("./launch-wait.ts");
+    let calls = 0;
+    let stopped = false;
+    const fake = (async () => {
+      calls += 1;
+      if (calls === 3) stopped = true;
       throw new HostLaunchRefusedError("host-unverified", null);
     }) as never;
-    const args = { taskId: "t-backoff", runId: "r-backoff", messageId: "m", prompt: "p", cwd: workdir("backoff"), claudeBin: "/bin/true", env: {}, envConfigDir: null, readConfigDir: CONFIG, session: { id: "s", resume: false }, mode: null, model: "haiku-4.5", effort: null, onChunk: () => {} } as never;
-    await expect(driver.__launchHostWhenFreeForTest(args, fake)).rejects.toThrow(/not verified dead/);
-    expect(calls.length).toBe(3);
-    expect(calls[1]! - calls[0]!).toBeGreaterThanOrEqual(240);
-    expect(calls[2]! - calls[1]!).toBeGreaterThanOrEqual(490);
+    const args = { taskId: "t-cancel", runId: "r-cancel", messageId: "m", prompt: "p", cwd: workdir("cancel"), claudeBin: "/bin/true", env: {}, envConfigDir: null, readConfigDir: CONFIG, session: { id: "s", resume: false }, mode: null, model: "haiku-4.5", effort: null, onChunk: () => {}, launchCancelled: () => stopped } as never;
+    await expect(driver.__launchHostWhenFreeForTest(args, fake, { sleep: async () => {} })).rejects.toBeInstanceOf(LaunchCancelledError);
+    expect(calls).toBe(3);
   });
 });
 

@@ -10,7 +10,7 @@
 const WINDOWS_SKIP = process.platform === "win32";
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { rmTestRoot, snapshotTestEnv } from "./test-data-dir.ts";
@@ -1191,6 +1191,120 @@ describe.skipIf(WINDOWS_SKIP)("a settled run never starts a second auto-resume",
 // ======================================================================================================================
 // what T60 calls
 // ======================================================================================================================
+
+// ======================================================================================================================
+// M2: a host that is alive and cannot be followed with the driver is followed log-only, never restarted or stopped
+// ======================================================================================================================
+
+/** The host's own `<id>.json` with its frozen driver block replaced (what an older or newer build, or a torn write, leaves). */
+function corruptDriverBlock(dataDir: string, hostId: string, driver: unknown): void {
+  const file = hostPaths(dataDir, hostId).state;
+  const state = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+  state.driver = driver;
+  writeFileSync(file, JSON.stringify(state)); // in place: the file keeps its owner and mode
+}
+
+describe.skipIf(WINDOWS_SKIP)("a live host the driver cannot rebuild is followed log-only (§3.1 rule 5, M2)", () => {
+  const capturedCount = (capture: string): number => readFxAcpCapture(capture).length;
+
+  /** The run is working (its prompt was sent and not answered), the core that started it is gone. */
+  async function workingHost(): Promise<HostRun> {
+    const run = await startOnHost("kill-cancel");
+    await waitUntil(() => sentOf(hostRecords(run.dataDir, run.hostId), "session/prompt").length === 1, 10_000, "the prompt");
+    run.agent.dispose();
+    return run;
+  }
+
+  const fallbackOf = (run: HostRun) => ({
+    taskId: run.taskId,
+    runId: run.runId,
+    cwd: run.dataDir,
+    mode: "yolo",
+    model: null,
+    resumeSessionId: null,
+    continueRecovery: false,
+    effort: null,
+    speed: null,
+    profileMcpServers: null,
+    pipelineStepTaskId: null,
+  });
+
+  /** Follows the run log-only: nothing new reaches the agent, the host is not stopped, the run is not restarted, and the agent's own end ends it. */
+  async function expectFollowedLogOnly(run: HostRun, r: Awaited<ReturnType<typeof fx.reattachFxOnHost>>): Promise<void> {
+    if (r.outcome !== "ready") throw new Error(`not ready: ${r.outcome}`);
+    disposers.push(() => r.agent.dispose());
+    const before = capturedCount(run.capture);
+    const recordsBefore = hostRecords(run.dataDir, run.hostId).length;
+    let ended = false;
+    void r.agent.done.then(() => {
+      ended = true;
+    });
+    let restarted = false;
+    void r.transport.restartNeeded.then(() => {
+      restarted = true;
+    });
+    await sleep(600);
+    expect(r.transport.logOnly).toBe(true);
+    expect(ended).toBe(false);
+    expect(restarted).toBe(false);
+    expect(pidAlive(hostPid(run.dataDir, run.hostId)!)).toBe(true);
+    const recs = hostRecords(run.dataDir, run.hostId);
+    expect(recs.some((x) => x.k === "cmd" && x.type === "stop")).toBe(false);
+    expect(sentOf(recs, "session/prompt")).toHaveLength(1);
+    expect(recs.length).toBe(recordsBefore); // the driver wrote nothing to the host
+    expect(capturedCount(run.capture)).toBe(before);
+    // the agent's own end reaches the log-only driver as a record, and the run ends with it
+    const raw = new HostClient({ dataDir: run.dataDir, id: run.hostId });
+    await raw.connect(0);
+    await raw.send({ id: `stop-${run.runId}`, type: "stdin-line", line: JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "sess-kill-cancel-1" } }) });
+    raw.close();
+    expect(await r.agent.done).toBe(1);
+    expect(restarted).toBe(false);
+  }
+
+  test("an unparseable driver block: without the run's own facts it is `bad-driver` (the caller waits); with them the live run is followed log-only", async () => {
+    const run = await workingHost();
+    corruptDriverBlock(run.dataDir, run.hostId, { version: "x", junk: [1, 2] });
+    const chunks = sink(run.runId);
+    const common = { dataDir: run.dataDir, hostId: run.hostId, onChunk: chunks.onChunk, steerText: steerTextOf };
+    expect(await fx.reattachFxOnHost(common)).toEqual({ outcome: "bad-driver" });
+    expect(hostRecords(run.dataDir, run.hostId).some((x) => x.k === "cmd" && x.type === "stop")).toBe(false);
+    const r = await fx.reattachFxOnHost({ ...common, logOnlyFallback: fallbackOf(run) });
+    await expectFollowedLogOnly(run, r);
+  }, 60_000);
+
+  test("a first prompt whose text is gone from queued_inputs: `no-first-prompt` without the run's facts, log-only with them; the prompt is never sent again", async () => {
+    const run = await workingHost();
+    const chunks = sink(run.runId);
+    const common = { dataDir: run.dataDir, hostId: run.hostId, onChunk: chunks.onChunk, steerText: async () => null };
+    expect(await fx.reattachFxOnHost(common)).toEqual({ outcome: "no-first-prompt" });
+    const r = await fx.reattachFxOnHost({ ...common, logOnlyFallback: fallbackOf(run) });
+    if (r.outcome === "ready") expect(r.frozen.version).toBeGreaterThan(fx.FX_ACP_DRIVER_VERSION);
+    await expectFollowedLogOnly(run, r);
+  }, 60_000);
+
+  test("a host whose log holds no prompt yet (still starting) is `no-first-prompt` even with the run's facts: nothing is followed, nothing is stopped", async () => {
+    const run = await workingHost();
+    // The same state file under a host id whose log does not exist yet.
+    const starting = newHostId();
+    const file = hostPaths(run.dataDir, starting).state;
+    copyFileSync(hostPaths(run.dataDir, run.hostId).state, file);
+    const state = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+    state.id = starting;
+    state.driver = { junk: true };
+    writeFileSync(file, JSON.stringify(state));
+    const chunks = sink(run.runId);
+    const r = await fx.reattachFxOnHost({ dataDir: run.dataDir, hostId: starting, onChunk: chunks.onChunk, logOnlyFallback: fallbackOf(run) });
+    expect(r).toEqual({ outcome: "no-first-prompt" });
+    expect(hostRecords(run.dataDir, run.hostId).some((x) => x.k === "cmd" && x.type === "stop")).toBe(false);
+    expect(pidAlive(hostPid(run.dataDir, run.hostId)!)).toBe(true);
+    // end the working agent so the host exits by itself
+    const raw = new HostClient({ dataDir: run.dataDir, id: run.hostId });
+    await raw.connect(0);
+    await raw.send({ id: `stop-${run.runId}`, type: "stdin-line", line: JSON.stringify({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "sess-kill-cancel-1" } }) });
+    raw.close();
+  }, 60_000);
+});
 
 describe.skipIf(WINDOWS_SKIP)("the entry points T60 calls", () => {
   test("reattachFxOnHost rebuilds the driver from the host's frozen options and the first prompt, and replays the log", async () => {

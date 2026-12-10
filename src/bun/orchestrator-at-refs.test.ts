@@ -377,7 +377,7 @@ if (!AGETOR_WINDOWS_SKIP) test.each(["swap-window", "switch-now"] as const)(
       expect(await sendInput(started.runId, "typed", { onlyIfIdle: false })).toMatchObject({ delivered: true });
       expect(await sendInput(started.runId, VERBATIM_MESSAGE, { verbatim: true })).toMatchObject({ delivered: false, busy: true });
     } finally {
-      held = release();
+      held = await release();
       tasks.delete(taskId);
     }
     expect(held.map((h) => h.text)).toEqual(["typed"]);

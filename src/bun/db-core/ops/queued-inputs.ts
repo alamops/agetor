@@ -151,6 +151,9 @@ interface TransitionOptions {
   runId?: string | null;
   /** `queued`: put the row ahead of every message still waiting. */
   front?: boolean;
+  /** `queued`: keep `echoedRunId`. A steer the turn did not take is handed back to the queue with its bubble already
+   *  written on the run it steered, so the turn that sends it must not write a second one. */
+  keepEcho?: boolean;
 }
 
 /**
@@ -191,8 +194,10 @@ function transition(ctx: OpCtx, id: string, to: QueuedInputState, opts: Transiti
           ).get(row.taskId)?.p ?? row.pos
         : row.pos;
       ctx.conn.run(
-        `UPDATE queued_inputs SET state = 'queued', echoed_run_id = NULL, delivered_run_id = NULL, pos = ?2 WHERE id = ?1`,
-        [id, pos],
+        `UPDATE queued_inputs SET state = 'queued', echoed_run_id = CASE WHEN ?3 = 1 THEN echoed_run_id ELSE NULL END,
+                delivered_run_id = NULL, pos = ?2
+          WHERE id = ?1`,
+        [id, pos, opts.keepEcho ? 1 : 0],
       );
       break;
     }
@@ -331,8 +336,8 @@ export const queuedInputOps = {
    *  kept. `front` puts it ahead of every message still waiting. */
   "queuedInputs.requeue": defineOp({
     tx: true,
-    run: (ctx, id: string, opts?: { front?: boolean }): QueuedInput | null =>
-      transition(ctx, id, "queued", { front: opts?.front === true }),
+    run: (ctx, id: string, opts?: { front?: boolean; keepEcho?: boolean }): QueuedInput | null =>
+      transition(ctx, id, "queued", { front: opts?.front === true, keepEcho: opts?.keepEcho === true }),
   }),
 
   /**
@@ -356,12 +361,31 @@ export const queuedInputOps = {
   }),
 
   /**
+   * A Stop ended the run `runId` before it registered, and the agent was stopped before it could read the message it was
+   * launched with: that message, already `delivered` by the launch of `runId`, waits in the queue again. Only a message
+   * `delivered` BY that run moves; any other state or run returns null. This is the one way out of `delivered`.
+   */
+  "queuedInputs.revokeDelivery": defineOp({
+    tx: true,
+    run: (ctx, id: string, runId: string): QueuedInput | null => {
+      const row = readRow(ctx, id);
+      if (!row || row.state !== "delivered" || row.deliveredRunId !== runId) return null;
+      ctx.conn.run(
+        `UPDATE queued_inputs SET state = 'queued', echoed_run_id = NULL, delivered_run_id = NULL WHERE id = ?1`,
+        [id],
+      );
+      return readRow(ctx, id);
+    },
+  }),
+
+  /**
    * Put a task's waiting messages in its backlog tray and take them out of the
    * queue, in one transaction. `ids` limits it to those messages (ones that
    * are not the task's, or already delivered, are ignored); omitted, every
    * message of the task that is not delivered goes. The tray gets `raw`, the
    * first message first, as `backlog.stashTexts` does, and a text the tray
-   * already holds is not added twice (its row still leaves the queue).
+   * held before this call is not added twice (its row still leaves the queue);
+   * two identical messages of the batch are both kept.
    * Returns the ids taken out of the queue.
    *
    * Without `ids` this also takes `sending` messages (the unread ones a Stop
@@ -375,13 +399,29 @@ export const queuedInputOps = {
       const want = ids ? new Set(ids) : null;
       const rows = taskRows(ctx, taskId, false).filter((r) => !want || want.has(r.id));
       if (rows.length === 0) return { moved: [] };
+      const task = ctx.modules.tasks.get(taskId);
+      if (!task) return { moved: [] };
+      // Only a text the tray held BEFORE this batch is skipped: two identical sends of one batch are two messages.
+      const before = new Set(task.backlog.map((item) => item.text));
       for (const row of [...rows].reverse()) {
-        const task = ctx.modules.tasks.get(taskId);
-        if (!task) return { moved: [] };
-        if (!task.backlog.some((item) => item.text === row.raw)) ctx.modules.backlog.add(taskId, { text: row.raw });
+        if (!before.has(row.raw)) ctx.modules.backlog.add(taskId, { text: row.raw });
       }
       for (const row of rows) ctx.conn.run(`DELETE FROM queued_inputs WHERE id = ?`, [row.id]);
       return { moved: rows.map((r) => r.id) };
+    },
+  }),
+
+  /**
+   * A swap or start window closed and the messages held in it may go: every `queued` `swap-hold` message of the task
+   * becomes an ordinary `turn` message, keeping its place, so the task's pump sends them in the order they were typed.
+   * `source` is not state, and this is the one place it changes. Returns the ids released, in queue order.
+   */
+  "queuedInputs.releaseHold": defineOp({
+    tx: true,
+    run: (ctx, taskId: string): string[] => {
+      const ids = taskRows(ctx, taskId, false).filter((r) => r.state === "queued" && r.source === "swap-hold").map((r) => r.id);
+      for (const id of ids) ctx.conn.run(`UPDATE queued_inputs SET source = 'turn' WHERE id = ?`, [id]);
+      return ids;
     },
   }),
 
@@ -483,9 +523,11 @@ export function makeQueuedInputsApi<M extends "sync" | "async">(call: QueuedInpu
     claimNext: (taskId: string, runId?: string | null) => call("queuedInputs.claimNext", [taskId, runId]),
     markDelivered: (id: string, runId?: string | null) => call("queuedInputs.markDelivered", [id, runId]),
     markUncertain: (id: string) => call("queuedInputs.markUncertain", [id]),
-    requeue: (id: string, opts?: { front?: boolean }) => call("queuedInputs.requeue", [id, opts]),
+    requeue: (id: string, opts?: { front?: boolean; keepEcho?: boolean }) => call("queuedInputs.requeue", [id, opts]),
     sweepAfterCrash: (opts: { markUncertain: string[] }) => call("queuedInputs.sweepAfterCrash", [opts]),
     moveToBacklog: (taskId: string, ids?: string[]) => call("queuedInputs.moveToBacklog", [taskId, ids]),
+    releaseHold: (taskId: string) => call("queuedInputs.releaseHold", [taskId]),
+    revokeDelivery: (id: string, runId: string) => call("queuedInputs.revokeDelivery", [id, runId]),
     remove: (id: string) => call("queuedInputs.remove", [id]),
     deleteForTask: (taskId: string, opts?: { states?: QueuedInputState[] }) => call("queuedInputs.deleteForTask", [taskId, opts]),
     reorder: (taskId: string, ids: string[]) => call("queuedInputs.reorder", [taskId, ids]),

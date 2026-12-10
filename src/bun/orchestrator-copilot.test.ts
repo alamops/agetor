@@ -371,7 +371,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("archiving a task drops its queued copilot foll
   expect(runs.listForTask(taskId).length).toBe(1);
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("switching to another copilot harness clears the queue (the drain's kind check alone would not)", async () => {
+// T61 (docs/plans/agent-host-claude-sdk.md 7.2, "Switch harness: ... queue kept"): the queue is `queued_inputs` rows and a
+// switch keeps them: the waiting message is the next turn of the task's new harness, never a turn of the old one.
+test.skipIf(AGETOR_WINDOWS_SKIP)("switching to another copilot harness keeps the queue: it starts as the next turn of the new harness", async () => {
   const { runs, tasks } = await import("./db.ts");
   const { sendInput, reconcileTaskSession, cancelRun } = await import("./orchestrator.ts");
   const taskId = await createCopilotTask(`${STREAM} long`);
@@ -384,8 +386,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("switching to another copilot harness clears th
 
   await cancelRun(runId);
   await waitFor(() => runs.get(runId)?.status !== "running");
-  await settle(300);
-  expect(runs.listForTask(taskId).length).toBe(1);
+  await waitFor(() => runs.listForTask(taskId).length === 2 && runs.listForTask(taskId).every((r) => r.status !== "running"));
+  const after2 = [...runs.listForTask(taskId)].sort((a, b) => a.startedAt - b.startedAt);
+  expect(after2.map((r) => r.agent)).toEqual(["copilot", "copilot-2"]);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("switching a copilot task to claude-code orphans a leftover running copilot subagent row so the card is not held", async () => {

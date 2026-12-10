@@ -72,7 +72,7 @@ import { copilotUsagePath, type CopilotSubagentSink } from "./copilot-tmux.ts";
 import { spawnCopilotOnHost } from "./copilot-exec.ts";
 import { spawnOpencodeOnHost } from "./opencode-run.ts";
 import { refusedAcpAgent, superviseAcp, type AcpHandle, type SupervisedAcp } from "./acp-turn.ts";
-import { deliveredHook, hostIdHook, launchWhenFree, superviseOneshot, trackHostedRun, type OneshotHandle } from "./oneshot-turn.ts";
+import { deliveredHook, hostIdHook, markLaunchDelivered, launchWhenFree, superviseOneshot, trackHostedRun, type OneshotHandle } from "./oneshot-turn.ts";
 import { answerFxPermission, registerCursorAskQuestions, registerFxPermission, type AskQuestion } from "./interactions.ts";
 import { gitWritableRoots } from "./worktree.ts";
 import { antigravityFallbackBin } from "./antigravity-bin.ts";
@@ -4934,7 +4934,7 @@ export async function spawnAgent(args: SpawnAgentArgs): Promise<LaunchedAgent> {
   const { taskId, runId, harness, prompt, cwd, onChunk, onSessionId, opts = {} } = args;
 
   // A fake one-shot driver reads its message at once: no host takes it, so nothing else would mark it delivered.
-  if (args.messageId !== undefined && isFakeOneshotDriver(harness.kind)) deliveredHook(args.messageId, runId)();
+  if (args.messageId !== undefined && isFakeOneshotDriver(harness.kind)) await markLaunchDelivered(args.messageId, runId);
 
   if (harness.kind === "claude-code") {
     if (process.env.AGETOR_CLAUDE_DRIVER === "fake") {

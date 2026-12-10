@@ -547,15 +547,15 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("user text and prompts (S1, Q4, S16)", () =
     const prevPrompt = orch.__setHarnessSwapPromptHookForTest((hooked, prompt) => {
       if (hooked === task.id) prompts.push(prompt);
     });
-    const prevObserved = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prevObserved = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       // Claude processed this one: echo + JSONL twin.
       db.runs.appendEvent(runId, "user", "already handled");
       db.runs.appendEvent(runId, "user", "already handled", "twin-handled");
-      orch.__noteMidTurnFollowUpForTest(runId, "already handled");
+      await orch.__noteMidTurnFollowUpForTest(runId, "already handled", { delivered: true });
       // Still sitting in the REPL's input box: echo only.
       db.runs.appendEvent(runId, "user", "please also update the docs");
-      orch.__noteMidTurnFollowUpForTest(runId, "please also update the docs");
+      await orch.__noteMidTurnFollowUpForTest(runId, "please also update the docs");
     });
     try {
       expect(await orch.startTask(task.id)).toHaveProperty("runId");
@@ -578,7 +578,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("user text and prompts (S1, Q4, S16)", () =
     const prevPrompt = orch.__setHarnessSwapPromptHookForTest((hooked, prompt) => {
       if (hooked === task.id) prompts.push(prompt);
     });
-    const prevObserved = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prevObserved = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       // Three sends of the same text: the first was read (echo + twin), the
       // other two are still in the input box (echoes only).
@@ -586,7 +586,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("user text and prompts (S1, Q4, S16)", () =
       db.runs.appendEvent(runId, "user", "same text", "twin-same");
       db.runs.appendEvent(runId, "user", "same text");
       db.runs.appendEvent(runId, "user", "same text");
-      for (let i = 0; i < 3; i++) orch.__noteMidTurnFollowUpForTest(runId, "same text");
+      for (let i = 0; i < 3; i++) await orch.__noteMidTurnFollowUpForTest(runId, "same text", { delivered: i === 0 });
     });
     try {
       expect(await orch.startTask(task.id)).toHaveProperty("runId");
@@ -697,11 +697,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("unread mid-turn follow-ups are never dropp
     const stack = await stacks.harnessStacks.create({ label: "midblock", kind: "claude-code", members: [a, b] });
     await stacks.harnessStacks.setLimitState(b, { reason: "quota", resetAtMs: Date.now() + 120_000, message: "x", source: "claude-pane" });
     const task = makeTask(a, `work ${FAKE_CLAUDE_LIMIT_PROMPT_MARKER}`);
-    const prev = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prev = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       // Still sitting in the REPL's input box: echo only, no JSONL twin.
       db.runs.appendEvent(runId, "user", "please also update the docs");
-      orch.__noteMidTurnFollowUpForTest(runId, "please also update the docs");
+      await orch.__noteMidTurnFollowUpForTest(runId, "please also update the docs");
     });
     try {
       expect(await orch.startTask(task.id)).toHaveProperty("runId");
@@ -725,10 +725,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("unread mid-turn follow-ups are never dropp
     const stack = await stacks.harnessStacks.create({ label: "midclean", kind: "claude-code", members: [a, b] });
     await stacks.harnessStacks.setLimitState(b, { reason: "quota", resetAtMs: Date.now() + 120_000, message: "x", source: "claude-pane" });
     const task = makeTask(a, `ask ${FAKE_CLAUDE_LIMIT_CLEAN_PROMPT_MARKER}`);
-    const prev = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prev = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       db.runs.appendEvent(runId, "user", "and the changelog");
-      orch.__noteMidTurnFollowUpForTest(runId, "and the changelog");
+      await orch.__noteMidTurnFollowUpForTest(runId, "and the changelog");
     });
     try {
       expect(await orch.startTask(task.id)).toHaveProperty("runId");
@@ -750,10 +750,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("unread mid-turn follow-ups are never dropp
     alias(b);
     const stack = await stacks.harnessStacks.create({ label: "midxfer", kind: "claude-code", members: [a, b] });
     const task = makeTask(a, `work ${FAKE_CLAUDE_LIMIT_PROMPT_MARKER}`);
-    const prev = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prev = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       db.runs.appendEvent(runId, "user", "rename the helper too");
-      orch.__noteMidTurnFollowUpForTest(runId, "rename the helper too");
+      await orch.__noteMidTurnFollowUpForTest(runId, "rename the helper too");
       // The recorded conversation vanished: the transfer must fail.
       rmSync(transcriptOn(homeA, task, `fake-swap-${task.id}`), { force: true });
     });
@@ -779,10 +779,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("unread mid-turn follow-ups on the other se
     alias(b);
     const stack = await stacks.harnessStacks.create({ label: "midfreeze", kind: "claude-code", members: [a, b] });
     const task = makeTask(a, `work ${FAKE_CLAUDE_LIMIT_PROMPT_MARKER}`);
-    const prevObserved = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prevObserved = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       db.runs.appendEvent(runId, "user", "keep the old flag");
-      orch.__noteMidTurnFollowUpForTest(runId, "keep the old flag");
+      await orch.__noteMidTurnFollowUpForTest(runId, "keep the old flag");
     });
     const prevSettle = orch.__setHarnessSwapSettleHookForTest(async (hooked, _runId, phase) => {
       if (hooked !== task.id || phase !== "settle") return;
@@ -810,10 +810,10 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("unread mid-turn follow-ups on the other se
     const [a] = ids("midpane", 1);
     alias(a);
     const task = makeTask(a, `work ${FAKE_CLAUDE_LIMIT_PANE_PROMPT_MARKER}`);
-    const prev = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prev = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       db.runs.appendEvent(runId, "user", "then run the linter");
-      orch.__noteMidTurnFollowUpForTest(runId, "then run the linter");
+      await orch.__noteMidTurnFollowUpForTest(runId, "then run the linter");
     });
     try {
       expect(await orch.startTask(task.id)).toHaveProperty("runId");
@@ -1439,7 +1439,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("clean-retry prompts (N2, N5)", () => {
     const prevPrompt = orch.__setHarnessSwapPromptHookForTest((hooked, prompt) => {
       if (hooked === task.id) prompts.push(prompt);
     });
-    const prevObserved = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prevObserved = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       // A follow-up folded into the limited turn.
       db.runs.appendEvent(runId, "user", "and also check the tests");
@@ -1453,11 +1453,12 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("clean-retry prompts (N2, N5)", () => {
       await stacks.harnessStacks.clearLimitState(a);
     }
     expect(prompts).toEqual([task.prompt]);
-    // The remainder is never lost: it reached the successor as a follow-up
-    // (a live REPL folds it), or — the fake has no REPL to fold into — it is
-    // back in the tray as the user's own words, never the hidden wrapper.
-    const successor = sortedRuns(task.id)[1]!;
-    const delivered = userRows(successor.id).some((d) => d.includes("and also check the tests"));
+    // The remainder is never lost: it is a held `queued_inputs` row (T61) that reached the successor as a follow-up
+    // (a live REPL folds it), or — the fake has no REPL to fold into — the queue pump starts it as a run of its own right
+    // after the successor (the hidden wrapper is applied at delivery), or it is back in the tray as the user's own words.
+    // Never the hidden wrapper in the tray.
+    await waitFor(settledRuns(task.id, 3), 5000).catch(() => undefined);
+    const delivered = sortedRuns(task.id).slice(1).some((r) => userRows(r.id).some((d) => d.includes("and also check the tests")));
     const stashed = backlogTexts(task.id).includes("and also check the tests");
     expect(delivered || stashed).toBe(true);
     expect(backlogTexts(task.id).some((t) => t.includes("<harness-stack-continuation>"))).toBe(false);

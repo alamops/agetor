@@ -149,8 +149,8 @@ export interface MoveToTrayOptions {
 
 export interface QueueOps {
   /** Save a message as `queued`. Null when the task is gone. `at: "front"` is
-   *  for a swap hold only (the hidden clean-retry remainder); every other
-   *  message goes behind the ones waiting. An id that was already saved for the
+   *  for a swap hold (the hidden clean-retry remainder) and a steer handed back
+   *  unread by a Stop; every other message goes behind the ones waiting. An id that was already saved for the
    *  task returns the stored row. */
   enqueue(input: EnqueueInput): Promise<QueuedInput | null>;
   /** The next `queued` message in queue order (of `opts.sources`), moved to
@@ -162,16 +162,23 @@ export interface QueueOps {
   markDelivered(id: string, runId?: string | null): Promise<QueuedInput | null>;
   /** sending to `uncertain`. Throws unless `agentKind` is a KNOWN agent kind other than Claude (P10): a Claude message, or one whose kind can't be told, is never marked. */
   markUncertain(id: string, agentKind: string | null): Promise<QueuedInput | null>;
-  /** sending or uncertain back to `queued`, keeping its place (or ahead of every waiting message with `front`). */
-  requeue(id: string, opts?: { front?: boolean }): Promise<QueuedInput | null>;
+  /** sending or uncertain back to `queued`, keeping its place (or ahead of every waiting message with `front`). `keepEcho`: the
+   *  bubble it already has on the run it steered stays its echo (a steer the turn did not take). */
+  requeue(id: string, opts?: { front?: boolean; keepEcho?: boolean }): Promise<QueuedInput | null>;
   /** The "May not have been delivered" row's Send again: uncertain to `queued`, in its place. Null for any other state. */
   sendAgain(id: string): Promise<QueuedInput | null>;
   /** The row's Dismiss: an `uncertain` message is removed. False for any other state. */
   dismiss(id: string): Promise<boolean>;
+  /** A Stop ended run `runId` before the agent could read the message its launch delivered: back to `queued`. Null unless it was delivered by that run. */
+  revokeDelivery(id: string, runId: string): Promise<QueuedInput | null>;
   /** Take back a `queued` message (the user removed it from the queue). False for any other state. */
   removeQueued(id: string): Promise<boolean>;
   /** Put what is waiting in the backlog tray (Stop, archive, a failed start). Returns the ids moved. */
   moveToTray(opts: MoveToTrayOptions): Promise<string[]>;
+  /** Put the `queued` messages from `sources` (default: every source) in the tray and return them, in queue order. Nothing else moves. */
+  moveWaitingToTray(sources?: readonly QueuedInputSource[]): Promise<QueuedInput[]>;
+  /** A window that held messages closed: the task's `swap-hold` messages become ordinary `turn` messages. Returns the ids released. */
+  releaseHold(): Promise<string[]>;
   /** Delete the task's rows (a delete): all of them, or those in `states`. Returns the count. */
   clearQueue(opts?: { states?: QueuedInputState[] }): Promise<number>;
   /** The task's messages, delivered ones left out, in queue order. */
@@ -190,8 +197,8 @@ function queueOps(taskId: string): QueueOps {
   return {
     async enqueue(input) {
       if (input.taskId !== taskId) throw new Error("queuedInputs.enqueue: the message belongs to another task's queue");
-      if (input.at === "front" && input.source !== "swap-hold") {
-        throw new Error(`queuedInputs.enqueue: only a swap hold goes ahead of the queue, not ${input.source}`);
+      if (input.at === "front" && input.source !== "swap-hold" && input.source !== "steer") {
+        throw new Error(`queuedInputs.enqueue: only a swap hold or a steer handed back goes ahead of the queue, not ${input.source}`);
       }
       return queuedInputs.enqueue(input);
     },
@@ -239,6 +246,11 @@ function queueOps(taskId: string): QueueOps {
       return queuedInputs.remove(id);
     },
 
+    async revokeDelivery(id, runId) {
+      if (!(await ownRow(taskId, id))) return null;
+      return queuedInputs.revokeDelivery(id, runId);
+    },
+
     async removeQueued(id) {
       const row = await ownRow(taskId, id);
       if (!row || row.state !== "queued") return false;
@@ -250,6 +262,17 @@ function queueOps(taskId: string): QueueOps {
       const ids = (await queuedInputs.list(taskId)).filter((r) => r.state === "queued" || r.state === "uncertain").map((r) => r.id);
       if (ids.length === 0) return [];
       return (await queuedInputs.moveToBacklog(taskId, ids)).moved;
+    },
+
+    async moveWaitingToTray(sources) {
+      const rows = (await queuedInputs.list(taskId)).filter((r) => r.state === "queued" && (!sources || sources.includes(r.source)));
+      if (rows.length === 0) return [];
+      const moved = new Set((await queuedInputs.moveToBacklog(taskId, rows.map((r) => r.id))).moved);
+      return rows.filter((r) => moved.has(r.id));
+    },
+
+    releaseHold() {
+      return queuedInputs.releaseHold(taskId);
     },
 
     clearQueue(opts) {
@@ -303,7 +326,7 @@ export function markUncertain(id: string, agentKind: string | null): Promise<Que
 }
 
 /** Back to `queued` (the run that held it ended, or the launch failed before it was read). */
-export function requeue(id: string, opts?: { front?: boolean }): Promise<QueuedInput | null> {
+export function requeue(id: string, opts?: { front?: boolean; keepEcho?: boolean }): Promise<QueuedInput | null> {
   return byMessage<QueuedInput | null>(id, null, (q) => q.requeue(id, opts));
 }
 
@@ -317,6 +340,11 @@ export function dismiss(id: string): Promise<boolean> {
   return byMessage<boolean>(id, false, (q) => q.dismiss(id));
 }
 
+/** The agent of run `runId` was stopped before it could read its launch message (a Stop that landed in the spawn window): the message waits again. */
+export function revokeDelivery(id: string, runId: string): Promise<QueuedInput | null> {
+  return byMessage<QueuedInput | null>(id, null, (q) => q.revokeDelivery(id, runId));
+}
+
 /** Remove a message that is still waiting. */
 export function removeQueued(id: string): Promise<boolean> {
   return byMessage<boolean>(id, false, (q) => q.removeQueued(id));
@@ -327,9 +355,24 @@ export function moveToTray(taskId: string, opts: MoveToTrayOptions): Promise<str
   return withTaskQueue(taskId, (q) => q.moveToTray(opts));
 }
 
+/** The `queued` messages of `taskId` from `sources` go to its tray (a Stop that discards the queue, an archive, a failed start). Returns the messages moved, in queue order. */
+export function moveWaitingToTray(taskId: string, sources?: readonly QueuedInputSource[]): Promise<QueuedInput[]> {
+  return withTaskQueue(taskId, (q) => q.moveWaitingToTray(sources));
+}
+
+/** The window that held messages for `taskId` closed with a live successor: they are ordinary queued messages now. Returns the ids released. */
+export function releaseHold(taskId: string): Promise<string[]> {
+  return withTaskQueue(taskId, (q) => q.releaseHold());
+}
+
 /** A delete: remove the task's rows. */
 export function clearQueue(taskId: string, opts?: { states?: QueuedInputState[] }): Promise<number> {
   return withTaskQueue(taskId, (q) => q.clearQueue(opts));
+}
+
+/** The messages waiting for the task's next turn: `queued`, from a turn or a steer handed back, in queue order. A swap hold waits for its window to close, a launch message for its run. */
+export async function waitingTurns(taskId: string): Promise<QueuedInput[]> {
+  return (await queuedInputs.list(taskId)).filter((r) => r.state === "queued" && (r.source === "turn" || r.source === "steer"));
 }
 
 /** The task's messages in queue order (delivered ones left out). */

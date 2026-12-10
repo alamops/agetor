@@ -58,7 +58,7 @@ import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, detachPhoneTerminal, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, answerTrustCard, backgroundTasksOf, stopBackgroundTask, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -437,7 +437,7 @@ async function withRunningSubagents(t: Task): Promise<Task & { runningSubagents:
   // `stalledSince` rides the same decoration: transient in-memory server
   // state (the turn-stall watchdog's mark) that the DB-derived Task can't
   // carry — see stall-registry.ts.
-  return { ...t, runningSubagents, stalledSince: stalledSince(t.id) };
+  return { ...t, runningSubagents, stalledSince: stalledSince(t.id), queuedInputs: await queuedInputViews(t.id) };
 }
 
 /** `GET /tasks`'s `archived` and `keep` params (`TaskListArchived`). An
@@ -921,6 +921,13 @@ async function backlogGuard(req: { params: { id: string } } & Request): Promise<
     );
   }
   return null;
+}
+
+/** The answer of a queue route: the queue after the change, or the refusal's status and text. */
+function queueRouteResponse(req: Request, result: QueueRouteResult): Response {
+  return result.ok
+    ? json({ queuedInputs: result.queuedInputs }, { headers: corsHeaders(req) })
+    : json({ error: result.error }, { status: result.status, headers: corsHeaders(req) });
 }
 
 /** Shared precondition for the cursor-plan-mutation routes (PATCH edit,
@@ -9135,6 +9142,32 @@ export function startApiServer(
             ? json(updated, { headers: corsHeaders(req) })
             : json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
         }),
+      },
+
+      // The task's message queue (`queued_inputs`, docs/plans/agent-host-claude-sdk.md T61): what the user typed that no turn
+      // has read yet. App and CLI only; not reachable from a phone (the plan opens no remote route for it).
+      // GET lists it; PUT reorders the waiting messages (`{ order: ids }`); DELETE takes a waiting message back, or dismisses one
+      // that may not have been delivered; POST send-again puts such a message back in the queue. Each answer is the queue after the change.
+      "/tasks/:id/queue": {
+        GET: authed(async (req) => {
+          if (!(await tasks.get(req.params.id))) return json({ error: "not found" }, { status: 404, headers: corsHeaders(req) });
+          return json({ queuedInputs: await queuedInputViews(req.params.id) }, { headers: corsHeaders(req) });
+        }),
+        PUT: authed(async (req) => {
+          const body = (await req.json().catch(() => null)) as { order?: unknown } | null;
+          if (!body || !Array.isArray(body.order) || !body.order.every((x) => typeof x === "string")) {
+            return json({ error: "order (array of message ids) required" }, { status: 400, headers: corsHeaders(req) });
+          }
+          return queueRouteResponse(req, await reorderQueuedInputs(req.params.id, body.order as string[]));
+        }),
+      },
+
+      "/tasks/:id/queue/:messageId": {
+        DELETE: authed(async (req) => queueRouteResponse(req, await removeQueuedInput(req.params.id, req.params.messageId))),
+      },
+
+      "/tasks/:id/queue/:messageId/send-again": {
+        POST: authed(async (req) => queueRouteResponse(req, await sendQueuedInputAgain(req.params.id, req.params.messageId))),
       },
 
       // Detach a task from its bound agent profile (docs/plans/

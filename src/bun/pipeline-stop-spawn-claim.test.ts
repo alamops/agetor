@@ -336,7 +336,11 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop on the step alone during a queued follo
   expect(tasks.get(s.stepTaskId)!.column).toBe("ready");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("on an ordinary task a Stop during a queued follow-up's drain claim cancels the drained turn and drops the queue: nothing in the backlog, nothing drained", async () => {
+// T61 (docs/plans/agent-host-claude-sdk.md section 8, item 4: "Archive and failed starts keep queued messages in the tray. Today
+// they are dropped"; 7.2: a Stop puts the queue in the tray): the queue of a Stop that lands in the drain claim is no longer
+// dropped silently. The drained message (its agent was stopped before it read it) and the one behind it are in the tray, in
+// send order, under one status line, and nothing is drained.
+test.skipIf(AGETOR_WINDOWS_SKIP)("on an ordinary task a Stop during a queued follow-up's drain claim cancels the drained turn and keeps the queue in the backlog: nothing drained", async () => {
   const { sendInput, cancelLiveRunOfTask } = await import("./orchestrator.ts");
   const { tasks, runs } = await import("./db.ts");
 
@@ -364,9 +368,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("on an ordinary task a Stop during a queued fol
   expect(runs.listForTask(t.taskId).map((r) => r.id).sort()).toEqual([t.firstRunId, minted.id].sort());
   const statusLines = runs.events(minted.id).filter((e) => e.stream === "status").map((e) => e.data);
   expect(statusLines).toContain("cancelled by user before the agent launched");
-  expect(statusLines.some((l) => l.includes("queued message"))).toBe(false);
+  expect(statusLines.some((l) => l.startsWith("2 queued messages not sent — the run was stopped before it started; saved to your backlog"))).toBe(true);
   const task = tasks.get(t.taskId)!;
-  expect(task.backlog).toEqual([]);
+  expect(task.backlog.map((b) => b.text)).toEqual(["drained on a plain task", "still queued on a plain task"]);
   expect(task.column).toBe("ready");
   expect(task.runId).toBe(minted.id);
   await deleteAfter(t.taskId);
@@ -440,11 +444,13 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a turn minted under a claim-adopted Stop whose
   expect(events.some((e) => e.stream === "stderr" && e.data.startsWith("failed to start agent:"))).toBe(true);
   expect(events.some((e) => e.stream === "status" && e.data === "cancelled by user before the agent launched")).toBe(false);
   expect(runs.get(minted.id)!.status).toBe("failed");
-  expect(runs.listForTask(t.taskId).length).toBe(2); // the rest of the queue was dropped, not drained
+  expect(runs.listForTask(t.taskId).length).toBe(2); // the rest of the queue was kept in the tray, not drained
   const task = tasks.get(t.taskId)!;
   expect(task.column).toBe("ready");
   expect(task.runId).toBeNull();
-  expect(task.backlog).toEqual([]);
+  // T61: a failed start keeps what it could not send (the message it was minted for, and the one behind it) in the tray, in
+  // send order, instead of dropping them (plan section 8, item 4).
+  expect(task.backlog.map((b) => b.text)).toEqual(["spawn of this one fails", "queued behind it"]);
 
   // Nothing of that Stop is left for the next turn.
   tasks.update(t.taskId, { effort });

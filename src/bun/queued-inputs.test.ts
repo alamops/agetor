@@ -57,15 +57,17 @@ describe("order", () => {
     expect(await qm.claimForRun(taskId, "run-4")).toBeNull();
   });
 
-  test("a swap hold may go to the front (the hidden remainder); a turn, a steer, a launch or a behind-queue message may not", async () => {
+  test("a swap hold or a steer handed back may go to the front; a turn, a launch or a behind-queue message may not", async () => {
     const { id: taskId } = mkTask();
     await put(taskId, "typed", { source: "swap-hold" });
     await put(taskId, "remainder", { source: "swap-hold", at: "front", hidden: true });
     expect(await texts(taskId)).toEqual(["remainder", "typed"]);
-    for (const source of ["turn", "steer", "launch", "behind-queue"] as const) {
+    for (const source of ["turn", "launch", "behind-queue"] as const) {
       await expect(put(taskId, "x", { source, at: "front" })).rejects.toThrow(/swap hold/);
     }
     expect(await texts(taskId)).toEqual(["remainder", "typed"]);
+    await put(taskId, "handed back", { source: "steer", at: "front" });
+    expect(await texts(taskId)).toEqual(["handed back", "remainder", "typed"]);
   });
 
   test("a behind-queue message goes after every message the turn had queued, even one saved later", async () => {
@@ -173,6 +175,9 @@ describe("one owner per state change", () => {
     const wrong = await qm.startRunForMessage(other.id, { taskId: t2.id, taskPatch: { column: "running" }, run: makeRun(t2.id) });
     expect(wrong).toEqual({ started: false, reason: "wrong-task" });
     expect((await dbm.queuedInputs.get(other.id))!.state).toBe("queued");
+    // Self-cleaning: `bun test` shares one database across files, and a run left `running` is one more orphan for the next
+    // file's `reconcileOrphans`.
+    runs.update(run.id, { status: "succeeded", endedAt: Date.now(), exitCode: 0 });
   });
 
   test("markDelivered records the run that confirmed it, and a second call changes nothing", async () => {
@@ -475,5 +480,87 @@ describe("the tray (Stop, archive, a failed start)", () => {
     expect(await qm.clearQueue(task.id)).toBe(2);
     expect(await texts(task.id)).toEqual([]);
     expect(tray(task.id)).toEqual([]);
+  });
+});
+
+describe("T61: the queue as the one place a message waits", () => {
+  const tray = (taskId: string) => tasks.get(taskId)!.backlog.map((b) => b.text);
+
+  test("a steer the turn did not take goes back with keepEcho: its echo run stays; a plain requeue clears it", async () => {
+    const taskId = mkTask().id;
+    const steer = await put(taskId, "steer me", { source: "steer" });
+    await qm.claimForRun(taskId, "run-echo");
+    const kept = (await qm.requeue(steer.id, { keepEcho: true, front: true }))!;
+    expect(kept).toMatchObject({ state: "queued", echoedRunId: "run-echo", deliveredRunId: null });
+    const again = (await qm.claimForRun(taskId, "run-2"))!;
+    expect(again.id).toBe(steer.id);
+    const plain = (await qm.requeue(steer.id))!;
+    expect(plain).toMatchObject({ state: "queued", echoedRunId: null });
+  });
+
+  test("releaseHold turns a task's held messages into ordinary turn messages, in their places, and touches no other source or task", async () => {
+    const taskId = mkTask().id;
+    const other = mkTask().id;
+    await put(taskId, "typed one", { source: "swap-hold" });
+    await put(taskId, "plain turn");
+    await put(taskId, "typed two", { source: "swap-hold" });
+    await put(other, "other held", { source: "swap-hold" });
+    expect((await qm.waitingTurns(taskId)).map((r) => r.raw)).toEqual(["plain turn"]);
+    expect(await qm.releaseHold(taskId)).toHaveLength(2);
+    expect((await qm.waitingTurns(taskId)).map((r) => [r.raw, r.source])).toEqual([
+      ["typed one", "turn"],
+      ["plain turn", "turn"],
+      ["typed two", "turn"],
+    ]);
+    expect((await qm.waitingTurns(other)).map((r) => r.raw)).toEqual([]);
+    expect(await qm.releaseHold(taskId)).toEqual([]);
+  });
+
+  test("waitingTurns lists only queued turn and steer rows; moveWaitingToTray trays the chosen sources and leaves the rest", async () => {
+    const taskId = mkTask().id;
+    await put(taskId, "held", { source: "swap-hold" });
+    await put(taskId, "turn a");
+    await put(taskId, "steer b", { source: "steer" });
+    const sendingRow = await put(taskId, "in flight");
+    // A `sending` row is not waiting.
+    await dbm.queuedInputs.markSending(sendingRow.id, "r-flight");
+    expect((await qm.waitingTurns(taskId)).map((r) => r.raw)).toEqual(["turn a", "steer b"]);
+    const moved = await qm.moveWaitingToTray(taskId, ["turn", "steer"]);
+    expect(moved.map((r) => r.raw)).toEqual(["turn a", "steer b"]);
+    expect(tray(taskId).sort()).toEqual(["steer b", "turn a"]);
+    expect(await texts(taskId)).toEqual(["held", "in flight"]);
+    expect((await qm.moveWaitingToTray(taskId, ["swap-hold"])).map((r) => r.raw)).toEqual(["held"]);
+  });
+
+  test("a steer handed back may go ahead of what waits; a launch message may not", async () => {
+    const taskId = mkTask().id;
+    await put(taskId, "waiting");
+    await put(taskId, "handed back", { source: "steer", at: "front" });
+    expect(await texts(taskId)).toEqual(["handed back", "waiting"]);
+    await expect(put(taskId, "x", { source: "launch", at: "front" })).rejects.toThrow();
+  });
+
+  test("the tray keeps two identical sends of one batch, and skips only a text the tray held before it", async () => {
+    const taskId = mkTask().id;
+    dbm.backlog.add(taskId, { text: "already there" });
+    await put(taskId, "twice");
+    await put(taskId, "twice");
+    await put(taskId, "already there");
+    await qm.moveToTray(taskId, { hostMayRead: true });
+    expect(tray(taskId).filter((t) => t === "twice")).toHaveLength(2);
+    expect(tray(taskId).filter((t) => t === "already there")).toHaveLength(1);
+    expect(await texts(taskId)).toEqual([]);
+  });
+
+  test("revokeDelivery puts a message its launch delivered back in the queue, only for the run that delivered it", async () => {
+    const taskId = mkTask().id;
+    const m = await put(taskId, "never read");
+    await qm.claimForRun(taskId, "run-stopped");
+    await qm.markDelivered(m.id, "run-stopped");
+    expect(await qm.revokeDelivery(m.id, "another-run")).toBeNull();
+    expect((await dbm.queuedInputs.get(m.id))!.state).toBe("delivered");
+    expect(await qm.revokeDelivery(m.id, "run-stopped")).toMatchObject({ state: "queued", echoedRunId: null, deliveredRunId: null });
+    expect(await qm.revokeDelivery(m.id, "run-stopped")).toBeNull(); // no longer delivered
+    expect(await texts(taskId)).toEqual(["never read"]);
   });
 });

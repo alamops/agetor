@@ -1106,7 +1106,7 @@ function installedRequeueHandler(): (a: { taskId: string; runId: string; texts: 
   return h;
 }
 /** Wrap the installed handler; `after` sees the task right after the orchestrator handled the call. Returns the restore. */
-function watchRequeue(after: (a: { taskId: string; runId: string; texts: string[]; uncertain: string[] }) => void): () => void {
+function watchRequeue(after: (a: { taskId: string; runId: string; texts: string[]; uncertain: string[] }) => void | Promise<void>): () => void {
   const prev = installedRequeueHandler();
   driverMod.setOpencodeSteerRequeueHandler((a) => {
     prev(a);
@@ -1150,7 +1150,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop's undelivered messages: proven ones bec
     await orch.pendingTeardown(archived.task.id);
     await requeue({ taskId: archived.task.id, runId: archived.runId, texts: ["ARCH-P"], uncertain: ["ARCH-U"] });
     expect(runsOf(archived.task.id)).toHaveLength(1);
-    expect(orch.__opencodeServerForTest.queuedFollowUps(archived.task.id)).toBe(0);
+    expect(await orch.__opencodeServerForTest.queuedFollowUps(archived.task.id)).toBe(0);
     expect(backlogTexts(archived.task.id)).toEqual(["ARCH-P", "ARCH-U"]);
     expect(statusOf(archived.runId)).toContain("2 undelivered messages not sent — the task was archived; saved to your backlog, resend from the tray");
 
@@ -1196,7 +1196,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a Stop's undelivered messages: proven ones bec
     try {
       await requeue({ taskId: doomed.task.id, runId: doomed.runId, texts: ["DEL-P"], uncertain: ["DEL-U"] });
       expect(runsOf(doomed.task.id)).toHaveLength(1);
-      expect(orch.__opencodeServerForTest.queuedFollowUps(doomed.task.id)).toBe(0);
+      expect(await orch.__opencodeServerForTest.queuedFollowUps(doomed.task.id)).toBe(0);
       expect(backlogTexts(doomed.task.id)).toEqual([]);
     } finally {
       releaseDelete();
@@ -1222,7 +1222,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("archive with Stop of a turn holding a steer Op
     await waitFor(() => doneHandled(runId), 20_000, "the done handler");
     expect(db.runs.get(runId)!.status).toBe("cancelled");
     expect(runsOf(task.id)).toHaveLength(1);
-    expect(orch.__opencodeServerForTest.queuedFollowUps(task.id)).toBe(0);
+    expect(await orch.__opencodeServerForTest.queuedFollowUps(task.id)).toBe(0);
     expect(db.tasks.get(task.id)!.archivedAt).not.toBeNull();
     expect(await serverClient("opencode-k3c").listInbox(sessionOf(task.id)!)).toEqual([]);
   } finally {
@@ -1233,9 +1233,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("archive with Stop of a turn holding a steer Op
 test.skipIf(AGETOR_WINDOWS_SKIP)("delete of a turn holding a steer OpenCode never delivered: the steer is dropped with the task, never queued or run", async () => {
   addHarness("opencode-k3d");
   const seen: { texts: string[]; queued: number; runs: number }[] = [];
-  const restore = watchRequeue((a) =>
-    seen.push({ texts: [...a.texts, ...a.uncertain], queued: orch.__opencodeServerForTest.queuedFollowUps(a.taskId), runs: db.runs.listForTask(a.taskId).length }),
-  );
+  const restore = watchRequeue(async (a) => {
+    seen.push({ texts: [...a.texts, ...a.uncertain], queued: await orch.__opencodeServerForTest.queuedFollowUps(a.taskId), runs: db.runs.listForTask(a.taskId).length });
+  });
   try {
     const task = await newTask({ prompt: `first ${fakeMarkers.slow}`, agent: "opencode-k3d" });
     const runId = await start(task);
@@ -1274,7 +1274,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a harness switch (to another OpenCode harness,
       await waitFor(() => backlogTexts(task.id).includes(text), 20_000, `the steer in the tray (${target})`);
       await waitFor(() => doneHandled(runId), 20_000, "the done handler");
       expect(runsOf(task.id)).toHaveLength(1);
-      expect(orch.__opencodeServerForTest.queuedFollowUps(task.id)).toBe(0);
+      expect(await orch.__opencodeServerForTest.queuedFollowUps(task.id)).toBe(0);
       expect(statusOf(runId)).toContain("undelivered message not sent — the task switched harness; saved to your backlog, resend from the tray");
     }
   } finally {

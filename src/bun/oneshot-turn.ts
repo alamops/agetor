@@ -19,69 +19,13 @@
 import { SESSION_DIED_STATUS_PREFIX, type AgentKind } from "../shared/types.ts";
 import type { ChunkHandler, SpawnedAgent } from "./agent-types.ts";
 import { runs } from "./db-async.ts";
-import { HostLaunchRefusedError } from "./host/launcher.ts";
+import { launchWhenFree, LaunchCancelledError, LAUNCH_FREE_SLOW_STEP_MS, LAUNCH_FREE_STEP_MS, LAUNCH_FREE_WAIT_MS } from "./launch-wait.ts";
 import { endHostLeftovers } from "./host/registry.ts";
 import { cleanupHostFilesWhenDead } from "./claude-sdk-driver.ts";
 import { findHostsOfRun, OneshotHostLostError } from "./oneshot-host.ts";
 import { markDelivered, markUncertain } from "./queued-inputs.ts";
 
-/** How long a refused launch is tried again every `LAUNCH_FREE_STEP_MS`; after it the pauses are `LAUNCH_FREE_SLOW_STEP_MS`. */
-export const LAUNCH_FREE_WAIT_MS = 15_000;
-/** The fixed pause between two tries, for the first `LAUNCH_FREE_WAIT_MS`. */
-export const LAUNCH_FREE_STEP_MS = 250;
-/** The pause between two tries once the previous host has been in the way longer than `LAUNCH_FREE_WAIT_MS`. */
-export const LAUNCH_FREE_SLOW_STEP_MS = 2_000;
-
-/** A launch that was waiting for a refused host slot was taken away (Stop, delete, archive, a harness switch) before it started. */
-export class LaunchCancelledError extends Error {
-  constructor() {
-    super("stopped before the agent launched");
-    this.name = "LaunchCancelledError";
-  }
-}
-
-/**
- * Run `start` (one launch of a host) and try it again while the launcher refuses it because a host of the task is still
- * alive, not yet verified dead, or a launch of the task is in progress. Waiting for a host is never a failure (§7.8,
- * §3.2: an unverified host is not a dead one): the wait has no end of its own, only a pause that grows from
- * `LAUNCH_FREE_STEP_MS` to `LAUNCH_FREE_SLOW_STEP_MS` after `LAUNCH_FREE_WAIT_MS`. `cancelled` is asked between two tries
- * and ends the wait with `LaunchCancelledError` (the caller's Stop). A test may pass `maxMs`: after it the last refusal
- * goes up. Any other failure goes up at once.
- */
-export async function launchWhenFree<T>(
-  start: () => Promise<T>,
-  o: {
-    maxMs?: number;
-    stepMs?: number;
-    slowStepMs?: number;
-    sleep?: (ms: number) => Promise<void>;
-    now?: () => number;
-    cancelled?: () => boolean | Promise<boolean>;
-    /** Called once, when the first try is refused: the run shows that it is waiting, not stuck. */
-    onWaiting?: () => void;
-  } = {},
-): Promise<T> {
-  const stepMs = o.stepMs ?? LAUNCH_FREE_STEP_MS;
-  const slowStepMs = o.slowStepMs ?? LAUNCH_FREE_SLOW_STEP_MS;
-  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const now = o.now ?? Date.now;
-  const began = now();
-  const deadline = o.maxMs === undefined ? null : began + o.maxMs;
-  let waiting = false;
-  for (;;) {
-    try {
-      return await start();
-    } catch (err) {
-      if (!(err instanceof HostLaunchRefusedError) || (deadline !== null && now() >= deadline)) throw err;
-    }
-    if (!waiting) {
-      waiting = true;
-      o.onWaiting?.();
-    }
-    if (o.cancelled && (await o.cancelled())) throw new LaunchCancelledError();
-    await sleep(now() - began >= LAUNCH_FREE_WAIT_MS ? slowStepMs : stepMs);
-  }
-}
+export { launchWhenFree, LaunchCancelledError, LAUNCH_FREE_SLOW_STEP_MS, LAUNCH_FREE_STEP_MS, LAUNCH_FREE_WAIT_MS };
 
 /** What a driver over a host hands back (`OneshotHostAgent`, `OpencodeRunAgent`, or a supervised one). */
 export interface OneshotHandle {
@@ -275,6 +219,11 @@ export function scheduleSettledHostCleanup(dataDir: string, runId: string, findH
       await cleanupHostFilesWhenDead(id, { withTask: false, allRunsSettled: true, waitMs: 30_000 });
     }
   })().catch((err: unknown) => console.warn(`[agetor] removing the host files of run ${runId} failed:`, err));
+}
+
+/** Mark the launch message delivered and wait for it (a fake driver, which reads its message at once, before anything can fail after it). */
+export async function markLaunchDelivered(messageId: string, runId: string): Promise<void> {
+  await markDelivered(messageId, runId).catch((err: unknown) => console.warn(`[agetor] marking message ${messageId} delivered failed:`, err));
 }
 
 /** Report the launch of a run's message: the agent was started with it, so it is delivered (idempotent, replay included). */

@@ -215,7 +215,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("archive with Stop ends the host of a running t
   await waitFor(() => hostIsDead(hostId), 20_000, "the host to be gone");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("a same-kind harness switch ends the host of a running turn and clears the queue", async () => {
+// T61 (docs/plans/agent-host-claude-sdk.md 7.2, "Switch harness: ... queue kept"): the waiting message is a `queued_inputs` row
+// and a switch keeps it; it becomes the next turn of the new harness, through a host of its own.
+test.skipIf(AGETOR_WINDOWS_SKIP)("a same-kind harness switch ends the host of a running turn and keeps the queue for the new harness", async () => {
   const { harnesses, tasks } = await import("./db.ts");
   const { reconcileTaskSession, sendInput } = await import("./orchestrator.ts");
   harnesses.insert({ id: "oneshot-host-codex-alt", kind: "codex", label: "Codex (alt)" });
@@ -229,8 +231,12 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a same-kind harness switch ends the host of a 
   await waitFor(() => hostIsDead(hostId), 20_000, "the host to be gone");
   await settledRun(runId);
   const { runs } = await import("./db.ts");
-  expect(await runs.listForTask(taskId)).toHaveLength(1);
-  expect(promptsSeen().some((p) => p.includes("queued for the old harness"))).toBe(false);
+  await waitFor(async () => (await runs.listForTask(taskId)).length === 2, 30_000, "the queued message's turn on the new harness");
+  const next = (await runs.listForTask(taskId)).find((r) => r.id !== runId)!;
+  expect(next.agent).toBe("oneshot-host-codex-alt");
+  expect((await settledRun(next.id)).status).toBe("succeeded");
+  expect(promptsSeen().filter((p) => p.includes("queued for the old harness"))).toHaveLength(1);
+  expect((await messagesOf(taskId)).filter((m) => m.raw === "queued for the old harness").map((m) => [m.state, m.deliveredRunId])).toEqual([["delivered", next.id]]);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a follow-up sent while a turn runs waits for the turn, is saved first, and goes out as the next run", async () => {

@@ -526,7 +526,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("Stop reaches a step whose account limit is sti
   expect(await cancelPipelineRun(s.parentId)).toMatchObject({ status: 409 });
 
   const leaveSettlement = __testing.holdSendsForTest(s.stepTaskId, "swap-window");
-  onTestFinished(() => { leaveSettlement(); });
+  onTestFinished(async () => { await leaveSettlement(); });
   const stopped = await cancelPipelineRun(s.parentId);
   expect("error" in stopped ? stopped.error : null).toBeNull();
   expect(tasks.get(s.parentId)!.pipelineRun!.stopRequestedAt).toBeGreaterThan(0);
@@ -1220,14 +1220,14 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a helper's blocked card seen before its accoun
   const { tasks } = await import("./db.ts");
   const s = await startStepWithUnseenBlockedHelper();
   const leaveSettlement = __testing.holdSendsForTest(s.helperTaskId, "swap-window");
-  onTestFinished(() => { leaveSettlement(); });
+  onTestFinished(async () => { await leaveSettlement(); });
   __forTest.setListenerEnabled(true);
 
   await __forTest.handleColumnChange(s.helperTaskId, "blocked", "harness-exhausted");
   expect((await rounds(s.parentId, s.stepTaskId))[0]!.helpers[0]!.status).toBe("running");
 
   await armAccountRetry(s.helperTaskId);
-  leaveSettlement();
+  await leaveSettlement();
   // Past the first recheck, which finds the armed retry.
   await new Promise((r) => setTimeout(r, 1_200));
   expect((await rounds(s.parentId, s.stepTaskId))[0]!.helpers[0]!.status).toBe("running");

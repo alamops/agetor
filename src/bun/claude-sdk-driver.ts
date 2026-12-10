@@ -44,7 +44,8 @@ import {
 import { CLAUDE_API_ERROR_STATUS_PREFIX } from "./claude-transcript.ts";
 import { assertClaudeTrustGrant, withdrawClaudeTrustForTask, type ClaudeTrustGrant } from "./claude-trust.ts";
 import { HostClient, HostGoneError } from "./host/client.ts";
-import { HostLaunchRefusedError, launchHost, type LaunchHostOptions } from "./host/launcher.ts";
+import { launchHost, type LaunchHostOptions } from "./host/launcher.ts";
+import { launchWhenFree } from "./launch-wait.ts";
 import type { ClaudeAnswer, ClaudeControlEvent, ClaudeTaskSummary, HostRecord } from "./host/protocol.ts";
 import { cleanupHostFiles, endHostLeftovers, findHostsOfTask, hostLiveness, readAgentProcId, stopHost, type HostLiveness } from "./host/registry.ts";
 import {
@@ -157,6 +158,8 @@ export interface SdkSpawnArgs {
   claudeVersion?: string | null;
   onChunk: ChunkHandler;
   onSessionId?: (sessionId: string) => void;
+  /** Asked between two tries of a launch the registry refuses: true ends the wait (Stop, delete, archive). */
+  launchCancelled?: () => boolean | Promise<boolean>;
 }
 
 let sendTimeoutMs = 15_000;
@@ -1248,30 +1251,31 @@ function hostErrLine(r: HostRecord): string | null {
 /** What the host said of a command claude was given: it took it, refused it (with the reason), or said nothing in time. */
 export type CommandResult = { state: "applied" } | { state: "refused"; reason: string } | { state: "unconfirmed" };
 
-/** How many times a start waits again for a host that is not yet verified dead (each wait is the launcher's own bound). */
-const UNVERIFIED_HOST_ATTEMPTS = 3;
-/** A fixed step between those waits, so a registry that is still deciding is not asked again at once. No clock ends work. */
-const UNVERIFIED_HOST_STEP_MS = 250;
-
 /**
- * A start never fails because another host is between its `.launch` and its `.json` (a start of a sibling task in the
- * same instant) or is not yet verified dead: it waits for the registry to decide (T33 F-C). A live host of the task and
- * a launch in progress for it are real refusals and go up.
+ * A start never fails because another host of the task is between its `.launch` and its `.json`, is alive, or is not yet
+ * verified dead: it waits for the registry to decide, with no end of its own (§7.8: waiting for a host is never a failure;
+ * §3.2: an unverified host is not a dead one), and tells the run it is waiting. Only the user ends the wait (Stop, delete,
+ * archive: `launchCancelled`, which raises `LaunchCancelledError`).
  */
-async function launchHostWhenFree(a: SdkSpawnArgs, launch: typeof launchHost = launchHost): ReturnType<typeof launchHost> {
-  for (let attempt = 1; ; attempt += 1) {
-    try {
-      return await launch(launchOptions(a));
-    } catch (e) {
-      if (!(e instanceof HostLaunchRefusedError) || e.reason !== "host-unverified" || attempt >= UNVERIFIED_HOST_ATTEMPTS) throw e;
-    }
-    await new Promise((res) => setTimeout(res, UNVERIFIED_HOST_STEP_MS * attempt));
-  }
+async function launchHostWhenFree(
+  a: SdkSpawnArgs,
+  launch: typeof launchHost = launchHost,
+  wait: Parameters<typeof launchWhenFree>[1] = {},
+): ReturnType<typeof launchHost> {
+  return launchWhenFree(() => launch(launchOptions(a)), {
+    ...(a.launchCancelled ? { cancelled: a.launchCancelled } : {}),
+    onWaiting: () => a.onChunk("status", "the agent host of the previous turn has not left yet — the agent starts when it has"),
+    ...wait,
+  });
 }
 
 /** Test seam: the retry loop of a start with a launcher of the test's own. */
-export function __launchHostWhenFreeForTest(a: SdkSpawnArgs, launch: typeof launchHost): ReturnType<typeof launchHost> {
-  return launchHostWhenFree(a, launch);
+export function __launchHostWhenFreeForTest(
+  a: SdkSpawnArgs,
+  launch: typeof launchHost,
+  wait?: Parameters<typeof launchWhenFree>[1],
+): ReturnType<typeof launchHost> {
+  return launchHostWhenFree(a, launch, wait);
 }
 
 /**

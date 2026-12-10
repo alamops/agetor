@@ -2297,6 +2297,38 @@ export interface TaskDelta {
   decorations: Record<string, TaskDecorations>;
 }
 
+/** The state of a message in a task's queue. `queued`: waits for the task's next turn. `sending`: handed to the agent, not read yet. `uncertain`: may not have been delivered ("May not have been delivered", with Send again and Dismiss). A delivered message leaves the queue. */
+export type QueuedInputViewState = "queued" | "sending" | "uncertain";
+
+/** Where a queued message came from: `turn` typed while a turn ran, `steer` sent into a running turn, `swap-hold` typed while an account switch ran, `launch` the task's first prompt, `behind-queue` waiting behind a queue that was already waiting. */
+export type QueuedInputViewSource = "launch" | "turn" | "swap-hold" | "behind-queue" | "steer";
+
+/** One message of a task's queue, as the UI shows it (`Task.queuedInputs`, `GET /tasks/:id/queue`). */
+export interface QueuedInputView {
+  id: string;
+  state: QueuedInputViewState;
+  source: QueuedInputViewSource;
+  /** What the user typed. */
+  text: string;
+  /** The message is agetor's own continuation, never typed by the user. */
+  hidden: boolean;
+  /** Position in the queue (lower is sent first). */
+  pos: number;
+  /** The run whose transcript already shows the message (a steer or a message typed during a turn), or null. */
+  echoedRunId: string | null;
+  createdAt: number;
+}
+
+/** `PUT /tasks/:id/queue` body: the waiting messages' ids in the order they should be sent. */
+export interface ReorderQueueRequest {
+  order: string[];
+}
+
+/** The answer of the queue routes: the task's queue after the change. */
+export interface QueueResponse {
+  queuedInputs: QueuedInputView[];
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -2773,6 +2805,10 @@ export interface Task {
    *  request by the server (never persisted, never patchable). Absent on payloads
    *  that don't join the subagents table. */
   runningSubagents?: number;
+  /** The task's message queue (`queued_inputs`): what the user typed that no turn has read yet, and what may not have been delivered, in
+   *  the order it will be sent. Derived per request from the database by the single-task routes and `GET /tasks/:id/queue`; absent on
+   *  a list row and on payloads that do not read the queue. */
+  queuedInputs?: QueuedInputView[];
   /**
    * Transient (in-memory on the server, decorated onto API responses — never
    * persisted): `Date.now()` when the turn-stall watchdog flagged this

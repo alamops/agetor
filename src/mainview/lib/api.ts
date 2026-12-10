@@ -109,7 +109,7 @@ import type {
   WorktreeTeardownResult,
 } from "../../shared/types.ts";
 import type { RemoteDevicesResult, RemoteLogResult } from "../../shared/remote-types.ts";
-import { TASK_EVENTS_REPLAY_META_EVENT, taskListPath, type TaskDelta, type TaskListOptions } from "../../shared/types.ts";
+import { TASK_EVENTS_REPLAY_META_EVENT, taskListPath, type QueueResponse, type TaskDelta, type TaskListOptions } from "../../shared/types.ts";
 import { isTaskDelta, taskDeltaPath } from "../../shared/task-delta.ts";
 import { parseReplayMeta } from "../../shared/task-stream-resume.ts";
 import type { DiscoveredModel } from "../../shared/model-options.ts";
@@ -2087,6 +2087,19 @@ export const api = {
       method: "PUT",
       body: JSON.stringify({ order }),
     }),
+
+  // The task's message queue (`queued_inputs`): what was typed that no turn has read yet, and what may not have been
+  // delivered. Every call answers with the queue after the change (`QueueResponse`).
+  getTaskQueue: (taskId: string) => j<QueueResponse>(`/tasks/${taskId}/queue`),
+  /** The waiting messages go in this order (ids); a message that is no longer waiting is a 409. */
+  reorderTaskQueue: (taskId: string, order: string[]) =>
+    j<QueueResponse>(`/tasks/${taskId}/queue`, { method: "PUT", body: JSON.stringify({ order }) }),
+  /** Take a waiting message back, or dismiss one that "may not have been delivered". */
+  removeQueuedMessage: (taskId: string, messageId: string) =>
+    j<QueueResponse>(`/tasks/${taskId}/queue/${messageId}`, { method: "DELETE" }),
+  /** "Send again" on a message that may not have been delivered. */
+  sendQueuedMessageAgain: (taskId: string, messageId: string) =>
+    j<QueueResponse>(`/tasks/${taskId}/queue/${messageId}/send-again`, { method: "POST" }),
 
   // Cursor plans — detected `createPlanToolCall` records on `task.plans`.
   // Every mutation returns the full updated Task so the caller can re-sync.

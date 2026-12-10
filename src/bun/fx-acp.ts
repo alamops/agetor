@@ -21,6 +21,7 @@ import {
   type AcpHostLaunchOptions,
   type AcpHostTransport,
   type AcpLineMeta,
+  type AcpLogOnlyFallback,
   type AcpTransport,
 } from "./acp-host-transport.ts";
 import { FxRowIds, type FxRowKind } from "./fx-events.ts";
@@ -4005,6 +4006,10 @@ export interface FxReattach extends FxHostSeams {
   /** The MCP servers of the frozen pipeline step, with a token minted again. Default: the step's `pipeline` server
    *  on this core's loopback port with `stepTokenFor(step)`. */
   mcpServers?: (pipelineStepTaskId: string) => Promise<AcpMcpServerHttp[]>;
+  /** What a log-only follow builds its driver from when the host's frozen options cannot be read (or the first prompt's
+   *  text is gone from `queued_inputs`): the run's own facts (§3.1 rule 5). Absent, those cases are `bad-driver` /
+   *  `no-first-prompt` and the caller waits. */
+  logOnlyFallback?: AcpLogOnlyFallback<FxFrozenDriver>;
 }
 
 export type FxReattachResult =
@@ -4038,15 +4043,24 @@ export async function reattachFxOnHost(opts: FxReattach): Promise<FxReattachResu
     return { outcome: "no-state", reason: e instanceof Error ? e.message : String(e) }; // not a host id
   }
   if (st.kind !== "ok") return { outcome: "no-state", reason: st.kind === "missing" ? "missing" : st.reason };
-  const frozen = parseFrozenFxDriver(st.state.driver);
-  if (!frozen) return { outcome: "bad-driver" };
+  let frozen = parseFrozenFxDriver(st.state.driver);
+  if (!frozen) {
+    if (!opts.logOnlyFallback) return { outcome: "bad-driver" };
+    frozen = { ...opts.logOnlyFallback, version: FX_ACP_DRIVER_VERSION + 1 }; // a driver this code cannot reproduce: log-only
+  }
   const firstMsg = await readFirstPromptMsg(opts.dataDir, opts.hostId);
   const steerText = opts.steerText ?? defaultSteerText;
   // A continueRecovery turn sends no prompt text, so the text of its first message is not needed (only that it was sent).
   let promptText: string | null;
   if (frozen.continueRecovery) promptText = firstMsg === null ? null : "";
   else promptText = firstMsg === null ? null : await steerText(firstMsg);
-  if (promptText === null) return { outcome: "no-first-prompt" };
+  if (promptText === null) {
+    // No prompt in the log yet (the host is still starting): the caller asks again. A prompt whose text is gone from
+    // `queued_inputs` can never be sent again: the run is followed from its log only.
+    if (firstMsg === null || !opts.logOnlyFallback) return { outcome: "no-first-prompt" };
+    promptText = "";
+    if (frozen.version <= FX_ACP_DRIVER_VERSION) frozen = { ...frozen, version: FX_ACP_DRIVER_VERSION + 1 };
+  }
   const mcpServers = frozen.pipelineStepTaskId !== null ? await (opts.mcpServers ?? defaultMcpServers)(frozen.pipelineStepTaskId) : undefined;
   const made = await createAcpHostTransport({
     dataDir: opts.dataDir,

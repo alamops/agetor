@@ -941,6 +941,12 @@ export interface AcpFrozenDriver {
   [k: string]: unknown;
 }
 
+/** The named fields of a driver's frozen options, without `version` (and without the index signature of `AcpFrozenDriver`):
+ *  what a log-only follow of a run supplies from its own facts when the host's options cannot be read. */
+export type AcpLogOnlyFallback<T extends AcpFrozenDriver> = {
+  [K in keyof T as string extends K ? never : K extends "version" ? never : K]: T[K];
+};
+
 export interface AcpHostLaunchOptions {
   /** The agent's command line and working directory; its whole environment (the host strips Agetor's tokens). */
   argv: string[];

@@ -740,7 +740,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 4: clean-retry follow-ups survive 
     const stack = await stacks.harnessStacks.create({ label: prefix, kind: "claude-code", members: [a, b] });
     await stacks.harnessStacks.setLimitState(b, { reason: "quota", resetAtMs: Date.now() + 3_600_000, message: "usage limit", source: "claude-api-error" });
     const task = makeTask(a, `no tools yet ${FAKE_CLAUDE_LIMIT_CLEAN_PROMPT_MARKER}`);
-    const prev = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prev = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       db.runs.appendEvent(runId, "user", "also update the docs");
     });
@@ -855,11 +855,11 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("finding 4: clean-retry follow-ups survive 
     // A transfer-branch limit (the turn used a tool) with nowhere to go: the retry
     // resumes a copied transcript that never held the unread messages.
     const task = makeTask(a, `work ${FAKE_CLAUDE_LIMIT_PROMPT_MARKER}`);
-    const prev = orch.__setHarnessLimitObservedHookForTest((hooked, runId) => {
+    const prev = orch.__setHarnessLimitObservedHookForTest(async (hooked, runId) => {
       if (hooked !== task.id) return;
       for (let i = 0; i < 2; i++) {
         db.runs.appendEvent(runId, "user", "same text");
-        orch.__noteMidTurnFollowUpForTest(runId, "same text");
+        await orch.__noteMidTurnFollowUpForTest(runId, "same text");
       }
     });
     try {

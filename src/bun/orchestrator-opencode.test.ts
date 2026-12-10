@@ -236,7 +236,9 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("archive (stopRun) clears the queue — no queu
   setTmux("absent");
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("a same-kind agent switch ends the agent host without touching tmux, clears the queue, and keeps the server option", async () => {
+// T61 (docs/plans/agent-host-claude-sdk.md 7.2, "Switch harness: ... queue kept"): a message waiting for the next turn is a
+// `queued_inputs` row, and a switch keeps it. It is no longer dropped: it starts as the next turn of the task's NEW harness.
+test.skipIf(AGETOR_WINDOWS_SKIP)("a same-kind agent switch ends the agent host without touching tmux, keeps the queue for the new harness, and keeps the server option", async () => {
   db.harnesses.insert({ id: "opencode-switch-alt", kind: "opencode", label: "OpenCode (alt)" });
   db.harnesses.setEnabled("opencode-switch-alt", true);
   setTmux("once");
@@ -250,9 +252,10 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a same-kind agent switch ends the agent host w
   await orch.reconcileTaskSession(task.id, before, after);
   await waitFor(() => allSettled(task.id));
   await settle(250);
-  // The in-flight turn finished on its own; the queued line was dropped
-  // instead of spawning against the new harness.
-  expect(db.runs.listForTask(task.id)).toHaveLength(1);
+  // The in-flight turn finished on its own; the queued line is the next turn, on the new harness.
+  await waitFor(() => db.runs.listForTask(task.id).length === 2 && allSettled(task.id));
+  const runsAfter = [...db.runs.listForTask(task.id)].sort((a, b) => a.startedAt - b.startedAt);
+  expect(runsAfter.map((r) => r.agent)).toEqual(["opencode", "opencode-switch-alt"]);
   expect(tmuxCalls().filter((c) => c.includes("send-keys") || c.includes("kill-session"))).toEqual([]);
   // Same-kind switch: the picks (server option included) stay valid.
   expect(db.tasks.get(task.id)?.opencodeServer).toBe("standalone");

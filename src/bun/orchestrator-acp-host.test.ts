@@ -300,7 +300,9 @@ for (const k of KINDS) {
       await waitHostGone(hostId);
     });
 
-    test("a switch to a harness of another kind ends the live turn and its host, and clears the queue", async () => {
+    // T61 (docs/plans/agent-host-claude-sdk.md 7.2, "Switch harness: ... queue kept"): the waiting message is a `queued_inputs`
+    // row and a switch keeps it, so it becomes the next turn of the task's NEW harness; the old agent never reads it.
+    test("a switch to a harness of another kind ends the live turn and its host, and keeps the queue for the new harness", async () => {
       const { tasks, runs } = await import("./db.ts");
       const { reconcileTaskSession, sendInput } = await import("./orchestrator.ts");
       const { taskId, runId, hostId } = await startHeld(k);
@@ -311,9 +313,17 @@ for (const k of KINDS) {
       await reconcileTaskSession(taskId, before, after);
       await waitHostGone(hostId);
       await settledRun(runId);
-      expect(await runs.listForTask(taskId)).toHaveLength(1);
-      // Antigravity takes a message into the running turn at once (a steer); the others hold it for a next turn that never comes.
-      if (k.kind !== "antigravity") expect(promptsSeen().some((p) => p.includes("queued-for-the-old-harness"))).toBe(false);
+      // Antigravity takes a message into the running turn at once (a steer), so nothing is left waiting. The others hold it, and
+      // it is the next turn of the new harness (codex), never a turn of the old agent.
+      if (k.kind !== "antigravity") {
+        expect(promptsSeen().some((p) => p.includes("queued-for-the-old-harness"))).toBe(false);
+        await waitFor(async () => (await runs.listForTask(taskId)).length === 2, 20_000, "the queued message's turn on the new harness");
+        const next = (await runs.listForTask(taskId)).find((r) => r.id !== runId)!;
+        expect(next.agent).toBe("codex");
+        await settledRun(next.id);
+      } else {
+        expect(await runs.listForTask(taskId)).toHaveLength(1);
+      }
       expect((await messagesOf(taskId)).filter((m) => m.state === "queued")).toEqual([]);
     });
 

@@ -104,9 +104,11 @@ export interface OpencodeServerOrchestratorDeps {
   normalizeUserText(s: string): string;
   /** `spawnOpencodeTurnNow`: a new resume turn for `line` (`alreadyEchoed`: its bubble is on another run). */
   spawnFollowUpTurn(task: Task, taskId: string, line: string, alreadyEchoed: boolean): Promise<string | null>;
-  /** taskId -> follow-ups for the next OpenCode turn (`opencodeTurnQueue`). */
-  followUpQueue: Map<string, string[]>;
-  /** `drainOpencodeQueue`: start the next queued follow-up of the task, if any. */
+  /** How many follow-ups wait for the task's next OpenCode turn (`queued_inputs`). */
+  waitingFollowUps(taskId: string): Promise<number>;
+  /** Save a follow-up for the task's next OpenCode turn. `front`: ahead of what already waits (messages a Stop took back out of OpenCode's inbox, in the order they were sent). */
+  queueFollowUp(taskId: string, line: string, o?: { front?: boolean }): Promise<boolean>;
+  /** The queue pump: start the next queued follow-up of the task, if any. */
   drainFollowUpQueue(taskId: string): Promise<void>;
   isPipelineStepTaskId(taskId: string): Promise<boolean>;
   stashQueuedFollowUpsOfStoppedStep(taskId: string, runId: string): Promise<void>;
@@ -208,7 +210,8 @@ async function requeueUndeliveredOpencodeSteersAsync(a: { taskId: string; runId:
       );
     }
     if (proven.length === 0) return;
-    deps.followUpQueue.set(a.taskId, [...proven, ...(deps.followUpQueue.get(a.taskId) ?? [])]);
+    // Each goes in front of the one saved before it, so the first of them ends up first.
+    for (const text of [...proven].reverse()) await deps.queueFollowUp(a.taskId, text, { front: true });
     if (deps.active.has(a.runId) || deps.startingTaskIds.has(a.taskId) || hasHandleOfTask(a.taskId)) return;
     if (await deps.isPipelineStepTaskId(a.taskId) && (await runs.get(a.runId))?.status === "cancelled") {
       await deps.stashQueuedFollowUpsOfStoppedStep(a.taskId, a.runId);
@@ -514,7 +517,7 @@ export async function steerOpencodeServerTurn(
   turn: OpencodeServerTurn,
   line: string,
 ): Promise<string | null> {
-  const queueEmpty = (deps.followUpQueue.get(taskId)?.length ?? 0) === 0;
+  const queueEmpty = (await deps.waitingFollowUps(taskId)) === 0;
   const stopping = deps.active.get(runId)?.cancelled === true;
   // The bubble takes its place in the run's queue now, ahead of anything the
   // steer below makes the turn write.
@@ -534,18 +537,14 @@ export async function steerOpencodeServerTurn(
   if (echoFailure) throw echoFailure.err;
   if (outcome === "accepted") return runId;
   if (attempted) await deps.saveStatusLineQuietly(runId, taskId, OPENCODE_STEER_QUEUED_STATUS);
-  const queue = (): void => {
-    const q = deps.followUpQueue.get(taskId) ?? [];
-    q.push(line);
-    deps.followUpQueue.set(taskId, q);
-  };
+  const queue = (): Promise<boolean> => deps.queueFollowUp(taskId, line);
   const task = await tasks.get(taskId);
   if (!task) return runId;
   // Still live (a Stop may be settling it), or settling with its queue not
   // drained yet: its done handler routes the queue — into the backlog on a
   // stopped pipeline step, else into the next turn.
   if (deps.active.has(runId) || deps.followUpDrainPending(runId)) {
-    queue();
+    await queue();
     return runId;
   }
   // Settled while the steer was in flight (it can wait up to ~20 s for the
@@ -555,7 +554,7 @@ export async function steerOpencodeServerTurn(
   const stoppedNow = stopping || (await runs.get(runId))?.status === "cancelled";
   if (stoppedNow && await deps.isPipelineStepTaskId(taskId)) {
     // Nothing may run on a stopped step's behalf (`drainFollowUpQueues`).
-    queue();
+    await queue();
     await deps.stashQueuedFollowUpsOfStoppedStep(taskId, runId);
     return runId;
   }
@@ -576,7 +575,7 @@ export async function steerOpencodeServerTurn(
     );
     return runId;
   }
-  queue();
+  await queue();
   return runId;
 }
 
@@ -2026,8 +2025,8 @@ export const __opencodeServerForTest = {
     return opencodeLingerCandidates(runningTaskIds);
   },
   /** Follow-ups queued for the task's next OpenCode turn. */
-  queuedFollowUps(taskId: string): number {
-    return deps.followUpQueue.get(taskId)?.length ?? 0;
+  queuedFollowUps(taskId: string): Promise<number> {
+    return deps.waitingFollowUps(taskId);
   },
   /** The task a watched session belongs to, or null when the session is not watched. */
   watchedTask(serverKey: string, sessionId: string): string | null {
