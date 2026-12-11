@@ -39,12 +39,12 @@ function transcriptMentions(c: Case, sessionId: string, needle: string): number 
 }
 
 describe("a prompt is a turn", () => {
-  t("the first prompt: cmd, starting, launched {agent}, session, turn {uuids: [our id]}", async () => {
+  t("the first prompt: cmd, starting, spawned, launched {agent}, session, turn {uuids: [our id]}", async () => {
     const msg = uuid();
     const c = await startClaudeCase({ root: ROOT, name: "first", first: { msg, text: "hello there" } });
     await waitTurns(c, 1);
     const kinds = c.records().map((r) => r.k);
-    expect(kinds.slice(0, 3)).toEqual(["cmd", "starting", "launched"]);
+    expect(kinds.slice(0, 4)).toEqual(["cmd", "starting", "spawned", "launched"]);
     expect(c.records()[0]).toMatchObject({ k: "cmd", id: msg, type: "prompt" });
     expect(c.of("launched")[0]!.agent.pid).toBe(stubPid(c)!); // the process-tree identity of claude itself
     expect(c.of("session").map((s) => s.id)).toEqual([c.sessionId]);

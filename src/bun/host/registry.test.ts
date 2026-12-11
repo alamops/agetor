@@ -3,7 +3,7 @@
 // need a process to look gone, reused or unreadable.
 
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -19,6 +19,7 @@ const { readProcId } = await import("./process-tree.ts");
 const { parseEndpoint } = await import("./protocol.ts");
 const {
   cleanupHostFiles,
+  endHostLeftovers,
   endLeftovers,
   findHostsOfTask,
   hostLiveness,
@@ -475,6 +476,51 @@ describe("stopHost", () => {
     writeFileSync(hostPaths(dd, id).launch, "{}", { mode: 0o600 });
     expect(await stopHost(dd, id, { table: fakeTable([]) })).toEqual({ kind: "starting" });
     expect(existsSync(hostPaths(dd, id).launch)).toBe(false);
+    // and a host that read the launch file already is told not to start the agent
+    expect(existsSync(hostPaths(dd, id).cancel)).toBe(true);
+  });
+
+  test("a host that read its launch file and has not written `.json` yet gets a cancel marker, for both a plain and a forced stop", async () => {
+    for (const force of [false, true]) {
+      const dd = makeDataDir("ss2-");
+      dirs.push(dd);
+      const id = newId();
+      // no `.launch` (the host deleted it), no `.json`; its log is a moment old and a process carries its id: starting
+      writeFileSync(hostPaths(dd, id).log, `${JSON.stringify({ seq: 1, at: 1, k: "starting" })}\n`, { mode: 0o600 });
+      const table = fakeTable([hostProc(id)]);
+      expect(await stopHost(dd, id, { table, force })).toEqual({ kind: "starting" });
+      expect(existsSync(hostPaths(dd, id).cancel), `force=${force}`).toBe(true);
+      expect(statSync(hostPaths(dd, id).cancel).mode & 0o777).toBe(process.platform === "win32" ? statSync(hostPaths(dd, id).cancel).mode & 0o777 : 0o600);
+      // a second stop is the same answer, not an error (the marker is there already)
+      expect(await stopHost(dd, id, { table, force })).toEqual({ kind: "starting" });
+    }
+  });
+
+  test("a host that is dead leaves no marker: there is nobody to tell", async () => {
+    const dd = makeDataDir("ss3-");
+    dirs.push(dd);
+    const id = newId();
+    writeFileSync(hostPaths(dd, id).log, `${JSON.stringify({ seq: 1, at: 1, k: "fail", message: "x" })}\n`, { mode: 0o600 });
+    expect(await stopHost(dd, id, { table: fakeTable([]), force: true })).toEqual({ kind: "not-running" });
+    expect(existsSync(hostPaths(dd, id).cancel)).toBe(false);
+  });
+
+  test("a host that wrote `.json` right after the marker is stopped the usual way: the marker is not the last word", async () => {
+    // `.json` appears while the marker is being placed: the second look at it finds it, so the stop goes on to the state (here a
+    // host whose recorded process is gone: not-running, and `.json` removed by the forced end)
+    const dd = makeDataDir("ss4-");
+    dirs.push(dd);
+    const id = newId();
+    writeFileSync(hostPaths(dd, id).launch, "{}", { mode: 0o600 });
+    const hostLookup = await stopHost(dd, id, {
+      table: fakeTable([]),
+      force: true,
+      // the host writes its state between the marker and the second look at `.json`
+      afterCancelMarker: () => {
+        writeState(dd, id);
+      },
+    });
+    expect(hostLookup.kind).toBe("not-running"); // it got past "starting": the state was read and judged
   });
 });
 
@@ -509,10 +555,70 @@ describe("endLeftovers (§3.5)", () => {
   }, 30_000);
 });
 
+describe("an agent whose host died before it wrote `launched` (the `spawned` record)", () => {
+  /** A host log with `starting` and `spawned` for `pid` (and no `launched`), as a host killed in the identity read leaves it. */
+  function writeSpawnedLog(dd: string, id: string, pid: number, cmd: string, at = Date.now()): void {
+    const lines = [{ seq: 1, at, k: "starting" }, { seq: 2, at, k: "spawned", pid, cmd }].map((r) => JSON.stringify(r)).join("\n");
+    writeFileSync(hostPaths(dd, id).log, `${lines}\n`, { mode: 0o600 });
+  }
+  const spawnSleep = async () => {
+    const p = coreSpawn(["/bin/sleep", "300"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv() });
+    pids.push(p.pid);
+    const real = (await readProcId(p.pid)) as { pid: number; start: string; cmd: string };
+    return { p, real };
+  };
+
+  test.skipIf(unixOnly)("no `launched`, a `spawned` pid whose process started when the record says and whose command line is the one spawned: it is ended", async () => {
+    const dd = makeDataDir("sp1-");
+    dirs.push(dd);
+    const id = newId();
+    const { p, real } = await spawnSleep();
+    writeSpawnedLog(dd, id, p.pid, real.cmd);
+    expect(readAgentProcId(dd, id)).toBeNull(); // the identity the host records was never written
+    expect((await endHostLeftovers(dd, id, { termWaitMs: 2000 })).kind).toBe("ended");
+    await p.exited;
+    expect(pidAlive(p.pid)).toBe(false);
+  });
+
+  test.skipIf(unixOnly)("another command line, or a start time far from the record, is another process that has the number now: not signalled", async () => {
+    const dd = makeDataDir("sp2-");
+    dirs.push(dd);
+    const { p, real } = await spawnSleep();
+    const other = newId();
+    writeSpawnedLog(dd, other, p.pid, "claude --resume x");
+    expect((await endHostLeftovers(dd, other, { unverifiedWaitMs: 100 })).kind).toBe("gone");
+    const later = newId();
+    writeSpawnedLog(dd, later, p.pid, real.cmd, Date.now() + 60 * 60 * 1000); // the record is an hour after this process started
+    expect((await endHostLeftovers(dd, later, { unverifiedWaitMs: 100 })).kind).toBe("gone");
+    expect(pidAlive(p.pid)).toBe(true);
+  });
+
+  test("with `launched` the recorded identity is used, and with neither record there is nothing to end", async () => {
+    const dd = makeDataDir("sp3-");
+    dirs.push(dd);
+    const id = newId();
+    writeFileSync(hostPaths(dd, id).log, `${JSON.stringify({ seq: 1, at: Date.now(), k: "starting" })}\n`, { mode: 0o600 });
+    expect((await endHostLeftovers(dd, id, { table: fakeTable([agentProc()]) })).kind).toBe("gone");
+  });
+
+  test.skipIf(unixOnly)("a forced stop of a host that has not logged `launched` ends the spawned agent too", async () => {
+    const dd = makeDataDir("sp4-");
+    dirs.push(dd);
+    const id = newId();
+    const { p, real } = await spawnSleep();
+    writeSpawnedLog(dd, id, p.pid, real.cmd);
+    writeState(dd, id, { host: { pid: 4242, start: T0, cmd: "gone" }, agent: null }); // the host's own process is not there
+    const r = await stopHost(dd, id, { force: true, answerWaitMs: 100, exitWaitMs: 100 });
+    expect(r.kind).toBe("not-running"); // nothing to ask; its agent is the leftovers' (above)
+    expect((await endHostLeftovers(dd, id, { termWaitMs: 2000 })).kind).toBe("ended");
+    await p.exited;
+  });
+});
+
 describe("cleanupHostFiles (P18)", () => {
   function leave(dd: string, id: string): void {
     const p = hostPaths(dd, id);
-    for (const f of [p.log, p.launch, p.sock, `${p.state}.4242.tmp`]) writeFileSync(f, "x", { mode: 0o600 });
+    for (const f of [p.log, p.launch, p.cancel, p.sock, `${p.state}.4242.tmp`]) writeFileSync(f, "x", { mode: 0o600 });
     writeState(dd, id);
   }
 
@@ -554,9 +660,9 @@ describe("cleanupHostFiles (P18)", () => {
     leave(dd, other); // another host's files are not touched
     const r = await cleanupHostFiles(dd, id, { allRunsSettled: true, table: fakeTable([]) });
     expect(r.kind).toBe("deleted");
-    if (r.kind === "deleted") expect(r.removed.sort()).toEqual([`${id}.json`, `${id}.json.4242.tmp`, `${id}.launch`, `${id}.log`, `${id}.sock`].sort());
+    if (r.kind === "deleted") expect(r.removed.sort()).toEqual([`${id}.cancel`, `${id}.json`, `${id}.json.4242.tmp`, `${id}.launch`, `${id}.log`, `${id}.sock`].sort());
     const p = hostPaths(dd, id);
-    for (const f of [p.log, p.state, p.launch, p.sock]) expect(existsSync(f)).toBe(false);
+    for (const f of [p.log, p.state, p.launch, p.cancel, p.sock]) expect(existsSync(f)).toBe(false);
     expect(existsSync(hostPaths(dd, other).log)).toBe(true);
   });
 

@@ -44,6 +44,7 @@ import { HANDOFF_LAUNCH_SETTLE_MS } from "./daemon-mode.ts";
 import { stopAllAutoRetryTimers } from "./harness-failover.ts";
 import { disposeSdkSessions } from "./claude-sdk-driver.ts";
 import { applyQuitTasks } from "./quit-tasks.ts";
+import { QUIT_FREEZE_WAIT_MS, QUIT_GATEWAY_STOP_MS } from "./quit-budget.ts";
 import { defaultUpdateBackgroundDeps, resumeBackgroundAfterUpdate } from "./update-background.ts";
 import { createQuitLaunchGate, decideBeforeQuit } from "./quit-launch-gate.ts";
 import { adoptOpencodeServers } from "./opencode-server.ts";
@@ -776,9 +777,9 @@ const quitSequencer = createQuitSequencer({
         // Bounded like headless's SHUTDOWN_FREEZE_WAIT_MS, so a wedged database
         // worker can't hold this past the sequence cap with the creds file still
         // on disk (removeCoreCreds below must always run).
-        await Promise.race([launchesFreezing, Bun.sleep(3_000)]);
+        await Promise.race([launchesFreezing, Bun.sleep(QUIT_FREEZE_WAIT_MS)]);
         // Sessions end and the relay link closes before the process goes (a quit hands the mailbox to whoever serves the port next).
-        await Promise.race([remoteGateway?.stop() ?? Promise.resolve(), Bun.sleep(1_000)]).catch(() => undefined);
+        await Promise.race([remoteGateway?.stop() ?? Promise.resolve(), Bun.sleep(QUIT_GATEWAY_STOP_MS)]).catch(() => undefined);
         const { completely, stopSupervisor, backgroundArmed } = decision;
         // Only when a supervisor is alive to read it (`stopSupervisor`): a request
         // written with none running would otherwise linger for the next supervisor

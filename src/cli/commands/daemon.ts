@@ -32,16 +32,21 @@ const DAEMON_USAGE =
 /** `daemon stop --stop-tasks`: the agents are stopped with the core. Without it they keep working in their hosts. */
 const STOP_TASKS_FLAG = "--stop-tasks";
 
-/** `stopCore` that can also ask the core to stop the tasks (`POST /daemon/shutdown {stopTasks: true}`). */
-async function stopCoreAndTasks(dataDir?: string): Promise<{ stopped: boolean; launchedBy?: CoreInfo["launchedBy"] }> {
+/**
+ * `stopCore` that can also ask the core to stop the tasks (`POST /daemon/shutdown {stopTasks: true}`). `stopTasksAccepted`
+ * is true only when the core's answer said it took the request: an older core ignores the field, and a core that exits
+ * before answering confirms nothing, so the caller words those as a request, never as done.
+ */
+async function stopCoreAndTasks(dataDir?: string): Promise<{ stopped: boolean; launchedBy?: CoreInfo["launchedBy"]; stopTasksAccepted: boolean }> {
   const core = await discoverCore(dataDir);
-  if (!core) return { stopped: false };
+  if (!core) return { stopped: false, stopTasksAccepted: false };
+  let stopTasksAccepted = false;
   try {
-    await new AgetorClient(core).shutdownCore("stop", { stopTasks: true });
+    stopTasksAccepted = (await new AgetorClient(core).shutdownCore("stop", { stopTasks: true })).stopTasksAccepted;
   } catch {
     /* the core drops the connection as it exits — expected */
   }
-  return { stopped: true, launchedBy: core.launchedBy };
+  return { stopped: true, launchedBy: core.launchedBy, stopTasksAccepted };
 }
 
 /** How long `daemon start` waits for the login-item core to come up after
@@ -221,15 +226,23 @@ export async function cmdDaemon(args: string[], flags: Flags): Promise<void> {
       return;
     }
     case "stop": {
-      const { stopped, launchedBy } = stopTasks ? await stopCoreAndTasks(flags.dataDir) : await stopCore(flags.dataDir);
+      const { stopped, launchedBy, stopTasksAccepted } = stopTasks
+        ? await stopCoreAndTasks(flags.dataDir)
+        : { ...(await stopCore(flags.dataDir)), stopTasksAccepted: false };
       if (stopped) {
-        if (flags.json) return printJson(stopTasks ? { stopped, launchedBy: launchedBy ?? null, stopTasks } : { stopped, launchedBy: launchedBy ?? null });
+        if (flags.json) return printJson(stopTasks ? { stopped, launchedBy: launchedBy ?? null, stopTasks, stopTasksConfirmed: stopTasksAccepted } : { stopped, launchedBy: launchedBy ?? null });
         out(
           launchedBy === "login-item"
             ? `${c.yellow("○")} stopped — the background core starts again at next login (turn it off with \`agetor daemon background off\`)`
             : `${c.yellow("○")} shutdown requested`,
         );
-        if (stopTasks) out(c.dim("  the tasks were stopped too (--stop-tasks)"));
+        if (stopTasks) {
+          out(
+            stopTasksAccepted
+              ? c.dim("  the core took the request to stop the tasks too (--stop-tasks); it stops them as it exits")
+              : c.yellow("  --stop-tasks was requested but the core did not confirm it (an older core ignores it): check `agetor ls` for tasks still running"),
+          );
+        }
         return;
       }
       // No core, but the login-item supervisor may be idling between children

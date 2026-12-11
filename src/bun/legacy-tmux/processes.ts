@@ -45,13 +45,13 @@ export function deriveLegacySocketName(dataDirPath: string): string {
 }
 
 /** The socket an earlier Agetor of this data folder used: the precedence the old build's `tmuxSocketName()` had
- *  (`AGETOR_TMUX_SOCKET`, then `agetor-test` under `bun test`, then the name derived from the data folder). */
+ *  (`agetor-test` under `bun test`, then the name derived from the data folder). The old build's `AGETOR_TMUX_SOCKET`
+ *  override is not read: that seam is retired, and a name taken from the environment would let it aim the ending of a
+ *  server at a socket the data folder never used. */
 export function legacySocketIdentity(
   dataDirPath: string,
   env: Record<string, string | undefined> = process.env,
 ): SocketIdentity {
-  const override = env.AGETOR_TMUX_SOCKET;
-  if (override) return override === "default" ? { name: null, path: null } : { name: override, path: null };
   if (env.NODE_ENV === "test") return { name: "agetor-test", path: null };
   return { name: deriveLegacySocketName(dataDirPath), path: null };
 }
@@ -147,6 +147,18 @@ export function ownsSocket(cmd: TmuxCommand, identity: SocketIdentity): boolean 
 
 /** Verbs of a tmux CLIENT (it connects to the server; it is not the server). */
 const CLIENT_VERBS = new Set(["attach", "attach-session", "a", "at", "detach", "detach-client", "switch-client", "switchc"]);
+
+/** The verbs the old build started its server with, which stay in the daemon's command line after it forks
+ *  (`new-session -d -s agetor-…`, or `start-server`; `new` and `start` are tmux's own short forms). A tmux command
+ *  of ours with no verb, or with another one, is a client and never the server. */
+const SERVER_START_VERB = /^(?:new(?:-session)?|start(?:-server)?)$/;
+
+/** Whether a parsed command line has the shape of the server's own process: its title, or the start verb it was run with. */
+function isServerShape(t: TmuxCommand): boolean {
+  if (t.control) return false;
+  if (t.titleForm) return true;
+  return t.verb !== null && SERVER_START_VERB.test(t.verb);
+}
 
 function ourTmux(proc: ProcInfo, identity: SocketIdentity): TmuxCommand | null {
   const parsed = parseTmuxCommand(proc.cmd);
@@ -458,8 +470,7 @@ export async function endLegacyProcess(proc: ProcInfo, deps: ProcessDeps): Promi
  *  client, not a control client), its parent gone or init, and nothing below it except a `_agetor-ctl` pane. */
 export function serverHoldsOnlyControl(server: ProcInfo, procs: readonly ProcInfo[], identity: SocketIdentity): boolean {
   const parsed = ourTmux(server, identity);
-  if (!parsed || parsed.control) return false;
-  if (parsed.verb !== null && CLIENT_VERBS.has(parsed.verb)) return false;
+  if (!parsed || !isServerShape(parsed)) return false;
   const snap = snapshotOf(procs);
   const current = snap.get(server.pid);
   if (!current || current.start !== server.start) return false;
@@ -488,7 +499,7 @@ export async function endIdleLegacyServers(deps: ProcessDeps): Promise<EndServer
   // is not counted as one either.
   const candidates = listed.filter((p) => {
     const t = ourTmux(p, deps.identity);
-    if (t === null || t.control || (t.verb !== null && CLIENT_VERBS.has(t.verb))) return false;
+    if (t === null || !isServerShape(t)) return false;
     return p.ppid === 1 || !snap.has(p.ppid);
   });
   let ended = 0;

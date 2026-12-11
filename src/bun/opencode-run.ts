@@ -224,7 +224,6 @@ export function buildOpencodeHostLaunch(
 export interface OpencodeRunAgent {
   readonly hostId: string;
   kill(): void;
-  writeInput(line: string): boolean;
   readonly done: Promise<number>;
   stop(timeoutMs?: number): Promise<boolean>;
   detach(): void;
@@ -400,7 +399,6 @@ export async function spawnOpencodeOnHost(opts: OpencodeHostLaunchOptions): Prom
       current.agent.kill();
     },
     // `opencode run` takes no input mid-turn; follow-ups are fresh `-s` turns (new run rows) queued by the orchestrator.
-    writeInput: () => false,
     done,
     stop: (timeoutMs) => {
       stopped = true;
@@ -541,7 +539,6 @@ export async function reattachOpencodeOnHost(opts: OpencodeReattachOptions): Pro
       stopAsked = true;
       current.kill();
     },
-    writeInput: () => false,
     done,
     stop: (timeoutMs) => {
       stopAsked = true;

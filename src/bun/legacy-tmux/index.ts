@@ -14,7 +14,7 @@
 //     cwd, mode: task.mode, onChunk, seenLineUuids: await runs.seenLineUuidsForTask(row.task_id),
 //     claudeSessionId: row.claude_session_id, configDir, copilot, opencode });
 //   if (out.kind === "orphan") { orphaned.push(...); continue; }
-//   registerActiveRun(row.id, row.task_id, task, out.agent);   // out.agent has done, kill, writeInput
+//   registerActiveRun(row.id, row.task_id, task, out.agent);   // out.agent has done, kill
 //   attachDoneHandler(row.id, row.task_id, out.agent);
 //   reattachedTaskIds.add(row.task_id);
 //
@@ -114,9 +114,9 @@ export type LegacyFollow =
     }
   | {
       kind: "follow";
-      /** What `registerActiveRun` and `attachDoneHandler` take. `writeInput` is always false: queue the message
-       *  (`legacyBusy`, `whenLegacyGone`) instead of typing it into a session nobody can reach. */
-      agent: Pick<SpawnedAgent, "kill" | "writeInput" | "done">;
+      /** What `registerActiveRun` and `attachDoneHandler` take. A new message is queued (`legacyBusy`,
+       *  `whenLegacyGone`), never typed into a session nobody can reach. */
+      agent: Pick<SpawnedAgent, "kill" | "done">;
       /** The text the run shows while it is followed, or null (`LEGACY_STARTED_BEFORE_UPDATE_NOTE`). */
       note: string | null;
     };
@@ -251,7 +251,7 @@ export async function followLegacyRun(run: LegacyRun, deps: LegacyDeps = default
     });
     return {
       kind: "follow",
-      agent: { done: out.done, kill: out.kill, writeInput: () => false },
+      agent: { done: out.done, kill: out.kill },
       note: null,
     };
   }

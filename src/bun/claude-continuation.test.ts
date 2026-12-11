@@ -665,7 +665,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("firing a watchdog whose armed slot is no longe
       const displaced = state.turnQueue.shift();
       expect(displaced).toBe(armed!.slot);
       let bResolved = false;
-      const bSlot = { onChunk: () => {}, resolve: () => { bResolved = true; }, reject: () => {}, slashCommand: null };
+      const bSlot = { onChunk: () => {}, resolve: () => { bResolved = true; }, reject: () => {} };
       state.turnQueue.push(bSlot as unknown as (typeof state.turnQueue)[number]);
 
       __forTest.fireContinuationWatchdog(state);
@@ -1461,7 +1461,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("sessionHasTurn truth table: false with no sess
     expect(sessionHasTurn(taskId)).toBe(false);
 
     // A queued slot with no resolver is still queued turn state.
-    state.turnQueue.push({ onChunk: () => {}, resolve: null, reject: null, slashCommand: null });
+    state.turnQueue.push({ onChunk: () => {}, resolve: null, reject: null });
     expect(state.turnQueue[0]!.resolve).toBeNull();
     expect(sessionHasTurn(taskId)).toBe(true);
     state.turnQueue.length = 0;

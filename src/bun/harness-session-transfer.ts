@@ -26,7 +26,7 @@
 import { lstatSync, readdirSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
-import { encodeProjectPath } from "./claude-session-path.ts";
+import { claudeProjectDirName } from "./claude-session-path.ts";
 import {
   harnesses,
   harnessOrphanedCopies,
@@ -148,7 +148,7 @@ function leafKind(p: string): "file" | "missing" | "other" {
  * the transcript exists.
  */
 async function locateClaudeTranscript(root: string, cwd: string, sessionId: string): Promise<LocatedTranscript> {
-  const encoded = encodeProjectPath(cwd);
+  const encoded = claudeProjectDirName(cwd);
   const bases = [
     { dir: path.join(root, "projects"), legacy: false },
     { dir: path.join(root, ".claude", "projects"), legacy: true },

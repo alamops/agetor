@@ -648,6 +648,8 @@ describe("POST /daemon/shutdown mode", () => {
     for (const c of cases) {
       const res = await req(HEADLESS, "POST", "/daemon/shutdown", { token: cli, ...(c.body !== undefined ? { body: c.body } : {}), ...(c.raw !== undefined ? { raw: c.raw } : {}) });
       expect(res.status).toBe(200);
+      // The answer says whether the core took the request (`agetor daemon stop --stop-tasks` words its output by it).
+      expect(await res.json()).toEqual(c.want ? { ok: true, stopTasks: true } : { ok: true });
       expected++;
       await waitFor(() => shutdownRequests.length >= expected);
     }

@@ -1830,8 +1830,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)(":missing (never fixed) — exactly one reminde
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a reminder send that fails AFTER the send budget is not recorded as delivered — the step blocks with the real reason", async () => {
   // Regression for the bounded `sendInput`: the reminder used to await the
-  // HTTP-only 1.5 s budget, so a send that was refused (or withheld — the
-  // claude modal grace is the same 1.5 s) after it came back
+  // HTTP-only 1.5 s budget, so a send that was refused after it came back
   // `{ delivered: true, pending: true }` and was stamped as a sent reminder.
   // Here the refusal is made slow by holding the step's teardown FIFO past
   // the budget, then lands on the step-worktree guard.
@@ -3814,7 +3813,7 @@ async function openLiveRun(taskId: string, reply: string | null, trigger: "notif
   if (!hooks) throw new Error("no continuation run factory is installed");
   let resolveDone!: (code: number) => void;
   const done = new Promise<number>((res) => { resolveDone = res; });
-  hooks.onAdopted({ kill: () => resolveDone(0), writeInput: () => true, done });
+  hooks.onAdopted({ kill: () => resolveDone(0), done });
   // The adoption writes its run row (and points `task.runId` at it) through
   // the run's queue.
   const { __continuationOpenedForTest } = await import("./orchestrator.ts");

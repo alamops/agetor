@@ -156,16 +156,13 @@ export class ApiError extends Error {
 }
 
 /** The answer route's reply for a question card (`POST /ask-questions/:id/answer`).
- *  On `ok: false` the core says why in `reason`; `withheld` + `savedToBacklog`
- *  mean nothing was sent and the answer text is saved in the Messages tray.
- *  `delivery` says whether keys were driven or a follow-up message was sent. */
+ *  `ok: false` means the card was already resolved, or a Cursor card with no
+ *  live child could not take the answer. `delivery: "message"` says the answer
+ *  went (or was meant to go) as a follow-up message. */
 export interface AnswerAskQuestionsResult {
   ok: boolean;
   error?: string;
-  withheld?: boolean;
-  savedToBacklog?: boolean;
-  reason?: string;
-  delivery?: "drive" | "message";
+  delivery?: "message";
 }
 
 export interface ClaudeSessionSummary {
@@ -547,12 +544,14 @@ export class AgetorClient {
    *  taking the port from. `stopTasks` (`agetor daemon stop --stop-tasks`) also stops the tasks: it is sent
    *  only when true, so an older core, which ignores the field, behaves as a plain stop. The core usually
    *  exits before answering, so a dropped connection surfaces as an `ApiError` with status 0 — callers
-   *  that mean "stop it and move on" swallow it. */
-  async shutdownCore(mode?: "stop" | "handoff", opts: { stopTasks?: boolean } = {}): Promise<void> {
+   *  that mean "stop it and move on" swallow it. `stopTasksAccepted` is true only when the core's answer says it took
+   *  `stopTasks` (an older core answers `{ok: true}` and ignores the field). */
+  async shutdownCore(mode?: "stop" | "handoff", opts: { stopTasks?: boolean } = {}): Promise<{ stopTasksAccepted: boolean }> {
     const body: { mode?: "stop" | "handoff"; stopTasks?: true } = {};
     if (mode) body.mode = mode;
     if (opts.stopTasks === true) body.stopTasks = true;
-    await this.req<unknown>("POST", "/daemon/shutdown", Object.keys(body).length > 0 ? body : undefined);
+    const answer = await this.req<unknown>("POST", "/daemon/shutdown", Object.keys(body).length > 0 ? body : undefined);
+    return { stopTasksAccepted: opts.stopTasks === true && typeof answer === "object" && answer !== null && (answer as { stopTasks?: unknown }).stopTasks === true };
   }
 
   // ── database maintenance (docs/plans/non-blocking-session-restore.md §2.4) ─

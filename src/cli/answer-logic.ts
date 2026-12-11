@@ -1,5 +1,4 @@
 import type { AnyRequest, AskQuestion, AskQuestionsRequest, FxPermissionRequest, TmuxPromptRequest } from "../bun/interactions.ts";
-import { escapeFreeText } from "../shared/terminal-text.ts";
 import { flagValue } from "./args.ts";
 
 /** Sentinel option value for the "type a free-text answer" choice — distinctive
@@ -48,15 +47,6 @@ export function noteTargetIndexes(
   if (!multi) return [cursor];
   const ticked = [...toggled].filter((i) => i < optionCount);
   return ticked.includes(cursor) ? ticked : [...ticked, cursor];
-}
-
-/** The line printed for an answer the core accepted the request for but did not
- *  deliver (`ok: false`): the server's own `reason` (or `error`), escaped, or
- *  `fallback` when it sent none. The reason may name a note the card saved to
- *  the Messages tray, so it is shown as written. */
-export function askAnswerFailureText(res: { reason?: string; error?: string }, fallback: string): string {
-  const text = res.reason ?? res.error;
-  return text !== undefined && text.trim() !== "" ? escapeFreeText(text) : fallback;
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *

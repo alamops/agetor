@@ -126,6 +126,13 @@ export function createClaudeProcess(opts: ClaudeProcessOptions): ClaudeProcess {
       throw e;
     }
 
+    // The pid is in the log before the identity is read: a host killed meanwhile leaves an agent that `endHostLeftovers` can still find.
+    try {
+      log.append({ k: "spawned", pid: proc.pid, cmd: [options.command, ...options.args].join(" ") });
+    } catch {
+      /* the log is gone: nothing more can be recorded */
+    }
+
     const events = new EventEmitter();
     let killed = false;
 

@@ -1751,7 +1751,6 @@ test("fx AGETOR_FX_DRIVER=fake yields a fake handle and fires onSessionId with f
   expect(sessionId).toBe("fake-fx-session-task-fx-1");
   expect(handle).toBeDefined();
   expect(typeof handle.kill).toBe("function");
-  expect(typeof handle.writeInput).toBe("function");
   handle.kill();
 });
 

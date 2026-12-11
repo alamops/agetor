@@ -21,7 +21,6 @@ export interface SpawnedAgent {
   /** Interrupt the in-progress turn. Does not destroy the session. */
   kill: () => void;
   /** Send a new user prompt. Returns false when the session no longer exists. */
-  writeInput: (line: string) => boolean;
   /**
    * Resolves with 0 on the next `stop_reason: "end_turn"` after this turn
    * was sent. Rejects with an Error when the session dies before completing,
@@ -44,7 +43,7 @@ export interface SpawnedAgent {
  * run — see `setContinuationRunFactory` below. `onChunk` matches
  * `ChunkHandler` exactly (the same sink shape every turn slot already uses);
  * `onAdopted` hands back a live control handle shaped exactly like
- * `SpawnedAgent` (kill / writeInput / done) so the caller can Stop or fold a
+ * `SpawnedAgent` (kill / done) so the caller can Stop or fold a
  * follow-up into the continuation run the same way it already does for a
  * normal turn.
  */

@@ -133,6 +133,7 @@ export async function setupOpencodeServerSuite(host: "direct" | "host") {
     classifyOpencodeServer,
     opencodeIdleSweep,
     stopOpencodeServer,
+    stopAllOpencodeServers,
     stopIdleOpencodeServersSync,
     isOpencodeServerHostState,
     stateFileModeOk,
@@ -449,6 +450,22 @@ function suite(host: "direct" | "host", skip: boolean): void {
         expect((await hostLiveness(liveDataDir, h.hostId!)).kind).toBe("dead");
         expect(hostFiles(h.hostId!)).toEqual([]); // a stopped server's host leaves nothing behind (P18)
       }
+    });
+
+    test("Stop all and quit: stopAllOpencodeServers stops every server this core holds, one that is busy included, and confirms each", async () => {
+      const [a, b] = [newId(), newId()];
+      const ha = await ensureOpencodeServer(spec(a));
+      const hb = await ensureOpencodeServer(spec(b));
+      const pids = [await pidOf(ha), await pidOf(hb)];
+      noteOpencodeActivity(a); // a server in use: the idle quit would keep it, Stop all ends it
+      const stopped = await stopAllOpencodeServers();
+      expect(stopped).toContain(a);
+      expect(stopped).toContain(b);
+      for (const pid of pids) expect(alive(pid)).toBe(false);
+      expect(getOpencodeServer(a)).toBeNull();
+      expect(getOpencodeServer(b)).toBeNull();
+      expect(existsSync(__forTest.statePath(a))).toBe(false);
+      if (host === "host") for (const h of [ha, hb]) expect((await hostLiveness(liveDataDir, h.hostId!)).kind).toBe("dead");
     });
 
     describe("a planted state file never makes agetor signal a foreign pid", () => {

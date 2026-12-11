@@ -12,7 +12,6 @@ import type {
 import type { Task, TmuxPromptAnswerBody } from "../../shared/types.ts";
 import {
   answerFlagsError,
-  askAnswerFailureText,
   askQuestionTakesText,
   buildAskAnswer,
   buildOpencodeAnswerByIndex,
@@ -227,7 +226,7 @@ async function answerFormAsk(client: AgetorClient, req: AskQuestionsRequest, opt
   }
   try {
     const res = await client.answerAskQuestions(req.id, answers);
-    out(res.ok ? c.green("✓ answered") : c.red(askAnswerFailureText(res, "failed to answer")));
+    out(res.ok ? c.green("✓ answered") : c.red("failed to answer"));
   } catch (e) {
     if (e instanceof ApiError && e.status === 409) {
       out(c.dim("already being answered elsewhere"));
@@ -273,7 +272,7 @@ async function answerAsk(client: AgetorClient, req: AskQuestionsRequest): Promis
       if (req.source === "cursor" && picks.includes(CURSOR_SKIP)) {
         try {
           const res = await client.answerAskQuestions(req.id, { skip: true });
-          out(res.ok ? c.green("✓ skipped") : c.red(askAnswerFailureText(res, "failed to skip")));
+          out(res.ok ? c.green("✓ skipped") : c.red("failed to skip"));
         } catch (e) {
           if (e instanceof ApiError && e.status === 409) {
             out(c.dim("already being answered elsewhere"));
@@ -309,7 +308,7 @@ async function answerAsk(client: AgetorClient, req: AskQuestionsRequest): Promis
   }
   try {
     const res = await client.answerAskQuestions(req.id, answers);
-    out(res.ok ? c.green("✓ answered") : c.red(askAnswerFailureText(res, "failed to answer")));
+    out(res.ok ? c.green("✓ answered") : c.red("failed to answer"));
   } catch (e) {
     // 409: another client (the app, the TUI, a second `agetor answer`) is
     // answering this same card right now — nothing was sent on our behalf.

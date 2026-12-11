@@ -55,7 +55,11 @@ describe("oneshot mode", () => {
     expect(kinds[0]).toBe("cmd");
     expect(recs[0]).toMatchObject({ k: "cmd", id: "m1", type: "prompt", msg: "m1" });
     expect(kinds[1]).toBe("starting");
-    expect(kinds[2]).toBe("launched");
+    // The pid is logged the moment the agent is spawned, before its identity is read: a host killed in that window still names it.
+    expect(kinds[2]).toBe("spawned");
+    expect(kinds[3]).toBe("launched");
+    expect((recs[2] as { pid: number }).pid).toBe((recs[3] as { agent: { pid: number } }).agent.pid);
+    expect((recs[2] as { cmd: string }).cmd).toBe(launch.argv.join(" "));
     const outs = recs.filter((r) => r.k === "out").map((r) => (r as { line: string }).line);
     expect(outs).toEqual(["got:hello", "world"]);
     expect(recs.filter((r) => r.k === "err").map((r) => (r as { line: string }).line)).toEqual(["warn-line"]);
@@ -146,6 +150,24 @@ describe("launch refusals", () => {
       expect(recs.map((r) => r.k)).toEqual(["fail"]);
       expect((recs[0] as { message: string }).message, name).toMatch(expected);
     }
+  });
+
+  test("a launch the core cancelled while the host was starting (its marker is there) never starts the agent", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const agentRan = path.join(dd, "agent-ran");
+    const script = path.join(dd, "marks.ts");
+    writeFileSync(script, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(agentRan)}, "yes");\n`);
+    writeLaunchFile(dd, makeLaunch(id, { argv: [process.execPath, script], first: { msg: "m1", text: "go" } }));
+    writeFileSync(hostPaths(dd, id).cancel, "", { mode: 0o600 }); // what `stopHost` leaves for a host with no `.json` yet
+    const host = await startHost({ dataDir: dd, id, config: FAST });
+    await host.done;
+    const recs = readRecords(dd, id);
+    expect(recs.map((r) => r.k)).toEqual(["fail"]); // no `cmd`, no `starting`, no `launched`: nothing was started
+    expect((recs[0] as { message: string }).message).toMatch(/cancelled before the agent started/);
+    expect(existsSync(agentRan)).toBe(false);
+    expect(existsSync(hostPaths(dd, id).cancel)).toBe(false); // the marker is used up
+    expect(existsSync(hostPaths(dd, id).state)).toBe(true); // `.json` was written first: that is what the core looks at after its marker
   });
 
   test("the mode table holds claude-sdk, acp, oneshot and server", () => {
@@ -728,6 +750,70 @@ describe.skipIf(process.platform === "win32")("oneshot stop: the agent's process
     await host.done;
     await waitUntil(() => !pidAlive(pid), 5000, "the straggler to be gone");
     expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit", code: 0 });
+  });
+
+  test("a stop for a lingering agent (leaderOnly) ends the agent's own process and leaves what it started running", async () => {
+    const dd = dataDir();
+    const id = newId();
+    const pidFile = path.join(dd, "bg.pid");
+    const bg = path.join(dd, "bg.ts");
+    writeFileSync(bg, `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nprocess.on("SIGINT", () => {});\nprocess.on("SIGTERM", () => {});\nsetInterval(() => {}, 1000);\n`);
+    const leader = path.join(dd, "lingers.ts");
+    writeFileSync(leader, `Bun.spawn([process.execPath, ${JSON.stringify(bg)}], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });\nprocess.on("SIGINT", () => process.exit(0));\nconsole.log("ready");\nsetInterval(() => {}, 1000);\n`);
+    const launch = makeLaunch(id, { argv: [process.execPath, leader] });
+    writeLaunchFile(dd, launch);
+    const host = await startHost({ dataDir: dd, id, config: STOP_CONFIG });
+    let bgPid = 0;
+    try {
+      const c = await connectAndHello(host, launch.key);
+      await c.waitRecord((r) => r.k === "out");
+      bgPid = Number(await waitUntil(() => (existsSync(pidFile) ? readFileSync(pidFile, "utf8") : null), 10_000, "the background process"));
+      c.cmd("s1", "stop", { leaderOnly: true });
+      await waitUntil(() => readRecords(dd, id).some((r) => r.k === "exit"), 10_000, "the agent's exit");
+      await host.done;
+      expect(readRecords(dd, id).at(-1)).toMatchObject({ k: "exit", signal: null, code: 0 }); // SIGINT to the process alone
+      expect(pidAlive(bgPid)).toBe(true); // what it started is the user's Stop to end
+      c.close();
+    } finally {
+      if (bgPid > 1) {
+        try {
+          process.kill(bgPid, "SIGKILL"); // started by this test's agent: ended by the pid it recorded
+        } catch {
+          /* gone */
+        }
+      }
+    }
+  });
+
+  test("a group seen empty after the agent left is never signalled by the stop that follows", async () => {
+    const dd = dataDir();
+    const log = openHostLog(path.join(dd, "direct-empty.log"));
+    const ctx = {
+      launch: makeLaunch(newId(), { argv: fakeAgentArgv("oneshot", "0") }),
+      log,
+      config: { ...DEFAULT_HOST_CONFIG, ...STOP_CONFIG },
+      connected: () => false,
+      onConnectionChange: () => {},
+    };
+    let probes = 0;
+    const signalled: string[] = [];
+    // The group has a member for two looks, then none: the host's own look after the exit finds it empty and remembers it.
+    const groupExists = (): boolean => (probes += 1) <= 2;
+    const agent = await startPipeAgent(ctx, {
+      stdin: "ignore",
+      ownGroup: true,
+      groupSeams: { groupExists, signalGroup: (pid, sig) => (signalled.push(`${pid} ${sig}`), true) },
+      onOut: () => {},
+      onErr: () => {},
+    });
+    expect(agent).not.toBeNull();
+    await agent!.exited;
+    await waitUntil(() => probes >= 3, 10_000, "the host to see the group empty");
+    const seen = probes;
+    await agent!.stopGroup();
+    expect(signalled).toEqual([]); // the stop's sweep did not signal a number that may be anyone's now
+    expect(probes).toBe(seen); // and did not even look again
+    log.close();
   });
 
   test("a stop command over the socket does the same, and an agent that already left is never signalled", async () => {

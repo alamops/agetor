@@ -245,7 +245,7 @@ describe("rule 6: acp with no core connected", () => {
     const { dd, id, host } = await acpHost({}, [], { acpNoCoreCloseMs: 300 });
     await host.done;
     const recs = readRecords(dd, id) as unknown as Rec[];
-    expect(recs.map((r) => r.k)).toEqual(["starting", "launched", "exit"]);
+    expect(recs.map((r) => r.k)).toEqual(["starting", "spawned", "launched", "exit"]);
     expect(recs.some((r) => r.k === "fail")).toBe(false);
   });
 });

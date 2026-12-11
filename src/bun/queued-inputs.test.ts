@@ -208,14 +208,46 @@ describe("a Claude message is never uncertain (P10)", () => {
   });
 });
 
+describe("claimForRun is a compare-and-set", () => {
+  test("a row someone else moved to sending between the read and the claim is not claimed twice: its launch count stays and the next waiting one is taken", async () => {
+    const { queuedInputs: asyncQueue } = await import("./db-async.ts");
+    const { id: taskId } = mkTask();
+    const first = await put(taskId, "first");
+    const second = await put(taskId, "second");
+    const realList = asyncQueue.list;
+    let interleaved = false;
+    asyncQueue.list = (async (...args: Parameters<typeof realList>) => {
+      const rows = await realList(...args);
+      if (!interleaved) {
+        interleaved = true;
+        // A direct call outside the lock (the orchestrator has such sites) moves the row the claim just picked.
+        await asyncQueue.markSending(first.id, "other-run");
+      }
+      return rows;
+    }) as typeof realList;
+    let claimed;
+    try {
+      claimed = await qm.claimForRun(taskId, "run-x", { sources: ["turn"] });
+    } finally {
+      asyncQueue.list = realList;
+    }
+    expect(claimed?.id).toBe(second.id);
+    const afterFirst = (await dbm.queuedInputs.get(first.id))!;
+    expect(afterFirst.echoedRunId).toBe("other-run");
+    expect(afterFirst.attempts).toBe(1);
+  });
+});
+
 describe("decideBootSweep (the rule)", () => {
   const { decideBootSweep } = qm;
   test("uncertain only for a known non-Claude agent whose run is not started again and no host serves; an unknown kind is orphaned", () => {
     expect(decideBootSweep({ agentKind: "codex", startsAgain: false, hostServes: false })).toBe("uncertain");
     expect(decideBootSweep({ agentKind: "codex", startsAgain: true, hostServes: false })).toBe("keep");
     expect(decideBootSweep({ agentKind: "codex", startsAgain: false, hostServes: true })).toBe("keep");
-    expect(decideBootSweep({ agentKind: "claude-code", startsAgain: false, hostServes: false })).toBe("keep");
-    expect(decideBootSweep({ agentKind: "claude-code", startsAgain: true, hostServes: true })).toBe("keep");
+    // Claude's is never uncertain (P10), but it stays only while a run serves it; with none it goes to the tray.
+    expect(decideBootSweep({ agentKind: "claude-code", startsAgain: false, hostServes: true })).toBe("keep");
+    expect(decideBootSweep({ agentKind: "claude-code", startsAgain: true, hostServes: false })).toBe("keep");
+    expect(decideBootSweep({ agentKind: "claude-code", startsAgain: false, hostServes: false })).toBe("orphan");
     // The kind can't be told and nothing serves it: nothing may guess, so the tray gets it.
     expect(decideBootSweep({ agentKind: null, startsAgain: false, hostServes: false })).toBe("orphan");
     expect(decideBootSweep({ agentKind: null, startsAgain: true, hostServes: false })).toBe("keep");
@@ -230,7 +262,7 @@ async function sweepOnly(
 ) {
   const mine = new Set(ids);
   const result = await qm.bootSweep({
-    facts: (row) => (mine.has(row.id) ? facts(row) : { agentKind: "claude-code", startsAgain: false, hostServes: false }),
+    facts: (row) => (mine.has(row.id) ? facts(row) : { agentKind: "claude-code", startsAgain: false, hostServes: true }),
   });
   return {
     uncertain: result.uncertain.filter((id) => mine.has(id)),
@@ -248,24 +280,26 @@ describe("bootSweep", () => {
     const served = await put(taskId, "a live host has it", { harnessId: "h-fx" });
     const lost = await put(taskId, "nothing will settle it", { harnessId: "h-cursor" });
     const unknownKind = await put(taskId, "harness gone", { harnessId: "h-gone" });
+    const claudeNoRun = await put(taskId, "claude, its run was orphaned", { harnessId: "h-claude" });
     const waiting = await put(taskId, "still queued", { harnessId: "h-codex" });
-    for (let i = 0; i < 5; i++) await qm.claimForRun(taskId, `run-${i}`);
+    for (let i = 0; i < 6; i++) await qm.claimForRun(taskId, `run-${i}`);
 
     const kindOf: Record<string, string | null> = {
       [claude.id]: "claude-code",
+      [claudeNoRun.id]: "claude-code",
       [restarted.id]: "codex",
       [served.id]: "fx",
       [lost.id]: "cursor",
       [unknownKind.id]: null,
     };
-    const result = await sweepOnly([claude.id, restarted.id, served.id, lost.id, unknownKind.id], (row) => ({
+    const result = await sweepOnly([claude.id, claudeNoRun.id, restarted.id, served.id, lost.id, unknownKind.id], (row) => ({
       agentKind: kindOf[row.id] ?? null,
       startsAgain: row.id === restarted.id,
-      hostServes: row.id === served.id,
+      hostServes: row.id === served.id || row.id === claude.id,
     }));
 
     expect(result.uncertain).toEqual([lost.id]);
-    expect(result.orphaned).toEqual([unknownKind.id]);
+    expect(result.orphaned.sort()).toEqual([claudeNoRun.id, unknownKind.id].sort());
     expect(result.kept.sort()).toEqual([claude.id, restarted.id, served.id].sort());
     const state = async (id: string) => (await dbm.queuedInputs.get(id))!.state;
     expect(await state(claude.id)).toBe("sending");
@@ -274,7 +308,9 @@ describe("bootSweep", () => {
     expect(await state(lost.id)).toBe("uncertain");
     // The one whose kind can't be told is in the tray, not left sending forever.
     expect(await dbm.queuedInputs.get(unknownKind.id)).toBeNull();
-    expect(tasks.get(taskId)!.backlog.map((b) => b.text)).toEqual(["harness gone"]);
+    // A Claude message no run serves any more is in the tray too (never `uncertain`, P10, and never left spinning).
+    expect(await dbm.queuedInputs.get(claudeNoRun.id)).toBeNull();
+    expect(tasks.get(taskId)!.backlog.map((b) => b.text).sort()).toEqual(["claude, its run was orphaned", "harness gone"]);
     expect(await state(waiting.id)).toBe("queued");
   });
 

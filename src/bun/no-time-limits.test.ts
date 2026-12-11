@@ -139,7 +139,7 @@ describe("no clock that ends working work", () => {
   const DRIVER_TIMERS: Array<{ ms: number | null; why: string }> = [
     { ms: null, why: "the wait for the host's own result of a command (claudeLimits.commandResultMs, 10 s): the answer is 'unconfirmed', nothing is ended" },
     { ms: 100, why: "polls for the transcript file to appear: no deadline, it ends only when the file is there or the session is disposed" },
-    { ms: 15_000, why: "the wait for a host's answer to one command (sendTimeoutMs): the command fails, the run is not touched" },
+    { ms: 15_000, why: "how long a caller waits for a host's answer to one prompt (sendTimeoutMs) before it returns with the message still waiting: the command stays with the client, which sends it again after every reconnect; the host and the run are not touched" },
     { ms: null, why: "stopAndConfirm's wait (its own argument, 5 s) for the host to exit after Stop: the run already ended" },
     { ms: 100, why: "awaitDeadHostReplays: the pause between two looks at a dead host's replay that boot waits for before the routes open; a replay that is moving is waited for without end, one that has not moved for 20 s is let go of (it ends no work, boot goes on)" },
     { ms: 100, why: "cleanupHostFilesWhenDead: the pause between two looks at whether an exited host's process is gone (its own waitMs bounds the loop; it deletes files, it ends no work)" },

@@ -25,7 +25,7 @@ import { existsSync } from "node:fs";
 import { coreSpawn } from "../core-spawn.ts";
 import { setDisclaimSwitch } from "../disclaim.ts";
 import type { HostModeContext, HostModeFactory, HostModeHandle } from "./mode.ts";
-import { endVerified, killOwnChild, readProcId, readProcIdRetry, signalOwnGroup } from "./process-tree.ts";
+import { endVerified, killOwnChild, ownGroupExists, readProcId, readProcIdRetry, signalOwnChild, signalOwnGroup } from "./process-tree.ts";
 import { MAX_RECORD_BYTES, type HostLog } from "./log.ts";
 import type { HostCommand, HostLaunch, ProcId } from "./protocol.ts";
 
@@ -198,8 +198,9 @@ export interface PipeAgent {
   /** Close stdin, give the agent a moment to leave, then end it and everything under it. */
   stop(): Promise<void>;
   /** SIGINT to the agent's process group, SIGTERM after `termWaitMs`, SIGKILL after another `termWaitMs`;
-   *  resolves after the `exit` record is written. Without `ownGroup` (or on Windows) it is `stop()`. */
-  stopGroup(): Promise<void>;
+   *  resolves after the `exit` record is written. Without `ownGroup` (or on Windows) it is `stop()`.
+   *  `leaderOnly`: the same three steps for the agent's own process, and nothing of what it started is signalled. */
+  stopGroup(opts?: { leaderOnly?: boolean }): Promise<void>;
 }
 
 export type StopSignal = "SIGINT" | "SIGTERM" | "SIGKILL";
@@ -211,8 +212,15 @@ export interface StopEscalationSteps {
   readonly leaderExited: Promise<unknown>;
   /** Signal the agent's process group; the caller makes this a no-op once the agent is gone. */
   signalGroup(signal: StopSignal): void;
-  /** What is left of the group once the agent is gone (stragglers it started): ended at once. */
+  /** What is left of the group once the agent is gone (stragglers it started): ended at once. Never signals after
+   *  `groupEmpty` has reported the group empty. */
   sweepGroup(): void;
+}
+
+/** The steps of an agent that leads its own group, which can also say whether the group is empty. */
+export interface OwnGroupSteps extends StopEscalationSteps {
+  /** Probe the group (`kill(-pgid, 0)`): true once it has no member. An empty report is final: the id may be anyone's now. */
+  groupEmpty(): boolean;
 }
 
 /** The agent's own process, as far as stopping its group needs it. */
@@ -229,6 +237,8 @@ export interface OwnGroupSeams {
   signalGroup?: (leaderPid: number, signal: NodeJS.Signals) => boolean;
   /** Default `killOwnChild`: SIGKILL to the handle this process holds. */
   killLeader?: (leader: { kill(signal?: number | NodeJS.Signals): void }) => void;
+  /** Default `ownGroupExists`: whether the group still has a member. */
+  groupExists?: (leaderPid: number) => boolean;
 }
 
 /**
@@ -237,10 +247,17 @@ export interface OwnGroupSeams {
  * cannot be reached by SIGINT or SIGTERM, and the leader is then ended through its own handle at the SIGKILL
  * step, so the wait for its exit has an end.
  */
-export function ownGroupSteps(leader: GroupLeader, seams: OwnGroupSeams = {}): StopEscalationSteps {
+export function ownGroupSteps(leader: GroupLeader, seams: OwnGroupSeams = {}): OwnGroupSteps {
   const signalGroup = seams.signalGroup ?? signalOwnGroup;
   const killLeader = seams.killLeader ?? killOwnChild;
+  const groupExists = seams.groupExists ?? ownGroupExists;
   const leaderGone = (): boolean => leader.exitCode !== null || leader.signalCode !== null;
+  // Once the group has been seen empty its number may be given to another process at any moment: nothing is signalled after.
+  let emptyReported = false;
+  const groupEmpty = (): boolean => {
+    if (!emptyReported && !groupExists(leader.pid)) emptyReported = true;
+    return emptyReported;
+  };
   return {
     leaderGone,
     leaderExited: leader.exited,
@@ -251,14 +268,32 @@ export function ownGroupSteps(leader: GroupLeader, seams: OwnGroupSeams = {}): S
     // Members the agent left behind are signalled through the same group id, which is still ours while any of
     // them lives. There may be none: nothing to report.
     sweepGroup: () => {
+      if (groupEmpty()) return;
       signalGroup(leader.pid, "SIGKILL");
     },
+    groupEmpty,
+  };
+}
+
+/** The steps of `escalateStop` for the agent's own process alone (SIGINT, SIGTERM, SIGKILL through the handle this process holds). */
+export function leaderOnlySteps(leader: GroupLeader): StopEscalationSteps {
+  const leaderGone = (): boolean => leader.exitCode !== null || leader.signalCode !== null;
+  return {
+    leaderGone,
+    leaderExited: leader.exited,
+    signalGroup: (signal) => {
+      if (!leaderGone()) signalOwnChild(leader, signal);
+    },
+    sweepGroup: () => {},
   };
 }
 
 /** An agent that has been gone longer than this has its pid, and so its group id, treated as no longer ours:
  *  a group id is not reused while a member lives, but with no member left a new process may hold the number. */
 export const STRAGGLER_SWEEP_WINDOW_MS = 10_000;
+
+/** How often the host looks at the group of an agent that has left, until it is empty (or the sweep window is over). */
+const GROUP_PROBE_MS = 100;
 
 /** Wait up to `ms` for `exited`; true when it resolved first. The timer is cleared either way. */
 function waitOrExit(ms: number, exited: Promise<unknown>): Promise<boolean> {
@@ -323,6 +358,9 @@ export async function startPipeAgent(ctx: HostModeContext, opts: PipeAgentOption
     return null;
   }
 
+  // The pid is in the log before the identity is read (up to 400 ms): a host killed meanwhile leaves an agent that
+  // `endHostLeftovers` can still find.
+  log.append({ k: "spawned", pid: proc.pid, cmd: launch.argv.join(" ") });
   const found = await readProcIdRetry(proc.pid, undefined, 8, 50);
   if (found === "lookup-failed") {
     // Without its identity the agent could not be ended safely later; it is our own child, so end it now.
@@ -342,10 +380,20 @@ export async function startPipeAgent(ctx: HostModeContext, opts: PipeAgentOption
   const out = readLines(proc.stdout as ReadableStream<Uint8Array>, opts.onOut);
   const err = readLines(proc.stderr as ReadableStream<Uint8Array>, opts.onErr);
 
+  // One set of steps for the agent's life: the "group is empty" report is remembered between the exit and the stop.
+  const groupSteps = ownGroup ? ownGroupSteps(proc, { signalGroup: opts.groupSeams?.signalGroup, killLeader: opts.groupSeams?.killLeader, groupExists: opts.groupSeams?.groupExists }) : null;
   let leaderGoneAt = 0;
   const exited = (async () => {
     await proc.exited;
     leaderGoneAt = (opts.groupSeams?.now ?? Date.now)();
+    if (groupSteps) {
+      // Look at the group at once and then until it is empty (at most the sweep window): a sweep that comes later signals
+      // the group only while it has been seen with a member, never after its number could have been given to someone else.
+      void (async () => {
+        const end = Date.now() + STRAGGLER_SWEEP_WINDOW_MS;
+        while (!groupSteps.groupEmpty() && Date.now() < end) await sleep(GROUP_PROBE_MS);
+      })();
+    }
     // Pipes a background child inherited stay open after the agent is gone; don't wait for them.
     await Promise.race([Promise.all([out.done, err.done]), sleep(config.pipeDrainMs)]);
     out.cancel();
@@ -397,13 +445,20 @@ export async function startPipeAgent(ctx: HostModeContext, opts: PipeAgentOption
     hasExited: () => exitedFlag,
     exited,
     stop,
-    async stopGroup() {
+    async stopGroup(stopOpts) {
+      if (stopOpts?.leaderOnly === true) {
+        // The agent lingers after its turn: end it, and only it. What it started is the user's to stop.
+        closeStdin();
+        await escalateStop(leaderOnlySteps(proc), config.termWaitMs);
+        await exited;
+        return;
+      }
       if (!ownGroup) return stop();
       closeStdin();
       // The agent is our own child and its group is its own: a group id is never reused while a member
       // lives, so signalling it needs no identity check. Once the agent has been reaped its pid is no
       // longer ours, hence the check right before each signal (no await between check and signal).
-      const steps = ownGroupSteps(proc, { signalGroup: opts.groupSeams?.signalGroup, killLeader: opts.groupSeams?.killLeader });
+      const steps = groupSteps!; // `ownGroup` is true here
       if (steps.leaderGone()) {
         // It left before this stop. What it left in its group is ended too, but only soon after it went: the
         // group id is ours while a member lives and for a short while after, then the number may be anyone's.
@@ -449,7 +504,7 @@ export const oneshotMode: HostModeFactory = async (ctx) => {
       unsupported(ctx, "oneshot", cmd);
     },
     isBusy: () => !agent.hasExited(),
-    stop: () => agent.stopGroup(),
+    stop: (stopOpts) => agent.stopGroup(stopOpts),
     done: agent.exited,
   };
   return handle;

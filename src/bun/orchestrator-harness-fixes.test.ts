@@ -140,7 +140,7 @@ const settledRuns = (taskId: string, n: number) => () => {
 const sortedRuns = (taskId: string) => [...db.runs.listForTask(taskId)].sort((a, b) => a.startedAt - b.startedAt);
 const statusLines = (runId: string) => db.runs.events(runId).filter((e) => e.stream === "status").map((e) => e.data);
 const transcriptOn = (h: string, task: Task, sid: string) =>
-  path.join(h, "projects", claudeSessionPath.encodeProjectPath(task.worktreePath ?? task.workdir), `${sid}.jsonl`);
+  path.join(h, "projects", claudeSessionPath.claudeProjectDirName(task.worktreePath ?? task.workdir), `${sid}.jsonl`);
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("codex limits (M1)", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("a Codex turn that exited 0 is never settled as a limit; Claude keeps its signal", () => {

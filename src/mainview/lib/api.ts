@@ -2032,11 +2032,7 @@ export const api = {
   cancelRun: (runId: string) =>
     j<{ cancelled: boolean }>(`/runs/${runId}/cancel`, { method: "POST" }),
   // Mirrors the orchestrator's `SendInputResult` (src/bun/orchestrator.ts) —
-  // keep the two in sync. `withheld`/`savedToBacklog` are only ever present
-  // alongside `delivered: false`: they distinguish "claude is showing a
-  // modal, so the message was withheld and re-stashed into the backlog tray"
-  // from an ordinary delivery failure (run/task not found, worktree restore
-  // failure, …), which carries neither flag.
+  // keep the two in sync.
   sendRunInput: (runId: string, line: string) =>
     // retry: false — a replay would paste a duplicate message into a live
     // agent session.
@@ -2047,7 +2043,7 @@ export const api = {
       // `pending: true` (optional): the server returned before the agent spawn
       // finished; the run row already exists (task-details-blank-while-session-restores.md §3.1).
       | { delivered: true; runId: string; unresolvedRefs?: string[]; pending?: true }
-      | { delivered: false; reason: string; withheld?: boolean; savedToBacklog?: boolean }
+      | { delivered: false; reason: string }
     >(
       `/runs/${runId}/input`,
       { method: "POST", body: JSON.stringify({ line }) },
@@ -2304,15 +2300,10 @@ export const api = {
   /** Answer claude's AskUserQuestion (an agent host's card). One entry per
    *  question in the original tool input, in the same order.
    *
-   *  Mirrors `sendRunInput`'s shape for the withheld outcome. Two paths can
-   *  withhold: the message fallback (dismissing the modal then delivering the
-   *  answer as a follow-up turn via `sendInput`, which some OTHER blocking modal
-   *  can hold), and the drive of a Claude question with previews, when Claude's
-   *  notes field couldn't be confirmed on screen (`notes-abort`: nothing is sent
-   *  and the answer is saved to the Messages tray). `withheld`/`savedToBacklog`/
-   *  `reason` are only ever present alongside `ok: false` — see
-   *  `/ask-questions/:id/answer` in server.ts. A request for a card that
-   *  another request is still answering is refused 409 (thrown as `ApiError`). */
+   *  `ok: false` means the card was already resolved, or (Cursor, restart
+   *  follow-up) the card could not take the answer; `delivery` says a
+   *  follow-up message was involved. A request for a card that another
+   *  request is still answering is refused 409 (thrown as `ApiError`). */
   skipAskQuestions: (id: string, reason?: string) =>
     j<{ ok: boolean; error?: string }>(`/ask-questions/${id}/answer`, {
       method: "POST",
@@ -2322,12 +2313,8 @@ export const api = {
   answerAskQuestions: (id: string, body: { answers: Array<{ selected: string[]; selectedOptionIds?: string[]; custom?: string }> }) =>
     j<{
       ok: boolean;
-      withheld?: boolean;
-      savedToBacklog?: boolean;
-      reason?: string;
-      /** Which path delivered (or attempted) the answer: `"drive"` typed it into
-       *  the live modal, `"message"` dismissed the modal and sent a follow-up. */
-      delivery?: "drive" | "message";
+      /** `"message"`: the answer went to a card with no live child as a follow-up message. */
+      delivery?: "message";
     }>(
       `/ask-questions/${id}/answer`,
       {

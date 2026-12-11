@@ -3663,7 +3663,7 @@ export function spawnFxViaAcp(opts: FxLaunchOptions): FxAgent {
     const [bin] = opts.argv;
     if (!bin) {
       opts.onChunk("stderr", "fx acp: empty argv — nothing to spawn", undefined);
-      return { kill: () => { /* nothing to kill */ }, writeInput: () => false, steer: () => false, settledInReplay: () => false, done: Promise.resolve(1) };
+      return { kill: () => { /* nothing to kill */ }, steer: () => false, settledInReplay: () => false, done: Promise.resolve(1) };
     }
     ensureLogDirForArgv(opts.argv);
     // The child goes through `coreSpawn` (the one place that disclaims and scrubs the master API token from `env`).
@@ -3820,7 +3820,6 @@ export function spawnFxViaAcp(opts: FxLaunchOptions): FxAgent {
     // when that declines it folds into the orchestrator's queue and is
     // delivered as a fresh turn (new process, `--resume`-equivalent via
     // `session/resume`/`session/load`), same as cursor/gemini.
-    writeInput: () => false,
     steer: (line: string, msg?: string) => steerFx(state, line, msg),
     settledInReplay: () => state.settledInReplay,
     done,

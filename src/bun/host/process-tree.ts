@@ -4,7 +4,7 @@
 // does it. Everything platform-specific sits behind `ProcessTable`, so tests inject a fake
 // table of processes.
 //
-//   macOS, Linux   `ps -axww -o pid=,ppid=,lstart=,command=`, signals through process.kill
+//   macOS, Linux   `ps -axww -o pid=,ppid=,pgid=,lstart=,command=`, signals through process.kill
 //   Windows        PowerShell `Get-CimInstance Win32_Process`, `taskkill /T /F` on a checked pid
 //
 // `start` is the start time as UTC `YYYY-MM-DDTHH:MM:SSZ` (ps runs with TZ=UTC), so a
@@ -16,6 +16,8 @@ import type { ProcId } from "./protocol.ts";
 export interface ProcInfo {
   pid: number;
   ppid: number;
+  /** The process group id (macOS, Linux); absent where the table can't say (Windows, a table that predates it). */
+  pgid?: number;
   start: string;
   cmd: string;
 }
@@ -48,6 +50,30 @@ export function classifyProcess(expected: ProcId, actual: ProcId | null | "looku
   if (actual === null) return "gone";
   if (actual.pid !== expected.pid || actual.start !== expected.start) return "reused";
   return actual.cmd === expected.cmd ? "match" : "cmd-differs";
+}
+
+/**
+ * Pure: everything that belongs to the process `root` in a process list: its descendants, and, when it leads its own
+ * process group (`pgid` equals its pid), every member of that group with their descendants. A background command the
+ * agent started and that was handed to pid 1 when its parent exited is still in the group, so a tree of ppid links alone
+ * would lose it.
+ */
+export function treeOf(root: number, procs: readonly ProcInfo[]): ProcInfo[] {
+  const out = descendantsOf(root, procs);
+  const leader = procs.find((p) => p.pid === root);
+  if (!leader || leader.pgid !== root) return out;
+  const seen = new Set<number>([root, ...out.map((p) => p.pid)]);
+  for (const p of procs) {
+    if (p.pgid !== root || seen.has(p.pid)) continue;
+    seen.add(p.pid);
+    out.push(p);
+    for (const d of descendantsOf(p.pid, procs)) {
+      if (seen.has(d.pid)) continue;
+      seen.add(d.pid);
+      out.push(d);
+    }
+  }
+  return out;
 }
 
 /** Pure: the descendants of `root` (children, their children, ...), nearest first, from a process list. */
@@ -93,19 +119,20 @@ export function lstartToIso(lstart: string): string | null {
   return `${d.toISOString().slice(0, 19)}Z`;
 }
 
-const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s?(.*)$/;
+const PS_LINE = /^\s*(\d+)\s+(\d+)\s+(?:(\d+)\s+)?(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s?(.*)$/;
+const PS_COLUMNS = "pid=,ppid=,pgid=,lstart=,command=";
 
 /**
- * Parse the output of `ps -axww -o pid=,ppid=,lstart=,command=`. A line that doesn't start a
+ * Parse the output of `ps -axww -o pid=,ppid=,pgid=,lstart=,command=` (the pgid column may be absent). A line that doesn't start a
  * process is the continuation of the previous command line (a command may hold a newline).
  */
 export function parsePsOutput(text: string): ProcInfo[] {
   const out: ProcInfo[] = [];
   for (const raw of text.split("\n")) {
     const m = PS_LINE.exec(raw);
-    const start = m ? lstartToIso(m[3]!) : null;
+    const start = m ? lstartToIso(m[4]!) : null;
     if (m && start) {
-      out.push({ pid: Number(m[1]), ppid: Number(m[2]), start, cmd: m[4]!.trimStart().trimEnd() });
+      out.push({ pid: Number(m[1]), ppid: Number(m[2]), ...(m[3] !== undefined ? { pgid: Number(m[3]) } : {}), start, cmd: m[5]!.trimStart().trimEnd() });
     } else if (out.length > 0 && raw !== "") {
       out[out.length - 1]!.cmd += `\n${raw}`;
     }
@@ -164,7 +191,7 @@ async function runCapture(argv: string[]): Promise<{ code: number | null; out: s
 function posixTable(): ProcessTable {
   return {
     async read(pid) {
-      const r = await runCapture([PS_BIN, "-ww", "-p", String(pid), "-o", "pid=,ppid=,lstart=,command="]);
+      const r = await runCapture([PS_BIN, "-ww", "-p", String(pid), "-o", PS_COLUMNS]);
       if (r === "lookup-failed") return "lookup-failed";
       const procs = parsePsOutput(r.out);
       const hit = procs.find((p) => p.pid === pid);
@@ -173,14 +200,18 @@ function posixTable(): ProcessTable {
       return r.code === 1 && r.out.trim() === "" ? null : "lookup-failed";
     },
     async list() {
-      const r = await runCapture([PS_BIN, "-axww", "-o", "pid=,ppid=,lstart=,command="]);
+      const r = await runCapture([PS_BIN, "-axww", "-o", PS_COLUMNS]);
       if (r === "lookup-failed" || r.code !== 0) return "lookup-failed";
       const procs = parsePsOutput(r.out);
       return procs.length > 0 ? procs : "lookup-failed";
     },
+    // The one blocking call this module makes on the core's thread, kept on purpose: an `await` between the check and the
+    // signals would let a pid be reused in the gap, and a wrong signal is worse than a brief block. It runs only in
+    // `endVerified` (a forced stop, a leftover end or a boot cleanup, each answering the user's own action or a dead host),
+    // once per phase, and `LOOKUP_TIMEOUT_MS` bounds it. docs/architecture/agent-host.md says so.
     listSync() {
       try {
-        const r = coreSpawnSync(PS_BIN, ["-axww", "-o", "pid=,ppid=,lstart=,command="], {
+        const r = coreSpawnSync(PS_BIN, ["-axww", "-o", PS_COLUMNS], {
           env: childEnv({ LC_ALL: "C", LANG: "C", TZ: "UTC" }),
           timeout: LOOKUP_TIMEOUT_MS,
           encoding: "utf8",
@@ -261,6 +292,15 @@ export function killOwnChild(child: { kill(signal?: number | NodeJS.Signals): vo
   }
 }
 
+/** Send `signal` to a child this process started and still holds the handle of (never a pid from a file): the agent's own process, and nothing it started. */
+export function signalOwnChild(child: { kill(signal?: number | NodeJS.Signals): void }, signal: NodeJS.Signals): void {
+  try {
+    child.kill(signal);
+  } catch {
+    /* already gone */
+  }
+}
+
 /**
  * Signal the process group of a child this process started as a group leader (`detached`) and still holds
  * the handle of. The caller checks, with no await in between, that the child has not exited: a group id is
@@ -274,6 +314,17 @@ export function signalOwnGroup(leaderPid: number, signal: NodeJS.Signals): boole
     return true;
   } catch {
     return false; // the group is gone
+  }
+}
+
+/** Whether the process group `leaderPid` leads still has a member (`kill(-pgid, 0)`, which sends nothing). */
+export function ownGroupExists(leaderPid: number): boolean {
+  if (!Number.isInteger(leaderPid) || leaderPid <= 1 || leaderPid === process.pid) return false;
+  try {
+    process.kill(-leaderPid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM"; // a member we may not signal is still a member
   }
 }
 
@@ -410,7 +461,7 @@ export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {
     const verdict = classifyIn(expected, snap);
     if (verdict === "gone" || verdict === "reused") return { kind: "gone" };
     if (verdict !== "match") return waitUnverified(verdict);
-    const tree = descendantsOf(expected.pid, snap);
+    const tree = treeOf(expected.pid, snap);
     if (process.platform === "win32") {
       await table.killTree(expected.pid); // taskkill takes the pid only; the snapshot above is the check
     } else {
@@ -442,7 +493,7 @@ export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {
         const cur = snap2.find((x) => x.pid === s.pid);
         if (!cur || cur.start !== s.start) continue;
         targets.set(cur.pid, cur);
-        for (const d of descendantsOf(cur.pid, snap2)) targets.set(d.pid, d);
+        for (const d of treeOf(cur.pid, snap2)) targets.set(d.pid, d);
       }
       if (process.platform === "win32") {
         for (const p of targets.values()) await table.killTree(p.pid);

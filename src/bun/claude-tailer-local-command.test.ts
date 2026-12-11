@@ -226,8 +226,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("isLocalCommandStdoutEvent — truth table"
 });
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * localCommandNameOf — truth table (F1: the identity half of the
- * local-command settle gate)
+ * localCommandNameOf — truth table (the name half of the local-setting seam)
  * ────────────────────────────────────────────────────────────────────────── */
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("localCommandNameOf — truth table", () => {
@@ -307,166 +306,46 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("parseLocalCommandLine — truth table", ()
 });
 
 /* ────────────────────────────────────────────────────────────────────────── *
- * Local-command turn settle — dispatchLine's slot.slashCommand gate
+ * A local command's lines render, arm the command name, and never settle a turn
  * ────────────────────────────────────────────────────────────────────────── */
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("slash slot: caveat is silent, command-name + stdout emit 'user' chunks, and stdout stages a bannerless pending that idle-fires the slot", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("caveat is silent, command-name + stdout render as 'user' chunks, the name is armed, and no pending end_turn is staged", () => {
   const { taskId, state } = freshSession();
   try {
-    // Sanity: this fixture's command-name token really is "/effort" — the
-    // slot below is pushed with `slashCommand: "/effort"` specifically so it
-    // matches, and a drifted fixture would silently defeat that.
+    // Sanity: this fixture's command-name token really is "/effort"; a drifted
+    // fixture would silently defeat the name assertion below.
     expect(localCommandNameOf(JSON.parse(commandNameLine))).toBe("/effort");
 
     const rec = recorder();
-    const done = new Promise<number>((resolve, reject) => {
-      state.turnQueue.push({ onChunk: rec.onChunk, resolve, reject, slashCommand: "/effort" });
-    });
+    void __forTest.pushTurnSlot(state, rec.onChunk).catch(noteBackgroundError);
 
     dispatchLine(state, caveatLine);
-    // The caveat is claude's note-to-self — silenced entirely, no chunk at all.
+    // The caveat is claude's note-to-self: silenced entirely, no chunk at all.
     expect(rec.out.length).toBe(0);
     expect(state.lastLocalCommandName).toBeNull();
 
     dispatchLine(state, commandNameLine);
     expect(rec.out.some((c) => c.stream === "user" && c.data.includes("<command-name>/effort</command-name>"))).toBe(true);
-    // The command-name line is what arms the identity gate.
     expect(state.lastLocalCommandName).toBe("/effort");
 
     dispatchLine(state, stdoutLine);
     expect(rec.out.some((c) => c.stream === "user" && c.data.includes("<local-command-stdout>Set effort level to high"))).toBe(true);
 
-    // Not yet popped: the stdout line staged a bannerless pending end_turn,
-    // but the slot itself waits for the next line or the idle-fire.
-    expect(state.pendingEndTurn).not.toBeNull();
-    expect(state.pendingEndTurn!.emitBanner).toBe(false);
+    // Claude writes no end_turn after a local command's stdout, and the stdout
+    // line is not a terminal signal: the turn that carried it stays open.
+    expect(state.pendingEndTurn).toBeNull();
     expect(state.turnQueue.length).toBe(1);
-    // Cleared the moment the stage fired — a later, unrelated command can't
-    // match against a stale name.
-    expect(state.lastLocalCommandName).toBeNull();
-
-    // Drive the idle-fire the way claude-tailer-queue.test.ts does: force the
-    // staged pending past END_TURN_IDLE_FIRE_MS and let `flush` notice there's
-    // no new JSONL data.
-    state.pendingEndTurn!.stagedAt = Date.now() - 1000;
-    await flush(state);
-
-    await expect(done).resolves.toBe(0);
-    expect(state.turnQueue.length).toBe(0);
-    // No "turn complete" banner for a local-command settle — nothing to
-    // divide from; the user just watched the command's own output print.
     expect(rec.out.some((c) => c.stream === "status" && c.data === "turn complete")).toBe(false);
   } finally {
     __forTest.uninstallSession(taskId);
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("F1 safety valve: slot's own prompt was '/implement' (slashCommand set) — a FOREIGN '/effort' command-name + its stdout must NOT settle the turn", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fresh-session system/local_command shape: the two system lines render as 'user' chunks and stage nothing", () => {
   const { taskId, state } = freshSession();
   try {
     const rec = recorder();
-    // The task's own prompt began with a slash too (e.g. `/implement …`), so
-    // `slot.slashCommand` is truthy — but it names a DIFFERENT command than
-    // the one whose command-name/stdout lines are about to arrive mid-turn
-    // (a local command printed while another turn runs owns no slot).
-    state.turnQueue.push({ onChunk: rec.onChunk, resolve: () => {}, reject: () => {}, slashCommand: "/implement" });
-
-    dispatchLine(state, commandNameLine); // <command-name>/effort</command-name>
-    expect(state.lastLocalCommandName).toBe("/effort");
-
-    dispatchLine(state, stdoutLine); // <local-command-stdout>...
-    // Names differ ("/implement" !== "/effort") — must NOT stage, and the
-    // /implement turn's slot must still be sitting there waiting for its
-    // OWN real end_turn.
-    expect(state.pendingEndTurn).toBeNull();
-    expect(state.turnQueue.length).toBe(1);
-  } finally {
-    __forTest.uninstallSession(taskId);
-  }
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("a stdout line with NO preceding command-name line this session → no pending stage", () => {
-  const { taskId, state } = freshSession();
-  try {
-    const rec = recorder();
-    state.turnQueue.push({ onChunk: rec.onChunk, resolve: () => {}, reject: () => {}, slashCommand: "/effort" });
-    expect(state.lastLocalCommandName).toBeNull();
-
-    // No command-name line ever seen this session — the stdout line arrives
-    // "cold".
-    dispatchLine(state, stdoutLine);
-
-    expect(state.pendingEndTurn).toBeNull();
-    expect(state.turnQueue.length).toBe(1);
-  } finally {
-    __forTest.uninstallSession(taskId);
-  }
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("non-slash slot: the same 3-line sequence renders normally but never stages a pending end_turn", () => {
-  const { taskId, state } = freshSession();
-  try {
-    const rec = recorder();
-    void __forTest.pushTurnSlot(state, rec.onChunk).catch(noteBackgroundError); // slashCommand: null
-
-    dispatchLine(state, caveatLine);
-    dispatchLine(state, commandNameLine);
-    dispatchLine(state, stdoutLine);
-
-    // Rendering is unconditional (the mapper doesn't know about the slot's
-    // slashCommand) — only the SETTLE is gated on it.
-    expect(rec.out.some((c) => c.stream === "user" && c.data.includes("<command-name>/effort</command-name>"))).toBe(true);
-    expect(rec.out.some((c) => c.stream === "user" && c.data.includes("<local-command-stdout>Set effort level to high"))).toBe(true);
-
-    expect(state.pendingEndTurn).toBeNull();
-    expect(state.turnQueue.length).toBe(1);
-  } finally {
-    __forTest.uninstallSession(taskId);
-  }
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("stdout followed by a plain assistant line (not a tool_result): the staged pending fires on that next line", async () => {
-  const { taskId, state } = freshSession();
-  try {
-    const rec = recorder();
-    const done = new Promise<number>((resolve, reject) => {
-      state.turnQueue.push({ onChunk: rec.onChunk, resolve, reject, slashCommand: "/effort" });
-    });
-
-    dispatchLine(state, caveatLine);
-    dispatchLine(state, commandNameLine);
-    dispatchLine(state, stdoutLine);
-    expect(state.pendingEndTurn).not.toBeNull();
-
-    // A same-message continuation check never applies here (staged
-    // messageId is null for a local-command settle — see
-    // isEndTurnContinuation), so ANY next line fires the pending, including
-    // a plain (non end_turn, non tool_result) assistant line.
-    const assistantLine = JSON.stringify({
-      type: "assistant",
-      message: { id: "msg-later", content: [{ type: "text", text: "some later reply" }], stop_reason: "tool_use" },
-    });
-    dispatchLine(state, assistantLine);
-
-    await expect(done).resolves.toBe(0);
-    expect(state.turnQueue.length).toBe(0);
-    // The assistant text still reaches the recorder — routed via
-    // state.lastChunk (popEndOfTurn's hand-off), since the slot is gone by
-    // the time this line's own content is mapped.
-    expect(rec.out.some((c) => c.stream === "assistant" && c.data === "some later reply")).toBe(true);
-    expect(rec.out.some((c) => c.stream === "status" && c.data === "turn complete")).toBe(false);
-  } finally {
-    __forTest.uninstallSession(taskId);
-  }
-});
-
-test.skipIf(AGETOR_WINDOWS_SKIP)("fresh-session system/local_command shape: two system lines settle the slot the same way as the user-wrapped shape", async () => {
-  const { taskId, state } = freshSession();
-  try {
-    const rec = recorder();
-    const done = new Promise<number>((resolve, reject) => {
-      state.turnQueue.push({ onChunk: rec.onChunk, resolve, reject, slashCommand: "/model" });
-    });
+    void __forTest.pushTurnSlot(state, rec.onChunk).catch(noteBackgroundError);
 
     dispatchLine(state, freshSessionCommandNameLine);
     dispatchLine(state, freshSessionStdoutLine);
@@ -476,19 +355,43 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fresh-session system/local_command shape: two 
     expect(userChunks[0]!.data).toContain("<command-name>/model</command-name>");
     expect(userChunks[1]!.data).toContain("<local-command-stdout>Kept model as Opus 4.8");
 
-    expect(state.pendingEndTurn).not.toBeNull();
-    expect(state.pendingEndTurn!.emitBanner).toBe(false);
-
-    state.pendingEndTurn!.stagedAt = Date.now() - 1000;
-    await flush(state);
-
-    await expect(done).resolves.toBe(0);
-    expect(state.turnQueue.length).toBe(0);
+    expect(state.pendingEndTurn).toBeNull();
+    expect(state.turnQueue.length).toBe(1);
   } finally {
     __forTest.uninstallSession(taskId);
   }
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("a turn that carried a local command still settles on its own assistant end_turn", async () => {
+  const { taskId, state } = freshSession();
+  try {
+    const rec = recorder();
+    const done = __forTest.pushTurnSlot(state, rec.onChunk);
+
+    dispatchLine(state, caveatLine);
+    dispatchLine(state, commandNameLine);
+    dispatchLine(state, stdoutLine);
+    expect(state.pendingEndTurn).toBeNull();
+
+    dispatchLine(state, JSON.stringify({
+      type: "assistant",
+      uuid: "a-end",
+      message: { id: "msg-end", content: [{ type: "text", text: "done" }], stop_reason: "end_turn" },
+    }));
+    expect(state.pendingEndTurn).not.toBeNull();
+    expect(state.pendingEndTurn!.emitBanner).toBe(true);
+    state.pendingEndTurn!.stagedAt = Date.now() - 1000;
+    await flush(state);
+
+    await expect(done).resolves.toBe(0);
+    expect(state.turnQueue.length).toBe(0);
+    expect(rec.out.some((c) => c.stream === "status" && c.data === "turn complete")).toBe(true);
+    // The command name belongs to the turn that settled.
+    expect(state.lastLocalCommandName).toBeNull();
+  } finally {
+    __forTest.uninstallSession(taskId);
+  }
+});
 
 describe.skipIf(AGETOR_WINDOWS_SKIP)("setLocalSettingChangedHandler — local-setting-sync seam", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("/effort command-name(args 'high') then its own stdout → fires once with the exact inner text", () => {
@@ -547,13 +450,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("setLocalSettingChangedHandler — local-se
     }
   });
 
-  test.skipIf(AGETOR_WINDOWS_SKIP)("fires even when the head slot is NOT a slash slot (dropdown-mirror shape: slashCommand: null)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("fires with an ordinary prompt turn in flight at the head of the queue", () => {
     const { taskId, state } = freshSession();
     let calls = 0;
     const rec = recorder();
     const prev = setLocalSettingChangedHandler(() => { calls++; });
     try {
-      void __forTest.pushTurnSlot(state, rec.onChunk).catch(noteBackgroundError); // slashCommand: null
+      void __forTest.pushTurnSlot(state, rec.onChunk).catch(noteBackgroundError);
       dispatchLine(state, commandNameLine);
       dispatchLine(state, stdoutLine);
       expect(calls).toBe(1);
@@ -587,14 +490,13 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("setLocalSettingChangedHandler — local-se
       throw new Error("boom");
     });
     try {
-      state.turnQueue.push({ onChunk: rec.onChunk, resolve: () => {}, reject: () => {}, slashCommand: "/effort" });
+      state.turnQueue.push({ onChunk: rec.onChunk, resolve: () => {}, reject: () => {} });
       dispatchLine(state, commandNameLine);
       // The seam fires (and throws) on THIS line — dispatchLine must swallow it.
       expect(() => dispatchLine(state, stdoutLine)).not.toThrow();
       expect(calls).toBe(1);
-      // Dispatch kept going: the settle-staging logic (independent of the
-      // seam) still ran and staged its bannerless pending end_turn.
-      expect(state.pendingEndTurn).not.toBeNull();
+      // Dispatch kept going: the line was still rendered to the head slot.
+      expect(rec.out.some((c) => c.stream === "user" && c.data.includes("<local-command-stdout>"))).toBe(true);
     } finally {
       setLocalSettingChangedHandler(prev);
       __forTest.uninstallSession(taskId);

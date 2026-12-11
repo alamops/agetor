@@ -254,9 +254,9 @@ describe("pruneHostRuntimes", () => {
     return dir;
   }
 
-  test("removes every copy but the current one, and the current one's half-written temporary files; the keep argument may be the folder name or the path prepare returned", async () => {
+  test("removes every copy but the current one, temporary files of other builds with them, and leaves the current one's folder as it is; the keep argument may be the folder name or the path prepare returned", async () => {
     const { dataDir } = setup();
-    const old1 = makeCopy(dataDir, "old-aaaaaaaa");
+    const old1 = makeCopy(dataDir, "old-aaaaaaaa", [".agetor-host-1.tmp"]);
     const sameBuildOtherRuntime = makeCopy(dataDir, "now-bbbbbbbb");
     const keep = makeCopy(dataDir, "now-cccccccc", [".agetor-host-123.tmp", "notes.txt"]);
     const r = await pruneHostRuntimes(dataDir, "now-cccccccc", win);
@@ -264,11 +264,41 @@ describe("pruneHostRuntimes", () => {
     expect(r.kept).toEqual([]);
     expect(existsSync(old1)).toBe(false);
     expect(existsSync(sameBuildOtherRuntime)).toBe(false);
-    expect(readdirSync(keep).sort()).toEqual([HOST_RUNTIME_EXE, "notes.txt"]);
+    expect(readdirSync(keep).sort()).toEqual([".agetor-host-123.tmp", HOST_RUNTIME_EXE, "notes.txt"]);
     const other = makeCopy(dataDir, "old-dddddddd");
     const r2 = await pruneHostRuntimes(dataDir, path.join(keep, HOST_RUNTIME_EXE), win);
     expect(r2.removed).toEqual([other]);
     expect(existsSync(keep)).toBe(true);
+  });
+
+  test("a first launch that is mid-copy keeps its temporary file through a prune of its own build, and its rename succeeds", async () => {
+    const { dataDir, runtime } = setup(2048);
+    const disc = runtimeDiscriminator(statSync(runtime));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    let copied!: () => void;
+    const copyStarted = new Promise<void>((r) => { copied = r; });
+    const fs = fsWith({
+      copyFile: async (from, to) => {
+        await copyFile(from, to); // the temporary file now exists with its whole content...
+        copied();
+        await gate; // ...and the launch has not renamed it yet
+      },
+    });
+    const launch = prepareHostRuntime({ dataDir, runtimePath: runtime, buildId: "b1", fs, tempSuffix: "mid", ...win });
+    await copyStarted;
+    const dir = path.dirname(hostRuntimePath(dataDir, "b1", disc));
+    expect(readdirSync(dir)).toEqual([".agetor-host-mid.tmp"]);
+    // boot's prune, for this build and runtime, runs beside the launch; another build's folder goes
+    const other = makeCopy(dataDir, "old-99999999", [".agetor-host-77.tmp"]);
+    const r = await pruneHostRuntimes(dataDir, `b1-${disc}`, win);
+    expect(r.removed).toEqual([other]);
+    expect(readdirSync(dir)).toEqual([".agetor-host-mid.tmp"]);
+    release();
+    const out = await launch;
+    expect(out).toBe(hostRuntimePath(dataDir, "b1", disc));
+    expect(statSync(out).size).toBe(2048);
+    expect(readdirSync(dir)).toEqual([HOST_RUNTIME_EXE]);
   });
 
   test("a copy a running host still holds open (EBUSY or EPERM) is left and reported, and the rest are still removed", async () => {

@@ -115,6 +115,23 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("shutdownCore() sends no body, and shutdownCore
   expect(seen[2]!.body).toBe('{"mode":"stop"}');
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("shutdownCore reports stopTasks as accepted only when the core's answer carries it", async () => {
+  const seen = startStubCore(); // answers {ok: true}: a core that predates the field
+  const client = new AgetorClient({ port: STUB_PORT, token: STUB_TOKEN });
+  expect(await client.shutdownCore("stop", { stopTasks: true })).toEqual({ stopTasksAccepted: false });
+  expect(seen[0]!.body).toBe('{"mode":"stop","stopTasks":true}');
+  expect(await client.shutdownCore("stop")).toEqual({ stopTasksAccepted: false });
+  void stub?.stop(true);
+  stub = Bun.serve({
+    port: STUB_PORT,
+    hostname: "127.0.0.1",
+    fetch: () => Response.json({ ok: true, stopTasks: true }),
+  });
+  expect(await client.shutdownCore("stop", { stopTasks: true })).toEqual({ stopTasksAccepted: true });
+  // The core answering stopTasks to a request that did not ask for it is not an acceptance.
+  expect(await client.shutdownCore("stop")).toEqual({ stopTasksAccepted: false });
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("stopCore reports a login-item core and sends no body", async () => {
   const seen = startStubCore();
   stubDir = mkdtempSync(path.join(tmpdir(), "agetor-cli-stopcore-"));

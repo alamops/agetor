@@ -580,7 +580,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("requestDelegation from a running step returns 
   await cancelPipelineRun(s.parentId);
 }, 60_000);
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("a withheld or busy results message is retried and delivered exactly once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a refused or busy results message is retried and delivered exactly once", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { __forTest } = await import("./pipeline-runner.ts");
   const { runs } = await import("./db.ts");
@@ -589,7 +589,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a withheld or busy results message is retried 
   __forTest.setResultsSend(async (runId, line, opts) => {
     texts.push(line);
     expect(opts).toEqual({ onlyIfIdle: true, verbatim: true });
-    if (texts.length === 1) return { delivered: false, reason: "synthetic modal", withheld: true, savedToBacklog: false };
+    if (texts.length === 1) return { delivered: false, reason: "synthetic refusal" };
     if (texts.length === 2) return { delivered: false, reason: "synthetic busy", busy: true };
     return sendInput(runId, line, opts);
   });

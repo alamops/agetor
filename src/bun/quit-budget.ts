@@ -1,0 +1,31 @@
+// The time budget of a quit, in one place with no imports, so the cap of the whole quit sequence is DERIVED from the
+// steps it runs and cannot drift from them (a cap below their sum cut "Stop all and quit" short and quit anyway).
+//
+// The steps, in the order `index.ts` runs them (`runQuitSequence`: the effects, then the drain):
+//
+//   freeze        the follow-ups a freeze moved to the trays are written before the worker closes   QUIT_FREEZE_WAIT_MS
+//   gateway       the Companion's sessions end and the relay link closes                            QUIT_GATEWAY_STOP_MS
+//   tasks         `applyQuitTasks`: Stop all (own bound) and the old build's sessions               QUIT_TASKS_MAX_MS
+//   drain         flush core.log, close the database worker                                         QUIT_DRAIN_MAX_MS
+//
+// Each step is bounded on its own, so a wedged one costs its bound and the next still runs; the cap only has to be
+// the sum, the point at which the quit goes on regardless.
+
+/** "Stop all and quit" waits at most this long for the agents to answer; a host that did not is ended by force, verified. */
+export const STOP_ALL_WAIT_MS = 2_000;
+/** The whole of "Stop all": its own wait plus the forced end and the writes that follow, then the quit goes on. */
+export const QUIT_STOP_ALL_MAX_MS = STOP_ALL_WAIT_MS + 2_500;
+/** Ending the old build's sessions. */
+export const QUIT_LEGACY_MAX_MS = 3_000;
+/** What `applyQuitTasks` can take at most: Stop all, then the old build's sessions. */
+export const QUIT_TASKS_MAX_MS = QUIT_STOP_ALL_MAX_MS + QUIT_LEGACY_MAX_MS;
+/** The wait for the backlog writes a launch freeze starts, before the database worker is closed. */
+export const QUIT_FREEZE_WAIT_MS = 3_000;
+/** The wait for the Companion gateway to end its sessions and close the relay link. */
+export const QUIT_GATEWAY_STOP_MS = 1_000;
+/** Ceiling on the quit drain: the log flush plus the worker close. */
+export const QUIT_DRAIN_MAX_MS = 5_000;
+/** The effects of a quit (everything before the drain), all bounded steps one after the other. */
+export const QUIT_EFFECTS_MAX_MS = QUIT_FREEZE_WAIT_MS + QUIT_GATEWAY_STOP_MS + QUIT_TASKS_MAX_MS;
+/** Ceiling on the whole desktop quit sequence: the quit effects plus the drain. */
+export const QUIT_SEQUENCE_MAX_MS = QUIT_EFFECTS_MAX_MS + QUIT_DRAIN_MAX_MS;

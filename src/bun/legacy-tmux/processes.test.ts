@@ -51,8 +51,10 @@ describe("our socket", () => {
     ];
     for (const [d, name] of recorded) expect(deriveLegacySocketName(d)).toBe(name);
     expect(legacySocketIdentity("/h/.agetor-dev", {}).name).toBe("agetor-dev");
-    expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "custom" }).name).toBe("custom");
-    expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "default" })).toEqual({ name: null, path: null });
+    // the retired AGETOR_TMUX_SOCKET override is not read, whatever it holds
+    expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "custom" }).name).toBe("agetor");
+    expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "default" })).toEqual({ name: "agetor", path: null });
+    expect(legacySocketIdentity("/h/.agetor", { AGETOR_TMUX_SOCKET: "custom", NODE_ENV: "test" }).name).toBe("agetor-test");
     expect(legacySocketIdentity("/h/.agetor", { NODE_ENV: "test" }).name).toBe("agetor-test");
     // under `bun test` (NODE_ENV=test) the isolated test socket is picked
     expect(legacySocketIdentity("/h/.agetor").name).toBe("agetor-test");
@@ -284,6 +286,30 @@ describe("the tmux server (§7.5: ended only when it owns our socket and only _a
     f.add(140, 1, "tmux -L agetor-test -CC new-session -A -s y"); // control-mode, daemon-shaped
     expect(await endIdleLegacyServers(f.deps())).toEqual({ ended: 0, kept: 0 });
     expect(f.signals).toEqual([]);
+  });
+
+  test("an orphaned tmux command of ours with no start verb, or a client verb, is a client and is never ended or counted", async () => {
+    const f = new FakeProcs();
+    const bare = f.add(100, 1, "tmux -L agetor-test"); // a bare client: no verb, its terminal's shell is gone
+    f.add(110, 1, "tmux -L agetor-test has-session -t agetor-x");
+    f.add(120, 1, "tmux -N -L agetor-test list-sessions");
+    f.add(130, 1, "psmux -L agetor-test");
+    expect(await endIdleLegacyServers(f.deps())).toEqual({ ended: 0, kept: 0 });
+    expect(f.signals).toEqual([]);
+    expect(serverHoldsOnlyControl(bare, f.procs, OUR_SOCKET)).toBe(false);
+  });
+
+  test("the verbs the old build started its server with (and the server's own title) are servers", async () => {
+    for (const cmd of [
+      "tmux -L agetor-test new-session -d -s a sh",
+      "tmux -L agetor-test new -d -s a sh",
+      "tmux -L agetor-test start-server",
+      "tmux -2 -u -L agetor-test start",
+    ]) {
+      const f = new FakeProcs();
+      f.add(100, 1, cmd);
+      expect(await endIdleLegacyServers(f.deps()), cmd).toEqual({ ended: 1, kept: 0 });
+    }
   });
 
   test("a tmux command of ours that is still running under a live parent is a client, not a server, and is not counted", async () => {

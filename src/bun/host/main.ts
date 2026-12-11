@@ -116,6 +116,16 @@ export function stateFileGone(statePath: string, lstat: (p: string) => unknown =
   }
 }
 
+/** Is the core's cancel marker there? Any answer but "no such file" counts as there: a host that is not sure does not start the agent. */
+export function cancelMarkerPresent(cancelPath: string, lstat: (p: string) => unknown = lstatSync): boolean {
+  try {
+    lstat(cancelPath);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
 function writeStateAtomic(statePath: string, state: HostState): void {
   const tmp = `${statePath}.${process.pid}.tmp`;
   // A stale or planted file at the temp name is removed (unlinking a link never follows it), and the
@@ -148,8 +158,8 @@ export interface RunningHost {
   readonly id: string;
   /** Where it listens, once it does; null when the launch failed. */
   readonly endpoint: string | null;
-  /** End the agent (gracefully where its mode knows how) and let the host exit. */
-  requestStop(): Promise<void>;
+  /** End the agent (gracefully where its mode knows how) and let the host exit. `leaderOnly`: see `HostModeHandle.stop`. */
+  requestStop(opts?: { leaderOnly?: boolean }): Promise<void>;
   /** An error the host did not expect (an uncaught exception): record it as an `err` record and stop. */
   reportError(e: unknown): Promise<void>;
   /** Resolves with the process exit code once the host has finished: 0, or 1 after a fatal error. */
@@ -212,8 +222,21 @@ export async function startHost(opts: StartHostOptions): Promise<RunningHost> {
     resolveDone(fatalCode);
   };
 
-  const requestStop = (): Promise<void> => {
+  let leaderStopPromise: Promise<void> | null = null;
+  const requestStop = (stopOpts?: { leaderOnly?: boolean }): Promise<void> => {
+    if (stopOpts?.leaderOnly === true && stopPromise === null) {
+      // A lingering one-shot agent: its own process only. A later full stop (the user's) still ends the rest.
+      leaderStopPromise ??= (async () => {
+        try {
+          await (await modeReady)?.stop({ leaderOnly: true });
+        } catch (e) {
+          process.stderr.write(`[host ${id}] stop failed: ${errText(e)}\n`);
+        }
+      })();
+      return leaderStopPromise;
+    }
     stopPromise ??= (async () => {
+      await leaderStopPromise;
       try {
         await (await modeReady)?.stop();
       } catch (e) {
@@ -296,7 +319,9 @@ export async function startHost(opts: StartHostOptions): Promise<RunningHost> {
       onCommand: async (cmd: HostCommand) => {
         lastActive = (opts.now ?? Date.now)();
         if (cmd.type === "stop") {
-          await requestStop();
+          // Not awaited when it is a lingering agent's own process only: the command queue must stay free for the user's Stop.
+          if (cmd.leaderOnly === true) void requestStop({ leaderOnly: true });
+          else await requestStop();
           return;
         }
         const h = await modeReady;
@@ -304,7 +329,7 @@ export async function startHost(opts: StartHostOptions): Promise<RunningHost> {
       },
       onCommandError: (cmd, e) => {
         try {
-          safeLog.append({ k: "err", line: `[host] command ${cmd.type} failed: ${errText(e)}` });
+          safeLog.append({ k: "err", line: `[host] command ${cmd.type} failed: ${errText(e)}`, ...(typeof cmd.msg === "string" ? { msg: cmd.msg } : {}) });
         } catch {
           /* fatal() has run */
         }
@@ -336,6 +361,19 @@ export async function startHost(opts: StartHostOptions): Promise<RunningHost> {
         }
       }
     });
+
+    // -- a launch the core cancelled while this host was starting ------------------------------------------
+    // The core writes `<id>.cancel` and then looks for `<id>.json`; this host wrote `.json` and now looks for the marker, so
+    // a Stop or delete that came before the agent started is seen by one side or the other (`stopHost`). The agent is never
+    // started for a cancelled launch.
+    if (cancelMarkerPresent(paths.cancel)) {
+      try {
+        unlinkSync(paths.cancel);
+      } catch {
+        /* gone */
+      }
+      return await failAndFinish("the launch was cancelled before the agent started");
+    }
 
     // -- the first prompt is a command too ----------------------------------------------------------
     if (launch.first) {

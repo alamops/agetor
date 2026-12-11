@@ -57,6 +57,11 @@ export interface LoginDaemonState {
   heartbeatAt?: number;
   /** Why the previous core child / supervisor ended, when it did. */
   lastExit?: "stop" | "sigterm" | "bundle-changed" | "crash";
+  /** The supervisor's own start time and command line as the process table reports them (`readProcId`, the
+   *  form `endVerified` compares), so a process that is to be ended can be told from a process that
+   *  inherited the pid. Both or neither; absent in files an earlier build wrote, which are never signalled. */
+  procStart?: string;
+  procCmd?: string;
 }
 
 /** How often the supervisor refreshes `heartbeatAt` while idle. */
@@ -142,6 +147,8 @@ function parseState(v: unknown): LoginDaemonState | null {
     return null;
   }
   if (r.heartbeatAt !== undefined && !isFiniteNum(r.heartbeatAt)) return null;
+  const hasIdentity =
+    typeof r.procStart === "string" && r.procStart !== "" && typeof r.procCmd === "string" && r.procCmd !== "";
   const out: LoginDaemonState = {
     pid: r.pid,
     state: r.state as LoginDaemonState["state"],
@@ -154,6 +161,11 @@ function parseState(v: unknown): LoginDaemonState | null {
   };
   if (r.heartbeatAt !== undefined) out.heartbeatAt = r.heartbeatAt;
   if (r.lastExit !== undefined) out.lastExit = r.lastExit as LoginDaemonState["lastExit"];
+  // a half-recorded identity is no identity: it can't verify anything
+  if (hasIdentity) {
+    out.procStart = r.procStart as string;
+    out.procCmd = r.procCmd as string;
+  }
   return out;
 }
 

@@ -171,7 +171,7 @@ async function openFactory(taskId: string): Promise<ContinuationHooks | null> {
 function adoptLive(hooks: ContinuationHooks): void {
   let finish!: (code: number) => void;
   const done = new Promise<number>((resolve) => { finish = resolve; });
-  hooks.onAdopted({ kill: () => finish(0), writeInput: () => true, done });
+  hooks.onAdopted({ kill: () => finish(0), done });
 }
 
 function userBubbles(

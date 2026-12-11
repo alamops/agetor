@@ -139,6 +139,7 @@ import m099 from "./099_pipeline_helpers.sql" with { type: "text" };
 import m100 from "./100_agent_host.sql" with { type: "text" };
 import m101 from "./101_queued_inputs.sql" with { type: "text" };
 import m102 from "./102_trusted_repositories.sql" with { type: "text" };
+import m103 from "./103_trusted_repositories_not_imported.sql" with { type: "text" };
 
 
 import type { Migration } from "../migrate.ts";
@@ -261,4 +262,5 @@ export const migrations: Migration[] = [
   { id: "100_agent_host", sql: m100 },
   { id: "101_queued_inputs", sql: m101 },
   { id: "102_trusted_repositories", sql: m102 },
+  { id: "103_trusted_repositories_not_imported", sql: m103 },
 ];

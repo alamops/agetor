@@ -16,7 +16,7 @@ process.env.AGETOR_DATA_DIR = path.join(ROOT, "data");
 
 const { coreSpawn, childEnv } = await import("../core-spawn.ts");
 const { HostClient } = await import("./client.ts");
-const { HostCommandNotFoundError, HostLaunchRefusedError, LAUNCH_WAIT_MS, launchHost } = await import("./launcher.ts");
+const { HostCommandNotFoundError, HostLaunchRefusedError, LAUNCH_WAIT_MS, launchHost, pruneStaleHostRuntimes } = await import("./launcher.ts");
 const { openHostLog } = await import("./log.ts");
 const { hostPaths } = await import("./paths.ts");
 const { systemProcessTable } = await import("./process-tree.ts");
@@ -622,4 +622,51 @@ setInterval(() => {}, 1000);
     expect(replay.find((x) => x.k === "exit")).toMatchObject({ code: 5, signal: null });
     await waitUntil(() => !pidAlive(launched.pid), 15_000, "the host to exit");
   }, 120_000);
+});
+
+describe("pruneStaleHostRuntimes: old Windows runtime copies are removed at boot, never the copy this core launches from", () => {
+  const win = { platform: "win32" as const, buildId: "b2" };
+  function runtimeCopies(names: string[]): { dd: string; exe: string; root: string } {
+    const dd = makeDataDir();
+    dirs.push(dd);
+    const bin = path.join(dd, "app-bin");
+    mkdirSync(bin, { recursive: true });
+    const exe = path.join(bin, "bun.exe");
+    writeFileSync(exe, Buffer.alloc(500, 7));
+    const root = path.join(dd, "host-runtime");
+    for (const name of names) {
+      mkdirSync(path.join(root, name), { recursive: true });
+      writeFileSync(path.join(root, name, "agetor-host.exe"), "x");
+    }
+    return { dd, exe, root };
+  }
+  const options = (exe: string) => ({ hostCommandOptions: { execPath: exe, mainPath: path.join(path.dirname(exe), "index.js"), moduleDir: path.dirname(exe), exists: () => true } });
+
+  test("the copy of this runtime and build stays; an older build's copy and another runtime's copy of an older build go", async () => {
+    const { dd, exe, root } = runtimeCopies(["b1-aaaaaaaa", "b0-bbbbbbbb"]);
+    const { runtimeDiscriminator } = await import("./runtime-copy.ts");
+    const current = `b2-${runtimeDiscriminator(statSync(exe))}`;
+    mkdirSync(path.join(root, current), { recursive: true });
+    writeFileSync(path.join(root, current, "agetor-host.exe"), "x");
+    const result = await pruneStaleHostRuntimes({ dataDir: dd, ...win, ...options(exe) });
+    expect(result?.removed.map((f) => path.basename(f)).sort()).toEqual(["b0-bbbbbbbb", "b1-aaaaaaaa"]);
+    expect(readdirSync(root)).toEqual([current]);
+  });
+
+  test("nothing is removed when the current copy cannot be named (no host program found, or an override that is not copied) or off Windows", async () => {
+    const a = runtimeCopies(["b1-aaaaaaaa"]);
+    expect(await pruneStaleHostRuntimes({ dataDir: a.dd, ...win, hostCommandOptions: { execPath: a.exe, mainPath: "/x/index.js", moduleDir: "/x", exists: () => false } })).toBeNull();
+    expect(await pruneStaleHostRuntimes({ dataDir: a.dd, ...win, hostCommand: [a.exe, "host.js"] })).toBeNull();
+    expect(await pruneStaleHostRuntimes({ dataDir: a.dd, buildId: "b2", platform: "linux", ...options(a.exe) })).toBeNull();
+    expect(readdirSync(a.root)).toEqual(["b1-aaaaaaaa"]);
+  });
+
+  test("the core's boot reconciliation calls it after the hosts are reconciled, without awaiting it", () => {
+    const source = readFileSync(path.join(import.meta.dir, "..", "orchestrator.ts"), "utf8");
+    const call = source.indexOf("pruneStaleHostRuntimes(");
+    expect(call).toBeGreaterThan(0);
+    expect(source.slice(call - 5, call)).toBe("void ");
+    expect(call).toBeGreaterThan(source.indexOf("export async function reconcileOrphans"));
+    expect(call).toBeGreaterThan(source.indexOf("void sweepOrphanedHandoffCopiesAtBoot();") - 1);
+  });
 });

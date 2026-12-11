@@ -22,6 +22,8 @@ process.env.HOME = DATA_DIR;
 const dbm = await import("./db.ts");
 const qm = await import("./queued-inputs.ts");
 const turn = await import("./acp-turn.ts");
+const { openHostLog } = await import("./host/log.ts");
+const { ensureHostsDir, hostPaths } = await import("./host/paths.ts");
 const oneshot = await import("./oneshot-turn.ts");
 const { SESSION_DIED_STATUS_PREFIX } = await import("../shared/types.ts");
 type RunEventStream = import("../shared/types.ts").RunEventStream;
@@ -65,7 +67,6 @@ function fakeAgent() {
     done,
     resolve,
     kill() { a.killed += 1; },
-    writeInput: () => false,
     dispose() { a.disposed += 1; },
     steer: (line: string, msg?: string) => {
       steers.push([line, msg]);
@@ -287,6 +288,41 @@ describe("superviseAcp", () => {
     expect(oneshot.oneshotTaskActive(run.taskId)).toBe(false);
   });
 });
+
+describe("a message whose command failed on the host after it was acked", () => {
+  test("an `err` record that names it puts it back in the queue; a `sent` one is delivered; neither is waited on for ever", async () => {
+    ensureHostsDir(DATA_DIR);
+    const hostId = "cccccccccc01";
+    const log = openHostLog(hostPaths(DATA_DIR, hostId).log);
+    const { run, msg, task } = await sendingMessage();
+    const agent = fakeAgent();
+    const t = fakeTransport();
+    const steerA = await savedSteer(task.id, run.id, "never written");
+    const steerB = await savedSteer(task.id, run.id, "written");
+    const sup = turn.superviseAcp({
+      kind: "fx", dataDir: dd(), taskId: run.taskId, runId: run.id, messageId: msg.id,
+      first: { agent, transport: t.transport as never, hostId }, onChunk: chunks().onChunk, steerShape: null,
+      pendingMessages: [steerA.id, steerB.id], deliveryPollMs: 20,
+    });
+    // The host acked the commands, then could not write the first one to the agent: an `err` that names it, and no `sent`.
+    log.append({ k: "err", line: "[host] command stdin-line failed: the agent's stdin is closed", msg: steerA.id });
+    log.append({ k: "sent", method: "session/prompt", msg: steerB.id });
+    await waitFor(async () => (await dbm.queuedInputs.get(steerA.id))?.state === "queued", "the unsent message to wait in the queue again");
+    await waitFor(async () => (await dbm.queuedInputs.get(steerB.id))?.state === "delivered", "the sent message to be delivered");
+    expect((await dbm.queuedInputs.get(msg.id))?.state).toBe("sending"); // the run's own message has no record yet: still waiting for one
+    agent.resolve(0);
+    await sup.done;
+    log.close();
+  });
+});
+
+async function waitFor(fn: () => Promise<boolean>, what: string, ms = 10_000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!(await fn())) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await Bun.sleep(15);
+  }
+}
 
 describe("refusedAcpAgent", () => {
   test("ends the run with exit code 1 at once, has no host, and stops at once", async () => {

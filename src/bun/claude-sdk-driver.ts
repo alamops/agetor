@@ -33,6 +33,7 @@ import {
   drainUntil,
   hasRead,
   makeTailerState,
+  openTurnSlot,
   transcriptHasRead,
   resumeJsonlOffset,
   switchFile,
@@ -46,7 +47,7 @@ import { assertClaudeTrustGrant, withdrawClaudeTrustForTask, type ClaudeTrustGra
 import { HostClient, HostGoneError } from "./host/client.ts";
 import { launchHost, type LaunchHostOptions } from "./host/launcher.ts";
 import { launchWhenFree } from "./launch-wait.ts";
-import type { ClaudeAnswer, ClaudeControlEvent, ClaudeTaskSummary, HostRecord } from "./host/protocol.ts";
+import { isHostId, type ClaudeAnswer, type ClaudeControlEvent, type ClaudeTaskSummary, type HostRecord } from "./host/protocol.ts";
 import { cleanupHostFiles, endHostLeftovers, findHostsOfTask, hostLiveness, readAgentProcId, stopHost, type HostLiveness } from "./host/registry.ts";
 import {
   activeAskQuestionsForTask,
@@ -163,7 +164,7 @@ export interface SdkSpawnArgs {
 }
 
 let sendTimeoutMs = 15_000;
-/** Test seam: how long a `prompt` command may stay unanswered. */
+/** Test seam: how long a caller waits for the answer to a `prompt` command before it returns with the message still waiting. */
 export function __setSendTimeoutForTest(ms: number): void {
   sendTimeoutMs = ms;
 }
@@ -246,8 +247,12 @@ interface SessionInit {
   onSessionId?: (id: string) => void;
   /** True for a core restart: records older than `beginAt` are a replay. */
   replay: boolean;
-  /** Park the transcript cursor at the end of an existing file (a resume), else read from the start. */
-  parkAtEnd: boolean;
+  /**
+   * Where the transcript cursor starts: the end of the file a resumed conversation continues, sampled BEFORE its host was
+   * started (the host sends the first message as soon as the agent is up, and what the agent writes from then on is this
+   * run's), else 0: read from the start.
+   */
+  parkAt: number;
   seen: Set<string>;
 }
 
@@ -336,7 +341,7 @@ export class SdkSession {
       taskId: init.taskId,
       jsonlPath,
       sessionId: init.sessionId,
-      offset: init.parkAtEnd ? resumeJsonlOffset(jsonlPath) : 0,
+      offset: init.parkAt,
       seenLineUuids: init.seen,
       backend: this.makeBackend(),
       driver: {
@@ -605,10 +610,10 @@ export class SdkSession {
     if (this.parkedAsks.size > 0) {
       this.chain = this.chain.then(() => this.flushParkedAsks()).catch((e: unknown) => console.warn(`[claude-sdk-driver] making a card failed:`, e));
     }
-    const slot: TurnSlot = { onChunk: a.onChunk, resolve: null, reject: null, slashCommand: null };
+    const slot: TurnSlot = { onChunk: a.onChunk, resolve: null, reject: null };
     this.guardSlot(entry, slot);
     entry.slot = slot;
-    this.tailer.turnQueue.push(slot);
+    openTurnSlot(this.tailer, slot);
     const agent: SdkAgent = {
       hostId: this.hostId,
       runId: a.runId,
@@ -616,7 +621,6 @@ export class SdkSession {
       kill: () => {
         void this.stopRun(entry).catch((e: unknown) => console.warn(`[claude-sdk-driver] stopping run ${a.runId} failed:`, e));
       },
-      writeInput: () => false,
       done,
     };
     return { entry, agent };
@@ -647,7 +651,7 @@ export class SdkSession {
     const runId = hooks.openingContinuationRunId(this.taskId);
     const adopted = this.tailer.turnQueue[this.tailer.turnQueue.length - 1];
     if (!runId || !adopted) {
-      return { kill: () => {}, writeInput: () => false, done: _tailerDone };
+      return { kill: () => {}, done: _tailerDone };
     }
     // The tailer pushed its own slot for the adopted turn: take it over rather than adding a second one.
     this.tailer.turnQueue.pop();
@@ -673,19 +677,24 @@ export class SdkSession {
 
   // -- commands ------------------------------------------------------------------------------------------------------------
 
-  /** Send a message to the agent (`prompt` carries the queued_inputs id as the SDK uuid, P10). */
-  async sendPrompt(a: { msg: string; text: string; priority?: "now" | "next" | "later"; images?: string[] }): Promise<void> {
+  /**
+   * Send a message to the agent (`prompt` carries the queued_inputs id as the SDK uuid, P10). Rejects when the host
+   * refuses the command, is verified gone or this client is closed. A host that has not answered within the wait (busy,
+   * replaying a big log, the connection down) is not an end of anything: it resolves with `acked: false`, the message
+   * stays waiting, and `settled` is the command itself, which the client sends again after every reconnect and the host
+   * dedupes on its id. The caller stops waiting for it; no clock ends the host (§7.8, P21).
+   */
+  async sendPrompt(a: { msg: string; text: string; priority?: "now" | "next" | "later"; images?: string[] }): Promise<{ acked: boolean; settled: Promise<void> }> {
     this.ownMessageIds.add(a.msg);
-    // A command stays pending through a lost connection: bounded, so a message never holds a task's start claim forever.
+    const sending = this.send("prompt", { msg: a.msg, text: a.text, ...(a.priority ? { priority: a.priority } : {}), ...(a.images ? { images: a.images } : {}) }, `prompt-${a.msg}`);
+    sending.catch(() => {}); // the caller may stop waiting: a later rejection is its `settled` to handle, not an unhandled one
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const bound = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error("the agent host did not answer in time")), sendTimeoutMs);
+    const waited = new Promise<"waiting">((resolve) => {
+      timer = setTimeout(() => resolve("waiting"), sendTimeoutMs);
     });
     try {
-      await Promise.race([
-        this.send("prompt", { msg: a.msg, text: a.text, ...(a.priority ? { priority: a.priority } : {}), ...(a.images ? { images: a.images } : {}) }, `prompt-${a.msg}`),
-        bound,
-      ]);
+      const outcome = await Promise.race([sending.then(() => "acked" as const), waited]);
+      return { acked: outcome === "acked", settled: sending };
     } finally {
       clearTimeout(timer);
     }
@@ -778,6 +787,7 @@ export class SdkSession {
         return;
       case "sdk":
         this.onSdk(r.ev);
+        if (r.ev.ev === "dropped") await this.onDropped(r.ev.msg);
         return;
       case "turn":
         await this.onTurn(r);
@@ -789,6 +799,25 @@ export class SdkSession {
         await this.onFail(r);
         return;
     }
+  }
+
+  /**
+   * The host did not give a `prompt` to Claude because its session was ending or over. The message was never read: the
+   * run that carries it is not going to be answered, and no `exit` may follow for a run added after the host ended. A
+   * stopped run ends as a stop does (unread messages go to the tray); the run's first message starts the run again through
+   * a new host, once (rule 7). A message folded into a run is not looked at here: the run's own end settles it (what
+   * Claude never read goes back to waiting and on to the tray), as it does for any message the agent ends without reading.
+   */
+  private async onDropped(msg: string): Promise<void> {
+    const run = this.openRunCarrying(msg);
+    if (!run) return;
+    if (run.stopRequested) {
+      await this.finishStopped(run);
+      return;
+    }
+    if ([...run.msgIds][0] !== msg) return;
+    if (await this.resendIfUnread(run)) return;
+    await this.failRun(run, "the agent host dropped the message because its session was ending");
   }
 
   private async onSession(id: string): Promise<void> {
@@ -991,6 +1020,9 @@ export class SdkSession {
       await this.settleRun(run, 1);
       return;
     }
+    // A limit the host reported for this turn ends with it: a turn that went through is no failure to blame on the quota.
+    this.limitRejected = null;
+    this.limitSignal = null;
     run.onChunk("status", "turn complete", `sdkturn:${this.hostId}:${r.seq}`);
     await this.settleRun(run, 0);
   }
@@ -1302,13 +1334,32 @@ export function __launchHostWhenFreeForTest(
 }
 
 /**
+ * Start the host of a run (waiting for a host of the task that has not left, `launchHostWhenFree`) and say where its
+ * transcript cursor starts: for a resumed conversation the end of the file as it was right before the host started, on
+ * every attempt, else 0. The host sends the first message as soon as its agent is up, so the agent may write its first
+ * lines before the launch returns: the end of the file read after it would skip them.
+ */
+export async function launchHostParked(
+  a: SdkSpawnArgs,
+  launch: typeof launchHost = launchHost,
+  wait?: Parameters<typeof launchWhenFree>[1],
+): Promise<{ launched: Awaited<ReturnType<typeof launchHost>>; parkAt: number }> {
+  let parkAt = 0;
+  const launched = await launchHostWhenFree(a, (options) => {
+    parkAt = a.session.resume ? resumeJsonlOffset(jsonlPathFor(a.cwd, a.session.id, a.readConfigDir)) : 0;
+    return launch(options);
+  }, wait);
+  return { launched, parkAt };
+}
+
+/**
  * Start a host for a run and return the run's handle (`spawnAgent`'s claude branch, when the switch is on). The
  * message must already be saved (`queued_inputs`, P20): its id is the SDK message `uuid`. Nothing is read from the
  * host until `begin()`.
  */
 export async function spawnClaudeSdk(a: SdkSpawnArgs): Promise<SdkAgent> {
   assertClaudeTrustGrant(a.trustGrant, { taskId: a.taskId, runId: a.runId });
-  const launched = await launchHostWhenFree(a);
+  const { launched, parkAt } = await launchHostParked(a);
   if (launched.outcome === "failed") {
     await cleanupHostFiles(dataDir, launched.id, { allRunsSettled: true }).catch(() => undefined);
     throw new Error(launched.message);
@@ -1322,7 +1373,7 @@ export async function spawnClaudeSdk(a: SdkSpawnArgs): Promise<SdkAgent> {
     readConfigDir: a.readConfigDir,
     onSessionId: a.onSessionId,
     replay: false,
-    parkAtEnd: a.session.resume,
+    parkAt,
     seen: await seenFor(a.taskId),
   });
   sessions.get(a.taskId)?.disposeWithoutStopping();
@@ -1366,7 +1417,10 @@ export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: str
   if (!s || !run) return null;
   run.msgIds.add(a.msg);
   try {
-    await s.sendPrompt({ msg: a.msg, text: a.text, images: a.images });
+    // Not answered within the wait: the message goes back to waiting (the caller holds the queue), and the same command, which the
+    // client keeps and the host dedupes on its id, is what the next try sends. The host is not touched.
+    const sent = await s.sendPrompt({ msg: a.msg, text: a.text, images: a.images });
+    if (!sent.acked) throw new Error("the agent host did not answer in time");
   } catch (e) {
     run.msgIds.delete(a.msg);
     throw e;
@@ -1378,15 +1432,17 @@ export async function foldIntoSdkRun(taskId: string, a: { msg: string; text: str
  * A new run on the host that is already serving the task (idle between turns): the run's handle, and `deliver`, which
  * sends the message once the caller has registered the run. Null when no usable host is there, or it is busy.
  *
- * A `deliver` that throws keeps the message id on the run: the host may have taken it (a command can be answered after
- * the wait ran out), and rule 7 needs the id to send it again if the agent ends before reading it. The caller either
- * lets that happen or calls `abandon`, which ends the host (it can no longer be trusted) and drops the run's handle
- * without settling, so the caller can start the same run on a new host.
+ * A `deliver` that throws (the host refused the command, or is verified gone) keeps the message id on the run: rule 7
+ * needs the id to send it again if the agent ends before reading it. The caller either lets that happen or calls
+ * `abandon`, which ends the host (it can no longer be trusted) and drops the run's handle without settling, so the
+ * caller can start the same run on a new host. A host that has not answered yet is no reason to end it: `deliver`
+ * resolves with `acked: false` and `settled`, the command itself, which the client sends again after every reconnect
+ * (P21: no clock ends a host). `isOpen` says whether the run is still the one this handle was made for.
  */
 export function startRunOnLiveHost(
   taskId: string,
   a: { runId: string; msg: string; text: string; onChunk: ChunkHandler; images?: string[] },
-): { agent: SdkAgent; hostId: string; deliver: () => Promise<void>; abandon: () => Promise<void> } | null {
+): { agent: SdkAgent; hostId: string; deliver: () => Promise<{ acked: boolean; settled: Promise<void> }>; abandon: () => Promise<void>; isOpen: () => boolean } | null {
   const s = liveSdkSession(taskId);
   // A continuation run the transcript opened is no reason to start another host: this run waits behind it on the same host
   // (the host's `turn` for the continuation carries the task-notification origin, which settles the continuation, not this run).
@@ -1395,12 +1451,11 @@ export function startRunOnLiveHost(
   return {
     agent,
     hostId: s.hostId,
-    deliver: async () => {
-      await s.sendPrompt({ msg: a.msg, text: a.text, images: a.images });
-    },
+    deliver: () => s.sendPrompt({ msg: a.msg, text: a.text, images: a.images }),
     abandon: async () => {
       await s.abandonRun(entry);
     },
+    isOpen: () => !s.disposed && !entry.settled && !entry.stopRequested,
   };
 }
 
@@ -1556,7 +1611,7 @@ export async function attachSdkRun(a: SdkAttachArgs): Promise<SdkAttachResult> {
       readConfigDir: a.readConfigDir,
       onSessionId: a.onSessionId,
       replay: true,
-      parkAtEnd: false,
+      parkAt: 0,
       seen: await seenFor(a.taskId),
     });
     await session.loadOwnMessageIds();
@@ -1593,7 +1648,7 @@ export async function attachIdleSdkHost(a: SdkIdleAttachArgs): Promise<{ begin: 
       sessionId: a.sessionId,
       readConfigDir: a.readConfigDir,
       replay: true,
-      parkAtEnd: false,
+      parkAt: 0,
       seen: await seenFor(a.taskId),
     });
     await session.loadOwnMessageIds();
@@ -1719,7 +1774,15 @@ export async function stopSdkTask(taskId: string, opts: { withTask: boolean }): 
     s.disposeWithoutStopping();
   }
   const taskRuns = await runs.listForTask(taskId).catch(() => [] as Awaited<ReturnType<typeof runs.listForTask>>);
-  for (const id of await sdkHostsOfTask(taskId).catch(() => [] as string[])) {
+  // The hosts whose files name the task, and the hosts of its open runs: a host that has read its launch file and not yet written
+  // `.json` is nobody's by its files for a moment (`findHostsOfTask` calls it ambiguous), and its run row is what names it. It is
+  // told not to start its agent (`stopHost` leaves the cancel marker).
+  const hostIds = new Set(await sdkHostsOfTask(taskId).catch(() => [] as string[]));
+  for (const r of taskRuns) {
+    const hostId = (r as { hostId?: string | null }).hostId;
+    if (r.status === "running" && typeof hostId === "string" && isHostId(hostId)) hostIds.add(hostId);
+  }
+  for (const id of hostIds) {
     const res = await stopHost(dataDir, id, { force: false, exitWaitMs: 5000 }).catch(() => null);
     if (res && (res.kind === "still-running" || res.kind === "starting")) await stopHost(dataDir, id, { force: true }).catch(() => undefined);
     await endHostLeftovers(dataDir, id).catch(() => undefined);

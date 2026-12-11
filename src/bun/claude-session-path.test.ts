@@ -5,9 +5,9 @@ const AGETOR_WINDOWS_SKIP = process.platform === "win32";
 
 import { test, expect } from "bun:test";
 import { homedir, tmpdir } from "node:os";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import path from "node:path";
-import { encodeProjectPath, jsonlPathFor } from "./claude-session-path.ts";
+import { claudeProjectDirName, encodeProjectPath, jsonlPathFor } from "./claude-session-path.ts";
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("jsonlPathFor with home=null falls back to the system homedir", () => {
   const prev = process.env.CLAUDE_CONFIG_DIR;
@@ -63,3 +63,24 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("encodeProjectPath also replaces underscores an
   expect(encodeProjectPath("/Users/foo/my repo")).toBe("-Users-foo-my-repo");
 });
 
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a workdir that is a symlink uses the project folder of the path it resolves to, as Claude does", () => {
+  const root = mkdtempSync(path.join(tmpdir(), "claude-link-"));
+  try {
+    const real = path.join(root, "real-repo");
+    const link = path.join(root, "link-repo");
+    mkdirSync(real);
+    symlinkSync(real, link);
+    const resolved = realpathSync.native(real);
+    expect(claudeProjectDirName(link)).toBe(encodeProjectPath(resolved));
+    expect(claudeProjectDirName(link)).not.toBe(encodeProjectPath(link));
+    const configDir = path.join(root, "cfg");
+    expect(jsonlPathFor(link, "sid", configDir)).toBe(path.join(configDir, "projects", encodeProjectPath(resolved), "sid.jsonl"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a workdir that cannot be resolved keeps the name of the path as given", () => {
+  expect(claudeProjectDirName("/no/such/agetor-dir-xyz")).toBe(encodeProjectPath("/no/such/agetor-dir-xyz"));
+});

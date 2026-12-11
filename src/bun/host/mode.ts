@@ -26,8 +26,9 @@ export interface HostModeHandle {
    *  question, a listed background task, a scheduled wake-up, an unread message. The host's
    *  idle exit (`launch.idleMs`) counts only while this is false. */
   isBusy(): boolean;
-  /** End the agent, gracefully where its mode knows how, and resolve when it has gone. */
-  stop(): Promise<void>;
+  /** End the agent, gracefully where its mode knows how, and resolve when it has gone. `leaderOnly` (a one-shot agent
+   *  that lingers after its turn): signal the agent's own process only and leave what it started to the user's Stop. */
+  stop(opts?: { leaderOnly?: boolean }): Promise<void>;
   /** Resolves once the agent has exited and its `exit` record is written, or after a `fail`
    *  record when it never started. */
   done: Promise<void>;

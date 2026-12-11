@@ -10,8 +10,7 @@ import { fetchCodexQuota } from "./codex-usage.ts";
 
 /**
  * Per-harness usage poller (docs/plans/harness-usage-tracker.md, §3 "Refresh:
- * SSE push + background poller", Wave B4). Mirrors the shape of the idle-
- * session reaper `reapIdleSessions()` (src/bun/orchestrator.ts) — a module-
+ * SSE push + background poller", Wave B4). A module-
  * level in-flight boolean guards overlapping sweeps, `await Bun.sleep(0)`
  * yields between candidates so a long sweep never blocks the event loop, and
  * every provider failure is swallowed so one bad harness can't abort the
@@ -191,7 +190,7 @@ let pollInFlight = false;
  * the harness list itself (the database worker restarting) rejects, and both
  * timer callers catch it. Overlapping calls (e.g. a slow sweep
  * still running when the next timer tick fires) are no-ops via the
- * module-level `pollInFlight` guard, mirroring `reapIdleSessions`.
+ * module-level `pollInFlight` guard.
  */
 export async function pollAllUsage(): Promise<void> {
   if (pollInFlight) return;
@@ -201,8 +200,7 @@ export async function pollAllUsage(): Promise<void> {
       (h) => h.enabled && USAGE_PROVIDERS[h.kind] && !USAGE_ON_DEMAND_KINDS.has(h.kind),
     );
     for (const h of candidates) {
-      // Yield between harnesses — mirrors reapIdleSessions's per-candidate
-      // `Bun.sleep(0)` so a large harness list never blocks the event loop.
+      // Yield between harnesses with `Bun.sleep(0)` so a large harness list never blocks the event loop.
       await Bun.sleep(0);
       try {
         await refreshOne(h.id);

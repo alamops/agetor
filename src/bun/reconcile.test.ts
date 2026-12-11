@@ -189,6 +189,36 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reconcileOrphans marks running rows as orphane
   expect(await reconcileOrphans()).toBe(0);
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot: a Claude message left `sending` on a run the boot orphans (harness changed) goes to the tray, never stays spinning (P19, P20)", async () => {
+  const { tasks, runs } = await import("./db.ts");
+  const { reconcileOrphans } = await import("./orchestrator.ts");
+  const { enqueueMessage, claimForRun, listAllForTask } = await import("./queued-inputs.ts");
+  const taskId = `task-claude-sending-${randomUUID()}`;
+  const runId = `run-claude-sending-${randomUUID()}`;
+  const now = Date.now();
+  // The run was a Claude one; its task now belongs to a Codex harness, so the boot cannot start it again and orphans it.
+  tasks.insert({
+    id: taskId, title: "harness changed", prompt: "p", column: "running", agent: "codex", workdir: "/tmp", isolation: "none",
+    taskType: "task", branch: null, branchSource: "created", worktreePath: null, baseRef: null, prUrl: null, mode: null,
+    model: null, effort: null, speed: "off", maxMode: false, opencodeServer: "shared", references: [], backlog: [], plans: [],
+    draft: null, runId, hasOpenableRun: false, pendingInteractionCount: 0, openTerminalCount: 0, archivedAt: null,
+    createdAt: now, updatedAt: now,
+  });
+  cleanupTaskIds.push(taskId);
+  runs.insert({
+    id: runId, taskId, agent: "claude-code", status: "running", startedAt: now, endedAt: null, exitCode: null, tmuxSession: null,
+    claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
+  });
+  await enqueueMessage({ taskId, harnessId: "claude-code", raw: "folded into the turn", source: "steer" });
+  expect((await claimForRun(taskId, runId))?.state).toBe("sending");
+
+  await reconcileOrphans();
+
+  expect(runs.get(runId)?.status).toBe("orphaned");
+  expect((await listAllForTask(taskId)).filter((m) => m.state === "sending" || m.state === "queued")).toEqual([]);
+  expect(tasks.get(taskId)?.backlog.map((b) => b.text)).toEqual(["folded into the turn"]);
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("reattach pre-seed SQL: detects a prior api-error status row scoped to the run", async () => {
   // Locks in the query shape used by `reconcileOrphans` to pre-seed
   // `handle.apiError` on reattach. A real reattach test would need a live

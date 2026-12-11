@@ -5,11 +5,13 @@
 
 import { closeDb, dbReady } from "./db-async.ts";
 import { flushCoreLog } from "./core-log.ts";
+// The quit's time budget lives in one file (`quit-budget.ts`): the sequence cap is the sum of the steps it bounds.
+import { QUIT_DRAIN_MAX_MS, QUIT_SEQUENCE_MAX_MS } from "./quit-budget.ts";
 
 export const DB_READY_BACKOFF_START_MS = 500;
 export const DB_READY_BACKOFF_MAX_MS = 15_000;
 /** Ceiling on the whole quit drain: the log flush plus the worker close. */
-export const QUIT_DRAIN_MAX_MS = 5_000;
+export { QUIT_DRAIN_MAX_MS, QUIT_SEQUENCE_MAX_MS };
 export const DB_CLOSE_TIMEOUT_MS = 3_000;
 
 export interface AwaitDbReadyDeps {
@@ -87,9 +89,6 @@ export async function drainCoreForQuit(deps: QuitDrainDeps = {}): Promise<void> 
     if (timer) clearTimeout(timer);
   }
 }
-
-/** Ceiling on the whole desktop quit sequence: the quit effects plus the drain. */
-export const QUIT_SEQUENCE_MAX_MS = 8_000;
 
 export interface QuitSequenceDeps {
   /** The quit's own effects (supervisor stop, OpenCode stop, creds removal).

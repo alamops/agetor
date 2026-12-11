@@ -14,6 +14,7 @@ import {
   flush,
   flushSync,
   makeTailerState,
+  openTurnSlot,
   resumeJsonlOffset,
   signalSessionDeath,
   signalSubagentApiError,
@@ -51,7 +52,7 @@ export const __forTest = {
   /** Push a turn slot the way a sender does; resolves with the turn's exit code. */
   pushTurnSlot(state: TailerState, onChunk: ChunkHandler): Promise<number> {
     return new Promise<number>((resolve, reject) => {
-      state.turnQueue.push({ onChunk, resolve, reject, slashCommand: null });
+      openTurnSlot(state, { onChunk, resolve, reject });
     });
   },
   flushSync,

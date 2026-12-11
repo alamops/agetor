@@ -287,7 +287,6 @@ describe.skipIf(WINDOWS)("a turn through a real host (the T24 opencode1 stub)", 
     expect(recs[0]).toMatchObject({ k: "cmd", type: "prompt" });
     expect(recs.at(-1)).toMatchObject({ k: "exit", code: 0 });
     expect(await findHostsOfRun(dd, t.runId)).toEqual([t.agent.hostId]);
-    expect(t.agent.writeInput("x")).toBe(false); // a follow-up is a new turn, never input to `opencode run`
   });
 
   test("the agent runs with the environment the launch built", async () => {

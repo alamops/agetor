@@ -56,8 +56,13 @@ export interface ProcId {
 
 export type HostRecord = { seq: number; at: number } & (
   | { k: "starting" } // written just before the agent is spawned
+  /** Written the moment the agent has been spawned, before its identity is read (up to 400 ms): a host killed in
+   *  that window leaves an agent whose pid only this record names. `cmd` is the argv joined; `at` of the record is the time. */
+  | { k: "spawned"; pid: number; cmd: string }
   | { k: "launched"; agent: ProcId }
-  | { k: "out" | "err"; line: string }
+  /** `msg` on an `err`: the `queued_inputs` id of a command whose run failed after it was logged and acked (no `sent` follows it):
+   *  the message was not given to the agent, and the core puts it back in the queue. */
+  | { k: "out" | "err"; line: string; msg?: string }
   | { k: "sent"; rpc?: number | string; method?: string; session?: string; outcome?: string; msg?: string }
   | { k: "cmd"; id: string; type: string; msg?: string }
   | { k: "ask"; req: string; kind: "permission" | "question" | "plan" | "elicitation"; payload: unknown }

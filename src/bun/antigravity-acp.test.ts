@@ -1170,18 +1170,7 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("version helpers", () => {
   });
 });
 
-describe.skipIf(AGETOR_WINDOWS_SKIP)("dropAntigravitySession and sweepAntigravityLogs (C9)", () => {
-  test.skipIf(AGETOR_WINDOWS_SKIP)("it kills a live child", async () => {
-    const r = launch({ prompt: "__stub_hang__" });
-    await waitFor(() => r.log.calls().some((c) => c.method === "session/prompt"));
-    await acp.dropAntigravitySession(r.taskId);
-    expect(await r.agent.done).toBe(1);
-  });
-
-  test.skipIf(AGETOR_WINDOWS_SKIP)("with no live child it does nothing", async () => {
-    await acp.dropAntigravitySession("task-leftover-1");
-  });
-
+describe.skipIf(AGETOR_WINDOWS_SKIP)("sweepAntigravityLogs (C9)", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("the sweep removes the logs directory, and removes a symlink as a link", async () => {
     const { dataDir } = await import("./db-path.ts");
     const dir = path.join(dataDir, "antigravity-logs");

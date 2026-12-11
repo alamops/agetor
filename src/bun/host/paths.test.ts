@@ -29,6 +29,7 @@ describe("paths", () => {
       dir: "/d/hosts",
       launch: `/d/hosts/${id}.launch`,
       state: `/d/hosts/${id}.json`,
+      cancel: `/d/hosts/${id}.cancel`,
       log: `/d/hosts/${id}.log`,
       sock: `/d/hosts/${id}.sock`,
     });

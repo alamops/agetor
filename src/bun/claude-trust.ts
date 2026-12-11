@@ -100,8 +100,10 @@ export type TrustDecision =
  *  - A target whose lookup failed (`real` null): ask about the path as given,
  *    even if that string is stored. Unknown is never trusted.
  *  - The real path is stored: trusted.
- *  - Only the stored form of the path matches (a migration row): trusted, and
- *    the real path is to be added.
+ *  - Only the stored form of the path matches, and that row is a migration row:
+ *    trusted, and the real path is to be added. A row the user's answer or a run
+ *    wrote holds a real path, so one that matches only by the given form belongs
+ *    to a folder that resolves elsewhere now: ask.
  *  - Otherwise: ask.
  * One card for all the new ones, each path once.
  */
@@ -109,6 +111,10 @@ export function decideTrust(input: {
   agentKind: string;
   targets: readonly TrustTarget[];
   isTrusted: (p: string) => boolean;
+  /** Whether `p` is a path a migration row holds as a task held it (its stored form). Only such a path may vouch for
+   *  a folder whose real path is another: any other row holds a real path, and a folder that resolves elsewhere now
+   *  is a different repository, which has to be asked about. */
+  isStoredForm: (p: string) => boolean;
 }): TrustDecision {
   if (!trustApplies(input.agentKind)) return { kind: "not-needed" };
   const ask: string[] = [];
@@ -125,7 +131,7 @@ export function decideTrust(input: {
     }
     push(paths, t.real);
     if (input.isTrusted(t.real)) continue;
-    if (t.given !== t.real && input.isTrusted(t.given)) push(add, t.real);
+    if (t.given !== t.real && input.isTrusted(t.given) && input.isStoredForm(t.given)) push(add, t.real);
     else push(ask, t.real);
   }
   if (ask.length > 0) return { kind: "ask", paths: ask };
@@ -407,16 +413,19 @@ export async function ensureClaudeTrust(input: EnsureTrustInput): Promise<Ensure
   const targets = await resolveTargets(folders);
   const forms = [...new Set(targets.flatMap((t) => (t.real === null ? [] : t.given === t.real ? [t.real] : [t.real, t.given])))];
   let trusted = new Set<string>();
+  let storedForms = new Set<string>();
   if (forms.length > 0) {
     try {
       const missing = new Set(await trust.missing(forms));
       trusted = new Set(forms.filter((p) => !missing.has(p)));
+      const given = forms.filter((p) => trusted.has(p) && targets.some((t) => t.given === p && t.real !== p));
+      if (given.length > 0) storedForms = new Set(await trust.migrated(given));
     } catch (err) {
       // The list could not be read: nothing is known to be trusted.
       console.warn("[agetor] could not read the trusted repositories; asking instead:", err);
     }
   }
-  const decision = decideTrust({ agentKind: CLAUDE_AGENT_KIND, targets, isTrusted: (p) => trusted.has(p) });
+  const decision = decideTrust({ agentKind: CLAUDE_AGENT_KIND, targets, isTrusted: (p) => trusted.has(p), isStoredForm: (p) => storedForms.has(p) });
   if (decision.kind === "not-needed") throw new Error("ensureClaudeTrust is for Claude launches only");
 
   if (decision.kind === "trusted") {

@@ -3,6 +3,8 @@
 //   <dataDir>/hosts/             folder, 0700
 //     <id>.launch                0600, read and deleted by the host at once
 //     <id>.json                  0600, the state, replaced by atomic rename
+//     <id>.cancel                0600, written by the core for a host that has no `.json` yet; the host
+//                                checks it after it writes `.json` and before it starts the agent
 //     <id>.log                   0600, append-only NDJSON records
 //     <id>.sock                  the socket (macOS, Linux)
 //
@@ -22,6 +24,8 @@ export interface HostPaths {
   dir: string;
   launch: string;
   state: string;
+  /** The core's "do not start the agent" marker for a host still starting (`stopHost`). */
+  cancel: string;
   log: string;
   /** `<dataDir>/hosts/<id>.sock`, the preferred socket path (see `socketPathFor` for the one in use). */
   sock: string;
@@ -42,6 +46,7 @@ export function hostPaths(dataDir: string, id: string): HostPaths {
     dir,
     launch: path.join(dir, `${id}.launch`),
     state: path.join(dir, `${id}.json`),
+    cancel: path.join(dir, `${id}.cancel`),
     log: path.join(dir, `${id}.log`),
     sock: path.join(dir, `${id}.sock`),
   };

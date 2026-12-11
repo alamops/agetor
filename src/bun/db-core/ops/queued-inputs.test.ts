@@ -282,6 +282,33 @@ describe("reorder, moveToBacklog, remove, deleteForTask", () => {
     expect(q.get(done.id)!.state).toBe("delivered"); // history stays
   });
 
+  test("moveToBacklog drops a text the tray holds only when it is the same message: one sent with something inlined, or against a tray item with references, still reaches the tray", () => {
+    const { id: taskId } = mkTask();
+    tasks.update(taskId, {
+      backlog: [
+        { id: "plain", text: "same words", references: [], createdAt: 1 },
+        { id: "with-ref", text: "look at this", references: [{ kind: "file", path: "/tmp/a.txt" } as never], createdAt: 2 },
+      ],
+    });
+    enqueue(taskId, "same words"); // plain duplicate: skipped
+    enqueue(taskId, "same words", { expanded: "same words\n\n[attached: /tmp/shot.png]" }); // attachment inlined: kept
+    enqueue(taskId, "look at this"); // the tray's item carries references: a different draft, kept
+    const { moved } = q.moveToBacklog(taskId);
+    expect(moved.length).toBe(3);
+    expect(tasks.get(taskId)!.backlog.map((i) => i.text)).toEqual(["same words", "look at this", "same words", "look at this"]);
+    expect(texts(taskId)).toEqual([]);
+  });
+
+  test("moveToBacklog takes a hidden message with no text of its own (a continuation Agetor sent) out of the queue without making it a draft", () => {
+    const { id: taskId } = mkTask();
+    const typed = enqueue(taskId, "typed by the user");
+    const continuation = enqueue(taskId, "", { hidden: true, expanded: "<agetor-continuation>machine prompt</agetor-continuation>" });
+    const { moved } = q.moveToBacklog(taskId);
+    expect(moved.sort()).toEqual([typed.id, continuation.id].sort());
+    expect(tasks.get(taskId)!.backlog.map((i) => i.text)).toEqual(["typed by the user"]);
+    expect(texts(taskId)).toEqual([]);
+  });
+
   test("moveToBacklog with ids moves only those of this task and leaves the rest queued", () => {
     const t1 = mkTask();
     const t2 = mkTask();

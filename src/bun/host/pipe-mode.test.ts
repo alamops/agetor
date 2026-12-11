@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { MAX_RECORD_BYTES, RecordTooLargeError, openHostLog } from "./log.ts";
-import { MAX_RECORD_LINE_CHARS, appendOutput, escalateStop, makeRedactor, ownGroupSteps, readLines, type GroupLeader, type StopSignal } from "./pipe-mode.ts";
+import { MAX_RECORD_LINE_CHARS, appendOutput, escalateStop, leaderOnlySteps, makeRedactor, ownGroupSteps, readLines, type GroupLeader, type StopSignal } from "./pipe-mode.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "apm-"));
 afterAll(() => rmSync(root, { recursive: true, force: true }));
@@ -188,6 +188,7 @@ describe("ownGroupSteps: a group that cannot be signalled must not hang the stop
         calls.push("kill leader");
         die();
       },
+      groupExists: (): boolean => groupExists,
     };
     return { leader, seams, calls, state, die };
   }
@@ -197,13 +198,49 @@ describe("ownGroupSteps: a group that cannot be signalled must not hang the stop
   test("the group does not exist while the leader lives: the leader is killed through its own handle and the stop ends", async () => {
     const t = leaderOf(false);
     expect(await withLimit(escalateStop(ownGroupSteps(t.leader, t.seams), 5000, instant))).toBeUndefined(); // "hung" without the fallback
-    expect(t.calls).toEqual(["group 4242 SIGINT", "group 4242 SIGTERM", "group 4242 SIGKILL", "kill leader", "group 4242 SIGKILL"]);
+    // The group is empty once the leader is gone: nothing is signalled after that (its number may be anyone's).
+    expect(t.calls).toEqual(["group 4242 SIGINT", "group 4242 SIGTERM", "group 4242 SIGKILL", "kill leader"]);
   });
 
   test("the group exists: the leader is never killed through its own handle", async () => {
     const t = leaderOf(true);
     expect(await withLimit(escalateStop(ownGroupSteps(t.leader, t.seams), 5000, instant))).toBeUndefined();
     expect(t.calls).toEqual(["group 4242 SIGINT", "group 4242 SIGTERM", "group 4242 SIGKILL", "group 4242 SIGKILL"]);
+  });
+
+  test("a group seen empty is never signalled again, even when the number belongs to a new group by then", () => {
+    const t = leaderOf(true);
+    let exists = true;
+    const steps = ownGroupSteps(t.leader, { ...t.seams, groupExists: () => exists });
+    t.die();
+    steps.sweepGroup(); // a straggler is there: it is ended
+    expect(t.calls).toEqual(["group 4242 SIGKILL"]);
+    exists = false;
+    expect(steps.groupEmpty()).toBe(true); // seen empty
+    exists = true; // a stranger's group took the number
+    steps.sweepGroup();
+    expect(steps.groupEmpty()).toBe(true);
+    expect(t.calls).toEqual(["group 4242 SIGKILL"]); // not signalled again
+  });
+
+  test("a sweep that finds the group empty signals nothing", () => {
+    const t = leaderOf(false);
+    t.die();
+    ownGroupSteps(t.leader, t.seams).sweepGroup();
+    expect(t.calls).toEqual([]);
+  });
+
+  test("leaderOnlySteps signals the agent's own process through its handle and never a group", () => {
+    const signals: Array<string | number | undefined> = [];
+    const state = { exitCode: null as number | null, signalCode: null as NodeJS.Signals | null };
+    const leader: GroupLeader = { pid: 4242, get exitCode() { return state.exitCode; }, get signalCode() { return state.signalCode; }, exited: new Promise(() => {}), kill: (s) => void signals.push(s) };
+    const steps = leaderOnlySteps(leader);
+    steps.signalGroup("SIGINT");
+    steps.sweepGroup();
+    steps.signalGroup("SIGTERM");
+    state.exitCode = 0;
+    steps.signalGroup("SIGKILL"); // gone: not signalled
+    expect(signals).toEqual(["SIGINT", "SIGTERM"]);
   });
 
   test("a leader that has gone is not signalled by the steps", () => {

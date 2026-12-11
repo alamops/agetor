@@ -387,9 +387,6 @@ export function spawnFakeCursorAsk(opts: {
       killed = true;
       cancelPendingForTask(opts.taskId, "cancelled");
     },
-    writeInput() {
-      return false;
-    },
     done,
   };
 }
@@ -899,9 +896,6 @@ export function spawnCursorViaAcp(opts: CursorAcpLaunch): SpawnedAgent {
         }
       }
       if (askInFlight === 0) settle(1);
-    },
-    writeInput() {
-      return false;
     },
     done,
   };

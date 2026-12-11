@@ -22,7 +22,7 @@
 //    it instead of dialling when this process already holds the link.
 
 import { closeSync, fstatSync, readFileSync } from "node:fs";
-import { lstat, readdir, unlink } from "node:fs/promises";
+import { lstat, open, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { openReadNoFollow } from "../no-follow.ts";
 import { forEachHostRecord } from "./log.ts";
@@ -33,6 +33,7 @@ import {
   classifyProcess,
   endVerified,
   readProcId,
+  readProcIdRetry,
   systemProcessTable,
   type EndVerifiedResult,
   type ProcClass,
@@ -173,6 +174,54 @@ export function readAgentProcId(dataDir: string, id: string): ProcId | null {
     if (e !== stop) return null;
   }
   return found;
+}
+
+/** What the `spawned` record says: the agent's pid and command, and when the host wrote it. Null when there is none. */
+export function readSpawnedAgent(dataDir: string, id: string): { pid: number; cmd: string; at: number } | null {
+  const stop = new Error("found");
+  let found: { pid: number; cmd: string; at: number } | null = null;
+  try {
+    forEachHostRecord(hostPaths(dataDir, id).log, (rec) => {
+      if (rec.k === "spawned") {
+        found = { pid: rec.pid, cmd: rec.cmd, at: rec.at };
+        throw stop;
+      }
+    });
+  } catch (e) {
+    if (e !== stop) return null;
+  }
+  return found;
+}
+
+/** The start time of a process (UTC ISO seconds) is within the few seconds a `spawned` record leaves room for. */
+const SPAWN_START_BEFORE_MS = 3_000;
+const SPAWN_START_AFTER_MS = 1_000;
+
+/** `actual` is what `ps` prints for the process the host spawned as `recorded` (the argv joined): the same text, or an interpreter in front of a script. */
+function sameSpawnedCommand(recorded: string, actual: string): boolean {
+  if (recorded === actual) return true;
+  const space = recorded.indexOf(" ");
+  return space > 0 && actual.endsWith(recorded.slice(space));
+}
+
+/**
+ * The identity of an agent whose host died between spawning it and writing `launched` (up to 400 ms): the pid of the
+ * `spawned` record, read from the process table now. It counts only when the process started within seconds of the
+ * record and its command line is the one spawned; anything else is another process that has the number now.
+ */
+export async function spawnedAgentProcId(dataDir: string, id: string, table: ProcessTable = systemProcessTable()): Promise<ProcId | null> {
+  const spawned = readSpawnedAgent(dataDir, id);
+  if (!spawned) return null;
+  const now = await readProcIdRetry(spawned.pid, table, 3, 40);
+  if (now === null || now === "lookup-failed") return null;
+  const startMs = Date.parse(now.start);
+  if (Number.isNaN(startMs) || startMs < spawned.at - SPAWN_START_BEFORE_MS || startMs > spawned.at + SPAWN_START_AFTER_MS) return null;
+  return sameSpawnedCommand(spawned.cmd, now.cmd) ? now : null;
+}
+
+/** The agent of host `id` to end: the identity the host recorded, else the process its `spawned` record names (see `spawnedAgentProcId`). */
+async function agentToEnd(dataDir: string, id: string, table?: ProcessTable): Promise<ProcId | null> {
+  return readAgentProcId(dataDir, id) ?? (await spawnedAgentProcId(dataDir, id, table));
 }
 
 // -- listing --------------------------------------------------------------------------------------------
@@ -427,6 +476,16 @@ async function logSaysFail(logPath: string): Promise<boolean> {
   }
 }
 
+/** Create the cancel marker (exclusively, 0600, without following a link; one that is already there is as good). */
+async function placeCancelMarker(file: string): Promise<void> {
+  try {
+    const fh = await open(file, "wx", 0o600);
+    await fh.close();
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+}
+
 async function removeIfPresent(file: string): Promise<void> {
   try {
     await unlink(file); // never follows a link
@@ -540,9 +599,9 @@ export async function endLeftovers(agent: ProcId | null, opts: EndLeftoversOptio
   return result;
 }
 
-/** `endLeftovers` for host `id`: its agent is read from the state file or the `launched` record. */
-export function endHostLeftovers(dataDir: string, id: string, opts: EndLeftoversOptions = {}): Promise<EndVerifiedResult> {
-  return endLeftovers(readAgentProcId(dataDir, id), opts);
+/** `endLeftovers` for host `id`: its agent is read from the state file or the `launched` record, else from the `spawned` record. */
+export async function endHostLeftovers(dataDir: string, id: string, opts: EndLeftoversOptions = {}): Promise<EndVerifiedResult> {
+  return endLeftovers(await agentToEnd(dataDir, id, opts.table), opts);
 }
 
 // -- stopping --------------------------------------------------------------------------------------------------
@@ -558,13 +617,16 @@ export interface StopHostOptions {
   pollMs?: number;
   /** A command id for `stop`; default fresh. */
   commandId?: string;
+  /** Test seam: runs right after the cancel marker is written and before `.json` is looked at again. */
+  afterCancelMarker?: () => void;
   tmpBase?: string;
 }
 
 export type StopHostResult =
   /** There was nothing running: no usable state file and no process, or the host's process is gone. */
   | { kind: "not-running" }
-  /** A host with no `.json` yet that is still starting: it can't be asked, try again. */
+  /** A host with no `.json` yet that is still starting: it can't be asked. Its launch file is removed and a cancel marker
+   *  is written, so the host never starts the agent (`<id>.cancel`, checked by the host after it writes `.json`). */
   | { kind: "starting" }
   /** `stop` was acknowledged and the host exited. */
   | { kind: "stopped" }
@@ -671,7 +733,7 @@ export async function stopHost(dataDir: string, id: string, opts: StopHostOption
   const table = opts.table ?? systemProcessTable();
   const pollMs = opts.pollMs ?? 100;
   const paths = hostPaths(dataDir, id);
-  const st = readHostState(dataDir, id);
+  let st = readHostState(dataDir, id);
 
   if (st.kind !== "ok") {
     // No state to ask through. A launch file that was never read is removed: the host then refuses to start.
@@ -681,7 +743,14 @@ export async function stopHost(dataDir: string, id: string, opts: StopHostOption
       return { kind: "not-running" };
     }
     if (live.reason === "starting") await removeIfPresent(paths.launch); // not yet read: the host then refuses to start
-    return { kind: "starting" };
+    if (st.kind !== "missing") return { kind: "starting" };
+    // A host that read its launch file and has not written `.json` yet would start the agent a moment later for a launch
+    // that was cancelled. The marker is written first and `.json` looked at again; the host writes `.json` first and looks
+    // for the marker after: one of the two sees the other. A host that wrote `.json` meanwhile is stopped the usual way.
+    await placeCancelMarker(paths.cancel);
+    opts.afterCancelMarker?.();
+    st = readHostState(dataDir, id);
+    if (st.kind !== "ok") return { kind: "starting" };
   }
   const state = st.state;
   const hostClass = classifyProcess(state.host, await readProcId(state.host.pid, table));
@@ -699,7 +768,7 @@ export async function stopHost(dataDir: string, id: string, opts: StopHostOption
   if (!force) return { kind: "still-running", answered };
 
   // Forced end: the agent's identity is read before the host is touched.
-  const agent = readAgentProcId(dataDir, id);
+  const agent = await agentToEnd(dataDir, id, table);
   const immediate = { table, termWaitMs: 0, unverifiedWaitMs: 0, pollMs };
   // The agent's tree first: once the host is killed, an agent that was its child can show up as a
   // zombie with another command line for a moment, and would then read as unverified.
@@ -739,7 +808,7 @@ export async function cleanupHostFiles(dataDir: string, id: string, opts: Cleanu
   if (!opts.allRunsSettled && opts.withTask !== true) return { kind: "refused", reason: "runs-open" };
 
   const p = hostPaths(dataDir, id);
-  const files = [p.log, p.state, p.launch, p.sock];
+  const files = [p.log, p.state, p.launch, p.cancel, p.sock];
   const fallback = socketPathFor(dataDir, id, process.getuid?.() ?? 0, opts.tmpBase);
   if (fallback !== p.sock) files.push(fallback);
   try {

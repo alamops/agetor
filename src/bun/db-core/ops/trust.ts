@@ -93,6 +93,25 @@ export const trustOps = {
     },
   }),
 
+  /** The paths of `paths` that a migration row (`source = 'migration'`) trusts, in the order given, each once. Only
+   *  such a row holds a path "as a task held it" (not normalised), so only it may vouch for a folder by that stored
+   *  form; a row the user's answer or a run wrote holds a real path and vouches for that path alone. */
+  "trust.migrated": defineOp({
+    tx: false,
+    run: ({ conn }, paths: string[]): string[] => {
+      const row = conn.query<{ n: number }, [string]>(`SELECT 1 AS n FROM trusted_repositories WHERE path = ? AND source = 'migration'`);
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const p of paths) {
+        const key = lookupKey(p);
+        if (key === null || seen.has(key)) continue;
+        seen.add(key);
+        if (row.get(key)) out.push(key);
+      }
+      return out;
+    },
+  }),
+
   /**
    * Trust `paths`, recording `source`. A path already trusted keeps its row
    * (its first source and time). A path must be absolute, with no `..` segment
@@ -132,6 +151,7 @@ export function makeTrustApi<M extends "sync" | "async">(call: TrustCall<M>) {
     list: () => call("trust.list", []),
     has: (path: string) => call("trust.has", [path]),
     missing: (paths: string[]) => call("trust.missing", [paths]),
+    migrated: (paths: string[]) => call("trust.migrated", [paths]),
     add: (paths: string[], source: string) => call("trust.add", [paths, source]),
   };
 }

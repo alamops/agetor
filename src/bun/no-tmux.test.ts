@@ -21,10 +21,14 @@ import path from "node:path";
 // name contains `tmux` fails unless it is in KEPT_FILES.
 
 const ROOT = path.resolve(import.meta.dir, "..", "..");
-const SCAN_DIRS = ["src", "e2e"];
+const SCAN_DIRS = ["src", "e2e", "scripts", ".github"];
+/** Single files outside those folders that build, package or release the app. */
+const SCAN_FILES = ["electrobun.config.ts", "package.json"];
 const THIS_FILE = "src/bun/no-tmux.test.ts";
 const SKIP_DIR_PARTS = ["node_modules", "legacy-tmux", "migrations", ".git", "dist", "build"];
-const TEXT_EXT = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".md", ".css", ".html", ".sh", ".sql", ".txt"]);
+const TEXT_EXT = new Set([
+  ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".md", ".css", ".html", ".sh", ".sql", ".txt", ".yml", ".yaml", ".ps1", ".cs", ".swift",
+]);
 
 /** The kept names, as an exact set of identifiers (a token is a run of `[A-Za-z0-9_./-]` around the word). */
 export const KEPT_CARD_NAMES = [
@@ -69,6 +73,10 @@ const KEPT_FILES = new Set([
 
 /** Tests that pin a removed route or setting stays gone: they have to name it. Code lines there only; spawns and imports still fail. */
 const RETIRED_SURFACE_FILES = new Set(["e2e/harness-behaviour-settings.spec.ts", "src/bun/route-policy-endpoint.test.ts"]);
+
+/** The release gate and its test: `verifyNoMultiplexer` rejects a bundle that holds a terminal multiplexer, so the code and
+ *  its comments and fixtures name the binaries by their file names. Spawns, imports and the retired seams still fail there. */
+const REJECTION_FILES = new Set(["scripts/verify-release.ts", "scripts/verify-release.test.ts"]);
 
 /** The retired test seams: never allowed to come back, in code or in a comment. */
 const RETIRED_SEAMS = /AGETOR_TMUX_[A-Z_]+/;
@@ -139,6 +147,7 @@ export function scanText(file: string, text: string): Violation[] {
     if (SPAWN_OF_TMUX.test(raw) && !comment) { add("spawns tmux"); return; }
     if (IMPORT_OF_TMUX.test(raw) && !comment) { add("imports a tmux module"); return; }
     if (RETIRED_SEAMS.test(raw)) { add("names a retired AGETOR_TMUX_* seam"); return; }
+    if (REJECTION_FILES.has(file)) return;
     if (comment) {
       if (!HISTORY_MARKERS.test(raw)) add("a comment that names tmux without telling history");
       return;
@@ -156,7 +165,7 @@ export function scanText(file: string, text: string): Violation[] {
 }
 
 function scanTree(): { violations: Violation[]; files: string[] } {
-  const files = SCAN_DIRS.flatMap((d) => listFiles(d));
+  const files = [...SCAN_DIRS.flatMap((d) => listFiles(d)), ...SCAN_FILES];
   const violations: Violation[] = [];
   for (const rel of files) {
     if (rel === THIS_FILE) continue;
@@ -179,16 +188,22 @@ describe("no tmux outside legacy-tmux/", () => {
     expect(files.length).toBeGreaterThan(500);
     expect(files).toContain("src/bun/orchestrator.ts");
     expect(files).toContain("e2e/fixtures.ts");
+    // the build, packaging and release files are scanned too (a tmux dependency, step or script would be found there)
+    expect(files).toContain("scripts/verify-release.ts");
+    expect(files).toContain("scripts/build-windows.ts");
+    expect(files.some((f) => f.startsWith(".github/workflows/") && f.endsWith(".yml"))).toBe(true);
+    expect(files).toContain("electrobun.config.ts");
+    expect(files).toContain("package.json");
     expect(files.some((f) => f.includes("/legacy-tmux/"))).toBe(false);
     expect(files.some((f) => f.includes("/migrations/"))).toBe(false);
   });
 
-  test("no line of src/ or e2e/ names tmux except the kept names and comments that tell history", () => {
+  test("no line of src/, e2e/, scripts/, .github/, electrobun.config.ts or package.json names tmux except the kept names and comments that tell history", () => {
     expect(fmt(violations)).toEqual([]);
   });
 
   test("no file is named for tmux outside legacy-tmux/ except the kept card files and the old migration", () => {
-    const named = [...SCAN_DIRS.flatMap((d) => listFiles(d)), ...listMigrations()]
+    const named = [...SCAN_DIRS.flatMap((d) => listFiles(d)), ...SCAN_FILES, ...listMigrations()]
       .filter((f) => /tmux/i.test(path.basename(f)))
       .filter((f) => !KEPT_FILES.has(f) && f !== THIS_FILE)
       .filter((f) => f !== "src/bun/migrations/008_tmux_session.sql");
@@ -268,6 +283,27 @@ describe("the guard's own rules", () => {
     expect(scan("const t = tmuxPromptsLike; tmuxBin();")).toEqual(["code names tmux without telling history"]);
     expect(scan('const k = "tmux-card"; src.tmuxCard(a, b);')).toEqual([]);
     expect(scan("const tmuxCardful = 1;")).toEqual(["code names tmux without telling history"]);
+  });
+
+  test("a tmux dependency, script, workflow step or packaging line in the build files fails", () => {
+    const pkg = '"dev": "AGETOR_TMUX_BIN=tmux bun run dev",';
+    expect(scanText("package.json", pkg).map((v) => v.why)).toEqual(["names a retired AGETOR_TMUX_* seam"]);
+    expect(scanText("package.json", '"postinstall": "brew install tmux",').map((v) => v.why)).toEqual(["code names tmux without telling history"]);
+    expect(scanText(".github/workflows/ci.yml", "      - run: brew install tmux").map((v) => v.why)).toEqual(["code names tmux without telling history"]);
+    expect(scanText(".github/workflows/ci.yml", "# a job that installs tmux for the tests").map((v) => v.why)).toEqual(["a comment that names tmux without telling history"]);
+    expect(scanText(".github/workflows/ci.yml", "# No job installs tmux: it was removed with the old build").map((v) => v.why)).toEqual([]);
+    expect(scanText("electrobun.config.ts", 'copy: { "vendor/tmux": "bin/tmux" },').map((v) => v.why)).toEqual(["code names tmux without telling history"]);
+    expect(scanText("scripts/build-x.ts", 'await Bun.spawn(["tmux", "-V"]);').map((v) => v.why)).toEqual(["spawns tmux"]);
+    expect(scanText("scripts/build-x.ts", 'import { t } from "./vendor-tmux.ts";').map((v) => v.why)).toEqual(["imports a tmux module"]);
+  });
+
+  test("the release gate's own rejection code and its test may name the binaries it rejects, nothing else may", () => {
+    const rule = 'const MULTIPLEXER_FILE = /^(?:(?:tmux|psmux)(?:\\.exe)?)$/i;';
+    expect(scanText("scripts/verify-release.ts", rule)).toEqual([]);
+    expect(scanText("scripts/verify-release.ts", "// no tmux, psmux or terminfo in any bundle")).toEqual([]);
+    expect(scanText("scripts/verify-release.ts", 'coreSpawn(["tmux", "-V"])').map((v) => v.why)).toEqual(["spawns tmux"]);
+    expect(scanText("scripts/verify-release.ts", "const a = process.env.AGETOR_TMUX_BIN;").map((v) => v.why)).toEqual(["names a retired AGETOR_TMUX_* seam"]);
+    expect(scanText("scripts/verify-release-other.ts", rule).map((v) => v.why)).toEqual(["code names tmux without telling history"]);
   });
 
   test("the scan skips this file by name only, so a copy of its words elsewhere is found", () => {

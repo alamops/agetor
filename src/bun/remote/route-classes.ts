@@ -8,7 +8,7 @@
  *   action   a session-only mutation (switch account)
  *   content  text that will be acted on (an answer, a follow-up, a backlog entry): the unlock window when the task runs without asking
  *   consent  an allow: a signed decision bound to the exact content shown
- *   never    refused: "answer on your Mac" (an always-allow, an unknown choice row, the OAuth code card, a cancel of an OpenCode card)
+ *   never    refused: "answer on your Mac" (an always-allow, an unknown choice row, a cancel of an OpenCode card)
  *
  * It only ever RAISES what the base policy asks (never lowers it) and fails closed: anything not named here keeps the base policy's step-up
  * and gets `content` if the route writes, so a new route cannot become easier than its policy by omission.

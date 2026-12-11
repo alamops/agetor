@@ -5,9 +5,12 @@ import path from "node:path";
 import {
   HelperError,
   __testing,
+  endRecordedSupervisor,
   loginItemHelper,
   resolveLoginItemHelperPath,
 } from "./login-item-helper.ts";
+import type { ProcInfo, ProcessTable } from "./host/process-tree.ts";
+import { writeLoginDaemonState, type LoginDaemonState } from "./login-daemon-state.ts";
 
 // Client for the Swift login-item helper (docs/plans/always-on-host.md §3.3):
 // path precedence, the real-binary protocol (driven by `#!/bin/sh` stubs) and
@@ -488,5 +491,101 @@ describe("file-backed fake (AGETOR_FAKE_LOGIN_ITEM=1)", () => {
     const other = mkdtempSync(path.join(root, "fake-other-"));
     process.env.AGETOR_DATA_DIR = other;
     expect(await loginItemHelper()!.status()).toBe("notRegistered");
+  });
+});
+
+// A pid read from the supervisor's state file is signalled only through `endVerified`: the state must record the
+// supervisor's start time and command line, and all three must still match (CLAUDE.md, agent hosts). The pid used is the
+// parent of this test (alive, never ours to signal): the table is a fake, so nothing real is ever signalled.
+describe("endRecordedSupervisor", () => {
+  const SUP_START = "2026-01-02T03:04:05Z";
+  const SUP_CMD = "bun.exe C:\\Agetor\\Resources\\app\\daemon\\login-daemon.js";
+  const supPid = process.ppid;
+
+  function table(procs: ProcInfo[]): ProcessTable & { signals: Array<[number, string]> } {
+    const t = {
+      signals: [] as Array<[number, string]>,
+      async read(pid: number) {
+        return procs.find((p) => p.pid === pid) ?? null;
+      },
+      async list() {
+        return procs;
+      },
+      listSync() {
+        return procs;
+      },
+      signal(pid: number, signal: string) {
+        t.signals.push([pid, signal]);
+        const i = procs.findIndex((p) => p.pid === pid);
+        if (i >= 0) procs.splice(i, 1);
+      },
+      async killTree(pid: number) {
+        t.signals.push([pid, "tree"]);
+        const i = procs.findIndex((p) => p.pid === pid);
+        if (i >= 0) procs.splice(i, 1);
+      },
+    };
+    return t;
+  }
+
+  function state(dir: string, over: Partial<LoginDaemonState> = {}): void {
+    writeLoginDaemonState(
+      {
+        pid: supPid,
+        state: "parked",
+        corePid: null,
+        bundlePath: "",
+        version: "1.0.0",
+        label: "",
+        startedAt: 1_700_000_000_000,
+        updatedAt: Date.now(),
+        heartbeatAt: Date.now(),
+        ...over,
+      },
+      dir,
+    );
+  }
+
+  const fresh = (): string => mkdtempSync(path.join(root, "sup-"));
+
+  test("a supervisor whose pid, start time and command line all match is ended through the checked path", async () => {
+    const dir = fresh();
+    state(dir, { procStart: SUP_START, procCmd: SUP_CMD });
+    const t = table([{ pid: supPid, ppid: 1, start: SUP_START, cmd: SUP_CMD }]);
+    const res = await endRecordedSupervisor(dir, t);
+    expect(res).toMatchObject({ kind: "ended" });
+    expect(t.signals.some(([pid]) => pid === supPid)).toBe(true);
+  });
+
+  test("a recycled pid (another start time) is not signalled", async () => {
+    const dir = fresh();
+    state(dir, { procStart: SUP_START, procCmd: SUP_CMD });
+    const t = table([{ pid: supPid, ppid: 1, start: "2026-06-01T00:00:00Z", cmd: SUP_CMD }]);
+    expect(await endRecordedSupervisor(dir, t)).toEqual({ kind: "gone" });
+    expect(t.signals).toEqual([]);
+  });
+
+  test("the same start time with another command line is not signalled and is not waited on", async () => {
+    const dir = fresh();
+    state(dir, { procStart: SUP_START, procCmd: SUP_CMD });
+    const t = table([{ pid: supPid, ppid: 1, start: SUP_START, cmd: "notepad.exe" }]);
+    expect(await endRecordedSupervisor(dir, t)).toEqual({ kind: "still-there", reason: "cmd-differs" });
+    expect(t.signals).toEqual([]);
+  });
+
+  test("a state file that records no identity (written by an earlier build) signals nothing", async () => {
+    const dir = fresh();
+    state(dir);
+    const t = table([{ pid: supPid, ppid: 1, start: SUP_START, cmd: SUP_CMD }]);
+    expect(await endRecordedSupervisor(dir, t)).toBe("no-identity");
+    expect(t.signals).toEqual([]);
+  });
+
+  test("no live supervisor in the state file: nothing to end", async () => {
+    const dir = fresh();
+    state(dir, { state: "stopped", procStart: SUP_START, procCmd: SUP_CMD });
+    const t = table([{ pid: supPid, ppid: 1, start: SUP_START, cmd: SUP_CMD }]);
+    expect(await endRecordedSupervisor(dir, t)).toBe("none");
+    expect(t.signals).toEqual([]);
   });
 });

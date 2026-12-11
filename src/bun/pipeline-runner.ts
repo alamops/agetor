@@ -46,7 +46,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { agentProfiles, backlog, dataDir, harnesses, pipelines, runs, subagents, tasks } from "./db-async.ts";
+import { agentProfiles, dataDir, harnesses, pipelines, runs, subagents, tasks } from "./db-async.ts";
 import {
   appendRunStatusLine,
   archiveTask,
@@ -3141,7 +3141,7 @@ let beforeReminderStamp: (() => Promise<void> | void) | null = null;
  *    can revive it.
  *  - Otherwise: hand the send back to the caller. Medium 3 — the reminder
  *    is recorded onto `historyEntry.reminder` ONLY when `sendInput` reports
- *    `delivered: true` (see `deliverHandoffReminder`); a failed/withheld
+ *    `delivered: true` (see `deliverHandoffReminder`); a failed
  *    send records NOTHING there, so the NEXT settle may still try once, and
  *    folds the failure reason into the ordinary block's message instead.
  */
@@ -3507,21 +3507,6 @@ async function deliverHandoffReminder(p: PendingReminder): Promise<void> {
         const reminderRun = sent.runId !== p.runId ? (await runs.get(sent.runId)) : null;
         resettleReminderRun = reminderRun != null && terminalRunStatus(reminderRun.status) !== null;
         return;
-      }
-
-      // Medium 3: a claude modal-guard withhold stashes the (undelivered)
-      // reminder text into the step task's own backlog tray — remove it
-      // right away so the tray doesn't silently fill with machine-generated
-      // text the user never typed. Best-effort: a lookup/remove failure here
-      // must never block recording the ordinary blocked-path outcome below.
-      if (sent.withheld && sent.savedToBacklog) {
-        try {
-          const stashed = (await tasks.get(p.taskId));
-          const item = stashed?.backlog.find((b) => b.text === p.reminderText);
-          if (item) await backlog.remove(p.taskId, item.id);
-        } catch (err) {
-          console.warn(`[agetor] pipeline runner: failed to remove stashed reminder draft for task ${p.taskId}:`, err);
-        }
       }
 
       // Could not deliver the reminder — fall straight through to the

@@ -58,7 +58,7 @@ import { planApprovalFlipsToAuto } from "../shared/plan-approval.ts";
 import { MAC_NAME_PREF, validateMacName } from "./remote/mac-name.ts";
 import { DEVICE_ID_RE, buildRemoteAccessStatus, listDevices, readLog, revokeAllDevices, revokeDevice } from "./remote/remote-status.ts";
 import { legacyNoteFor } from "./legacy-tmux/index.ts";
-import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, quitRunCounts, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
+import { HIDDEN_CONTINUATION_REFUSAL, activeRunCount, queuedInputViews, removeQueuedInput, reorderQueuedInputs, sendQueuedInputAgain, type QueueRouteResult, answerTrustCard, backgroundTasksOf, stopBackgroundTask, stopSubagent, liveRunTaskIds, effectiveAgentProfile, backgroundAgentsHoldTask, isScheduledSwitchUnderway, appendRunStatusLine, archiveTask, beginManualAccountSwitch, cancelFxAutoResume, cancelHarnessRetryForTask, cancelScheduledAccountSwitch, claimTaskForAccountSwitch, clearManualAccountSwitch, createTask, crossKindPickReset, deleteOrphanWorktree, deleteTask, flushPendingAssistantNote, hiddenTaskNoun, invalidatePendingClaudePlanCache, isOrphanedPipelineStep, listWorktrees, minCliVersionError, rearmRetriesAfterCooldownClear, releaseTaskAccountSwitch, startTask, switchTaskAccountNow, SwitchAccountRefusedError, cancelRun, reconcileTaskSession, resumeFxRecovery, sendInput, subscribe, subscribeGlobal, teardownBranchesForTask, unarchiveTask, removeTaskRepository, worktreeGitStatus } from "./orchestrator.ts";
 import { checkoutSessionBranch, importClaudeSessions, retryImport } from "./claude-session-import.ts";
 import { scanOpencodeSessions } from "./opencode-session-scan.ts";
 import { importOpencodeSessions, retryOpencodeImport } from "./opencode-session-import.ts";
@@ -305,13 +305,10 @@ import type {
   MirrorRestoreResult,
   SwitchAccountRefusal,
   SwitchAccountResult,
-  QuitInfo,
   QuitTasksChoice,
 } from "../shared/types.ts";
 import { QUIT_TASKS_CHOICES, REMOTE_ACCESS_PREF_KEY, validateBranchName } from "../shared/types.ts";
 import { armForceQuit, broadcastAppEvent, hasAppEventListeners, requestQuitCompletely, requestQuitStopTasks, subscribeAppEvents } from "./quit-guard.ts";
-import { quitRunningTasks } from "./running-tasks-snapshot.ts";
-import { liveSupervisor } from "./login-daemon-state.ts";
 import { BOOT_GATE_EXEMPT_ALWAYS, BOOT_GATE_EXEMPT_HEADLESS, gateRoutesUntilReady } from "./boot-gate.ts";
 import {
   BackgroundStartError,
@@ -9759,24 +9756,6 @@ export function startApiServer(
         });
       }),
 
-      // What the quit dialog shows next to its two choices (`QuitInfo`): how many tasks run, how many of those are on an agent
-      // host (they keep working through a plain quit) and how many on a session an earlier build left in a terminal.
-      "/app/quit-info": {
-        GET: authed(async (req) => {
-          const running = quitRunningTasks(await runs.runningTasks().catch(() => []), liveRunTaskIds());
-          const counts = await quitRunCounts();
-          const supervisor = liveSupervisor(dataDir);
-          const info: QuitInfo = {
-            runningTasks: running.length,
-            hostedRuns: counts.hostedRuns,
-            legacyRuns: counts.legacyRuns,
-            runningTaskTitles: running.map((t) => t.title).filter((t) => t.length > 0).slice(0, 10),
-            backgroundArmed: supervisor !== null && (supervisor.state === "parked" || supervisor.state === "waiting"),
-          };
-          return json(info, { headers: corsHeaders(req) });
-        }),
-      },
-
       // Confirm-on-quit follow-up. The QuitConfirmDialog POSTs here with its choice: `{tasks: "keep"}` quits and leaves the
       // agents working in their hosts (an earlier build's terminal sessions are kept too); `{tasks: "stop"}` is "Stop all
       // and quit" (every host of this data folder is stopped, the runs are cancelled, the old sessions are ended). A body
@@ -9853,7 +9832,9 @@ export function startApiServer(
               process.exit(0);
             }
           }, 0);
-          return json({ ok: true }, { headers: corsHeaders(req) });
+          // `stopTasks: true` in the answer is the core saying it took the request (an older core answers `{ok: true}` and
+          // ignores the field), which is what `agetor daemon stop --stop-tasks` reports; the tasks are stopped as the core exits.
+          return json({ ok: true, ...(stopTasks ? { stopTasks: true } : {}) }, { headers: corsHeaders(req) });
         }),
       },
 

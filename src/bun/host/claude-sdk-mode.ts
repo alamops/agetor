@@ -690,7 +690,11 @@ class ClaudeSdkSession {
     const ask = this.asks.get(req);
     if (!ask) return;
     this.asks.delete(req);
-    this.ctx.log.append({ k: "ask-gone", req });
+    try {
+      this.ctx.log.append({ k: "ask-gone", req });
+    } catch {
+      /* the log is closed (an abort at shutdown): nothing more can be recorded, and the request is settled below all the same */
+    }
     ask.settle(ask.kind === "elicitation" ? { action: "cancel" } : { behavior: "deny", message: CLAUDE_REJECT_MESSAGE, interrupt: true });
   }
 

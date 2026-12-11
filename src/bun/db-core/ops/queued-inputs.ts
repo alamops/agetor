@@ -384,8 +384,12 @@ export const queuedInputOps = {
    * are not the task's, or already delivered, are ignored); omitted, every
    * message of the task that is not delivered goes. The tray gets `raw`, the
    * first message first, as `backlog.stashTexts` does, and a text the tray
-   * held before this call is not added twice (its row still leaves the queue);
-   * two identical messages of the batch are both kept.
+   * held before this call is not added twice (its row still leaves the queue)
+   * when it is the same message: a plain text with no references on either
+   * side (a row whose `expanded` differs from `raw`, or a tray item with
+   * references, is added); two identical messages of the batch are both kept.
+   * A hidden row with no text (a continuation Agetor sent) leaves the queue
+   * without becoming a draft.
    * Returns the ids taken out of the queue.
    *
    * Without `ids` this also takes `sending` messages (the unread ones a Stop
@@ -401,10 +405,16 @@ export const queuedInputOps = {
       if (rows.length === 0) return { moved: [] };
       const task = ctx.modules.tasks.get(taskId);
       if (!task) return { moved: [] };
-      // Only a text the tray held BEFORE this batch is skipped: two identical sends of one batch are two messages.
-      const before = new Set(task.backlog.map((item) => item.text));
+      // Only a text the tray held BEFORE this batch is skipped: two identical sends of one batch are two messages. And
+      // only when it is the same message: a tray item that carries references is a different draft, and a row whose
+      // `expanded` differs from its `raw` was sent with something inlined (references, attachments, a pasted block), so
+      // matching text alone is no proof that the tray has it. Such a message is added, never dropped.
+      const plainBefore = new Set(task.backlog.filter((item) => item.references.length === 0).map((item) => item.text));
       for (const row of [...rows].reverse()) {
-        if (!before.has(row.raw)) ctx.modules.backlog.add(taskId, { text: row.raw });
+        // A hidden message with no text of its own (a continuation Agetor sent, never typed by the user) is not a draft.
+        if (row.hidden && row.raw.trim() === "") continue;
+        if (row.expanded === row.raw && plainBefore.has(row.raw)) continue;
+        ctx.modules.backlog.add(taskId, { text: row.raw });
       }
       for (const row of rows) ctx.conn.run(`DELETE FROM queued_inputs WHERE id = ?`, [row.id]);
       return { moved: rows.map((r) => r.id) };

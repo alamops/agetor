@@ -9,9 +9,11 @@ import {
   lstartToIso,
   parseCimOutput,
   parsePsOutput,
+  ownGroupExists,
   readProcId,
   readProcIdRetry,
   systemProcessTable,
+  treeOf,
   type ProcInfo,
   type ProcessTable,
 } from "./process-tree.ts";
@@ -49,6 +51,27 @@ describe("parsing", () => {
     expect(lstartToIso("Tue Foo  8 09:28:16 2026")).toBeNull();
   });
 
+  test("ps output with the process group column: pgid is read, and a line without the column still parses", () => {
+    const text = ["  206     1   206 Tue Dec  8 09:28:16 2026     /usr/bin/bash -c echo", "  207   206   206 Tue Dec  8 09:28:17 2026     sleep 300", "  300     1 Tue Dec  8 09:28:18 2026     old format"].join("\n");
+    const procs = parsePsOutput(text);
+    expect(procs.map((x) => [x.pid, x.ppid, x.pgid])).toEqual([[206, 1, 206], [207, 206, 206], [300, 1, undefined]]);
+    expect(procs[0]!.cmd).toBe("/usr/bin/bash -c echo");
+    expect(procs[2]!.cmd).toBe("old format");
+  });
+
+  test("treeOf: descendants, plus the members of the group the root leads (a background command handed to pid 1 is still in it)", () => {
+    const p = (pid: number, ppid: number, pgid: number): ProcInfo => ({ pid, ppid, pgid, start: "s", cmd: "c" });
+    // 100 leads group 100; 101 is its child; 150 was started by 101, whose exit handed 150 to pid 1; 151 is 150's child; 300 is someone else's
+    const all = [p(1, 0, 1), p(100, 1, 100), p(101, 100, 100), p(150, 1, 100), p(151, 150, 100), p(300, 1, 300), p(301, 300, 300)];
+    expect(descendantsOf(100, all).map((x) => x.pid)).toEqual([101]); // the ppid links alone lose 150
+    expect(treeOf(100, all).map((x) => x.pid).sort()).toEqual([101, 150, 151]);
+    // a root that does not lead its group: its group is not its own to end
+    const notLeader = [p(1, 0, 1), p(100, 1, 7), p(101, 100, 7), p(150, 1, 7)];
+    expect(treeOf(100, notLeader).map((x) => x.pid)).toEqual([101]);
+    // no group column at all: the ppid tree
+    expect(treeOf(10, [{ pid: 10, ppid: 1, start: "s", cmd: "c" }, { pid: 11, ppid: 10, start: "s", cmd: "c" }]).map((x) => x.pid)).toEqual([11]);
+  });
+
   test("Windows query output, one object or many", () => {
     const one = '{"ProcessId":4,"ParentProcessId":0,"Start":"2026-12-08T09:00:00Z","CommandLine":"C:\\\\a.exe"}';
     expect(parseCimOutput(one)).toEqual([{ pid: 4, ppid: 0, start: "2026-12-08T09:00:00Z", cmd: "C:\\a.exe" }]);
@@ -83,7 +106,7 @@ function fake(
   const killedTrees: number[] = [];
   let clock = 0;
   let failReads = false;
-  const view = (p: FakeProc): ProcInfo => ({ pid: p.pid, ppid: p.ppid, start: p.start, cmd: p.cmd });
+  const view = (p: FakeProc): ProcInfo => ({ pid: p.pid, ppid: p.ppid, ...(p.pgid !== undefined ? { pgid: p.pgid } : {}), start: p.start, cmd: p.cmd });
   const t: ProcessTable = {
     async read(pid) {
       if (failReads) return "lookup-failed";
@@ -158,6 +181,13 @@ describe("endVerified (§3.5)", () => {
     expect(f.signals.every(([, s]) => s === "SIGTERM")).toBe(true);
     expect(f.signals.map(([p]) => p).sort()).toEqual([100, 101, 102]);
     expect(f.table.has(200)).toBe(true); // an unrelated process is never touched
+  });
+
+  test("a process of the agent's group that was handed to pid 1 is ended with the agent; another group's is not", async () => {
+    const f = fake([P(100, 1, { pgid: 100 }), P(101, 100, { pgid: 100 }), P(150, 1, { pgid: 100 }), P(300, 1, { pgid: 300 })]);
+    expect(await endVerified(AGENT, f.opts)).toEqual({ kind: "ended", descendants: 2, killed: 0 });
+    expect(f.signals.map(([p]) => p).sort()).toEqual([100, 101, 150]);
+    expect(f.table.has(300)).toBe(true);
   });
 
   test("what ignores SIGTERM is SIGKILLed after 5 seconds, and only that", async () => {
@@ -350,6 +380,57 @@ describe("the real table", () => {
       const now = await readProcId(p.pid);
       expect(now === null || (now !== "lookup-failed" && now.start !== p.start)).toBe(true);
     }
+  });
+
+  test.skipIf(process.platform === "win32")("endVerified ends a background command the agent's tree lost: handed to pid 1, it is still in the agent's process group", async () => {
+    // A group leader (`detached`) that starts a command from a subshell: the subshell exits at once, so `sleep` has no parent link to the agent.
+    const agent = coreSpawn(["/bin/bash", "-c", "(sleep 300 & echo $!) ; sleep 300"], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "ignore",
+      env: childEnv(),
+      detached: true,
+    });
+    let orphan = 0;
+    try {
+      const reader = (agent.stdout as ReadableStream<Uint8Array>).getReader();
+      const first = await reader.read();
+      orphan = Number(new TextDecoder().decode(first.value).trim());
+      expect(orphan).toBeGreaterThan(1);
+      await new Promise((r) => setTimeout(r, 200));
+      const table = (await systemProcessTable().list()) as ProcInfo[];
+      expect(table.find((x) => x.pid === orphan)?.ppid).not.toBe(agent.pid); // the ppid link to the agent is gone
+      expect(table.find((x) => x.pid === orphan)?.pgid).toBe(agent.pid); // the group still names it
+      const expected = (await readProcId(agent.pid)) as ProcId;
+      const r = await endVerified(expected, { termWaitMs: 2000 });
+      expect(r.kind).toBe("ended");
+      await agent.exited;
+      await new Promise((r2) => setTimeout(r2, 200));
+      expect(await readProcId(orphan)).toBeNull();
+    } finally {
+      if (orphan > 1) {
+        try {
+          process.kill(orphan, "SIGKILL"); // a pid this test started (never reached when the fix holds)
+        } catch {
+          /* gone */
+        }
+      }
+      agent.kill();
+    }
+  });
+
+  test.skipIf(process.platform === "win32")("ownGroupExists: a group with a member exists, a group with none does not, and nothing is signalled", async () => {
+    const leader = coreSpawn(["/bin/sleep", "30"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: childEnv(), detached: true });
+    try {
+      expect(ownGroupExists(leader.pid)).toBe(true);
+      expect(leader.exitCode).toBeNull(); // signal 0 sends nothing
+    } finally {
+      leader.kill();
+      await leader.exited;
+    }
+    expect(ownGroupExists(leader.pid)).toBe(false);
+    expect(ownGroupExists(0)).toBe(false);
+    expect(ownGroupExists(process.pid)).toBe(false);
   });
 
   test.skipIf(process.platform === "win32")("endVerified does not touch a real process whose recorded command line or start time doesn't match", async () => {

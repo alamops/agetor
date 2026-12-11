@@ -12,7 +12,7 @@
 #
 # Playwright is not part of CI: the e2e suite stays local (docs/plans/remote-readiness.md A-2).
 # `CI=true` makes environment-guarded tests (swiftc) fail loudly instead of skipping.
-# No job installs tmux or psmux: agents run under the agent host (src/bun/host/), which needs neither.
+# No job installs tmux or psmux (they were removed): agents run under the agent host (src/bun/host/), which needs neither.
 name: CI
 
 on:

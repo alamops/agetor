@@ -76,7 +76,7 @@ async function within<T>(p: Promise<T>, ms = 5000): Promise<T> {
 }
 
 describe("followLegacyRun: what T60 gets back", () => {
-  test("a Claude turn running: a handle (done, kill, writeInput), the note, and the gate for a new message", async () => {
+  test("a Claude turn running: a handle (done, kill), the note, and the gate for a new message", async () => {
     transcript(user, working);
     claudeUp();
     const run = claudeRun();
@@ -85,7 +85,6 @@ describe("followLegacyRun: what T60 gets back", () => {
     expect(out.note).toBe(legacy.LEGACY_STARTED_BEFORE_UPDATE_NOTE);
     expect(out.note).toBe("Started before the update. If it looks stuck, press Stop; your next message continues it.");
     expect(legacy.legacyNoteFor(run.runId)).toBe(legacy.LEGACY_STARTED_BEFORE_UPDATE_NOTE);
-    expect(out.agent.writeInput("hello")).toBe(false); // the orchestrator queues it
     expect(legacy.legacyBusy(run.taskId)).toBe(true);
     let waited = false;
     void legacy.whenLegacyGone(run.taskId).then(() => { waited = true; });

@@ -1,4 +1,4 @@
-// T62: `POST /tasks/:id/subagents/:subId/stop` and `GET /app/quit-info` against a real agent host (the T24 `claude` stub).
+// T62: `POST /tasks/:id/subagents/:subId/stop` against a real agent host (the T24 `claude` stub).
 // The subagent stop is the same mechanism as `POST /tasks/:id/background-tasks/:bgId/stop` (T42): the host's `stop-task`, the
 // answer after the host confirmed. The stub runs one background command; a subagent row names it (by id, or by description
 // and type) the way the transcript reader would record a subagent the host lists.
@@ -207,28 +207,8 @@ describe.skipIf(WINDOWS_SKIP)("POST /tasks/:id/subagents/:subId/stop", () => {
 });
 
 describe.skipIf(WINDOWS_SKIP)("GET /app/quit-info", () => {
-  test("counts the runs on a host, names the running tasks, and says whether background work is armed", async () => {
-    const empty = (await (await call("GET", "/app/quit-info")).json()) as Record<string, unknown>;
-    expect(empty).toMatchObject({ runningTasks: 0, hostedRuns: 0, legacyRuns: 0, runningTaskTitles: [] });
-    expect(typeof empty.backgroundArmed).toBe("boolean");
-
-    const id = await newTask("quit-info-task", "hold here __stub_hang__");
-    const res = await orchestrator.startTask(id);
-    if ("error" in res) throw new Error(res.error);
-    await until(async () => ((await runs.get(res.runId)) as { hostId?: string | null } | null)?.hostId != null, 20_000, "the host id");
-    const info = (await (await call("GET", "/app/quit-info")).json()) as { runningTasks: number; hostedRuns: number; legacyRuns: number; runningTaskTitles: string[] };
-    expect(info.hostedRuns).toBe(1);
-    expect(info.legacyRuns).toBe(0);
-    expect(info.runningTasks).toBeGreaterThanOrEqual(1);
-    expect(info.runningTaskTitles).toContain("quit-info-task");
-    await orchestrator.cancelRun(res.runId);
-    await orchestrator.deleteTask(id);
-  }, 90_000);
-
-  test("the CLI token is refused (desktop only)", async () => {
-    const { CLI_TOKEN } = await import("./api-config.ts");
-    server ??= startApiServer() as unknown as { stop: () => void };
-    const res = await fetch(`${BASE}/app/quit-info`, { headers: { authorization: `Bearer ${CLI_TOKEN}` } });
-    expect(res.status).toBe(403);
+  test("is gone: no dialog or command consumed its counts, so the route is not served (and not left in the policy table)", async () => {
+    const res = await call("GET", "/app/quit-info");
+    expect(res.status).toBe(404);
   });
 });

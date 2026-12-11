@@ -7015,10 +7015,10 @@ export type GlobalEvent =
       /**
        * A message `sendInput` had already answered `pending: true` for (it
        * outlived `SPAWN_RESPONSE_BUDGET_MS`) turned out not to be delivered —
-       * the late worktree restore / teardown wait / spawn failed, or a claude
-       * modal-guard withheld the paste. `savedToBacklog` says the text is
-       * safe in the task's message tray (it always is when the orchestrator
-       * emits this: the late path re-stashes before announcing). Live-only,
+       * the late worktree restore / teardown wait / host start failed.
+       * `savedToBacklog` says the text is safe in the task's message tray
+       * (`false` when the task was deleted or archived underneath the send,
+       * so nothing was stashed). Live-only,
        * like `files-sent`: the HTTP response that carried `pending` is long
        * gone, so this is the only way the sender learns the outcome, and the
        * UI turns it into a warning toast. Not gated on the task being the open
@@ -7185,23 +7185,6 @@ export type AppMenuAction = (typeof APP_MENU_ACTIONS)[number];
  */
 export type QuitTasksChoice = "keep" | "stop";
 export const QUIT_TASKS_CHOICES: readonly QuitTasksChoice[] = ["keep", "stop"];
-
-/**
- * `GET /app/quit-info`: the counts the quit dialog shows next to its two choices.
- *   runningTasks      tasks with a running run (the set the quit prompt names)
- *   hostedRuns        running runs whose agent runs on an agent host: they survive a plain quit, "Stop all" ends them
- *   legacyRuns        running runs an earlier build left in a terminal session this core still follows: kept by a plain
- *                     quit, ended by "Stop all"
- *   runningTaskTitles up to ten of the running tasks' titles
- *   backgroundArmed   a parked background supervisor will take the port when the app quits
- */
-export interface QuitInfo {
-  runningTasks: number;
-  hostedRuns: number;
-  legacyRuns: number;
-  runningTaskTitles: string[];
-  backgroundArmed: boolean;
-}
 
 /**
  * App-level events the webview subscribes to over `GET /app/events`. Used

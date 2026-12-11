@@ -367,7 +367,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("boot row 9: a run an earlier build left in a t
     follow: (async (run: { kind: string; runId: string; copilot?: unknown; opencode?: unknown }) => {
       handed.push({ kind: run.kind, runId: run.runId, hasCopilot: run.copilot !== undefined, hasOpencode: run.opencode !== undefined });
       const done = new Promise<number>((res) => finishers.set(run.runId, res));
-      return { kind: "follow", note: null, agent: { kill: () => finishers.get(run.runId)?.(1), writeInput: () => false, done } };
+      return { kind: "follow", note: null, agent: { kill: () => finishers.get(run.runId)?.(1), done } };
     }) as never,
   });
   try {

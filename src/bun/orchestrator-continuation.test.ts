@@ -305,7 +305,6 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("onAdopted registers the continuation run as ac
   let killed = false;
   const handle: SpawnedAgent = {
     kill: () => { killed = true; },
-    writeInput: () => true,
     done: neverDone(),
   };
   hooks.onAdopted(handle);
@@ -330,7 +329,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("attachDoneHandler resolves the run: exit 0 -> 
 
   let resolveDone!: (code: number) => void;
   const donePromise = new Promise<number>((r) => { resolveDone = r; });
-  hooks.onAdopted({ kill: () => {}, writeInput: () => true, done: donePromise });
+  hooks.onAdopted({ kill: () => {}, done: donePromise });
 
   resolveDone(0);
   await wait(75);
@@ -350,7 +349,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("attachDoneHandler + a running subagent: the #9
 
   let resolveDone!: (code: number) => void;
   const donePromise = new Promise<number>((r) => { resolveDone = r; });
-  hooks.onAdopted({ kill: () => {}, writeInput: () => true, done: donePromise });
+  hooks.onAdopted({ kill: () => {}, done: donePromise });
 
   resolveDone(0);
   await wait(75);
@@ -468,7 +467,7 @@ async function openContinuation(taskId: string): Promise<{
   let finish!: (code: number) => void;
   let fail!: (err: Error) => void;
   const done = new Promise<number>((resolve, reject) => { finish = resolve; fail = reject; });
-  hooks.onAdopted({ kill: () => {}, writeInput: () => true, done });
+  hooks.onAdopted({ kill: () => {}, done });
   return { runId, finish, fail };
 }
 

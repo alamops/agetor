@@ -139,7 +139,7 @@ function statusLines(runId: string): string[] {
  * that needs "this account already has a conversation" must write it itself.
  */
 function seedPriorConversation(task: Task, harnessId: string, sessionId: string): string {
-  const encoded = claudeSessionPath.encodeProjectPath(task.workdir);
+  const encoded = claudeSessionPath.claudeProjectDirName(task.workdir);
   const transcript = path.join(home(harnessId), "projects", encoded, `${sessionId}.jsonl`);
   mkdirSync(path.dirname(transcript), { recursive: true, mode: 0o700 });
   writeFileSync(
@@ -196,7 +196,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     const swapMessages = (await listAllForTask(task.id)).filter((m) => m.echoedRunId === runs[1]!.id || m.deliveredRunId === runs[1]!.id);
     expect(swapMessages).toHaveLength(1);
     expect(swapMessages[0]!.hidden).toBe(true);
-    expect(swapMessages[0]!.raw).toContain("harness-stack-continuation");
+    // The transfer's machine prompt has no user text: what the tray would get back is empty, the wrapper is what the agent is sent (`expanded`).
+    expect(swapMessages[0]!.raw).toBe("");
+    expect(swapMessages[0]!.expanded).toContain("harness-stack-continuation");
 
     const noticeRaw = statusLines(runs[1]!.id).find((l) => l.startsWith("harness-swap: "));
     expect(noticeRaw).toBeTruthy();
@@ -207,8 +209,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(formatHarnessSwapNotice(notice!)).not.toContain("Agetor");
 
     // The transcript really moved to the backup account.
-    const { encodeProjectPath } = await import("./claude-session-path.ts");
-    const copied = path.join(homeB, "projects", encodeProjectPath(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
+    const { claudeProjectDirName } = await import("./claude-session-path.ts");
+    const copied = path.join(homeB, "projects", claudeProjectDirName(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
     expect(existsSync(copied)).toBe(true);
     expect(existsSync(path.join(homeA, "projects"))).toBe(true);
 
@@ -299,6 +301,9 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
       const swapMessage = (await listAllForTask(task.id)).find((m) => m.deliveredRunId === successor!.id);
       expect(swapMessage?.state).toBe("delivered");
       expect(swapMessage?.hidden).toBe(true);
+      // The machine prompt has no user text: what the tray would get back for it is empty, never Agetor's wrapper.
+      expect(swapMessage?.raw).toBe("");
+      expect(swapMessage?.expanded).toContain("harness-stack-continuation");
       expect(existsSync(path.join(rootB, rel))).toBe(true);
       expect(db.harnessSessionHandoffs.get(task.id, idB, "codex_session_id")?.sessionId).toBe(threadId);
       // The real prose classified as quota with its parsed 3 PM reset, which
@@ -531,8 +536,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(blocked.harnessState?.allExhausted).toBeTruthy();
     // The first turn recorded a session id AND a transcript on A. Delete the
     // file: the retry then has a recorded conversation it cannot move.
-    const { encodeProjectPath } = await import("./claude-session-path.ts");
-    const transcript = path.join(homeA, "projects", encodeProjectPath(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
+    const { claudeProjectDirName } = await import("./claude-session-path.ts");
+    const transcript = path.join(homeA, "projects", claudeProjectDirName(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
     expect(existsSync(transcript)).toBe(true);
     unlinkSync(transcript);
 
@@ -964,8 +969,8 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("harness-stack swap", () => {
     expect(prompts[0]).toBe(wrapHarnessStackContinuation(`${task.prompt}\n\n${folded}`));
     // No tool_use on the first turn → no transfer, no handoff on the backup.
     expect(db.harnessSessionHandoffs.get(task.id, idB, "claude_session_id")).toBeNull();
-    const { encodeProjectPath } = await import("./claude-session-path.ts");
-    const copied = path.join(homeB, "projects", encodeProjectPath(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
+    const { claudeProjectDirName } = await import("./claude-session-path.ts");
+    const copied = path.join(homeB, "projects", claudeProjectDirName(task.worktreePath ?? task.workdir), `fake-swap-${task.id}.jsonl`);
     expect(existsSync(copied)).toBe(false);
     // The new run's first status is still the visible notice, but it must not
     // claim a transferred conversation that never happened.

@@ -27,7 +27,7 @@ import { spawnClaudeSdk } from "./claude-sdk-driver.ts";
 import { assertClaudeTrustGrant, type ClaudeTrustGrant } from "./claude-trust.ts";
 import { childEnv } from "./core-spawn.ts";
 import { CLAUDE_API_ERROR_STATUS_PREFIX } from "./claude-transcript.ts";
-import { encodeProjectPath, jsonlPathFor } from "./claude-session-path.ts";
+import { claudeProjectDirName, jsonlPathFor } from "./claude-session-path.ts";
 import { toClaudeModeString } from "./claude-modes.ts";
 import { type ChunkHandler, type SpawnedAgent } from "./agent-types.ts";
 import { spawnCodexOnHost } from "./codex-exec.ts";
@@ -1461,7 +1461,7 @@ function writeFakeSwapTranscript(args: {
   prompt: string;
 }): void {
   if (!args.configDir) return;
-  const dir = path.join(args.configDir, "projects", encodeProjectPath(args.cwd));
+  const dir = path.join(args.configDir, "projects", claudeProjectDirName(args.cwd));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const jsonl = path.join(dir, `${args.sessionId}.jsonl`);
   const lines = [
@@ -1919,7 +1919,6 @@ function adoptFakeHandoffContinuation(taskId: string): void {
   };
   hooks.onAdopted({
     kill: () => finish(0),
-    writeInput: () => true,
     done: contDone,
   });
   hooks.onChunk("assistant", fakeTerminalHandoffText("continued after background task"));
@@ -1959,7 +1958,6 @@ function adoptFakeOverlappingContinuations(taskId: string): void {
     };
     hooks.onAdopted({
       kill: () => finish(0),
-      writeInput: () => true,
       done: contDone,
     });
     hooks.onChunk("assistant", text);
@@ -3848,7 +3846,6 @@ async function makeFakeAgent(
       }
       if (settleSteersOnKill?.() !== true) resolveDone(0);
     },
-    writeInput: (line) => { record.push(`write:${line}`); return true; },
     ...(steer ? { steer } : {}),
     done,
   };
@@ -3931,7 +3928,6 @@ function makeFakeCursorPlanAgent(taskId: string, prompt: string, onChunk: ChunkH
       for (const t of timers) clearTimeout(t);
       resolveDone(0);
     },
-    writeInput: (line) => { record.push(`write:${line}`); return true; },
     done,
   };
   fakeDrivers.set(taskId, inst);
@@ -4034,7 +4030,6 @@ function makeFakeCursorStreamAgent(taskId: string, prompt: string, onChunk: Chun
       for (const t of timers) clearTimeout(t);
       resolveDone(0);
     },
-    writeInput: (line) => { record.push(`write:${line}`); return true; },
     done,
   };
   fakeDrivers.set(taskId, inst);
@@ -4245,7 +4240,6 @@ function makeFakeOpencodeAgent(
       record.push("kill");
       void settle(130);
     },
-    writeInput: (line) => { record.push(`write:${line}`); return true; },
     done,
   };
   fakeDrivers.set(taskId, inst);
@@ -4425,7 +4419,7 @@ function opencodeServerBaseArgs(a: OpencodeServerAgentBase) {
  * (`opencodeServerTurnOf`).
  */
 function opencodeServerHandle(turn: OpencodeServerTurn): SpawnedOpencodeServerAgent {
-  return { kill: () => turn.kill(), writeInput: () => false, done: turn.done, opencodeServerTurn: turn };
+  return { kill: () => turn.kill(), done: turn.done, opencodeServerTurn: turn };
 }
 
 /**

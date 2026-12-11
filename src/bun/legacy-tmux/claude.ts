@@ -90,7 +90,7 @@ export type ClaudeFollow =
   | { kind: "orphan"; reason: "gone-no-end" | "no-transcript" | "unreadable" }
   | {
       kind: "follow";
-      agent: Pick<SpawnedAgent, "kill" | "writeInput" | "done">;
+      agent: Pick<SpawnedAgent, "kill" | "done">;
       session: LegacyClaudeSession;
     };
 
@@ -289,7 +289,7 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
     void (async () => { try { await opts.afterSettle?.(); } catch { /* the sweep is best effort */ } })();
     return {
       kind: "follow",
-      agent: { done: Promise.resolve(0), kill: () => undefined, writeInput: () => false },
+      agent: { done: Promise.resolve(0), kill: () => undefined },
       session,
     };
   }
@@ -407,7 +407,6 @@ export async function followClaudeRun(opts: ClaudeFollowOptions): Promise<Claude
       // Stop: the run is cancelled and claude ended (verified). A message that follows resumes the conversation.
       kill: () => { void session.endNow(); },
       // A mid-turn message is queued by the orchestrator until `whenGone`: nothing is typed into the old session.
-      writeInput: () => false,
     },
     session,
   };

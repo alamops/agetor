@@ -548,7 +548,6 @@ export const ROUTE_POLICY: Record<string, PolicyEntry> = {
   // upgrade is NOT here (it lives in `fetch()`, P11); `ws-ticket` mints its ticket.
   "/notifications": { POST: CLI },
   "/app/events": SSE_LEGACY,
-  "/app/quit-info": { GET: APP },
   "/app/force-quit": { POST: app({ headless501: true }) },
   "/daemon/shutdown": { POST: CLI },
   // Background (the login item) and remote access — docs/plans/always-on-host.md §3.5.

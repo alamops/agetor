@@ -19,7 +19,7 @@ import {
  *   2. `const script = fakeCopilotScript(prompt, { runId, sessionId, model })`
  *   3. `return playFakeCopilotTurn({ script, runId, sessionId, model, mode,
  *        copilotHome, onChunk, sink: args.copilotSubagents })`
- * The returned handle is a `SpawnedAgent` (`kill` / `writeInput` / `done`).
+ * The returned handle is a `SpawnedAgent` (`kill` / `done`).
  *
  * This module must not import agents.ts or orchestrator.ts (import cycle).
  */
@@ -326,7 +326,6 @@ export function playFakeCopilotTurn(opts: PlayFakeCopilotOptions): SpawnedAgent 
       try { opts.sink?.settleAll("orphaned"); } catch { /* noop */ }
       finish(1);
     },
-    writeInput: () => false,
     done,
   };
 }

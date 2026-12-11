@@ -133,6 +133,9 @@ export function withTaskQueue<T>(taskId: string, fn: (ops: QueueOps) => Promise<
 // The operations (unlocked: they are what runs inside the lock)
 // ---------------------------------------------------------------------------
 
+/** How many times `claimForRun` re-reads the queue when a row it picked was moved by someone else first. */
+const CLAIM_TRIES = 8;
+
 export interface ClaimOptions {
   /** Only a message from one of these sources is claimed (the first of them in
    *  queue order). Default: any. */
@@ -175,6 +178,8 @@ export interface QueueOps {
   removeQueued(id: string): Promise<boolean>;
   /** Put what is waiting in the backlog tray (Stop, archive, a failed start). Returns the ids moved. */
   moveToTray(opts: MoveToTrayOptions): Promise<string[]>;
+  /** Put the messages named in `ids` in the tray whatever their state (not delivered ones): for a caller that holds the lock across a requeue and this move, so no pump claims the message between the two. Returns the ids moved. */
+  moveIdsToTray(ids: string[]): Promise<string[]>;
   /** Put the `queued` messages from `sources` (default: every source) in the tray and return them, in queue order. Nothing else moves. */
   moveWaitingToTray(sources?: readonly QueuedInputSource[]): Promise<QueuedInput[]>;
   /** A window that held messages closed: the task's `swap-hold` messages become ordinary `turn` messages. Returns the ids released. */
@@ -206,9 +211,16 @@ function queueOps(taskId: string): QueueOps {
     async claimForRun(runId, opts) {
       const sources = opts?.sources;
       if (!sources) return queuedInputs.claimNext(taskId, runId);
-      const next = (await queuedInputs.list(taskId)).find((r) => r.state === "queued" && sources.includes(r.source));
-      if (!next) return null;
-      return queuedInputs.markSending(next.id, runId);
+      // Compare-and-set: the move is made only from `queued`, in the one op, so a row that something else moved between
+      // the list and this write (a direct `requeue`/`markSending` outside the lock) is not claimed twice, its launch
+      // count is not bumped by a `sending` -> `sending` retry, and the next waiting one is tried instead.
+      for (let tries = 0; tries < CLAIM_TRIES; tries++) {
+        const next = (await queuedInputs.list(taskId)).find((r) => r.state === "queued" && sources.includes(r.source));
+        if (!next) return null;
+        const claimed = await queuedInputs.setState(next.id, "sending", { runId, from: ["queued"] });
+        if (claimed) return claimed;
+      }
+      return null;
     },
 
     async startRunForMessage(messageId, write) {
@@ -260,6 +272,11 @@ function queueOps(taskId: string): QueueOps {
     async moveToTray(opts) {
       if (!opts.hostMayRead) return (await queuedInputs.moveToBacklog(taskId)).moved;
       const ids = (await queuedInputs.list(taskId)).filter((r) => r.state === "queued" || r.state === "uncertain").map((r) => r.id);
+      if (ids.length === 0) return [];
+      return (await queuedInputs.moveToBacklog(taskId, ids)).moved;
+    },
+
+    async moveIdsToTray(ids) {
       if (ids.length === 0) return [];
       return (await queuedInputs.moveToBacklog(taskId, ids)).moved;
     },
@@ -403,7 +420,7 @@ export interface BootSweepFacts {
   agentKind: string | null;
   /** 3.3 row 6 starts this message's run again (host dead, nothing logged for it). */
   startsAgain: boolean;
-  /** A host that is alive or unknown still serves the run (rows 4 and 5): replay decides. */
+  /** A host that is alive or unknown still serves the run (rows 4 and 5): replay decides. For Claude: the echoed run is still `running` or registered. */
   hostServes: boolean;
 }
 
@@ -414,14 +431,18 @@ export interface BootSweepPolicy {
 
 /**
  * The rule, pure, for a message found `sending` after a crash:
- *  - `keep`: Claude's (P10: the transcript decides, the same id is safe to send
- *    again), one a live or unknown host still serves, one §3.3 row 6 starts again.
- *  - `orphan`: the kind can't be told (its harness row is gone), so nothing can
- *    settle it and nothing may guess: it goes to the tray, where the user sees it.
+ *  - `keep`: one a live or unknown host still serves (for Claude: its echoed run is still running or registered),
+ *    one §3.3 row 6 starts again.
+ *  - `orphan`: the kind can't be told (its harness row is gone), or it is Claude's and no run serves it any more
+ *    (P10 keeps it from `uncertain`, so only the tray can settle it), so nothing can settle it and nothing may
+ *    guess: it goes to the tray, where the user sees it.
  *  - `uncertain`: a known non-Claude agent, nothing serving it, not started again.
  */
 export function decideBootSweep(facts: BootSweepFacts): "keep" | "uncertain" | "orphan" {
-  if (facts.agentKind === CLAUDE_AGENT_KIND) return "keep";
+  // Claude's message is never `uncertain` (P10), but one no run serves any more (the run was orphaned: its task or
+  // harness is gone, the restart was refused, the host did not boot) would stay `sending` for ever, a spinning row
+  // with no action: it goes to the tray, where the user sees it (P19, P20).
+  if (facts.agentKind === CLAUDE_AGENT_KIND) return facts.hostServes || facts.startsAgain ? "keep" : "orphan";
   if (facts.hostServes || facts.startsAgain) return "keep";
   if (facts.agentKind === null) return "orphan";
   return "uncertain";
@@ -430,7 +451,7 @@ export function decideBootSweep(facts: BootSweepFacts): "keep" | "uncertain" | "
 export interface BootSweepResult {
   /** Messages that became `uncertain`. */
   uncertain: string[];
-  /** Messages of an unknown kind, moved to the tray. */
+  /** Messages nothing can settle (an unknown kind; a Claude one no run serves any more), moved to the tray. */
   orphaned: string[];
   /** `sending` messages left as they were. */
   kept: string[];

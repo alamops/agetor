@@ -22,7 +22,7 @@
 
 import { randomBytes } from "node:crypto";
 import { constants, lstatSync } from "node:fs";
-import { open, unlink } from "node:fs/promises";
+import { open, stat, unlink } from "node:fs/promises";
 import path from "node:path";
 import { BUILD_ID } from "../build-id.ts";
 import { SCRUBBED_ENV_KEYS, childEnv, coreSpawn } from "../core-spawn.ts";
@@ -33,7 +33,7 @@ import { scrubHostEnv } from "./host-env.ts";
 import { ensureHostsDir, hostPaths, hostsDir, newHostId } from "./paths.ts";
 import { type ProcessTable } from "./process-tree.ts";
 import type { AcpAutoReply, ClaudeLaunch, HostLaunch, HostMode, ProcId } from "./protocol.ts";
-import { HostRuntimeCopyError, prepareHostRuntime } from "./runtime-copy.ts";
+import { HostRuntimeCopyError, hostRuntimeDirName, pruneHostRuntimes, prepareHostRuntime, runtimeDiscriminator, type PruneResult, type RuntimeCopyFs } from "./runtime-copy.ts";
 import { endHostLeftovers, findHostsOfTask, hostLiveness } from "./registry.ts";
 
 export { HostCommandNotFoundError };
@@ -333,5 +333,37 @@ async function refuseOrEndLeftovers(opts: LaunchHostOptions, taskId: string): Pr
     }
     if (Date.now() >= deadline) throw new HostLaunchRefusedError("host-unverified", undecided);
     await sleepMs(Math.min(poll, Math.max(1, deadline - Date.now())));
+  }
+}
+
+export interface PruneStaleHostRuntimesOptions {
+  dataDir: string;
+  /** Same meaning as in `LaunchHostOptions`: they decide which runtime copy this core would launch from. */
+  hostCommand?: readonly string[];
+  hostCommandOptions?: LaunchHostOptions["hostCommandOptions"];
+  buildId?: string;
+  platform?: NodeJS.Platform;
+  fs?: RuntimeCopyFs;
+}
+
+/**
+ * At boot, after the hosts are reconciled: delete the Windows runtime copies (`<dataDir>/host-runtime/<build>-<runtime>/`)
+ * this core would not launch from. The copy of this build and runtime stays. A copy a live host still runs from is an open
+ * file Windows cannot delete, so it stays too (`pruneHostRuntimes` reports it as kept and it is tried again at the next
+ * boot); nothing here signals or looks for a process. Answers `null`, removing nothing, when this core's own copy cannot be
+ * named (no host program found, an override command that is not copied, a runtime that cannot be read) and off Windows.
+ * Asynchronous throughout and never rejects: boot does not wait for it.
+ */
+export async function pruneStaleHostRuntimes(opts: PruneStaleHostRuntimesOptions): Promise<PruneResult | null> {
+  const platform = opts.platform ?? process.platform;
+  if (platform !== "win32") return null;
+  try {
+    const command = resolveHostCommand({ dataDir: opts.dataDir, id: "prune", override: opts.hostCommand, ...opts.hostCommandOptions });
+    if (!command.copyRuntime) return null;
+    const source = await (opts.fs?.stat ?? stat)(command.argv[0]!);
+    const keep = hostRuntimeDirName(opts.buildId ?? BUILD_ID, runtimeDiscriminator(source));
+    return await pruneHostRuntimes(opts.dataDir, keep, { platform, ...(opts.fs ? { fs: opts.fs } : {}) });
+  } catch {
+    return null;
   }
 }

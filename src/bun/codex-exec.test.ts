@@ -558,6 +558,32 @@ describe.skipIf(WINDOWS)("the terminal event ends the run", () => {
     await waitUntil(hostGone, 15_000, "the host to leave");
   });
 
+  test("a lingering agent is ended alone: a command it started in the background keeps running (only the user's Stop ends that)", async () => {
+    const dd = dataDir();
+    const pidFile = path.join(dd, "bg.pid");
+    // `sh` leads the agent's group and becomes the stub; the `sleep` it started first stays in that group.
+    const argv = ["/bin/sh", "-c", `sleep 300 >/dev/null 2>&1 </dev/null & echo $! > '${pidFile}'; exec "$@"`, "sh", ...stubArgv()];
+    const t = await startTurn(dd, { argv, prompt: "say hi __stub_linger__", lingerGraceMs: 300 });
+    let bg = 0;
+    try {
+      bg = Number(await waitUntil(() => (existsSync(pidFile) ? readFileSync(pidFile, "utf8").trim() || null : null), 15_000, "the background command's pid"));
+      expect(await Promise.race([t.agent.done, new Promise<"hung">((r) => setTimeout(() => r("hung"), 20_000))])).toBe(0);
+      await waitUntil(() => readLogFrom(dd, t.agent.hostId).records.some((r) => r.k === "exit"), 15_000, "the agent's exit");
+      expect(readLogFrom(dd, t.agent.hostId).records.at(-1)).toMatchObject({ k: "exit", signal: "SIGINT" }); // the lingering agent was stopped
+      expect(cmdTypes(dd, t.agent.hostId)).toEqual(["prompt", "stop"]);
+      await new Promise((r) => setTimeout(r, 400)); // a group sweep would have landed by now
+      expect(pidAlive(bg)).toBe(true);
+    } finally {
+      if (bg > 1) {
+        try {
+          process.kill(bg, "SIGKILL"); // started by this test's agent: ended by the pid it wrote down
+        } catch {
+          /* gone */
+        }
+      }
+    }
+  });
+
   test("a turn whose agent exits by itself is never stopped: its exit code is its own", async () => {
     const dd = dataDir();
     const t = await startTurn(dd, { prompt: "say hi" });

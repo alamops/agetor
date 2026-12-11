@@ -38,8 +38,9 @@ import { listHosts, readHostState } from "./host/registry.ts";
 export const HOST_EXIT_WAIT_MS = 3_000;
 /** The wait for the host process to go starts with a short pause and doubles up to this one: a host that
  *  leaves at once costs one lookup, one that takes seconds costs a few. */
-/** After the terminal event, how long the agent has to exit by itself before the driver sends `stop` (a clean
- *  exit follows within moments, and a stop at that instant would turn its exit code into a signal). */
+/** After the terminal event, how long the agent has to exit by itself before the driver sends `stop` for the agent's
+ *  own process (`leaderOnly`: what it started stays running until the user's Stop). A clean exit follows within
+ *  moments, and a stop at that instant would turn its exit code into a signal. */
 export const LINGER_STOP_GRACE_MS = 1_000;
 const HOST_EXIT_POLL_MIN_MS = 40;
 const HOST_EXIT_POLL_MAX_MS = 250;
@@ -362,11 +363,12 @@ interface FinishedHook {
 
 function wire(dataDir: string, hostId: string, client: HostClient | null, run: OneshotRun, stopId: string, finished: FinishedHook): OneshotHostAgent {
   // The turn ended in the stream (the run settled). An agent that has not exited a moment later lingers: ask the
-  // host to end it and itself. A host that cannot be reached keeps the command queued for the reconnect.
+  // host to end that process (and only it: a background command the agent started is the user's to stop, §7.8).
+  // A host that cannot be reached keeps the command queued for the reconnect.
   finished.fire = () => {
     const timer = setTimeout(() => {
       if (!client || run.hasEnd) return;
-      client.send({ id: stopId, type: "stop" }).catch(() => {});
+      client.send({ id: `${stopId}-linger`, type: "stop", leaderOnly: true }).catch(() => {});
     }, finished.graceMs);
     timer.unref?.();
   };
@@ -402,7 +404,6 @@ function wire(dataDir: string, hostId: string, client: HostClient | null, run: O
       void stop();
     },
     // `codex exec` and its kin take no input mid-turn: a follow-up is a fresh run with its own host.
-    writeInput: () => false,
     done,
     stop,
     detach: () => client?.close(),

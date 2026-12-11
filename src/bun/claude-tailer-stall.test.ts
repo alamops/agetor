@@ -166,6 +166,51 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("checkTurnStall: a turn that ends while marked 
   __forTest.uninstallSession(taskId);
 });
 
+test.skipIf(AGETOR_WINDOWS_SKIP)("checkTurnStall: a turn that starts on a session quiet for longer than the threshold is measured from its own start, not from the last append", async () => {
+  process.env.AGETOR_TURN_STALL_MS = "50";
+  const { taskId, state } = freshSession();
+  const rec = recorder();
+  // The session appended something, then sat idle well past the threshold (an idle host between two turns).
+  state.lastJsonlAppendAt = Date.now() - 5_000;
+  state.stallFloorAt = Date.now() - 5_000;
+  void __forTest.pushTurnSlot(state, rec.onChunk);
+
+  // The turn has just started and Claude has not appended its first line yet: nothing may be reported.
+  await __forTest.checkTurnStall(state);
+  expect(rec.out).toHaveLength(0);
+  expect(state.stallFired).toBe(false);
+
+  // The first line arrives: still nothing (no stalled/resumed pair).
+  state.lastJsonlAppendAt = Date.now();
+  await __forTest.checkTurnStall(state);
+  expect(rec.out).toHaveLength(0);
+
+  // A genuinely quiet turn is still reported once it has been quiet for the threshold since its own start.
+  state.lastJsonlAppendAt = Date.now() - 60;
+  state.stallFloorAt = Date.now() - 60;
+  await __forTest.checkTurnStall(state);
+  expect(rec.out).toHaveLength(1);
+  expect(rec.out[0]!.data.startsWith(TURN_STALLED_STATUS_PREFIX)).toBe(true);
+
+  __forTest.uninstallSession(taskId);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("checkTurnStall: a turn queued behind one already in flight does not restart the quiet clock", async () => {
+  process.env.AGETOR_TURN_STALL_MS = "50";
+  const { taskId, state } = freshSession();
+  const rec = recorder();
+  void __forTest.pushTurnSlot(state, rec.onChunk);
+  state.lastJsonlAppendAt = Date.now() - 5_000;
+  state.stallFloorAt = Date.now() - 5_000;
+  // A second turn queued behind the one in flight is not a start: the turn already open keeps its clock.
+  void __forTest.pushTurnSlot(state, rec.onChunk);
+  await __forTest.checkTurnStall(state);
+  expect(rec.out).toHaveLength(1);
+  expect(rec.out[0]!.data.startsWith(TURN_STALLED_STATUS_PREFIX)).toBe(true);
+
+  __forTest.uninstallSession(taskId);
+});
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("default threshold is 10 minutes (long tool calls write no JSONL — anything shorter false-positives)", () => {
   expect(TURN_STALL_DEFAULT_MS).toBe(600_000);
 });

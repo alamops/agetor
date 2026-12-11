@@ -174,28 +174,37 @@ export interface NotifierOptions {
  */
 export function notifierArgv(bin: string, args: readonly string[]): string[] {
   if (IS_WINDOWS) {
-    const powershell = path.join(
-      process.env.SystemRoot ?? "C:\\Windows",
-      "System32", "WindowsPowerShell", "v1.0", "powershell.exe",
-    );
-    if (bin === WINDOWS_INLINE_NOTIFIER) {
-      // PowerShell single-quoted strings only need `'` doubled; every arg is
-      // data, never expression text.
-      const argsLiteral = args.map((a) => `'${a.replace(/'/g, "''")}'`).join(",");
-      const scriptB64 = Buffer.from(notifierScript, "utf8").toString("base64");
-      const command =
-        `$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${scriptB64}'));`
-        + `$a=@(${argsLiteral});& ([ScriptBlock]::Create($s)) @a`;
-      return [
-        powershell, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
-        "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64"),
-      ];
-    }
+    if (bin === WINDOWS_INLINE_NOTIFIER) return windowsInlineNotifierArgv(args);
     if (/\.ps1$/i.test(bin)) {
-      return [powershell, "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", bin, ...args];
+      return [windowsPowershellExe(), "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", bin, ...args];
     }
   }
   return [bin, ...args];
+}
+
+function windowsPowershellExe(): string {
+  return path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+}
+
+/**
+ * The argv that runs the inline Windows helper under `powershell.exe -EncodedCommand`. Every arg is data, never
+ * expression text, and some are written by an agent (the title and the body). So none is put into the command as a
+ * string literal at all: PowerShell treats U+2018, U+2019, U+201A and U+201B as quote characters too, and doubling only
+ * `'` let a typographic quote close the literal and run what followed. Each arg goes as base64 (letters, digits, `+/=`:
+ * nothing that can end a literal, open a subexpression or break a line) and is decoded inside the script. Exported for
+ * its test, which runs on every platform.
+ */
+export function windowsInlineNotifierArgv(args: readonly string[]): string[] {
+  const argsB64 = args.map((a) => `'${Buffer.from(a, "utf8").toString("base64")}'`).join(",");
+  const scriptB64 = Buffer.from(notifierScript, "utf8").toString("base64");
+  const command =
+    `$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${scriptB64}'));`
+    + `$a=@(@(${argsB64}) | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) });`
+    + `& ([ScriptBlock]::Create($s)) @a`;
+  return [
+    windowsPowershellExe(), "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass",
+    "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64"),
+  ];
 }
 
 export function buildNotifierArgs(o: NotifierOptions): string[] {

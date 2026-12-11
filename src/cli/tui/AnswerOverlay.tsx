@@ -1,9 +1,8 @@
 import { useEffect, useState } from "react";
 import { Box, Text, useInput } from "ink";
-import { ApiError, type AgetorClient, type AnswerAskQuestionsResult } from "../api-client.ts";
+import { ApiError, type AgetorClient } from "../api-client.ts";
 import type { AnyRequest, AskQuestionsRequest, FxPermissionRequest } from "../../bun/interactions.ts";
 import {
-  askAnswerFailureText,
   askQuestionTakesText,
   buildAskAnswer,
   buildOpencodeAnswerByIndex,
@@ -157,7 +156,7 @@ export function AnswerOverlay({
       setSubmitting(true);
       client
         .answerAskQuestions(req.id, next)
-        .then((r) => onDone(r.ok ? "✓ answered" : failedText(r, "answer failed")))
+        .then((r) => onDone(r.ok ? "✓ answered" : "answer failed"))
         .catch((e) => {
           // A 400 leaves the card pending. Closing the overlay here stranded
           // the question with no way to pick an option except reopening.
@@ -178,7 +177,7 @@ export function AnswerOverlay({
     setSubmitting(true);
     client
       .answerAskQuestions(r.id, { skip: true, ...(message ? { message } : {}) })
-      .then((res) => onDone(res.ok ? "✓ skipped" : failedText(res, "answer failed")))
+      .then((res) => onDone(res.ok ? "✓ skipped" : "answer failed"))
       .catch((e) => {
         // A 400 leaves the card pending. Closing here stranded Skip
         // the same way a refused submit used to.
@@ -466,13 +465,6 @@ export function AnswerOverlay({
       {hint ? <Text color="yellow">{hint}</Text> : null}
     </Box>
   );
-}
-
-/** The closing line for an answer the core did not deliver: its own reason,
- *  escaped, or `fallback` when it gave none. */
-function failedText(r: AnswerAskQuestionsResult, fallback: string): string {
-  const text = askAnswerFailureText(r, "");
-  return text === "" ? fallback : `! ${text}`;
 }
 
 function optionPickValue(req: AnyRequest, option: { id?: string; label: string }): string {

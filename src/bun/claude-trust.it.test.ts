@@ -215,6 +215,23 @@ describe("section 7.3, row by row", () => {
     expect((await ct.ensureClaudeTrust({ taskId: h2.taskId, runId: h2.runId, repositories: [], workdir: wt })).kind).toBe("granted");
   });
 
+  test("row 1: only a migration row may vouch by the stored form; a folder that now resolves to another repository asks, and its real path is not added", async () => {
+    const repoA = makeRepo();
+    const repoB = makeRepo();
+    // A path a card answer or a run stored (a real path then), which now is a link to ANOTHER repository.
+    const link = path.join(tmp("relinked"), "alias");
+    symlinkSync(repoB.dir, link);
+    trust.add([link], "card");
+    expect(trust.has(repoB.key)).toBe(false);
+    const h = mkRun({ workdir: link });
+    const r = await ct.ensureClaudeTrust({ taskId: h.taskId, runId: h.runId, repositories: [], workdir: link });
+    expect(r.kind).toBe("needs-card");
+    if (r.kind === "needs-card") expect(r.paths).toEqual([repoB.key]);
+    expect(trust.has(repoB.key)).toBe(false);
+    expect(trust.has(repoA.key)).toBe(false);
+    await ct.withdrawClaudeTrust(h.runId);
+  });
+
   test("row 1 with the real path stored: no card, nothing to add", async () => {
     const repo = makeRepo();
     trust.add([repo.key], "migration");
@@ -500,7 +517,7 @@ describe("section 7.3, row by row", () => {
 
   test("row 12: other agents are never asked (the decision), and only the Claude launch asks", async () => {
     for (const kind of ["codex", "cursor", "gemini", "fx", "antigravity", "copilot", "opencode"]) {
-      expect(ct.decideTrust({ agentKind: kind, targets: [{ given: "/x", real: "/x" }], isTrusted: () => false })).toEqual({ kind: "not-needed" });
+      expect(ct.decideTrust({ agentKind: kind, targets: [{ given: "/x", real: "/x" }], isTrusted: () => false, isStoredForm: () => false })).toEqual({ kind: "not-needed" });
     }
   });
 
@@ -656,10 +673,10 @@ describe.skipIf(process.platform === "win32")("section 7.3 row 9: Stop, delete, 
   });
 
   const launches = () => readStubLog(stubLog).filter((e) => e.dir === "argv" && e.argv.includes("--input-format")).length;
-  async function until(check: () => boolean, ms: number, what: string): Promise<void> {
+  async function until(check: () => boolean | Promise<boolean>, ms: number, what: string): Promise<void> {
     const end = Date.now() + ms;
     for (;;) {
-      if (check()) return;
+      if (await check()) return;
       if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
       await Bun.sleep(20);
     }
@@ -724,6 +741,99 @@ describe.skipIf(process.platform === "win32")("section 7.3 row 9: Stop, delete, 
       },
     },
   ];
+
+  test("a Stop that lands while the trust lookup is still running leaves no card, no waiter and no stored trust, and nothing launches", async () => {
+    const folder = tmp("row9-lookup");
+    const before = launches();
+    const taskId = await newTask(folder, "row9 stop during lookup");
+    // The lookup is held where it reads the stored answers: the run exists, no waiter and no card do yet.
+    const rpc = getDbRpc() as unknown as { op: (name: string, args: readonly unknown[]) => Promise<unknown> };
+    const original = rpc.op;
+    let reached!: () => void;
+    const lookupReached = new Promise<void>((resolve) => { reached = resolve; });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    rpc.op = async function (this: unknown, name: string, args: readonly unknown[]) {
+      if (name === "trust.missing") {
+        reached();
+        await gate;
+      }
+      return original.call(rpc, name, args);
+    };
+    let runId: string;
+    try {
+      const res = await orch.startTask(taskId);
+      if ("error" in res) throw new Error(res.error);
+      runId = res.runId;
+      await lookupReached;
+      expect(await orch.cancelRun(runId)).toBe(true); // finds no waiter: recorded as a Stop for the run
+      release();
+      await until(() => runs.get(runId)?.status !== "running", 20_000, "the run to be cancelled");
+    } finally {
+      release();
+      rpc.op = original;
+    }
+    expect(runs.get(runId!)?.status).toBe("cancelled");
+    expect(tasks.get(taskId)?.column).toBe("ready");
+    expect(interactions.findTmuxPromptById(trustCardId(runId!))).toBeNull();
+    expect(ct.listWaitingClaudeTrust()).toEqual([]);
+    expect(awaiting(runId!)).toBe(false);
+    expect(await asyncDb.trust.missing([real(folder)])).toEqual([real(folder)]); // nothing was trusted
+    expect(launches()).toBe(before);
+    // The start claim is not held: the task can be started again (and asks, this time, for the card the user can answer).
+    const again = await orch.startTask(taskId);
+    expect("runId" in again).toBe(true);
+    if ("runId" in again) await until(() => interactions.findTmuxPromptById(trustCardId(again.runId)) !== null, 20_000, "the trust card of the second start");
+    await orch.deleteTask(taskId);
+  });
+
+  test("the next start of a Claude task removes the first-prompt message an earlier start left queued for a prompt that was edited since, and sends the one that is still its prompt, once", async () => {
+    const folder = tmp("stale-launch");
+    const taskId = await newTask(folder, "the prompt now");
+    const { enqueueMessage, listAllForTask } = await import("./queued-inputs.ts");
+    const stale = await enqueueMessage({ taskId, harnessId: "claude-code", source: "launch", raw: "the prompt before the edit", expanded: "the prompt before the edit" });
+    const current = await enqueueMessage({ taskId, harnessId: "claude-code", source: "launch", raw: "the prompt now", expanded: "the prompt now" });
+    const res = await orch.startTask(taskId);
+    if ("error" in res) throw new Error(res.error);
+    await until(() => interactions.findTmuxPromptById(trustCardId(res.runId)) !== null, 20_000, "the trust card");
+    const launchRows = (await listAllForTask(taskId)).filter((m) => m.source === "launch");
+    expect(launchRows.map((m) => [m.id, m.state])).toEqual([[current!.id, "sending"]]);
+    expect(launchRows.some((m) => m.id === stale!.id)).toBe(false);
+    expect(tasks.get(taskId)?.backlog).toEqual([]);
+    await orch.cancelRun(res.runId);
+    await orch.deleteTask(taskId);
+  });
+
+  for (const how of ["delete", "archive"] as const) {
+    test(`${how} of a task whose harness row is gone still withdraws its trust card and ends its agent host`, async () => {
+      const vanish = (taskId: string): void => {
+        tasks.update(taskId, { agent: "claude-vanished-account" }); // no harness row resolves this id
+      };
+      const end = async (taskId: string): Promise<void> => {
+        if (how === "delete") await orch.deleteTask(taskId);
+        else {
+          const res = await orch.archiveTask(taskId, { force: true, stopRun: true, awaitTeardown: true });
+          if ("error" in res) throw new Error(res.error);
+        }
+      };
+      // 1. A run waiting at its card: the card is taken down.
+      const card = await waiting(tmp(`gone-card-${how}`), `harness gone ${how} card`);
+      vanish(card.taskId);
+      await end(card.taskId);
+      await until(() => interactions.findTmuxPromptById(trustCardId(card.runId)) === null, 20_000, "the card to be withdrawn");
+      expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).not.toContain(card.runId);
+      const cardRun = runs.get(card.runId);
+      if (cardRun) expect(awaiting(card.runId)).toBe(false);
+      // 2. An idle agent host (the run's turn is over): it is ended, not left running.
+      const live = await waiting(tmp(`gone-host-${how}`), `harness gone ${how} host`);
+      expect(await orch.answerTrustCard(trustCardId(live.runId), { key: "1" })).toEqual({ ok: true });
+      await until(() => tasks.get(live.taskId)?.column === "review", 30_000, "the turn to end");
+      await until(async () => (await registry.findHostsOfTask(HOST_DATA, live.taskId)).owned.length > 0, 10_000, "the task's agent host");
+      vanish(live.taskId);
+      await end(live.taskId);
+      expect((await registry.findHostsOfTask(HOST_DATA, live.taskId)).owned).toEqual([]);
+    });
+  }
 
   for (const m of mechanisms) {
     test(`${m.name} while the card is open: the card is withdrawn, awaiting_trust is cleared, nothing launches, and a later Trust elsewhere does not start that run`, async () => {

@@ -3,7 +3,7 @@
  * from a working directory and the path of the session's JSONL file.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { effectiveClaudeConfigDir } from "./harness-discovery.ts";
 
@@ -31,6 +31,23 @@ export function encodeProjectPath(cwd: string): string {
   return cwd.replace(/[^a-zA-Z0-9]/g, "-");
 }
 
+/**
+ * The project directory name Claude uses for a working directory that may be a symlink (macOS `/tmp` is
+ * `/private/tmp`, a project folder linked into another place). Claude runs with the resolved directory as its cwd, so
+ * its transcript lands under the resolved path's name; a name taken from the link would look where nothing is written
+ * and every reply of the run would go unsaved. A path that cannot be resolved (it is gone, or never existed) keeps its
+ * own name.
+ */
+export function claudeProjectDirName(cwd: string): string {
+  let resolved = cwd;
+  try {
+    resolved = realpathSync.native(cwd);
+  } catch {
+    // keep the name of the path as given
+  }
+  return encodeProjectPath(resolved);
+}
+
 /** Absolute filesystem path to the JSONL claude writes for this session.
  *  `configDir` is the per-harness CLAUDE_CONFIG_DIR — claude treats that
  *  path itself as the `.claude/` equivalent, so new writes land at
@@ -44,7 +61,7 @@ export function encodeProjectPath(cwd: string): string {
  *  reattach can still read pre-upgrade JSONLs. New writes always use the
  *  new layout. */
 export function jsonlPathFor(cwd: string, sessionId: string, configDir: string | null): string {
-  const encoded = encodeProjectPath(cwd);
+  const encoded = claudeProjectDirName(cwd);
   const fileName = `${sessionId}.jsonl`;
   // A null config dir is the built-in harness: same rule as
   // `effectiveClaudeConfigDir(null)` — `CLAUDE_CONFIG_DIR`, else `~/.claude`.

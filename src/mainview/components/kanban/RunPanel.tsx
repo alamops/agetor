@@ -3517,32 +3517,6 @@ function RunPanelBody({
             logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
           });
         }
-      } else if (res.withheld && res.savedToBacklog) {
-        // Claude is showing a modal — the paste was withheld and the server
-        // already re-stashed this exact message into the task's backlog tray
-        // rather than lose it (orchestrator's `sendInput` refusal path).
-        // Clear the composer + persisted draft exactly like the delivered
-        // branch above: the text now lives in the tray, so leaving it here
-        // too would duplicate it on next send. Refresh the tray right away
-        // instead of waiting for the next 2s task poll, and toast the
-        // outcome — there's no run/turn here to carry a status line the way
-        // a mid-turn withhold would.
-        if (currentTaskIdRef.current === sentTaskId) {
-          setInput("");
-          setSendRefs([]);
-          cancelDraftSaveTimer();
-          draftGenRef.current++;
-          lastSavedDraftRef.current = null;
-          draftPristineRef.current = false;
-        }
-        void api.clearTaskDraft(sentTaskId).catch(() => {});
-        void api.getTask(sentTaskId).then((fresh) => {
-          if (currentTaskIdRef.current !== sentTaskId) return;
-          setBacklogItems(fresh.backlog);
-        }).catch(() => {});
-        // Not per-task display state — surface regardless of which task the
-        // panel is showing now, same as any other toast.
-        toast(res.reason);
       } else if (currentTaskIdRef.current === sentTaskId) {
         setSendHint(res.reason);
       }
@@ -3647,20 +3621,6 @@ function RunPanelBody({
             logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
           });
         }
-      } else if (res.withheld && res.savedToBacklog) {
-        // `item` was never deleted above (delivery failed), so it's still
-        // sitting in `backlogItems` — do NOT delete it here. The server's
-        // re-stash (`restashPasteWithheldText`, orchestrator.ts) now dedupes
-        // against the WHOLE backlog rather than just its most-recent item
-        // (finding #3, §10 re-review), so it recognizes `item`'s own text is
-        // already present and does NOT write a duplicate entry — no local
-        // filtering needed here any more. Just refetch and adopt whatever the
-        // server has.
-        void api.getTask(sentTaskId).then((fresh) => {
-          if (currentTaskIdRef.current !== sentTaskId) return;
-          setBacklogItems(fresh.backlog);
-        }).catch(() => {});
-        toast(res.reason);
       } else if (currentTaskIdRef.current === sentTaskId) {
         setSendHint(res.reason);
       }
@@ -3777,17 +3737,6 @@ function RunPanelBody({
             logRef.current?.scrollTo({ top: logRef.current.scrollHeight });
           });
         }
-      } else if (res.withheld && res.savedToBacklog) {
-        // Claude is showing a modal — the canned commit/push message was
-        // withheld and stashed into the backlog tray instead of being lost.
-        // Refresh the tray right away and toast the outcome; there's no
-        // run/turn here to carry a status line the way a mid-turn withhold
-        // would.
-        void api.getTask(sentTaskId).then((fresh) => {
-          if (currentTaskIdRef.current !== sentTaskId) return;
-          setBacklogItems(fresh.backlog);
-        }).catch(() => {});
-        toast(res.reason);
       } else if (currentTaskIdRef.current === sentTaskId) {
         setSendHint(res.reason);
       }
@@ -4083,17 +4032,6 @@ function RunPanelBody({
           setResolveConflictsSentKey(sentKey);
           resolveConflictsSentTimerRef.current = setTimeout(() => setResolveConflictsSentKey(null), 5_000);
         }
-      } else if (res.withheld && res.savedToBacklog) {
-        // Claude is showing a modal — the merge/resolve-conflicts prompt was
-        // withheld and stashed into the backlog tray instead of being lost.
-        // Refresh the tray right away; toast (not toast.error — nothing
-        // failed, the message just landed somewhere other than the agent)
-        // since the button can be hidden by the time this resolves.
-        void api.getTask(sentTaskId).then((fresh) => {
-          if (currentTaskIdRef.current !== sentTaskId) return;
-          setBacklogItems(fresh.backlog);
-        }).catch(() => {});
-        toast(res.reason);
       } else {
         if (currentTaskIdRef.current === sentTaskId) setSendHint(res.reason);
         // The button can be hidden by the time this resolves — archived,
@@ -4972,24 +4910,6 @@ function RunPanelBody({
                   plans={kind === "cursor" || kind === "copilot" || kind === "claude-code" ? plans : NO_PLANS}
                   onOpenPlan={onOpenPlan}
                   agentKind={kind}
-                  onAskAnswerWithheld={(reason) => {
-                    // Same informational framing as `send()`'s withheld branch
-                    // above: claude was showing some OTHER blocking modal when
-                    // the ask-card answer tried to land as a follow-up turn, or
-                    // its notes field couldn't be confirmed, so the server
-                    // re-stashed the answer into the backlog tray instead of
-                    // losing it. Refresh the tray right away and toast (not
-                    // toast.error — nothing failed).
-                    toast(reason);
-                    // Captured before the async gap — see `currentTaskIdRef`'s
-                    // doc comment: this panel may have switched to a different
-                    // task by the time `getTask` resolves.
-                    const sentTaskId = task.id;
-                    void api.getTask(sentTaskId).then((fresh) => {
-                      if (currentTaskIdRef.current !== sentTaskId) return;
-                      setBacklogItems(fresh.backlog);
-                    }).catch(() => {});
-                  }}
                 />
               </HandoffViewContext.Provider>
             </TranscriptContent>
@@ -6348,7 +6268,6 @@ const RunEventList = memo(function RunEventList({
   plans = [],
   onOpenPlan,
   agentKind,
-  onAskAnswerWithheld,
   pathRoots,
 }: {
   events: RunEvent[];
@@ -6415,14 +6334,6 @@ const RunEventList = memo(function RunEventList({
    *  needs it; cursor/codex/gemini tasks would otherwise pay the same
    *  per-tool_use JSON-parse cost for a value nothing consumes). */
   agentKind?: AgentKind;
-  /** Forwarded to `AskQuestionsCard` — fires when an ask-card answer came back
-   *  `{ ok: false, withheld: true, savedToBacklog: true, reason }`: some OTHER
-   *  blocking modal was up when the answer tried to land as a follow-up turn, or
-   *  the Claude drive couldn't confirm a note in Claude's notes field and saved
-   *  the answer to the Messages tray instead of sending it. The caller toasts the
-   *  outcome and refreshes the backlog tray exactly like the composer's own
-   *  withheld branch. */
-  onAskAnswerWithheld?: (reason: string) => void;
 }) {
   // Index tool_results by their tool_use_id so the tool-use card can show
   // Normalise legacy `[tool: Name] {...}` / `[thinking] ...` / `[result] ...`
@@ -6764,7 +6675,6 @@ const RunEventList = memo(function RunEventList({
               key={`int-${it.id}`}
               req={it}
               onResolved={onResolved}
-              onWithheld={onAskAnswerWithheld}
             />
           );
         case "tmux_prompt":
@@ -9549,16 +9459,9 @@ export function askAnswerReview(
 export function AskQuestionsCard({
   req,
   onResolved,
-  onWithheld,
 }: {
   req: Extract<PendingInteraction, { kind: "ask_questions" }>;
   onResolved: (id: string) => void;
-  /** Fires when the answer came back withheld-and-saved (see `RunEventList`'s
-   *  `onAskAnswerWithheld` doc): either the message fallback was held by some
-   *  other blocking modal, or the Claude drive couldn't confirm a note in
-   *  Claude's own notes field and saved the answer to the Messages tray instead
-   *  of sending it. */
-  onWithheld?: (reason: string) => void;
 }) {
   // One entry per question. selected = picked option values; custom = the text
   // box (a note beside a pick, or a custom answer when nothing is picked).
@@ -9596,37 +9499,17 @@ export function AskQuestionsCard({
     setSubmitting(true);
     try {
       const res = await api.answerAskQuestions(req.id, askCardAnswerBody(req, answers));
-      // The server resolves the card regardless of outcome (see its own
-      // doc), so keeping it up wouldn't let the user retry: on the drive
-      // path no Escape is sent, and a modal that is still open is simply
-      // re-collected by the pane scraper as a fresh card. A withheld-and-saved
-      // outcome is purely informational — surface it exactly like the
-      // composer's own withheld branch (toast + backlog refresh); any other
-      // failed delivery gets its own toast so the vanished card isn't silent.
-      // Two routes produce it: some OTHER blocking modal came up while
-      // delivering the follow-up turn, or the drive couldn't confirm a note in
-      // Claude's notes field and saved the answer to the Messages tray, with
-      // nothing sent.
-      if (res.withheld && res.savedToBacklog) {
-        onWithheld?.(res.reason ?? "Your answer was saved to the Messages tray");
-      } else if (!res.ok) {
-        // The server's own `reason` is the most specific explanation; the
-        // copy below is the fallback when it sent none. `delivery` says what
-        // was attempted: absent means NOTHING was (the card was already
-        // resolved), so that is neutral feedback, not an error — and no
-        // fresh card is coming. The fresh-card copy is reserved for a failed
-        // drive, which can leave the modal open for the scraper to
-        // re-collect.
-        const reason = res.reason?.trim();
+      // The server resolves the card regardless of outcome, so keeping it up
+      // wouldn't let the user retry. A failed delivery gets its own toast so
+      // the vanished card isn't silent.
+      if (!res.ok) {
+        // `delivery` says what was attempted: absent means NOTHING was (the
+        // card was already resolved), so that is neutral feedback, not an
+        // error and no fresh card is coming.
         if (res.delivery === undefined) {
-          toast(reason || "This question was already resolved");
+          toast("This question was already resolved");
         } else {
-          toast.error(
-            reason
-              || (res.delivery === "message"
-                ? `Answer didn't reach ${agentName} — answer it in the terminal or resend from the composer`
-                : `Answer didn't reach ${agentName} — a fresh card will appear; answer it there or in the terminal`),
-          );
+          toast.error(`Answer didn't reach ${agentName} — answer it in the terminal or resend from the composer`);
         }
       }
       onResolved(req.id);

@@ -15,7 +15,7 @@
 //                                                            the run fails" and "orphan, and what the log holds is loaded first"
 //   Row 4  Claude turn running                               claude.test.ts "the end of the turn settles the run, then claude (idle, nothing
 //                                                            running) is ended, verified"; index.test.ts "a Claude turn running: a handle (done,
-//                                                            kill, writeInput), the note, and the gate for a new message"
+//                                                            kill), the note, and the gate for a new message"
 //   Row 5  Claude waiting on a question                      claude.test.ts "an unanswered question in the transcript: the question is loaded,
 //                                                            claude is ended, the run settles"
 //   Row 6  Claude waiting on a permission                    claude.test.ts "a tool call with no result stays followed, for as long as it likes;

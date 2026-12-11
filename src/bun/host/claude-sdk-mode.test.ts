@@ -461,6 +461,21 @@ describe("questions have no timeout (F7)", () => {
     await s.h.stop();
   });
 
+  test("Claude's abort arriving after the log is closed (shutdown) throws nothing and still settles the request", async () => {
+    const s = setup();
+    s.q.feed(init());
+    await tick();
+    // Claude's abort listener is called by the SDK with no handler around it: a throw there is an uncaught exception.
+    let onAbort: (() => void) | null = null;
+    const signal = { aborted: false, addEventListener: (_type: string, cb: () => void) => void (onAbort = cb) } as unknown as AbortSignal;
+    const p = s.q.options.canUseTool!("Bash", { command: "x" }, askOpts(signal));
+    await waitUntil(() => s.records().some((r) => r.k === "ask"));
+    s.log.close(); // the host is finishing: appends now throw "log is closed"
+    expect(onAbort).not.toBeNull();
+    expect(() => onAbort!()).not.toThrow();
+    expect(await p).toMatchObject({ behavior: "deny" });
+  });
+
   test("two requests with the same id from Claude get distinct req values", async () => {
     const s = setup();
     s.q.feed(init());

@@ -844,25 +844,7 @@ test("antigravity question: a single pick takes a note; cancelling it posts noth
   expect(calls).toEqual([]);
 });
 
-test("a failed answer prints the server's reason escaped, not a bare 'failed to answer'", async () => {
-  outputs.length = 0;
-  askClient(plainAskReq(), async () => ({
-    ok: false,
-    withheld: true,
-    savedToBacklog: true,
-    delivery: "drive",
-    reason: "notes field \u001b[31mcouldn't be confirmed, so nothing was sent",
-  }));
-  selectImpl = pickLabel("Red");
-  textImpl = noteText("darker");
-  await cmdAnswer(["t1"], flags);
-  const printed = outputs.join("\n");
-  expect(printed).toContain("couldn't be confirmed, so nothing was sent");
-  expect(printed).not.toContain("\u001b");
-  expect(printed).not.toContain("failed to answer");
-});
-
-test("a failed answer with no reason still says it failed", async () => {
+test("a failed answer says it failed", async () => {
   outputs.length = 0;
   askClient(plainAskReq(), async () => ({ ok: false }));
   selectImpl = pickLabel("Red");

@@ -20,12 +20,11 @@ import type { AcpHostTransport } from "./acp-host-transport.ts";
 import { forEachLogFromAsync } from "./host/client.ts";
 import { endHostLeftovers, listHosts, readHostState } from "./host/registry.ts";
 import { forgetHostedRun, scheduleSettledHostCleanup, trackHostedRun, type SupervisedOneshot } from "./oneshot-turn.ts";
-import { markDelivered } from "./queued-inputs.ts";
+import { markDelivered, requeue } from "./queued-inputs.ts";
 
 /** What each ACP driver's agent offers (its `steer` differs: fx's is synchronous, Antigravity's answers once `agy` took the text). */
 export interface AcpDriverAgent {
   kill(): void;
-  writeInput(line: string): boolean;
   readonly done: Promise<number>;
   /** Let go of the host without ending it (the driver drops what is half done and settles nothing). */
   dispose(): void;
@@ -54,7 +53,6 @@ export function acpHandleOf(a: SupervisedAcp): AcpHandle {
     stop: (ms) => a.stop(ms),
     agent: {
       kill: () => a.kill(),
-      writeInput: () => false,
       done: a.done,
       dispose: () => a.detach(),
       settledInReplay: () => a.settledInReplay(),
@@ -109,18 +107,21 @@ export interface AcpSuperviseOptions {
 export interface AcpLogFacts {
   ended: boolean;
   sent: Set<string>;
+  /** Messages whose command failed on the host after it was acked: never given to the agent (an `err` record that names them). */
+  failed: Set<string>;
   /** The newest record read. */
   lastSeq: number;
 }
 
 /** Read a host's log after `from` (all of it with 0). A log that cannot be read yields what was read. */
 export async function readAcpLogFacts(dataDir: string, hostId: string, from = 0, into?: AcpLogFacts): Promise<AcpLogFacts> {
-  const facts: AcpLogFacts = into ?? { ended: false, sent: new Set(), lastSeq: from };
+  const facts: AcpLogFacts = into ?? { ended: false, sent: new Set(), failed: new Set(), lastSeq: from };
   try {
     await forEachLogFromAsync(dataDir, hostId, from, (rec) => {
       if (rec.seq > facts.lastSeq) facts.lastSeq = rec.seq;
       if (rec.k === "exit" || rec.k === "fail") facts.ended = true;
       else if (rec.k === "sent" && rec.msg !== undefined) facts.sent.add(rec.msg);
+      else if (rec.k === "err" && rec.msg !== undefined) facts.failed.add(rec.msg);
     });
   } catch {
     /* no log: nothing was written */
@@ -147,16 +148,22 @@ function watchDelivery(o: {
     wake = null;
     w?.();
   };
-  const reading = { hostId: "", facts: { ended: false, sent: new Set<string>(), lastSeq: 0 } as AcpLogFacts };
+  const reading = { hostId: "", facts: { ended: false, sent: new Set<string>(), failed: new Set<string>(), lastSeq: 0 } as AcpLogFacts };
   const pass = async (): Promise<void> => {
     const hostId = o.host();
     if (hostId === "") return;
     if (reading.hostId !== hostId) {
       reading.hostId = hostId;
-      reading.facts = { ended: false, sent: new Set(), lastSeq: 0 };
+      reading.facts = { ended: false, sent: new Set(), failed: new Set(), lastSeq: 0 };
     }
     await readAcpLogFacts(o.dataDir, hostId, reading.facts.lastSeq, reading.facts);
     for (const msg of [...o.waiting]) {
+      if (reading.facts.failed.has(msg) && !reading.facts.sent.has(msg)) {
+        // The host could not write it to the agent (the command was acked, then failed): it was never sent, so it waits in the queue again.
+        o.waiting.delete(msg);
+        await requeue(msg, { front: true }).catch((err: unknown) => console.warn(`[agetor] putting message ${msg} back in the queue failed:`, err));
+        continue;
+      }
       if (!reading.facts.sent.has(msg)) continue;
       o.waiting.delete(msg);
       await markDelivered(msg, o.runId).catch((err: unknown) => console.warn(`[agetor] marking message ${msg} delivered failed:`, err));
@@ -321,7 +328,6 @@ export function superviseAcp(o: AcpSuperviseOptions): SupervisedAcp {
       killed = true;
       current.agent.kill();
     },
-    writeInput: () => false,
     done,
     stop: async (timeoutMs) => {
       if (settled) return true;
@@ -384,7 +390,6 @@ export function refusedAcpAgent(kind: AgentKind): SupervisedAcp {
     kind,
     hostId: "",
     kill: () => undefined,
-    writeInput: () => false,
     done: Promise.resolve(1),
     stop: () => Promise.resolve(true),
     detach: () => undefined,

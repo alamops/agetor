@@ -2550,7 +2550,6 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
 
   return {
     kill,
-    writeInput: () => false,
     done,
     steer,
     sessionId: () => sessionId,

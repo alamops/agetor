@@ -51,9 +51,9 @@ if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
 });
 
 /** A real host (server mode, a fake agent that waits) in `dataDir`. */
-async function startRealHost(dataDir: string, agentMode: "sleep" | "stubborn" = "sleep"): Promise<{ id: string; hostPid: number; agentPid: number }> {
+async function startRealHost(dataDir: string, agentMode: "sleep" | "stubborn" = "sleep", driver?: Record<string, unknown>): Promise<{ id: string; hostPid: number; agentPid: number }> {
   const id = newId();
-  writeLaunchFile(dataDir, makeLaunch(id, { mode: "server", argv: fakeAgentArgv(agentMode), taskId: `task-${id}`, runId: null }));
+  writeLaunchFile(dataDir, makeLaunch(id, { mode: "server", argv: fakeAgentArgv(agentMode), taskId: `task-${id}`, runId: null, ...(driver ? { driver: driver as never } : {}) }));
   const host = startHostProcess(dataDir, id, FAST_ENV);
   pids.push(host.pid);
   await waitUntil(() => existsSync(hostPaths(dataDir, id).state) && readState(dataDir, id).agent, 20_000, "the host's state with its agent");
@@ -75,6 +75,22 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("every host of this data folder is stopped, one
   expect(Date.now() - started).toBeLessThan(6_000);
   expect(res.hostsAsked + res.hostsForced).toBeGreaterThanOrEqual(2);
   await gone(a.hostPid, a.agentPid, b.hostPid, b.agentPid);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("an OpenCode server's host is not stopped by the host sweep: only opencode-server.ts stops an `opencode serve` (a server this core does not hold stays)", async () => {
+  const { stopAllOnQuit } = await import("./orchestrator.ts");
+  const plain = await startRealHost(DATA);
+  // A server host of ANOTHER instance of this data folder (its `dir` tag is not ours): not this core's to end.
+  const oc = await startRealHost(DATA, "sleep", { v: 1, kind: "opencode-server", harnessId: "foreign-oc", dir: "ffffffff" });
+  const res = await stopAllOnQuit({ waitMs: 1_500 });
+  expect(res.hostsAsked + res.hostsForced).toBeGreaterThanOrEqual(1);
+  await gone(plain.hostPid, plain.agentPid);
+  expect(pidAlive(oc.hostPid)).toBe(true);
+  expect(pidAlive(oc.agentPid)).toBe(true);
+  expect(existsSync(hostPaths(DATA, oc.id).state)).toBe(true);
+  process.kill(oc.hostPid, "SIGKILL"); // ours: recorded from our own spawn
+  process.kill(oc.agentPid, "SIGKILL");
+  await gone(oc.hostPid, oc.agentPid);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("a host that does not answer is ended by force after the wait, never later than it, and its agent with it", async () => {
@@ -168,6 +184,30 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("a run still `running` after its stop (no live 
   expect(runs.get("orphan-running-run")?.status).toBe("cancelled");
   expect(tasks.get(taskId)?.column).toBe("ready");
   expect((await listAllForTask(taskId)).filter((m) => m.state === "queued")).toEqual([]);
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("a message a fold left `sending` on a run Stop all and quit cancels goes to the tray with the waiting ones, not left spinning (P19, P20)", async () => {
+  const { stopAllOnQuit } = await import("./orchestrator.ts");
+  const { runs, tasks } = await import("./db.ts");
+  const { listAllForTask, enqueueMessage, claimForRun } = await import("./queued-inputs.ts");
+  const taskId = await newTask("folded message probe");
+  const runId = "orphan-running-run-folded";
+  runs.insert({
+    id: runId, taskId, agent: "codex", status: "running", startedAt: Date.now(), endedAt: null, exitCode: null,
+    tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
+    antigravitySessionId: null, opencodeSessionId: null, copilotSessionId: null,
+  });
+  tasks.update(taskId, { column: "running", runId });
+  await enqueueMessage({ taskId, harnessId: "codex", raw: "folded into the turn", expanded: "folded into the turn", source: "steer" });
+  const folded = await claimForRun(taskId, runId); // `sending`, echoed by the run: what a Claude fold leaves
+  expect(folded?.state).toBe("sending");
+  await enqueueMessage({ taskId, harnessId: "codex", raw: "waits behind it", expanded: "waits behind it", source: "turn" });
+  const res = await stopAllOnQuit({ waitMs: 500 });
+  expect(res.runsMarkedCancelled).toBeGreaterThanOrEqual(1);
+  expect(await listAllForTask(taskId)).toEqual([]);
+  const tray = tasks.get(taskId)?.backlog.map((b) => b.text) ?? [];
+  expect(tray).toContain("folded into the turn");
+  expect(tray).toContain("waits behind it");
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("with nothing running and no host it is a quiet no-op", async () => {

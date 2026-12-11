@@ -64,7 +64,7 @@ export interface SessionManagerDeps {
   routes: (level: RemoteLevel) => Array<{ method: string; route: string; policy: RemotePolicy }>;
   /** Record that a device was seen (the 60-day expiry reads it). */
   touch?: (deviceId: string, ts: number) => Promise<void> | void;
-  /** A session became active: the gateway attaches per-session state (subscriptions, terminal) here. */
+  /** A session became active: the gateway attaches per-session state (subscriptions) here. */
   onOpen?: (channel: PhoneChannel) => void;
   now?: () => number;
   setInterval?: (fn: () => void, ms: number) => unknown;

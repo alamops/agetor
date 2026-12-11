@@ -10,13 +10,11 @@
 // The default is "keep": a missing or unknown choice never stops anything.
 
 import type { QuitTasksChoice } from "../shared/types.ts";
-import { detachOneshotHostsOnQuit, STOP_ALL_WAIT_MS, stopAllOnQuit } from "./orchestrator.ts";
+import { detachOneshotHostsOnQuit, stopAllOnQuit } from "./orchestrator.ts";
+import { QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS } from "./quit-budget.ts";
 import { endLegacyOnQuit } from "./legacy-tmux/index.ts";
 
-/** The whole of "Stop all": its own 2 s plus the forced end and the writes that follow, then the quit goes on. */
-export const QUIT_STOP_ALL_MAX_MS = STOP_ALL_WAIT_MS + 2_500;
-/** Ending the old build's sessions. */
-export const QUIT_LEGACY_MAX_MS = 3_000;
+export { QUIT_LEGACY_MAX_MS, QUIT_STOP_ALL_MAX_MS };
 
 export interface QuitTasksDeps {
   /** `stopAllOnQuit`. */

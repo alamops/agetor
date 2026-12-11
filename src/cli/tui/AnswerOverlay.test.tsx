@@ -1246,26 +1246,7 @@ test("a note on the first of two questions moves on; the answer goes out once, w
   });
 });
 
-test("an answer the core did not deliver closes with its reason, escaped", async () => {
-  const req = claudeQuestion();
-  let done = "";
-  const client = {
-    pendingInteractions: async () => [req],
-    answerAskQuestions: async () => ({
-      ok: false, withheld: true, savedToBacklog: true, delivery: "drive",
-      reason: "notes field \u001b[31mcouldn't be confirmed, so nothing was sent",
-    }),
-  } as unknown as AgetorClient;
-  const { stdin } = render(<AnswerOverlay client={client} taskId="t1" onDone={(m) => { done = m; }} onCancel={() => {}} />);
-  await wait();
-  stdin.write(ENTER);
-  await wait();
-  expect(done).toContain("couldn't be confirmed, so nothing was sent");
-  expect(done.startsWith("! ")).toBe(true);
-  expect(done).not.toContain("\u001b");
-});
-
-test("an answer refused without a reason still closes with 'answer failed'", async () => {
+test("an answer refused by the core still closes with 'answer failed'", async () => {
   const req = claudeQuestion();
   let done = "";
   const client = {

@@ -1,6 +1,3 @@
-diff --git a/node_modules/electrobun/.bun-tag-91394c614159b17a b/.bun-tag-91394c614159b17a
-new file mode 100644
-index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
 diff --git a/dist/api/bun/core/Updater.ts b/dist/api/bun/core/Updater.ts
 index 39daf6d341780af8e30c2c50327162863f5977ec..030eeec235fe7a998d8ba49d46ab7157b7e2a327 100644
 --- a/dist/api/bun/core/Updater.ts

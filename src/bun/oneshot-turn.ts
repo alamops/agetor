@@ -30,7 +30,6 @@ export { launchWhenFree, LaunchCancelledError, LAUNCH_FREE_SLOW_STEP_MS, LAUNCH_
 /** What a driver over a host hands back (`OneshotHostAgent`, `OpencodeRunAgent`, or a supervised one). */
 export interface OneshotHandle {
   kill(): void;
-  writeInput(line: string): boolean;
   readonly done: Promise<number>;
   /** The newest host of the run. */
   readonly hostId?: string;
@@ -157,7 +156,6 @@ export function superviseOneshot(o: SuperviseOptions): SupervisedOneshot {
       killed = true;
       current.kill();
     },
-    writeInput: () => false,
     done,
     stop: (timeoutMs) => {
       killed = true;
@@ -204,7 +202,10 @@ export const SETTLED_CLEANUP_WAIT_MS = 60_000;
  * P18: once a run is settled in the database, its hosts' files (log, state, launch, socket) are deleted when the hosts
  * are gone. Never before the run's row says so: a core that ended in between would find a `running` run with no host
  * and start it again (row 6). A host that is still alive is asked again for a bounded time, then left for the boot's
- * second pass.
+ * second pass. Giving up costs nothing: the log of a settled run is not read again by anything but that pass, which
+ * deletes the files of every host whose run settled or whose task is gone (`reconcileOneshotHostFile`), so the only price
+ * is a few small files until the next start, or the task's delete or archive, which clean the task's hosts themselves.
+ * The wait is not a clock on work: the run settled, and no agent is cut short by it.
  */
 export function scheduleSettledHostCleanup(dataDir: string, runId: string, findHosts: (dataDir: string, runId: string) => Promise<string[]>): void {
   void (async () => {

@@ -247,7 +247,7 @@ test("switchFile drains the old file, starts the new one at its first byte and k
   writeFileSync(a, userLine("ua", "hello", iso(0)) + "\n");
   const { state, rec } = newState(a, { sessionId: SID_A });
   let resolved = false;
-  const slot = { onChunk: rec.onChunk, resolve: () => { resolved = true; }, reject: () => {}, slashCommand: null };
+  const slot = { onChunk: rec.onChunk, resolve: () => { resolved = true; }, reject: () => {} };
   state.turnQueue.push(slot);
   // The old file still has an unread line when the switch is announced.
   appendFileSync(a, assistantLine("aa1", "old tail", iso(10)) + "\n");
@@ -302,7 +302,7 @@ test("switchFile keeps a staged end_turn and the slot: the new file's first line
   writeFileSync(a, endTurnLine("a-end", "done", iso(0)) + "\n");
   const { state, rec } = newState(a, { sessionId: SID_A });
   let code = null as number | null;
-  state.turnQueue.push({ onChunk: rec.onChunk, resolve: (c) => { code = c; }, reject: () => {}, slashCommand: null });
+  state.turnQueue.push({ onChunk: rec.onChunk, resolve: (c) => { code = c; }, reject: () => {} });
   await tailer.flush(state);
   expect(state.pendingEndTurn).not.toBeNull();
   expect(code).toBeNull();
@@ -669,7 +669,7 @@ test("signalSessionDeath names the backend's host and settles the turn", async (
   const { state, rec } = newState(file);
   state.backend = backend;
   const done = new Promise<number>((resolve, reject) => {
-    state.turnQueue.push({ onChunk: rec.onChunk, resolve, reject, slashCommand: null });
+    state.turnQueue.push({ onChunk: rec.onChunk, resolve, reject });
   });
   tailer.signalSessionDeath(state);
   expect(await done).toBe(0);
@@ -687,7 +687,7 @@ test("the death watch settles a turn after four `gone` answers from the backend,
     const { state, rec } = newState(file);
     state.backend = backend;
     const settled = { v: false };
-    state.turnQueue.push({ onChunk: rec.onChunk, resolve: () => { settled.v = true; }, reject: () => {}, slashCommand: null });
+    state.turnQueue.push({ onChunk: rec.onChunk, resolve: () => { settled.v = true; }, reject: () => {} });
     tailer.startDeathWatch(state);
     const deadline = Date.now() + 1_800;
     while (calls.liveness < 4 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
@@ -701,7 +701,7 @@ test("the death watch settles a turn after four `gone` answers from the backend,
     const { state, rec } = newState(file);
     state.backend = backend;
     const done = new Promise<number>((resolve, reject) => {
-      state.turnQueue.push({ onChunk: rec.onChunk, resolve, reject, slashCommand: null });
+      state.turnQueue.push({ onChunk: rec.onChunk, resolve, reject });
     });
     // The log was written long ago, so it vetoes nothing.
     const old = new Date(Date.now() - 60_000);
@@ -721,7 +721,7 @@ test("the stall line carries no tmux wording from the earlier build", async () =
   writeFileSync(file, "");
   const { state, rec } = newState(file);
   state.stallFloorAt = Date.now() - 5_000;
-  state.turnQueue.push({ onChunk: rec.onChunk, resolve: () => {}, reject: () => {}, slashCommand: null });
+  state.turnQueue.push({ onChunk: rec.onChunk, resolve: () => {}, reject: () => {} });
   await tailer.checkTurnStall(state);
   const plain = rec.out.find((c) => c.data.includes("no transcript activity"));
   expect(plain).toBeDefined();
@@ -736,7 +736,7 @@ test("a continuation the tailer adopts is controlled through the backend when th
   const { backend, calls } = fakeBackend();
   const { state } = newState(file);
   state.backend = backend;
-  const adopted: Array<{ kill: () => void; writeInput: (l: string) => boolean; done: Promise<number> }> = [];
+  const adopted: Array<{ kill: () => void; done: Promise<number> }> = [];
   const prev = tailer.setContinuationRunFactory((_taskId, _trigger) => ({
     onChunk: () => {},
     onAdopted: (h) => { adopted.push(h); },
@@ -749,7 +749,6 @@ test("a continuation the tailer adopts is controlled through the backend when th
     tailer.setContinuationRunFactory(prev);
   }
   expect(adopted.length).toBe(1);
-  expect(adopted[0]!.writeInput("hello")).toBe(false);
   const settled = adopted[0]!.done.then(() => "resolved", (e: Error) => e.message);
   adopted[0]!.kill();
   // The adopted run is cancelled through the backend, and its promise settles.

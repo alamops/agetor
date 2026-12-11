@@ -54,7 +54,6 @@ function fakeHandle(hostId: string): FakeHandle & { resolve(code: number): void;
     resolve,
     reject,
     kill() { h.killed += 1; },
-    writeInput: () => false,
     stop() { h.stopped += 1; return Promise.resolve(true); },
     detach() { h.detached += 1; },
   };

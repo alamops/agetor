@@ -420,10 +420,11 @@ export interface TailerState {
    *  quiet clock (see `stallFloorAt`). 0 means "no append observed yet". */
   lastJsonlAppendAt: number;
   /** Floor for the stall watchdog's quiet clock: `Date.now()` at the state's
-   *  construction. The watchdog measures quiet as
+   *  construction, and again each time a turn starts on a session with none in
+   *  flight (`openTurnSlot`). The watchdog measures quiet as
    *  `now - max(lastJsonlAppendAt, stallFloorAt)`, so a session that has not
-   *  appended anything yet measures from its own start, not from epoch 0.
-   *  Nothing moves it afterwards. */
+   *  appended anything yet, or that sat idle between two turns, measures from
+   *  the start of the turn, not from epoch 0 or the previous turn's last line. */
   stallFloorAt: number;
   /** Latch: the stall sentinel for the current quiet period has been emitted.
    *  Cleared (with a resume sentinel if a turn is still in flight) by
@@ -457,26 +458,14 @@ export interface TailerState {
    * Command token (e.g. `"/effort"`) of the MOST RECENT `<command-name>…
    * </command-name>` line `dispatchLine` has seen this session, via
    * `parseLocalCommandLine` — independent of any turn slot, so it tracks a
-   * local command however it got into the transcript (the task's own prompt,
-   * a message sent while a turn ran, or a line another claude process wrote
-   * into the same session).
+   * local command however it got into the transcript (a message sent to the
+   * session, or a line another claude process wrote into the same file).
    *
-   * This is the identity half of the local-command settle gate: a
-   * `<local-command-stdout>` line only stages a pending end_turn for the
-   * HEAD SLOT when `slot.slashCommand === state.lastLocalCommandName` (see
-   * `dispatchLine`'s `isLocalCommandStdoutEvent` call site) — i.e. the
-   * command that just printed its stdout is the SAME command the head
-   * slot's own prompt sent, not merely "some command ran while a
-   * slash-prefixed prompt's turn happened to be in flight." Without this,
-   * a foreign `/effort x` printed while a `/implement …` (or any other
-   * slash-prefixed) prompt's turn is running would settle that turn early
-   * (staged `pendingEndTurn.messageId: null` defeats `isEndTurnContinuation`
-   * on the very next assistant line, resolving the run `succeeded`
-   * mid-work).
-   *
-   * Cleared to `null` the moment a stage actually fires off it (so a LATER
-   * unrelated command can't match a stale name), and in `popEndOfTurn` /
-   * `disposeTailerState` alongside the other slash-command staging fields.
+   * Read only by the local-setting sync seam: a `/model` or `/effort`
+   * command's own `<local-command-stdout>` line fires
+   * `fireLocalSettingChanged` with this name and `lastLocalCommandArgs`. A
+   * local command never settles a turn (no turn slot carries a command name),
+   * so nothing else reads it. Reset in `popEndOfTurn` and `disposeTailerState`.
    * Null when no command-name line has been observed yet.
    */
   lastLocalCommandName: string | null;
@@ -486,7 +475,7 @@ export interface TailerState {
    * (via `parseLocalCommandLine` — empty string when the tag itself is
    * empty, e.g. a bare `/model` with no argument). Kept in lockstep with
    * `lastLocalCommandName`: set together, cleared together (`popEndOfTurn`,
-   * the local-command settle stage, `disposeTailerState`). Forwarded as
+   * `disposeTailerState`). Forwarded as
    * `LocalSettingInfo.args` when `dispatchLine` fires the local-setting-
    * changed seam on that command's own `<local-command-stdout>` line — see
    * `fireLocalSettingChanged`. Null when no command-name line has been
@@ -564,28 +553,6 @@ export interface TurnSlot {
   /** Resolves the SpawnedAgent.done promise on this turn's end_turn. */
   resolve: ((code: number) => void) | null;
   reject: ((err: Error) => void) | null;
-  /**
-   * First whitespace-delimited token of THIS turn's own opening prompt, iff
-   * its first line starts with `/` — null otherwise. Every slot the SDK
-   * driver pushes (`claude-sdk-driver.ts`), the adopted-continuation slot
-   * (`maybeAdoptContinuation`, which fires off claude's own follow-up
-   * content/notifications, not a prompt we sent) and the replay helper slots
-   * leave it `null`; only a test sets it.
-   *
-   * Read by `dispatchLine` to gate the local-command settle: a
-   * `<local-command-stdout>` line only ends the CURRENT head slot's turn
-   * when BOTH that slot's own prompt was a slash command AND it NAMES THE
-   * SAME command as the most recent `<command-name>` line
-   * (`TailerState.lastLocalCommandName`) — see `isLocalCommandStdoutEvent`'s
-   * call site for the full two-part check. The name comparison is the part
-   * that actually matters: this field alone tells you the CURRENT turn's own
-   * prompt was slash-prefixed, but not that IT is the command whose stdout
-   * just printed — a task whose own prompt is `/implement …` still has this
-   * field set to `/implement`, and without the name check a foreign `/effort
-   * x` printed in the same turn could be mistaken for that turn's own settle
-   * signal.
-   */
-  slashCommand: string | null;
 }
 
 export interface MakeTailerStateOpts {
@@ -659,6 +626,16 @@ export function turnInFlight(state: TailerState): boolean {
   return !!(slot && slot.resolve) || !!state.onEndOfTurn;
 }
 
+/** Queue a turn's slot. A slot that opens a turn on a session with none in flight also moves the stall watchdog's
+ *  quiet clock to now (`stallFloorAt`): a session that sat idle for longer than the stall threshold has had no
+ *  transcript activity because no turn was running, so the quiet of a turn counts from its own start, never from
+ *  the last append of the turn before (which would report a stall, then a resume, the moment the first line lands).
+ *  Event-driven: no timer is involved. A slot queued behind a turn already in flight starts nothing. */
+export function openTurnSlot(state: TailerState, slot: TurnSlot): void {
+  if (!turnInFlight(state)) state.stallFloorAt = Date.now();
+  state.turnQueue.push(slot);
+}
+
 /** The control handle of a continuation run the tailer adopts: the driver's
  *  own (`agentFor`; the SDK driver takes the adopted run over), else the
  *  backend's `interrupt`. */
@@ -674,7 +651,6 @@ function agentForState(state: TailerState, done: Promise<number>): SpawnedAgent 
       state.pendingEndTurn = null;
       for (const slot of state.turnQueue.splice(0)) slot.reject?.(err);
     },
-    writeInput: () => false,
     done,
   };
 }
@@ -760,9 +736,9 @@ export function popEndOfTurn(state: TailerState): void {
   // triggered this (the reattach path fires `onEndOfTurn` with no fresh
   // append behind it, so this can't be dropped as redundant).
   bumpActivity(state);
-  // Same reasoning: the local-command identity gate (`lastLocalCommandName`)
-  // is scoped to the turn that just settled — a fresh command name has to be
-  // observed again before another local-command settle can stage.
+  // The last observed local command belongs to the turn that just settled: a
+  // fresh `<command-name>` line has to be seen before the next stdout line can
+  // fire the local-setting seam.
   state.lastLocalCommandName = null;
   state.lastLocalCommandArgs = null;
   // A turn resolving through the normal end-turn machinery means any
@@ -959,15 +935,12 @@ function maybeAdoptContinuation(
   // unchanged.
   if (!hooks) return;
 
-  // slashCommand: null — this slot was never pushed for a prompt WE sent
-  // (it's adopted off claude's own follow-up content or a task-notification
-  // it noticed on its own), so it can never gate the local-command settle.
-  const adopted: TurnSlot = { onChunk: hooks.onChunk, resolve: null, reject: null, slashCommand: null };
+  const adopted: TurnSlot = { onChunk: hooks.onChunk, resolve: null, reject: null };
   const done = new Promise<number>((resolve, reject) => {
     adopted.resolve = resolve;
     adopted.reject = reject;
   });
-  state.turnQueue.push(adopted);
+  openTurnSlot(state, adopted);
   // Register the run with the orchestrator BEFORE the triggering line
   // dispatches below — the caller must be able to observe "running" before
   // the first chunk arrives, not after.
@@ -1121,12 +1094,8 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
 
   // Mirror the most recent `<command-name>…</command-name>` line's own
   // command token AND raw args into `state.lastLocalCommandName` /
-  // `lastLocalCommandArgs` — the identity half of the local-command settle
-  // gate below, plus the payload the local-setting sync seam (just below)
-  // forwards to the orchestrator. Unconditional (not gated on the head slot
-  // at all): a foreign local command printed while another command's turn is
-  // in flight must still update this, since it's exactly the case the gate
-  // exists to catch. A stdout line itself never matches
+  // `lastLocalCommandArgs` — the payload the local-setting sync seam (just
+  // below) forwards to the orchestrator. A stdout line itself never matches
   // `parseLocalCommandLine`'s shape, so this is a no-op on the very line the
   // seam below reads these fields for — they retain whatever the command's
   // own preceding `<command-name>` line set.
@@ -1136,14 +1105,13 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
     state.lastLocalCommandArgs = localCommandLine.args;
   }
 
-  // Local-setting sync seam — independent of the settle-staging branch
-  // further down (which additionally gates on `slot.slashCommand`): fires
-  // for a `/model`/`/effort` command's own `<local-command-stdout>` line
-  // regardless of turn-slot identity, because the transcript can carry such a
-  // command with no matching (or no) slot — one that arrives while another
-  // command's turn is in flight, or that another claude process wrote. Gating this on
-  // `slot.slashCommand` the way the settle branch does would silently drop
-  // those. Never fires for any other local command (`/cost`, …) — only
+  // Local-setting sync seam: fires for a `/model`/`/effort` command's own
+  // `<local-command-stdout>` line regardless of turn-slot identity, because
+  // the transcript can carry such a command with no slot — one that arrives
+  // while another turn is in flight, or that another claude process wrote. A
+  // local command's stdout line does not settle a turn: claude answers it
+  // with no `end_turn`, and the turn that carried it settles on its own
+  // terminal line. Never fires for any other local command (`/cost`, …) — only
   // `/model` and `/effort` carry a task setting to sync. Skipped on the
   // synthetic `__rebuild__` replay state for the same reason
   // `fireBackgroundTaskSettled` is gated above: a read-only JSONL replay for
@@ -1188,49 +1156,6 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
       emitBanner: true,
       stagedAt: Date.now(),
     };
-  } else if (
-    slot?.slashCommand
-    && slot.slashCommand === state.lastLocalCommandName
-    && isLocalCommandStdoutEvent(evt)
-  ) {
-    // Local-command settle: a local command's `<local-command-stdout>` line
-    // is its OWN terminal signal — no assistant/end_turn line ever follows
-    // one (see `isLocalCommandStdoutEvent`'s doc). Gated on TWO independent
-    // identity checks, not merely "a slash command appeared somewhere":
-    //   1. the HEAD SLOT's OWN prompt (`TurnSlot.slashCommand`) must itself be a slash
-    //      command — a turn whose own prompt wasn't one (`slashCommand:
-    //      null`) can never settle here at all.
-    //   2. that slot's `slashCommand` must equal `state.lastLocalCommandName`
-    //      — the command token parsed off the MOST RECENT `<command-name>…
-    //      </command-name>` line this session has seen (`parseLocalCommandLine`,
-    //      mirrored a few lines up in this function). This is what actually
-    //      rules out the wrong-turn case check (1) alone can't: a task whose
-    //      OWN prompt began with `/` (e.g. `/implement …`, `/code-review`) is
-    //      a real in-flight turn with `slot.slashCommand` set, and a FOREIGN
-    //      local command printed mid-turn (a `/effort x` another claude process
-    //      wrote, say) must not be able to settle it early just because
-    //      that slot's own prompt happened to start with a slash too.
-    //      Requiring the NAMES to match closes that hole: `/implement` !== `/effort` fails check 2 and
-    //      nothing stages, while a genuine `/effort x` turn (slot.slashCommand
-    //      === "/effort") whose own command-name line just confirmed
-    //      "/effort" satisfies both.
-    // Reuses the existing confirm-or-idle-fire machinery unchanged: the next
-    // line fires this staged pending unless `isEndTurnContinuation` says
-    // otherwise (moot in practice — a local command's stdout is never a
-    // same-message continuation target), and `flush`'s idle-fire after
-    // END_TURN_IDLE_FIRE_MS closes it out when the stdout line is the last
-    // thing written. No "turn complete" banner — there's nothing to divide
-    // from; the command's own output is already in the transcript.
-    state.pendingEndTurn = {
-      messageId: null,
-      uuid,
-      emitBanner: false,
-      stagedAt: Date.now(),
-    };
-    // This command has now been accounted for — clear so a LATER, unrelated
-    // local command in the same session can't match against a stale name.
-    state.lastLocalCommandName = null;
-    state.lastLocalCommandArgs = null;
   }
 
   // Interrupt force-end: a user-interrupt tool_result (Esc on a modal / Ctrl+C)
@@ -1272,9 +1197,7 @@ export function rebuildEventsFromJsonl(text: string, onChunk: ChunkHandler): voi
   const state = makeTailerState({
     taskId: "__rebuild__",
     jsonlPath: "/__rebuild__",
-    // slashCommand: null — a read-only replay of a finished session's JSONL
-    // has no "current prompt" of its own to gate a settle on.
-    turnQueue: [{ onChunk, resolve: null, reject: null, slashCommand: null }],
+    turnQueue: [{ onChunk, resolve: null, reject: null }],
     lastChunk: onChunk,
   });
   for (const line of text.split("\n")) {
@@ -1304,7 +1227,7 @@ export async function replayJsonlLines(
   const state = makeTailerState({
     taskId: "__rebuild__",
     jsonlPath: "/__rebuild__",
-    turnQueue: [{ onChunk, resolve: null, reject: null, slashCommand: null }],
+    turnQueue: [{ onChunk, resolve: null, reject: null }],
     lastChunk: onChunk,
   });
   let sliceStart = Date.now();

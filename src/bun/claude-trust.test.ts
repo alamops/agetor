@@ -36,15 +36,19 @@ const claude = "claude-code";
 
 describe("decideTrust: the table of section 7.3", () => {
   test("Claude already ran an Agetor task there: no card, and the real path is added when only the stored form matched", () => {
-    const direct = ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }], isTrusted: trustedSet("/r/a") });
+    const direct = ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }], isTrusted: trustedSet("/r/a"), isStoredForm: () => false });
     expect(direct).toEqual({ kind: "trusted", paths: ["/r/a"], add: [] });
     // A migration row holds the path as the task did (a symlink); the real path is what is added.
-    const viaStored = ct.decideTrust({ agentKind: claude, targets: [{ given: "/link/a", real: "/r/a" }], isTrusted: trustedSet("/link/a") });
+    const viaStored = ct.decideTrust({ agentKind: claude, targets: [{ given: "/link/a", real: "/r/a" }], isTrusted: trustedSet("/link/a"), isStoredForm: trustedSet("/link/a") });
     expect(viaStored).toEqual({ kind: "trusted", paths: ["/r/a"], add: ["/r/a"] });
+    // A row the user's answer or a run wrote holds a real path: a folder that resolves elsewhere now is another
+    // repository, and the given form of it vouches for nothing.
+    const notStored = ct.decideTrust({ agentKind: claude, targets: [{ given: "/link/a", real: "/r/other" }], isTrusted: trustedSet("/link/a"), isStoredForm: () => false });
+    expect(notStored).toEqual({ kind: "ask", paths: ["/r/other"] });
   });
 
   test("a new repository asks, with its real path", () => {
-    expect(ct.decideTrust({ agentKind: claude, targets: [{ given: "/link/a", real: "/r/a" }], isTrusted: () => false })).toEqual({ kind: "ask", paths: ["/r/a"] });
+    expect(ct.decideTrust({ agentKind: claude, targets: [{ given: "/link/a", real: "/r/a" }], isTrusted: () => false, isStoredForm: () => false })).toEqual({ kind: "ask", paths: ["/r/a"] });
   });
 
   test("several repositories, some new: one decision listing only the new ones, each once, in order", () => {
@@ -57,31 +61,32 @@ describe("decideTrust: the table of section 7.3", () => {
         { given: "/r/new2", real: "/r/new2" },
       ],
       isTrusted: trustedSet("/r/old"),
+      isStoredForm: () => false,
     });
     expect(decision).toEqual({ kind: "ask", paths: ["/r/new1", "/r/new2"] });
   });
 
   test("a repository added later is asked at the next decision: the same task, one more target", () => {
     const isTrusted = trustedSet("/r/a");
-    expect(ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }], isTrusted }).kind).toBe("trusted");
+    expect(ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }], isTrusted, isStoredForm: () => false }).kind).toBe("trusted");
     expect(
-      ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }, { given: "/r/b", real: "/r/b" }], isTrusted }),
+      ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }, { given: "/r/b", real: "/r/b" }], isTrusted, isStoredForm: () => false }),
     ).toEqual({ kind: "ask", paths: ["/r/b"] });
   });
 
   test("a repository removed from the task is no longer part of the decision: the card lists only the new ones that remain, and nothing is read from an auto-trust setting", () => {
     const isTrusted = trustedSet("/r/a");
-    const before = ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }, { given: "/r/b", real: "/r/b" }, { given: "/r/c", real: "/r/c" }], isTrusted });
+    const before = ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }, { given: "/r/b", real: "/r/b" }, { given: "/r/c", real: "/r/c" }], isTrusted, isStoredForm: () => false });
     expect(before).toEqual({ kind: "ask", paths: ["/r/b", "/r/c"] });
     // /r/b was removed from the task: its path is not asked again
-    const after = ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }, { given: "/r/c", real: "/r/c" }], isTrusted });
+    const after = ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }, { given: "/r/c", real: "/r/c" }], isTrusted, isStoredForm: () => false });
     expect(after).toEqual({ kind: "ask", paths: ["/r/c"] });
     // and when only trusted ones remain there is no card at all
-    expect(ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }], isTrusted }).kind).toBe("trusted");
+    expect(ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: "/r/a" }], isTrusted, isStoredForm: () => false }).kind).toBe("trusted");
   });
 
   test("the lookup failed: ask about the path as given, even when that very string is stored", () => {
-    const decision = ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: null }], isTrusted: trustedSet("/r/a") });
+    const decision = ct.decideTrust({ agentKind: claude, targets: [{ given: "/r/a", real: null }], isTrusted: trustedSet("/r/a"), isStoredForm: () => false });
     expect(decision).toEqual({ kind: "ask", paths: ["/r/a"] });
   });
 
@@ -90,6 +95,7 @@ describe("decideTrust: the table of section 7.3", () => {
       agentKind: claude,
       targets: [{ given: "/r/a", real: "/r/a" }, { given: "/r/gone", real: null }],
       isTrusted: trustedSet("/r/a"),
+      isStoredForm: () => false,
     });
     expect(decision).toEqual({ kind: "ask", paths: ["/r/gone"] });
   });
@@ -97,7 +103,7 @@ describe("decideTrust: the table of section 7.3", () => {
   test("other agents are never asked", () => {
     for (const agentKind of ["codex", "cursor", "gemini", "fx", "antigravity", "copilot", "opencode"]) {
       expect(ct.trustApplies(agentKind)).toBe(false);
-      expect(ct.decideTrust({ agentKind, targets: [{ given: "/r/a", real: "/r/a" }], isTrusted: () => false })).toEqual({ kind: "not-needed" });
+      expect(ct.decideTrust({ agentKind, targets: [{ given: "/r/a", real: "/r/a" }], isTrusted: () => false, isStoredForm: () => false })).toEqual({ kind: "not-needed" });
     }
     expect(ct.trustApplies("claude-code")).toBe(true);
   });

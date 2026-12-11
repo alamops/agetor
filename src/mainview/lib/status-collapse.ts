@@ -43,7 +43,7 @@ const HIBERNATE_PREFIX = "session hibernated after ";
  * creates new events before it can idle out again), so only truly
  * back-to-back identical chips are reaper spam — any intervening event, even
  * an unrelated status line, means the next one is real and must be kept.
- * Reaper spam is always same-run consecutive (`reapIdleSessions` appends to
+ * Reaper spam is always same-run consecutive (the idle reaper of an earlier build, now gone, appended to
  * the task's newest run), which is why the rule requires a matching `runId`:
  * the main tab's JSONL-rebuild path re-stamps a rebuilt run's events with
  * synthetic clustered timestamps and keeps only `status` events from live

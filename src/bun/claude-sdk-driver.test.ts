@@ -791,7 +791,7 @@ async function hostPidOfRun(runId: string): Promise<number> {
 }
 
 describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died before it read", () => {
-  test("S1: a host that takes no message ends, and the same run starts again through a new host with the same message", async () => {
+  test("S1: a host that has not answered a message yet is not ended: the message waits, and the host takes it when it answers (no clock ends a host)", async () => {
     const id = await newTask("s1", "first");
     const runId = await start(id);
     await waitColumn(id, "review");
@@ -801,21 +801,70 @@ describe.skipIf(WINDOWS_SKIP)("a host that does not answer, a host that died bef
     try {
       process.kill(hostPid, "SIGSTOP"); // alive, connected, and silent
       const sent = await orchestrator.sendInput(runId, "to a silent host");
-      expect(sent.delivered).toBe(true);
-      await waitColumn(id, "review");
+      expect(sent.delivered).toBe(true); // accepted: it is the host's to answer; the call came back after the wait, not with a verdict
+      // The wait is over (700 ms) and the host has not answered: it is still the host of the task, and nothing started in its place.
+      await Bun.sleep(1500);
+      expect(pidAlive(hostPid)).toBe(true);
+      expect(stubLaunches().length).toBe(launches);
+      expect((await runs.listForTask(id)).length).toBe(2);
+      const waiting = (await messagesOf(id)).find((m) => m.raw === "to a silent host")!;
+      expect(waiting.state).toBe("sending");
     } finally {
+      process.kill(hostPid, "SIGCONT");
       driver.__setSendTimeoutForTest(15_000);
     }
-    await until(async () => !pidAlive(hostPid), 10_000, "the silent host to be ended");
-    expect(stubLaunches().length).toBe(launches + 1);
-    expect(stubLaunches().at(-1)!.argv.some((a) => a.startsWith("--resume="))).toBe(true);
+    await waitColumn(id, "review"); // the host answered; the same run finishes on the same host
+    expect(pidAlive(hostPid)).toBe(true);
+    expect(stubLaunches().length).toBe(launches);
     const msg = (await messagesOf(id)).find((m) => m.raw === "to a silent host")!;
     expect(msg.state).toBe("delivered");
-    expect(msg.attempts).toBe(2);
+    expect(msg.attempts).toBe(1);
     expect((await runs.listForTask(id)).length).toBe(2);
     expect((await eventsOf(id)).join("\n")).toContain("stub reply: to a silent host");
     await orchestrator.deleteTask(id);
   }, 90_000);
+
+  test("a `dropped` record for a message the agent never read starts the run again through a new host with the same message, once", async () => {
+    process.env.CLAUDE_STUB_READ_DELAY_MS = "5000";
+    try {
+      const id = await newTask("dr1", "read me late");
+      const before = stubLaunches().length;
+      const runId = await start(id);
+      await until(async () => stubLaunches().length === before + 1, 10_000, "the agent to launch");
+      const hostId = await hostIdOf(runId);
+      await until(async () => readRecords(DATA, hostId).some((r) => r.k === "launched"), 10_000, "the launched record");
+      const first = (await messagesOf(id))[0]!;
+      process.env.CLAUDE_STUB_READ_DELAY_MS = "0"; // the new agent reads at once
+      // The host says it did not give the message to claude (its session was ending): the core need not wait for an `exit`.
+      await driver.__sdkSessionForTest(id)!.__injectRecordForTest({ seq: 7_000_001, at: Date.now(), k: "sdk", ev: { ev: "dropped", msg: first.id, reason: "ended" } } as never);
+      await waitColumn(id, "review");
+      expect(stubLaunches().length).toBe(before + 2);
+      expect((await runs.listForTask(id)).length).toBe(1);
+      const msg = (await messagesOf(id))[0]!;
+      expect(msg.state).toBe("delivered");
+      expect(msg.attempts).toBe(2);
+      await orchestrator.deleteTask(id);
+    } finally {
+      delete process.env.CLAUDE_STUB_READ_DELAY_MS;
+    }
+  }, 90_000);
+
+  test("stopping a task also stops a host only its run row names (it has not written `.json` yet): the host is told not to start its agent", async () => {
+    const id = await newTask("sc1", "first");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    // A second run row that names a host with a fresh log and no state or launch file: what a host in the middle of starting looks like.
+    const ghost = (await import("./host/host-test-util.ts")).newId();
+    const { hostPaths } = await import("./host/paths.ts");
+    writeFileSync(hostPaths(DATA, ghost).log, `${JSON.stringify({ seq: 1, at: Date.now(), k: "starting" })}\n`, { mode: 0o600 });
+    const base = (await runs.get(runId))!;
+    const ghostRunId = crypto.randomUUID();
+    await runs.insert({ ...base, id: ghostRunId, status: "running", endedAt: null, exitCode: null, hostId: ghost } as never);
+    await driver.stopSdkTask(id, { withTask: false });
+    expect(existsSync(hostPaths(DATA, ghost).cancel)).toBe(true);
+    await runs.update(ghostRunId, { status: "cancelled", endedAt: Date.now() }).catch(() => undefined);
+    await orchestrator.deleteTask(id);
+  }, 60_000);
 
   test("S2: a host killed before the agent read the message, no exit in its log: boot starts the run again once", async () => {
     process.env.CLAUDE_STUB_READ_DELAY_MS = "5000";
@@ -2256,7 +2305,7 @@ describe.skipIf(WINDOWS_SKIP)("T60a: runs an earlier build started in a terminal
     const restore = orchestrator.__testing.setLegacyForTest({
       follow: (async (run: typeof seen) => {
         seen = run;
-        return { kind: "follow", note: "Started before the update.", agent: { kill: () => {}, writeInput: () => false, done } } as LegacyAnswer;
+        return { kind: "follow", note: "Started before the update.", agent: { kill: () => {}, done } } as LegacyAnswer;
       }) as never,
     });
     try {
@@ -2358,7 +2407,7 @@ describe.skipIf(WINDOWS_SKIP)("T60a: runs an earlier build started in a terminal
     const restore = orchestrator.__testing.setLegacyForTest({
       follow: (async (run: { runId: string }) => {
         if (run.runId === bad.runId) throw new Error("process table unreadable");
-        return { kind: "follow", note: null, agent: { kill: () => {}, writeInput: () => false, done } } as LegacyAnswer;
+        return { kind: "follow", note: null, agent: { kill: () => {}, done } } as LegacyAnswer;
       }) as never,
     });
     try {

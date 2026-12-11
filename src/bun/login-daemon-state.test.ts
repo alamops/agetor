@@ -167,6 +167,29 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("state file", () => {
   });
 });
 
+describe.skipIf(AGETOR_WINDOWS_SKIP)("supervisor identity in the state file", () => {
+  test("the start time and command line the supervisor read of itself round-trip", () => {
+    const dir = freshDir();
+    const s = sample({ procStart: "2026-01-02T03:04:05Z", procCmd: "bun login-daemon.js" });
+    writeLoginDaemonState(s, dir);
+    expect(readLoginDaemonState(dir)).toEqual(s);
+  });
+
+  test("a file from an earlier build has no identity; half an identity is no identity", () => {
+    const dir = freshDir();
+    writeLoginDaemonState(sample(), dir);
+    expect(readLoginDaemonState(dir)?.procStart).toBeUndefined();
+    const file = path.join(dir, "login-daemon.json");
+    writeFileSync(file, JSON.stringify({ ...sample(), procStart: "2026-01-02T03:04:05Z" }));
+    const half = readLoginDaemonState(dir);
+    expect(half).not.toBeNull();
+    expect(half?.procStart).toBeUndefined();
+    expect(half?.procCmd).toBeUndefined();
+    writeFileSync(file, JSON.stringify({ ...sample(), procStart: 5, procCmd: "x" }));
+    expect(readLoginDaemonState(dir)?.procStart).toBeUndefined();
+  });
+});
+
 describe.skipIf(AGETOR_WINDOWS_SKIP)("liveSupervisor", () => {
   test.skipIf(AGETOR_WINDOWS_SKIP)("a record whose pid is alive is the live supervisor", () => {
     const dir = freshDir();

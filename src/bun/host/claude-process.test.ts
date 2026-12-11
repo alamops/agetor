@@ -114,6 +114,29 @@ describe("the spawn hook", () => {
     expect(launched.agent.pid).toBe(seen.pid);
     expect(launched.agent.start).not.toBe("");
     expect(launched.agent.cmd).toContain("fake-claude.ts");
+    // The pid is in the log the moment claude is spawned, before the identity is read: a host killed in that window names it.
+    expect(kinds.indexOf("starting")).toBeLessThan(kinds.indexOf("spawned"));
+    expect(kinds.indexOf("spawned")).toBeLessThan(kinds.indexOf("launched"));
+    const spawned = recs().find((r) => r.k === "spawned") as { pid: number; cmd: string };
+    expect(spawned.pid).toBe(seen.pid);
+    expect(spawned.cmd).toContain("fake-claude.ts");
+  });
+
+  t("`spawned` is in the log even when the identity read is still going: a host killed then names the agent", async () => {
+    const { launch, proc, recs, ac } = setup({}, () => new Promise<never>(() => {})); // an identity read that never answers
+    launch.claude = {} as never;
+    proc.spawn(opts(ac, ["hello"], { PATH: process.env.PATH }));
+    await new Promise((r) => setTimeout(r, 50));
+    const kinds = recs().map((r) => r.k);
+    expect(kinds).toEqual(["starting", "spawned"]); // no `launched` yet
+    const pid = (recs().find((r) => r.k === "spawned") as { pid: number }).pid;
+    expect(pid).toBeGreaterThan(1);
+    ac.abort();
+    try {
+      process.kill(pid, "SIGKILL"); // the agent this test started, by the pid it recorded
+    } catch {
+      /* already gone */
+    }
   });
 
   t("`launched` is written before anything the agent said reaches the reader", async () => {

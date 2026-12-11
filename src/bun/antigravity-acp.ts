@@ -750,7 +750,7 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): AntigravityS
     } catch {
       /* a chunk handler must not keep the turn alive */
     }
-    return { kill() {}, writeInput: () => false, steer: () => Promise.resolve(false), done: Promise.resolve(1) };
+    return { kill() {}, steer: () => Promise.resolve(false), done: Promise.resolve(1) };
   };
 
   // Checked before a child exists, whoever built the argv.
@@ -1699,9 +1699,6 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): AntigravityS
         (t as { unref?: () => void }).unref?.();
       });
     },
-    writeInput() {
-      return false;
-    },
     steer,
     done,
   };
@@ -1762,18 +1759,6 @@ export function spawnAntigravityViaAcp(opts: AntigravityAcpLaunch): AntigravityS
 function rpcErrorOf(error: unknown, seq: number): RpcError {
   const e = isRecord(error) ? error : {};
   return new RpcError(asString(e.message) ?? "rpc error", typeof e.code === "number" ? e.code : undefined, seq);
-}
-
-/** Stop a live ACP child for a task (agent switch, archive, delete). */
-export async function dropAntigravitySession(taskId: string): Promise<void> {
-  const live = liveAgents.get(taskId);
-  if (live) {
-    try {
-      live.kill();
-    } catch {
-      /* already gone */
-    }
-  }
 }
 
 /** Remove `<dataDir>/antigravity-logs/`, the log directory of the retired
@@ -1868,7 +1853,6 @@ export function spawnFakeAntigravity(opts: {
       }
       finish(1);
     },
-    writeInput: () => false,
     done,
   };
 }

@@ -31,6 +31,7 @@ import { coreSpawn } from "./core-spawn.ts";
 import { resolveDataDir } from "./core-creds.ts";
 import { readBundleChannel } from "./channel-defaults.ts";
 import { liveSupervisor, requestSupervisorStop } from "./login-daemon-state.ts";
+import { endVerified, type ProcessTable } from "./host/process-tree.ts";
 import { IS_WINDOWS } from "./platform.ts";
 import type { BackgroundRegistration } from "../shared/types.ts";
 
@@ -379,6 +380,27 @@ export function startWindowsSupervisor(dataDir: string): boolean {
   }
 }
 
+/**
+ * End the supervisor the state file names, now. The pid in that file is only a claim: it is signalled through
+ * `endVerified`, and only when the state also records the supervisor's start time and command line (what the
+ * supervisor read of itself); the pid, start time and command line must all still match. A state file without
+ * them (an earlier build wrote it), a recycled pid, or a lookup that fails signals nothing: the stop request the
+ * caller wrote is then the only thing that ends the supervisor, at its next tick. Never waits for an
+ * unverified process: it is checked once.
+ */
+export async function endRecordedSupervisor(
+  dataDir: string,
+  table?: ProcessTable,
+): Promise<"none" | "no-identity" | Awaited<ReturnType<typeof endVerified>>> {
+  const sup = liveSupervisor(dataDir);
+  if (!sup) return "none";
+  if (sup.procStart === undefined || sup.procCmd === undefined) return "no-identity";
+  return endVerified(
+    { pid: sup.pid, start: sup.procStart, cmd: sup.procCmd },
+    { ...(table ? { table } : {}), unverifiedWaitMs: 0 },
+  );
+}
+
 function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
   const paths = windowsHelperPaths();
   const channel = readBundleChannel() ?? "dev";
@@ -417,17 +439,14 @@ function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
     return { ok: true, registration: "enabled" };
   };
 
-  const unregister = (): HelperResult => {
+  const unregister = async (): Promise<HelperResult> => {
     try { unlinkSync(paths.startupCmd); } catch { /* already absent */ }
     // Removing the Startup entry only affects the next login; stop a supervisor
     // already running under this user now (the Windows counterpart of launchd
     // tearing the job down).
     try {
       requestSupervisorStop(dataDir);
-      const sup = liveSupervisor(dataDir);
-      if (sup?.pid) {
-        try { process.kill(sup.pid); } catch { /* already gone */ }
-      }
+      await endRecordedSupervisor(dataDir);
     } catch {
       /* best-effort */
     }
@@ -442,7 +461,7 @@ function windowsLoginItemHelper(dataDir: string): LoginItemHelper {
     async register() { return register(); },
     async unregister() { return unregister(); },
     async reregister() {
-      unregister();
+      await unregister();
       return register();
     },
     async openSettings() {

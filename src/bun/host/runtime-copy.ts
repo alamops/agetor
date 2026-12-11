@@ -18,7 +18,8 @@
 // A runtime is about 100 MB and Defender scans it as it is written, so every file operation here is
 // asynchronous: the core's main thread never waits on the copy (CLAUDE.md, core responsiveness).
 //
-// Copies the current launch does not need are removed at boot (`pruneHostRuntimes`); one a running host
+// Copies the current launch does not need are removed at boot (`pruneStaleHostRuntimes` in `launcher.ts`, from
+// `reconcileOrphans`, calling `pruneHostRuntimes`); one a running host
 // still holds open cannot be deleted and stays until that host ends. On every other platform nothing is
 // copied: `prepareHostRuntime` returns the original path and `pruneHostRuntimes` removes nothing.
 //
@@ -152,7 +153,7 @@ async function copyRuntime(opts: PrepareHostRuntimeOptions, fs: RuntimeCopyFs, s
     try {
       await fs.rm(temp, { force: true });
     } catch {
-      // the temporary file goes at the next prune
+      // a temporary file that cannot be removed now goes with this build's folder, when a later build prunes it
     }
     throw new HostRuntimeCopyError(opts.runtimePath, target, errReason(e), e);
   }
@@ -167,11 +168,17 @@ export interface PruneResult {
 }
 
 /**
- * At boot: delete every copy but the one in use by the current launch, and any half-written temporary
- * file left in the kept folder. `keep` is the folder name of the copy to keep (`<build>-<runtime>`) or
- * the path `prepareHostRuntime` returned. A copy a running host still holds open cannot be deleted on
- * Windows (EBUSY, EPERM); it is left, reported in `kept`, and tried again at the next boot. Never
- * rejects. A no-op off Windows.
+ * At boot: delete every copy but the one in use by the current launch. `keep` is the folder name of the
+ * copy to keep (`<build>-<runtime>`) or the path `prepareHostRuntime` returned. A copy a running host still
+ * holds open cannot be deleted on Windows (EBUSY, EPERM); it is left, reported in `kept`, and tried again at
+ * the next boot. Never rejects. A no-op off Windows.
+ *
+ * The kept folder is left exactly as it is, temporary files included: a `.agetor-host-*.tmp` in it is the
+ * current build's own copy in the making (a first launch that is mid-copy, or finished and not yet renamed,
+ * in this process or another one), and boot's prune runs beside the launches the boot queue sweep starts, so
+ * deleting it would make that launch's rename fail. Nothing here can tell such a file from one a killed launch
+ * left (no clock may decide it), so a leftover of that kind waits in its folder until a later build's prune
+ * removes the whole folder, and a launch that fails removes its own.
  */
 export async function pruneHostRuntimes(dataDir: string, keep: string, opts: RuntimeCopyOptions = {}): Promise<PruneResult> {
   const result: PruneResult = { removed: [], kept: [] };
@@ -187,16 +194,7 @@ export async function pruneHostRuntimes(dataDir: string, keep: string, opts: Run
   }
   for (const name of names) {
     const full = path.join(root, name);
-    if (name === keepName) {
-      try {
-        for (const entry of await fs.readdir(full)) {
-          if (entry.startsWith(TEMP_PREFIX) && entry.endsWith(TEMP_SUFFIX)) await fs.rm(path.join(full, entry), { force: true });
-        }
-      } catch {
-        // a temporary file held open stays until the next boot
-      }
-      continue;
-    }
+    if (name === keepName) continue; // the current build's copy, and the temporary file of one being made
     try {
       await fs.rm(full, { recursive: true, force: true });
       try {

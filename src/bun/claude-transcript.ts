@@ -219,8 +219,8 @@ export function isEndOfTurnEvent(evt: ParsedJsonlEvent): boolean {
  * with an `assistant`/`stop_reason:"end_turn"` line (verified: claude
  * 2.1.245 spike, 0 end_turn lines across three captured transcripts of
  * `/model <id>`, bare `/model`, and `/effort <id>`). Used by `dispatchLine`
- * to stage a settle for the turn — see that call site for the `TurnSlot.
- * slashCommand` gate that keeps this from firing on the wrong turn.
+ * to fire the local-setting sync seam for `/model` and `/effort`, and by
+ * `isContinuationContentEvent` to keep the line out of continuation adoption.
  *
  * Two shapes, matching the two JSONL forms claude 2.1.245 emits for a local
  * command:
@@ -287,10 +287,9 @@ export function extractLocalCommandStdout(evt: ParsedJsonlEvent): string {
  * command's own `<local-command-stdout>` line (verified: claude 2.1.245
  * spike, both the `user`-wrapped and fresh-session
  * `system`/`subtype:"local_command"` shapes) — this is what lets
- * `dispatchLine` confirm a stdout line actually belongs to the head slot's
- * own command rather than a foreign one (see `SessionState.
- * lastLocalCommandName` / `lastLocalCommandArgs` and this function's call
- * site), and what feeds `args` into `LocalSettingInfo` for the
+ * `dispatchLine` tell a stdout line which command it belongs to (see
+ * `TailerState.lastLocalCommandName` / `lastLocalCommandArgs` and this
+ * function's call site) and feeds `args` into `LocalSettingInfo` for the
  * local-setting-sync seam.
  *
  * Same two shapes `isLocalCommandStdoutEvent` recognises:
@@ -464,9 +463,9 @@ export function syntheticNotificationUuid(content: string): string {
  * and `<local-command-stdout>…`) arrived on a session with an empty
  * `turnQueue` and, under the old "any non-meta `user` line is content" rule,
  * were adopted as an `origin: "continuation"` run. Nothing can ever settle
- * such a run: the local-command settle in `dispatchLine` requires a head slot
- * whose OWN prompt named the same command (`TurnSlot.slashCommand`), and the
- * adopted slot's `slashCommand` is `null` by construction. The observed run
+ * such a run: a local command's stdout line settles no turn (claude writes no
+ * `end_turn` after it), so the adopted slot waited for a terminal line that
+ * never came. The observed run
  * sat `running` for 6 minutes with claude parked at a bare `❯`.
  *
  * A `/model`/`/effort` twin is claude ANSWERING a local command, not claude

@@ -702,8 +702,8 @@ async function waitUntil(cond: () => Promise<boolean>, ms: number): Promise<bool
   }
 }
 
-/** Stop the server: its host through `stopHost` (the host ends the server with SIGTERM, then SIGKILL, after
- *  checking the process's identity), or the child this core spawned (`direct`). A server an earlier Agetor started in
+/** Stop the server: its host through `stopHost` (the host ends the server SIGINT first, then SIGTERM, then SIGKILL, see
+ *  `host/pipe-mode.ts`, after checking the process's identity), or the child this core spawned (`direct`). A server an earlier Agetor started in
  *  tmux is ended by the legacy follower (`endLegacyOpencodeServer`: the process is found by the log it holds open
  *  and ended verified, never by name); only a caller that has judged it idle gets here, and a process it could not
  *  verify is left alone and does not count as stopped. Never throws.
@@ -1067,6 +1067,19 @@ export function stopOpencodeServer(harnessId: string): Promise<boolean> {
   });
   stopping.set(harnessId, p);
   return p;
+}
+
+/**
+ * "Stop all tasks and quit": stop every server this core holds (started by it, or adopted at boot), whatever it is doing,
+ * each through `stopOpencodeServer` (its host is asked to stop, confirmed; never signalled by name). It is the one way
+ * the quit reaches an OpenCode server: `stopAllOnQuit` leaves every server host to this module, because only this module
+ * stops an `opencode serve`. A server another instance of the data folder started is not in the map and stays. Returns
+ * the harness ids whose server is confirmed stopped; one that did not answer keeps its record and state for the next boot.
+ */
+export async function stopAllOpencodeServers(): Promise<string[]> {
+  const ids = [...servers.keys()];
+  const stopped = await Promise.all(ids.map((id) => stopOpencodeServer(id).catch(() => false)));
+  return ids.filter((_, i) => stopped[i]);
 }
 
 /* ────────────────────────────────────────────────────────────────────────── *

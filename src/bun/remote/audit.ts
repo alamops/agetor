@@ -63,7 +63,7 @@ export const REFUSAL_COALESCE_MS = 60_000;
 export interface Audit {
   attempt(a: AttemptInput): Promise<number>;
   result(attemptSeq: number, resultCode: string, extra?: { deviceId?: string; sessionHash?: string }): Promise<void>;
-  /** `pair`, `revoke`, `revoke-all`, `session-open`, `session-close`, `refusal`, `terminal-attach`, `terminal-detach`, `expire`. */
+  /** `pair`, `revoke`, `revoke-all`, `session-open`, `session-close`, `refusal`, `expire`. Older logs also hold `terminal-attach` / `terminal-detach` rows (the phone terminal was removed); they still display. */
   event(action: string, fields?: Omit<RemoteAuditInput, "action" | "ts"> & { ts?: number }): Promise<RemoteAuditHead>;
   /** A refusal the device could repeat at will (a rate limit): at most one row per device per minute. Returns whether a row was written. */
   refusal(deviceId: string | null, code: string, route?: string): Promise<boolean>;

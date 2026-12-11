@@ -363,7 +363,7 @@ export function makeRuns(conn: Database) {
      *  (`subagent_id IS NULL`, like `seenLineUuidsForTask`), or `null` if the
      *  run has none yet.
      *
-     *  Backs `reapIdleSessions`'s idempotence guard: a re-reap regression
+     *  Backed the idle reaper's idempotence guard (the reaper is gone): a re-reap regression
      *  would try to append the identical hibernate breadcrumb to the same run
      *  again, and comparing against the last persisted event's exact text is
      *  enough to catch that without a full row fetch. The breadcrumb itself is

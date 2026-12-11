@@ -315,6 +315,79 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("after a crash, each message is delivered, 
   }, 30_000);
 });
 
+describe.skipIf(AGETOR_WINDOWS_SKIP)("a first-prompt message left queued by a launch that never happened", () => {
+  test("boot removes one whose prompt is not the task's any more (or whose task is archived) and keeps the one the next start will send; none reaches the tray", async () => {
+    const edited = await newTask("gemini", "pump stale launch edited"); // prompt: "turn one"
+    const staleRow = await qm.enqueueMessage({ taskId: edited, harnessId: "gemini", source: "launch", raw: "the prompt before it was edited", expanded: "the prompt before it was edited" });
+    const same = await newTask("gemini", "pump stale launch same");
+    const sameRow = await qm.enqueueMessage({ taskId: same, harnessId: "gemini", source: "launch", raw: "turn one", expanded: "turn one" });
+    const archived = await newTask("gemini", "pump stale launch archived");
+    const archivedRow = await qm.enqueueMessage({ taskId: archived, harnessId: "gemini", source: "launch", raw: "turn one", expanded: "turn one" });
+    await dbm.tasks.update(archived, { archivedAt: Date.now() });
+
+    await orch.reconcileOrphans();
+
+    expect(await dbm.queuedInputs.get(staleRow!.id)).toBeNull();
+    expect(await dbm.queuedInputs.get(archivedRow!.id)).toBeNull();
+    expect((await dbm.queuedInputs.get(sameRow!.id))?.state).toBe("queued"); // the next start sends it, with the same id
+    for (const id of [edited, same, archived]) expect((await dbm.tasks.get(id))!.backlog).toEqual([]);
+  }, 30_000);
+});
+
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the direct moves of the orchestrator take the task's queue turn", () => {
+  /** Let the database answer a dozen reads: a move that does not wait for the lock has run by then. */
+  async function settleTicks(): Promise<void> {
+    for (let i = 0; i < 12; i++) await dbm.queuedInputs.list("no-such-task");
+  }
+
+  test("handing back a message whose launch failed waits for the lock holder, then moves it to the tray once", async () => {
+    const taskId = await newTask("codex", "pump unlaunched");
+    const msg = await qm.enqueueMessage({ taskId, harnessId: "codex", source: "turn", raw: "never launched", expanded: "never launched" });
+    await dbm.queuedInputs.markSending(msg!.id, "run-that-failed");
+    // Another owner (a pump mid-claim) holds the task's turn; the call comes from outside its async context.
+    let release!: () => void;
+    const holder = qm.withTaskQueue(taskId, () => new Promise<void>((resolve) => { release = resolve; }));
+    await settleTicks();
+    const settle = orch.__testing.settleUnlaunchedOneshotMessage(taskId, msg!.id);
+    await settleTicks();
+    // The move must not have run under the holder.
+    expect((await dbm.queuedInputs.get(msg!.id))!.state).toBe("sending");
+    expect((await dbm.tasks.get(taskId))!.backlog).toEqual([]);
+    release();
+    await holder;
+    await settle;
+    expect(await dbm.queuedInputs.get(msg!.id)).toBeNull();
+    expect((await dbm.tasks.get(taskId))!.backlog.map((b) => b.text)).toEqual(["never launched"]);
+  });
+
+  test("stashing the unread mid-turn messages of a run waits for the lock holder too", async () => {
+    const taskId = await newTask("codex", "pump unread");
+    const run = (await dbm.runs.listForTask(taskId))[0] ?? null;
+    const runId = run?.id ?? `unread-run-${randomId()}`;
+    if (!run) {
+      await dbm.runs.insert({
+        id: runId, taskId, agent: "codex", status: "succeeded", startedAt: Date.now(), endedAt: Date.now(), exitCode: 0, tmuxSession: null,
+        claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,
+      } as never);
+    }
+    const starter = await qm.enqueueMessage({ taskId, harnessId: "codex", source: "turn", raw: "the run's own message", expanded: "the run's own message" });
+    await dbm.queuedInputs.markSending(starter!.id, runId);
+    const unread = await qm.enqueueMessage({ taskId, harnessId: "codex", source: "turn", raw: "folded in, unread", expanded: "folded in, unread" });
+    await dbm.queuedInputs.markSending(unread!.id, runId);
+    let release!: () => void;
+    const holder = qm.withTaskQueue(taskId, () => new Promise<void>((resolve) => { release = resolve; }));
+    await settleTicks();
+    const stash = orch.__testing.stashUndeliveredMidTurnFollowUps(taskId, runId);
+    await settleTicks();
+    expect((await dbm.queuedInputs.get(unread!.id))!.state).toBe("sending");
+    release();
+    await holder;
+    await stash;
+    expect(await dbm.queuedInputs.get(unread!.id)).toBeNull();
+    expect((await dbm.tasks.get(taskId))!.backlog.map((b) => b.text)).toEqual(["folded in, unread"]);
+  });
+});
+
 function randomId(): string {
   return crypto.randomUUID();
 }

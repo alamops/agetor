@@ -97,6 +97,8 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/host/kill-oneshot.it.test.ts": 85,
   "src/bun/host/kill-claude.it.test.ts": 60,
   "src/bun/host/kill-claude-host-death.it.test.ts": 70,
+  // T82: real hosts on the API port the driver test file also pins (4467), so it never shares a moment with another file using it.
+  "src/bun/claude-sdk-driver-rules.test.ts": 25,
   // T80b: real cores killed with SIGKILL while Cursor, fx and Antigravity run on a host (nine cases and a baseline each), and OpenCode 2.x on its server host.
   "src/bun/host/kill-acp.it.test.ts": 45,
   "src/bun/host/kill-acp-fx.it.test.ts": 45,
@@ -134,6 +136,7 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/host/kill-oneshot.it.test.ts",
   "src/bun/host/kill-claude.it.test.ts",
   "src/bun/host/kill-claude-host-death.it.test.ts",
+  "src/bun/claude-sdk-driver-rules.test.ts",
   "src/bun/host/kill-acp.it.test.ts",
   "src/bun/host/kill-acp-fx.it.test.ts",
   "src/bun/host/kill-acp-antigravity.it.test.ts",
