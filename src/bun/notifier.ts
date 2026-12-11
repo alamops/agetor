@@ -21,7 +21,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { buildTaskDeepLink } from "./deep-link.ts";
 import { IS_WINDOWS } from "./platform.ts";
-import notifierScript from "./windows-notifier.ps1" with { type: "text" };
+import { WINDOWS_NOTIFIER_SCRIPT } from "./windows-notifier-script.ts";
 import { launchedBy } from "./daemon-mode.ts";
 import {
   notificationUrgency,
@@ -182,7 +182,7 @@ export function notifierArgv(bin: string, args: readonly string[]): string[] {
       // PowerShell single-quoted strings only need `'` doubled; every arg is
       // data, never expression text.
       const argsLiteral = args.map((a) => `'${a.replace(/'/g, "''")}'`).join(",");
-      const scriptB64 = Buffer.from(notifierScript, "utf8").toString("base64");
+      const scriptB64 = Buffer.from(WINDOWS_NOTIFIER_SCRIPT, "utf8").toString("base64");
       const command =
         `$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${scriptB64}'));`
         + `$a=@(${argsLiteral});& ([ScriptBlock]::Create($s)) @a`;

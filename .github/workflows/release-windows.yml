@@ -75,8 +75,8 @@ jobs:
       - name: Verify the CLI checksum
         shell: pwsh
         run: |
-          $expected = ((Get-Content artifacts-win/agetor-windows-x64.exe.sha256 -Raw).Trim() -split '\s+')[0]
-          $actual = (Get-FileHash artifacts-win/agetor-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = ((Get-Content artifacts-win/agetor-cli-windows-x64.exe.sha256 -Raw).Trim() -split '\s+')[0]
+          $actual = (Get-FileHash artifacts-win/agetor-cli-windows-x64.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           if ($expected.ToLowerInvariant() -ne $actual) { throw "CLI SHA-256 mismatch" }
           Write-Host "CLI SHA-256 $actual"
 

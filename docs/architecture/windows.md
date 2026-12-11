@@ -8,37 +8,38 @@ so a Windows and a macOS build of one checkout never overwrite each other.
 ## Build and release
 
 - `bun run build:win` vendors the platform-neutral helpers, runs Vite and
-  Electrobun, and stages the self-extracting installer zip
-  (`stable-win-x64-Agetor-Setup*.zip`), the updater bundle
+  Electrobun, and stages the single-file GUI `Agetor.exe`, the self-extracting
+  installer zip (`stable-win-x64-Agetor-Setup*.zip`), the updater bundle
   (`stable-win-x64-Agetor.tar.zst`) and `stable-win-x64-update.json`. It fails
   loudly if the updater tarball is missing, because Windows auto-update would
   otherwise 404.
-- The shipped installer is a **GUI wrapper** (`scripts/windows-installer-gui.cs`,
-  a tiny .NET WinExe compiled by the in-box `csc.exe`) around Electrobun's
-  console self-extractor: it runs the extractor hidden, then launches the
-  installed `launcher.exe`. Double-clicking the download never leaves a Bun
-  terminal open; the app window opens when installation finishes.
-- `bun run build:cli` cross-compiles the standalone binary for the host target
-  (`artifacts-win/agetor-windows-x64.exe` on Windows, `artifacts/agetor-arm64`
-  on macOS). Every target also stages the `core-worker.js` SQLite worker plus
-  its checksum (a compiled Bun `Worker` needs a real file beside the exe),
-  installed by `install.ps1`/`install.sh` as `agetor-core-worker.js`. The
-  installers verify both hashes.
+- **`Agetor.exe` is the primary download.** It is a GUI WinExe with the inner
+  extractor, app archive and metadata embedded; double-clicking installs and
+  launches the app with no console and no adjacent files.
+- The zip's `Agetor-Setup.exe` is the same GUI wrapper with the payload beside
+  it in `.installer/`; both wrappers are `scripts/windows-installer-gui.cs`,
+  compiled by the in-box `csc.exe`. Electrobun's console extractor runs hidden.
+- `bun run build:cli` cross-compiles the standalone **CLI** for the host target
+  (`artifacts-win/agetor-cli-windows-x64.exe` on Windows,
+  `artifacts/agetor-arm64` on macOS). Every target also stages the
+  `core-worker.js` SQLite worker plus its checksum (a compiled Bun `Worker`
+  needs a real file beside the exe), installed by `install.ps1`/`install.sh` as
+  `agetor-core-worker.js`. The installers verify both hashes.
 - `bun scripts/upload-release.ts` publishes the assets to the release for
   `package.json`'s version. It replaces only the asset names present in this
   build, so adding the Windows assets to a release that already carries the
-  macOS DMG/tarball leaves those in place.
+  macOS DMG/tarball leaves those in place. It removes the retired
+  `agetor-windows-x64.exe` CLI name when publishing the renamed CLI.
 - `.github/workflows/release-windows.yml` runs that pipeline on
   `windows-latest` with the workflow's `GITHUB_TOKEN`. The build is unsigned
   (SmartScreen prompts once on first install). It runs from
   `workflow_dispatch` or from a throwaway `windows-build-*` tag push (for
   environments that have git push access but no API token); it always
   publishes to `v<package.json version>`.
-- **Published:** `v1.2.4` now carries `stable-win-x64-Agetor-Setup.zip`,
-  `Agetor-win-x64.zip`, `stable-win-x64-Agetor.tar.zst`,
-  `stable-win-x64-update.json`, `agetor-windows-x64.exe` (+ SHA-256),
-  `core-worker.js` (+ SHA-256) and `install.ps1`, alongside the existing
-  macOS DMG/updater assets.
+- **Published:** `v1.2.4` now carries `Agetor.exe`, the GUI installer zip,
+  `stable-win-x64-Agetor.tar.zst`, `stable-win-x64-update.json`,
+  `agetor-cli-windows-x64.exe` (+ SHA-256), `core-worker.js` (+ SHA-256) and
+  `install.ps1`, alongside the existing macOS DMG/updater assets.
 
 ### Releasing both platforms
 
@@ -76,7 +77,7 @@ from every host:
 bun run build:cli:win   # --target=bun-windows-x64
 ```
 
-On macOS this writes `artifacts/agetor-windows-x64.exe`,
+On macOS this writes `artifacts/agetor-cli-windows-x64.exe`,
 `artifacts/core-worker.js`, their `.sha256` sidecars and `install.ps1`; copy
 them beside the Windows installer assets before `upload-release.ts`. The CLI
 still needs to be smoke-tested on Windows (it is a PE executable).
@@ -115,10 +116,11 @@ with a real tmux on PATH can still run the POSIX flow.
 - The main window is frameless with native resize borders on Windows; the
   renderer draws the minimize/maximize/close controls and the window lifecycle
   keeps the process alive after close, as on macOS.
-- Native notifications run `src/bun/windows-notifier.ps1` through
-  `powershell.exe -EncodedCommand` (the script is embedded in the Bun bundle,
-  no `.ps1` is written to disk). Activation uses the `agetor://` scheme
-  registered under HKCU.
+- Native notifications run the WinRT helper embedded as
+  `src/bun/windows-notifier-script.ts` through `powershell.exe
+  -EncodedCommand` (the script ships inside the Bun bundle, no `.ps1` is
+  written to disk or read from the app folder). Activation uses the
+  `agetor://` scheme registered under HKCU.
 - "Keep Agetor running in the background" installs an `Agetor.cmd` in the
   user's Startup folder that launches the cross-platform `login-daemon.js`;
   the daemon file is written with CRLF, and the headless core host/port and
