@@ -704,3 +704,20 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("listTaskDelta: sends delta=1 and since, return
     void server.stop(true);
   }
 });
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("answerAskQuestions waits out a slow drive, but stays under the server's 255 s idle timeout", async () => {
+  const server = Bun.serve({ port: 0, fetch: () => Response.json({ ok: true }) });
+  const realTimeout = AbortSignal.timeout;
+  const budgets: number[] = [];
+  AbortSignal.timeout = ((ms: number) => {
+    budgets.push(ms);
+    return realTimeout.call(AbortSignal, ms);
+  }) as typeof AbortSignal.timeout;
+  try {
+    await new AgetorClient({ port: server.port!, token: "tok" }).answerAskQuestions("q1", [{ selected: ["A"], custom: "n" }]);
+    expect(budgets).toEqual([180_000]);
+  } finally {
+    AbortSignal.timeout = realTimeout;
+    void server.stop(true);
+  }
+});

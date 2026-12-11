@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { insertCursorAsk, op, resolveCursorAsk, runs, tasks } from "./db-async.ts";
 import { appendAndEmit } from "./run-emit-queue.ts";
 import { cursorToolLineUuid } from "./cursor-events.ts";
-import { joinAnswerNote } from "../shared/answer-note.ts";
+import { joinAnswerNote, REPLY_TEXT_MAX } from "../shared/answer-note.ts";
 import { questionText } from "../shared/cursor-ask.ts";
 import { noteDecorationChanged } from "./task-decoration-rev.ts";
 import { redactSecrets } from "./redact-secrets.ts";
@@ -995,7 +995,7 @@ export function findFxPermissionById(id: string): FxPermissionRequest | null {
 
 /** Longest reason or free-text answer the answer routes accept, in chars
  *  after trimming. */
-export const OPENCODE_REPLY_TEXT_MAX = 4096;
+export const OPENCODE_REPLY_TEXT_MAX = REPLY_TEXT_MAX;
 
 export type OpencodePermissionDecision = "once" | "always" | "reject";
 

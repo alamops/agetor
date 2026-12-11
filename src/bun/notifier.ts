@@ -196,7 +196,7 @@ function windowsPowershellExe(): string {
  */
 export function windowsInlineNotifierArgv(args: readonly string[]): string[] {
   const argsB64 = args.map((a) => `'${Buffer.from(a, "utf8").toString("base64")}'`).join(",");
-  const scriptB64 = Buffer.from(notifierScript, "utf8").toString("base64");
+  const scriptB64 = Buffer.from(WINDOWS_NOTIFIER_SCRIPT, "utf8").toString("base64");
   const command =
     `$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${scriptB64}'));`
     + `$a=@(@(${argsB64}) | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($_)) });`

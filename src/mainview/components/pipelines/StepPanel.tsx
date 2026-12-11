@@ -26,6 +26,12 @@ interface StepPanelProps {
   onSetStart: () => void;
   onDelete: () => void;
   onProfilesChanged: () => void;
+  /**
+   * False while the page this panel sits in plays its exit animation (`useIsPresent()` of the editor, which this panel cannot
+   * read itself: inside it the hook answers for the panel's own AnimatePresence). The instructions box then takes no
+   * dictation, so words that land during the fade end behind Copy instead of in a page that is going away (R4-S1).
+   */
+  present?: boolean;
   className?: string;
 }
 
@@ -47,6 +53,7 @@ export function StepPanel({
   onSetStart,
   onDelete,
   onProfilesChanged,
+  present = true,
   className,
 }: StepPanelProps) {
   const confirm = useConfirm();
@@ -132,7 +139,9 @@ export function StepPanel({
           value={step.instructions}
           maxLength={PIPELINE_LIMITS.instructions}
           onChange={(e) => onChange({ ...step, instructions: e.target.value })}
-          className="mt-1 min-h-[120px]"
+          className="min-h-[120px]"
+          wrapperClassName="mt-1"
+          dictate={present ? "prose" : null}
           placeholder={human ? "What should the reviewer check before accepting?" : "What should this step do?"}
         />
       </div>

@@ -24,7 +24,7 @@ import { scheduleRetention, stopRetentionTimers } from "./retention.ts";
 import { requestPreviewTwinSweep } from "./preview-twins.ts";
 import { DISCLAIM_PREF_KEY } from "./disclaim.ts";
 import { initDisclaimSwitch } from "./disclaim-switch.ts";
-import { startApiServer, attachedClientCount } from "./server.ts";
+import { startApiServer, attachedClientCount, closeDictation } from "./server.ts";
 import { rehydratePath } from "./login-path.ts";
 import { refreshAllModels, startPeriodicDiscovery } from "./model-discovery.ts";
 import { reapLiveFxProcs } from "./fx-acp.ts";
@@ -222,6 +222,9 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
     () => undefined,
     (err: unknown) => daemonLog(`applying the choice about the tasks failed: ${String(err)}`),
   ).finally(() => disposeSdkSessions());
+  // Voice dictation: model downloads stop (their `.partial` files stay), then the helper closes. Awaited with the agents' choice
+  // above, inside the same bound, before the process exits.
+  const closingDictation = closeDictation().catch(() => undefined);
   // Remove the creds file only when it is still ours: the pid check also
   // covers a successor (the app taking over) that already rewrote it.
   if (ownsCreds && readCoreCreds(dataDir)?.pid === process.pid) {
@@ -235,7 +238,7 @@ function shutdown(reason: string, code = 0, opts: { realStop?: boolean; stopTask
   // stuck worker can never hold the shutdown. `process.exit` is the only way out.
   // The freeze's backlog writes land first (bounded too).
   void Promise.race([
-    Promise.all([freezing, endingTasks]),
+    Promise.all([freezing, endingTasks, closingDictation]),
     Bun.sleep(opts.stopTasks === true ? SHUTDOWN_STOP_TASKS_WAIT_MS : SHUTDOWN_FREEZE_WAIT_MS),
   ])
     .then(() => drainCoreForQuit())

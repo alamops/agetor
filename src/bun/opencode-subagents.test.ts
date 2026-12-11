@@ -23,7 +23,11 @@ beforeAll(async () => {
   ({ rmTestDataDir } = await import("./test-data-dir.ts"));
 });
 
+// The database is shared by every file of one `bun test` process: a task left here in `running` is torn down, slowly, by a later
+// file that deletes every task in its own cleanup.
+const seededTaskIds: string[] = [];
 afterAll(() => {
+  for (const id of seededTaskIds) db.db.run("DELETE FROM tasks WHERE id = ?", [id]);
   rmTestDataDir(DATA_DIR);
 });
 
@@ -61,6 +65,7 @@ function seedTask(): { taskId: string; runId: string } {
     createdAt: now, updatedAt: now, hasOpenableRun: false, pendingInteractionCount: 0, openTerminalCount: 0, archivedAt: null,
   };
   db.tasks.insert(t);
+  seededTaskIds.push(taskId);
   db.runs.insert({
     id: runId, taskId, agent: "opencode", status: "running", startedAt: now, endedAt: null, exitCode: null,
     tmuxSession: null, claudeSessionId: null, codexSessionId: null, cursorSessionId: null, geminiSessionId: null, fxSessionId: null,

@@ -15,7 +15,9 @@ import path from "node:path";
 //   5. a line that tells history: it also carries one of HISTORY_MARKERS ("legacy", "earlier build", "no longer",
 //      "removed", "used to" ...), whether it is a comment, a trailing comment or a test title or fixture string about a
 //      session an earlier build left. A line that says tmux is used today has no marker and fails,
-//   6. a line of RETIRED_SURFACE_FILES: the two tests that pin that a removed route or setting stays gone.
+//   6. a line of RETIRED_SURFACE_FILES: the two tests that pin that a removed route or setting stays gone,
+//   7. one quoted word in the voice-dictation vocabulary (SPOKEN_WORD_FILES): a developer may say "tmux" out loud, and the
+//      speech model is primed to spell it; the line holds nothing but quoted words.
 //
 // A line that spawns tmux, imports a tmux module, or names the `AGETOR_TMUX_*` seams fails whatever its words. A file whose
 // name contains `tmux` fails unless it is in KEPT_FILES.
@@ -73,6 +75,11 @@ const KEPT_FILES = new Set([
 
 /** Tests that pin a removed route or setting stays gone: they have to name it. Code lines there only; spawns and imports still fail. */
 const RETIRED_SURFACE_FILES = new Set(["e2e/harness-behaviour-settings.spec.ts", "src/bun/route-policy-endpoint.test.ts"]);
+
+/** Files holding the words a developer says out loud, so the dictation model spells them as written. A line there that is only
+ *  a comma-separated list of quoted words may include `tmux` (it is a word the user speaks, not something Agetor runs). */
+const SPOKEN_WORD_FILES = new Set(["src/shared/dictation.ts"]);
+const QUOTED_WORD_LIST_LINE = /^\s*"[^"\n]+"(\s*,\s*"[^"\n]+")*\s*,?\s*$/;
 
 /** The release gate and its test: `verifyNoMultiplexer` rejects a bundle that holds a terminal multiplexer, so the code and
  *  its comments and fixtures name the binaries by their file names. Spawns, imports and the retired seams still fail there. */
@@ -148,6 +155,7 @@ export function scanText(file: string, text: string): Violation[] {
     if (IMPORT_OF_TMUX.test(raw) && !comment) { add("imports a tmux module"); return; }
     if (RETIRED_SEAMS.test(raw)) { add("names a retired AGETOR_TMUX_* seam"); return; }
     if (REJECTION_FILES.has(file)) return;
+    if (SPOKEN_WORD_FILES.has(file) && QUOTED_WORD_LIST_LINE.test(raw)) return;
     if (comment) {
       if (!HISTORY_MARKERS.test(raw)) add("a comment that names tmux without telling history");
       return;
@@ -283,6 +291,14 @@ describe("the guard's own rules", () => {
     expect(scan("const t = tmuxPromptsLike; tmuxBin();")).toEqual(["code names tmux without telling history"]);
     expect(scan('const k = "tmux-card"; src.tmuxCard(a, b);')).toEqual([]);
     expect(scan("const tmuxCardful = 1;")).toEqual(["code names tmux without telling history"]);
+  });
+
+  test("the dictation vocabulary may list the spoken word, and only as a bare quoted-word line in its own file", () => {
+    const words = '  "cherry-pick", "branch", "worktree", "tmux",';
+    expect(scanText("src/shared/dictation.ts", words)).toEqual([]);
+    expect(scanText("src/bun/orchestrator.ts", words).map((v) => v.why)).toEqual(["code names tmux without telling history"]);
+    expect(scanText("src/shared/dictation.ts", 'const t = "tmux";').map((v) => v.why)).toEqual(["code names tmux without telling history"]);
+    expect(scanText("src/shared/dictation.ts", '  Bun.spawn(["tmux", "ls"]),').map((v) => v.why)).toEqual(["spawns tmux"]);
   });
 
   test("a tmux dependency, script, workflow step or packaging line in the build files fails", () => {

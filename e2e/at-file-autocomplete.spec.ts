@@ -214,7 +214,12 @@ function highlightMarks(scope: Locator): Locator {
  *  metrics.md §2). Both sides are read via `getComputedStyle`, so the
  *  strings compare format-for-format with no normalization needed. */
 async function expectBackdropMirrors(textarea: Locator): Promise<void> {
-  const backdrop = textarea.locator("xpath=..").getByTestId("at-highlight-backdrop");
+  // The backdrop is the textarea's sibling, but a dictated textarea sits inside
+  // its own wrapper div, so the shared parent is the nearest ancestor that holds
+  // a backdrop, not necessarily the direct parent.
+  const backdrop = textarea
+    .locator("xpath=ancestor::*[.//*[@data-testid='at-highlight-backdrop']][1]")
+    .getByTestId("at-highlight-backdrop");
   const metrics = await textarea.evaluate((el) => {
     const cs = getComputedStyle(el);
     return {

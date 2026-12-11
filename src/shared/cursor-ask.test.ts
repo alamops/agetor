@@ -90,6 +90,19 @@ describe("cursorAskFromToolUse", () => {
 });
 
 describe("cursorAskAnswersFromLabels", () => {
+  test("a pick that names no current option is an error, even with text beside it; text alone and a repeated pick are fine", () => {
+    const questions = [{ id: "q1", options: [{ id: "a", label: "Alpha" }] }];
+    for (const pick of [{ selected: ["Gone"] }, { selected: [], selectedOptionIds: ["gone"] }, { selected: ["Alpha"], selectedOptionIds: ["a", "gone"] }]) {
+      expect(cursorAskAnswersFromLabels(questions, [{ ...pick, custom: "note" }]).ok).toBe(false);
+      expect(cursorAskAnswersFromLabels(questions, [pick]).ok).toBe(false);
+    }
+    expect(cursorAskAnswersFromLabels(questions, [{ selected: [], selectedOptionIds: [], custom: "note" }]))
+      .toEqual({ ok: true, answers: [{ questionId: "q1", selectedOptionIds: [], text: "note" }] });
+    for (const pick of [{ selected: ["Alpha", "Alpha"] }, { selected: [], selectedOptionIds: ["a", "a"] }]) {
+      expect(cursorAskAnswersFromLabels(questions, [pick])).toEqual({ ok: true, answers: [{ questionId: "q1", selectedOptionIds: ["a"] }] });
+    }
+  });
+
   test("duplicate labels bind in order", () => {
     const mapped = cursorAskAnswersFromLabels(
       questions,

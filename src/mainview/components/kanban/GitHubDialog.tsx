@@ -1,3 +1,4 @@
+import { isImeKey } from "@/lib/ime-key";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -51,6 +52,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { Dialog } from "@/components/ui/dialog";
+import { useSubmitScope } from "@/lib/dictation/submit-scope";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select } from "@/components/ui/select";
@@ -614,6 +616,12 @@ function credentialSetupStep1(provider: GitProvider | "mixed" | null): string {
 }
 
 export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, itemDetailPrefill, onClose, onOpenSettings, onOpenPipelines, onOpenSettingsAgents }: Props) {
+  // Every submit below that clears or closes a form with a dictated field after its
+  // request is wrapped in `dialogScope.track` (R-M2): the words a transcript brings
+  // meanwhile wait for it, then land in the form (it failed) or behind a Copy
+  // button (it closed). The scope is the dialog's own content (`contents`: no box,
+  // so the panel's flex layout is untouched), read when the submit starts.
+  const dialogScope = useSubmitScope();
   const [projectPath, setProjectPath] = useState("");
   // "All repositories" (G8/F15) — see AGGREGATE_PROJECT_PATH.
   const isAggregate = projectPath === AGGREGATE_PROJECT_PATH;
@@ -2215,7 +2223,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     setSelectedDiscussion((cur) => (cur && cur.id === discussion.id ? null : discussion));
   };
 
-  const submitDiscussionComment = async () => {
+  const submitDiscussionComment = () => dialogScope.track(async () => {
     if (!projectPath || !selectedDiscussion || discussionCommentBusy) return;
     const body = discussionCommentDraft.trim();
     if (!body) return;
@@ -2232,7 +2240,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     } finally {
       setDiscussionCommentBusy(false);
     }
-  };
+  });
 
   const setDiscussionAnswer = async (comment: GitHubDiscussionComment, answer: boolean) => {
     if (!projectPath) return;
@@ -2293,7 +2301,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     }
   };
 
-  const createDiscussion = async () => {
+  const createDiscussion = () => dialogScope.track(async () => {
     if (!projectPath || discussionCreateBusy) return;
     const title = newDiscussionTitle.trim();
     const body = newDiscussionBody.trim();
@@ -2312,7 +2320,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     } finally {
       setDiscussionCreateBusy(false);
     }
-  };
+  });
 
   useEffect(() => {
     // The New PR composer is hidden in aggregate mode (needs a concrete repo).
@@ -2680,7 +2688,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
       });
   }, [open, projectPath, expandedItem, expandedItemProvider, providerSettled, reviewComments, reviewCommentsLoading, reviewCommentErrors]);
 
-  const submitComment = async (item: GitHubListItem) => {
+  const submitComment = (item: GitHubListItem) => dialogScope.track(async () => {
     const itemPath = item.sourcePath ?? projectPath;
     const body = (commentDrafts[itemKey(item)] ?? "").trim();
     if (!projectPath || !body || commentSubmitting[itemKey(item)]) return;
@@ -2695,7 +2703,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     } finally {
       setCommentSubmitting((cur) => ({ ...cur, [itemKey(item)]: false }));
     }
-  };
+  });
 
   const submitLineComment = async (item: GitHubListItem, target: LineCommentTarget) => {
     const itemPath = item.sourcePath ?? projectPath;
@@ -2712,7 +2720,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     setReviewCommentErrors((cur) => ({ ...cur, [itemKey(item)]: undefined }));
   };
 
-  const submitReviewReply = async (item: GitHubListItem, commentId: number) => {
+  const submitReviewReply = (item: GitHubListItem, commentId: number) => dialogScope.track(async () => {
     const itemPath = item.sourcePath ?? projectPath;
     const body = (reviewReplyDrafts[commentId] ?? "").trim();
     if (!projectPath || item.kind !== "pulls" || !body || reviewReplySubmitting[commentId]) return;
@@ -2732,7 +2740,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     } finally {
       setReviewReplySubmitting((cur) => ({ ...cur, [commentId]: false }));
     }
-  };
+  });
 
   const applySuggestion = async (item: GitHubListItem, commentId: number) => {
     const itemPath = item.sourcePath ?? projectPath;
@@ -2876,7 +2884,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     patchDetailView(next);
   };
 
-  const runPullReview = async (item: GitHubListItem, event: GitHubPullReviewEvent) => {
+  const runPullReview = (item: GitHubListItem, event: GitHubPullReviewEvent) => dialogScope.track(async () => {
     const itemPath = item.sourcePath ?? projectPath;
     const body = (reviewDrafts[itemKey(item)] ?? "").trim();
     const pending = pendingReview[itemKey(item)] ?? [];
@@ -2923,7 +2931,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     } finally {
       setActionBusy((cur) => ({ ...cur, [itemKey(item)]: undefined }));
     }
-  };
+  });
 
   const addToReview = (item: GitHubListItem, target: LineCommentTarget) => {
     // A comment queued against the current diff starts a fresh (non-stale) queue.
@@ -2936,7 +2944,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     setPendingReview((cur) => ({ ...cur, [itemKey(item)]: (cur[itemKey(item)] ?? []).filter((_, i) => i !== index) }));
   };
 
-  const runPullMerge = async (item: GitHubListItem) => {
+  const runPullMerge = (item: GitHubListItem) => dialogScope.track(async () => {
     const itemPath = item.sourcePath ?? projectPath;
     if (!projectPath || actionBusy[itemKey(item)]) return;
     const method = mergeMethods[itemKey(item)] ?? "merge";
@@ -2967,7 +2975,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     } finally {
       setActionBusy((cur) => ({ ...cur, [itemKey(item)]: undefined }));
     }
-  };
+  });
 
   const runUpdateBranch = async (item: GitHubListItem) => {
     const itemPath = item.sourcePath ?? projectPath;
@@ -3005,7 +3013,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     }
   };
 
-  const runPullClose = async (item: GitHubListItem) => {
+  const runPullClose = (item: GitHubListItem) => dialogScope.track(async () => {
     const itemPath = item.sourcePath ?? projectPath;
     if (!projectPath || actionBusy[itemKey(item)]) return;
     const comment = (closeDrafts[itemKey(item)] ?? "").trim();
@@ -3027,7 +3035,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     } finally {
       setActionBusy((cur) => ({ ...cur, [itemKey(item)]: undefined }));
     }
-  };
+  });
 
   const runReopenPull = async (item: GitHubListItem) => {
     const itemPath = item.sourcePath ?? projectPath;
@@ -3218,7 +3226,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     });
   };
 
-  const createIssue = async () => {
+  const createIssue = () => dialogScope.track(async () => {
     const title = newIssueTitle.trim();
     if (!projectPath || !title || newIssueSubmitting) return;
     const milestone = parseMilestone(newIssueMilestone);
@@ -3247,7 +3255,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     } finally {
       setNewIssueSubmitting(false);
     }
-  };
+  });
 
   const pushHead = async () => {
     const head = newPullHead.trim();
@@ -3265,7 +3273,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     }
   };
 
-  const createPull = async () => {
+  const createPull = () => dialogScope.track(async () => {
     const title = newPullTitle.trim();
     const head = newPullHead.trim();
     const base = newPullBase.trim();
@@ -3297,7 +3305,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     } finally {
       setNewPullSubmitting(false);
     }
-  };
+  });
 
   const updateIssueState = async (item: GitHubListItem, nextState: "open" | "closed") => {
     const itemPath = item.sourcePath ?? projectPath;
@@ -3358,7 +3366,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     }
   };
 
-  const saveEdit = async (item: GitHubListItem) => {
+  const saveEdit = (item: GitHubListItem) => dialogScope.track(async () => {
     const itemPath = item.sourcePath ?? projectPath;
     if (!projectPath || actionBusy[itemKey(item)]) return;
     const title = (titleDrafts[itemKey(item)] ?? item.title).trim();
@@ -3384,7 +3392,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     } finally {
       setActionBusy((cur) => ({ ...cur, [itemKey(item)]: undefined }));
     }
-  };
+  });
 
   const requestReviewers = async (item: GitHubListItem) => {
     const itemPath = item.sourcePath ?? projectPath;
@@ -3449,6 +3457,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
       labelledBy="github-dialog-title"
       className="flex max-h-[86vh] w-full max-w-5xl flex-col p-0"
     >
+      <div ref={dialogScope.ref} className="contents">
       <header className="flex items-start justify-between gap-3 border-b border-border/60 p-3">
         {showDetail && expandedItem ? (
           <div className="flex min-w-0 items-center gap-2">
@@ -3736,11 +3745,14 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
         <div className="relative md:col-span-2">
           <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
+            dictate="search"
+            // Room for the "GH" toggle only when it renders.
+            wrapperClassName={caps.searchSyntax ? "[&>div]:right-11 [&>input[data-dictation-kind]]:pr-[4.5rem]" : undefined}
             {...IDENTIFIER_INPUT_PROPS}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (searchSyntax && e.key === "Enter") {
+              if (searchSyntax && e.key === "Enter" && !isImeKey(e)) {
                 e.preventDefault();
                 setSearchSubmitted(query);
               }
@@ -4365,6 +4377,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
         </>
         )}
       </div>
+      </div>
     </Dialog>
   );
 }
@@ -4434,6 +4447,7 @@ function PullComposer({
       </div>
       <div className="grid gap-2">
         <Input
+          dictate="title"
           value={title}
           onChange={(e) => onTitleChange(e.target.value)}
           placeholder="Title"
@@ -4459,6 +4473,7 @@ function PullComposer({
           />
         </div>
         <Textarea
+          dictate="prose"
           value={body}
           onChange={(e) => onBodyChange(e.target.value)}
           placeholder="Markdown body..."
@@ -4578,6 +4593,7 @@ function IssueComposer({
       </div>
       <div className="grid gap-2">
         <Input
+          dictate="title"
           value={title}
           onChange={(e) => onTitleChange(e.target.value)}
           placeholder="Title"
@@ -4585,6 +4601,7 @@ function IssueComposer({
           disabled={submitting}
         />
         <Textarea
+          dictate="prose"
           value={body}
           onChange={(e) => onBodyChange(e.target.value)}
           placeholder="Markdown body..."
@@ -4665,7 +4682,8 @@ function LabelManager({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const create = async () => {
+  const scope = useSubmitScope();
+  const create = () => scope.track(async () => {
     const n = name.trim();
     if (!n || creating) return;
     setCreating(true);
@@ -4680,10 +4698,10 @@ function LabelManager({
     } finally {
       setCreating(false);
     }
-  };
+  });
 
   return (
-    <div className="mb-3 rounded-md border border-border/60 bg-card p-3">
+    <div ref={scope.ref} className="mb-3 rounded-md border border-border/60 bg-card p-3">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
           <Tag className="size-3.5" />
@@ -4704,7 +4722,7 @@ function LabelManager({
           <span className="size-4 shrink-0 rounded-full border border-border/60" style={{ backgroundColor: labelSwatch(color) }} />
           <Input {...IDENTIFIER_INPUT_PROPS} value={color} onChange={(e) => setColor(e.target.value)} placeholder="hex" className="h-8 w-20 text-xs" disabled={creating || !authenticated} />
         </div>
-        <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
+        <Input dictate="title" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
         <Button
           size="sm"
           disabled={creating || !name.trim() || !authenticated}
@@ -4753,7 +4771,8 @@ function LabelRow({
 
   const reset = () => { setName(label.name); setColor(label.color); setDescription(label.description); setError(null); };
 
-  const save = async () => {
+  const scope = useSubmitScope();
+  const save = () => scope.track(async () => {
     if (busy || !name.trim()) return;
     setBusy("save");
     setError(null);
@@ -4765,7 +4784,7 @@ function LabelRow({
     } finally {
       setBusy(null);
     }
-  };
+  });
 
   const del = async () => {
     if (busy) return;
@@ -4782,14 +4801,14 @@ function LabelRow({
 
   if (editing) {
     return (
-      <div className="rounded border border-border/60 p-2">
+      <div ref={scope.ref} className="rounded border border-border/60 p-2">
         <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.4fr)]">
           <Input {...IDENTIFIER_INPUT_PROPS} value={name} onChange={(e) => setName(e.target.value)} className="h-7 text-xs" disabled={busy === "save"} />
           <div className="flex items-center gap-1">
             <span className="size-4 shrink-0 rounded-full border border-border/60" style={{ backgroundColor: labelSwatch(color) }} />
             <Input {...IDENTIFIER_INPUT_PROPS} value={color} onChange={(e) => setColor(e.target.value)} placeholder="hex" className="h-7 w-20 text-xs" disabled={busy === "save"} />
           </div>
-          <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description" className="h-7 text-xs" disabled={busy === "save"} />
+          <Input dictate="title" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description" className="h-7 text-xs" disabled={busy === "save"} />
         </div>
         {error && (
           <div className="mt-1 flex items-center gap-1 text-[11px] text-danger">
@@ -4892,7 +4911,8 @@ function MilestoneManager({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const create = async () => {
+  const scope = useSubmitScope();
+  const create = () => scope.track(async () => {
     const t = title.trim();
     if (!t || creating) return;
     setCreating(true);
@@ -4907,10 +4927,10 @@ function MilestoneManager({
     } finally {
       setCreating(false);
     }
-  };
+  });
 
   return (
-    <div className="mb-3 rounded-md border border-border/60 bg-card p-3">
+    <div ref={scope.ref} className="mb-3 rounded-md border border-border/60 bg-card p-3">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
           <Milestone className="size-3.5" />
@@ -4926,9 +4946,9 @@ function MilestoneManager({
         </div>
       </div>
       <div className="mb-2 grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.4fr)_auto]">
-        <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" className="h-8 text-xs" disabled={creating || !authenticated} />
+        <Input dictate="title" value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Title" className="h-8 text-xs" disabled={creating || !authenticated} />
         <Input type="date" value={dueOn} onChange={(e) => setDueOn(e.target.value)} title="Due date (optional)" className="h-8 w-36 text-xs" disabled={creating || !authenticated} />
-        <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
+        <Input dictate="title" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
         <Button
           size="sm"
           disabled={creating || !title.trim() || !authenticated}
@@ -4985,7 +5005,8 @@ function MilestoneRow({
     setError(null);
   };
 
-  const save = async () => {
+  const scope = useSubmitScope();
+  const save = () => scope.track(async () => {
     if (busy || !title.trim()) return;
     setBusy("save");
     setError(null);
@@ -4999,7 +5020,7 @@ function MilestoneRow({
     } finally {
       setBusy(null);
     }
-  };
+  });
 
   const toggleState = async () => {
     if (busy) return;
@@ -5029,11 +5050,11 @@ function MilestoneRow({
 
   if (editing) {
     return (
-      <div className="rounded border border-border/60 p-2">
+      <div ref={scope.ref} className="rounded border border-border/60 p-2">
         <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1.4fr)]">
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} className="h-7 text-xs" disabled={busy === "save"} />
+          <Input dictate="title" value={title} onChange={(e) => setTitle(e.target.value)} className="h-7 text-xs" disabled={busy === "save"} />
           <Input type="date" value={dueOn} onChange={(e) => setDueOn(e.target.value)} title="Due date" className="h-7 w-36 text-xs" disabled={busy === "save"} />
-          <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description" className="h-7 text-xs" disabled={busy === "save"} />
+          <Input dictate="title" value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Description" className="h-7 text-xs" disabled={busy === "save"} />
         </div>
         {error && (
           <div className="mt-1 flex items-center gap-1 text-[11px] text-danger">
@@ -5151,7 +5172,8 @@ function ReleasesManager({
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const create = async () => {
+  const scope = useSubmitScope();
+  const create = () => scope.track(async () => {
     const t = tagName.trim();
     if (!t || creating) return;
     setCreating(true);
@@ -5168,10 +5190,10 @@ function ReleasesManager({
     } finally {
       setCreating(false);
     }
-  };
+  });
 
   return (
-    <div className="mb-3 rounded-md border border-border/60 bg-card p-3">
+    <div ref={scope.ref} className="mb-3 rounded-md border border-border/60 bg-card p-3">
       <div className="mb-2 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
           <Rocket className="size-3.5" />
@@ -5198,16 +5220,18 @@ function ReleasesManager({
           list="github-dialog-release-tags"
           disabled={creating || !authenticated}
         />
-        <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Release title (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
+        <Input dictate="title" value={name} onChange={(e) => setName(e.target.value)} placeholder="Release title (optional)" className="h-8 text-xs" disabled={creating || !authenticated} />
         <datalist id="github-dialog-release-tags">
           {tags.map((t) => <option key={t.name} value={t.name} />)}
         </datalist>
       </div>
       <Textarea
+        dictate="prose"
+        wrapperClassName="mb-2"
         value={body}
         onChange={(e) => setBody(e.target.value)}
         placeholder="Release notes (optional, markdown)"
-        className="mb-2 min-h-16 resize-y text-xs"
+        className="min-h-16 resize-y text-xs"
         disabled={creating || !authenticated}
       />
       <div className="mb-2 flex flex-wrap items-center gap-3">
@@ -5278,7 +5302,8 @@ function ReleaseRow({
     setError(null);
   };
 
-  const save = async () => {
+  const scope = useSubmitScope();
+  const save = () => scope.track(async () => {
     if (busy) return;
     setBusy("save");
     setError(null);
@@ -5290,7 +5315,7 @@ function ReleaseRow({
     } finally {
       setBusy(null);
     }
-  };
+  });
 
   const del = async () => {
     if (busy) return;
@@ -5307,12 +5332,12 @@ function ReleaseRow({
 
   if (editing) {
     return (
-      <div className="rounded border border-border/60 p-2">
+      <div ref={scope.ref} className="rounded border border-border/60 p-2">
         <div className="grid gap-2 md:grid-cols-[minmax(0,0.6fr)_minmax(0,1fr)]">
           <span className="flex items-center truncate rounded border border-border/60 px-2 text-[11px] text-muted-foreground">{release.tagName}</span>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="Release title" className="h-7 text-xs" disabled={busy === "save"} />
+          <Input dictate="title" value={name} onChange={(e) => setName(e.target.value)} placeholder="Release title" className="h-7 text-xs" disabled={busy === "save"} />
         </div>
-        <Textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder="Release notes" className="mt-2 min-h-16 resize-y text-xs" disabled={busy === "save"} />
+        <Textarea dictate="prose" wrapperClassName="mt-2" value={body} onChange={(e) => setBody(e.target.value)} placeholder="Release notes" className="min-h-16 resize-y text-xs" disabled={busy === "save"} />
         <div className="mt-2 flex flex-wrap items-center gap-3">
           <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <input type="checkbox" checked={draft} disabled={busy === "save"} onChange={(e) => setDraft(e.target.checked)} />
@@ -6080,7 +6105,7 @@ function ProjectsPanel({
                 placeholder="#number"
                 className="h-8 flex-1 text-xs"
                 disabled={addBusy || !authenticated}
-                onKeyDown={(e) => { if (e.key === "Enter" && !addDisabled) onAddItem(); }}
+                onKeyDown={(e) => { if (e.key === "Enter" && !isImeKey(e) && !addDisabled) onAddItem(); }}
               />
               <Button
                 size="sm"
@@ -6321,14 +6346,17 @@ function DiscussionsPanel({
               ))}
             </Select>
             <Input
+              dictate="title"
+              wrapperClassName="flex-1"
               value={newTitle}
               onChange={(e) => onNewTitleChange(e.target.value)}
               placeholder="Title"
-              className="h-8 flex-1 text-xs"
+              className="h-8 text-xs"
               disabled={createBusy}
             />
           </div>
           <Textarea
+            dictate="prose"
             value={newBody}
             onChange={(e) => onNewBodyChange(e.target.value)}
             placeholder="Write your discussion…"
@@ -6554,6 +6582,7 @@ function DiscussionDetailView({
           </div>
           <div className="mt-2 rounded border border-border/50 bg-background/40 p-1.5">
             <Textarea
+              dictate="prose"
               value={commentDraft}
               onChange={(e) => onCommentDraftChange(e.target.value)}
               placeholder={authenticated ? "Add a comment…" : "Sign in to GitHub to comment"}
@@ -7758,6 +7787,7 @@ function ItemEditor({
       )}
       <div className="grid gap-2">
         <Input
+          dictate="title"
           value={title}
           onChange={(e) => onTitleChange(e.target.value)}
           placeholder="Title"
@@ -7765,6 +7795,7 @@ function ItemEditor({
           disabled={busy}
         />
         <Textarea
+          dictate="prose"
           value={body}
           onChange={(e) => onBodyChange(e.target.value)}
           placeholder="Markdown body..."
@@ -8297,6 +8328,7 @@ function PullActionGrid({
           )}
         </div>
         <Textarea
+          dictate="prose"
           value={reviewDraft}
           onChange={(e) => onReviewDraftChange(e.target.value)}
           placeholder={pendingCount > 0 ? "Optional review summary — submits the queued comments" : "Review note..."}
@@ -8393,6 +8425,7 @@ function PullActionGrid({
       <div className="min-w-0">
         <div className="mb-1 text-[11px] font-medium uppercase text-muted-foreground">Close</div>
         <Textarea
+          dictate="prose"
           value={closeDraft}
           onChange={(e) => onCloseDraftChange(e.target.value)}
           placeholder="Optional close comment..."
@@ -9086,6 +9119,7 @@ function ReviewComments({
                 )}
                 <div className="border-t border-border/50 p-2">
                   <Textarea
+                    dictate="prose"
                     value={draft}
                     onChange={(e) => onDraftChange(comment.id, e.target.value)}
                     placeholder="Reply..."
@@ -9193,6 +9227,7 @@ function Conversation({
 
       <div className="mt-3 rounded-md border border-border/60 bg-card p-2">
         <Textarea
+          dictate="prose"
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}
           placeholder="Add a comment..."
@@ -9277,7 +9312,8 @@ function EditableCommentBody({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const save = async () => {
+  const scope = useSubmitScope();
+  const save = () => scope.track(async () => {
     const next = draft.trim();
     if (!next || busy) return;
     setBusy("save");
@@ -9290,7 +9326,7 @@ function EditableCommentBody({
     } finally {
       setBusy(null);
     }
-  };
+  });
 
   const del = async () => {
     if (busy) return;
@@ -9308,8 +9344,9 @@ function EditableCommentBody({
 
   if (editing) {
     return (
-      <div className="px-3 py-2">
+      <div ref={scope.ref} className="px-3 py-2">
         <Textarea
+          dictate="prose"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           className="min-h-20 resize-y text-sm"
@@ -9787,7 +9824,8 @@ function DiffBody({
     return suggestMode ? "```suggestion\n" + raw + "\n```" : raw;
   };
 
-  const submit = async (target: Omit<LineCommentTarget, "body">) => {
+  const scope = useSubmitScope();
+  const submit = (target: Omit<LineCommentTarget, "body">) => scope.track(async () => {
     const raw = draft.trim();
     if (!raw || submitting) return;
     setSubmitting(true);
@@ -9803,7 +9841,7 @@ function DiffBody({
     } finally {
       setSubmitting(false);
     }
-  };
+  });
 
   const queue = (target: Omit<LineCommentTarget, "body">) => {
     const raw = draft.trim();
@@ -9816,7 +9854,7 @@ function DiffBody({
   };
 
   return (
-    <div className="overflow-x-auto bg-card font-mono text-xs leading-relaxed">
+    <div ref={scope.ref} className="overflow-x-auto bg-card font-mono text-xs leading-relaxed">
       {rows.map((r, i) => {
         const target = commentTarget(r);
         const rowKey = `${r.kind}-${r.old ?? ""}-${r.neu ?? ""}-${i}`;
@@ -9874,6 +9912,7 @@ function DiffBody({
             {selected && target && (
               <div className="border-y border-border/50 bg-background px-3 py-2 font-sans">
                 <Textarea
+                  dictate={suggestMode ? null : "prose"}
                   value={draft}
                   onChange={(e) => setDraft(e.target.value)}
                   placeholder={suggestMode

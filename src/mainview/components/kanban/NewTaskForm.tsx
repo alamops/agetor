@@ -24,7 +24,9 @@ import { repositoryFileScopes } from "@/lib/repo-selection";
 import { selectionPayload } from "@/lib/worktree-payload";
 import { TaskTypePicker } from "./TaskTypePicker";
 import { captureDroppedOrPastedItems } from "./ReferencesPicker";
-import { PromptComposer, usePromptCapture } from "./PromptComposer";
+import { PromptComposer, dictationProjectWords, projectNameOf, usePromptCapture } from "./PromptComposer";
+import { registerSink } from "@/lib/dictation/controller";
+import { formatTranscript } from "../../../shared/dictation.ts";
 import { useWorktreeOptions } from "./WorktreeOptions";
 import { TaskLaunchPickers, useTaskLaunch } from "./TaskLaunchPickers";
 import { WorkspaceSection } from "./WorkspaceSection";
@@ -125,6 +127,10 @@ interface Props {
 
 /** Width of the collapsed icon rail. */
 const RAIL_WIDTH = 44;
+
+/** `registerSink` ids of the panel's two dictated fields (see the sink effect in `NewTaskForm`). */
+const NEW_TASK_PROMPT_SINK = "new-task-prompt";
+const NEW_TASK_TITLE_SINK = "new-task-title";
 
 export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSettingsAgents, onOpenPipelines, agentModels, harnessModels, onRefreshModels, focusNonce }: Props) {
   // Collapsed = thin icon rail; the board's `flex-1` <main> takes the freed
@@ -240,6 +246,39 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
   // aside-wide drop zone below (`onAsideDrop`) — see `PromptComposer.tsx`'s
   // `capture` seam doc for why this needs real `useState` dispatchers.
   const capture = usePromptCapture({ textareaRef: promptRef, setPrompt, setReferences });
+
+  // Voice dictation (docs/plans/agetor-whisper.md T10, §7.2). The panel's
+  // fields unmount while it is collapsed but their state lives here, so a
+  // recording that is still running or transcribing when the user collapses it
+  // is delivered through these two sinks: the same formatting typing at the end
+  // of the field would get (`formatTranscript`), through the form's own setters.
+  useEffect(() => {
+    const unregisterPrompt = registerSink(NEW_TASK_PROMPT_SINK, (text) =>
+      setPrompt((cur) => cur + formatTranscript(text, "prose", cur)),
+    );
+    const unregisterTitle = registerSink(NEW_TASK_TITLE_SINK, (text) =>
+      setTitle((cur) => cur + formatTranscript(text, "title", cur)),
+    );
+    return () => {
+      unregisterPrompt();
+      unregisterTitle();
+    };
+  }, []);
+  // The project's names the model is primed with (D10): each selected
+  // repository's folder name and the base branch picked for it. The composer
+  // adds the `@` file names itself.
+  const projectWords = useMemo(
+    () => dictationProjectWords(repos.flatMap((r) => [projectNameOf(r.root ?? r.path), r.baseRef])),
+    [repos],
+  );
+  const promptDictation = useMemo(
+    () => ({ sinkId: NEW_TASK_PROMPT_SINK, projectWords }),
+    [projectWords],
+  );
+  const titleDictate = useMemo(
+    () => ({ kind: "title" as const, sinkId: NEW_TASK_TITLE_SINK, projectWords }),
+    [projectWords],
+  );
 
   // The label the overage warning and the Run gate name: the harness a launch
   // will ACTUALLY run under (the selected profile's, a pipeline's start step's,
@@ -483,6 +522,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
                   placeholder="Short description"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
+                  dictate={titleDictate}
                 />
               </Field>
 
@@ -497,6 +537,7 @@ export function NewTaskForm({ onSubmit, agents, harnesses, stacks = [], onOpenSe
                 fileScopes={fileScopes}
                 textareaRef={promptRef}
                 capture={capture}
+                dictation={promptDictation}
                 startingFolder={workdir || undefined}
                 footer={promptOverage && (
                   <Notice tone="warning">

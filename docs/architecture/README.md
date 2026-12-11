@@ -29,6 +29,7 @@ Code comments cite these docs by path (`docs/architecture/<doc>.md`); `src/bun/c
 | item 21, Native notifications | [notifications.md](notifications.md) |
 | item 22, Always-on host | [always-on-host.md](always-on-host.md) |
 | New with the Companion (no old section): the remote gateway, the router and its class rules, signed decisions, the audit log (the phone terminal was removed), ship-dark | [remote-gateway.md](remote-gateway.md); the keys, trust and invariants in [security.md](security.md) |
+| New with voice dictation (no old section): the helper and its protocol, the model downloads, the `dictate` prop, the controller and its sinks, the microphone entitlement and release checks | [dictation.md](dictation.md); the trust shape in [security.md](security.md), the run panel's sink contract in [run-panel.md](run-panel.md), the seams in [testing-seams.md](testing-seams.md) |
 | Windows support (no old section): the platform/command layer, the host's runtime copy, ConPTY terminals, notifications, background host, release build and the explicit POSIX test skips | [windows.md](windows.md) |
 | New with the agent host (no old section): what an agent host is, its four modes, the files, protocol, liveness, boot reconciliation, how a Claude run ends, the lifecycle matrix, queued messages, folder trust, driving Claude through the SDK, old tmux sessions, usage meters, how to test it, release notes (draft) | [agent-host.md](agent-host.md) |
 | "Importing Claude Code / OpenCode sessions started outside Agetor" | [session-import.md](session-import.md) |

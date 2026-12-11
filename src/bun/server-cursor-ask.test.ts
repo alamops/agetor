@@ -168,6 +168,21 @@ function cursorBody(answers: unknown[]): string {
   return JSON.stringify({ answers });
 }
 
+test("an unknown option with text is refused 400 and the card stays open", async () => {
+  const { __testing, registerCursorAskQuestions, answerCursorAsk, listPendingForTask } = await import("./interactions.ts");
+  __testing.reset();
+  const registered = registerCursorAskQuestions({
+    taskId: "t-unknown", runId: "run-unknown", toolCallId: "call-unknown", delivery: "live",
+    questions: [{ id: "q1", prompt: "Which?", options: [{ id: "a", label: "Alpha" }] }],
+  });
+  for (const answer of [{ selected: ["Gone"], custom: "note" }, { selected: [], selectedOptionIds: ["gone"], custom: "note" }]) {
+    const res = await fetch(url(`/ask-questions/${registered.id}/answer`), { method: "POST", headers: authHeaders(), body: cursorBody([answer]) });
+    expect(res.status).toBe(400);
+  }
+  expect(listPendingForTask("t-unknown")).toHaveLength(1);
+  answerCursorAsk(registered.id, { outcome: "cancelled" });
+});
+
 test("a custom-only answer is a skipped reply whose reason is the answer", async () => {
   const { __testing, registerCursorAskQuestions, listPendingForTask } = await import("./interactions.ts");
   __testing.reset();

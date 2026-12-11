@@ -1,4 +1,7 @@
-import { afterAll, describe, expect, test } from "bun:test";
+// POSIX-only test suite (a /bin/echo stub): skipped on win32.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
@@ -13,26 +16,32 @@ import { rmTestDataDir } from "./test-data-dir.ts";
  * AGETOR_CLAUDE_DRIVER=fake.
  * ────────────────────────────────────────────────────────────────────────── */
 
+// `bun test` runs every file in one process: all three are restored in afterAll.
+const ENV_KEYS = ["AGETOR_DATA_DIR", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_BIN"] as const;
+const savedEnv = ENV_KEYS.map((key) => [key, process.env[key]] as const);
+// Set here, not in beforeAll: db.ts opens on the imports below.
 const testDataDir = mkdtempSync(path.join(tmpdir(), "agetor-fake-claude-ask-"));
 process.env.AGETOR_DATA_DIR = testDataDir;
-// `bun test` runs every file in one process: both restored in afterAll.
-const savedDriver = process.env.AGETOR_CLAUDE_DRIVER;
-const savedClaudeBin = process.env.AGETOR_CLAUDE_BIN;
-process.env.AGETOR_CLAUDE_DRIVER = "fake";
-process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
 
 const { spawnAgent, FAKE_CLAUDE_ASK_PROMPT_MARKER, answerFakeClaudeAsk } = await import("./agents.ts");
 const { questionAnswer } = await import("./claude-cards.ts");
-const { activeAskQuestionsForTask } = await import("./interactions.ts");
+const { activeAskQuestionsForTask, resolveAskQuestions } = await import("./interactions.ts");
 const { tasks, runs } = await import("./db.ts");
 const { makeTask } = await import("../cli/test-fixtures.ts");
 
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
+  process.env.AGETOR_CLAUDE_DRIVER = "fake";
+  process.env.AGETOR_CLAUDE_BIN = "/bin/echo";
+});
+
+// The restore is not guarded: AGETOR_DATA_DIR is set on every platform, and restoring a value that
+// never changed is a no-op.
 afterAll(() => {
-  if (savedDriver === undefined) delete process.env.AGETOR_CLAUDE_DRIVER;
-  else process.env.AGETOR_CLAUDE_DRIVER = savedDriver;
-  if (savedClaudeBin === undefined) delete process.env.AGETOR_CLAUDE_BIN;
-  else process.env.AGETOR_CLAUDE_BIN = savedClaudeBin;
-  rmTestDataDir(testDataDir);
+  for (const [key, value] of savedEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  if (!AGETOR_WINDOWS_SKIP) rmTestDataDir(testDataDir);
 });
 
 const HARNESS = { id: "claude-code", kind: "claude-code", label: "Claude Code", isBuiltin: true, home: null, bin: null, env: {}, enabled: true } as never;
@@ -55,7 +64,12 @@ async function start(marker: string) {
   });
   const deadline = Date.now() + 5_000;
   while (activeAskQuestionsForTask(taskId).length === 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
-  return { taskId, agent, chunks, cleanup: () => { try { tasks.delete(taskId); } catch { /* gone */ } } };
+  const cleanup = (): void => {
+    agent.kill();
+    for (const card of activeAskQuestionsForTask(taskId)) resolveAskQuestions(card.id);
+    try { tasks.delete(taskId); } catch { /* gone */ }
+  };
+  return { taskId, agent, chunks, cleanup };
 }
 
 const answerOf = (chunks: Array<{ stream: string; data: string }>): unknown => {
@@ -70,8 +84,8 @@ function answer(cardId: string, questions: string[], answers: Array<{ selected: 
   return answerFakeClaudeAsk(cardId, made.answer);
 }
 
-describe("fake Claude question card", () => {
-  test("the plain marker registers one ordinary claude-fake card; a pick + note is answered as the host's answer and the turn reports it", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("fake Claude question card", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the plain marker registers one ordinary claude-fake card; a pick + note is answered as the host's answer and the turn reports it", async () => {
     const t = await start(FAKE_CLAUDE_ASK_PROMPT_MARKER);
     try {
       const [card] = activeAskQuestionsForTask(t.taskId);
@@ -90,7 +104,7 @@ describe("fake Claude question card", () => {
     }
   });
 
-  test(":preview is the preview layout and a pick without a note carries no annotation", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(":preview is the preview layout and a pick without a note carries no annotation", async () => {
     const t = await start(`${FAKE_CLAUDE_ASK_PROMPT_MARKER}:preview`);
     try {
       const [card] = activeAskQuestionsForTask(t.taskId);
@@ -104,12 +118,11 @@ describe("fake Claude question card", () => {
     }
   });
 
-  test(":two registers a preview question then an ordinary one, and :multi a multiple choice", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(":two registers a preview question then an ordinary one, and :multi a multiple choice", async () => {
     const two = await start(`${FAKE_CLAUDE_ASK_PROMPT_MARKER}:two`);
     try {
       const [card] = activeAskQuestionsForTask(two.taskId);
       expect(card!.questions.map((q) => q.options.some((o) => o.preview !== undefined))).toEqual([true, false]);
-      two.agent.kill();
     } finally {
       two.cleanup();
     }
@@ -125,7 +138,7 @@ describe("fake Claude question card", () => {
     }
   });
 
-  test("killing the turn withdraws its card, and an answer for a card no turn holds is refused", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("killing the turn withdraws its card, and an answer for a card no turn holds is refused", async () => {
     const t = await start(FAKE_CLAUDE_ASK_PROMPT_MARKER);
     try {
       const [card] = activeAskQuestionsForTask(t.taskId);
