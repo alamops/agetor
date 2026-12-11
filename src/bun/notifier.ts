@@ -21,7 +21,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { buildTaskDeepLink } from "./deep-link.ts";
 import { IS_WINDOWS } from "./platform.ts";
-import notifierScript from "./windows-notifier.ps1" with { type: "text" };
+import { WINDOWS_NOTIFIER_SCRIPT } from "./windows-notifier-script.ts";
 import { launchedBy } from "./daemon-mode.ts";
 import {
   notificationUrgency,

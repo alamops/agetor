@@ -2,13 +2,13 @@
 #
 #   irm https://github.com/alamops/agetor/releases/latest/download/install.ps1 | iex
 #
-# The binary is `agetor-windows-x64.exe`; its `.sha256` sidecar is verified
+# The binary is `agetor-cli-windows-x64.exe`; its `.sha256` sidecar is verified
 # before the file is moved into place. Installs to
 # %LOCALAPPDATA%\Agetor\bin and adds that directory to the user PATH.
 $ErrorActionPreference = "Stop"
 
 $repo = "https://github.com/alamops/agetor/releases/latest/download"
-$asset = "agetor-windows-x64.exe"
+$asset = "agetor-cli-windows-x64.exe"
 $installDir = Join-Path $env:LOCALAPPDATA "Agetor\bin"
 $tmp = Join-Path $env:TEMP ("agetor-install-" + [guid]::NewGuid().ToString("N"))
 
