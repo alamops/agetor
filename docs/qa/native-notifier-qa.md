@@ -86,8 +86,8 @@ Agetor window **unfocused** while events arrive unless an item says otherwise.
 - [ ] Opening a pipeline's full-page **run view** (removes the pipeline's entry).
 - [ ] Opening any **step panel** of a pipeline (removes the pipeline's entry).
 - [ ] **Mark as read** from the card's context menu.
-- [ ] Answering the question from the **CLI** (`agetor answer <id>`) or in the
-      tmux terminal — the "Waiting on you" entry goes; a newer "Task succeeded"
+- [ ] Answering the question from the **CLI** (`agetor answer <id>`) — the
+      "Waiting on you" entry goes; a newer "Task succeeded"
       entry for the same task is left alone. With two questions pending, the
       entry stays until the last one is answered.
 - [ ] The task **leaving `blocked`** (e.g. retried) removes a blocked / API

@@ -31,7 +31,7 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 
 - **Local-first.** Everything runs on your machine. There's no Agetor account, no cloud relay and no telemetry.
 - **Non-invasive.** Agetor installs no hooks and no MCP server, and it doesn't edit your `CLAUDE.md`. It drives the real CLI the way you would.
-- **Restart-safe.** Claude Code, Codex, Gemini CLI, GitHub Copilot and OpenCode run inside `tmux`, so quitting Agetor doesn't stop them, and the next launch reconnects to them. fx, Cursor and Antigravity are the exceptions: each runs as a child process of Agetor, talking the Agent Client Protocol over stdio, so a turn in progress doesn't survive a restart and can't be reattached. fx stops when Agetor quits; an Antigravity conversation resumes with your next message.
+- **Restart-safe.** Every agent runs in its own small background process (an *agent host*) with a log of everything it does, on macOS and Windows. Quitting, crashing or updating Agetor doesn't stop a turn in progress: the next launch reconnects, replays the log without duplicates, and brings back questions and permission requests that were waiting for you. A turn that finished while Agetor was closed is loaded and moves the card as usual. No `tmux` is needed. See [Agent hosts](docs/architecture/agent-host.md).
 
 ---
 
@@ -49,10 +49,10 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 ### Converse
 
 - **A live, structured transcript.** Assistant text, thinking, tool calls, subagents, plans, TODO progress and files the agent sends you each render as their own UI components, not as raw terminal output.
-- **Questions and approvals as cards.** Claude's `AskUserQuestion`, plan approvals and permission prompts show up as cards you answer in the panel. Pick an option, add a note beside it (Claude, OpenCode, Antigravity and Cursor send them together, like `Red. Notes: use a darker shade`), or click the picked option again to unselect it. Agetor then types the keystrokes into the real session. fx permission requests, Antigravity permission requests and questions, and Cursor and GitHub Copilot plans work the same way.
+- **Questions and approvals as cards.** Claude's `AskUserQuestion`, plan approvals and permission prompts show up as cards you answer in the panel. Pick an option, add a note beside it (Claude receives the note beside the option, and OpenCode, Antigravity and Cursor send them together, like `Red. Notes: use a darker shade`), or click the picked option again to unselect it. Agetor sends your answer back to the agent and the same turn carries on. fx permission requests, Antigravity permission requests and questions, and Cursor and GitHub Copilot plans work the same way.
 - **Follow-ups at any time.** You can message a running agent and the message folds into its current turn. Drafts you're not ready to send go to a per-task **Save for later** tray.
 - **An autocompleting composer.** `/` completes slash commands, skills, MCP servers and plugins. `@` completes files and folders, which Agetor resolves to real paths inside the task's worktree. You can also attach files and images and reuse saved prompts.
-- **Built-in terminals.** Every task has terminal tabs rooted in its worktree. `agetor attach <id>` connects your own terminal to the live agent session.
+- **Built-in terminals.** Every task has terminal tabs rooted in its worktree. They are ordinary shells in the app, separate from the agents, and they end when you quit.
 
 ### Ship
 
@@ -64,7 +64,7 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 ### Stay in the loop
 
 - **Notifications.** Native macOS notifications link straight to the task that needs you. Cards show an unread dot when the agent has said something new.
-- **Usage meter.** Plan quota for Claude Code, Codex and Cursor accounts, read with the logins those CLIs already have, and for Antigravity accounts through `agy usage` when you ask, plus local token rollups, shown in the app bar's Harnesses panel, grouped by stack.
+- **Usage meter.** Plan quota for Claude Code and Codex accounts, read through the Agent SDK and `codex app-server` (each agent's own CLI, never a login token), and for Antigravity accounts through `agy usage` when you ask, plus local token rollups, shown in the app bar's Harnesses panel, grouped by stack.
 - **Themes and automatic updates.** Auto, dark or light theme. The app is signed, notarized and updates itself in place.
 
 ---
@@ -75,14 +75,14 @@ A **harness** is the agent CLI Agetor drives. Agetor launches the real binary on
 
 | Harness | Binary | How Agetor drives it | Default model | Install |
 | --- | --- | --- | --- | --- |
-| **Claude Code** | `claude` | Interactive session in a per-task `tmux` session; output is tailed from Claude's own JSONL transcript | Opus 5.5 | `npm i -g @anthropic-ai/claude-code` |
-| **Codex** <sup>experimental</sup> | `codex` | `codex exec --json` for each turn inside `tmux`; the conversation resumes by thread id | GPT-6.1 Sol | `npm i -g @openai/codex` |
-| **Cursor** <sup>experimental</sup> | `cursor-agent` | `cursor-agent acp`: [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio) as a child process of Agetor, no `tmux`; the conversation resumes by session id | Grok 4.7 | `curl https://cursor.com/install -fsS \| bash` |
-| **Gemini CLI** <sup>experimental</sup> | `gemini` | `stream-json` headless mode for each turn inside `tmux`; the conversation resumes by session id | Gemini 3.1 Pro (preview) | `npm i -g @google/gemini-cli` |
+| **Claude Code** | `claude` | The Claude Agent SDK driving your installed `claude` in an agent host, one per task (it uses your own login and subscription); output comes from Claude's own JSONL transcript | Opus 5.5 | `npm i -g @anthropic-ai/claude-code` |
+| **Codex** <sup>experimental</sup> | `codex` | `codex exec --json` for each turn in an agent host; the conversation resumes by thread id | GPT-6.1 Sol | `npm i -g @openai/codex` |
+| **Cursor** <sup>experimental</sup> | `cursor-agent` | `cursor-agent acp`: [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio) in an agent host; the conversation resumes by session id | Grok 4.7 | `curl https://cursor.com/install -fsS \| bash` |
+| **Gemini CLI** <sup>experimental</sup> | `gemini` | `stream-json` headless mode for each turn in an agent host; the conversation resumes by session id | Gemini 3.1 Pro (preview) | `npm i -g @google/gemini-cli` |
 | **fx** (Vercel Labs) <sup>experimental</sup> | `fx` | [Agent Client Protocol](https://agentclientprotocol.com) (JSON-RPC over stdio), through Vercel AI Gateway | DeepSeek V4 Flash | `curl -fsSL https://fx.sh/setup.sh \| bash` |
 | **Antigravity** <sup>experimental</sup> | `agy` | `agy acp`, the Agent Client Protocol over stdio, one child per turn; permission requests and questions are cards you answer; the conversation resumes by session id | Gemini 4 Neon (High) | `brew install --cask antigravity-cli` |
-| **GitHub Copilot** <sup>experimental</sup> | `copilot` | `--output-format json` headless mode for each turn inside `tmux`, prompt on stdin; the conversation resumes by session id | Auto | `brew install --cask copilot-cli` |
-| **OpenCode** <sup>experimental</sup> | `opencode` | OpenCode 2 runs on a server Agetor starts and manages for each harness; OpenCode 1.x runs `opencode run` for each turn inside `tmux`. The conversation resumes by session id | OpenCode's own configured model | `brew install opencode` (the `opencode-ai` npm package, OpenCode 1.x, also works) |
+| **GitHub Copilot** <sup>experimental</sup> | `copilot` | `--output-format json` headless mode for each turn in an agent host, prompt on stdin; the conversation resumes by session id | Auto | `brew install --cask copilot-cli` |
+| **OpenCode** <sup>experimental</sup> | `opencode` | OpenCode 2 runs on a server Agetor starts and manages for each harness; OpenCode 1.x runs `opencode run` for each turn in an agent host. The conversation resumes by session id | OpenCode's own configured model | `brew install opencode` (the `opencode-ai` npm package, OpenCode 1.x, also works) |
 
 Claude Code and GitHub Copilot are enabled out of the box. Codex, Cursor, Gemini CLI, fx, Antigravity and OpenCode turn on by themselves, once, the first time Agetor finds their CLI installed, and a toast tells you which ones it turned on. If you turn one off in **Settings → Harnesses**, it stays off, even though the CLI is still installed. Extra-account harnesses you add are never touched. Settings and the onboarding checklist show whether each CLI is installed and logged in, and give an install hint if it isn't.
 
@@ -171,7 +171,7 @@ More detail: [docs/architecture/harness-antigravity.md](docs/architecture/harnes
 2. Drag **Agetor** into Applications and open it.
 3. Install at least one [harness](#supported-harnesses) and log in to it the way you normally would (for example, run `claude` once).
 
-The app is signed and notarized by Apple and updates itself. Harnesses hosted in `tmux` need it on your `PATH`; if it's missing, the app offers to use a bundled copy instead.
+The app is signed and notarized by Apple and updates itself. It needs nothing besides the harness CLIs you install.
 
 ### Desktop app (Windows 11, x64)
 
@@ -179,7 +179,7 @@ The app is signed and notarized by Apple and updates itself. Harnesses hosted in
 2. Unzip it and run **Agetor-Setup.exe** (the installer is unsigned; SmartScreen may ask you to confirm).
 3. Install at least one [harness](#supported-harnesses) and log in to it the way you normally would (for example, run `claude` once).
 
-Windows has no native tmux, so Agetor bundles [psmux](https://github.com/psmux/psmux) — a native, tmux-compatible ConPTY multiplexer — as `tmux.exe`. Agent sessions, terminals, prompt cards and reattach-on-restart work the same as on macOS. The tray icon reopens the window (or quits) when it is closed while tasks run.
+Agent hosts, terminals, prompt cards and reconnect-on-restart work the same as on macOS, with no multiplexer to install. On Windows a host runs from a copy of the runtime in your data folder, so an in-app update isn't held up by a running agent. The tray icon reopens the window (or quits) when it is closed while tasks run. If you are updating from v1.2.4, run the new installer instead of updating in the app.
 
 ### CLI
 
@@ -312,7 +312,6 @@ agetor logs <id>             # stream the conversation (--no-follow · --notify 
 agetor commit <id>           # ask the agent to commit everything and push the branch
 agetor cancel <id>           # stop the active run
 agetor resume <id>           # resume a paused fx response
-agetor attach <id>           # attach your terminal to the live tmux session
 agetor shell <id>            # open a shell in the task's worktree
 agetor diff <id>             # the task's git diff
 agetor files <id>            # files the agent sent you
@@ -349,15 +348,15 @@ By default a core only runs while the app is open (or a CLI daemon is up for fiv
 
 - **It's a switch, off by default.** Only the desktop app can turn it on. You can turn it off from Settings or with `agetor daemon background off`. The first time, macOS shows a "Background Items Added" notice. If you later switch Agetor off in **System Settings › Login Items**, Settings says "Needs approval" and offers **Open Login Items**.
 - **The background core never idle-exits.** It's the same headless core the CLI starts, but without the 5-minute idle shutdown. Set `AGETOR_DAEMON_IDLE_MS` to override that.
-- **The app and the background core take turns.** While the app is open, the login item stays alive but *parked*: it holds no port, no database and no `tmux`. When you quit the app (⌘Q), the background core takes over within a second or two and your running tasks keep going. Opening the app again hands the core back. The quit dialog says so when tasks are running: "They'll keep running in the background".
-- **Stopping it.** **Agetor › Quit Agetor Completely** (⌥⌘Q), `agetor daemon stop` and the "Quit completely" button in the quit dialog stop the background core until your next login. Settings then shows "stopped, starts again at next login" with a **Start now** button (`agetor daemon start` does the same). Agents running in `tmux` survive every one of these, including turning the switch off, and the next core reattaches them.
+- **The app and the background core take turns.** While the app is open, the login item stays alive but *parked*: it holds no port and no database. When you quit the app (⌘Q), the background core takes over within a second or two and your running tasks keep going. Opening the app again hands the core back. The quit dialog offers **Quit and keep tasks running** (the default) and **Stop all tasks and quit** when tasks are running.
+- **Stopping it.** **Agetor › Quit Agetor Completely** (⌥⌘Q), `agetor daemon stop` and the "Quit completely" button in the quit dialog stop the background core until your next login. Settings then shows "stopped, starts again at next login" with a **Start now** button (`agetor daemon start` does the same). Agents survive every one of these, including turning the switch off, because they run in their own hosts, and the next core reconnects to them; `agetor daemon stop --stop-tasks` stops them as well.
 - **Updates.** After an in-app update the parked login item restarts from the new bundle and waits up to 30 seconds for the new app before it boots a core.
 - **Notifications with the app closed.** A background core (and a CLI-started daemon) posts the same one-per-task notifications as the app. Clicking one opens the app on that task. This needs the app installed in `/Applications` or `~/Applications`, because the notifications are posted by its bundled notification helper.
 - **When the switch is unavailable.** It's disabled, with the reason beside it, on non-macOS systems, development builds, unsigned builds, and when Agetor isn't installed in `/Applications` or `~/Applications` (a copy run from a DMG or a download folder counts: move it first). If you move Agetor after turning the switch on, turn it off and on again so the login item points at the new location.
 - **Canary and dev builds** run against `~/.agetor-dev` and port `4318` (not `~/.agetor` and `4317`) and register their own login item, `sh.alamops.agetor.canary.daemon`, so trying one never touches your real data. A canary and the release share one row in Login Items.
 - **Logs.** The background core writes to `daemon.log` in the data directory, and the login item's own state to `login-daemon.json` (informational only). `agetor daemon status` prints the core, the background state and the last log lines.
 
-**Remote access.** **Agetor › Remote Access…** opens a native confirmation box, the only way to turn remote access on, and turning it on also turns on the background switch. **Agetor › Pair a Phone…** (only in a build that ships the Companion) opens the key helper's own window: you scan its QR code with the Agetor Companion app, type the code the phone shows, choose what that phone may do (look, answer, operate or open a terminal) and confirm with Touch ID. Phones talk to your Mac through an encrypted relay that only ever sees ciphertext, every approval that can run code is signed on the phone over the exact content it showed, and every action is written to a tamper-evident log. In **Settings › Remote access** you can see the phones, revoke one or all, read the log and name this Mac; `agetor remote` does the same from the terminal. No HTTP route, `agetor` command or preference write can turn remote access on, pair a phone or raise its level, so an agent can't open your Mac to a remote client. See [docs/architecture/remote-gateway.md](docs/architecture/remote-gateway.md).
+**Remote access.** **Agetor › Remote Access…** opens a native confirmation box, the only way to turn remote access on, and turning it on also turns on the background switch. **Agetor › Pair a Phone…** (only in a build that ships the Companion) opens the key helper's own window: you scan its QR code with the Agetor Companion app, type the code the phone shows, choose what that phone may do (respond: read tasks, answer questions, approve plans and stop runs; or operate: also switch accounts and preview files) and confirm with Touch ID. Phones talk to your Mac through an encrypted relay that only ever sees ciphertext, every approval that can run code is signed on the phone over the exact content it showed, and every action is written to a tamper-evident log. In **Settings › Remote access** you can see the phones, revoke one or all, read the log and name this Mac; `agetor remote` does the same from the terminal. No HTTP route, `agetor` command or preference write can turn remote access on, pair a phone or raise its level, so an agent can't open your Mac to a remote client. See [docs/architecture/remote-gateway.md](docs/architecture/remote-gateway.md).
 
 ---
 
@@ -370,10 +369,12 @@ flowchart LR
     UI["Desktop app<br/>(React webview)"] -- "HTTP + SSE" --> Core
     CLI["agetor CLI / TUI"] -- "HTTP + SSE" --> Core
     Core["Bun core<br/>orchestrator · SQLite · git"]
-    Core -- "tmux (interactive)" --> Claude["claude"]
-    Core -- "tmux (one-shot per turn)" --> OneShot["codex · gemini · copilot · opencode 1.x"]
-    Core -- "HTTP + SSE" --> OC["opencode serve<br/>(OpenCode 2, in tmux)"]
-    Core -- "ACP over stdio" --> FX["fx · cursor-agent · agy acp"]
+    Core -- "socket + log" --> Host["agent hosts<br/>(one detached process per agent)"]
+    Host -- "Agent SDK" --> Claude["claude"]
+    Host -- "one-shot per turn" --> OneShot["codex · gemini · copilot · opencode 1.x"]
+    Host -- "ACP over stdio" --> FX["fx · cursor-agent · agy acp"]
+    Host --> OC["opencode serve<br/>(OpenCode 2)"]
+    Core -- "HTTP + SSE" --> OC
     Claude --> WT[("git worktree<br/>per task")]
     OneShot --> WT
     FX --> WT
@@ -381,8 +382,8 @@ flowchart LR
 ```
 
 - **One local API.** The desktop UI and the CLI both talk to the core over HTTP and Server-Sent Events. The API listens only on `127.0.0.1`, and every route except `/health` requires a random token generated at each launch. There are two such tokens: the app's own webview uses one that is never written to disk, and the `agetor` CLI uses a weaker one that is (see [Security model](#security-model)).
-- **Drive the real CLI; don't re-implement it.** Claude Code runs as an interactive session inside `tmux` and receives prompts as keystrokes. Its structured output comes from the transcript Claude writes itself. Codex, Gemini CLI and GitHub Copilot run once per turn inside `tmux` and resume by session id. OpenCode 2 runs on a server Agetor starts for each harness (itself inside `tmux`), and OpenCode 1.x runs once per turn inside `tmux`. fx, Cursor and Antigravity talk the Agent Client Protocol to a child process of Agetor, and Cursor and Antigravity resume by session id too.
-- **Restart-safe by design.** On boot, Agetor reattaches to any `tmux`-hosted session that is still alive and replays its transcript without duplicates. Runs whose session is gone move back to **Ready**, so no card is left stuck in Running.
+- **Drive the real CLI; don't re-implement it.** Claude Code runs through the Claude Agent SDK, which drives your installed `claude` with your own login; its structured output comes from the transcript Claude writes itself. Codex, Gemini CLI and GitHub Copilot run once per turn and resume by session id. OpenCode 2 runs on a server Agetor starts for each harness, and OpenCode 1.x runs once per turn. fx, Cursor and Antigravity talk the Agent Client Protocol to a child process, and Cursor and Antigravity resume by session id too. Each of these runs inside an agent host.
+- **Restart-safe by design.** On boot, Agetor reconnects to every agent host that is still alive and replays its log without duplicates; a host that finished while Agetor was closed has its result loaded. Runs whose host and agent are gone move back to **Ready**, so no card is left stuck in Running. Sessions an earlier, `tmux`-based version left running are followed and finished by the first launch of this one.
 - **Local persistence.** Tasks, runs, events, projects, harnesses and preferences live in a SQLite database with versioned migrations.
 
 The architecture, rules and gotchas are summarized in [`CLAUDE.md`](./CLAUDE.md), and each subsystem is documented in depth in [`docs/architecture/`](./docs/architecture). Design notes for individual features are in [`docs/plans/`](./docs/plans).
@@ -426,9 +427,8 @@ Most settings live in the app under **Settings**: General, Harnesses, Stacks, Ag
 | `AGETOR_ANTIGRAVITY_BIN` | Same, for Antigravity. | `agy` on `PATH` |
 | `AGETOR_COPILOT_BIN` / `AGETOR_COPILOT_ARGS` | Same, for GitHub Copilot. | `copilot` on `PATH` |
 | `AGETOR_OPENCODE_BIN` / `AGETOR_OPENCODE_ARGS` | Same, for OpenCode. | `opencode` on `PATH` |
-| `AGETOR_OPENCODE_TRANSPORT` | Set to `run` to make OpenCode 2 use one `opencode run` per turn in `tmux`, as OpenCode 1.x does, instead of Agetor's managed server. | the managed server |
+| `AGETOR_OPENCODE_TRANSPORT` | Set to `run` to make OpenCode 2 use one `opencode run` per turn, as OpenCode 1.x does, instead of Agetor's managed server. | the managed server |
 | `AGETOR_HARNESS_AUTO_ENABLE` | Set to `0` to stop Agetor turning installed built-in harnesses on by itself (see [Supported harnesses](#supported-harnesses)). | on |
-| `AGETOR_TMUX_BIN` | Override the `tmux` binary. | `tmux` on `PATH` |
 | `AGETOR_SKIP_CLI_VERSION_FLOOR` | Set to `1` to skip the per-model minimum CLI version check and the "model not in the CLI's list" check. | unset |
 | `AGETOR_COPILOT_ACP_PROBE` | Set to `0` to stop Agetor from asking GitHub Copilot's ACP server for its models (it then reads `copilot help config`). | on |
 | `AGETOR_DAEMON_IDLE_MS` | Shut a headless core down after this long with no run and no client (`0` disables). Applies to the CLI-spawned daemon; the background core never idle-exits unless you set this. | `300000` (CLI daemon) |
@@ -461,7 +461,7 @@ services:
       - "127.0.0.1:4317:4317"
 ```
 
-The CLI token changes on every launch and is written to `agetor-core.json` in the data directory. The app's own token is never written to disk. A headless core doesn't have the app's native layer, so the routes that need it (terminal tabs, file preview, screenshots, attachments, saving an export bundle, the `tmux` source) answer the CLI token with `403` (`desktop-only`), while routes that only make sense in the desktop app (native file dialogs, opening a path or URL, window focus, updates, quit) keep answering `501`. If you drive a headless core from your own scripts with the file token, only the CLI's routes will work. To reach the others, start the core with `AGETOR_API_TOKEN` set and send that value instead.
+The CLI token changes on every launch and is written to `agetor-core.json` in the data directory. The app's own token is never written to disk. A headless core doesn't have the app's native layer, so the routes that need it (terminal tabs, file preview, screenshots, attachments, saving an export bundle) answer the CLI token with `403` (`desktop-only`), while routes that only make sense in the desktop app (native file dialogs, opening a path or URL, window focus, updates, quit) keep answering `501`. If you drive a headless core from your own scripts with the file token, only the CLI's routes will work. To reach the others, start the core with `AGETOR_API_TOKEN` set and send that value instead.
 
 </details>
 
@@ -486,7 +486,7 @@ Issues and pull requests are welcome, including AI-assisted and fully vibecoded 
 
 ### Development setup
 
-You'll need [Bun](https://bun.sh) ≥ 1.3.5, Git, `tmux`, and at least one harness CLI.
+You'll need [Bun](https://bun.sh) ≥ 1.3.5, Git, and at least one harness CLI.
 
 ```bash
 git clone https://github.com/alamops/agetor.git
@@ -519,9 +519,9 @@ bun run build:cli                               # standalone CLI binary → arti
 
 1. Extend the `AgentKind` union and add an entry to `AGENT_OPTIONS` in `src/shared/types.ts`, along with the other per-kind tables there (default model and effort, effort support, Code/Plan mode).
 2. Add a migration that widens the `harnesses.kind` check, seeds the built-in row and adds a session id column to `runs`.
-3. Teach `resolveBin`, `harnessEnv`, `buildCommand` and `spawnAgent` in `src/bun/agents.ts` how to launch it, and add a driver if it needs one (see `copilot-tmux.ts`, `codex-tmux.ts` or `fx-acp.ts`).
+3. Teach `resolveBin`, `harnessEnv`, `buildCommand` and `spawnAgent` in `src/bun/agents.ts` how to launch it, and add a driver if it needs one (see `copilot-exec.ts`, `codex-exec.ts` or `fx-acp.ts`, which run on an agent host).
 4. Add availability and install hints in `src/bun/agent-status.ts`, and model discovery in `src/bun/agent-discovery.ts`.
-5. Wire the follow-up queue, restart reattach and session id handling in `src/bun/orchestrator.ts`, then the Settings, onboarding and picker surfaces in the webview and the e2e fixtures.
+5. Wire the follow-up queue, restart reconnect (the host boot row in `reconcileOrphans`) and session id handling in `src/bun/orchestrator.ts`, then the Settings, onboarding and picker surfaces in the webview and the e2e fixtures.
 
 The type checker catches most of the tables, and the dispatch functions end in an exhaustive check for an unhandled kind, but the hand-edited lists don't, so a new kind isn't picked up everywhere automatically. [`docs/architecture/harnesses.md`](./docs/architecture/harnesses.md#adding-a-new-agent-kind) has the full checklist.
 
@@ -541,8 +541,7 @@ Have an idea? [Open an issue](https://github.com/alamops/agetor/issues).
 
 - [Electrobun](https://github.com/blackboardsh/electrobun) and [Bun](https://bun.sh): the runtime Agetor is built on.
 - [Claude Code](https://github.com/anthropics/claude-code), [Codex CLI](https://github.com/openai/codex), [Cursor CLI](https://cursor.com/cli), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [fx](https://fx.sh), [Antigravity CLI](https://antigravity.google), [GitHub Copilot CLI](https://github.com/github/copilot-cli) and [OpenCode](https://opencode.ai): the agents Agetor orchestrates.
-- [tmux](https://github.com/tmux/tmux): what keeps agent sessions alive across restarts.
-- [psmux](https://github.com/psmux/psmux): the native Windows tmux-compatible multiplexer Agetor bundles.
+- The Claude Agent SDK (`@anthropic-ai/claude-agent-sdk`): how Agetor drives Claude Code.
 - [React](https://react.dev), [React Flow](https://reactflow.dev), [dagre](https://github.com/dagrejs/dagre), [Motion](https://motion.dev), [dnd-kit](https://dndkit.com), [shadcn/ui](https://ui.shadcn.com), [Tailwind CSS](https://tailwindcss.com), [Lucide](https://lucide.dev), [Sonner](https://sonner.emilkowal.ski), [xterm.js](https://xtermjs.org), [Ink](https://github.com/vadimdemedes/ink) and [Clack](https://github.com/bombshell-dev/clack): the UI and TUI stack.
 
 ## License

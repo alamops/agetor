@@ -28,15 +28,16 @@ Code comments cite these docs by path (`docs/architecture/<doc>.md`); `src/bun/c
 | item 20, Agents + Pipelines bundle | [bundle.md](bundle.md) |
 | item 21, Native notifications | [notifications.md](notifications.md) |
 | item 22, Always-on host | [always-on-host.md](always-on-host.md) |
-| New with the Companion (no old section): the remote gateway, the router and its class rules, signed decisions, the phone terminal, the audit log, ship-dark | [remote-gateway.md](remote-gateway.md); the keys, trust and invariants in [security.md](security.md) |
-| Windows support (no old section): the platform/command layer, psmux, ConPTY terminals, notifications, background host, release build and the explicit POSIX test skips | [windows.md](windows.md) |
+| New with the Companion (no old section): the remote gateway, the router and its class rules, signed decisions, the audit log (the phone terminal was removed), ship-dark | [remote-gateway.md](remote-gateway.md); the keys, trust and invariants in [security.md](security.md) |
+| Windows support (no old section): the platform/command layer, the host's runtime copy, ConPTY terminals, notifications, background host, release build and the explicit POSIX test skips | [windows.md](windows.md) |
+| New with the agent host (no old section): what an agent host is, its four modes, the files, protocol, liveness, boot reconciliation, how a Claude run ends, the lifecycle matrix, queued messages, folder trust, driving Claude through the SDK, old tmux sessions, usage meters, how to test it, release notes (draft) | [agent-host.md](agent-host.md) |
 | "Importing Claude Code / OpenCode sessions started outside Agetor" | [session-import.md](session-import.md) |
 | "Agent command shape": intro, auto-enable, session-id scoping, defaults, speed tiers, `AGENT_OPTIONS` | [harnesses.md](harnesses.md) |
 | Harness account stacks (backup accounts, automatic failover) | [harness-stacks.md](harness-stacks.md) |
 | "Agent command shape": the env overrides, test stubs and fake drivers | [CLAUDE.md § Agent kinds at a glance](../../CLAUDE.md#agent-kinds-at-a-glance) |
 | "Agent command shape": the bullet for one kind (the "fx bullet", …) | `harness-<kind>.md`: [claude-code](harness-claude-code.md), [codex](harness-codex.md), [cursor](harness-cursor.md), [gemini](harness-gemini.md), [fx](harness-fx.md), [antigravity](harness-antigravity.md), [copilot](harness-copilot.md), [opencode](harness-opencode.md) |
 | "To add a new agent kind" checklist | [harnesses.md § Adding a new agent kind](harnesses.md#adding-a-new-agent-kind) |
-| "Claude session lifecycle" | [harness-claude-code.md](harness-claude-code.md), except the macOS TCC disclaim bullet, now in [security.md](security.md) |
+| "Claude session lifecycle" (it described the tmux driver; now the SDK host) | [harness-claude-code.md](harness-claude-code.md) and [agent-host.md](agent-host.md), except the macOS TCC disclaim bullet, now in [security.md](security.md) |
 | "Persistence" | [persistence.md](persistence.md); the how-to for adding a migration is in [CLAUDE.md § Persistence, in brief](../../CLAUDE.md#persistence-in-brief) |
 | "Things that will trip you up": the `RunPanel` bullet | [run-panel.md](run-panel.md) |
 | "Things that will trip you up": main thread, event-loop-lag monitor, busy banner, real-watcher seam | [core-responsiveness.md](core-responsiveness.md) |

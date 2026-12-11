@@ -14,6 +14,8 @@ commit of this file, so the amendments are a reviewable diff.
 
 Nov 24, 2026 · @Alamo Saravali
 
+> **Amended (2026-12-10, agent host and Claude Agent SDK change):** The phone terminal is removed. Agetor no longer runs tmux, so there is nothing to attach to: the Terminal section below, the `configure`-level terminal of grill D17 and every sentence about attaching to a task's tmux session describe a feature an earlier build had. This happened inside protocol version 1 (`PROTOCOL_VERSION` is still 1) because no phone client had shipped. The terminal session operations (`terminal-attach`, `terminal-input`, `terminal-resize`, `terminal-detach`) are no longer handled and a message of one gets `unknown-op`; `DELETE /tasks/:id/phone-terminal` and the Mac-side banner are gone. The `configure` level stays a valid level in the protocol and the signed registry entry (a device an earlier build paired at it still verifies), but the native pairing window no longer offers it, and nothing needs it. The audit log keeps the `terminal-attach` and `terminal-detach` rows an earlier build wrote. A tmux card choice, `tmux_prompt` and `/tmux-prompts` are kept names for the host's card (permission, plan, question, folder trust); the OAuth-code and Enter-only answers no longer exist and a phone is never offered them. The text below is left as written; see [remote-gateway.md](../architecture/remote-gateway.md) for the current behavior.
+
 After this change, the Agetor core can pair a phone and serve it over an end-to-end encrypted, mutually authenticated session, and every route stays closed to phones except the v1 monitor-and-unblock set. No phone app ships here: a headless test client proves the whole loop. It builds on the [Agetor Companion Blueprint](https://claude.ai/artifact/25cyTFUnoiRksPpD9CiiPy) and on main at v1.2.2.
 
 ## Scope
@@ -268,6 +270,8 @@ The core decides once whether a task needs you, then tells the Mac and every pho
 ## Terminal
 
 > **Amended (grill D17, 2026-11-25):** New section.
+
+> **Removed (2026-12-10):** the phone terminal no longer exists; this section is history. See the note under the title.
 
 A phone paired at `configure` can attach to a task's tmux session and type into it.
 

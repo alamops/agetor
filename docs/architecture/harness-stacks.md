@@ -42,7 +42,7 @@ automatically and bundles stay portable.
 A stack with fewer than two members is **inert** (plan assumption 6): the
 editor and `validateInput` require at least one member but allow saving the
 shell before backups are added, and selection, failover, automatic retries and
-the Claude pane limit signal all require a real backup. A task on such a stack
+the Claude SDK limit signal all require a real backup. A task on such a stack
 behaves exactly like a lone account. That includes a Run or message
 (`prepareTaskHarness` returns at once for a stack of fewer than two members and
 clears a stale failover state and armed retry left from when it had a backup),
@@ -113,29 +113,25 @@ work, so the classifier is a table-tested allowlist, not a heuristic on "error".
 
 Writers:
 
-- **Claude pane** — on a stack task **with a backup** (two or more members),
-  `scrapeOnce` emits one `harness-limit:` status for the live usage-limit
-  notice, then resolves the turn. The notice is read relative to the input box
-  (the last pair of `─` border rows around the `❯` row): only the hint slot —
-  at most four non-blank rows directly above the box, the upward walk stopping
-  at any transcript/tool gutter row (`⎿`, `│`, `|`, `>`, `⏺`, `●`, `❯`), at
-  the spinner row (`✻ Thinking…`) and at a glyph-less row that continues a
-  transcript entry (contiguous with a `⎿`/`⏺` row, no blank line between) — or the
-  footer below it counts, and the head row may start only with indentation or
-  an optional `⚠`. So a notice quoted in the scrollback, echoed in a tool
-  result or typed into the input box never settles a healthy turn; with no
-  input box on the pane nothing matches. Accepted wordings: `Usage limit
-  reached · continuing automatically …` (and `… reached again …`), the
-  standalone `Continuing automatically <when> · Esc to cancel`, `Usage limit
-  reached · limit resets <t>`, the bare `Usage limit reached`, and `You've hit
-  your limit · resets <t>`. The grace-window `Usage limit reached · wrapping up`
-  counts only once the turn has stopped (Claude keeps working through the
-  grace), and the usage-credits wrap-up never counts (credits keep the account
-  working). The detection window is also what is stored, so a reset time that
-  wraps keeps its parsed instant. A per-turn latch prevents re-emitting while
-  the notice stays on screen. A lone account (no stack, or a 0/1-member stack) is
-  inert: the notice is not carded and Claude's own auto-continue keeps the turn
-  in flight, exactly as before stacks existed (plan §2.2).
+- **Claude SDK** (`source: "claude-sdk"`) — Claude runs through the Agent SDK on
+  a `claude-sdk` host, so there is no screen to read. The host reports the SDK's
+  `rate_limit_event` stream; a `rejected` status (with its `rateLimitType` and
+  `resetsAt`) is remembered by the driver (`limitRejected`, `limitSignal` in
+  `claude-sdk-driver.ts`) and cleared by any later non-rejected event. When the
+  turn then ends in error, the driver emits one `harness-limit:` status with
+  `reason: "quota"`, the reset instant (`resetsAt` in seconds or milliseconds,
+  or null) and the error text cut to 300 characters, and the run settles failed
+  through the normal path (the API-error status follows). The signal is
+  structured and never read from text. A stack task **with a backup** (two or
+  more members) lets the account switch act on it; a lone account (no stack, or
+  a 0/1-member stack) is inert: the turn ends as an API error like any other
+  Claude failure, exactly as before stacks existed (plan §2.2). A limit found
+  by a boot replay of a host's log is recorded first and its switch runs after
+  `markBootReady()` (`releaseBootLimitSettlements`). The `claude-pane` source,
+  which an earlier terminal driver wrote by scraping the usage-limit notice,
+  is still accepted when read back from stored rows and history
+  (`parseHarnessLimitSignal`, `harness-swap-history.ts`) and by the fake driver,
+  but nothing writes it from a real Claude run.
 - **Claude API error** — the existing synthetic `api error:` line remains; the
   orchestrator's chunk handler classifies 429/402 as a backstop, gated on that
   sentinel. Arbitrary status prose (a compaction/background summary, an account
@@ -178,7 +174,7 @@ Writers:
   skip the account. Every other phrasing is account-wide.
 - **Fake drivers** — `__agetor_fake_claude_limit__`,
   `__agetor_fake_claude_limit_clean__`, `__agetor_fake_claude_limit_pane__`
-  (the pane-sourced variant used by the passthrough session-drop test),
+  (the variant that emits the stored `claude-pane` source, used by the passthrough session-drop test),
   `__agetor_fake_codex_limit__` (and the `AGETOR_FAKE_*_LIMIT` env twins) drive
   the e2e/unit paths. The fake codex limit emits the real prose ("You've hit
   your usage limit. Upgrade to Plus … or try again at 3:00 PM.") and exits 1,
@@ -244,7 +240,8 @@ stack task it hands everything to `handleHarnessLimitSettlement`
    (status, column, queued follow-up drain). A run is never recorded failed
    with its column undecided.
 2. The current account is marked tried and cooled.
-3. Pending interaction cards are cancelled; the limited session is dropped; any
+3. Pending interaction cards are cancelled; the limited session is dropped (the
+   old run's agent host is stopped, `dropHostOfSwap`); any
    running background agents are orphaned with a status line naming them. A
    requested "switch to next account" (`scheduledSwitch`) is consumed here: the
    failover moves or blocks the task anyway, so there is no second move.
@@ -272,29 +269,28 @@ stack task it hands everything to `handleHarnessLimitSettlement`
      session, a later follow-up hits the limit before its own first tool call,
      and the whole conversation must still move. A same-account retry in this
      branch resumes the existing session in place (no copy). A Claude
-     follow-up pasted into the REPL mid-turn that never reached the transcript
-     (a live echo with no JSONL twin) is appended to the continuation prompt,
-     so it is not lost with the dropped REPL.
+     follow-up folded into the running turn that Claude never read
+     (its `queued_inputs` row is still `sending`, not in the transcript) is appended to the continuation prompt,
+     so it is not lost with the ended host.
 
      **Follow-ups never end up nowhere.** Whenever a handled ending leaves no
      *started* successor — a blocked ending (all-exhausted with a transfer
      retry or no timer, transfer failed), Stop, superseded, a frozen handoff,
-     a failed or stopped spawn, a cancelled retry countdown, or a paused REPL
+     a failed or stopped spawn, a cancelled retry countdown, or a paused session
      dropped on the passthrough branch — one helper
      (`stashFollowUpsWithoutSuccessor`) puts everything the account switch left
      behind into the task's backlog tray with a status line, in typed order
      (the tray prepends, so the groups are stashed newest first: messages held
      during the swap window, then whatever sits in the per-kind turn queues —
      Codex queues a live-turn follow-up as its own later turn — then the
-     Claude mid-turn follow-ups the transcript never received: whether one
-     reached the transcript is decided by pairing the run's echo rows with
-     their JSONL twins (`line_uuid`) per canonical text, so two identical unread
-     sends are not mistaken for one delivered pair). A started
+     Claude mid-turn follow-ups Claude never read: a message folded into the
+     limited turn whose `queued_inputs` row is still `sending` (`unreadMidTurnRows`;
+     one Claude read is `delivered`), so two identical unread sends are two rows,
+     never mistaken for one delivered pair). A started
      successor drains these itself and never stashes. An all-exhausted
      **clean** retry replays the follow-ups itself while it is armed (see the
-     clean-retry chain below). A hard crash still loses what was only in memory
-     until the settlement ended; the clean-retry chain is persisted, so it does
-     not.
+     clean-retry chain below). The unread messages are `queued_inputs` rows, not
+     held only in memory; the clean-retry chain is persisted too.
    - **the task's first turn on the account with no tool call** → resend the
      request on a fresh session (the clean-retry branch), avoiding a duplicate
      provider user message. The text is rebuilt by
@@ -303,7 +299,7 @@ stack task it hands everything to `handleHarnessLimitSettlement`
      JSONL twin of a send, recognised by its `line_uuid`, pairs with the live
      echo of the same text so one send is one message, while two separate sends
      of the same text both survive), a predecessor's hidden continuation
-     wrapper is unwrapped, and a REPL follow-up folded into the turn is
+     wrapper is unwrapped, and a follow-up folded into the turn is
      replayed after the original prompt in order. A sequential-turn harness
      (Codex) keeps only the first row, because its live-turn follow-ups are
      queued as separate turns. Its
@@ -394,10 +390,10 @@ A retry whose successor run is still live is not "cancelled": only the loop
 marker goes, with no claim and no stash (the live successor carries the
 follow-ups). The timer itself bails the same way if it fires on a card the user
 moved. A fire
-while a run is live or background agents still run in the task's REPL (after a
+while a run is live or background agents still run in the task's Claude session (after a
 succeeded turn, or a failed one — a `blocked` card whose run `failed` — `backgroundAgentsHoldTask`) is deferred by 10 s
 (`deferAutoRetryNow`) rather than consumed: a retry on another account would
-drop that REPL.
+stop that session's host.
 
 A retry in flight is persisted (`allExhausted.inFlight` with
 `nextAttemptAt: 0`) before its spawn, so a crash, a spawn failure or the retry
@@ -421,12 +417,14 @@ A limit with no swap target — the stack was deleted mid-run, the task was
 archived, or the stack has fewer than two members — hands the run back to the
 **normal** settle. It is recorded failed exactly like a lone account's failure
 and takes the same column, checkout note and queued-follow-up drain; it never
-arms an `allExhausted` retry. A **pane** limit (`source: "claude-pane"`) is the
-exception to "leave the session alone": it leaves Claude's REPL parked on the
-notice, so the passthrough drops that session before the normal settle. An
-API-error or Codex limit does not pause a reusable session and is left as-is.
-A message typed after the run then starts a clean turn instead of landing in a
-REPL waiting for a limit nobody will continue.
+arms an `allExhausted` retry. A Claude limit (`source: "claude-sdk"`, or the stored `claude-pane`) is the
+exception to "leave the session alone": a Claude host is bound to the account it
+started with, so the passthrough ends that host (`dropPausedLimitedSession`, then
+`dropSession`) and moves the messages Claude never read to the backlog tray
+before the normal settle. An
+API-error or Codex limit does not leave a reusable session paused and is left as-is.
+A message typed after the run then starts a clean turn on a new host instead of
+reaching a session bound to the limited account.
 
 The swap spawn window honours user control exactly like `startTaskInner`: a Stop
 recorded against the claim is adopted onto the successor, and a Stop, delete,
@@ -1161,8 +1159,10 @@ read. The **spawn pin** (`claudeConfigDirOverrideFor` /
 `CLAUDE_CONFIG_DIR` (so on macOS it uses the unsuffixed keychain item) and
 reads `<HOME>/.claude` and `<HOME>/.claude.json`; an unpinned spawn is handed
 this process's `CLAUDE_CONFIG_DIR`/`CODEX_HOME` or has it unset
-(`pinClaudeConfigDir`, `pinCodexHome`), so the long-lived tmux server's env can
-never redirect it. Every reader uses `claudeConfigDirFor`/`claudeJsonDirFor`/
+(`pinClaudeConfigDir`, `pinCodexHome`; the Claude SDK launch applies the same
+rule through `resolveClaudeConfigDir` in `claude-sdk-options.ts`, and a host starts
+its agent with exactly that environment), so nothing in the core's or another
+process's environment can redirect it. Every reader uses `claudeConfigDirFor`/`claudeJsonDirFor`/
 `codexHomeFor`. Codex: the env map's
 `CODEX_HOME` → `<home>/.codex` → the process `CODEX_HOME` → `<env-map
 HOME>/.codex` → `~/.codex`. Claude: the env map's `CLAUDE_CONFIG_DIR` → `home`
@@ -1550,7 +1550,7 @@ too, so the rule has one implementation).
   outside-stack switch keeps the old kill/reset behavior. A running agent row
   on any other card (a stopped turn's background shell or monitor, a card the
   user moved to `ready`, `review` or `done`) holds nothing: the switch goes
-  through, and the REPL hosting that row is dropped with it.
+  through, and the Claude host holding that row is stopped with it.
 - A same-stack manual switch is AWAITED by the PATCH route (which lifts Bun's
   255 s idle cap with `server.timeout(req, 0)`, because a large transcript copy
   can outlast it; the CLI gives `agetor edit --agent` the 15-minute mirror
@@ -1558,11 +1558,11 @@ too, so the rule has one implementation).
   and holds the task's start claim for the whole transcript copy
   (`accountSwitchTaskIds` plus `startingTaskIds`). A Run during the copy is refused ("switching accounts —
   try again in a moment") and a message is declined for the same reason: the old
-  REPL is about to be dropped and a fresh session would be displaced by the
+  Claude host is about to be stopped and a fresh session would be displaced by the
   handoff. A same-stack switch of a task whose background agents are still
   running (after a succeeded or a failed turn) is refused at every entry (the route answers 409; `claimTaskForAccountSwitch`
   and `reconcileTaskSession` revert a direct caller's switch with a status
-  line), so the REPL hosting them is never dropped. The intent is persisted as `harnessState.pendingSwap.manual` **before**
+  line), so the host running them is never stopped. The intent is persisted as `harnessState.pendingSwap.manual` **before**
   the task row changes accounts, so a crash between the row update and the
   transcript copy is completed by the boot reconcile (the transcript is still on
   the source account) or visibly reported — never silently lost. The move

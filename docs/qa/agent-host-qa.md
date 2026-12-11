@@ -39,7 +39,7 @@ Hand-run checks of the login item itself stay in [`always-on-host-qa.md`](always
 
 A step that cannot run prints one line `SKIPPED: <case>[ [variant]]: <exact reason>` and counts for exit
 3. A skip is never a pass. Reasons include: wrong OS (K7 is macOS only), no `--app`, an app that is not
-a canary or is not signed, an app outside `/Applications` and `~/Applications` (background mode),
+a canary, an app that is not signed or sits outside `/Applications` and `~/Applications` (both only where background mode is needed),
 `launchctl` missing, no update artifacts, build A not pointed at the local update server, build B
 equal to build A, a busy port, and Windows for the source target.
 
@@ -80,8 +80,9 @@ Each case variant writes `<artifacts>/<UTC stamp>-<platform>-<case>[-<variant>]/
 
 The K list is short and some entries can be read two ways. The reading taken, and why:
 
-- **"Quit"** (K6) is the app's own quit with tasks kept: `POST /app/force-quit {tasks:"keep"}` once
-  plan task T62 lands, which is the same code path as the Quit menu item without a window to click.
+- **"Quit"** (K6) is the app's own quit with tasks kept: `POST /app/force-quit {tasks:"keep"}`, which is
+  the same code path as the Quit menu item without a window to click (`tasks` is required: `"keep"` or
+  `"stop"`, [always-on-host.md](../architecture/always-on-host.md)).
   **"Force Quit"** is SIGKILL of the launcher and of the processes below it that are not a host or a
   host's agent (the host is detached on purpose, so it is the thing that must survive). The pids come
   from the process table of the launcher this run started.
@@ -114,7 +115,7 @@ The K list is short and some entries can be read two ways. The reading taken, an
   host. A case that finds build A not pointed at the local server, or B with the same hash as A, is
   skipped with that reason. On Windows an unrelated `bun.exe` runs during the update (T86) and the
   default is background mode on (T13); on macOS the default is off. With `--codex-task` a Codex stub
-  task also runs on a host (needs plan task T60) and must be running afterwards.
+  task also runs on a `oneshot` host and must be running afterwards.
 - **K12** is Stop all and quit with ten tasks that never finish (`__stub_hang__`): the app closes
   within `--close-limit-ms` (20 s), no recorded host or agent process is left after two more
   seconds, and after reopening no run is `running`.
@@ -209,9 +210,8 @@ source-target flows from rotting.
 - No packaged case has run on a machine for this change; the macOS packaged flows and the
   whole Windows path are written against the code and the specs but unverified. What ran for real is
   listed in the task report.
-- `/app/force-quit {tasks:"keep"|"stop"}` is plan task T62. Until it lands the packaged quit and
-  Stop all steps cannot be driven without a window and the case fails on the missing route.
-- The Codex stub task in K9 needs the switch-over of plan task T60.
+- `--codex-task` in K9 starts a Codex stub task through `codex exec` on a `oneshot` host; like every
+  packaged flow here it has not been run on a machine.
 - `electrobun.config.ts` needs a canary-only way to skip `notarize` before `build` can run unattended.
 - The notification count is measured only where the notifier stub is on the settling core, so it is
   absent for the background-core variants.
