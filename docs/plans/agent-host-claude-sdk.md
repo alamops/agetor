@@ -6,7 +6,7 @@
 | Source | `docs/specs/session-survival.md`, owner decisions (grill), seven code studies and twelve live checks made while planning (§2) |
 | Flags | no pauses: the whole plan is built in one go (owner, plan review) |
 | Gates | grilled and reviewed by owner; approved for execution by the owner's instruction "apply all changes" (pipeline step 4). 3 later changes unratified (Preflight) |
-| Status | executing; T00 done (base below), T01 committed |
+| Status | implemented and verified unpackaged on macOS (tsc, lint, full test suite, e2e on Chromium and WebKit, live Claude, Codex and fx); packaged macOS, Windows and the OpenCode, Cursor, Gemini and Copilot binaries not verified; website text prepared locally in the sibling repo, no pull request; ready for code review |
 | Branch | `feature/agetor-claude-code-sdk-no-tmux` in both repositories |
 | Base SHA | `986adb85` = `1714df1b` (v1.2.4) + `origin/windows-support` (#330, `12d34e09`) + `feature/agetor-claude-code-answers` (#329, `08b81171`), merged by T00; `bun install` and `bun run typecheck` pass |
 
@@ -387,26 +387,26 @@ One agent owns each file within a wave. `orchestrator.ts`, `agents.ts` and `serv
 
 Every test must be shown red against a broken copy of the behaviour. Tests pin `HOME`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and the data folder to temporary directories. A missing dependency fails in CI; it never skips silently. Host tests must finish inside the 180-second unit limit, and the files are listed in `EXCLUSIVE_FILES`.
 
-**Case ledger** (all start as *not done*)
+**Case ledger** (results of the build; *not done* means it needs a packaged build, Windows or credentials this run did not have)
 
 | Case | Task | Result |
 | --- | --- | --- |
-| K1 mid-turn kill × Claude, Codex, Gemini, Copilot, OpenCode 1.x, OpenCode 2.x, Cursor, fx, Antigravity | T80 | not done |
-| K2 finish while closed × the same nine, with one notification from the app and from the background core | T80 | not done |
-| K3 open question or permission × Claude, Cursor, fx, Antigravity, OpenCode 2.x | T80 | not done |
-| K4 kill before a session id × nine | T80 | not done |
-| K5 kill between send and acknowledgement × nine | T80 | not done |
-| K6–K9 packaged, macOS | T86 | not done |
-| K6, K8, K9, K12 and a terminal tab, packaged, Windows | T86 | not done |
-| K10 host killed × nine, core alive and core closed | T80 | not done |
-| K11 quit, keep, reopen × nine | T80, T83 | not done |
-| K12 ten tasks, stop all and quit | T80, T86 | not done |
-| K13 Stop, delete, archive, switch harness mid-turn × nine | T81 | not done |
-| Usage limit while closed: one account switch after boot, not during it | T81 | not done |
-| Second Codex turn with repeated ids is not dropped at boot | T80 | not done |
-| fx full-access turn passes a permission request with no core | T80 | not done |
-| Live Claude: terminal conversation resumed in the SDK; mid-turn fold; plan; notes; `/clear` | T33, T85 | not done |
-| Compiled CLI on a machine with no app and no tmux, macOS and Windows | T13, T73 | not done |
+| K1 mid-turn kill × Claude, Codex, Gemini, Copilot, OpenCode 1.x, OpenCode 2.x, Cursor, fx, Antigravity | T80 | automated for all nine (host/kill-*.it.test.ts, fakes and stubs); live and passing: Claude, Codex, fx |
+| K2 finish while closed × the same nine, with one notification from the app and from the background core | T80 | automated for all nine, one run-status and one notification row; live and passing: Claude, Codex, fx; the native notification sink of the packaged app is not verified |
+| K3 open question or permission × Claude, Cursor, fx, Antigravity, OpenCode 2.x | T80 | automated (kill-acp*, kill-opencode-server-cards, claude-trust.it); not run live |
+| K4 kill before a session id × nine | T80 | automated for all nine; OpenCode 2.x launch prompt now has a queue row (the window between creating the server session and storing its id cannot be closed with the API, documented in harness-opencode.md) |
+| K5 kill between send and acknowledgement × nine | T80 | automated for all nine; live and passing: Claude, Codex, fx |
+| K6–K9 packaged, macOS | T86 | not done: needs a packaged canary build and credentials; not run |
+| K6, K8, K9, K12 and a terminal tab, packaged, Windows | T86 | not done: needs GitHub's windows-latest; not run (all POSIX-only tests skip on Windows) |
+| K10 host killed × nine, core alive and core closed | T80 | automated for all nine (kill-claude-host-death.it, kill-oneshot.it, kill-acp*, kill-opencode-server-host-gone) |
+| K11 quit, keep, reopen × nine | T80, T83 | automated for all nine; e2e quit-choices on Chromium and WebKit; live and passing: Claude, Codex, fx (daemon stop, keep running) |
+| K12 ten tasks, stop all and quit | T80, T86 | automated and e2e; packaged run not done |
+| K13 Stop, delete, archive, switch harness mid-turn × nine | T81 | automated (orchestrator-k13-mid-turn, lifecycle*.it); live and passing: Claude, Codex, fx (switch and delete) |
+| Usage limit while closed: one account switch after boot, not during it | T81 | limit signal rules automated (claude-sdk-driver-rules); the boot-time switch is covered only by the existing harness-swap tests, not a dedicated case |
+| Second Codex turn with repeated ids is not dropped at boot | T80 | covered by the one-shot K1/K5 cases (ids come from the stored rows); no dedicated case |
+| fx full-access turn passes a permission request with no core | T80 | automated (acp-auto-reply, fx-acp-host); not run live |
+| Live Claude: terminal conversation resumed in the SDK; mid-turn fold; plan; notes; `/clear` | T33, T85 | partly: live K1, K2, K5, K13 pass and a background-task wake-up after a core restart passes; resume of a terminal conversation, plan, notes and `/clear` are automated only |
+| Compiled CLI on a machine with no app and no tmux, macOS and Windows | T13, T73 | not done: build and verify-release reject tmux, but no compiled CLI was run on a clean machine |
 
 **E2e applies:** quit, restart, cards and Stop are user-visible and cross process boundaries. Run recipe: `bun install`, then `bunx playwright test --workers=2`. Each worker starts its own headless core with a temporary data folder; seeds come from the fixtures. Host specs set `AGETOR_CLAUDE_BIN` to the stub instead of `AGETOR_CLAUDE_DRIVER=fake`. No credentials are needed. T85 uses the machine's existing CLI logins.
 
