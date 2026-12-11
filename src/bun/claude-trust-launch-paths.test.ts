@@ -23,10 +23,10 @@ describe("no Claude launch without the trust check", () => {
     expect(body).toMatch(/AGETOR_CLAUDE_DRIVER !== "fake"/);
   });
 
-  test("the one other direct spawnAgent call is the one-shot relaunch, which is for harnesses that are not Claude", () => {
+  test("the one other direct spawnAgent call is the relaunch (`relaunchRun`), which is for harnesses that are not Claude", () => {
     const calls = [...orchestrator.matchAll(/\bawait spawnAgent\(/g)];
     expect(calls.length).toBe(2);
-    const relaunch = orchestrator.slice(orchestrator.indexOf("async function relaunchOneshotRun("));
+    const relaunch = orchestrator.slice(orchestrator.indexOf("async function relaunchRun("));
     expect(relaunch.slice(0, relaunch.indexOf("\n}\n"))).toMatch(/harness\.kind !== kind\) return null/);
     // and Claude can't take that path anyway: its launch asserts the grant
     expect(agents).toMatch(/async function spawnClaudeOnHost\([^]*assertClaudeTrustGrant\(trustGrant/);

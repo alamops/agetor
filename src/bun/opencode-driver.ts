@@ -224,6 +224,10 @@ export interface OpencodeServerTurnArgs {
   /** A `replace: true` chunk: overwrite the persisted event with this line uuid and re-broadcast. */
   onReplace: (lineUuid: string, data: string) => void;
   onSessionId: (sessionId: string) => void;
+  /** Called once, when the server has accepted the turn's prompt: the message that carried it is delivered (P20). */
+  onPromptAccepted?: () => void;
+  /** The client id the launch prompt is sent with (`launchMessageIdFor`); a random one when absent. */
+  promptId?: string;
   /** Status lines (UI-only). Defaults to `onChunk("status", text)`. */
   onStatus?: (text: string) => void;
   /**
@@ -552,6 +556,40 @@ export function newOpencodeMessageId(): string {
   let tail = "";
   for (const b of rnd) tail += B62[b % 62];
   return `msg_${hex}${tail}`;
+}
+
+/**
+ * The client id of a launch prompt: the same text every time for one queued message and one run start, so a core
+ * that comes back after a kill can ask the server whether that very prompt arrived (`opencodePromptLanded`). Same
+ * shape as `newOpencodeMessageId`: `msg_` + 12 hex digits of the run's start time + 14 base62 characters taken from
+ * a hash of the queued message's id.
+ */
+export function launchMessageIdFor(runStartedAtMs: number, queuedMessageId: string): string {
+  const hex = ((BigInt(runStartedAtMs) * 4096n) & 0xffffffffffffn).toString(16).padStart(12, "0");
+  const digest = new Bun.CryptoHasher("sha256").update(queuedMessageId).digest();
+  let tail = "";
+  for (let i = 0; i < 14; i++) tail += B62[digest[i]! % 62];
+  return `msg_${hex}${tail}`;
+}
+
+/**
+ * Whether the server's session holds the message with this id: `present`, `absent` (the whole history was read and
+ * it is not there), or `unknown` (a read failed or the page cap came first). Never guesses.
+ */
+export async function opencodePromptLanded(c: OpencodeClient, sessionId: string, messageId: string): Promise<"present" | "absent" | "unknown"> {
+  try {
+    let cursor: string | undefined;
+    for (let page = 0; page < LANDED_LOOKUP_MAX_PAGES; page++) {
+      const r = await c.listMessages(sessionId, cursor ? { limit: LANDED_LOOKUP_LIMIT, cursor } : { limit: LANDED_LOOKUP_LIMIT, order: "desc" });
+      if (r.data.some((m) => isRec(m) && str(m.id) === messageId)) return "present";
+      const next = r.cursor?.next;
+      if (!next || next === cursor || r.data.length === 0) return "absent";
+      cursor = next;
+    }
+    return "unknown";
+  } catch {
+    return "unknown";
+  }
 }
 
 function yieldTick(): Promise<void> {
@@ -2058,9 +2096,9 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
    *     more plain post of the same id) only once a lookup shows the id absent from the delivered
    *     messages. If that lookup cannot tell either, the send fails rather than risk a second run.
    */
-  async function sendUserMessage(c: OpencodeClient, sid: string, text: string): Promise<string> {
+  async function sendUserMessage(c: OpencodeClient, sid: string, text: string, fixedId?: string): Promise<string> {
     const sentAt = Date.now();
-    const id = newOpencodeMessageId();
+    const id = fixedId ?? newOpencodeMessageId();
     const body: PromptBody = { id, text, delivery: "steer" };
     try {
       await c.prompt(sid, body);
@@ -2417,13 +2455,18 @@ function createTurn(a: Omit<OpencodeServerTurnArgs, "prompt" | "title" | "resume
     if (inactive()) return;
     promptSent = true; // set with the call below: no await between the checks above and the send
     try {
-      ourMessageId = await sendUserMessage(c, sid, s.prompt);
+      ourMessageId = await sendUserMessage(c, sid, s.prompt, a.promptId);
     } catch (e) {
       if (!inactive()) {
         status(`OpenCode didn't accept the message: ${errText(e)}`);
         settle(killed ? 130 : 1);
       }
       return;
+    }
+    try {
+      a.onPromptAccepted?.();
+    } catch (e) {
+      console.error("[opencode-driver] onPromptAccepted failed:", e);
     }
     steerable = true;
     wakeSteerWaiters();

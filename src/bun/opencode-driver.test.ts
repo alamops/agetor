@@ -443,6 +443,19 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("a turn on the stub-hosted server", () => {
     expect(await t.steer("late")).toBe("unavailable"); // settled
   });
 
+  test.skipIf(AGETOR_WINDOWS_SKIP)("onPromptAccepted: called once, after the session id, when the server has taken the prompt (the launch message is delivered then, P20)", async () => {
+    const order: string[] = [];
+    const run = mk({ prompt: "accept me", onPromptAccepted: () => order.push("accepted") });
+    const withSession = run.args.onSessionId;
+    run.args.onSessionId = (id) => {
+      order.push("session");
+      withSession(id);
+    };
+    const t = start(run);
+    expect(await doneWithin(t)).toBe(0);
+    expect(order).toEqual(["session", "accepted"]);
+  });
+
   test.skipIf(AGETOR_WINDOWS_SKIP)("the session is created with the title (100 code points), directory, model, variant and agent", async () => {
     const title = "😀".repeat(150);
     const run = mk({ prompt: "x", title, model: "opencode-go/deepseek-v4.1-flash", effort: "high", mode: "plan" });

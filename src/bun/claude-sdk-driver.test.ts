@@ -496,6 +496,44 @@ describe.skipIf(WINDOWS_SKIP)("boot and the end of the agent", () => {
     await orchestrator.deleteTask(id);
   }, 60_000);
 
+  // T80a finding 1: when a host is SIGKILLed the agent behind it gets EOF on its pipe and writes "[Request interrupted by user]"
+  // to the transcript a moment later. That line is the end of a turn, never the start of one: it must not open a "Claude continued
+  // on its own" continuation run, which would carry the dead host's id and be settled by nothing (§3.4: only the host's `turn`
+  // records end a run, and a host that is gone writes none).
+  /** The interrupt marker the dying agent wrote, once it is in the task's transcript file (a positive signal, no sleep). */
+  async function untilInterruptLine(runId: string, agentPid: number): Promise<void> {
+    await until(async () => !pidAlive(agentPid), 20_000, "the agent left behind to be ended");
+    const sid = ((await runs.get(runId)) as { claudeSessionId?: string | null }).claudeSessionId;
+    const file = (await import("./fixtures/claude/index.ts")).transcriptPath(workdirOf(runId), sid!);
+    await until(async () => existsSync(file) && readFileSync(file, "utf8").includes("[Request interrupted by user]"), 20_000, "the dying agent's interrupt line in the transcript");
+  }
+  const workdirByRun = new Map<string, string>();
+  const workdirOf = (runId: string): string => workdirByRun.get(runId)!;
+
+  for (const coreAlive of [true, false]) {
+    test(`T80a: the dying agent's interrupt line opens no continuation run (host SIGKILLed, core ${coreAlive ? "alive" : "restarted"})`, async () => {
+      const id = await newTask("phantom-dead", "hang here __stub_hang__");
+      const runId = await start(id);
+      workdirByRun.set(runId, (await tasks.get(id))!.workdir);
+      await until(async () => (await eventsOf(id)).some((e) => e.includes("Bash") || e.includes("Read")), 10_000, "the hanging tool call");
+      const hostId = await hostIdOf(runId);
+      const hostPid = await hostPidOf(hostId);
+      const agentPid = stubLaunches().at(-1)!.pid;
+      if (!coreAlive) driver.__disposeSdkDriverForTest();
+      process.kill(hostPid, "SIGKILL");
+      await until(async () => !pidAlive(hostPid), 10_000, "the host to die");
+      if (!coreAlive) await restartCore();
+      await until(async () => (await runs.get(runId))?.status !== "running", 30_000, "the run to leave running");
+      await untilInterruptLine(runId, agentPid);
+      // The tailer polls the file: a bounded look for the run a phantom would open (it appears within a poll or two), then the rule.
+      await until(async () => (await runs.listForTask(id)).length > 1, 6_000, "a continuation run (expected NOT to appear)").catch(() => undefined);
+      expect((await runs.listForTask(id)).map((r) => r.status)).not.toContain("running");
+      expect(await runs.listForTask(id)).toHaveLength(1);
+      expect((await eventsOf(id, "status")).some((e) => e.includes("Claude continued on its own"))).toBe(false);
+      await orchestrator.deleteTask(id);
+    }, 90_000);
+  }
+
   test("(m) a background task finishing while the core is away opens a continuation run at boot, settled with its turn", async () => {
     const id = await newTask("m", "start a job __stub_bg_1500__");
     const runId = await start(id);
@@ -1422,6 +1460,26 @@ describe.skipIf(WINDOWS_SKIP)("T42: /clear, a transcript file that appears late,
     }
   }, 120_000);
 
+  // T80a finding 3: a line saved before /clear carries its plain uuid; every line of a later file is tagged `<uuid>@<session>`.
+  // A restart over a RUNNING run replays the host's log from its first record, whose first `session` is the FIRST file (the one the
+  // first core read untagged). Following it as a "switch" tagged its lines too, so a drain of that file saved each line a second
+  // time under `<uuid>@<first session>`. The first session of a host is the first file, never a switch.
+  test("a restart of the core during a turn after /clear saves no line twice (the host's first transcript file stays untagged)", async () => {
+    const id = await newTask("cleardup", "before the clear");
+    const runId = await start(id);
+    await waitColumn(id, "review");
+    expect((await orchestrator.sendInput(runId, "/clear")).delivered).toBe(true);
+    await waitColumn(id, "review");
+    expect((await orchestrator.sendInput(runId, "after the clear __stub_sleep_2500__")).delivered).toBe(true);
+    await until(async () => (await eventsOf(id)).join("\n").includes("sleep"), 20_000, "the tool call of the turn");
+    await restartCore();
+    await waitColumn(id, "review", 40_000);
+    const rows = await eventsOf(id);
+    const repeated = rows.filter((e, k) => !e.startsWith("started") && !/reconnected|reading what|exit:|turn complete|resum/.test(e) && rows.indexOf(e) !== k);
+    expect(repeated, `rows saved twice: ${JSON.stringify(rows.map((e) => e.slice(0, 70)))}`).toEqual([]);
+    await orchestrator.deleteTask(id);
+  }, 120_000);
+
   test("a task held on a command stays held across a restart of the core, and the end of the command releases it once", async () => {
     const id = await newTask("heldrestart", "start a job __stub_bg_9000__");
     const watch = watchRunStatus(id);
@@ -1888,12 +1946,19 @@ describe.skipIf(WINDOWS_SKIP)("T42 review 3: our own messages, delivered ones to
     expect(rows.every((r) => r.state === "delivered")).toBe(true); // `listForTask` leaves exactly these out
     await restartCore();
     const s = driver.__sdkSessionForTest(t.id)!;
-    const owns = (uuid: string): boolean => s.tailer.driver.ownsLine!({ type: "user", uuid } as never);
+    const owns = (uuid: string): boolean => s.tailer.driver.ownsLine!({ type: "user", uuid, message: { role: "user", content: "typed by a person" } } as never); // a line a person typed: only its id can make it ours
     for (const r of rows) {
       expect(owns(r.id)).toBe(true);
       expect(owns(`${r.id}@some-session-id`)).toBe(true); // `switchFile` tags every line's uuid with its file
     }
     expect(owns("not-one-of-ours")).toBe(false);
+    // T80a: a line that cannot start a turn on a host is never adopted: the interrupt marker and a lone tool_result of a dying agent,
+    // and every line once the host is over; an assistant line and a task-notification still can.
+    const line = (e: object): boolean => s.tailer.driver.ownsLine!({ uuid: "u-probe", ...e } as never);
+    expect(line({ type: "user", message: { role: "user", content: [{ type: "text", text: "[Request interrupted by user]" }] } })).toBe(true);
+    expect(line({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "x" }] } })).toBe(true);
+    expect(line({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "on its own" }] } })).toBe(false);
+    expect(line({ type: "user", origin: { kind: "task-notification" }, message: { role: "user", content: "<task-notification>x</task-notification>" } })).toBe(false);
     await orchestrator.deleteTask(t.id);
   }, 90_000);
 

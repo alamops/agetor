@@ -151,14 +151,13 @@ describe("the webview never calls the notification routes (the core decides, gri
     toasts.toastPending(base("n3"));
     toasts.toastApiError(base("n4"));
     toasts.toastSessionEnded(base("n5"));
-    toasts.toastUnknownCommand(base("n6"));
     toasts.toastHarnessExhausted(base("n7"));
     toasts.toastHarnessUnusable(base("n8"));
     toasts.notifyWaitingInput(base("n9"));
     toasts.notifyFilesSent({ ...base("n10"), count: 2, caption: "shots", proactive: true });
     toastHarnessSwap({ ...base("n11"), fromLabel: "A", toLabel: "B", position: 1, count: 2 });
     toastPipelineReview(base("n12"));
-    expect(calls.length).toBeGreaterThanOrEqual(11);
+    expect(calls.length).toBeGreaterThanOrEqual(10);
     expect(apiCalls).toEqual([]);
   });
 

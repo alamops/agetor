@@ -668,8 +668,6 @@ test("signalSessionDeath names the backend's host and settles the turn", async (
   const { backend } = fakeBackend();
   const { state, rec } = newState(file);
   state.backend = backend;
-  let stopped = 0;
-  state.driver = { stopTimers: () => { stopped++; } };
   const done = new Promise<number>((resolve, reject) => {
     state.turnQueue.push({ onChunk: rec.onChunk, resolve, reject, slashCommand: null });
   });
@@ -677,7 +675,6 @@ test("signalSessionDeath names the backend's host and settles the turn", async (
   expect(await done).toBe(0);
   const died = rec.out.find((c) => c.stream === "status" && c.data.startsWith(SESSION_DIED_STATUS_PREFIX));
   expect(died?.data).toBe(`${SESSION_DIED_STATUS_PREFIX}fake host H1 ended unexpectedly — task blocked`);
-  expect(stopped).toBe(1);
 });
 
 test("the death watch settles a turn after four `gone` answers from the backend, and not after `unreachable` ones", async () => {
@@ -717,7 +714,7 @@ test("the death watch settles a turn after four `gone` answers from the backend,
   }
 }, 15_000);
 
-test("the stall line carries the backend's own hint, and nothing from the earlier build's tmux wording without one", async () => {
+test("the stall line carries no tmux wording from the earlier build", async () => {
   process.env.AGETOR_TURN_STALL_MS = "10";
   const dir = tmpDir();
   const file = path.join(dir, "s.jsonl");
@@ -730,13 +727,6 @@ test("the stall line carries the backend's own hint, and nothing from the earlie
   expect(plain).toBeDefined();
   expect(plain!.data).not.toContain("tmux"); // the earlier build's tmux wording
   expect(plain!.data.endsWith("while a turn is in flight")).toBe(true);
-
-  const { state: s2, rec: r2 } = newState(file);
-  s2.backend = { ...fakeBackend().backend, stallHint: () => " — open the host log" };
-  s2.stallFloorAt = Date.now() - 5_000;
-  s2.turnQueue.push({ onChunk: r2.onChunk, resolve: () => {}, reject: () => {}, slashCommand: null });
-  await tailer.checkTurnStall(s2);
-  expect(r2.out.find((c) => c.data.includes("no transcript activity"))!.data.endsWith("while a turn is in flight — open the host log")).toBe(true);
 });
 
 test("a continuation the tailer adopts is controlled through the backend when the driver has no handle of its own", async () => {

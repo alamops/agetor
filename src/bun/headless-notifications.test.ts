@@ -163,7 +163,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("column", () => {
       title: "API error — retry", body: "Fix bug · claude-code", taskId: "t1", kind: "api-error",
     });
     expect(col("session-died")).toMatchObject({ title: "Session ended", kind: "session-ended" });
-    expect(col("unknown-command")).toMatchObject({ title: "Message not delivered", kind: "unknown-command" });
   });
 
   test.skipIf(AGETOR_WINDOWS_SKIP)("approval and an unset reason are the generic blocked → Waiting on you", () => {

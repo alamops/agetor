@@ -52,7 +52,6 @@ test(
     // settle path's clearing behavior is actually exercised, not vacuously
     // true because these fields were already null/false.
     state.pendingEndTurn = { messageId: "m1", uuid: "u1", emitBanner: true, stagedAt: Date.now() };
-    state.holdUntilIdle = true;
     const watchdogTimer = setTimeout(() => {}, 60_000);
     state.continuationWatchdog = { timer: watchdogTimer, slot: { onChunk: () => {}, resolve: null, reject: null, slashCommand: null } };
     // Run association is exercised here too — don't rely on the probe being
@@ -89,7 +88,6 @@ test(
       // Staged-turn / follow-up latches all cleared so nothing stale can
       // mis-resolve a later, unrelated turn.
       expect(state.pendingEndTurn).toBeNull();
-      expect(state.holdUntilIdle).toBe(false);
 
       // The continuation watchdog (if armed) is cancelled — nothing will end
       // this turn naturally anymore, so a stale timer must not fire later.

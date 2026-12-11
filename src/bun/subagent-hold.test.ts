@@ -444,8 +444,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("maybeReleaseHeldTask does not misfire when a n
   expect(tasks.get(taskId)?.column).toBe("running"); // sanity: held
 
   // Simulate a follow-up turn already in flight: a second run row that
-  // hasn't resolved yet, with the task pointed at it (mirrors what
-  // sendTurnInExistingSession does for a real follow-up).
+  // hasn't resolved yet, with the task pointed at it (the shape a real
+  // follow-up's run row has).
   const runId2 = randomUUID();
   const now = Date.now();
   runs.insert({

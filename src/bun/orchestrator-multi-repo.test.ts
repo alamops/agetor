@@ -51,8 +51,8 @@ async function load(): Promise<Mods> {
   return mods;
 }
 
-/** Simulate what a claude spawn leaves in a multi-repository workspace root:
- *  `ensureInstalledForCwd` writes `<workspace>/.claude/settings.local.json`.
+/** Simulate what a claude spawn of an earlier build left in a multi-repository
+ *  workspace root: `<workspace>/.claude/settings.local.json`.
  *  Teardown must prune this agetor-owned scratch, or the non-empty root stays
  *  behind forever (review M4). */
 function seedClaudeScratch(workspace: string): void {

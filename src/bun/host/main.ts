@@ -22,6 +22,7 @@ import { defaultTransport, ensureHostsDir, ensureSocketDir, hostPaths, plannedEn
 import { errText, oneshotMode, serverMode } from "./pipe-mode.ts";
 import { readProcIdRetry } from "./process-tree.ts";
 import {
+  HOST_LAUNCH_FILE_UNREADABLE,
   endpointToString,
   isHostId,
   type HostCommand,
@@ -271,7 +272,7 @@ export async function startHost(opts: StartHostOptions): Promise<RunningHost> {
     if (typeof parsed === "string") return await failAndFinish(parsed);
     launch = parsed;
   } catch (e) {
-    return await failAndFinish(`could not read the launch file: ${errText(e)}`);
+    return await failAndFinish(`${HOST_LAUNCH_FILE_UNREADABLE}: ${errText(e)}`);
   }
 
   const factory = (opts.modes ?? HOST_MODES)[launch.mode];

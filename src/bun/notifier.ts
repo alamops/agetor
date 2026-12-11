@@ -30,6 +30,7 @@ import {
   taskNotificationId,
   type DeliveredUrgency,
   type NotificationKind,
+  type RemovableNotificationKind,
   type NotificationUrgency,
 } from "../shared/os-notification.ts";
 
@@ -268,7 +269,7 @@ export function buildDeviceNotifierPostArgs(n: { title: string; body?: string; d
 export function buildNotifierRemoveArgs(o: {
   id: string;
   url: string;
-  ifKinds?: readonly NotificationKind[];
+  ifKinds?: readonly RemovableNotificationKind[];
 }): string[] {
   const args = ["--remove", "--id", o.id, "--url", o.url];
   for (const k of o.ifKinds ?? []) args.push("--if-kind", k);

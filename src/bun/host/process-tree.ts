@@ -291,7 +291,17 @@ export async function readProcId(
   return { pid: p.pid, start: p.start, cmd: p.cmd };
 }
 
-/** `readProcId`, trying again while the lookup fails or the process has no command line yet. */
+/**
+ * A command line that is not the process's own yet: empty, or just the process name in parentheses (`(sh)`), which is what macOS's `ps`
+ * prints for a process that has been created but whose arguments cannot be read yet. A pid recorded with that text never matches again:
+ * the agent of a killed host was then waited on for 90 seconds and left running (T80a: a codex and an opencode agent, a gemini agent
+ * found 41 minutes later).
+ */
+function cmdNotSettled(cmd: string): boolean {
+  return cmd === "" || /^\([^()\s]+\)$/.test(cmd);
+}
+
+/** `readProcId`, trying again while the lookup fails or the process has no command line of its own yet. */
 export async function readProcIdRetry(
   pid: number,
   table: ProcessTable = systemProcessTable(),
@@ -301,7 +311,7 @@ export async function readProcIdRetry(
   let last: ProcId | null | "lookup-failed" = "lookup-failed";
   for (let i = 0; i < tries; i += 1) {
     last = await readProcId(pid, table);
-    if (last !== "lookup-failed" && !(last !== null && last.cmd === "")) return last;
+    if (last !== "lookup-failed" && !(last !== null && cmdNotSettled(last.cmd))) return last;
     if (i < tries - 1) await sleepMs(delayMs);
   }
   return last;
@@ -367,12 +377,19 @@ export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {
 
   const check = async (): Promise<ProcClass> => classifyProcess(expected, await readProcId(expected.pid, table));
 
+  // One deadline for the whole call: a check that goes unverified again after a match (the snapshot disagreeing with the read) does not
+  // start the 90 seconds over.
+  let unverifiedDeadline: number | null = null;
   /** A check failed or couldn't be read: signal nothing, wait for the pid to go. */
   const waitUnverified = async (from: ProcClass): Promise<EndVerifiedResult> => {
-    const deadline = now() + unverifiedWait;
+    unverifiedDeadline ??= now() + unverifiedWait;
+    const deadline = unverifiedDeadline;
     let last = from;
     for (;;) {
       if (last === "gone" || last === "reused") return { kind: "went-by-itself" };
+      // A read that failed (a loaded machine, a `ps` that timed out) and now matches all three checks is the process we were
+      // asked to end: it is ended, not waited on for the rest of the 90 seconds and then left running for good.
+      if (last === "match") return endMatched();
       if (now() >= deadline) return { kind: "still-there", reason: last === "lookup-failed" ? "lookup-failed" : "cmd-differs" };
       await sleep(poll);
       last = await check();
@@ -383,62 +400,66 @@ export async function endVerified(expected: ProcId, opts: EndVerifiedOptions = {
   if (first === "gone" || first === "reused") return { kind: "gone" };
   if (first !== "match") return waitUnverified(first);
 
-  // The checks above were reads; what is signalled is decided from this one snapshot, and the
-  // SIGTERMs follow it with no await in between.
-  // (`listSync` is called inline: an async helper would put microtask turns between check and signal.)
-  const snap = table.listSync ? table.listSync() : await table.list();
-  if (snap === "lookup-failed") return waitUnverified("lookup-failed");
-  const verdict = classifyIn(expected, snap);
-  if (verdict === "gone" || verdict === "reused") return { kind: "gone" };
-  if (verdict !== "match") return waitUnverified(verdict);
-  const tree = descendantsOf(expected.pid, snap);
-  if (process.platform === "win32") {
-    await table.killTree(expected.pid); // taskkill takes the pid only; the snapshot above is the check
-  } else {
-    for (const p of [...tree].reverse()) table.signal(p.pid, "SIGTERM"); // leaves first
-    table.signal(expected.pid, "SIGTERM");
-  }
-
-  const alive = async (p: ProcInfo): Promise<boolean> => {
-    const cur = await table.read(p.pid);
-    return cur !== null && cur !== "lookup-failed" && cur.start === p.start;
-  };
-  const rootInfo: ProcInfo = { pid: expected.pid, ppid: 0, start: expected.start, cmd: expected.cmd };
-  let survivors: ProcInfo[] = [rootInfo, ...tree];
-  const deadline = now() + termWait;
-  while (survivors.length > 0 && now() < deadline) {
-    await sleep(Math.min(poll, 50));
-    const next: ProcInfo[] = [];
-    for (const p of survivors) if (await alive(p)) next.push(p);
-    survivors = next;
-  }
-  let killed = 0;
-  if (survivors.length > 0) {
-    // SIGKILL: from a fresh snapshot, only what still has its own pid and start time, plus anything
-    // that started under it meanwhile; signalled with no await after the check.
-    const snap2 = table.listSync ? table.listSync() : await table.list();
-    if (snap2 === "lookup-failed") return { kind: "still-there", reason: "lookup-failed" };
-    const targets = new Map<number, ProcInfo>();
-    for (const s of survivors) {
-      const cur = snap2.find((x) => x.pid === s.pid);
-      if (!cur || cur.start !== s.start) continue;
-      targets.set(cur.pid, cur);
-      for (const d of descendantsOf(cur.pid, snap2)) targets.set(d.pid, d);
-    }
+  /** All three checks matched: decide from one snapshot, end the tree, verify it went. */
+  async function endMatched(): Promise<EndVerifiedResult> {
+    // The checks above were reads; what is signalled is decided from this one snapshot, and the
+    // SIGTERMs follow it with no await in between.
+    // (`listSync` is called inline: an async helper would put microtask turns between check and signal.)
+    const snap = table.listSync ? table.listSync() : await table.list();
+    if (snap === "lookup-failed") return waitUnverified("lookup-failed");
+    const verdict = classifyIn(expected, snap);
+    if (verdict === "gone" || verdict === "reused") return { kind: "gone" };
+    if (verdict !== "match") return waitUnverified(verdict);
+    const tree = descendantsOf(expected.pid, snap);
     if (process.platform === "win32") {
-      for (const p of targets.values()) await table.killTree(p.pid);
+      await table.killTree(expected.pid); // taskkill takes the pid only; the snapshot above is the check
     } else {
-      for (const p of [...targets.values()].reverse()) table.signal(p.pid, "SIGKILL");
+      for (const p of [...tree].reverse()) table.signal(p.pid, "SIGTERM"); // leaves first
+      table.signal(expected.pid, "SIGTERM");
     }
-    killed = targets.size;
-    survivors = [...targets.values()];
-    const killDeadline = now() + termWait;
-    while (now() < killDeadline) {
-      let any = false;
-      for (const p of survivors) if (await alive(p)) any = true;
-      if (!any) break;
+
+    const alive = async (p: ProcInfo): Promise<boolean> => {
+      const cur = await table.read(p.pid);
+      return cur !== null && cur !== "lookup-failed" && cur.start === p.start;
+    };
+    const rootInfo: ProcInfo = { pid: expected.pid, ppid: 0, start: expected.start, cmd: expected.cmd };
+    let survivors: ProcInfo[] = [rootInfo, ...tree];
+    const deadline = now() + termWait;
+    while (survivors.length > 0 && now() < deadline) {
       await sleep(Math.min(poll, 50));
+      const next: ProcInfo[] = [];
+      for (const p of survivors) if (await alive(p)) next.push(p);
+      survivors = next;
     }
+    let killed = 0;
+    if (survivors.length > 0) {
+      // SIGKILL: from a fresh snapshot, only what still has its own pid and start time, plus anything
+      // that started under it meanwhile; signalled with no await after the check.
+      const snap2 = table.listSync ? table.listSync() : await table.list();
+      if (snap2 === "lookup-failed") return { kind: "still-there", reason: "lookup-failed" };
+      const targets = new Map<number, ProcInfo>();
+      for (const s of survivors) {
+        const cur = snap2.find((x) => x.pid === s.pid);
+        if (!cur || cur.start !== s.start) continue;
+        targets.set(cur.pid, cur);
+        for (const d of descendantsOf(cur.pid, snap2)) targets.set(d.pid, d);
+      }
+      if (process.platform === "win32") {
+        for (const p of targets.values()) await table.killTree(p.pid);
+      } else {
+        for (const p of [...targets.values()].reverse()) table.signal(p.pid, "SIGKILL");
+      }
+      killed = targets.size;
+      survivors = [...targets.values()];
+      const killDeadline = now() + termWait;
+      while (now() < killDeadline) {
+        let any = false;
+        for (const p of survivors) if (await alive(p)) any = true;
+        if (!any) break;
+        await sleep(Math.min(poll, 50));
+      }
+    }
+    return { kind: "ended", descendants: tree.length, killed };
   }
-  return { kind: "ended", descendants: tree.length, killed };
+  return endMatched();
 }

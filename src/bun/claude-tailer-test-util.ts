@@ -51,7 +51,6 @@ export const __forTest = {
   /** Push a turn slot the way a sender does; resolves with the turn's exit code. */
   pushTurnSlot(state: TailerState, onChunk: ChunkHandler): Promise<number> {
     return new Promise<number>((resolve, reject) => {
-      state.limitSignaledThisTurn = false;
       state.turnQueue.push({ onChunk, resolve, reject, slashCommand: null });
     });
   },

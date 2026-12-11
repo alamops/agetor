@@ -71,15 +71,6 @@ export interface AgentCommand {
   cmd: string[];
   env?: Record<string, string>;
   /**
-   * Set only by the claude-code branch of `buildCommand`, when the prompt is
-   * larger than `CLAUDE_PROMPT_ARGV_MAX_BYTES` and so is left out of argv.
-   * `spawnAgent` does not read it: the Claude agent host takes the run's
-   * first prompt as its first message (`spawnClaudeOnHost`), not as an argv
-   * element. Always undefined for codex — its prompt already rides on stdin,
-   * never argv, so it has no size-driven argv problem.
-   */
-  deferredPrompt?: string;
-  /**
    * Set only by the opencode branch of `buildCommand`, and only when the turn
    * resumes a session (`opts.resumeSessionId`): the same argv without
    * `-s <id>`, plus `--title=<t>` when a title was given. `spawnAgent` forwards
@@ -123,26 +114,10 @@ export interface AgentCommand {
 }
 
 /**
- * Prompts up to this size stay embedded in the claude-code launch argv
- * (today's behavior, byte-identical). Above it, `buildCommand` omits the
- * prompt from argv entirely and returns it as `AgentCommand.deferredPrompt`
- * instead (the Claude agent host takes the first prompt as its first message,
- * so nothing is lost).
- *
- * Why: the whole launch command — flags, every env pair, and the trailing
- * argv — travels as one message, and a very large one can exceed what the
- * launcher accepts. Budgeting 4KB to the prompt alone leaves generous
- * headroom in that same message for the env block and flags, which ride
- * alongside it regardless of prompt size.
- */
-export const CLAUDE_PROMPT_ARGV_MAX_BYTES = 4096;
-
-/**
- * Same argv-size constraint as {@link CLAUDE_PROMPT_ARGV_MAX_BYTES}
- * (gemini's prompt rides in argv), but gemini has no fallback: its turn is
- * one-shot (the process ends with the turn), so there's no live session to
- * hand an oversized prompt to after launch. `buildCommand` throws above this budget
- * instead of silently mis-delivering a truncated prompt.
+ * Gemini's prompt rides in argv and its turn is one-shot (the process ends
+ * with the turn), so there's no live session to hand an oversized prompt to
+ * after launch. `buildCommand` throws above this budget instead of silently
+ * mis-delivering a truncated prompt.
  *
  * Gemini's `--help` notes `-p`'s value is "Appended to input on stdin (if
  * any)", which suggests a stdin-based large-prompt path might exist (mirror
@@ -253,13 +228,6 @@ export interface AgentRunOptions {
    */
   cliVersion?: string | null;
   /**
-   * claude-code-only: true when the task is on a harness stack with at least
-   * one backup. Gates the pane usage-limit notice → failover signal so a lone
-   * account keeps claude's own auto-continue (plan §2.2) instead of settling
-   * the turn. Every other kind ignores it.
-   */
-  harnessFailover?: boolean;
-  /**
    * opencode-only: the task's stored server mode (`task.opencodeServer`,
    * D-4). Resolved through `effectiveOpencodeServer` — a harness with a
    * home always runs Standalone, v1 has no server flag at all. `null`/absent
@@ -325,77 +293,6 @@ export function claudeModelIdFromArg(arg: string): string | null {
   const row = getDiscoveredModels("claude-code").find((m) => m.cliId === arg);
   if (row) return row.id;
   return claudeIdFromCliModel(arg) ?? (/^claude-/.test(arg) ? arg : null);
-}
-
-/**
- * Map an agetor claude-code model id to the model-FAMILY label the 2.1.246
- * `/model` picker's UI actually offers as a selectable row (`Opus`, `Sonnet`,
- * `Fable`, `Haiku`) — smoke-tested on claude 2.1.246
- * (docs/plans/model-effort-local-command-turns.md §10, owner decision 2).
- * The picker is coarser than `CLAUDE_MODEL_FLAG`: it offers one row per
- * family, always resolving to that family's CURRENT release, not every
- * versioned id agetor tracks. An id whose family row would therefore land on
- * a DIFFERENT specific version than the one just requested — `opus-4.8`,
- * `opus-4.7`, `opus-4.6`, `sonnet-4.6`, `sonnet-5` (all superseded within their family by
- * a newer pinned id) — is deliberately mapped to `null` rather than the
- * nearest family, so the live-session mirror is skipped instead of silently
- * switching the session to a different version than the task row now holds.
- * Fable follows the same current-release convention as Opus. Claude Code
- * 2.1.321's binary alias table maps `fable.default` and
- * `latest_per_family.fable` to `claude-fable-5-2` (its CHANGELOG names 5.2
- * as the default Fable model), so `fable-5.2` owns the "Fable" row and the
- * now-superseded `fable-5.1` (the row's owner since 2.1.257) and `fable-5`
- * both map to `null` (next-run-only, same as any other superseded pinned
- * id). Opus follows the
- * same rule again: `opus-5.5` now owns the "Opus" row because claude 2.1.280
- * ships `claude-opus-5-5` as its default Opus model (CHANGELOG "now the
- * default Opus model"; the binary's alias table maps `opus` →
- * `claude-opus-5-5` and the picker rows read "Opus 5.5 - best for everyday,
- * complex tasks" / "Opus 5 - previous Opus version"), so `opus-5` joins
- * `opus-4.8`, `opus-4.7`, `opus-4.6`, `sonnet-4.6` and `fable-5` in the null
- * (next-run-only) bucket. Sonnet follows the same current-release rule:
- * `sonnet-5.5` owns the "Sonnet" row because claude 2.1.284 ships
- * `claude-sonnet-5-5` as its default Sonnet model (CHANGELOG "now the default
- * Sonnet model on the Anthropic API"; the binary's alias table maps `sonnet` →
- * `claude-sonnet-5-5` and the picker's previous-version row reads "Sonnet 5 -
- * previous Sonnet version"), so `sonnet-5` joins the null (next-run-only)
- * bucket too. Haiku follows the same current-release rule: Claude CLI 2.1.293
- * maps the alias `haiku` to `claude-haiku-5-5` (constant HAIKU_ID), so
- * `haiku-5.5` owns the "Haiku" row and the superseded `haiku-4.5` joins the
- * null bucket alongside `opus-5`, `sonnet-5` and `fable-5`. `mythos-5.2`,
- * `mythos-5.1` and `mythos-5` all have no picker row
- * at all — claude's picker has no Mythos row of any kind. An unknown/future
- * raw id also returns `null` rather than guess. No production code calls
- * it today: it fed the model mirror that drove claude's `/model` picker in an
- * earlier build.
- */
-export function claudeModelPickerFamily(id: string): "Opus" | "Sonnet" | "Fable" | "Haiku" | null {
-  const discovered = getDiscoveredModels("claude-code");
-  if (discovered.length > 0) {
-    // The CLI's own alias rows ARE the picker's family rows: a model that is
-    // the target of `opus` / `sonnet` / `fable` / `haiku` owns that row.
-    const alias = discovered.find((m) => m.id === id && m.alias !== undefined)?.alias;
-    switch (alias) {
-      case "opus": return "Opus";
-      case "sonnet": return "Sonnet";
-      case "fable": return "Fable";
-      case "haiku": return "Haiku";
-      default: return null;
-    }
-  }
-  // No catalog (old CLI, offline, first boot): the frozen mapping above.
-  switch (id) {
-    case "opus-5.5":
-      return "Opus";
-    case "sonnet-5.5":
-      return "Sonnet";
-    case "fable-5.2":
-      return "Fable";
-    case "haiku-5.5":
-      return "Haiku";
-    default:
-      return null;
-  }
 }
 
 /**
@@ -712,8 +609,8 @@ function opencodeTitleArg(title: string | null | undefined): string | null {
  * responsible for merging it onto `process.env` (codex) or the host's launch
  * env (claude).
  *
- * For claude-code, an oversized `prompt` is left out of argv (see
- * `AgentCommand.deferredPrompt`). For codex the prompt is the final argv.
+ * For claude-code the `prompt` is the last argv element, behind `--`, though the
+ * agent host takes it as a message instead. For codex it goes on stdin.
  */
 export function buildCommand(
   harness: Harness,
@@ -814,21 +711,10 @@ export function buildCommand(
     // cause. `--` is a no-op for prompts that don't lead with a
     // dash.
     //
-    // Above CLAUDE_PROMPT_ARGV_MAX_BYTES the prompt stays out of argv and
-    // is handed back as `deferredPrompt`; `spawnAgent` does not read it,
-    // since the host takes the run's first prompt as its first message.
-    let deferredPrompt: string | undefined;
-    if (prompt) {
-      if (Buffer.byteLength(prompt, "utf8") > CLAUDE_PROMPT_ARGV_MAX_BYTES) {
-        deferredPrompt = prompt;
-      } else {
-        // On Windows the command is a real `.exe`/`node` argv by the time it
-        // reaches psmux (windows-command.ts resolves the npm `.cmd` shim), so
-        // the prompt travels as its own argv element and never through
-        // cmd.exe parsing. Same shape as macOS.
-        args.push("--", prompt);
-      }
-    }
+    // The Claude agent host does not read the prompt from argv: it takes the
+    // run's first prompt as its first message (`spawnClaudeOnHost`), so this
+    // element only keeps the returned command a complete `claude` invocation.
+    if (prompt) args.push("--", prompt);
 
     // Effort is required unless the chosen model doesn't accept the flag
     // (Haiku 4.5 today). Unknown effort ids are dropped rather than passed
@@ -841,7 +727,7 @@ export function buildCommand(
       throw new Error(`effort is required for claude-code model ${opts.model}`);
     }
 
-    return { cmd: args, env: Object.keys(env).length ? env : undefined, deferredPrompt };
+    return { cmd: args, env: Object.keys(env).length ? env : undefined };
   }
 
   if (harness.kind === "cursor") {
@@ -1440,9 +1326,10 @@ export const FAKE_CLAUDE_TODOS_PROMPT_MARKER = "__agetor_fake_claude_todos__";
  */
 export const FAKE_CLAUDE_LIMIT_PROMPT_MARKER = "__agetor_fake_claude_limit__";
 export const FAKE_CLAUDE_LIMIT_CLEAN_PROMPT_MARKER = "__agetor_fake_claude_limit_clean__";
-/** The pane-sourced variant: the same failover turn, but the emitted signal
- *  says `source: "claude-pane"` so a settlement's passthrough branch (a stack
- *  deleted mid-turn) exercises the paused-REPL session drop. */
+/** The `claude-pane` variant: the same failover turn, but the emitted signal
+ *  says `source: "claude-pane"` (the source an earlier build's terminal driver
+ *  wrote, still read from stored rows) so a settlement's passthrough branch (a
+ *  stack deleted mid-turn) exercises the session drop. */
 export const FAKE_CLAUDE_LIMIT_PANE_PROMPT_MARKER = "__agetor_fake_claude_limit_pane__";
 /** The API-error variant: turn 1 emits the synthetic `api error:` sentinel
  *  (HTTP 429) instead of the structured limit signal, exactly like the real
@@ -2936,8 +2823,8 @@ async function makeFakeAgent(
         return;
       }
       // The classifier labels a Claude text signal `claude-api-error`; the
-      // pane marker/env selects the REPL-paused variant so a settlement's
-      // passthrough branch can be tested for dropping the paused session.
+      // pane marker/env selects the `claude-pane` source so a settlement's
+      // passthrough branch can be tested for dropping the session.
       const paneLimit = fakeOpts.kind !== "codex"
         && (prompt.includes(FAKE_CLAUDE_LIMIT_PANE_PROMPT_MARKER) || process.env.AGETOR_FAKE_CLAUDE_LIMIT_PANE === "1");
       onChunk(
@@ -3074,9 +2961,9 @@ async function makeFakeAgent(
     // block (see docs/plans/pipelines.md D3, `src/shared/pipeline.ts`'s
     // `parseHandoff`) so `pipeline-runner.test.ts` can drive the runner's
     // settle/resolve/join logic end to end without a real claude CLI.
-    // Checked after the api-error/session-died/unknown-command branches
+    // Checked after the api-error/session-died branches
     // above (this fake driver has no reason to special-case pipeline
-    // handoffs ahead of those three — they're mutually exclusive env-var
+    // handoffs ahead of those — they're mutually exclusive env-var
     // toggles, this is a prompt-marker), but before every OTHER marker
     // branch further down, so it wins if a test prompt somehow carries more
     // than one marker. The marker is read from the CURRENT turn's `prompt`
@@ -3098,7 +2985,7 @@ async function makeFakeAgent(
     // per-task turn counter — and any other plain token is used verbatim as
     // the handoff's `next` field (a `"choose"`-transition step picking a
     // named outgoing step). `AGETOR_FAKE_CLAUDE_RESOLVE_DELAY_MS` (same env
-    // var the api-error/session-died/unknown-command branches above already
+    // var the api-error/session-died branches above already
     // read) widens the window between "assistant text landed" and "turn
     // resolved" — lets a test (`cancelRun`/`cancelPipelineRun` mid-step)
     // reliably fire a Stop while the step is still genuinely `running`.
@@ -4452,6 +4339,10 @@ export interface SpawnAgentArgs {
     /** Another client (not agetor) interrupted the root turn: called once, before `done` resolves 130. */
     onUserStop: () => void;
   };
+  /** opencode on 2.x only: the server accepted the turn's prompt, so the message that carried it is delivered (P20). */
+  onPromptAccepted?: () => void;
+  /** opencode on 2.x only: the client id the launch prompt is sent with, so a later core can find out whether it arrived. */
+  promptId?: string;
   opts?: AgentRunOptions;
 }
 
@@ -4545,7 +4436,7 @@ function opencodeServerHandle(turn: OpencodeServerTurn): SpawnedOpencodeServerAg
  * throwing here.
  */
 function spawnOpencodeServerAgent(args: SpawnAgentArgs, harness: Harness): SpawnedAgent {
-  const { taskId, runId, prompt, cwd, onChunk, onSessionId, opts = {}, opencodeTurnHooks } = args;
+  const { taskId, runId, prompt, cwd, onChunk, onSessionId, opts = {}, opencodeTurnHooks, onPromptAccepted, promptId } = args;
   if (!opencodeTurnHooks) throw new Error("opencode server turn needs opencodeTurnHooks (isBusy, onReplace)");
   return opencodeServerHandle(
     spawnOpencodeServerTurn({
@@ -4553,6 +4444,8 @@ function spawnOpencodeServerAgent(args: SpawnAgentArgs, harness: Harness): Spawn
       prompt,
       title: opts.title ?? null,
       resumeSessionId: opts.resumeSessionId ?? null,
+      ...(onPromptAccepted ? { onPromptAccepted } : {}),
+      ...(promptId ? { promptId } : {}),
     }),
   );
 }
@@ -4605,7 +4498,7 @@ export function attachOpencodeServerAgent(
  * - No prior id: a fresh session under a new id (`resume: false`).
  * - A prior id whose session file exists: `--resume <id>`.
  * - A prior id whose session file is missing: claude exits 1 on a resume of
- *   it, and the pane closes with it, so start fresh under the SAME id
+ *   it, so start fresh under the SAME id
  *   (`--session-id <id>`) and say so. That also heals run rows an older build
  *   stamped with an id claude never created.
  *

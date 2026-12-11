@@ -150,8 +150,8 @@ function prepareHostsDir(dataDir: string): void {
   ensureHostsDir(dataDir);
 }
 
-/** Write `<id>.launch`: new file only (a planted link or file at that name makes this fail), 0600. */
-async function writeLaunchFile(file: string, launch: HostLaunch): Promise<void> {
+/** Write `<id>.launch`: new file only (a planted link or file at that name makes this fail), 0600. Exported for `security.test.ts`. */
+export async function writeLaunchFile(file: string, launch: HostLaunch): Promise<void> {
   const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0);
   const fh = await open(file, flags, 0o600);
   try {

@@ -1,5 +1,4 @@
 import path from "node:path";
-import { dataDir } from "./db-path.ts";
 import { readTaskDirFile, taskDirExists, writeTaskDirFileAtomic } from "./task-dir-fs.ts";
 import { isValidPermissionEntry } from "../shared/claude-permissions.ts";
 
@@ -53,20 +52,6 @@ export async function ensureInstalled(cwd: string): Promise<InstalledPaths | nul
     refuseOnMalformed: false,
     sanitizeAllow: true,
   });
-}
-
-/**
- * Conservative installer: only writes the settings file when the cwd is
- * inside agetor's owned worktree namespace. Meant to avoid
- * accidentally touching a user's source repo when isolation is off.
- */
-export async function ensureInstalledIfOwned(cwd: string): Promise<InstalledPaths | null> {
-  const owned = path.resolve(dataDir, "worktrees") + path.sep;
-  if (!path.resolve(cwd).startsWith(owned)) return null;
-  // Guard against an exotic case where the dir was deleted between
-  // prepareWorkdir and spawn (unlikely, but cheap to check).
-  if (!(await taskDirExists(cwd))) return null;
-  return ensureInstalled(cwd);
 }
 
 /** Filename suffix every materialised agetor hook script used. Recognising
@@ -262,24 +247,4 @@ async function applyAgetorSettings(
   await writeTaskDirFileAtomic(settingsFile, JSON.stringify(settings, null, 2), { mkdirParent: true });
 
   return { settingsFile };
-}
-
-/**
- * Always-install entry point. Picks the right strategy based on whether
- * cwd is one of our worktrees (self-heal-safe) or the user's source repo
- * (refuse-on-malformed merge). Meant to run regardless of
- * isolation mode so stale agetor interception gets cleaned up on both paths.
- * The `mode` argument is accepted for call-site compatibility but no longer
- * influences behaviour — agetor installs nothing mode-specific any more.
- */
-export async function ensureInstalledForCwd(
-  cwd: string,
-  _mode?: string | null | undefined,
-): Promise<InstalledPaths | null> {
-  const owned = path.resolve(dataDir, "worktrees") + path.sep;
-  if (path.resolve(cwd).startsWith(owned)) {
-    if (!(await taskDirExists(cwd))) return null;
-    return ensureInstalled(cwd);
-  }
-  return ensureInstalledMerged(cwd);
 }

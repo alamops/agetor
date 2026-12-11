@@ -4,6 +4,9 @@
 // and go. This file is types, constants and pure codecs only: it imports nothing
 // from the core (no db, no API) because the host must never reach either.
 
+/** The start of the failure a host records when its launch file is gone before it read it (the core took the launch away). */
+export const HOST_LAUNCH_FILE_UNREADABLE = "could not read the launch file";
+
 export const HOST_PROTOCOL = 1;
 
 /** Protocol numbers the host accepts in `hello`: the current one and, once there

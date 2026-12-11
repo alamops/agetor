@@ -2838,36 +2838,6 @@ export type WorktreeStaleReason = "orphaned" | "archived" | "inactive";
  *  `"inactive"` — 7 days. */
 export const WORKTREE_STALE_AFTER_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
-/** Grace delay after a Claude turn settles (or its last background agent
- *  finishes) before Agetor automatically hibernates an idle Claude
- *  session (reclaiming the ~300–600 MB agent process + MCP node process tree).
- *  Nothing reads this constant today. Only
- *  fires when a resumable `claudeSessionId` is persisted in SQLite and no
- *  subagents, tool shells, pending interactions, or attached terminals exist;
- *  the next follow-up transparently relaunches `claude --resume <sessionId>`. */
-export const POST_TURN_HIBERNATE_DELAY_MS = 30 * 1000; // 30 seconds
-
-/** How long a claude session must sit idle (no in-flight turn, no pending
- *  interaction, no session activity) before the fallback idle-session reaper
- *  kills the session to reclaim its memory (covers sessions that
- *  survived a restart or were skipped while attached / running tool shells).
- *  Nothing reads this constant today. */
-export const IDLE_SESSION_REAP_MS = 10 * 60 * 1000; // 10 minutes
-
-/** Maximum number of idle Claude REPL sessions kept warm in memory at once.
- *  Older idle sessions beyond this cap (once past `WARM_IDLE_MIN_AGE_MS`) are
- *  hibernated oldest-first so multi-task workflows don't accumulate gigabytes
- *  of idle Claude + MCP process trees. */
-export const MAX_WARM_IDLE_CLAUDE_SESSIONS = 3;
-
-/** Minimum idle time before an excess warm Claude REPL can be evicted by the
- *  `MAX_WARM_IDLE_CLAUDE_SESSIONS` LRU cap, so a freshly finished turn stays
- *  hot for an immediate follow-up. */
-export const WARM_IDLE_MIN_AGE_MS = 60 * 1000; // 1 minute
-
-/** Cadence of the orchestrator's idle-session reap sweep. */
-export const SESSION_REAP_SWEEP_MS = 2 * 60 * 1000; // 2 minutes
-
 /** Cadence of the background per-harness usage/quota poll sweep. */
 export const USAGE_POLL_SWEEP_MS = 10 * 60 * 1000; // 10 minutes
 
@@ -5784,9 +5754,9 @@ export interface Run {
   /**
    * Codex's own conversation/thread id (the `thread_id` from its `--json`
    * stream's `thread.started` event). Captured when the codex driver
-   * reads it from the run's output. Drives `codex exec resume <thread_id>` for
-   * follow-up turns and is the reattach key for a mid-turn codex run. NULL
-   * for claude-code and legacy rows.
+   * reads it from the run's output (and, after a restart, from the host's
+   * replayed log). Drives `codex exec resume <thread_id>` for follow-up
+   * turns. NULL for claude-code and legacy rows.
    */
   codexSessionId: string | null;
   /**
@@ -6873,7 +6843,7 @@ export type GlobalEvent =
        *  than the generic "waiting on you" used for permission prompts.
        *  Unset for transitions whose reason is fully implied by the
        *  (prev, column) pair (e.g. plain success → review). */
-      reason?: "api-error" | "approval" | "session-died" | "unknown-command" | "pipeline" | "harness-exhausted" | "harness-swap-failed";
+      reason?: "api-error" | "approval" | "session-died" | "pipeline" | "harness-exhausted" | "harness-swap-failed";
       /** Pipeline parent id when `taskId` is a hidden step task — see the
        *  `run-status` member. Optional/additive. */
       pipelineParentId?: string;

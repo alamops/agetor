@@ -16,8 +16,7 @@ import { SPAWN_RESPONSE_BUDGET_MS } from "../shared/types.ts";
 //
 // Top-level: db.ts captures AGETOR_DATA_DIR at first import — a `beforeAll`
 // would race with whichever test file's import wins the module-cache race in
-// `bun test`'s single process (same convention as orchestrator.test.ts /
-// orchestrator-paste-withheld.test.ts). Drive claude through the in-process
+// `bun test`'s single process (same convention as orchestrator.test.ts). Drive claude through the in-process
 // fake driver (agents.ts) so no real claude binary is needed —
 // the fake never installs a live claude session, so any `sendInput`
 // after a task's run settles unambiguously routes through the dead/no-session

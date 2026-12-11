@@ -2,19 +2,32 @@
  * Folder trust for Claude launches, every row of docs/plans/agent-host-claude-sdk.md
  * section 7.3, over the real database ops and real temporary git repositories
  * with linked worktrees (the lookup is a `git` child through coreSpawn).
+ *
+ * T81, the 13 rows of 7.3 and where each is tested: rows 1 to 13 are the tests named "row N" in "section 7.3, row by row"
+ * (note 8, an imported session, is the last one there). Row 9 (Stop, delete, archive or a harness switch while the card is open)
+ * is tested there on `withdrawClaudeTrust`, and again at the end of this file through the real orchestrator, the Claude driver and
+ * a real host, once per way of ending the run. The same rows through the driver's own path (the card, "Trust", "Don't trust",
+ * Stop) are claude-sdk-driver.test.ts "T42: Claude's trust is asked before anything launches"; row 7 over a crash of the core is
+ * claude-sdk-driver.test.ts "T42: the trust card across a restart of the core".
  */
-import { afterAll, afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync } from "node:fs";
+import { afterAll, afterEach, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { classifyTmuxChoice } from "../shared/tmux-choice-class.ts";
 import { makeRun, makeTask } from "./db-rpc-test-util.ts";
 import { rmTestDataDir, snapshotTestEnv } from "./test-data-dir.ts";
 
+setDefaultTimeout(90_000);
+
 // Top level, before any import that opens the database.
 // Every pin below is put back in afterAll: `bun test` shares one process, and a leaked HOME or
 // CLAUDE_CONFIG_DIR makes the next file's claude login probe read this file's empty home.
-const restoreEnv = snapshotTestEnv(["AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"]);
+const restoreEnv = snapshotTestEnv([
+  "AGETOR_DATA_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM",
+  // The last describe runs the real orchestrator against the Claude stub (row 9 through delete, archive and a harness switch).
+  "AGETOR_CLAUDE_BIN", "AGETOR_CLAUDE_DRIVER", "AGETOR_CLAUDE_ARGS", "AGETOR_HARNESS_AUTO_ENABLE", "AGETOR_HOST_STATE_CHECK_MS", "CLAUDE_STUB_LOG", "CLAUDE_STUB_STEP_MS",
+]);
 const DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-claude-trust-it-"));
 process.env.AGETOR_DATA_DIR = DATA_DIR;
 process.env.CLAUDE_CONFIG_DIR = path.join(DATA_DIR, "claude");
@@ -22,6 +35,14 @@ process.env.CODEX_HOME = path.join(DATA_DIR, "codex");
 process.env.HOME = DATA_DIR;
 process.env.GIT_CONFIG_GLOBAL = path.join(DATA_DIR, "gitconfig-none");
 process.env.GIT_CONFIG_NOSYSTEM = "1";
+mkdirSync(process.env.CLAUDE_CONFIG_DIR, { recursive: true });
+writeFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, ".claude.json"), "{}"); // an account that has been used: the login pre-flight reads it
+process.env.CLAUDE_STUB_LOG = path.join(DATA_DIR, "claude-stub.log");
+process.env.CLAUDE_STUB_STEP_MS = "60";
+delete process.env.AGETOR_CLAUDE_DRIVER; // every Claude run is on a host
+process.env.AGETOR_CLAUDE_ARGS = "";
+process.env.AGETOR_HARNESS_AUTO_ENABLE = "0";
+process.env.AGETOR_HOST_STATE_CHECK_MS = "600000";
 
 const dbm = await import("./db.ts");
 const asyncDb = await import("./db-async.ts");
@@ -592,4 +613,143 @@ describe("the waiting state", () => {
     const h = mkRun();
     await expect(ct.ensureClaudeTrust({ taskId: h.taskId, runId: h.runId, repositories: [], workdir: "" })).rejects.toThrow(/no folder/);
   });
+});
+
+// --- row 9 through the real orchestrator ---------------------------------------------------------------------------------
+//
+// Row 9 above is `withdrawClaudeTrust` on its own. Here the orchestrator, the Claude driver and a real host (the Claude stub)
+// are in the loop: a run waits at a trust card in a folder nobody trusted, and the user ends it by each of the four ways of
+// the table. After each: the card is gone, `awaiting_trust` is off, the run is not running, nothing was launched for it, and
+// a later "Trust" for ANOTHER task waiting at the same folder starts that other task only.
+
+const { dataDir: HOST_DATA } = await import("./db-path.ts");
+const { claudeStubPath, readStubLog } = await import("./fixtures/claude/index.ts");
+process.env.AGETOR_CLAUDE_BIN = claudeStubPath();
+const orch = await import("./orchestrator.ts");
+const interactions = await import("./interactions.ts");
+const driver = await import("./claude-sdk-driver.ts");
+const registry = await import("./host/registry.ts");
+const { trustCardId } = await import("./claude-cards.ts");
+const { snapshotHarnessState } = await import("./test-harness-state.ts");
+const { assertNoLeakedHosts } = await import("../test-host-sweep.ts");
+const stubLog = process.env.CLAUDE_STUB_LOG!;
+const restoreHarnesses = snapshotHarnessState();
+
+describe.skipIf(process.platform === "win32")("section 7.3 row 9: Stop, delete, archive and a harness switch with the card open (real orchestrator)", () => {
+  const ALT = "trust-it-claude-alt";
+  const made: string[] = [];
+  beforeAll(() => {
+    driver.__setHostEnvForTest({ AGETOR_HOST_STATE_CHECK_MS: "600000", AGETOR_HOST_TERM_WAIT_MS: "500", AGETOR_HOST_PIPE_DRAIN_MS: "500", AGETOR_HOST_EXIT_FLUSH_MS: "500" });
+    dbm.harnesses.insert({ id: ALT, kind: "claude-code", label: "Claude (trust it alt)", home: path.join(DATA_DIR, "claude-alt") });
+    mkdirSync(path.join(DATA_DIR, "claude-alt"), { recursive: true });
+    writeFileSync(path.join(DATA_DIR, "claude-alt", ".claude.json"), "{}");
+    dbm.harnesses.setEnabled(ALT, true);
+    dbm.harnesses.setEnabled("claude-code", true);
+  });
+
+  afterAll(async () => {
+    for (const id of made.splice(0)) await orch.deleteTask(id).catch(() => undefined);
+    driver.__disposeSdkDriverForTest();
+    for (const h of await registry.listHosts(HOST_DATA).catch(() => [])) await registry.stopHost(HOST_DATA, h.id, { force: true }).catch(() => undefined);
+    restoreHarnesses();
+    assertNoLeakedHosts(DATA_DIR);
+  });
+
+  const launches = () => readStubLog(stubLog).filter((e) => e.dir === "argv" && e.argv.includes("--input-format")).length;
+  async function until(check: () => boolean, ms: number, what: string): Promise<void> {
+    const end = Date.now() + ms;
+    for (;;) {
+      if (check()) return;
+      if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+      await Bun.sleep(20);
+    }
+  }
+  async function newTask(folder: string, prompt: string): Promise<string> {
+    const created = await orch.createTask({ title: prompt.slice(0, 20), prompt, agent: "claude-code", workdir: folder, isolation: "none", model: "haiku-4.5", effort: "low", mode: "bypass" });
+    if ("error" in created) throw new Error(created.error);
+    made.push(created.task.id);
+    return created.task.id;
+  }
+  /** A task waiting at its trust card, in a folder nobody trusted. */
+  async function waiting(folder: string, prompt: string): Promise<{ taskId: string; runId: string }> {
+    const taskId = await newTask(folder, prompt);
+    const res = await orch.startTask(taskId);
+    if ("error" in res) throw new Error(res.error);
+    await until(() => interactions.findTmuxPromptById(trustCardId(res.runId)) !== null, 20_000, "the trust card");
+    await until(() => awaiting(res.runId), 5_000, "the awaiting_trust flag");
+    return { taskId, runId: res.runId };
+  }
+  const mechanisms: Array<{ name: string; end: (w: { taskId: string; runId: string }) => Promise<void>; check: (w: { taskId: string; runId: string }) => void }> = [
+    {
+      name: "Stop",
+      end: async (w) => {
+        expect(await orch.cancelRun(w.runId)).toBe(true);
+      },
+      check: (w) => {
+        expect(runs.get(w.runId)?.status).toBe("cancelled");
+        expect(tasks.get(w.taskId)?.column).toBe("ready");
+      },
+    },
+    {
+      name: "delete",
+      end: async (w) => {
+        await orch.deleteTask(w.taskId);
+      },
+      check: (w) => {
+        expect(tasks.get(w.taskId)).toBeNull();
+        expect(runs.get(w.runId)).toBeNull();
+      },
+    },
+    {
+      name: "archive",
+      end: async (w) => {
+        const res = await orch.archiveTask(w.taskId, { force: true, stopRun: true, awaitTeardown: true });
+        if ("error" in res) throw new Error(res.error);
+      },
+      check: (w) => {
+        expect(tasks.get(w.taskId)?.archivedAt).not.toBeNull();
+        expect(runs.get(w.runId)?.status).toBe("cancelled");
+      },
+    },
+    {
+      name: "harness switch",
+      end: async (w) => {
+        const before = tasks.get(w.taskId)!;
+        const after = tasks.update(w.taskId, { agent: ALT })!;
+        await orch.reconcileTaskSession(w.taskId, before, after);
+      },
+      check: (w) => {
+        expect(tasks.get(w.taskId)?.agent).toBe(ALT);
+        expect(runs.get(w.runId)?.status).not.toBe("running");
+      },
+    },
+  ];
+
+  for (const m of mechanisms) {
+    test(`${m.name} while the card is open: the card is withdrawn, awaiting_trust is cleared, nothing launches, and a later Trust elsewhere does not start that run`, async () => {
+      const folder = tmp("row9");
+      const before = launches();
+      const first = await waiting(folder, `row9 ${m.name} first`);
+      const other = await waiting(folder, `row9 ${m.name} other`); // the same folder: two cards, two waiting runs (row 8)
+      await m.end(first);
+      await until(() => interactions.findTmuxPromptById(trustCardId(first.runId)) === null, 20_000, "the card to be withdrawn");
+      await until(() => runs.get(first.runId) === null || (runs.get(first.runId)?.status !== "running"), 20_000, "the run to end");
+      if (runs.get(first.runId)) expect(awaiting(first.runId)).toBe(false);
+      m.check(first);
+      expect(launches()).toBe(before); // the card went before Claude was ever started
+      expect(ct.listWaitingClaudeTrust().map((w) => w.runId)).toEqual([other.runId]); // the other run still waits, and only it
+
+      // "Trust" at the other task's card: that task runs; the one that was ended does not.
+      expect(await orch.answerTrustCard(trustCardId(other.runId), { key: "1" })).toEqual({ ok: true });
+      await until(() => launches() === before + 1, 30_000, "the other task's Claude to start");
+      await until(() => tasks.get(other.taskId)?.column === "review", 30_000, "the other task's turn to end");
+      await Bun.sleep(300);
+      expect(launches()).toBe(before + 1); // exactly one, and it is the other task's
+      const firstRun = runs.get(first.runId);
+      if (firstRun) expect(firstRun.status).not.toBe("succeeded");
+      expect(ct.listWaitingClaudeTrust()).toEqual([]);
+      await orch.deleteTask(other.taskId);
+      if (tasks.get(first.taskId)) await orch.deleteTask(first.taskId);
+    });
+  }
 });

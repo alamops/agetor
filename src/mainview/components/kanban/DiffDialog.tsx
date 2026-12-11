@@ -671,7 +671,7 @@ export function DiffDialog({ open, task, onClose }: Props) {
       if (!res.delivered && res.withheld && res.savedToBacklog) {
         // Claude is showing a modal — the paste was withheld and the server
         // already re-stashed this exact message into the task's backlog tray
-        // (orchestrator's `sendInput` / `handlePasteWithheld`) rather than
+        // (orchestrator's `sendInput` refusal path) rather than
         // lose it. Nothing failed, so clear the composer + selection exactly
         // like the delivered branch above (the text now lives in the tray —
         // leaving it here too would duplicate it on next send/save), and

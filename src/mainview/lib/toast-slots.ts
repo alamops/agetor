@@ -16,7 +16,7 @@ export interface TaskToastEntry {
   kind: TaskToastKind;
 }
 
-const REASON_KINDS: ReadonlySet<TaskToastKind> = new Set<TaskToastKind>(UNBLOCKED_REMOVAL_KINDS);
+const REASON_KINDS: ReadonlySet<string> = new Set<string>(UNBLOCKED_REMOVAL_KINDS);
 
 /**
  * The one-toast-per-task bookkeeping behind `toasts.ts` (D12/D13): a task owns

@@ -42,7 +42,7 @@ const ENV_OVERRIDES: Record<string, string> = {
   // siblings in case a future test in here calls startTask/sendInput's spawn
   // path.
   AGETOR_CLAUDE_BIN: "/bin/echo",
-  // sessionLiveness, etc.) becomes a no-op success — required for the
+  // the tailer's death-watch probes, etc.) becomes a no-op success — required for the
   // fold-while-busy test (#4), which drives real claude-session-tailer code paths.
   AGETOR_CLAUDE_ARGS: "",
   AGETOR_CODEX_DRIVER: "fake",

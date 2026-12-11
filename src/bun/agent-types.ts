@@ -1,8 +1,8 @@
 /**
  * Types every agent driver shares: the stream-chunk callback, the handle a
  * driver returns for a live turn, the hooks that adopt a continuation run, the
- * payload of a local `/model` or `/effort` change and the outcome of a paste
- * into the composer. A leaf module: it imports no driver.
+ * and the payload of a local `/model` or `/effort` change. A leaf module: it
+ * imports no driver.
  */
 
 import type { ContinuationTrigger, RunEventStream } from "../shared/types.ts";
@@ -28,18 +28,6 @@ export interface SpawnedAgent {
    * or when JSONL discovery fails on the initial spawn.
    */
   done: Promise<number>;
-  /**
-   * Terminal outcome of delivering this turn's prompt to the agent —
-   * `{ ok: true }` once the text actually went out, else the failing
-   * `PasteOutcome`. NEVER rejects, and always settles exactly once.
-   *
-   * Distinct from `done`, which reports what the agent did with the turn:
-   * this reports whether the turn's text ever reached the agent at all.
-   *
-   * Optional, and no driver populates it today, so callers must treat
-   * undefined as "no separate delivery signal; rely on `done`".
-   */
-  pasteOutcome?: Promise<PasteOutcome>;
   /**
    * Fold a follow-up into the turn that is still running, instead of
    * queueing it as a new turn. Returns true only when the message was
@@ -83,7 +71,7 @@ export type ContinuationHooks = {
  * every later test file that dispatches a JSONL line while idle.
  *
  * The optional `trigger` says what started the turn — a task-notification,
- * a `user` line agetor didn't paste (typed in the attached terminal), or an
+ * a `user` line agetor didn't send (written by another claude process on the session), or an
  * `assistant` line with no turn open — so the orchestrator's opening status
  * line (`CONTINUATION_STATUS_TEXT`) names what actually happened. Optional
  * so one-arg factories (tests, older callers) still fit; omitted means
@@ -100,45 +88,9 @@ export type ContinuationRunFactory = (taskId: string, trigger?: ContinuationTrig
  * raw inner text of the matching `<local-command-stdout>` line, ANSI
  * escapes left as-is — the orchestrator's `parseClaudeLocalSetting` is
  * what strips/interprets both.
- *
- * `viaMirror` answers "did AGETOR drive this outcome?" — true iff
- * `mirrorModelViaPicker` sent the picker's session-only confirm for this task
- * within the last `MODEL_MIRROR_ATTRIBUTION_MS` (see
- * `SessionState.lastModelMirrorAt`). It is only MEANINGFUL for
- * `setting: "model"`, and only for a `Kept model as <X>` outcome — the one
- * shape that is either "the user declined agetor's own switch confirm"
- * (sync the row back) or "the user opened a bare `/model` and pressed Esc"
- * (leave the row's deliberate next-run choice alone). Computed uniformly at
- * the seam for both settings anyway, so the payload stays a plain snapshot
- * rather than a conditional one; the effort branch simply never reads it.
  */
 export interface LocalSettingInfo {
   setting: "model" | "effort";
   args: string;
   stdout: string;
-  viaMirror: boolean;
 }
-
-/** Outcome of delivering a turn's prompt into an agent's input. `ok: false`
- *  for `op: "load-buffer" | "paste-buffer" | "send-keys"` means that step of
- *  a terminal paste exited non-zero, so the text didn't land. `op:
- *  "modal-guard"` is different in kind: it is synthesized by a guard (never
- *  by a real paste step) when the paste, or its deferred Enter, is withheld
- *  because a live modal is still showing after the guard's grace window.
- *  Modeled as one union member per `op` (rather than a single failure member
- *  with a union-typed `op` field) so the synthesized member can be excluded
- *  and leave real narrowing behind. The `modal-guard` member alone carries
- *  `phase`, naming WHICH withhold site produced it: `"pre-paste"` (before
- *  anything was pasted), `"pre-enter"` (the re-check right before the Enter —
- *  the text already landed in the composer), or `"composer-dirty"` (a NEW
- *  paste's composer-clear check found the box still holding an earlier
- *  withheld message). Callers use `phase` to tailor what they tell the user —
- *  e.g. `"pre-enter"` and `"composer-dirty"` both mean the message is already
- *  sitting in the input box, so re-sending it would duplicate rather than
- *  deliver it. */
-export type PasteOutcome =
-  | { ok: true }
-  | { ok: false; op: "load-buffer"; stderr: string }
-  | { ok: false; op: "paste-buffer"; stderr: string }
-  | { ok: false; op: "send-keys"; stderr: string }
-  | { ok: false; op: "modal-guard"; phase: "pre-paste" | "pre-enter" | "composer-dirty"; stderr: string };

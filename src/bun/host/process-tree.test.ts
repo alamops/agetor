@@ -10,6 +10,7 @@ import {
   parseCimOutput,
   parsePsOutput,
   readProcId,
+  readProcIdRetry,
   systemProcessTable,
   type ProcInfo,
   type ProcessTable,
@@ -208,6 +209,36 @@ describe("endVerified (§3.5)", () => {
     g.setFail(true);
     expect(await endVerified(AGENT, g.opts)).toEqual({ kind: "went-by-itself" });
     expect(g.signals).toEqual([]);
+  });
+
+  // T80a finding 4: right after a process is created, macOS's `ps` prints only its name in parentheses (`(sh)`): a pid recorded with that text
+  // never matched its real command line again, so the agent of a killed host was waited on for 90 seconds and then left running.
+  test("a process identity read while its command line is only the name in parentheses is read again until it is the real one", async () => {
+    let reads = 0;
+    const table = {
+      async read(pid: number) {
+        reads += 1;
+        return { pid, ppid: 1, start: "2026-01-01T00:00:00Z", cmd: reads < 3 ? "(sh)" : "/bin/sh /bin/agent --flag" };
+      },
+    } as unknown as ProcessTable;
+    expect(await readProcIdRetry(100, table, 8, 1)).toEqual({ pid: 100, start: "2026-01-01T00:00:00Z", cmd: "/bin/sh /bin/agent --flag" });
+    expect(reads).toBe(3);
+    // a real command line that happens to be parenthesised with spaces, or a name that never settles, is returned as read
+    reads = -100;
+    expect(((await readProcIdRetry(100, table, 2, 1)) as { cmd: string }).cmd).toBe("(sh)");
+  });
+
+  // T80a finding 4: a lookup that failed for a moment (a loaded machine, a `ps` that timed out) and then reads the very process that was
+  // recorded is that process: it is ended. It used to be waited on for the whole 90 seconds and then reported still-there, the agent
+  // left running for good (a Gemini agent was found 41 minutes after its host was killed) and a booting core held the run in `running`.
+  test("a lookup that fails and then works with the process still there and matching: the tree is ended, not waited on", async () => {
+    const g = fake([P(100, 1), P(101, 100)], (clock) => {
+      if (clock >= 1000) g.setFail(false);
+    });
+    g.setFail(true);
+    expect(await endVerified(AGENT, g.opts)).toEqual({ kind: "ended", descendants: 1, killed: 0 });
+    expect(g.signals.map(([pid, sig]) => `${pid}:${sig}`)).toEqual(["101:SIGTERM", "100:SIGTERM"]);
+    expect(g.clock()).toBeLessThan(5_000);
   });
 
   test("a pid reused after the first read and before the snapshot is never signalled", async () => {

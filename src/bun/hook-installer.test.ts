@@ -206,23 +206,6 @@ test("ensureInstalled (owned worktree): writes a clean settings file — no hook
   expect(existsSync(path.join(cwd, ".claude", "CLAUDE.md"))).toBe(false);
 });
 
-test("ensureInstalledForCwd: cleans up inside an agetor-owned worktree", async () => {
-  const { ensureInstalledForCwd } = await import("./hook-installer.ts");
-  // Simulate an agetor-owned worktree path. `dataDir` is the AGETOR_DATA_DIR
-  // we set at the top of this file, so anything under it counts as owned.
-  const owned = path.join(process.env.AGETOR_DATA_DIR!, "worktrees", "fake-task");
-  require("node:fs").mkdirSync(owned, { recursive: true });
-
-  const paths = await ensureInstalledForCwd(owned, "ask");
-  expect(paths).not.toBeNull();
-  const settings = readSettings(owned) as {
-    hooks?: { PreToolUse?: Array<{ matcher: string }> };
-    mcpServers?: Record<string, unknown>;
-  };
-  expect(settings.hooks?.PreToolUse).toBeUndefined();
-  expect(settings.mcpServers).toBeUndefined();
-});
-
 test("ensureInstalled preserves `permissions.allow` and other keys across re-spawns (regression)", async () => {
   // Repro of the bug where ensureInstalled built a fresh settings object
   // on every call, clobbering pre-existing `permissions.allow` entries
@@ -284,8 +267,8 @@ test("ensureInstalled: strips permission entries claude's parser would reject (o
   expect(settings.permissions.allow).toEqual(["Bash(git status)", "Edit(/repo/src/**)"]);
 });
 
-test("ensureInstalledMerged / ensureInstalled / ensureInstalledForCwd all resolve { settingsFile } pointing at the exact settings.local.json path", async () => {
-  const { ensureInstalledMerged, ensureInstalled, ensureInstalledForCwd } = await import("./hook-installer.ts");
+test("ensureInstalledMerged / ensureInstalled resolve { settingsFile } pointing at the exact settings.local.json path", async () => {
+  const { ensureInstalledMerged, ensureInstalled } = await import("./hook-installer.ts");
 
   const cwd1 = makeCwd();
   const r1 = await ensureInstalledMerged(cwd1);
@@ -294,11 +277,6 @@ test("ensureInstalledMerged / ensureInstalled / ensureInstalledForCwd all resolv
   const cwd2 = makeCwd();
   const r2 = await ensureInstalled(cwd2);
   expect(r2).toEqual({ settingsFile: path.join(cwd2, ".claude", "settings.local.json") });
-
-  const owned = path.join(process.env.AGETOR_DATA_DIR!, "worktrees", "shape-task");
-  require("node:fs").mkdirSync(owned, { recursive: true });
-  const r3 = await ensureInstalledForCwd(owned, "ask");
-  expect(r3).toEqual({ settingsFile: path.join(owned, ".claude", "settings.local.json") });
 });
 
 test("ensureInstalled (owned worktree): overwrites malformed JSON instead of refusing — the self-heal branch ensureInstalledMerged's refuse path deliberately does NOT take", async () => {

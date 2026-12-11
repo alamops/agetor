@@ -41,7 +41,7 @@ import {
   type TailerState,
   type TurnSlot,
 } from "./claude-session-tailer.ts";
-import { CLAUDE_API_ERROR_STATUS_PREFIX } from "./claude-transcript.ts";
+import { CLAUDE_API_ERROR_STATUS_PREFIX, userLineHasHumanContent, type ParsedJsonlEvent } from "./claude-transcript.ts";
 import { assertClaudeTrustGrant, withdrawClaudeTrustForTask, type ClaudeTrustGrant } from "./claude-trust.ts";
 import { HostClient, HostGoneError } from "./host/client.ts";
 import { launchHost, type LaunchHostOptions } from "./host/launcher.ts";
@@ -341,10 +341,24 @@ export class SdkSession {
       backend: this.makeBackend(),
       driver: {
         agentFor: (done) => this.agentForAdopted(done),
-        ownsLine: (evt) => this.stopping || (typeof evt.uuid === "string" && this.ownMessageIds.has(untagLineUuid(evt.uuid))),
+        ownsLine: (evt) => this.stopping || this.cannotStartTurn(evt) || (typeof evt.uuid === "string" && this.ownMessageIds.has(untagLineUuid(evt.uuid))),
         ownsMessageId: (uuid) => this.ownMessageIds.has(untagLineUuid(uuid)),
       },
     });
+  }
+
+  /**
+   * A transcript line that can never be the start of a turn on an agent host, so it opens no continuation run (§3.4: a run on a host
+   * ends only with the host's own `turn` record, and nothing could end one opened by a line that is not a start):
+   *  - any line once the host is over (`exit`, `fail` or the registry's "dead"): no `turn` will ever come, and the dying agent's last
+   *    lines are written after that;
+   *  - a user line with nothing a person typed (a `tool_result`, or the `[Request interrupted by user]` marker): the agent writes it when
+   *    its pipe to a killed host closes. On a host the agent is never at a terminal, so an interrupt that Agetor did not send (Stop
+   *    sets `stopping`) is the end of a turn, not a new one. A turn starts with an assistant line, a notification or our own message.
+   */
+  private cannotStartTurn(evt: ParsedJsonlEvent): boolean {
+    if (this.ended) return true;
+    return evt.type === "user" && evt.origin?.kind !== "task-notification" && !userLineHasHumanContent(evt);
   }
 
   /**
@@ -1104,6 +1118,15 @@ export class SdkSession {
       }
     }
     await this.afterEnd();
+    // A message that was accepted while the connection was down (the host could not be told from gone) waited in the queue; the
+    // host is now known to be gone, so the queue goes: a new host resumes the conversation (§7.2 "next message resumes").
+    if (!this.disposed && this.runs.length === 0) {
+      try {
+        hooks.queueMayDrain(this.taskId);
+      } catch {
+        /* the drain's own failures are the orchestrator's */
+      }
+    }
   }
 
   private markEnded(): void {

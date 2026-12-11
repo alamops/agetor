@@ -22,26 +22,21 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: a `user` line's permissionMode f
   const statusChunks = () => emitted.filter((e) => e.stream === "status" && e.data.startsWith("permission-mode: "));
 
   // A `user` line reports "auto" first — nothing has announced it yet, so
-  // this is a genuine change and must emit. It advances
-  // `lastAnnouncedPermissionMode` (the dedup tracker), but NOT
-  // `state.permissionMode` itself — only the dedicated `system`/
-  // `permission-mode` marker lines may write that (it's load-bearing for
-  // Shift+Tab cycle counting, and a lagging `user` line must never clobber a
-  // pane-verified value with a stale one).
+  // this is a genuine change and must emit, and it advances the dedup tracker
+  // (`lastAnnouncedPermissionMode`).
   __forTest.dispatchLine(state, JSON.stringify({
     type: "user", uuid: "u1", permissionMode: "auto", message: { content: "hi" },
   }));
   expect(statusChunks()).toEqual([{ stream: "status", data: "permission-mode: auto" }]);
-  expect(state.permissionMode).toBe(null);
+  expect(state.lastAnnouncedPermissionMode).toBe("auto");
 
   // The dedicated marker line reporting the SAME mode right after is
-  // suppressed — the `user` line already announced it — but it DOES write
-  // `state.permissionMode`, since it's the only line type allowed to.
+  // suppressed — the `user` line already announced it.
   __forTest.dispatchLine(state, JSON.stringify({
     type: "system", uuid: "u2", permissionMode: "auto",
   }));
   expect(statusChunks()).toEqual([{ stream: "status", data: "permission-mode: auto" }]);
-  expect(state.permissionMode).toBe("auto");
+  expect(state.lastAnnouncedPermissionMode).toBe("auto");
 
   // A genuine change — the marker line reporting "plan" — still emits.
   __forTest.dispatchLine(state, JSON.stringify({
@@ -51,39 +46,39 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: a `user` line's permissionMode f
     { stream: "status", data: "permission-mode: auto" },
     { stream: "status", data: "permission-mode: plan" },
   ]);
-  expect(state.permissionMode).toBe("plan");
+  expect(state.lastAnnouncedPermissionMode).toBe("plan");
 
-  // A `user` line reporting the OLD mode ("auto") right after must NOT
-  // clobber `state.permissionMode` back to "auto" — this is the exact
-  // clobber this split guards against (a lagging user line racing a fresher
-  // pane-verified/marker-line mode).
+  // A `user` line reporting the OLD mode ("auto") after that is a real change
+  // as far as the tracker can tell (it is the journal's latest word), so it
+  // announces again; the tracker follows the journal line by line.
   __forTest.dispatchLine(state, JSON.stringify({
-    type: "user", uuid: "u4", permissionMode: "auto", message: { content: "stale" },
+    type: "user", uuid: "u4", permissionMode: "auto", message: { content: "again" },
   }));
-  expect(state.permissionMode).toBe("plan");
+  expect(statusChunks().at(-1)).toEqual({ stream: "status", data: "permission-mode: auto" });
+  expect(state.lastAnnouncedPermissionMode).toBe("auto");
   __forTest.uninstallSession(taskId);
 });
 
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("system event updates state.permissionMode (dispatchLine path)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("system event updates state.lastAnnouncedPermissionMode (dispatchLine path)", async () => {
   // Use the test harness for SessionState since the watcher path needs a
   // real fs but we only care that dispatchLine routes the permissionMode
-  // off `system` events into SessionState.
+  // off `system` events into the tailer state.
   const { __forTest } = await import("./claude-tailer-test-util.ts");
   const taskId = "task-mode-track";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
-  expect(state.permissionMode).toBeNull();
+  expect(state.lastAnnouncedPermissionMode).toBeNull();
   __forTest.dispatchLine(
     state,
     JSON.stringify({ type: "system", permissionMode: "acceptEdits" }),
   );
-  expect(state.permissionMode).toBe("acceptEdits");
+  expect(state.lastAnnouncedPermissionMode).toBe("acceptEdits");
   // Subsequent permission-mode events overwrite.
   __forTest.dispatchLine(
     state,
     JSON.stringify({ type: "permission-mode", permissionMode: "auto" }),
   );
-  expect(state.permissionMode).toBe("auto");
+  expect(state.lastAnnouncedPermissionMode).toBe("auto");
   __forTest.uninstallSession(taskId);
 });
 
@@ -92,7 +87,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: repeated same-mode events emit o
   // spam scenario: claude journals a mode-bearing event at the start of
   // every turn). Three mode-bearing lines with distinct uuids so dedup
   // can't suppress them on its own — only the emit-on-change comparison
-  // against SessionState.permissionMode should.
+  // against the tailer's lastAnnouncedPermissionMode should.
   const { __forTest } = await import("./claude-tailer-test-util.ts");
   const taskId = "task-mode-emit-on-change";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
@@ -121,8 +116,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: repeated same-mode events emit o
 test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: replayed mode-bearing line rehydrates state without emitting, so the next genuinely-new same-mode line stays suppressed", async () => {
   // Guards the mirror-above-dedup invariant: on reattach, `seenLineUuids` is
   // pre-seeded from `run_events`, so the replayed line takes the dedup
-  // early-return (no chunk emission) — but the permissionMode mirror runs
-  // BEFORE that early-return, so state.permissionMode is still rehydrated.
+  // early-return (no chunk emission) — but the permissionMode update runs
+  // BEFORE that early-return, so the tracker is still rehydrated.
   // A later, genuinely-new line carrying the SAME mode must therefore also
   // stay suppressed, not spuriously re-emit because the tracker looked empty.
   const { __forTest } = await import("./claude-tailer-test-util.ts");
@@ -138,7 +133,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: replayed mode-bearing line rehyd
   }));
   const statusChunks = () => emitted.filter((e) => e.stream === "status" && e.data.startsWith("permission-mode: "));
   expect(statusChunks()).toEqual([]);
-  expect(state.permissionMode).toBe("auto");
+  expect(state.lastAnnouncedPermissionMode).toBe("auto");
 
   // A brand-new line (not deduped) with the SAME mode must still be suppressed.
   __forTest.dispatchLine(state, JSON.stringify({
@@ -818,13 +813,12 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("rebuildEventsFromJsonl: emits exactly one perm
   ]);
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: permissionMode still updates when the event's uuid is already in seenLineUuids (reattach path)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: the mode tracker still updates when the event's uuid is already in seenLineUuids (reattach path)", async () => {
   // On reattach, seenLineUuids is pre-seeded from run_events.line_uuid so
-  // the user-facing chunk replay stays idempotent. The permissionMode
-  // tracking has to run BEFORE that dedup check — otherwise the field
-  // would stay null until claude emitted a fresh mode event, and the
-  // first cycleToMode call after every restart would skip with
-  // "current mode unknown".
+  // the user-facing chunk replay stays idempotent. The mode tracking
+  // (`lastAnnouncedPermissionMode`) has to run BEFORE that dedup check —
+  // otherwise the field would stay null until claude journaled a fresh mode
+  // line, and the first same-mode line after a restart would announce again.
   const { __forTest } = await import("./claude-tailer-test-util.ts");
   const taskId = "task-mode-track-dedup";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
@@ -834,7 +828,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: permissionMode still updates whe
     uuid: "system-event-uuid-1",
     permissionMode: "bypassPermissions",
   }));
-  expect(state.permissionMode).toBe("bypassPermissions");
+  expect(state.lastAnnouncedPermissionMode).toBe("bypassPermissions");
   __forTest.uninstallSession(taskId);
 });
 

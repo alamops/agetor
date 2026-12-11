@@ -34,8 +34,7 @@ export interface ToastArgs {
 // close (`onDismiss`), timeout (`onAutoClose`) or its "Open" action click.
 // sonner fires `onDismiss` for a programmatic `toast.dismiss(id)` too, but the
 // release is id-guarded, so the displaced toast can't free its successor's slot.
-// "Reason" toasts (waiting / blocked / api-error / session-ended /
-// unknown-command) are the ones `dismissPending` clears when the task leaves
+// "Reason" toasts (waiting / blocked / api-error / session-ended) are the ones `dismissPending` clears when the task leaves
 // `blocked`; `hasPendingToast` reports them. Action-feedback toasts in App.tsx
 // ("Copied", …) are not task events and stay outside the slot.
 const slots = new TaskToastSlots();
@@ -109,8 +108,7 @@ export function toastError(args: ToastArgs & { reason?: string }): void {
 }
 
 /** Shared lifecycle for the `blocked`-column toasts (`toastPending` for
- *  permission prompts, plus the api-error / session-ended / unknown-command
- *  variants). All of them:
+ *  permission prompts, plus the api-error / session-ended variants). All of them:
  *    • bail when the affected task is the currently mounted panel,
  *    • take the task's one toast slot (`showTaskToast` dismisses any prior
  *      toast, so we don't stack duplicates if the column re-enters `blocked`),
@@ -169,17 +167,6 @@ export function toastApiError(args: ToastArgs): void {
  *  interruption to re-run, not "the agent is waiting on you." */
 export function toastSessionEnded(args: ToastArgs): void {
   showBlockingToast({ method: toast.error, heading: "Session ended", kind: "session-ended" }, args);
-}
-
-/** Variant of `toastPending` for the `blocked → unknown-command` transition —
- *  claude's TUI rejected the pasted message as an unrecognized slash command,
- *  so the turn never started. Reads as "your message didn't go through," not
- *  "the agent is waiting on you." */
-export function toastUnknownCommand(args: ToastArgs): void {
-  showBlockingToast(
-    { method: toast.error, heading: "Message not delivered", kind: "unknown-command" },
-    args,
-  );
 }
 
 /**
@@ -316,7 +303,7 @@ export function toastFxAutoResumeExhausted(args: ToastArgs & { max: number }): v
 
 /** Whether a "needs attention" (reason-family) toast is still live in
  *  `taskId`'s slot — i.e. `toastPending`/`toastApiError`/`toastSessionEnded`/
- *  `toastUnknownCommand`/`notifyWaitingInput` showed one and neither the user,
+ *  `notifyWaitingInput` showed one and neither the user,
  *  a newer event toast, nor `dismissPending` has cleared it since. App.tsx
  *  reads this for a pipeline PARENT: a hidden step task's own interaction
  *  toast is retargeted at the parent (same `taskId`, same slot), so the

@@ -84,7 +84,6 @@ export function notifyFor(
 function blockedKind(reason: string | undefined): NotificationKind {
   if (reason === "api-error") return "api-error";
   if (reason === "session-died") return "session-ended";
-  if (reason === "unknown-command") return "unknown-command";
   return "blocked";
 }
 

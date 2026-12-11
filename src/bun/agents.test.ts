@@ -29,10 +29,9 @@ process.env.AGETOR_DATA_DIR = mkdtempSync(path.join(tmpdir(), "agetor-agents-db-
 const {
   buildCommand,
   buildHarnessTerminalCommand,
-  CLAUDE_PROMPT_ARGV_MAX_BYTES,
   GEMINI_PROMPT_ARGV_MAX_BYTES,
   isValidEnvKey,
-  toTerminalAppleScript,  claudeModelPickerFamily,
+  toTerminalAppleScript,
   toClaudeModelArg,
   claudeModelIdFromArg,
   spawnAgent,
@@ -415,56 +414,6 @@ test("claude-code 'haiku-5.5' maps to --model claude-haiku-5-5 and sets effort e
   expect(env?.CLAUDE_CODE_EFFORT_LEVEL).toBe("high");
 });
 
-// ---------------------------------------------------------------------------
-// claudeModelPickerFamily (src/bun/agents.ts) — maps an agetor claude-code
-// model id to the model-FAMILY label claude 2.1.246's bare `/model` picker
-// actually offers as a selectable row.
-// ---------------------------------------------------------------------------
-
-test("claudeModelPickerFamily maps each current-release id to its picker row family", () => {
-  expect(claudeModelPickerFamily("opus-5.5")).toBe("Opus");
-  expect(claudeModelPickerFamily("sonnet-5.5")).toBe("Sonnet");
-  // claude 2.1.321's alias table maps fable.default and
-  // latest_per_family.fable to claude-fable-5-2, so fable-5.2 owns the row.
-  expect(claudeModelPickerFamily("fable-5.2")).toBe("Fable");
-  expect(claudeModelPickerFamily("haiku-5.5")).toBe("Haiku");
-});
-
-test("claudeModelPickerFamily returns null for ids the picker's single per-family row would misrepresent, has no row for, or doesn't recognize", () => {
-  // Superseded-within-family ids: the picker's row always resolves to the
-  // family's CURRENT release, which is a DIFFERENT specific version than
-  // these — mirroring would silently switch the session to the wrong one.
-  expect(claudeModelPickerFamily("opus-4.8")).toBeNull();
-  expect(claudeModelPickerFamily("opus-4.7")).toBeNull();
-  expect(claudeModelPickerFamily("opus-4.6")).toBeNull();
-  expect(claudeModelPickerFamily("sonnet-4.6")).toBeNull();
-  // fable-5 is superseded — same "wrong version" hazard.
-  expect(claudeModelPickerFamily("fable-5")).toBeNull();
-  // fable-5.1 is superseded too: claude 2.1.321's alias table maps the bare
-  // `fable` row to claude-fable-5-2, so mirroring 5.1 through it would land
-  // the session on the wrong version.
-  expect(claudeModelPickerFamily("fable-5.1")).toBeNull();
-  // opus-5 is now superseded by opus-5.5 — claude 2.1.280 makes
-  // claude-opus-5-5 the default Opus model, so the picker's Opus row would
-  // land on the wrong version.
-  expect(claudeModelPickerFamily("opus-5")).toBeNull();
-  // sonnet-5 is now superseded by sonnet-5.5 — claude 2.1.284 makes
-  // claude-sonnet-5-5 the default Sonnet model, so the picker's Sonnet row
-  // would land on the wrong version.
-  expect(claudeModelPickerFamily("sonnet-5")).toBeNull();
-  // haiku-4.5 is superseded by haiku-5.5 on CLI 2.1.293 (alias haiku →
-  // claude-haiku-5-5), so the picker's Haiku row would land on the wrong version.
-  expect(claudeModelPickerFamily("haiku-4.5")).toBeNull();
-  // No picker row at all for any Mythos id.
-  expect(claudeModelPickerFamily("mythos-5.2")).toBeNull();
-  expect(claudeModelPickerFamily("mythos-5")).toBeNull();
-  expect(claudeModelPickerFamily("mythos-5.1")).toBeNull();
-  // Unknown/future raw id — never guess.
-  expect(claudeModelPickerFamily("claude-opus-6")).toBeNull();
-  // Empty string.
-  expect(claudeModelPickerFamily("")).toBeNull();
-});
-
 test("every curated claude-code id translates to a claude-* CLI id — the friendly id is never passed verbatim", () => {
   // Invariant (docs/plans/add-fable-5-2.md §7): every Claude Code curated id
   // launches with its exact CLI id, enforced at CLAUDE_MODEL_FLAG via
@@ -561,64 +510,25 @@ test("claude-code with empty prompt does not append an empty argv element", () =
   expect(cmd).not.toContain("");
 });
 
-// --- deferred prompt (CLAUDE_PROMPT_ARGV_MAX_BYTES) -------------------------
-// Above CLAUDE_PROMPT_ARGV_MAX_BYTES, embedding the prompt in argv blows
-// the ~16KB client-command cap an earlier build hit ("command too long"). buildCommand omits
-// the prompt from argv entirely above the threshold and returns it as
-// `deferredPrompt` instead; at-or-below the threshold argv is byte-identical
-// to today's shape.
+// --- the prompt in the claude-code argv -------------------------------------
+// The Claude agent host takes the run's first prompt as its first message, so
+// the argv element is not read by the launch; it is still the command's last
+// element behind `--`, whatever its size.
 
-test("claude-code prompt of exactly CLAUDE_PROMPT_ARGV_MAX_BYTES bytes still rides argv, deferredPrompt undefined", () => {
-  const prompt = "a".repeat(CLAUDE_PROMPT_ARGV_MAX_BYTES);
-  const { cmd, deferredPrompt } = buildCommand(builtin("claude-code"), prompt, { ...claudeDefaults });
-  expect(cmd[cmd.length - 2]).toBe("--");
-  expect(cmd[cmd.length - 1]).toBe(prompt);
-  expect(deferredPrompt).toBeUndefined();
+test("claude-code prompt rides argv behind `--`, whatever its size", () => {
+  for (const prompt of ["a".repeat(4096), "a".repeat(4097), "€".repeat(2000)]) {
+    const { cmd } = buildCommand(builtin("claude-code"), prompt, { ...claudeDefaults });
+    expect(cmd[cmd.length - 2]).toBe("--");
+    expect(cmd[cmd.length - 1]).toBe(prompt);
+  }
 });
 
-test("claude-code prompt one byte over CLAUDE_PROMPT_ARGV_MAX_BYTES is deferred, not in argv", () => {
-  const prompt = "a".repeat(CLAUDE_PROMPT_ARGV_MAX_BYTES + 1);
-  const { cmd, deferredPrompt } = buildCommand(builtin("claude-code"), prompt, { ...claudeDefaults });
-  expect(cmd).not.toContain(prompt);
-  // No dangling `--` terminator left behind for the (now-absent) prompt.
-  expect(cmd[cmd.length - 1]).not.toBe("--");
-  expect(deferredPrompt).toBe(prompt);
-});
-
-test("claude-code deferred prompt still emits --resume <id>; only the prompt itself is deferred", () => {
-  const prompt = "a".repeat(CLAUDE_PROMPT_ARGV_MAX_BYTES + 1);
-  const { cmd, deferredPrompt } = buildCommand(builtin("claude-code"), prompt, {
-    ...claudeDefaults,
-    resumeSessionId: "abc-123-uuid",
-  });
-  const i = cmd.indexOf("--resume");
-  expect(i).toBeGreaterThan(-1);
-  expect(cmd[i + 1]).toBe("abc-123-uuid");
-  expect(cmd).not.toContain(prompt);
-  expect(cmd[cmd.length - 1]).not.toBe("--");
-  expect(deferredPrompt).toBe(prompt);
-});
-
-test("claude-code defers on UTF-8 byte length, not JS string length (multi-byte prompt)", () => {
-  // "€" is 1 UTF-16 code unit (.length counts it as 1) but 3 UTF-8 bytes.
-  // 2000 of them → .length 2000 (well under the threshold) but byteLength
-  // 6000 (over it) — this only defers if the check is Buffer.byteLength.
-  const prompt = "€".repeat(2000);
-  expect(prompt.length).toBeLessThan(CLAUDE_PROMPT_ARGV_MAX_BYTES);
-  expect(Buffer.byteLength(prompt, "utf8")).toBeGreaterThan(CLAUDE_PROMPT_ARGV_MAX_BYTES);
-  const { cmd, deferredPrompt } = buildCommand(builtin("claude-code"), prompt, { ...claudeDefaults });
-  expect(cmd).not.toContain(prompt);
-  expect(deferredPrompt).toBe(prompt);
-});
-
-test("codex is unaffected by prompt size — always delivered via stdin, never deferred", () => {
-  // Codex's prompt never rides argv (it's piped via stdin, the trailing `-`
-  // sentinel), so it has no size-driven argv problem and no deferredPrompt.
-  const prompt = "a".repeat(CLAUDE_PROMPT_ARGV_MAX_BYTES * 4);
+test("codex is unaffected by prompt size: always delivered via stdin, never in argv", () => {
+  // Codex's prompt never rides argv (it's piped via stdin, the trailing `-` sentinel).
+  const prompt = "a".repeat(4096 * 4);
   const result = buildCommand(builtin("codex"), prompt, { ...codexDefaults });
   expect(result.cmd).not.toContain(prompt);
   expect(result.cmd[result.cmd.length - 1]).toBe("-");
-  expect(result.deferredPrompt).toBeUndefined();
 });
 
 test("claude-code resumeSessionId adds --resume <id> to the argv (no --session-id)", () => {
@@ -3212,7 +3122,6 @@ test.each(OC_CASES)("opencode argv: $name", ({ harness, opts, cmd }) => {
   expect(built.cmd).toEqual(cmd);
   // The prompt never rides in argv — the driver feeds it on stdin.
   expect(built.cmd).not.toContain("the prompt");
-  expect(built.deferredPrompt).toBeUndefined();
 });
 
 test("opencode resume returns a freshArgv: the same argv without -s, plus --title", () => {
@@ -3556,30 +3465,6 @@ test("claudeModelIdFromArg: the rule, a discovered cliId, and aliases still null
   withDiscovered({ scope: "kind", kind: "claude-code" }, [{ id: "haiku-4.5", cliId: "claude-haiku-4-5-20251001" }], () => {
     expect(claudeModelIdFromArg("claude-haiku-4-5-20251001")).toBe("haiku-4.5");
   });
-});
-
-test("claudeModelPickerFamily: the discovered alias rows own the family rows; no catalog keeps the frozen mapping", () => {
-  discoveryTesting.resetForTests();
-  expect(claudeModelPickerFamily("opus-5.5")).toBe("Opus");
-  withDiscovered(
-    { scope: "kind", kind: "claude-code" },
-    [
-      { id: "opus-6", alias: "opus" },
-      { id: "sonnet-6", alias: "sonnet" },
-      { id: "opus-5.5" },
-      { id: "fable-6", alias: "fable" },
-      { id: "haiku-6", alias: "haiku" },
-    ],
-    () => {
-      expect(claudeModelPickerFamily("opus-6")).toBe("Opus");
-      expect(claudeModelPickerFamily("sonnet-6")).toBe("Sonnet");
-      expect(claudeModelPickerFamily("fable-6")).toBe("Fable");
-      expect(claudeModelPickerFamily("haiku-6")).toBe("Haiku");
-      // No longer the alias target: the picker would land on a different version.
-      expect(claudeModelPickerFamily("opus-5.5")).toBeNull();
-      expect(claudeModelPickerFamily("mythos-5.2")).toBeNull();
-    },
-  );
 });
 
 test("claude effort env: known ids pass, a CLI-listed unknown id passes, an unlisted or malformed one is dropped", () => {

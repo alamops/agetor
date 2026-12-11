@@ -978,8 +978,8 @@ function lastStatusLineFrom(events: MainStreamEvent[]): string | null {
 }
 
 /** Copy for a step task's own `blocked`-column transition, keyed on the
- *  orchestrator's `column` event `reason`. Only `api-error`/`session-died`/
- *  `unknown-command` (and `undefined`) ever reach the `blocked` column
+ *  orchestrator's `column` event `reason`. Only `api-error`/`session-died`
+ *  (and `undefined`) ever reach the `blocked` column
  *  today (L-R5) — an `approval` reason exists on the event type but no
  *  orchestrator path emits it with `blocked`; a pending question/permission
  *  card is surfaced by the settle path's `user-ask` classification instead,
@@ -990,8 +990,6 @@ function reasonMessage(reason: string | undefined, stepName: string): string {
       return `step "${stepName}" hit an API error`;
     case "session-died":
       return `step "${stepName}" session ended unexpectedly`;
-    case "unknown-command":
-      return `step "${stepName}" hit an unknown command error`;
     case "harness-exhausted":
       return `step "${stepName}" is waiting for a stacked account's quota to reset`;
     case "harness-swap-failed":

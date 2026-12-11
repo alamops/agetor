@@ -271,8 +271,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("replayed (deduped) lines do not trigger the fa
 test.skipIf(AGETOR_WINDOWS_SKIP)("a /effort local-command's <command-name> line and its <local-command-stdout> twin do NOT adopt a continuation, even with an empty turnQueue and a factory installed — both chunks still reach lastChunk", async () => {
   // wave-5 regression pin: isContinuationContentEvent excludes BOTH
   // local-command twins (parseLocalCommandLine / isLocalCommandStdoutEvent),
-  // specifically so the orchestrator's dropdown mirror (sendSlashCommand,
-  // which pushes no turn slot) can flip /model or /effort on an IDLE task
+  // specifically so a /model or /effort the user types into a session (which
+  // pushes no turn slot) can flip the setting on an IDLE task
   // without maybeAdoptContinuation mistaking claude's own command-echo lines
   // for genuine new content and adopting a phantom run that can never settle
   // (see this function's doc comment in claude-session-tailer.ts — the observed bug

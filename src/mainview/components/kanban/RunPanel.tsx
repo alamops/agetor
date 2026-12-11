@@ -3520,7 +3520,7 @@ function RunPanelBody({
       } else if (res.withheld && res.savedToBacklog) {
         // Claude is showing a modal — the paste was withheld and the server
         // already re-stashed this exact message into the task's backlog tray
-        // rather than lose it (orchestrator's `sendInput` / `handlePasteWithheld`).
+        // rather than lose it (orchestrator's `sendInput` refusal path).
         // Clear the composer + persisted draft exactly like the delivered
         // branch above: the text now lives in the tray, so leaving it here
         // too would duplicate it on next send. Refresh the tray right away

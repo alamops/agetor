@@ -30,7 +30,7 @@
     "source": {
       "type": "string",
       "enum": [
-        "scraper",
+        "claude-fake",
         "cursor",
         "opencode",
         "antigravity",
@@ -115,9 +115,6 @@
             ],
             "additionalProperties": false
           }
-        },
-        "hasTypeRow": {
-          "type": "boolean"
         },
         "allowCustom": {
           "type": "boolean"

@@ -85,7 +85,7 @@ describe("basic tool turn (v2-http-tool-turn)", () => {
   });
 });
 
-describe("shape compatibility with the one-shot `run` mapper (mapOpencodePart, once the tmux-based mapper)", () => {
+describe("shape compatibility with the one-shot `run` mapper (mapOpencodePart, still used by opencode-run-events.ts and opencode-export.ts)", () => {
   const { chunks } = run("v2-http-tool-turn.jsonl");
 
   test("tool_use / tool_result / assistant data are byte-identical to mapOpencodePart for the equivalent part", () => {

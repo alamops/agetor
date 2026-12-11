@@ -33,6 +33,7 @@ import {
   toClaudeModelArg,
   opencodeDriverHooks,
   opencodeEffectiveServerFor,
+  opencodeServerTurnOf,
   opencodeTransportOfTurn,
   OPENCODE_ASK_DRIVER_OFF_STATUS,
   OPENCODE_ASK_NEEDS_V2_STATUS,
@@ -40,6 +41,7 @@ import {
   type SpawnAgentArgs,
   type SpawnedAgent,
 } from "./agents.ts";
+import { launchMessageIdFor } from "./opencode-driver.ts";
 import { cachedCliVersion, checkHarness, peekCachedCliVersion, upgradeHintFor } from "./agent-status.ts";
 import { getDiscoveredEfforts, getDiscoveredModels, getHarnessDiscoveredModels, getPreflightCatalog } from "./agent-discovery.ts";
 import { preflightCatalogFor } from "./model-discovery.ts";
@@ -56,10 +58,6 @@ import {
   DEFAULT_TASK_TYPE,
   FX_AUTO_RESUME_MAX,
   FX_RECOVERY_STATUS_PREFIX,
-  IDLE_SESSION_REAP_MS,
-  MAX_WARM_IDLE_CLAUDE_SESSIONS,
-  POST_TURN_HIBERNATE_DELAY_MS,
-  WARM_IDLE_MIN_AGE_MS,
   MODEL_MIN_CLI_VERSION,
   OPENCODE_SERVER_MODES,
   SESSION_DIED_STATUS_PREFIX,
@@ -285,7 +283,6 @@ import {
   setSdkOwnedTaskPredicate,
   setSubagentSettleHook,
 } from "./claude-subagents.ts";
-import { hasLiveToolShells, probeClaudeToolShells } from "./claude-tool-shells.ts";
 import {
   prepareWorkdir,
   prepareTaskWorkdir,
@@ -401,7 +398,7 @@ import {
 import { endHostLeftovers, findHostsOfTask, listHosts, readHostState, stopHost, cleanupHostFiles, hostLiveness } from "./host/registry.ts";
 import { forEachLogFromAsync } from "./host/client.ts";
 import { hostPaths } from "./host/paths.ts";
-import type { HostMode } from "./host/protocol.ts";
+import { HOST_LAUNCH_FILE_UNREADABLE, type HostMode } from "./host/protocol.ts";
 import { readTextNoFollow } from "./no-follow.ts";
 import { isOpencodeServerHostState } from "./opencode-server.ts";
 import type { OpencodeFollowDeps } from "./legacy-tmux/logs.ts";
@@ -439,10 +436,11 @@ interface ActiveRun {
   kill: () => void;
   cancelled: boolean;
   /**
-   * Send a follow-up user message. For claude-code the message goes through
-   * the agent host (`sendSdkTurn`) and creates a brand-new run row in `sendInput`.
-   * For codex it writes to the spawned process's stdin and stays within the
-   * same run row.
+   * The driver's `writeInput`. Nothing calls it: a follow-up goes through
+   * `sendInput`, which for claude-code hands the message to the agent host
+   * (`sendSdkTurn`: a new run row, or a fold into the running one) and for the
+   * other kinds queues, steers or starts a turn. Every driver that has no
+   * stdin to write to returns false.
    */
   writeInput: (line: string) => boolean;
   /**
@@ -1015,15 +1013,13 @@ setActiveRunProbe((taskId) => {
 });
 
 // Local-command setting sync (§10 of the model/effort local-command plan):
-// claude answers `/model` and `/effort` inside its own TUI and never writes
-// an `assistant`/`end_turn` for them — the driver parses the
-// `<local-command-stdout>` outcome and fires this regardless of whether the
-// change came from the dropdown mirror, a typed command, a picker/slider
-// card answer, or a terminal-side edit. `applyClaudeLocalSetting` syncs
-// `task.model`/`task.effort` from that outcome WITHOUT re-mirroring back
-// into the session (that would be `reconcileTaskSession`'s job, and calling
-// it here would bounce a spurious second confirm off the very update we're
-// recording).
+// claude answers `/model` and `/effort` itself and never writes an
+// `assistant`/`end_turn` for them — the tailer parses the
+// `<local-command-stdout>` outcome and fires this whoever sent the command.
+// `applyClaudeLocalSetting` syncs `task.model`/`task.effort` from that
+// outcome WITHOUT sending anything back to the session (that would be
+// `reconcileTaskSession`'s job, and calling it here would send the same
+// change again, off the very update we're recording).
 //
 // Applied one at a time per task, in the order claude reported them, so a
 // quick `/model a` then `/model b` can't land as `a`.
@@ -1305,7 +1301,7 @@ async function updateColumn(
   taskId: string,
   runId: string | null,
   next: ColumnId,
-  reason?: "api-error" | "approval" | "session-died" | "unknown-command" | "pipeline" | "harness-exhausted" | "harness-swap-failed",
+  reason?: "api-error" | "approval" | "session-died" | "pipeline" | "harness-exhausted" | "harness-swap-failed",
   guard?: ColumnMoveGuard,
 ): Promise<boolean> {
   const { prev, applied } = await op("orchestrator.setColumn", [taskId, next, guard ?? null]);
@@ -1358,9 +1354,8 @@ export function hiddenTaskNoun(task: Pick<Task, "helperOfTaskId">): "helper task
  * landed — either interleaving reads the same committed rows.
  *
  * Split into a pure `(task) => boolean` predicate plus a taskId-keyed
- * wrapper so callers that already hold a freshly-fetched `Task` row (e.g.
- * `reapIdleSessions`'s per-candidate guard) can reuse it without a second,
- * redundant `tasks.get`.
+ * wrapper so callers that already hold a freshly-fetched `Task` row can
+ * reuse it without a second, redundant `tasks.get`.
  */
 async function isTaskHeldByBackgroundAgents(task: Task): Promise<boolean> {
   if (task.column !== "running" || task.runId == null) return false;
@@ -1565,7 +1560,7 @@ export async function __emitGlobalForTest(e: GlobalEvent): Promise<void> {
  * Test hook: build and immediately fire a `makeChunkHandler` chunk for a
  * given run/task — the SAME handler real runs use (`runs.appendEvent` +
  * SSE emit + todo-progress/claude-plan detection + the api-error/
- * session-died/unknown-command sentinel checks). Lets orchestrator-level
+ * session-died sentinel checks). Lets orchestrator-level
  * tests (e.g. `orchestrator-claude-plan.test.ts`) drive synthetic
  * `tool_use`/`tool_result` chunks through the real detection pipeline
  * without a canned fake-driver scenario for every shape under test. Not
@@ -1667,7 +1662,8 @@ wireInteractionBroadcast();
  * agetor process. A run an agent host serves (the host is detached — it
  * survives our exit) is reconnected to its host and replayed from the host's
  * log, or started again; the run stays in `running` and the user picks up
- * where they left off. A run an earlier, tmux-based build started is followed
+ * where they left off. An OpenCode 2.x server turn is reattached over HTTP to
+ * its adopted server. A run an earlier, tmux-based build started is followed
  * from its files (`legacy-tmux/`). Anything else (host gone, transcript
  * missing, a process that died with us) is flipped to `orphaned`.
  *
@@ -1675,22 +1671,24 @@ wireInteractionBroadcast();
  * agetor instances (dev vs release DB) and `bun test` runs share one machine,
  * so a blind sweep would reap work belonging to a different instance — the
  * bug this deliberately avoids. Every end agetor issues is keyed to a
- * specific task id from *this* instance's own DB (see `dropSession` on
- * delete/archive, and `dropOneshotHost`), so it can never touch a foreign
- * instance's sessions. A genuinely-leaked session (crash artifact, or a task
- * deleted while agetor was offline) is simply left alive rather than risk
+ * specific task id or host id from *this* instance's own database and data
+ * directory (see `dropSession` on delete/archive, `dropOneshotHost`, and the
+ * host-file pass `reconcileSdkHostFiles`, which ends a host only when its task
+ * is gone or archived), and what an earlier build left running is ended only
+ * when verified to be ours and idle (`legacy.sweep`). A live host or process
+ * that this database does not account for is left alone rather than risk
  * killing a live one.
  *
  * Called once at boot from `src/bun/index.ts`.
  */
 export async function reconcileOrphans(): Promise<number> {
-  // Sort newest-first so the at-most-one-reattach-per-task rule below keeps
-  // the latest run row. If agetor crashed in the narrow window between
-  // `sendTurnInExistingSession` inserting Run2 and `attachDoneHandler`
-  // marking Run1 succeeded, the DB has two `running` rows for the same
-  // task; only the latest reflects the user's current intent. Older
-  // siblings get flipped to orphaned so we never have two SessionState
-  // objects fighting for the same session.
+  // Sort newest-first so the at-most-one-reattach-per-task rule for per-turn
+  // kinds below keeps the latest run row. If agetor crashed in the narrow
+  // window between a follow-up inserting Run2 and `attachDoneHandler` marking
+  // Run1 succeeded, the DB has two `running` rows for the same task; only the
+  // latest reflects the user's current intent, and the older sibling is
+  // flipped to orphaned so two runs never follow the same host. (A Claude host
+  // is different: every run of its task is added to the one session, N5.)
   const stale = await op("orchestrator.runningRuns", []);
 
   const reattachedTaskIds = new Set<string>();
@@ -1768,9 +1766,26 @@ export async function reconcileOrphans(): Promise<number> {
     // It runs before the host boot below: a server turn has no terminal session and no host of its own, so the host
     // boot would take it for a run that never started and start it again.
     if (kind === "opencode") {
+      // P20: the run's session exists but the server does not hold the launch prompt (the core ended between the two): the
+      // same message is sent again into that session, once, with the same client id. Anything else the server can't tell is
+      // left to the reattach below.
+      if (task && row.opencode_session_id && opencodeServer.isServerRun(row) && !reattachedTaskIds.has(row.task_id)) {
+        const launch = (await queuedInputs.listByState(["sending"])).find((m) => m.source === "launch" && m.echoedRunId === row.id);
+        if (launch && launch.attempts < 2 && (await opencodeServer.promptLanded(row, launchMessageIdFor(row.started_at, launch.id))) === "absent") {
+          const again = await relaunchRun(task, row, "opencode", launch.id, row.opencode_session_id).catch(() => null);
+          if (again && opencodeServerTurnOf(again) !== null) {
+            registerActiveRun(row.id, row.task_id, task, again);
+            attachDoneHandler(row.id, row.task_id, again);
+            reattachedTaskIds.add(row.task_id);
+            continue;
+          }
+        }
+      }
       const serverReattach = opencodeServer.reattach(row, task, reattachedTaskIds.has(row.task_id));
       if (serverReattach === true) {
         reattachedTaskIds.add(row.task_id);
+        // The turn runs on the server, so it took the prompt that started it (P20): that message is delivered.
+        await markSendingMessagesDelivered(row.id);
         continue;
       }
       if (serverReattach === false || (serverReattach === null && hostRow === undefined && opencodeServer.isServerRun(row))) {
@@ -1861,11 +1876,12 @@ export async function reconcileOrphans(): Promise<number> {
   // that build's terminal-session server when only its control client is left (§7.5). Starts nothing; never throws.
   await legacy.sweep().catch((err: unknown) => console.warn("[agetor] sweeping the sessions of an earlier version failed:", err));
 
-  // Deliberately NO straggler sweep here. Sessions are shared across the
-  // machine, so enumerating + killing every un-reattached `agetor-*`
-  // session would reap a sibling instance's (dev vs release DB) or a test
-  // run's live sessions. We reattach what we can, orphan the rest in the DB,
-  // and leave any unaccounted-for session alive.
+  // Deliberately NO sweep by name here. Hosts and processes are shared across
+  // the machine, so enumerating + killing everything that looks like ours
+  // would reap a sibling instance's (dev vs release DB) or a test run's live
+  // work. We reattach what we can, orphan the rest in the DB, and end only
+  // what this database and data directory account for (the host-file pass and
+  // the verified earlier-build sweep above).
   const otherReattached = reattachedTaskIds.size - hostTaskIds.size;
   if (otherReattached > 0) {
     console.log(`[agetor] reattached to ${otherReattached} running turn(s) outside an agent host`);
@@ -2252,16 +2268,7 @@ async function spawnAgentOrFail(
     const rootedOpts = await withTaskRepositoryRoots(args.taskId, args.opts);
     const pipelineMcp = await pipelineMcpFor(args);
     const baseOpts = pipelineMcp ? { ...rootedOpts, pipelineMcp } : rootedOpts;
-    // Claude's pane usage-limit notice only settles a turn when the task is
-    // on a stack WITH a backup; a lone account keeps claude's own
-    // auto-continue (plan §2.2). One central injection keeps every spawn path
-    // (start, resume, swap, retry) consistent.
-    const spawnArgs: SpawnAgentArgs = args.harness.kind === "claude-code"
-      ? {
-          ...args,
-          opts: { ...baseOpts, harnessFailover: await harnessFailoverEnabledFor(await tasks.get(args.taskId)) },
-        }
-      : { ...args, opts: baseOpts };
+    const spawnArgs: SpawnAgentArgs = { ...args, opts: baseOpts };
     // A launch the registry refuses while an earlier host of the task has not left waits for it, with no end of its own
     // (§7.8); a Stop, a delete, an archive or a run that is no longer the task's ends the wait.
     spawnArgs.launchCancelled ??= () => launchWaitCancelled(args.taskId, args.runId);
@@ -2272,16 +2279,26 @@ async function spawnAgentOrFail(
     return { agent: await spawnAgent(spawnArgs) };
   } catch (err) {
     const { runId, taskId, onChunk } = args;
-    if (err instanceof ClaudeTrustWithdrawnError || err instanceof LaunchCancelledError) {
+    // A launch that was taken away (a recorded Stop, a delete, an archive) while its host was still starting: the host found its
+    // launch file gone (`stopHost` removes it from a host that has not read it yet) or was ended by force. That is the user's
+    // Stop doing what it was asked to, not a failed start: the run is cancelled.
+    const takenAway =
+      !(err instanceof ClaudeTrustWithdrawnError || err instanceof LaunchCancelledError) &&
+      ((pendingCancelRunIds.has(runId) && err instanceof Error && err.message.startsWith(HOST_LAUNCH_FILE_UNREADABLE)) ||
+        deletingTaskIds.has(taskId) ||
+        (await tasks.get(taskId).then((t) => !t || t.archivedAt != null).catch(() => false)));
+    if (err instanceof ClaudeTrustWithdrawnError || err instanceof LaunchCancelledError || takenAway) {
       // Stop, delete, archive or a harness switch took the run away while the trust card was open, or while its launch
       // waited for an earlier host of the task to leave: nothing started.
       pendingCancelRunIds.delete(runId);
-      onChunk("status", err.message);
+      onChunk("status", takenAway ? "stopped before the agent launched" : (err as Error).message);
       // A one-shot run on an agent host that never started: its message was not read, so it does not stay `sending`.
       if (args.messageId !== undefined && PER_TURN_HOST_KINDS.has(args.harness.kind)) {
         await settleUnlaunchedOneshotMessage(taskId, args.messageId, { stoppedRunId: runId }).catch(() => undefined);
       }
       const wasCurrent = (await tasks.get(taskId))?.runId === runId;
+      // A run something else already ended (Stop all and quit marks the rows it could not wait for) has been announced.
+      const alreadyEnded = takenAway && (await runs.get(runId).then((r) => r !== null && r.status !== "running").catch(() => false));
       await runs.update(runId, { status: "cancelled", endedAt: Date.now(), exitCode: 130 });
       // Only a card this run still owns goes back to Ready: a run started meanwhile (the user moved on while the card was
       // open) is not undone by the end of this one.
@@ -2289,8 +2306,8 @@ async function spawnAgentOrFail(
       // The message that waited to start is not delivered and nothing will read it: it goes to the tray with the rest (what
       // a newer run of the task has queued is not this run's to move).
       if (wasCurrent) await moveToTray(taskId, { hostMayRead: false }).catch(() => undefined);
-      if (wasCurrent && !opts.suppressFailureStatus) await emitGlobal({ kind: "run-status", taskId, runId, status: "cancelled", ts: Date.now() });
-      return { agent: null, message: err.message };
+      if (wasCurrent && !alreadyEnded && !opts.suppressFailureStatus) await emitGlobal({ kind: "run-status", taskId, runId, status: "cancelled", ts: Date.now() });
+      return { agent: null, message: err instanceof Error ? err.message : String(err) };
     }
     const message = err instanceof Error ? err.message : String(err);
     onChunk("stderr", `failed to start agent: ${message}`);
@@ -2362,9 +2379,9 @@ async function raceSpawnBudget<T>(
  * Guards against two overlapping "mint a fresh run for this task" calls
  * racing each other. The same failure shape shows up at every entry point
  * that (a) reads `task.runId && active.has(task.runId)` (or, for claude,
- * the `sessionLiveness`/`hasSessionState` equivalent) as "nothing in flight
+ * the `openSdkRunOf`/`liveSdkSession` equivalent) as "nothing in flight
  * for this task", then (b) walks a chain of awaits — `pendingTeardown`,
- * `checkHarness`, `prepareWorkdir`, `resolveRef`, `sessionLiveness`, the
+ * `checkHarness`, `prepareWorkdir`, `resolveRef`, the
  * async `spawnAgentOrFail` itself — before it has registered the new run in
  * `active` or (for codex/cursor/gemini/fx) even written `task.runId` via
  * `tasks.update`. A second overlapping call can read that same stale "idle"
@@ -2377,16 +2394,16 @@ async function raceSpawnBudget<T>(
  * fresh run without an existing one to fold into:
  *   - `startTask`'s wrapper directly below (double clicks / rapid re-POSTs
  *     to `/tasks/:id/start`);
- *   - claude's idle/dead-session mint paths (`sendClaudeTurn`'s fresh-spawn
- *     branch and `sendTurnInExistingSession`'s idle branch) — these used to
+ *   - claude's idle/dead-session mint paths (`dispatchSdkHead`'s run on a live
+ *     host and its resumed-session spawn) — these used to
  *     share a separate `startingClaudeIdleTurns` set; unified here so a
  *     `startTask` and a claude idle-send can't each claim their own
  *     disjoint keyspace and both mint against the same task;
  *   - the four one-shot `spawn{Codex,Cursor,Gemini,Fx}TurnNow` functions,
  *     which claim at entry (before `runs.insert`) and release in `finally`.
  *
- * Deliberately NOT claimed by claude's fold-while-busy path (`pasteFollowUp`,
- * inside `sendTurnInExistingSession`, above its idle branch) — folding a
+ * Deliberately NOT claimed by claude's fold-while-busy path (`foldIntoSdkRun`,
+ * in `dispatchSdkHead`, above its idle branch) — folding a
  * message into an already-active run is safe under any amount of
  * concurrency by design, and serializing it here would only add latency
  * with no correctness benefit.
@@ -2613,10 +2630,7 @@ async function releaseStartingClaim(taskId: string): Promise<void> {
  * inline, `spawnCodexTurnNow`/`spawnCursorTurnNow`/`spawnGeminiTurnNow`/
  * `spawnFxRun` and the claude idle mint in `sendSdkTurn` call
  * this). Returns `false` — nothing consumed — in the common case. When a
- * Stop was recorded: kills the just-spawned agent (`dropClaudeSession`
- * additionally tears down a claude session that was created for this
- * run only — NOT for a turn sent into a pre-existing live session, where
- * Stop means "interrupt", same as `stopActiveHandle`), records the run
+ * Stop was recorded: kills the just-spawned agent, records the run
  * `cancelled`, and — when the run is still the task's current one — returns
  * the task to `ready` with a status line. The caller must then skip
  * `registerActiveRun`/`attachDoneHandler` and settle its own follow-up queue
@@ -2627,14 +2641,12 @@ async function consumePendingCancel(
   taskId: string,
   agent: SpawnedAgent,
   onChunk: (stream: "status", data: string) => void,
-  opts: { dropClaudeSession: boolean },
 ): Promise<boolean> {
   if (!pendingCancelRunIds.delete(runId)) return false;
   // Nothing will ever attach a handler to this agent's `done` — swallow the
-  // rejection a kill/drop may produce so it can't become an unhandledRejection.
+  // rejection a kill may produce so it can't become an unhandledRejection.
   agent.done.catch(() => {});
   agent.kill();
-  if (opts.dropClaudeSession) await dropSession(taskId);
   await runs.update(runId, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
   if ((await tasks.get(taskId))?.runId === runId) {
     onChunk("status", "cancelled by user before the agent launched");
@@ -3300,7 +3312,8 @@ async function startTaskInner(
   // record — keep whatever was recorded rather than erasing it
   // (`recordableCheckout`).
   // A run on an agent host starts through its first message (P20).
-  const sdkRun = runsOnOneshotHost(harness.kind, harness.kind === "opencode" ? opencodeTransportOfTurn(status.version) : undefined);
+  // An OpenCode turn on the agetor-owned server included: its prompt is saved before the run, and delivered once the server accepts it.
+  const sdkRun = HOST_BACKED_KINDS.has(harness.kind);
   const promptWithRefs = appendReferences(composeForRun(expandedPrompt), task.references);
   let launchMessageId: string | null = null;
   const runStartWrite: RunStartWrite = {
@@ -3382,6 +3395,7 @@ async function startTaskInner(
     cwd: prepared.cwd,
     onChunk,
     ...(launchMessageId ? { messageId: launchMessageId } : {}),
+    ...(launchMessageId && harness.kind === "opencode" ? { onPromptAccepted: () => void markDelivered(launchMessageId!, runId).catch(() => undefined), promptId: launchMessageIdFor(now, launchMessageId) } : {}),
     onSessionId: (sessionId) => recordRunSessionId(runId, harness.kind, sessionId),
     // copilot: the driver reports subagents inline in its JSON stream; the
     // sink turns each into a `subagents` row (a tab) + tagged events.
@@ -6039,17 +6053,19 @@ async function dropSessionAfterAccountMove(taskId: string, fromHarnessId: string
 }
 
 /**
- * A Claude pane limit leaves the REPL parked on the notice: no input runs until
+ * A Claude limit leaves the session parked on the notice: no input runs until
  * something continues it. When the settlement cannot swap (the stack was
  * deleted mid-turn, the task was archived, or the stack has no backup) it
  * returns `"passthrough"` and the normal settle owns the turn, so the paused
  * session must be dropped here — otherwise the next message is sent into a
- * REPL still waiting on a limit that nobody will continue.
+ * session still waiting on a limit that nobody will continue.
  *
- * Only `claude-pane` needs this: an API-error or Codex limit ends the turn
- * without leaving a reusable session paused on a notice. A Claude agent host
- * (`claude-sdk`) is bound to the account it started with, so a limit there ends
- * the host before the next account takes the conversation.
+ * Only a Claude limit needs this (`claude-sdk`, or `claude-pane`, the source
+ * an earlier build's terminal driver wrote and the fake driver still emits):
+ * an API-error or Codex limit ends the turn without leaving a reusable
+ * session paused on a notice. A Claude agent host (`claude-sdk`) is bound to
+ * the account it started with, so a limit there ends the host before the next
+ * account takes the conversation.
  */
 async function dropPausedLimitedSession(
   taskId: string,
@@ -6176,8 +6192,8 @@ async function settleHarnessLimitInClaim(
   if (!resolved) {
     // No stack (a lone account, or a stack deleted mid-run): no swap is
     // possible. Say what happened in plain words, then let the normal settle
-    // own the run (status/column, checkout note, drained follow-ups). A pane
-    // limit parked the REPL, so drop that session first.
+    // own the run (status/column, checkout note, drained follow-ups). A Claude
+    // limit parked the session, so drop that session first.
     await dropPausedLimitedSession(taskId, runId, signal);
     await saveStatusLineQuietly(runId, taskId, `account limit reached (${limitReasonText(signal.reason)})`);
     return "passthrough";
@@ -7807,6 +7823,9 @@ async function reconcileTaskSessionNow(
       );
       return;
     }
+    // The session is dropped from here on, and a live run of the old account ends with it because the user moved the task: a
+    // cancel, not a failure (the mark `stopActiveHandle` sets). Placed after the refusal above, which keeps the run going.
+    for (const [, handle] of active) if (handle.taskId === taskId) handle.cancelled = true;
     const sameStackSwitch = sameStack && !await runs.hasRunning(taskId);
     // Hold the start claim + switch marker for the whole switch: the transfer,
     // the successful state write AND the fallback teardown. The route normally
@@ -8044,10 +8063,9 @@ function effortFallbackForModelChange(
  * is the mirror image of `reconcileTaskSession`'s `/model`/`/effort`
  * branch: that path takes an agetor-side change and pushes it INTO the
  * session; this path takes a session-side change and pulls it back onto the
- * task row. It must never call `reconcileTaskSession` / `sendSlashCommand`
- * — the change already happened in the live session, so re-mirroring it
- * would pop a spurious second "Switch model?"/"Change effort level?"
- * confirm off the very update we're recording.
+ * task row. It must never call `reconcileTaskSession` — the change already
+ * happened in the live session, so sending it back would apply the same
+ * change a second time off the very update we're recording.
  *
  * No-op (returns false) when: the task doesn't exist, its agent isn't
  * claude-code, the stdout doesn't parse to a known setting, the parsed
@@ -8068,15 +8086,12 @@ function effortFallbackForModelChange(
  * the picker without changing anything.
  *
  * A `Kept model as <X>` outcome (`ClaudeLocalModelOutcome.kept`) that DOES
- * differ from the row is additionally gated on `info.viaMirror`: it only
- * writes the row when agetor's own `mirrorModelViaPicker` provoked the
- * `Switch model?` the user then declined. A user's own bare `/model` + Esc
- * reports the same line but must NOT overwrite a next-run model the user
- * deliberately chose in the dropdown (typically one the installed picker
- * can't select at all) — that case emits a breadcrumb naming both values and
- * returns false. See `TailerState.lastModelMirrorAt` in claude-session-tailer.ts for
- * how the attribution is established, and `ClaudeLocalModelOutcome` for why
- * the parse can't make this call itself.
+ * differ from the row never writes it: a bare `/model` + Esc reports that
+ * line, and it must NOT overwrite a next-run model the user deliberately
+ * chose in the dropdown (typically one the installed picker can't select at
+ * all). That case emits a breadcrumb naming both values and returns false.
+ * See `ClaudeLocalModelOutcome` for why the parse can't make this call
+ * itself.
  *
  * A model sync that lands on a model which no longer supports the task's
  * saved effort adjusts the effort in the SAME `tasks.update` — mirroring
@@ -8084,7 +8099,7 @@ function effortFallbackForModelChange(
  * own effect) — rather than leaving a row with an impossible (model,
  * effort) pair until the next unrelated PATCH happens to fix it. This
  * cascaded effort adjustment is, like every other write this function makes,
- * NEVER mirrored into the live session via `sendSlashCommand` — claude's own
+ * NEVER sent into the live session — claude's own
  * live model/effort pair is left exactly as claude set it; the row-side
  * adjustment only governs what the model dropdown shows and what the NEXT
  * spawn (or the next explicit `/effort` from the dropdown) will use. The
@@ -8129,26 +8144,18 @@ export async function applyClaudeLocalSetting(taskId: string, info: LocalSetting
     if (unchanged) return false;
 
     // `Kept model as <X>` is claude RESTATING the live session's model, not
-    // changing it (`ClaudeLocalModelOutcome.kept`). Two different events
-    // produce that line and only `info.viaMirror` tells them apart:
-    //
-    //   - viaMirror TRUE — agetor's own dropdown mirror
-    //     (`mirrorModelViaPicker`) popped `Switch model?` and the user
-    //     declined it. The row was already written optimistically by the
-    //     PATCH that triggered the mirror, so it is genuinely drifted and
-    //     falls through to the normal sync below.
-    //   - viaMirror FALSE — the user opened a bare `/model` themselves and
-    //     dismissed it (Esc). Syncing here DISCARDS a deliberate next-run
-    //     model choice: the live smoke had a row pinned to a model the
-    //     2.1.246 picker cannot select ("applies on the next run"), and a
-    //     later bare `/model` + Esc reported `Kept model as Sonnet 5`, which
-    //     silently overwrote it. Leave the row alone and explain the split.
+    // changing it (`ClaudeLocalModelOutcome.kept`): the user opened a bare
+    // `/model` and dismissed it (Esc). Syncing here DISCARDS a deliberate
+    // next-run model choice: the live smoke had a row pinned to a model the
+    // 2.1.246 picker cannot select ("applies on the next run"), and a later
+    // bare `/model` + Esc reported `Kept model as Sonnet 5`, which silently
+    // overwrote it. Leave the row alone and explain the split.
     //
     // Reached only when the two genuinely differ (the `unchanged` early
     // return above already covered the agree case), so the breadcrumb never
     // fires on an ordinary open-and-dismiss of a row that matches the
     // session. A `Set model to` outcome is a real change and is never gated.
-    if (outcome.kept && !info.viaMirror) {
+    if (outcome.kept) {
       await announce(describeKeptModelNotSynced(outcome.id, effectiveCurrentModel));
       return false;
     }
@@ -8199,9 +8206,8 @@ export async function applyClaudeLocalSetting(taskId: string, info: LocalSetting
     breadcrumb = describeLocalSettingSync(outcome);
   }
 
-  // Direct DB update — deliberately NOT `reconcileTaskSession` /
-  // `sendSlashCommand`. The change came FROM claude; pushing it back in
-  // would re-trigger the very confirm modal we just resolved.
+  // Direct DB update — deliberately NOT `reconcileTaskSession`. The change
+  // came FROM claude; pushing it back in would send it a second time.
   const updated = await tasks.update(taskId, patch);
   if (!updated) return false;
 
@@ -9191,8 +9197,8 @@ export async function cancelRun(runId: string): Promise<boolean> {
       // Run's pre-flight, a follow-up's spawn): the Stop is meant for the turn
       // it is about to start. Record it against the claim, as
       // `cancelLiveRunOfTask` does, so that turn is killed instead of
-      // registering. Interrupting the REPL here would land a Ctrl+C just
-      // before the new turn's paste and let the turn go ahead.
+      // registering. Interrupting the host here would land the interrupt just
+      // before the new turn's message and let the turn go ahead.
       if (startingTaskIds.has(taskId)) {
         pendingCancelTaskIds.add(taskId);
         cancelPendingForTask(taskId, "cancelled by user");
@@ -9316,24 +9322,17 @@ export async function cancelLiveRunOfTask(taskId: string): Promise<boolean> {
 
 /**
  * `delivered: false` normally means dispatch never happened at all (task/run
- * not found, worktree restore failed, unknown agent kind). For claude-code,
- * `sendTurnInExistingSession` now AWAITS the paste's real `PasteOutcome`
- * (docs/plans/model-effort-local-command-turns.md §10, "withheld sends
- * surface at the HTTP layer") before resolving, so a THIRD case reaches this
- * type: the message WAS recorded (the optimistic "user" bubble is already in
- * the transcript, and — for an idle send — a new run row exists and the task
- * moved to `running`) but the actual paste never reached claude because a
- * blocking modal was still on the pane. That case sets `withheld: true`, and
- * `handlePasteWithheld` has already tried to re-stash the text into the
- * task's backlog tray and left its own status breadcrumb on the run by the
- * time this resolves, so the caller doesn't need to do anything further with
- * the text itself, just tell the user their message didn't reach the agent.
- * `savedToBacklog` reports that re-stash truthfully: `false` when it was
- * skipped because the task was deleted or archived underneath the send, and
- * always for a verbatim send, which is never stashed ({@link SendInputOptions}).
- * A genuine delivery failure (not a withheld
- * message) keeps this plain `{ delivered: false, reason }` shape with no
- * `withheld`/`savedToBacklog` flags.
+ * not found, worktree restore failed, unknown agent kind). The type still
+ * carries `withheld` / `savedToBacklog` for a message that was recorded but
+ * whose text was put back in the task's backlog tray instead of reaching the
+ * agent (the send-box, the CLI and the pipeline runner read them); nothing in
+ * the core sets `withheld: true` since the terminal driver, which withheld a
+ * paste behind a modal, was removed. `savedToBacklog` reports a re-stash
+ * truthfully: `false` when it was skipped because the task was deleted or
+ * archived underneath the send, and always for a verbatim send, which is
+ * never stashed ({@link SendInputOptions}). A plain delivery failure keeps
+ * the `{ delivered: false, reason }` shape with no `withheld`/`savedToBacklog`
+ * flags.
  *
  * `unresolvedRefs` (delivered variant only, omitted when empty): the raw
  * `@`-tokens (`token.raw` — e.g. `@nope.md`, `@"my file.md"`) the send-time
@@ -9373,7 +9372,7 @@ export type SendInputResult =
  * continuation's content), or, verbatim only, because an account switch would
  * have held it. A busy refusal has no side effects: no run row, no `user` event,
  * no queue entry, no steer, no backlog stash, no un-archive. The pipeline
- * runner asks for this for its handoff reminder (a reminder pasted into a
+ * runner asks for this for its handoff reminder (a reminder sent into a
  * working session is folded into a turn that would have produced the handoff
  * anyway, or splits it), its Resume Return and its helper results; every other
  * caller omits the option and keeps its fold/queue/steer behavior.
@@ -9445,11 +9444,11 @@ function isCursorTurnMiss(value: unknown): value is CursorTurnMiss {
  *   • claude-code: when the session is idle, each user message is its own
  *     turn → its own run row (a new run on the live agent host, or a new host
  *     that resumes the conversation, via `sendSdkTurn`). When a turn is already in flight, the message is
- *     *folded* into the active run instead (`pasteFollowUp` — paste into the
- *     session, record a user event on the current run, no new row/slot). This
+ *     *folded* into the active run instead (`foldIntoSdkRun` — handed to the
+ *     host, a user event recorded on the current run, no new row/slot). This
  *     keeps at most one in-flight run per task so claude coalescing queued
  *     messages can't strand surplus run rows in `running`. See
- *     `sendTurnInExistingSession`.
+ *     `dispatchSdkHead`.
  *
  *   • codex: each follow-up is queued and spawned as its own `codex exec
  *     resume <thread_id>` turn once the active turn resolves — codex `exec`
@@ -9497,8 +9496,7 @@ function isCursorTurnMiss(value: unknown): value is CursorTurnMiss {
  * (the pipeline handoff reminder, cursor plan approval, the ask-card
  * fallback message) await the REAL outcome: they act on `delivered`, and a
  * budget-expired `{ delivered: true, pending: true }` would read as success
- * for a send that is about to be withheld (`PASTE_MODAL_GRACE_MS` equals the
- * budget, so every withheld claude paste would) or refused. When bounded,
+ * for a send that is about to be refused. When bounded,
  * this promise never stays open past `SPAWN_RESPONSE_BUDGET_MS`
  * (measured from the call). Only the cheap `run not found` / `task not found`
  * refusals are answered synchronously; everything after them — the codex CLI
@@ -9660,8 +9658,8 @@ async function pendingRunIdFor(taskId: string, addressedRunId: string, sendStart
  * see — the message back in the task's backlog tray (unless the dispatch
  * itself already re-stashed it) and a live-only `send-failed` event the
  * webview toasts. A delivered result needs nothing; a withheld one already
- * went through `handlePasteWithheld`'s re-stash, whose outcome it carries as
- * `savedToBacklog`. That flag is reported truthfully either way:
+ * carries the outcome of its own re-stash as `savedToBacklog`. That flag is
+ * reported truthfully either way:
  * `restashPasteWithheldText` skips a task that is gone or archived, in which
  * case the toast says the text was NOT saved.
  */
@@ -9855,9 +9853,9 @@ async function sendInputInner(
   // have materialized `worktreePath` for the first time; a stale read would
   // expand against a cwd that didn't exist yet.
   const cwdTask = await tasks.get(row.task_id) ?? task;
-  // Keep the pre-expansion text around: a claude paste that gets withheld by
-  // the modal guard re-stashes into the task's backlog tray (see
-  // `handlePasteWithheld`/`restashPasteWithheldText`), and that re-stash must
+  // Keep the pre-expansion text around: a send that is refused after the
+  // answer went out re-stashes into the task's backlog tray (see
+  // `settleLateSend`/`restashPasteWithheldText`), and that re-stash must
   // dedupe against the RAW `@token` text a draft/tray item was saved with
   // (plan §3.2) — re-stashing the EXPANDED absolute-path text would never
   // match, producing a duplicate backlog entry every time the same message is
@@ -9914,7 +9912,8 @@ async function sendInputInner(
   // claim taken after it is exactly what the exit would cut off. Checked here
   // in the same synchronous section as the dispatch — which, for every kind
   // but claude, goes straight on to its `startingTaskIds` claim; claude
-  // re-checks after its own `has-session` await (`claudeSendRefusal`).
+  // re-checks after reading the task (`claudeSendRefusal`) and again where it
+  // starts a run (`sdkSendWindowRefusal`).
   if (launchesFrozenFlag) return frozenSendResult(onlyIfIdle);
 
   if (kind === "claude-code") {
@@ -10102,10 +10101,10 @@ async function settleUnlaunchedOneshotMessage(taskId: string, messageId: string,
  * codex `exec` can't take conversational input mid-turn (it's not a REPL), so the message waits and a fresh `codex exec
  * resume` turn starts for it once the active turn resolves (`pumpTaskQueue`, called from `attachDoneHandler`). This is
  * the codex analogue of claude's fold-while-busy: codex turns are discrete processes, so it's a real FIFO, not a
- * paste-into-the-live-session fold. The row keeps `raw` (what the user typed) apart from `expanded` (what the turn
+ * fold into the live session. The row keeps `raw` (what the user typed) apart from `expanded` (what the turn
  * executes: the `@`-token-expanded text `sendInput` produced), so a refused queued turn is restashed into the backlog
  * tray under the exact text a draft/tray item was saved with (`restashPasteWithheldText` dedupes on byte equality, and
- * the expanded absolute paths would never match; same rule as claude's withheld pastes, see `sendInput`'s `rawLine`).
+ * the expanded absolute paths would never match; see `sendInput`'s `rawLine`).
  */
 
 /**
@@ -10196,8 +10195,8 @@ const SKIP_CLI_VERSION_FLOOR_ENV = "AGETOR_SKIP_CLI_VERSION_FLOOR";
  * before the clone side effect). Only codex carries floors today, so only
  * codex's one-shot spawn path is wired; a future floor for another kind
  * (cursor/gemini/fx are one-shot per turn too) must wire that kind's own
- * `spawn*TurnNow`/`spawnFxRun` the same way. claude-code's follow-ups paste
- * into a live REPL whose model was fixed at spawn, so they'd need no check.
+ * `spawn*TurnNow`/`spawnFxRun` the same way. claude-code's follow-ups go
+ * to an agent host whose model was fixed at spawn, so they'd need no check.
  */
 export async function minCliVersionError(
   harness: Harness,
@@ -10381,7 +10380,7 @@ async function spawnCodexTurnNow(
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return newRunId;
     }
-    if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
+    if (await consumePendingCancel(newRunId, taskId, agent, onChunk)) {
       // Stop landed while the spawn was in flight (see `pendingCancelRunIds`):
       // the run is settled `cancelled` and attachDoneHandler never runs. The
       // message this turn was started from was never read: it and the queue
@@ -10544,7 +10543,7 @@ async function spawnCursorTurnNow(task: Task, taskId: string, line: string, queu
     // in between (a Stop recorded during the read is not missed).
     const fresh = await tasks.get(taskId);
     if (pendingCancelRunIds.has(newRunId)) {
-      await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false });
+      await consumePendingCancel(newRunId, taskId, agent, onChunk);
       // Stop landed while the spawn was in flight (see `pendingCancelRunIds`):
       // the run is settled `cancelled` and attachDoneHandler never runs, so the
       // unread message and the queue behind it go to the tray.
@@ -10714,7 +10713,7 @@ async function spawnGeminiTurnNow(task: Task, taskId: string, line: string, queu
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return newRunId;
     }
-    if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
+    if (await consumePendingCancel(newRunId, taskId, agent, onChunk)) {
       // Stop landed while the spawn was in flight (see `pendingCancelRunIds`):
       // the run is settled `cancelled` and attachDoneHandler never runs, so the
       // unread message and the queue behind it go to the tray.
@@ -10938,7 +10937,7 @@ async function spawnAntigravityTurnNow(
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return newRunId;
     }
-    if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
+    if (await consumePendingCancel(newRunId, taskId, agent, onChunk)) {
       if (launchMessageId !== null) await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId);
       return newRunId;
@@ -11103,7 +11102,7 @@ async function spawnOpencodeTurnNow(task: Task, taskId: string, line: string, al
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return newRunId;
     }
-    if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
+    if (await consumePendingCancel(newRunId, taskId, agent, onChunk)) {
       // Stop landed while the spawn was in flight (see `pendingCancelRunIds`): the unread message and the queue
       // behind it go to the tray.
       if (launchMessageId !== null && transport !== "server") await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
@@ -11499,7 +11498,7 @@ async function spawnCopilotTurnNow(task: Task, taskId: string, line: string, raw
       await dropQueuedFollowUpsAfterPendingCancel(taskId, newRunId, { failed: true });
       return newRunId;
     }
-    if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
+    if (await consumePendingCancel(newRunId, taskId, agent, onChunk)) {
       // Stop landed while the spawn was in flight (see `pendingCancelRunIds`): the unread message and the queue
       // behind it go to the tray.
       if (launchMessageId !== null) await settleUnlaunchedOneshotMessage(taskId, launchMessageId, { tray: false, stoppedRunId: newRunId });
@@ -12002,7 +12001,7 @@ async function spawnFxRun(
         error: message || "fx could not be started — see the run's status line",
       };
     }
-    if (await consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) {
+    if (await consumePendingCancel(newRunId, taskId, agent, onChunk)) {
       // Stop landed while the spawn was in flight (see `pendingCancelRunIds`):
       // the run is settled `cancelled` and attachDoneHandler never runs, so the
       // unread message and the queue behind it go to the tray.
@@ -12633,14 +12632,15 @@ type ClaudeTurnResult =
   | { runId: string; delivered: false; withheld: false; reason: string };
 
 /**
- * Whether a claude send must stop before it pastes into the session or claims
- * the task's "starting" slot, or `null` to go on. Called with a task row read
- * in the SAME synchronous section as that paste/claim, after the awaits that
- * precede it (`sessionLiveness`'s `has-session` fork, `pasteFollowUp`): a
- * freeze ({@link freezeLaunches}) or an archive can land during either, and
+ * Whether a claude send must stop before it queues its message, or `null` to
+ * go on. Called with a task row read just before (`sendSdkTurn`,
+ * `queueBehindLegacySession`), after the awaits that precede it: a freeze
+ * ({@link freezeLaunches}) or an archive can land during them, and
  * `sendInputInner`'s own checks ran before them. A frozen idle-only send reads
  * `busy`, like `sendInput`'s entry check; an archived task gets the same
- * non-delivered answer `sendInputInner` gives, with no paste and no run row.
+ * non-delivered answer `sendInputInner` gives, with nothing queued and no run
+ * row. A send that starts a run checks again right before it writes the row
+ * (`sdkSendWindowRefusal`).
  */
 function claudeSendRefusal(task: Task, onlyIfIdle: boolean): ClaudeTurnResult | null {
   const runId = task.runId ?? "";
@@ -12731,11 +12731,11 @@ async function queueBehindLegacySession(taskId: string, line: string, rawLine: s
   return { runId: task.runId ?? "", delivered: true, pending: true };
 }
 
-/** Re-stash a withheld paste's text into the task's backlog tray, deduping
- *  against the most-recently-added item so retries of the same failed paste
+/** Re-stash a refused send's text into the task's backlog tray, deduping
+ *  against the most-recently-added item so retries of the same failed send
  *  don't pile up duplicate drafts. Skips (and logs) rather than adding when
- *  the task is gone or archived — see `handlePasteWithheld`'s doc for why
- *  that race is possible despite `sendInput` auto-unarchiving up front.
+ *  the task is gone or archived — a race that is possible despite
+ *  `sendInput` auto-unarchiving up front.
  *  Returns whether the text is now in the tray (freshly added, or already
  *  there); `false` when it was skipped — `settleLateSend` reports that
  *  truthfully in `send-failed.savedToBacklog`. */
@@ -12748,7 +12748,7 @@ async function restashPasteWithheldText(taskId: string, text: string): Promise<b
   // The scan and the add are one transaction (op `orchestrator.restashText`).
   const outcome = await op("orchestrator.restashText", [taskId, text]);
   if (outcome === "skipped") {
-    console.warn(`[agetor] handlePasteWithheld: task ${taskId} not found or archived — skipping backlog re-stash`);
+    console.warn(`[agetor] restashing a refused send: task ${taskId} not found or archived — skipping backlog re-stash`);
     return false;
   }
   return true;
@@ -12775,12 +12775,11 @@ async function stashFollowUpBatch(taskId: string, textsInAddOrder: readonly stri
  * arrives on a task's session with no turn in flight and nothing queued to
  * receive it — the case a post-`end_turn` background-task auto-continuation
  * produces (claude legitimately resolved the visible turn, then kept talking
- * once the delegated work finished). Mirrors the idle branch of
- * `sendTurnInExistingSession` above (run-row insert with an inherited
- * `claudeSessionId`, column pull-back to `running`, chunk handler, active-run
- * registration) minus the `sendTurn`/keystroke-paste step — claude is already
- * mid-response, so there's no prompt to send, only a new run row to listen
- * with.
+ * once the delegated work finished). Mirrors `startRunOnLiveSdkHost`
+ * (run-row insert with an inherited `claudeSessionId`, column pull-back to
+ * `running`, chunk handler, active-run registration) minus the step that
+ * hands the host a message — claude is already mid-response, so there's no
+ * prompt to send, only a new run row to listen with.
  *
  * Returns `null` for a task the caller can't safely adopt a run for, which
  * falls back to the tailer's pre-existing `lastChunk` routing:
@@ -12804,8 +12803,8 @@ async function stashFollowUpBatch(taskId: string, textsInAddOrder: readonly stri
  *     background task finishing → `auto-continued after background task`.
  *     Also the fake driver's / pipeline-handoff adoption path
  *     (`openContinuationRun`).
- *   - `"user"` — a `user` line agetor didn't paste, i.e. typed in the
- *     attached terminal → `turn started from the terminal`.
+ *   - `"user"` — a `user` line agetor didn't send (another claude process
+ *     wrote it into the session) → `turn started from the terminal`.
  *   - `"assistant"` — an `assistant` line with no turn open → `Claude
  *     continued on its own`.
  * Claude's compaction-summary `user` lines never reach here: claude-transcript.ts's
@@ -12818,13 +12817,13 @@ function startContinuationRun(
   if (taskId === "__rebuild__") return null;
   // D12 (docs/plans/handoff-identification-fix.md): an agetor-initiated turn
   // that is being minted right now (`startingTaskIds` is held across
-  // `sendTurnInExistingSession`'s `sendTurn`, whose `flushSync` can dispatch
-  // a notification line, and across fresh/`--resume` spawns) OWNS the content
-  // that arrives in that window. Adopting a continuation here would overwrite
-  // the `task.runId` the mint just pointed at its own run and leave two
-  // in-flight runs for one Claude turn. Decline: the line falls to the
-  // tailer's `lastChunk` routing, then `sendTurn` pushes its slot and the
-  // rest of the (folded) turn lands on the minted run.
+  // `dispatchSdkHead`'s start of a run on a live host, where the transcript
+  // can dispatch a notification line before the run's slot is queued, and
+  // across fresh/`--resume` spawns) OWNS the content that arrives in that
+  // window. Adopting a continuation here would overwrite the `task.runId` the
+  // mint just pointed at its own run and leave two in-flight runs for one
+  // Claude turn. Decline: the line falls to the tailer's `lastChunk` routing,
+  // and the rest of the turn lands on the minted run once its slot is queued.
   if (startingTaskIds.has(taskId)) return null;
   // The tailer asks synchronously and dispatches the triggering line right
   // after, so the decision is made from what this process knows now: the task
@@ -14756,6 +14755,8 @@ export async function deleteTask(taskId: string, opts?: { fromPipeline?: boolean
     // the same `pipelineRun` JSON blob.
     await withPipelineLock(taskId, () => cascadePipelineDelete(taskId));
   }
+  // The deleted task's runs end as cancelled (the done handler reads this flag), never as failed: nobody is told a deleted task failed.
+  for (const [, handle] of active) if (handle.taskId === task.id) handle.cancelled = true;
   if (task.runId && active.has(task.runId)) active.get(task.runId)?.kill();
   // Resolve any pending interactions for this task so hook scripts / MCP
   // children blocked on agetor unblock immediately. Done before dropSession
@@ -15402,11 +15403,6 @@ export const __testing = {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /**
- * Ends a Claude task's session: its agent host (stopped and confirmed, its files removed with the task when `withTask`),
- * and the processes of an earlier build a follower still holds for it (verified, never by name). Safe with neither.
- * `skipIfAttached` leaves a task that still has a session on a host alone.
- */
-/**
  * End the agent host a limited or superseded run of a swap was on, whatever its kind: a Claude host, or the one-shot or ACP
  * host of a per-turn kind. A kind that is not on a host has nothing to end here.
  */
@@ -15415,6 +15411,11 @@ async function dropHostOfSwap(kind: AgentKind | null | undefined, taskId: string
   else if (kind && PER_TURN_HOST_KINDS.has(kind)) await dropOneshotHost(taskId);
 }
 
+/**
+ * Ends a Claude task's session: its agent host (stopped and confirmed, its files removed with the task when `withTask`),
+ * and the processes of an earlier build a follower still holds for it (verified, never by name). Safe with neither.
+ * `skipIfAttached` leaves a task that still has a session on a host alone.
+ */
 async function dropSession(taskId: string, opts?: { skipIfAttached?: boolean; withTask?: boolean }): Promise<boolean> {
   if (opts?.skipIfAttached && hasSdkSession(taskId)) return false;
   await stopSdkTask(taskId, { withTask: opts?.withTask === true });
@@ -15544,7 +15545,11 @@ export async function stopAllOnQuit(opts: { waitMs?: number } = {}): Promise<Sto
       await runs.update(row.id, { status: "cancelled", endedAt: Date.now(), exitCode: -1 });
       await saveStatusLineQuietly(row.id, row.task_id, "stopped by Stop all and quit");
       tasksOfRows.add(row.task_id);
-      if (await updateColumn(row.task_id, row.id, "ready", undefined, { runId: row.id })) {
+      const moved = await updateColumn(row.task_id, row.id, "ready", undefined, { runId: row.id });
+      // A run whose agent has not delivered `done` yet (its Stop is still taking effect) settles itself and announces its own
+      // end: announcing it here too would say "cancelled" twice. The row and the column above are right whether or not it does.
+      const settlesItself = active.has(row.id) || settlingTurnRuns.has(row.id);
+      if (moved && !settlesItself) {
         await emitGlobal({ kind: "run-status", taskId: row.task_id, runId: row.id, status: "cancelled", ts: Date.now() });
       }
       out.runsMarkedCancelled += 1;
@@ -15828,7 +15833,7 @@ async function relaunchSdkRunInClaim(task: Task, runId: string, messageId: strin
   });
   if (!agent) return true; // spawnAgentOrFail already failed the run
   // A Stop that came while the host was being launched: the host is ended and the run is cancelled, not registered.
-  if (await consumePendingCancel(runId, taskId, agent, onChunk, { dropClaudeSession: false })) {
+  if (await consumePendingCancel(runId, taskId, agent, onChunk)) {
     await moveToTray(taskId, { hostMayRead: false }).catch(() => undefined);
     return true;
   }
@@ -16228,7 +16233,7 @@ async function bootSdkRun(
     registerActiveRun(row.id, row.task_id, task, attached.agent);
     if (!late) bootLimitHold.add(row.id);
     attachDoneHandler(row.id, row.task_id, attached.agent);
-    onChunk("status", attached.liveness.kind === "dead" ? "reading what the agent host logged while agetor was away" : attached.liveness.kind === "unknown" && late ? `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}` : "reconnected to the agent host after agetor restart");
+    onChunk("status", attached.liveness.kind === "dead" ? "reading what the agent host logged while agetor was away" : attached.liveness.kind === "unknown" ? `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}` : "reconnected to the agent host after agetor restart");
     return true;
   };
   if (hostId === null) {
@@ -16283,6 +16288,19 @@ async function priorSessionIdForRelaunch(task: Task, row: StaleRunRow, kind: Age
  * the agent to register, or null when the message may not be sent again.
  */
 async function relaunchOneshotRun(task: Task, row: StaleRunRow, kind: AgentKind, messageId: string): Promise<SupervisedOneshot | SupervisedAcp | null> {
+  const agent = await relaunchRun(task, row, kind, messageId);
+  return isSupervisedOneshot(agent) ? agent : null;
+}
+
+/** Every `sending` message a run started is delivered: its turn is running on the server, which took the prompt. */
+async function markSendingMessagesDelivered(runId: string): Promise<void> {
+  for (const m of await queuedInputs.listByState(["sending"])) {
+    if (m.echoedRunId === runId) await markDelivered(m.id, runId).catch(() => undefined);
+  }
+}
+
+/** The same relaunch, whichever handle it gives back (an OpenCode turn on the server is not a supervised one-shot). */
+async function relaunchRun(task: Task, row: StaleRunRow, kind: AgentKind, messageId: string, intoSessionId?: string): Promise<SpawnedAgent | null> {
   const harness = await resolveHarness(task.agent);
   if (!harness || harness.kind !== kind) return null;
   const sent = await queuedInputs.markSending(messageId, row.id);
@@ -16302,13 +16320,15 @@ async function relaunchOneshotRun(task: Task, row: StaleRunRow, kind: AgentKind,
     ...(kind === "copilot" ? { copilotSubagents: makeCopilotSubagentSink(row.id, row.task_id) } : {}),
     ...(kind === "fx" ? { onSteerDropped: fxSteerDroppedHandler(row.task_id, row.id, harness.id) } : {}),
     ...(kind === "antigravity" ? { antigravityHooks: antigravityHooksFor(row.task_id, row.id, harness.id) } : {}),
+    // OpenCode 2.x: the turn runs on the server; the hooks and the delivery callback are ignored by `opencode run`.
+    ...(kind === "opencode" ? { opencodeTurnHooks: opencodeTurnHooksFor(harness.id, row.id, row.task_id, "spawn"), onPromptAccepted: () => void markDelivered(messageId, row.id).catch(() => undefined), promptId: launchMessageIdFor(row.started_at, messageId) } : {}),
     opts: {
       mode: task.mode,
       model: task.model ?? DEFAULT_MODEL[kind],
       effort: task.effort,
       speed: task.speed,
       maxMode: task.maxMode,
-      resumeSessionId: priorSessionId,
+      resumeSessionId: intoSessionId ?? priorSessionId,
       // An fx continue-recovery turn has no text of its own: its message is empty.
       ...(kind === "fx" && sent.expanded === "" ? { continueRecovery: true } : {}),
       ...(kind === "antigravity" ? { modelIsDefault: task.model == null } : {}),
@@ -16317,8 +16337,7 @@ async function relaunchOneshotRun(task: Task, row: StaleRunRow, kind: AgentKind,
   };
   const rootedOpts = await withTaskRepositoryRoots(row.task_id, args.opts);
   const pipelineMcp = await pipelineMcpFor(args);
-  const agent = await spawnAgent({ ...args, opts: pipelineMcp ? { ...rootedOpts, pipelineMcp } : rootedOpts });
-  return isSupervisedOneshot(agent) ? agent : null;
+  return await spawnAgent({ ...args, opts: pipelineMcp ? { ...rootedOpts, pipelineMcp } : rootedOpts });
 }
 
 /** What the first read of a host's log says: the three facts §3.3 rows 6 and 8 turn on. */
@@ -16361,8 +16380,9 @@ async function bootOneshotRun(
   /** Row 6: nothing was logged for the message. Register a new launch of the same run. */
   const restart = async (): Promise<boolean> => {
     if (!first || first.attempts >= 2) return false;
-    const agent = await relaunchOneshotRun(task, row, kind, first.id);
-    if (!agent) return false;
+    const agent = await relaunchRun(task, row, kind, first.id);
+    // A run that has no host is a turn on the OpenCode server (or an agent host's): either way the handle is registered as it is.
+    if (!agent || (!isSupervisedOneshot(agent) && !(kind === "opencode" && opencodeServerTurnOf(agent) !== null))) return false;
     registerActiveRun(row.id, row.task_id, task, agent);
     attachDoneHandler(row.id, row.task_id, agent);
     return true;
@@ -16398,7 +16418,7 @@ async function bootOneshotRun(
     // Registered in `active` BEFORE the replay settles anything (attachDoneHandler begins it).
     registerActiveRun(row.id, row.task_id, task, agent);
     attachDoneHandler(row.id, row.task_id, agent);
-    onChunk("status", live === "dead" ? "reading what the agent host logged while agetor was away" : live === "unknown" && late ? `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}` : "reconnected to the agent host after agetor restart");
+    onChunk("status", live === "dead" ? "reading what the agent host logged while agetor was away" : live === "unknown" ? `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}` : "reconnected to the agent host after agetor restart");
     return true;
   };
   if (hostId === null) {
@@ -16478,7 +16498,7 @@ async function bootAcpRun(
     // Registered in `active` BEFORE the replay settles anything (attachDoneHandler begins it).
     registerActiveRun(row.id, row.task_id, task, agent as LaunchedAgent);
     attachDoneHandler(row.id, row.task_id, agent as LaunchedAgent);
-    onChunk("status", live === "dead" ? "reading what the agent host logged while agetor was away" : live === "unknown" && late ? `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}` : "reconnected to the agent host after agetor restart");
+    onChunk("status", live === "dead" ? "reading what the agent host logged while agetor was away" : live === "unknown" ? `the agent host is still starting — ${RECONNECTING_STATUS_MARKER}` : "reconnected to the agent host after agetor restart");
     return true;
   };
   if (hostId === null) {

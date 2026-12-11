@@ -458,10 +458,10 @@ export function syntheticNotificationUuid(content: string): string {
  * must NOT open a new run on its own.
  *
  * **Local-command twins are never continuation content** (smoke evidence,
- * claude 2.1.246): flipping the effort dropdown on an IDLE task makes the
- * orchestrator mirror `/effort max` through `sendSlashCommand`, which pushes
+ * claude 2.1.246): flipping the effort dropdown on an IDLE task made an
+ * earlier build mirror `/effort max` into the session, which pushed
  * NO turn slot — so claude's two JSONL twins for it (`<command-name>/effort…`
- * and `<local-command-stdout>…`) arrive on a session with an empty
+ * and `<local-command-stdout>…`) arrived on a session with an empty
  * `turnQueue` and, under the old "any non-meta `user` line is content" rule,
  * were adopted as an `origin: "continuation"` run. Nothing can ever settle
  * such a run: the local-command settle in `dispatchLine` requires a head slot
@@ -731,10 +731,10 @@ export function mapParsedEventToChunks(
         }
         // Strip a leading wrapper tag (`<task-notification>`, …) so the
         // breadcrumb reads as prose rather than raw markup.
-        // Split on any newline form — claude can leak `\r`-only
-        // separators into synthetic entries (same root cause as the
-        // human-turn CR normalization above), and `split("\n")` alone
-        // would leave the whole blob as one mashed line.
+        // Split on any newline form — a transcript can carry `\r`-only
+        // separators in synthetic entries (see the human-turn CR
+        // normalization below), and `split("\n")` alone would leave the
+        // whole blob as one mashed line.
         const firstLine =
           text.replace(/^\s*<[^>]+>/, "").split(/\r\n?|\n/).map((l) => l.trim()).find((l) => l.length > 0) ?? "";
         const summary = firstLine.length > 140 ? firstLine.slice(0, 137) + "…" : firstLine;
@@ -774,13 +774,14 @@ export function mapParsedEventToChunks(
       // (runId, data) only (ignoring ts), so the live + JSONL paths
       // collapse into one bubble per message.
       //
-      // Normalize CR-only / CRLF newlines to `\n` before emitting. a
-      // prompt pasted into claude's terminal UI arrives with `\r` in place of
-      // our `\n`s, and claude transcribes those `\r` characters into the JSONL
-      // verbatim. The live emit uses `\n`, so without this normalization
-      // the live and JSONL `data` strings differ byte-for-byte and the
-      // panel's dedup (keyed on `data.slice(0,200)`) misses → duplicate
-      // bubble for every multi-line user message.
+      // Normalize CR-only / CRLF newlines to `\n` before emitting. A prompt an
+      // earlier build pasted into claude's terminal UI arrived with `\r` in
+      // place of our `\n`s, and claude transcribed those `\r` characters into
+      // the JSONL verbatim (those sessions are still followed, `legacy-tmux/`,
+      // and their transcripts re-read). The live emit uses `\n`, so without
+      // this normalization the live and JSONL `data` strings differ
+      // byte-for-byte and the panel's dedup (keyed on `data.slice(0,200)`)
+      // misses → duplicate bubble for every multi-line user message.
       if (typeof content === "string") {
         if (content) onChunk("user", content.replace(/\r\n?/g, "\n"), uuid);
       } else if (Array.isArray(content)) {

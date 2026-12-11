@@ -240,33 +240,13 @@ function fireBackgroundTaskSettled(
 }
 
 /**
- * How long after `mirrorModelViaPicker`'s session-only confirm keystroke a
- * `/model` outcome is still attributed to agetor's own mirror
- * (`LocalSettingInfo.viaMirror`).
- *
- * Sized off the mirror's own choreography, not guessed: the confirm key is
- * sent, `autoConfirmSlashModal` then polls for `Switch model?` for up to
- * `SLASH_CONFIRM_WINDOW_MS`, the user answers it (or agetor auto-confirms),
- * and only then does claude write the `<local-command-stdout>` line the JSONL
- * tailer has to notice and dispatch. 15 s covers that chain with room for a
- * slow write/tail without being so wide that an unrelated bare `/model` +
- * Esc a minute later could still be credited to the mirror. Erring long is
- * the cheaper mistake in only one direction — a mis-attributed sync writes
- * the model claude actually kept, whereas a mis-attributed SKIP would leave
- * the row disagreeing with a switch the user really did decline — but both
- * are corrected by the next real outcome, so the window stays tight.
- */
-export const MODEL_MIRROR_ATTRIBUTION_MS = 15_000;
-
-/**
  * Handler the orchestrator installs to learn that claude itself just
  * resolved a `/model` or `/effort` local command — fired from
  * `dispatchLine` on that command's own `<local-command-stdout>` line,
- * regardless of which path drove it (a typed `/model x` / `/effort x`, a
- * picker/slider/confirm card answer, the orchestrator's own dropdown
- * mirror via `sendSlashCommand`, or a terminal-side change the user made
- * directly) — so `task.model`/`task.effort` can be kept in sync with
- * claude's own record of the outcome rather than trusting whichever
+ * whoever caused it (a `/model x` / `/effort x` sent as the task's prompt or
+ * as a follow-up, or one written into the transcript by another claude
+ * process on the same session) — so `task.model`/`task.effort` can be kept in sync
+ * with claude's own record of the outcome rather than trusting whichever
  * agetor-side action triggered it. Mirrors `backgroundTaskSettledFn`
  * exactly.
  */
@@ -325,9 +305,6 @@ export interface SessionBackend {
   /** Call `onGone` the moment the host reports the session gone; returns the
    *  unsubscribe. */
   subscribeGone?(onGone: () => void): () => void;
-  /** Extra text appended to the stall status line (where to look). No backend
-   *  sets it today; absent or empty means there is nothing to add. */
-  stallHint?(): string;
 }
 
 /** The backend of a state that has no host: a replay of a finished
@@ -344,11 +321,6 @@ export const DETACHED_BACKEND: SessionBackend = {
 
 /** What a driver plugs into the tailer around the common machinery. */
 export interface TailerDriver {
-  /** Called by `attachTailer` after the poll backstop is armed and before the
-   *  death watch starts. No driver sets it today. */
-  onAttach?(): void;
-  /** Stops driver-owned timers when the session dies or is disposed. */
-  stopTimers?(): void;
   /** The control handle of a continuation run the tailer adopts. Default:
    *  `backend.interrupt()` for kill, no input. */
   agentFor?(done: Promise<number>): SpawnedAgent;
@@ -389,8 +361,7 @@ export interface TailerState {
    *  bytes appended (`flush`, `drainSessionFileSync`) or a turn settling
    *  (`popEndOfTurn`). Initialized to the construction time
    *  in `makeTailerState`, so a freshly spawned or reattached session starts
-   *  its idle clock at "now" rather than epoch 0. Two consumers: the exported
-   *  `sessionIdleInfo` (the reaper's idle signal, T4/orchestrator.ts) and the
+   *  its idle clock at "now" rather than epoch 0. Its one consumer is the
    *  `pollTimer`'s own self-throttle just above. */
   lastActivityAt: number;
   /** FIFO of turns waiting for end_turn. The head is the active turn —
@@ -426,31 +397,14 @@ export interface TailerState {
    *  spawned sessions (those resolve via the turn slot's promise instead). */
   onEndOfTurn: (() => void) | null;
   /**
-   * Most recently observed claude permission mode — canonical string from
-   * the JSONL `system` / `permission-mode` events (`default` / `acceptEdits`
-   * / `plan` / `bypassPermissions` / `auto` / `dontAsk`). Seeded from the
-   * launch `mode` (via `toClaudeModeString`) at spawn so the plan-mode
-   * safety net in `/approvals` is in force the instant the session is
-   * registered; null on reattach until the JSONL replay's first
-   * `system` / `permission-mode` event re-hydrates the field.
-   *
-   * Meant for the `/approvals` route — when the value is `plan`, mutating
-   * tools skip the saved-rule fast-path and surface as approval
-   * interactions (so the user can never miss claude's plan-mode
-   * safety dialog because it bypasses our PreToolUse hook). Nothing reads
-   * it in this module or the drivers today; it is only written here.
-   */
-  permissionMode: string | null;
-  /**
    * The mode value of the last mode-bearing JSONL line `dispatchLine`
    * processed (or the launch/reattach seed) — the baseline handed to
    * `mapParsedEventToChunks` as `lastPermissionMode` for chip-suppression
-   * purposes. Unlike `permissionMode`, this field is written only from
-   * JSONL lines (and the launch/reattach seed) — so when the user switches
-   * modes via the UI, it still lags the live mode until claude journals the
-   * corresponding JSONL line at the next turn start, and the confirmation
-   * chip for that genuinely user-initiated change is not wrongly suppressed
-   * as a "no-op" repeat.
+   * purposes. It is written only from JSONL lines (and the seed), so when the
+   * user switches modes via the UI it still lags the live mode until claude
+   * journals the corresponding JSONL line at the next turn start, and the
+   * confirmation chip for that genuinely user-initiated change is not
+   * wrongly suppressed as a "no-op" repeat.
    */
   lastAnnouncedPermissionMode: string | null;
   /** Periodic liveness probe of the backend while a turn is in flight. Fires
@@ -461,24 +415,19 @@ export interface TailerState {
    *  `disposeTailerState` and by `signalSessionDeath` itself (one-shot —
    *  a dead session never revives). */
   deathTimer: AdaptiveDeathWatchHandle | null;
-  /** One-shot latch for the usage-limit notice, so it is signalled at most
-   *  once per turn. Nothing sets it any more. */
-  limitSignaledThisTurn: boolean;
   /** `Date.now()` stamp of the most recent successful JSONL append the
    *  flusher dispatched. The stall watchdog reads it as the transcript's
    *  quiet clock (see `stallFloorAt`). 0 means "no append observed yet". */
   lastJsonlAppendAt: number;
-  /** Floor for the stall watchdog's quiet clock: `Date.now()` of the last
-   *  `resetStallClock` call (the construction time until then). The watchdog
-   *  measures quiet as
-   *  `now - max(lastJsonlAppendAt, stallFloorAt)` — without the floor, a
-   *  turn started after a long idle gap would inherit a stale
-   *  `lastJsonlAppendAt` and trip the threshold on its first tick. */
+  /** Floor for the stall watchdog's quiet clock: `Date.now()` at the state's
+   *  construction. The watchdog measures quiet as
+   *  `now - max(lastJsonlAppendAt, stallFloorAt)`, so a session that has not
+   *  appended anything yet measures from its own start, not from epoch 0.
+   *  Nothing moves it afterwards. */
   stallFloorAt: number;
   /** Latch: the stall sentinel for the current quiet period has been emitted.
    *  Cleared (with a resume sentinel if a turn is still in flight) by
-   *  `checkTurnStall` once activity returns, and reset alongside
-   *  `stallFloorAt`. */
+   *  `checkTurnStall` once activity returns. */
   stallFired: boolean;
   /**
    * A turn-end (`stop_reason: "end_turn"`) that has been observed but not yet
@@ -504,21 +453,13 @@ export interface TailerState {
      *  JSONL data arrives (e.g., the end_turn line is truly the last write). */
     stagedAt: number;
   } | null;
-  /** True while we're folding follow-up messages into the active run (set by
-   *  `pasteFollowUp`). While set, an intermediate `end_turn` boundary does NOT
-   *  pop the turn slot — claude is just moving on to a folded message, so the
-   *  run stays "running" (the task doesn't bounce to `review` between folded
-   *  turns). Only the idle-fire in `flush` resolves the run, once claude has
-   *  been quiet for `END_TURN_IDLE_FIRE_MS`. Cleared in `popEndOfTurn` when the
-   *  slot finally pops (the whole busy period is over). */
-  holdUntilIdle: boolean;
   /**
    * Command token (e.g. `"/effort"`) of the MOST RECENT `<command-name>…
    * </command-name>` line `dispatchLine` has seen this session, via
    * `parseLocalCommandLine` — independent of any turn slot, so it tracks a
-   * local command run by ANY path (the task's own prompt, a folded
-   * `pasteFollowUp`, or the dropdown mirror's `sendSlashCommand`, none of
-   * which own the head slot the same way).
+   * local command however it got into the transcript (the task's own prompt,
+   * a message sent while a turn ran, or a line another claude process wrote
+   * into the same session).
    *
    * This is the identity half of the local-command settle gate: a
    * `<local-command-stdout>` line only stages a pending end_turn for the
@@ -527,7 +468,7 @@ export interface TailerState {
    * command that just printed its stdout is the SAME command the head
    * slot's own prompt sent, not merely "some command ran while a
    * slash-prefixed prompt's turn happened to be in flight." Without this,
-   * a foreign `/effort x` mirrored in while a `/implement …` (or any other
+   * a foreign `/effort x` printed while a `/implement …` (or any other
    * slash-prefixed) prompt's turn is running would settle that turn early
    * (staged `pendingEndTurn.messageId: null` defeats `isEndTurnContinuation`
    * on the very next assistant line, resolving the run `succeeded`
@@ -587,36 +528,6 @@ export interface TailerState {
    *  `offset` past bytes whose earlier lines the outer loop has not
    *  dispatched yet, and dispatch the later lines first. */
   dispatchDepth: number;
-  /**
-   * `Date.now()` at the moment `mirrorModelViaPicker` last sent the picker's
-   * session-only confirm key (`s`) into this session — i.e. the last time
-   * AGETOR ITSELF drove a `/model` outcome. `0` when it never has.
-   *
-   * Read at exactly one place: the local-setting-sync seam in `dispatchLine`,
-   * which turns it into `LocalSettingInfo.viaMirror`
-   * (`Date.now() - lastModelMirrorAt < MODEL_MIRROR_ATTRIBUTION_MS`). That
-   * boolean is what lets the orchestrator tell claude's `Kept model as <X>`
-   * outcome apart in the only two ways it can arise:
-   *   - agetor's own mirror popped `Switch model?` and the user DECLINED it
-   *     (`viaMirror` true) — the row was already written optimistically and
-   *     genuinely needs correcting back to what the session kept;
-   *   - the user opened a bare `/model` themselves and pressed Esc
-   *     (`viaMirror` false) — claude reports the model it kept, which says
-   *     NOTHING about the next-run model the user deliberately picked in the
-   *     dropdown. Syncing there silently discarded that choice (live smoke:
-   *     a row set to a model the 2.1.246 picker can't select, then reverted
-   *     to `Sonnet 5` by a bare `/model` + Esc).
-   *
-   * Stamped ONLY on the `s` keystroke actually landing — not on the opening
-   * `/model` paste, and not on the `target not offered` Escape exit. That
-   * Escape produces the very same `Kept model as` line a user's own Esc does,
-   * and it means the row's target model wasn't on offer, so it must NOT be
-   * allowed to overwrite the row either.
-   *
-   * Reset to 0 on dispose, like every other per-session clock — a respawned
-   * session must not inherit a previous process's attribution window.
-   */
-  lastModelMirrorAt: number;
   /** Where the agent runs. */
   backend: SessionBackend;
   /** Driver hooks around the common machinery. */
@@ -655,13 +566,11 @@ export interface TurnSlot {
   reject: ((err: Error) => void) | null;
   /**
    * First whitespace-delimited token of THIS turn's own opening prompt, iff
-   * its first line starts with `/` (via `slashTokenOf`) — null otherwise.
-   * Set at the turn's own push site: the initial spawn prompt
-   * (the driver's first slot for a run) and its fresh slot per send. Left
-   * `null` for a slot that was never pushed FOR a human-typed prompt of its
-   * own — the adopted-continuation slot (`maybeAdoptContinuation`, which
-   * fires off claude's own follow-up content/notifications, not a prompt we
-   * sent) and the reattach/test helper slot.
+   * its first line starts with `/` — null otherwise. Every slot the SDK
+   * driver pushes (`claude-sdk-driver.ts`), the adopted-continuation slot
+   * (`maybeAdoptContinuation`, which fires off claude's own follow-up
+   * content/notifications, not a prompt we sent) and the replay helper slots
+   * leave it `null`; only a test sets it.
    *
    * Read by `dispatchLine` to gate the local-command settle: a
    * `<local-command-stdout>` line only ends the CURRENT head slot's turn
@@ -673,9 +582,8 @@ export interface TurnSlot {
    * prompt was slash-prefixed, but not that IT is the command whose stdout
    * just printed — a task whose own prompt is `/implement …` still has this
    * field set to `/implement`, and without the name check a foreign `/effort
-   * x` folded in via `pasteFollowUp` (which carries the ORIGINAL turn's slot)
-   * or mirrored in via `sendSlashCommand` (which pushes no slot at all) could
-   * be mistaken for that turn's own settle signal.
+   * x` printed in the same turn could be mistaken for that turn's own settle
+   * signal.
    */
   slashCommand: string | null;
 }
@@ -689,10 +597,7 @@ export interface MakeTailerStateOpts {
   seenLineUuids?: Set<string>;
   currentRunLineUuids?: Set<string>;
   onEndOfTurn?: (() => void) | null;
-  permissionMode?: string | null;
-  /** Defaults to `permissionMode` (or its own default of `null`) when
-   *  omitted — the common case where the caller has no reason for the two
-   *  fields to start out of sync. */
+  /** Seed of `TailerState.lastAnnouncedPermissionMode`; `null` when omitted. */
   lastAnnouncedPermissionMode?: string | null;
   backend?: SessionBackend;
   driver?: TailerDriver;
@@ -711,27 +616,20 @@ export function makeTailerState(o: MakeTailerStateOpts): TailerState {
     seenLineUuids: o.seenLineUuids ?? new Set(),
     currentRunLineUuids: o.currentRunLineUuids,
     onEndOfTurn: o.onEndOfTurn ?? null,
-    permissionMode: o.permissionMode ?? null,
-    lastAnnouncedPermissionMode: o.lastAnnouncedPermissionMode ?? o.permissionMode ?? null,
+    lastAnnouncedPermissionMode: o.lastAnnouncedPermissionMode ?? null,
     watcher: null,
     pollTimer: null,
     deathTimer: null,
     lastActivityAt: Date.now(),
-    limitSignaledThisTurn: false,
     lastJsonlAppendAt: 0,
     stallFloorAt: Date.now(),
     stallFired: false,
     pendingEndTurn: null,
-    holdUntilIdle: false,
     lastLocalCommandName: null,
     lastLocalCommandArgs: null,
     subagentWatcher: null,
     continuationWatchdog: null,
     dispatchDepth: 0,
-    // Never mirrored yet. `0` is deliberately a real timestamp value rather
-    // than `null`: `Date.now() - 0` is ~56 years, so the attribution window
-    // reads false without a special case at the seam.
-    lastModelMirrorAt: 0,
     backend: o.backend ?? DETACHED_BACKEND,
     driver: o.driver ?? {},
     sessionId: o.sessionId ?? null,
@@ -862,9 +760,6 @@ export function popEndOfTurn(state: TailerState): void {
   // triggered this (the reattach path fires `onEndOfTurn` with no fresh
   // append behind it, so this can't be dropped as redundant).
   bumpActivity(state);
-  // The busy period (the active turn plus any folded follow-ups) is ending —
-  // clear the hold so the next genuinely-sequential turn resolves normally.
-  state.holdUntilIdle = false;
   // Same reasoning: the local-command identity gate (`lastLocalCommandName`)
   // is scoped to the turn that just settled — a fresh command name has to be
   // observed again before another local-command settle can stage.
@@ -898,7 +793,7 @@ export function popEndOfTurn(state: TailerState): void {
 /** Fire the staged `pendingEndTurn` — emit the "turn complete" banner (if
  *  appropriate) and advance the turn queue. Called from `dispatchLine` when
  *  the next line confirms the pending was a real turn-end, from `flushSync`
- *  when a new prompt is being queued (new prompt = previous turn is over), and
+ *  when the session is gone (the death watch's grace flush), and
  *  from `flush` when no new data has arrived for long enough to rule out a
  *  same-message continuation. */
 export function firePendingEndTurn(state: TailerState): void {
@@ -1072,7 +967,6 @@ function maybeAdoptContinuation(
     adopted.resolve = resolve;
     adopted.reject = reject;
   });
-  state.limitSignaledThisTurn = false;
   state.turnQueue.push(adopted);
   // Register the run with the orchestrator BEFORE the triggering line
   // dispatches below — the caller must be able to observe "running" before
@@ -1126,43 +1020,26 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
   const notifContent = taskNotificationContent(evt);
   const uuid = rawUuid ?? (notifContent ? syntheticNotificationUuid(notifContent) : undefined);
 
-  // Mirror the latest mode-bearing JSONL event into TailerState. `user`
-  // lines are a fallback signal for `lastAnnouncedPermissionMode` only —
-  // claude stamps `permissionMode` on every `user` line too, not just the
-  // dedicated `system`/`permission-mode` marker lines — but they do NOT
-  // write `state.permissionMode` itself (see the split below). IMPORTANT:
-  // this update MUST stay above the seenLineUuids early-return. On reattach
-  // the dedup set is pre-seeded from run_events, so every replayed line —
-  // including mode events the prior process recorded — would otherwise be
-  // silently skipped and both fields would stay null.
+  // Track the mode the transcript last announced. The dedicated `system` /
+  // `permission-mode` marker lines carry it, and claude stamps
+  // `permissionMode` on every `user` line too, so those count as well.
+  // IMPORTANT: this update MUST stay above the seenLineUuids early-return. On
+  // reattach the dedup set is pre-seeded from run_events, so every replayed
+  // line — including mode events the prior process recorded — would otherwise
+  // be silently skipped and the field would stay at its seed.
   //
-  // Captured BEFORE the mirror writes the new value so the mapper call below
+  // The previous value is captured BEFORE the write so the mapper call below
   // can compare "what the event says" against "what we last announced" and
   // suppress a same-mode repeat (see `mapParsedEventToChunks`'s
-  // `lastPermissionMode` param). Deliberately read from
-  // `lastAnnouncedPermissionMode`, NOT `permissionMode`: the two are written
-  // from different lines (marker lines vs. the `user` fallback below), so
-  // `permissionMode` can already hold a mode whose JSONL announcement has not
-  // arrived. Using it here would make that mode look "already announced" and
-  // suppress the legitimate confirmation chip once the JSONL line does arrive.
-  // `lastAnnouncedPermissionMode` is written only from JSONL lines (below and
-  // at the launch/reattach seed), so it always tracks what was actually
-  // announced.
+  // `lastPermissionMode` param). The field is written only from JSONL lines
+  // (here and at the launch/reattach seed), so it always tracks what was
+  // actually announced.
   const prevAnnouncedPermissionMode = state.lastAnnouncedPermissionMode;
-  if (typeof evt.permissionMode === "string") {
-    if (evt.type === "system" || evt.type === "permission-mode") {
-      // Only the dedicated marker lines may write `state.permissionMode`: a
-      // `user` line reporting the OLD mode can lag behind a mode change
-      // (JSONL writes aren't synchronous with the change), so letting a
-      // `user` line write `state.permissionMode` here would let it clobber a
-      // fresher value back to the stale one.
-      state.permissionMode = evt.permissionMode;
-      state.lastAnnouncedPermissionMode = evt.permissionMode;
-    } else if (evt.type === "user") {
-      // Fallback signal only: advance the announce-tracker (so the chip dedup
-      // above stays correct) but never `state.permissionMode` itself.
-      state.lastAnnouncedPermissionMode = evt.permissionMode;
-    }
+  if (
+    typeof evt.permissionMode === "string"
+    && (evt.type === "system" || evt.type === "permission-mode" || evt.type === "user")
+  ) {
+    state.lastAnnouncedPermissionMode = evt.permissionMode;
   }
 
   // Staging step: the new line either confirms or cancels the pending end_turn.
@@ -1172,16 +1049,6 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
       // Same message still going, or tool_result for a tool_use in that
       // message → the staged end_turn was spurious. Discard it.
       state.pendingEndTurn = null;
-    } else if (state.holdUntilIdle) {
-      // We're folding follow-ups into the active run: a new turn starting here
-      // is claude beginning to answer a folded message, not the end of the
-      // busy period. Keep the staged end_turn (and the slot) alive so the run
-      // stays "running" — the task must not bounce to `review` between folded
-      // turns. Resolution is deferred to the idle-fire in `flush`, which pops
-      // the slot only once claude has been quiet for END_TURN_IDLE_FIRE_MS.
-      // (Keeping the pending staged rather than discarding it means a trailing
-      // metadata event after the *final* end_turn can't strand the run — the
-      // idle-fire still has a pending to resolve.)
     } else {
       // Something unrelated started → the previous turn truly ended. Fire.
       firePendingEndTurn(state);
@@ -1255,16 +1122,14 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
   // Mirror the most recent `<command-name>…</command-name>` line's own
   // command token AND raw args into `state.lastLocalCommandName` /
   // `lastLocalCommandArgs` — the identity half of the local-command settle
-  // gate below, plus the payload the local-setting-sync seam (just below)
+  // gate below, plus the payload the local-setting sync seam (just below)
   // forwards to the orchestrator. Unconditional (not gated on the head slot
-  // at all): a foreign local command mirrored in via `sendSlashCommand`
-  // (which pushes no slot) or folded into an in-flight turn via
-  // `pasteFollowUp` (which carries that turn's ORIGINAL slot) must still
-  // update this, since it's exactly the case the gate exists to catch. A
-  // stdout line itself never matches `parseLocalCommandLine`'s shape, so
-  // this is a no-op on the very line the seam below reads these fields for
-  // — they retain whatever the command's own preceding `<command-name>`
-  // line set.
+  // at all): a foreign local command printed while another command's turn is
+  // in flight must still update this, since it's exactly the case the gate
+  // exists to catch. A stdout line itself never matches
+  // `parseLocalCommandLine`'s shape, so this is a no-op on the very line the
+  // seam below reads these fields for — they retain whatever the command's
+  // own preceding `<command-name>` line set.
   const localCommandLine = parseLocalCommandLine(evt);
   if (localCommandLine !== null) {
     state.lastLocalCommandName = localCommandLine.name;
@@ -1274,18 +1139,17 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
   // Local-setting sync seam — independent of the settle-staging branch
   // further down (which additionally gates on `slot.slashCommand`): fires
   // for a `/model`/`/effort` command's own `<local-command-stdout>` line
-  // regardless of turn-slot identity, because the paths that most need this
-  // signal are exactly the ones with no matching (or no) slot — the
-  // dropdown mirror (`sendSlashCommand`) pushes no slot at all, and a
-  // command folded into an in-flight turn via `pasteFollowUp` carries a
-  // FOREIGN slot. Gating this on `slot.slashCommand` the way the settle
-  // branch does would silently drop those. Never fires for any other local
-  // command (`/cost`, …) — only `/model` and `/effort` carry a task setting
-  // to sync. Skipped on the synthetic `__rebuild__` replay state for the
-  // same reason `fireBackgroundTaskSettled` is gated above: a read-only
-  // JSONL replay for the UI must not re-apply a setting change that already
-  // landed when the run was live (and a REAL reattach's seen-uuid replay
-  // never reaches this point at all — see the early return above).
+  // regardless of turn-slot identity, because the transcript can carry such a
+  // command with no matching (or no) slot — one that arrives while another
+  // command's turn is in flight, or that another claude process wrote. Gating this on
+  // `slot.slashCommand` the way the settle branch does would silently drop
+  // those. Never fires for any other local command (`/cost`, …) — only
+  // `/model` and `/effort` carry a task setting to sync. Skipped on the
+  // synthetic `__rebuild__` replay state for the same reason
+  // `fireBackgroundTaskSettled` is gated above: a read-only JSONL replay for
+  // the UI must not re-apply a setting change that already landed when the
+  // run was live (and a REAL reattach's seen-uuid replay never reaches this
+  // point at all — see the early return above).
   if (
     state.taskId !== "__rebuild__"
     && isLocalCommandStdoutEvent(evt)
@@ -1295,12 +1159,6 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
       setting: state.lastLocalCommandName === "/model" ? "model" : "effort",
       args: state.lastLocalCommandArgs ?? "",
       stdout: extractLocalCommandStdout(evt),
-      // Snapshot "agetor's own model mirror drove this" AT DISPATCH TIME —
-      // the closest moment to claude's own report we have. Only the
-      // orchestrator's `Kept model as` branch reads it; see
-      // `TailerState.lastModelMirrorAt` for why a user-driven bare `/model`
-      // + Esc must never sync the row.
-      viaMirror: Date.now() - state.lastModelMirrorAt < MODEL_MIRROR_ATTRIBUTION_MS,
     });
   }
 
@@ -1339,8 +1197,7 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
     // is its OWN terminal signal — no assistant/end_turn line ever follows
     // one (see `isLocalCommandStdoutEvent`'s doc). Gated on TWO independent
     // identity checks, not merely "a slash command appeared somewhere":
-    //   1. the HEAD SLOT's OWN prompt (`TurnSlot.slashCommand`, set at the
-    //      turn's push site via `slashTokenOf`) must itself be a slash
+    //   1. the HEAD SLOT's OWN prompt (`TurnSlot.slashCommand`) must itself be a slash
     //      command — a turn whose own prompt wasn't one (`slashCommand:
     //      null`) can never settle here at all.
     //   2. that slot's `slashCommand` must equal `state.lastLocalCommandName`
@@ -1350,12 +1207,10 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
     //      rules out the wrong-turn case check (1) alone can't: a task whose
     //      OWN prompt began with `/` (e.g. `/implement …`, `/code-review`) is
     //      a real in-flight turn with `slot.slashCommand` set, and a FOREIGN
-    //      local command injected mid-turn — the config-mirror
-    //      `sendSlashCommand` (pushes no slot) or a folded `/effort x` via
-    //      `pasteFollowUp` (carries the ORIGINAL turn's slot) — must not be
-    //      able to settle it early just because that slot's own prompt
-    //      happened to start with a slash too. Requiring the NAMES to match
-    //      closes that hole: `/implement` !== `/effort` fails check 2 and
+    //      local command printed mid-turn (a `/effort x` another claude process
+    //      wrote, say) must not be able to settle it early just because
+    //      that slot's own prompt happened to start with a slash too.
+    //      Requiring the NAMES to match closes that hole: `/implement` !== `/effort` fails check 2 and
     //      nothing stages, while a genuine `/effort x` turn (slot.slashCommand
     //      === "/effort") whose own command-name line just confirmed
     //      "/effort" satisfies both.
@@ -1365,9 +1220,7 @@ function dispatchEvent(state: TailerState, evt: ParsedJsonlEvent): void {
     // same-message continuation target), and `flush`'s idle-fire after
     // END_TURN_IDLE_FIRE_MS closes it out when the stdout line is the last
     // thing written. No "turn complete" banner — there's nothing to divide
-    // from; the user just watched the command's own output print inline
-    // (contrast `signalIdleSettle`, which DOES emit one, since that settle is
-    // agetor's own judgment call, not visible in claude's output).
+    // from; the command's own output is already in the transcript.
     state.pendingEndTurn = {
       messageId: null,
       uuid,
@@ -1483,9 +1336,10 @@ function isReplayPromise(
 /**
  * Synchronous read+dispatch of any JSONL content past the cursor. Mirrors
  * `flush` but uses sync fs calls so it can run inside a sync code path
- * without yielding to the event loop. Used before pushing a
- * new turn slot — guarantees that any trailing end_turn from the current
- * turn lands on the *current* slot, not on the one we're about to queue.
+ * without yielding to the event loop. Its one production caller is the death
+ * watch (`startDeathWatch`): after the grace period it reads the last bytes the
+ * session wrote and fires a staged end_turn, so a turn that really ended just
+ * before the session went away settles as finished, not as "session died".
  *
  * DELIBERATELY KEPT SYNC (docs/plans/fix-task-details-load-delay.md T1) — this
  * is the one sync fs read this file's async conversion left in place, and it's
@@ -1515,10 +1369,9 @@ function isReplayPromise(
 export function flushSync(state: TailerState): void {
   const lines = readAppendedLinesSync(state);
   if (lines) dispatchLinesGuarded(state, lines);
-  // flushSync is meant to run before a new prompt slot is pushed.
-  // A new human prompt is definitive proof the previous turn ended — fire any
-  // staged end_turn now so it resolves on the correct (old) slot, not the one
-  // we're about to push.
+  // The session is gone and nothing more will be written, so a staged
+  // end_turn is definitive: fire it now so it resolves the turn that is still
+  // at the head of the queue.
   if (state.pendingEndTurn) firePendingEndTurn(state);
 }
 
@@ -1583,8 +1436,8 @@ function dispatchLinesGuarded(state: TailerState, lines: string[]): number {
  * first so that decision sees the file's truth.
  *
  * Differences from `flushSync`: it NEVER fires a staged `pendingEndTurn` (that
- * tail is only correct right before a new human prompt slot is pushed — a
- * release-path drain must not resolve a turn), and it mirrors async `flush`'s
+ * tail is only correct once the session is gone — a release-path drain must
+ * not resolve a turn), and it mirrors async `flush`'s
  * bookkeeping (`lastJsonlAppendAt`, `bumpActivity`) when it dispatched lines.
  *
  * Ordering hazard, and the guard: async `flush` advances `state.offset` BEFORE
@@ -1649,14 +1502,13 @@ async function readAppended(filePath: string, offset: number): Promise<{ text: s
  * are left in the file for the next tick (we re-read from the saved offset).
  */
 export async function flush(state: TailerState): Promise<void> {
-  // Capture the offset BEFORE awaiting so we can detect a sync flush that
-  // raced ahead of us. Without this guard, `flushSync` (called from
-  // `sendTurn`) could read bytes [O..N), advance state.offset to N, and
-  // push a new turn slot — while a watcher-triggered `flush` was sitting
-  // on `await open(...)` with the same starting offset O. When the async
-  // flush resumed it would re-read [O..N), dispatch every line a second
-  // time, and a trailing `end_turn` would pop the brand-new slot,
-  // flipping the new run to `succeeded` before claude had responded.
+  // Capture the offset BEFORE awaiting so we can detect a sync read that
+  // raced ahead of us. Without this guard, `flushSync` (the death watch's
+  // grace flush) or `drainSessionJsonl` could read bytes [O..N) and advance
+  // state.offset to N while a watcher-triggered `flush` was sitting on
+  // `await open(...)` with the same starting offset O. When the async flush
+  // resumed it would re-read [O..N) and dispatch every line a second time, and
+  // a trailing `end_turn` could pop the wrong turn slot.
   const startOffset = state.offset;
   // A `switchFile` during the read means what we read is the old file's.
   const startEpoch = state.fileEpoch;
@@ -1698,8 +1550,7 @@ export async function flush(state: TailerState): Promise<void> {
   // the transcript's quiet clock.
   state.lastJsonlAppendAt = Date.now();
   // JSONL bytes appended is the primary "session is alive" signal — feeds
-  // the reaper's idle clock (`sessionIdleInfo`) and the pollTimer's own
-  // idle backoff below.
+  // the pollTimer's idle backoff below.
   bumpActivity(state);
   dispatchLinesGuarded(state, lines);
 }
@@ -1774,8 +1625,8 @@ function lineTimestampMs(evt: ParsedJsonlEvent): number | null {
  *   - `maxMs`: give up after that long, and wait for a half-written last line
  *     to finish while it lasts (§3.4 rule 1, live: 2 seconds).
  *
- * It never fires a staged `end_turn` (that belongs to `flushSync`, right
- * before a new prompt) and it yields to the event loop every
+ * It never fires a staged `end_turn` (that belongs to `flushSync`, once
+ * the session is gone) and it yields to the event loop every
  * `DRAIN_SLICE_MS`. It advances `state.offset` synchronously with each chunk,
  * so it composes with `flush`'s own race guard (an async read of the same
  * range that loses the race drops its copy).
@@ -2173,14 +2024,6 @@ export function stallTickOutcome(args: {
   return args.fired ? "none" : "fire";
 }
 
-/** Reset the stall clock + latch — called at every prompt-delivery point
- *  so a turn started after a long idle gap measures its own silence, not
- *  the gap's. Nothing in the app calls it today; only tests do. */
-export function resetStallClock(state: TailerState): void {
-  state.stallFloorAt = Date.now();
-  state.stallFired = false;
-}
-
 /** Run one watchdog tick against a session — called from the JSONL backstop
  *  poll chain (`armPollTimer`), which never fully stops while the session is
  *  alive, so the check keeps running even when fs.watch goes quiet. Emits on
@@ -2215,11 +2058,9 @@ export async function checkTurnStall(state: TailerState): Promise<void> {
     return;
   }
   state.stallFired = true;
-  // The backend may add where to look, so the run log answers "stuck on WHAT?".
-  const hint = state.backend.stallHint?.() ?? "";
   onChunk?.(
     "status",
-    `${TURN_STALLED_STATUS_PREFIX}no transcript activity for ${Math.round(quietMs / 60_000)}m while a turn is in flight${hint}`,
+    `${TURN_STALLED_STATUS_PREFIX}no transcript activity for ${Math.round(quietMs / 60_000)}m while a turn is in flight`,
   );
 }
 
@@ -2308,7 +2149,6 @@ export function signalSessionDeath(state: TailerState): void {
   state.watcher?.close();
   state.watcher = null;
   if (state.pollTimer) { clearTimeout(state.pollTimer); state.pollTimer = null; }
-  state.driver.stopTimers?.();
   // The session is gone, so a notification-triggered watchdog waiting on it
   // will never see content or a normal end-turn either way — cancel rather
   // than let it fire redundantly (harmlessly, since `fireContinuationWatchdog`
@@ -2403,13 +2243,11 @@ export function signalSubagentApiError(
   // file when unregistered.
   if (activeRunProbe !== null && info.runId !== activeRunProbeSafe(state.taskId)) return;
   // The turn is being settled by a different sentinel below — a staged
-  // end_turn / hold-until-idle latch has nothing left to watch for. Without clearing `pendingEndTurn`, a stale
-  // staged end_turn from BEFORE this abort could pop the user's *retry*
-  // slot via the poll's empty-text flush and instantly mis-resolve the new
-  // run as succeeded. `holdUntilIdle` likewise has no folded turn left to
-  // wait out once the slot underneath it is gone.
+  // end_turn has nothing left to watch for. Without clearing `pendingEndTurn`,
+  // a stale staged end_turn from BEFORE this abort could pop the user's
+  // *retry* slot via the poll's empty-text flush and instantly mis-resolve
+  // the new run as succeeded.
   state.pendingEndTurn = null;
-  state.holdUntilIdle = false;
   const slot = state.turnQueue[0];
   const onChunk = slot?.onChunk ?? state.lastChunk ?? (() => {});
   onChunk(
@@ -2601,7 +2439,6 @@ export async function attachTailer(state: TailerState): Promise<{ watcherMs: num
   // cheap (one stat + read-if-grew) and bulletproof; it backs off to
   // `POLL_SLOW_MS` after `POLL_IDLE_AFTER_MS` of quiet (see `armPollTimer`).
   armPollTimer(state);
-  state.driver.onAttach?.();
   startDeathWatch(state);
   return armSubagentWatcher(state);
 }
@@ -2663,7 +2500,6 @@ export function disposeTailerState(state: TailerState | undefined, orphanSubagen
   state.watcher = null;
   if (state.pollTimer) clearTimeout(state.pollTimer);
   state.pollTimer = null;
-  state.driver.stopTimers?.();
   if (state.deathTimer) state.deathTimer.stop();
   state.deathTimer = null;
   clearContinuationWatchdog(state);
@@ -2682,10 +2518,6 @@ export function disposeTailerState(state: TailerState | undefined, orphanSubagen
   state.pendingEndTurn = null;
   state.lastLocalCommandName = null;
   state.lastLocalCommandArgs = null;
-  // A respawned session must not inherit the previous process's mirror
-  // attribution window — a `Kept model as` line from the NEW session would
-  // otherwise be credited to a mirror that drove the OLD one.
-  state.lastModelMirrorAt = 0;
   const err = new Error("session killed");
   // Null `resolve`/`reject` after rejecting each slot — mirrors
   // `popEndOfTurn`'s own settle convention and is what makes a "non-null

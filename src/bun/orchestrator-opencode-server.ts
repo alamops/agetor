@@ -26,7 +26,7 @@ import {
 } from "./agents.ts";
 import { peekCachedCliVersion } from "./agent-status.ts";
 import { cancelPendingForTask, pendingCountsByTask, setCardRegisteredListener } from "./interactions.ts";
-import { OPENCODE_SERVER_LOST_STATUS_PREFIX, setOpencodeSteerRequeueHandler, type OpencodeServerTurn } from "./opencode-driver.ts";
+import { OPENCODE_SERVER_LOST_STATUS_PREFIX, opencodePromptLanded, setOpencodeSteerRequeueHandler, type OpencodeServerTurn } from "./opencode-driver.ts";
 import { beginLagLabel } from "./event-loop-lag.ts";
 import {
   classifyOpencodeServer,
@@ -91,7 +91,6 @@ export interface OpencodeServerOrchestratorDeps {
     taskId: string,
     agent: SpawnedAgent,
     onChunk: (stream: "status", data: string) => void,
-    opts: { dropClaudeSession: boolean },
   ): Promise<boolean>;
   adoptPendingTaskCancel(taskId: string, runId: string): boolean;
   emit(e: RunEvent): void;
@@ -717,6 +716,8 @@ export interface OpencodeServerReconcile {
   reattach(row: OpencodeBootRunRow, task: Task | null, alreadyReattached: boolean): boolean | null;
   /** Whether the run is a turn on the agetor-owned server, whatever `reattach` answered: such a run never starts on an agent host. */
   isServerRun(row: OpencodeBootRunRow): boolean;
+  /** Whether the run's session on the adopted server holds the message with this client id: `unknown` when the server can't be read. */
+  promptLanded(row: OpencodeBootRunRow, clientMessageId: string): Promise<"present" | "absent" | "unknown">;
   /**
    * After the run pass: listen again for the background subagents of the
    * tasks whose last turn is over (a held task). Returns the task ids that got
@@ -752,6 +753,12 @@ export async function reconcileOpencodeServerRuns(stale: OpencodeBootRunRow[]): 
   ]);
   return {
     isServerRun,
+    async promptLanded(row, clientMessageId) {
+      const harness = harnessOfRow(row);
+      const server = harness ? getOpencodeServer(harness.id) : undefined;
+      if (!server || !row.opencode_session_id) return "unknown";
+      return await opencodePromptLanded(createOpencodeClient(server, { timeoutMs: OPENCODE_BOOT_PROBE_MS }), row.opencode_session_id, clientMessageId);
+    },
     reattach(row, task, alreadyReattached) {
       // The turn lives on the server (its own agent host), not a per-run one
       // (plan D9), so it reattaches over HTTP. `shared`/`standalone` runs (a v2
@@ -1646,7 +1653,7 @@ async function mintOpencodeWakeRun(
     onChunk,
     hooks: opencodeTurnHooksFor(harness.id, newRunId, taskId, "attach"),
   });
-  if (await deps.consumePendingCancel(newRunId, taskId, agent, onChunk, { dropClaudeSession: false })) return;
+  if (await deps.consumePendingCancel(newRunId, taskId, agent, onChunk)) return;
   deps.registerActiveRun(newRunId, taskId, task, agent);
   deps.attachDoneHandler(newRunId, taskId, agent);
 }

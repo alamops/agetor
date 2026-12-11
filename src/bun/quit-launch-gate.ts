@@ -5,9 +5,9 @@ import type { QuitTasksChoice } from "../shared/types.ts";
  * (docs/plans/always-on-host.md). Quitting lets every session on an agent host keep
  * running — under the background core when it is on, or until the next launch
  * reattaches them — but a launch THIS process is still in the middle of dies
- * with it: a claude session waiting for its > 4 KB first prompt to be pasted,
- * or for its startup dialog to be confirmed, never writes its JSONL, and the
- * next owner's restore orphans it. It is the mirror of a headless core's
+ * with it: a run whose agent host has not started yet, or has not taken the
+ * run's first message, never writes its transcript, and the next owner's
+ * restore orphans it. It is the mirror of a headless core's
  * `handOffPort` wait.
  *
  * `before-quit` is synchronous (Electrobun reads `event.response` as soon as

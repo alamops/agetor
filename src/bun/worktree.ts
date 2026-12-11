@@ -2040,7 +2040,7 @@ export async function workspaceHasOnlyAgetorScratch(dir: string): Promise<boolea
  * Remove a multi-repository workspace root only when nothing else is left in
  * it (never a recursive wipe — an agent may have written notes or artifacts
  * the user still wants). Agetor's own `.claude/settings.local.json` scratch
- * (written by `ensureInstalledForCwd` on every claude spawn, since the
+ * (written by an earlier build on every claude spawn, since the
  * workspace root is the cwd; `git worktree remove` can't clear it because the
  * root is not itself a worktree) is removed first so a completed teardown
  * doesn't strand `<WORKTREES_DIR>/<task-id>` forever. Anything else in

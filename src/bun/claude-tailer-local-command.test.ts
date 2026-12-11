@@ -368,8 +368,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("F1 safety valve: slot's own prompt was '/imple
     // The task's own prompt began with a slash too (e.g. `/implement …`), so
     // `slot.slashCommand` is truthy — but it names a DIFFERENT command than
     // the one whose command-name/stdout lines are about to arrive mid-turn
-    // (mirrors a dropdown-mirrored `sendSlashCommand` or a folded
-    // `pasteFollowUp`, neither of which own this slot).
+    // (a local command printed while another turn runs owns no slot).
     state.turnQueue.push({ onChunk: rec.onChunk, resolve: () => {}, reject: () => {}, slashCommand: "/implement" });
 
     dispatchLine(state, commandNameLine); // <command-name>/effort</command-name>
@@ -508,10 +507,6 @@ describe.skipIf(AGETOR_WINDOWS_SKIP)("setLocalSettingChangedHandler — local-se
         stdout:
           "Set effort level to high (saved as your default for new sessions): " +
           "Comprehensive implementation with extensive testing and documentation",
-        // No mirror ran on this session (state.lastModelMirrorAt is still its
-        // 0 initial value) — well outside MODEL_MIRROR_ATTRIBUTION_MS, so the
-        // seam reports viaMirror: false.
-        viaMirror: false,
       });
     } finally {
       setLocalSettingChangedHandler(prev);
