@@ -93,6 +93,18 @@ export const FILE_WEIGHT_SECONDS: Readonly<Record<string, number>> = {
   "src/bun/host/client.test.ts": 2,
   // T31: a real second core killed with SIGKILL (five cases, each boots two cores), and real leaked hosts.
   "src/bun/host/kill.it.test.ts": 34,
+  // T80a: real cores killed with SIGKILL, one-shot kinds (four tasks per case) and Claude (one task per case).
+  "src/bun/host/kill-oneshot.it.test.ts": 85,
+  "src/bun/host/kill-claude.it.test.ts": 60,
+  "src/bun/host/kill-claude-host-death.it.test.ts": 70,
+  // T80b: real cores killed with SIGKILL while Cursor, fx and Antigravity run on a host (nine cases and a baseline each), and OpenCode 2.x on its server host.
+  "src/bun/host/kill-acp.it.test.ts": 45,
+  "src/bun/host/kill-acp-fx.it.test.ts": 45,
+  "src/bun/host/kill-acp-antigravity.it.test.ts": 45,
+  "src/bun/host/kill-opencode-server.it.test.ts": 50,
+  "src/bun/host/kill-opencode-server-cards.it.test.ts": 30,
+  "src/bun/host/kill-opencode-server-start.it.test.ts": 45,
+  "src/bun/host/kill-opencode-server-host-gone.it.test.ts": 140,
   "src/test-host-sweep.test.ts": 13,
 };
 
@@ -115,9 +127,25 @@ export const EXCLUSIVE_FILES: ReadonlySet<string> = new Set([
   "src/bun/host/host-runtimes.test.ts",
   "src/bun/host/process-tree.test.ts",
   "src/bun/host/acp-mode.test.ts",
+  "src/bun/host/security.test.ts",
   // Real cores started and SIGKILLed on a fixed port, with real hosts and agents behind them; the sweep test leaks
   // real hosts and ends them by scanning the process table, so no sibling worker may be starting hosts meanwhile.
   "src/bun/host/kill.it.test.ts",
+  "src/bun/host/kill-oneshot.it.test.ts",
+  "src/bun/host/kill-claude.it.test.ts",
+  "src/bun/host/kill-claude-host-death.it.test.ts",
+  "src/bun/host/kill-acp.it.test.ts",
+  "src/bun/host/kill-acp-fx.it.test.ts",
+  "src/bun/host/kill-acp-antigravity.it.test.ts",
+  "src/bun/host/kill-opencode-server.it.test.ts",
+  "src/bun/host/kill-opencode-server-cards.it.test.ts",
+  "src/bun/host/kill-opencode-server-start.it.test.ts",
+  "src/bun/host/kill-opencode-server-host-gone.it.test.ts",
+  // T81: real hosts and agents started by an in-process orchestrator, frozen (SIGSTOP), killed and ended through every mechanism.
+  "src/bun/host/lifecycle.it.test.ts",
+  "src/bun/host/lifecycle-more.it.test.ts",
+  "src/bun/orchestrator-k13-mid-turn.test.ts",
+  "src/bun/claude-trust.it.test.ts",
   "src/test-host-sweep.test.ts",
 ]);
 
