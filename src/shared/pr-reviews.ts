@@ -45,10 +45,14 @@ export function normalizePullReviewState(raw: unknown): string {
 
 /**
  * Collapse a PR's review history into one verdict. Each reviewer's latest
- * submitted review wins (a later approval dismisses an earlier request for
- * changes, and vice versa); pending and dismissed reviews never count. When
- * `required` is known (GitLab's `approvals_required`), an approval count below
- * it keeps the decision at `review_required` even if someone approved.
+ * submitted review wins, keyed by stable account id when available: a later
+ * APPROVED/CHANGES_REQUESTED replaces the prior verdict, a later COMMENTED
+ * preserves a standing APPROVED/CHANGES_REQUESTED, and DISMISSED clears the
+ * verdict while counting toward neither approvals nor change requests. PENDING
+ * is skipped. When `required` is known (GitLab's `approvals_required`), an
+ * approval count below it keeps the decision at `review_required` even if
+ * someone approved; GitLab's authoritative `approved` flag takes precedence
+ * when supplied.
  */
 export function summarizePullReviews(
   reviews: readonly Pick<GitHubPullReview, "id" | "author" | "authorId" | "state" | "submittedAt">[],
