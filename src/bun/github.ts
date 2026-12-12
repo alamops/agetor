@@ -2277,6 +2277,7 @@ export async function listGitHubComments(input: GitHubItemNumberInput): Promise<
     repo: repoSlug(repo),
     itemNumber: input.number,
     comments,
+    truncated: next != null,
   };
 }
 
@@ -2389,6 +2390,7 @@ export async function listGitHubPullReviewComments(
     repo: repoSlug(repo),
     pullNumber: input.number,
     comments,
+    truncated: next != null,
   };
 }
 

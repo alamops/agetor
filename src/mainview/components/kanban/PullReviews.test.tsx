@@ -86,6 +86,16 @@ describe("PullReviews", () => {
     expect(html).toContain("more reviews than the fetch cap");
   });
 
+  test("shows an explicit unavailable message instead of claiming no reviews", () => {
+    const html = render({
+      reviews: [],
+      summary: summary({ decision: "none", approvals: 0 }),
+      unavailable: "Approval status is not available on this GitLab instance.",
+    });
+    expect(html).toContain("Approval status is not available");
+    expect(html).not.toContain("No reviews yet.");
+  });
+
   test("shows the empty state and the error/retry state", () => {
     expect(render({ reviews: [], summary: summary({ decision: "none", approvals: 0 }) })).toContain("No reviews yet.");
     const failed = render({ loading: false, error: "reviews exploded" });

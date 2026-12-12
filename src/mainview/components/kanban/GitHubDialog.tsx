@@ -831,9 +831,11 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
   const [comments, setComments] = useState<Record<string, GitHubComment[] | undefined>>({});
   const [commentsLoading, setCommentsLoading] = useState<Record<string, boolean | undefined>>({});
   const [commentErrors, setCommentErrors] = useState<Record<string, string | undefined>>({});
+  const [commentsTruncated, setCommentsTruncated] = useState<Record<string, boolean | undefined>>({});
   const [commentDrafts, setCommentDrafts] = useState<Record<string, string | undefined>>({});
   const [commentSubmitting, setCommentSubmitting] = useState<Record<string, boolean | undefined>>({});
   const [reviewComments, setReviewComments] = useState<Record<string, GitHubPullLineComment[] | undefined>>({});
+  const [reviewCommentsTruncated, setReviewCommentsTruncated] = useState<Record<string, boolean | undefined>>({});
   // Submitted code reviews (verdict + review-level body) and the PR's overall
   // review summary — the sibling endpoint to the inline review comments.
   const [reviews, setReviews] = useState<Record<string, GitHubPullReview[] | undefined>>({});
@@ -846,6 +848,8 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
   const [reviewErrors, setReviewErrors] = useState<Record<string, string | undefined>>({});
   // True when GitHub reported more review pages than the fetch cap.
   const [reviewsTruncated, setReviewsTruncated] = useState<Record<string, boolean | undefined>>({});
+  // Set when the provider cannot expose review state (GitLab 404 approvals).
+  const [reviewUnavailable, setReviewUnavailable] = useState<Record<string, string | null | undefined>>({});
   // Resolvable review-comment threads (GraphQL), keyed by PR number; matched to
   // the flat review-comments list via each thread's rootCommentId.
   const [reviewThreads, setReviewThreads] = useState<Record<string, GitHubReviewThread[] | undefined>>({});
@@ -869,9 +873,11 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
 
     reviewCommentSeq.current[key] = (reviewCommentSeq.current[key] ?? 0) + 1;
     setReviewComments((cur) => ({ ...cur, [key]: undefined }));
+    setReviewCommentsTruncated((cur) => ({ ...cur, [key]: false }));
     setReviewThreads((cur) => ({ ...cur, [key]: undefined }));
     setReviewThreadsTruncated((cur) => ({ ...cur, [key]: false }));
     setReviewDecisions((cur) => ({ ...cur, [key]: undefined }));
+    setReviewUnavailable((cur) => ({ ...cur, [key]: undefined }));
     setReviewCommentsLoading((cur) => ({ ...cur, [key]: false }));
     setReviewCommentErrors((cur) => ({ ...cur, [key]: undefined }));
   };
@@ -1225,8 +1231,11 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     mergeabilitySeq.current += 1;
     commitsSeq.current += 1;
     linkedIssuesSeq.current += 1;
-    reviewCommentSeq.current = {};
-    reviewsSeq.current = {};
+    // `reviewCommentSeq` / `reviewsSeq` are deliberately NOT reset here: their
+    // per-PR request ids must stay monotonic across a filter reset, or an
+    // in-flight response from before the reset could match a fresh request's
+    // reused id and overwrite the new data. Cache maps are cleared below; the
+    // counters only ever grow.
     // Only pop an open detail or compose view back to the list — a manager
     // panel (still showing the filter controls) should survive a filter
     // edit. Functional update so `view` doesn't need to be a dep (popping
@@ -1254,15 +1263,18 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     setComments({});
     setCommentsLoading({});
     setCommentErrors({});
+    setCommentsTruncated({});
     setCommentDrafts({});
     setCommentSubmitting({});
     setReviewComments({});
+    setReviewCommentsTruncated({});
     setReviews({});
     setReviewSummaries({});
     setReviewDecisions({});
     setReviewsLoading({});
     setReviewErrors({});
     setReviewsTruncated({});
+    setReviewUnavailable({});
     setReviewThreads({});
     setReviewThreadsTruncated({});
     setReviewCommentsLoading({});
@@ -2687,6 +2699,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
       .then((payload) => {
         if (requestId !== commentSeq.current) return;
         setComments((cur) => ({ ...cur, [key]: payload.comments }));
+        setCommentsTruncated((cur) => ({ ...cur, [key]: payload.truncated }));
       })
       .catch((e: unknown) => {
         if (requestId !== commentSeq.current) return;
@@ -2725,6 +2738,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
       .then(([commentsPayload, threadsPayload]) => {
         if (!isCurrent()) return;
         setReviewComments((cur) => ({ ...cur, [key]: commentsPayload.comments }));
+        setReviewCommentsTruncated((cur) => ({ ...cur, [key]: commentsPayload.truncated }));
         setReviewThreads((cur) => ({ ...cur, [key]: threadsPayload.threads }));
         setReviewThreadsTruncated((cur) => ({ ...cur, [key]: threadsPayload.truncated }));
         setReviewDecisions((cur) => ({ ...cur, [key]: threadsPayload.reviewDecision ?? null }));
@@ -2759,6 +2773,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
         setReviews((cur) => ({ ...cur, [key]: payload.reviews }));
         setReviewSummaries((cur) => ({ ...cur, [key]: payload.summary }));
         setReviewsTruncated((cur) => ({ ...cur, [key]: payload.truncated }));
+        setReviewUnavailable((cur) => ({ ...cur, [key]: payload.unavailable ?? null }));
       })
       .catch((e: unknown) => {
         if (!isCurrent()) return;
@@ -3987,10 +4002,12 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
             linkedIssues={expandedItem.kind === "pulls" ? linkedIssues[itemKey(expandedItem)] : undefined}
             reviewComments={expandedItem.kind === "pulls" ? reviewComments[itemKey(expandedItem)] : undefined}
             reviewCommentsLoading={expandedItem.kind === "pulls" ? !!reviewCommentsLoading[itemKey(expandedItem)] : false}
+            reviewCommentsTruncated={expandedItem.kind === "pulls" ? !!reviewCommentsTruncated[itemKey(expandedItem)] : false}
             reviewCommentError={expandedItem.kind === "pulls" ? reviewCommentErrors[itemKey(expandedItem)] : undefined}
             reviews={expandedItem.kind === "pulls" ? reviews[itemKey(expandedItem)] : undefined}
             reviewsLoading={expandedItem.kind === "pulls" ? !!reviewsLoading[itemKey(expandedItem)] : false}
             reviewsTruncated={expandedItem.kind === "pulls" ? !!reviewsTruncated[itemKey(expandedItem)] : false}
+            reviewUnavailable={expandedItem.kind === "pulls" ? reviewUnavailable[itemKey(expandedItem)] : undefined}
             reviewError={expandedItem.kind === "pulls" ? reviewErrors[itemKey(expandedItem)] : undefined}
             reviewSummary={expandedItem.kind === "pulls" ? reviewSummaries[itemKey(expandedItem)] : undefined}
             reviewDecision={expandedItem.kind === "pulls" ? reviewDecisions[itemKey(expandedItem)] : undefined}
@@ -3999,6 +4016,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
             applySuggestionBusy={applySuggestionBusy}
             comments={comments[itemKey(expandedItem)]}
             commentsLoading={!!commentsLoading[itemKey(expandedItem)]}
+            commentsTruncated={!!commentsTruncated[itemKey(expandedItem)]}
             commentError={commentErrors[itemKey(expandedItem)]}
             commentDraft={commentDrafts[itemKey(expandedItem)] ?? ""}
             commentSubmitting={!!commentSubmitting[itemKey(expandedItem)]}
@@ -6941,10 +6959,12 @@ function GitHubItemDetail({
   linkedIssues,
   reviewComments,
   reviewCommentsLoading,
+  reviewCommentsTruncated,
   reviewCommentError,
   reviews,
   reviewsLoading,
   reviewsTruncated,
+  reviewUnavailable,
   reviewError,
   reviewSummary,
   reviewDecision,
@@ -6953,6 +6973,7 @@ function GitHubItemDetail({
   applySuggestionBusy,
   comments,
   commentsLoading,
+  commentsTruncated,
   commentError,
   commentDraft,
   commentSubmitting,
@@ -7067,10 +7088,12 @@ function GitHubItemDetail({
   linkedIssues?: GitHubLinkedIssue[];
   reviewComments?: GitHubPullLineComment[];
   reviewCommentsLoading: boolean;
+  reviewCommentsTruncated: boolean;
   reviewCommentError?: string;
   reviews?: GitHubPullReview[];
   reviewsLoading: boolean;
   reviewsTruncated: boolean;
+  reviewUnavailable?: string | null;
   reviewError?: string;
   reviewSummary?: GitHubPullReviewSummary;
   reviewDecision?: string | null;
@@ -7079,6 +7102,7 @@ function GitHubItemDetail({
   applySuggestionBusy: Record<number, boolean | undefined>;
   comments?: GitHubComment[];
   commentsLoading: boolean;
+  commentsTruncated: boolean;
   commentError?: string;
   commentDraft: string;
   commentSubmitting: boolean;
@@ -7302,6 +7326,7 @@ function GitHubItemDetail({
             reviews={reviews}
             loading={reviewsLoading}
             truncated={reviewsTruncated}
+            unavailable={reviewUnavailable}
             error={reviewError}
             summary={reviewSummary}
             decision={reviewDecision}
@@ -7313,6 +7338,7 @@ function GitHubItemDetail({
             resolveSupported={provider === "github"}
             comments={reviewComments}
             loading={reviewCommentsLoading}
+            truncated={reviewCommentsTruncated}
             error={reviewCommentError}
             replyDrafts={reviewReplyDrafts}
             replySubmitting={reviewReplySubmitting}
@@ -7371,6 +7397,7 @@ function GitHubItemDetail({
         caps={caps}
         comments={comments}
         loading={commentsLoading}
+        truncated={commentsTruncated}
         error={commentError}
         draft={commentDraft}
         submitting={commentSubmitting}
@@ -9080,6 +9107,7 @@ export function PullReviews({
   reviews,
   loading,
   truncated,
+  unavailable,
   error,
   summary,
   decision,
@@ -9088,6 +9116,7 @@ export function PullReviews({
   reviews?: GitHubPullReview[];
   loading: boolean;
   truncated?: boolean;
+  unavailable?: string | null;
   error?: string;
   summary?: GitHubPullReviewSummary;
   decision?: string | null;
@@ -9138,7 +9167,7 @@ export function PullReviews({
       )}
       {!loading && !error && ordered.length === 0 && (
         <div className="rounded-md border border-border/60 px-3 py-6 text-center text-sm text-muted-foreground">
-          No reviews yet.
+          {unavailable ?? "No reviews yet."}
         </div>
       )}
       {!loading && !error && ordered.length > 0 && (
@@ -9180,6 +9209,7 @@ function ReviewComments({
   caps,
   comments,
   loading,
+  truncated,
   error,
   replyDrafts,
   replySubmitting,
@@ -9203,6 +9233,7 @@ function ReviewComments({
   caps: ProviderCaps;
   comments?: GitHubPullLineComment[];
   loading: boolean;
+  truncated?: boolean;
   error?: string;
   replyDrafts: Record<number, string | undefined>;
   replySubmitting: Record<number, boolean | undefined>;
@@ -9276,6 +9307,13 @@ function ReviewComments({
         <div className="mb-2 flex items-start gap-1.5 text-[11px] text-warning">
           <AlertCircle className="mt-px size-3.5 shrink-0" />
           This pull request has more than 100 review threads — resolve controls cover only the first 100.
+        </div>
+      )}
+
+      {truncated && (
+        <div className="mb-2 flex items-start gap-1.5 text-[11px] text-warning">
+          <AlertCircle className="mt-px size-3.5 shrink-0" />
+          This pull request has more review comments than the fetch cap — the list covers only the first pages.
         </div>
       )}
 
@@ -9392,6 +9430,7 @@ function Conversation({
   caps,
   comments,
   loading,
+  truncated,
   error,
   draft,
   submitting,
@@ -9406,6 +9445,7 @@ function Conversation({
   caps: ProviderCaps;
   comments?: GitHubComment[];
   loading: boolean;
+  truncated?: boolean;
   error?: string;
   draft: string;
   submitting: boolean;
@@ -9429,6 +9469,13 @@ function Conversation({
           </div>
         )}
       </div>
+
+      {truncated && (
+        <div className="mb-2 flex items-start gap-1.5 text-[11px] text-warning">
+          <AlertCircle className="mt-px size-3.5 shrink-0" />
+          This thread has more comments than the fetch cap — only the first pages are shown.
+        </div>
+      )}
 
       {loading && (
         <div className="flex items-center justify-center gap-2 rounded-md border border-border/60 py-6 text-sm text-muted-foreground">

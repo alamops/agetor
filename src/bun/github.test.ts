@@ -1740,6 +1740,7 @@ test("listGitHubPullReviewComments follows Link pagination and keeps line ranges
     expect(res.comments.map((c) => c.id)).toEqual([1, 2]);
     expect(res.comments[0]).toMatchObject({ startLine: 10, line: 12 });
     expect(res.comments[1]).toMatchObject({ subjectType: "file", line: null });
+    expect(res.truncated).toBe(false);
   } finally {
     mock.restore();
   }
@@ -1764,7 +1765,55 @@ test("listGitHubComments follows Link pagination so the conversation shows every
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.comments.map((c) => c.body)).toEqual(["one", "two"]);
+    expect(res.truncated).toBe(false);
   } finally {
     mock.restore();
+  }
+});
+
+test("comment pagination reports truncation at the fetch cap for conversation and inline comments", async () => {
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const cappedRoutes = (base: string, repo: string) => Array.from({ length: 10 }, (_, i) => ({
+    match: i === 0
+      ? new RegExp(`${escapeRe(base)}\\?per_page=100$`)
+      : new RegExp(`${escapeRe(base)}\\?per_page=100&page=${i + 1}$`),
+    json: [{
+      id: i + 1,
+      html_url: `https://github.com/${repo}/pull/9#discussion_r${i + 1}`,
+      body: `comment ${i + 1}`,
+      user: { login: `user${i + 1}` },
+      path: "src/a.ts",
+      line: i + 1,
+      side: "RIGHT",
+      created_at: "",
+      updated_at: "",
+    }],
+    headers: { link: `<${base}?per_page=100&page=${i + 2}>; rel="next"` },
+  }));
+
+  const conversationDir = await makeGitHubRepo("acme", "commentcap");
+  const conversationBase = "https://api.github.com/repos/acme/commentcap/issues/9/comments";
+  const conversationMock = mockGitHubFetch(cappedRoutes(conversationBase, "acme/commentcap"));
+  try {
+    const res = await listGitHubComments({ dir: conversationDir, number: 9 });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.comments).toHaveLength(10);
+    expect(res.truncated).toBe(true);
+  } finally {
+    conversationMock.restore();
+  }
+
+  const inlineDir = await makeGitHubRepo("acme", "inlinecap");
+  const inlineBase = "https://api.github.com/repos/acme/inlinecap/pulls/9/comments";
+  const inlineMock = mockGitHubFetch(cappedRoutes(inlineBase, "acme/inlinecap"));
+  try {
+    const res = await listGitHubPullReviewComments({ dir: inlineDir, number: 9 });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.comments).toHaveLength(10);
+    expect(res.truncated).toBe(true);
+  } finally {
+    inlineMock.restore();
   }
 });

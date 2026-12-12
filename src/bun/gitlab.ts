@@ -1095,7 +1095,7 @@ async function collectGitLabNotes(
 export async function listGitLabComments(repo: ProviderRepoInfo, number: number, kind: GitHubItemKind): Promise<GitLabCommentsResponse> {
   const res = await collectGitLabNotes(repo, number, kind);
   if (!res.ok) return res;
-  return { ok: true, repo: `${repo.owner}/${repo.name}`, itemNumber: number, comments: res.comments };
+  return { ok: true, repo: `${repo.owner}/${repo.name}`, itemNumber: number, comments: res.comments, truncated: res.truncated };
 }
 
 /** Matches `getGitHubIssueThread`'s shape — a single issue by iid, normalized
@@ -1220,7 +1220,7 @@ export async function listGitLabPullReviewComments(repo: ProviderRepoInfo, numbe
     }
     url = resolveNextPage(res, url);
   }
-  return { ok: true, repo: `${repo.owner}/${repo.name}`, pullNumber: number, comments };
+  return { ok: true, repo: `${repo.owner}/${repo.name}`, pullNumber: number, comments, truncated: url != null };
 }
 
 /** Pull the approved-user list and required count out of a GitLab MR
@@ -1258,10 +1258,11 @@ function normalizeGitLabApprovals(raw: unknown): { reviews: GitHubPullReview[]; 
   return { reviews, required, approved };
 }
 
-/** `GET /merge_requests/:iid/approvals` — GitLab's review status. Degrades to
- *  "no recorded reviews" when the endpoint is unavailable to this token/tier
- *  (anonymous reads and some CE instances answer 401/403/404) rather than
- *  making the PR detail's whole review section error. */
+/** `GET /merge_requests/:iid/approvals` — GitLab's review status.
+ *  401/403 propagate the access error (the caller shows it instead of
+ *  pretending there are no reviews); 404 is an explicit "approval status
+ *  unavailable on this instance/tier" result, distinct from a verified empty
+ *  review list. */
 export async function listGitLabPullReviews(repo: ProviderRepoInfo, number: number): Promise<GitLabPullReviewsResponse> {
   if (!Number.isInteger(number) || number <= 0) return { ok: false, error: "merge request number must be positive" };
   const token = await gitlabToken(repo.remoteHost);
@@ -1270,7 +1271,7 @@ export async function listGitLabPullReviews(repo: ProviderRepoInfo, number: numb
   if (!("status" in res)) return res;
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    if (res.status === 401 || res.status === 403 || res.status === 404) {
+    if (res.status === 404) {
       return {
         ok: true,
         repo: `${repo.owner}/${repo.name}`,
@@ -1278,6 +1279,7 @@ export async function listGitLabPullReviews(repo: ProviderRepoInfo, number: numb
         reviews: [],
         summary: summarizePullReviews([]),
         truncated: false,
+        unavailable: "Approval status is not available on this GitLab instance.",
       };
     }
     return { ok: false, error: errorFrom(res, body, repo, !!token) };
@@ -1290,6 +1292,7 @@ export async function listGitLabPullReviews(repo: ProviderRepoInfo, number: numb
     reviews,
     summary: summarizePullReviews(reviews, { required, approved }),
     truncated: false,
+    unavailable: null,
   };
 }
 

@@ -828,7 +828,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabPullReviews prefers GitLab's approva
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabPullReviews degrades to no reviews when approvals are unavailable", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabPullReviews distinguishes unsupported approvals (404) from a verified empty list", async () => {
   const mock = mockGitLabFetch([
     { match: "/merge_requests/6/approvals", status: 404, json: { message: "404 Not Found" } },
   ]);
@@ -838,8 +838,25 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabPullReviews degrades to no reviews w
     if (!res.ok) throw new Error(res.error);
     expect(res.reviews).toEqual([]);
     expect(res.summary.decision).toBe("none");
+    expect(res.unavailable).toContain("not available");
   } finally {
     mock.restore();
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabPullReviews propagates a 401/403 access error instead of reporting no reviews", async () => {
+  for (const status of [401, 403]) {
+    const mock = mockGitLabFetch([
+      { match: `/merge_requests/${status}/approvals`, status, json: { message: status === 401 ? "401 Unauthorized" : "403 Forbidden" } },
+    ]);
+    try {
+      const res = await listGitLabPullReviews(REPO, status);
+      expect(res.ok).toBe(false);
+      if (res.ok) throw new Error("expected an access error");
+      expect(res.error).toContain(status === 401 ? "requires authentication" : "denied access");
+    } finally {
+      mock.restore();
+    }
   }
 });
 

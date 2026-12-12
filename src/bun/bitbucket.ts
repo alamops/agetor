@@ -1426,7 +1426,7 @@ export async function listBitbucketComments(
     const comment = normalizeBitbucketComment(obj);
     if (comment) comments.push(comment);
   }
-  return { ok: true, repo: `${repo.owner}/${repo.name}`, itemNumber: number, comments };
+  return { ok: true, repo: `${repo.owner}/${repo.name}`, itemNumber: number, comments, truncated: false };
 }
 
 export async function createBitbucketComment(
@@ -1492,7 +1492,7 @@ export async function listBitbucketPullReviewComments(
     })
     .map(normalizeBitbucketLineComment)
     .filter((x): x is GitHubPullLineComment => !!x);
-  return { ok: true, repo: `${repo.owner}/${repo.name}`, pullNumber: number, comments };
+  return { ok: true, repo: `${repo.owner}/${repo.name}`, pullNumber: number, comments, truncated: false };
 }
 
 /** `GET /pullrequests/:id`'s participant/reviewer lists, normalized into the

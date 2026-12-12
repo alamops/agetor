@@ -6006,6 +6006,9 @@ export interface GitHubCommentsResult {
   repo: string;
   itemNumber: number;
   comments: GitHubComment[];
+  /** True when GitHub still reported a next page after the fetch cap, so the
+   *  conversation shown is only the first pages. */
+  truncated: boolean;
 }
 
 /**
@@ -6041,6 +6044,9 @@ export interface GitHubPullReviewCommentsResult {
   repo: string;
   pullNumber: number;
   comments: GitHubPullLineComment[];
+  /** True when GitHub still reported a next page after the fetch cap, so the
+   *  inline comment list is only the first pages. */
+  truncated: boolean;
 }
 
 /** A resolvable review-comment thread (from GraphQL). `rootCommentId` is the
@@ -6118,6 +6124,10 @@ export interface GitHubPullReviewsResult {
    *  review list and summary describe only the first `GITHUB_COMMENTS_MAX_PAGES`
    *  pages. */
   truncated: boolean;
+  /** Set when the provider cannot expose review state (e.g. GitLab answers
+   *  404 for an approvals endpoint the instance does not support). This is
+   *  distinct from a verified empty review list. */
+  unavailable?: string | null;
 }
 
 export interface GitHubCheckRun {
