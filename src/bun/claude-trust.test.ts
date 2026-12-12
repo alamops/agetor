@@ -22,6 +22,8 @@ process.env.CODEX_HOME = path.join(DATA_DIR, "codex");
 process.env.HOME = DATA_DIR;
 
 const ct = await import("./claude-trust.ts");
+/** The main worktree: the first block of the list, or null for anything that is not exactly the list shape. */
+const parseMainWorktree = (output: string): string | null => ct.parseWorktreeList(output)?.[0] ?? null;
 
 afterAll(() => {
   restoreEnv();
@@ -112,14 +114,14 @@ describe("decideTrust: the table of section 7.3", () => {
 describe("parseMainWorktree (git worktree list --porcelain -z)", () => {
   const z = (...fields: string[]) => fields.join("\0") + "\0";
   test("the first block's path, for a checkout, a detached head and a bare repository", () => {
-    expect(ct.parseMainWorktree(z("worktree /r/main", "HEAD 0123abc", "branch refs/heads/main", "", "worktree /r/wt", "HEAD 0123abc", "detached", ""))).toBe("/r/main");
-    expect(ct.parseMainWorktree(z("worktree /r/bare.git", "bare", ""))).toBe("/r/bare.git");
-    expect(ct.parseMainWorktree(z("worktree /r/main", "HEAD abc", "detached", "locked reason", "prunable gitdir file points to non-existent location", ""))).toBe("/r/main");
+    expect(parseMainWorktree(z("worktree /r/main", "HEAD 0123abc", "branch refs/heads/main", "", "worktree /r/wt", "HEAD 0123abc", "detached", ""))).toBe("/r/main");
+    expect(parseMainWorktree(z("worktree /r/bare.git", "bare", ""))).toBe("/r/bare.git");
+    expect(parseMainWorktree(z("worktree /r/main", "HEAD abc", "detached", "locked reason", "prunable gitdir file points to non-existent location", ""))).toBe("/r/main");
   });
 
   test("a path with a newline in it stays one field: it cannot be cut short or inject a line", () => {
-    expect(ct.parseMainWorktree(z("worktree /d/x\nHEAD abc", "HEAD 0123abc", "branch refs/heads/main", ""))).toBe("/d/x\nHEAD abc");
-    expect(ct.parseMainWorktree(z("worktree /trusted/repo\n/inside", "HEAD abc", ""))).toBe("/trusted/repo\n/inside");
+    expect(parseMainWorktree(z("worktree /d/x\nHEAD abc", "HEAD 0123abc", "branch refs/heads/main", ""))).toBe("/d/x\nHEAD abc");
+    expect(parseMainWorktree(z("worktree /trusted/repo\n/inside", "HEAD abc", ""))).toBe("/trusted/repo\n/inside");
   });
 
   test("parseWorktreeList lists every block, main first, and a path with a newline stays one entry", () => {
@@ -129,12 +131,12 @@ describe("parseMainWorktree (git worktree list --porcelain -z)", () => {
   });
 
   test("anything that is not that shape is no answer", () => {
-    expect(ct.parseMainWorktree("")).toBeNull();
-    expect(ct.parseMainWorktree("fatal: not a git repository")).toBeNull();
-    expect(ct.parseMainWorktree(z("worktree relative/path", "HEAD abc"))).toBeNull();
-    expect(ct.parseMainWorktree(z("HEAD abc", "worktree /r/a"))).toBeNull();
-    expect(ct.parseMainWorktree(z("worktree ", "HEAD abc"))).toBeNull();
-    expect(ct.parseMainWorktree(z("worktree /r/a", "something else"))).toBeNull();
+    expect(parseMainWorktree("")).toBeNull();
+    expect(parseMainWorktree("fatal: not a git repository")).toBeNull();
+    expect(parseMainWorktree(z("worktree relative/path", "HEAD abc"))).toBeNull();
+    expect(parseMainWorktree(z("HEAD abc", "worktree /r/a"))).toBeNull();
+    expect(parseMainWorktree(z("worktree ", "HEAD abc"))).toBeNull();
+    expect(parseMainWorktree(z("worktree /r/a", "something else"))).toBeNull();
   });
 });
 

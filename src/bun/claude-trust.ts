@@ -238,11 +238,6 @@ export function parseWorktreeList(output: string): string[] | null {
   return paths.length > 0 ? paths : null;
 }
 
-/** The main worktree: the first block's `worktree` path, or null for anything that is not exactly that shape. */
-export function parseMainWorktree(output: string): string | null {
-  return parseWorktreeList(output)?.[0] ?? null;
-}
-
 /** `dir` as the filesystem names it (symlinks resolved), by a child that `cd`s there. Windows has no protected folders: resolved in-process. */
 async function folderRealPath(dir: string): Promise<string | null> {
   if (IS_WINDOWS) {
