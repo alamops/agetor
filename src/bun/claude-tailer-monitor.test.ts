@@ -240,7 +240,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("live orchestrator wiring: a non-terminal monit
 
   const taskId = await createClaudeTask("monitor-hold-basic");
   const res = await startTask(taskId);
-  if (!("runId" in res)) throw new Error("expected the run to start");
+  if (!("runId" in res)) throw new Error(`expected the run to start: ${JSON.stringify(res)}`);
 
   // Insert the monitor row synchronously, right after `startTask` returns —
   // no `await` intervenes, so this DB write lands well before the fake
@@ -328,7 +328,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("live orchestrator wiring: a bg_session row sti
   });
 
   const res = await startTask(taskId);
-  if (!("runId" in res)) throw new Error("expected the run to start");
+  if (!("runId" in res)) throw new Error(`expected the run to start: ${JSON.stringify(res)}`);
   await wait(250);
 
   expect(tasks.get(taskId)?.column).toBe("running");

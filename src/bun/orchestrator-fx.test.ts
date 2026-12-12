@@ -476,6 +476,12 @@ function userEvents(taskId: string, runs: { eventsForTask: (id: string) => { run
   return runs.eventsForTask(taskId).filter((e) => e.stream === "user" && e.data.includes(text));
 }
 
+/** The run that delivered the queued message starting with `prefix`: the order messages were sent in. */
+async function deliveringRun(taskId: string, prefix: string): Promise<string | null | undefined> {
+  const { queuedInputs } = await import("./db.ts");
+  return queuedInputs.list(taskId, { includeDelivered: true }).find((m) => m.raw.startsWith(prefix))?.deliveredRunId;
+}
+
 test.skipIf(AGETOR_WINDOWS_SKIP)("fx steer accepted: a mid-turn follow-up joins the running turn — one run row, its bubble on that run, nothing queued", async () => {
   process.env.AGETOR_FAKE_FX_STEER_HOLD_MS = "250";
   try {
@@ -603,10 +609,14 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fx steer dropped after a later follow-up queue
 
     const ordered = [...runs.listForTask(taskId)].sort((a, b) => a.startedAt - b.startedAt);
     const events = runs.eventsForTask(taskId);
-    // Run 2 sends the dropped steer (its bubble already sits on run 1, so it
-    // echoes none); run 3 sends the queued follow-up, which echoes as before.
-    expect(events.some((e) => e.runId === ordered[1]!.id && e.stream === "user")).toBe(false);
-    expect(events.some((e) => e.runId === ordered[2]!.id && e.stream === "user" && e.data.startsWith("queued second"))).toBe(true);
+    // Run 2 sends the dropped steer and run 3 the queued follow-up. Both bubbles
+    // already sit on run 1, where they were typed, so neither run echoes one.
+    expect(events.some((e) => e.runId !== ordered[0]!.id && e.runId !== firstRunId && e.stream === "user")).toBe(false);
+    for (const text of ["steered first", "queued second"]) {
+      expect(userEvents(taskId, runs, text).map((e) => e.runId)).toEqual([firstRunId]);
+    }
+    expect(await deliveringRun(taskId, "steered first")).toBe(ordered[1]!.id);
+    expect(await deliveringRun(taskId, "queued second")).toBe(ordered[2]!.id);
   } finally {
     delete process.env.AGETOR_FAKE_FX_STEER_HOLD_MS;
   }
@@ -636,9 +646,12 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fx: a follow-up sent while an earlier one is q
     await waitFor(() => runs.listForTask(taskId).every((r) => r.status !== "running"), 8000);
 
     const ordered = [...runs.listForTask(taskId)].sort((a, b) => a.startedAt - b.startedAt);
-    const events = runs.eventsForTask(taskId);
-    expect(events.some((e) => e.runId === ordered[1]!.id && e.stream === "user" && e.data.startsWith("queued first"))).toBe(true);
-    expect(events.some((e) => e.runId === ordered[2]!.id && e.stream === "user" && e.data === "sent second")).toBe(true);
+    // Each bubble is written once, on the run it was typed on; the turns that
+    // send them (runs 2 and 3) write none. The launch order is the send order.
+    expect(userEvents(taskId, runs, "queued first").map((e) => e.runId)).toEqual([firstRunId]);
+    expect(userEvents(taskId, runs, "sent second").map((e) => e.runId)).toEqual([firstRunId]);
+    expect(await deliveringRun(taskId, "queued first")).toBe(ordered[1]!.id);
+    expect(await deliveringRun(taskId, "sent second")).toBe(ordered[2]!.id);
   } finally {
     delete process.env.AGETOR_FAKE_FX_STEER_HOLD_MS;
   }
@@ -749,7 +762,7 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fx steer pending when the user presses Stop: t
   }
 });
 
-test.skipIf(AGETOR_WINDOWS_SKIP)("fx without a steer-capable agent: a busy follow-up still queues into a second run, with its bubble on both runs as before", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("fx without a steer-capable agent: a busy follow-up still queues into a second run, with one bubble on the run it was typed on", async () => {
   const { sendInput } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
   const { __getFakeDriver } = await import("./agents.ts");
@@ -762,9 +775,8 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("fx without a steer-capable agent: a busy follo
   expect(runs.listForTask(taskId).length).toBe(1);
 
   await waitFor(() => runs.listForTask(taskId).length === 2 && runs.listForTask(taskId).every((r) => r.status !== "running"), 5000);
-  const secondRun = runs.listForTask(taskId).find((r) => r.id !== firstRunId)!;
   const bubbles = userEvents(taskId, runs, "queued plain");
-  expect(bubbles.map((b) => b.runId).sort()).toEqual([firstRunId, secondRun.id].sort());
+  expect(bubbles.map((b) => b.runId)).toEqual([firstRunId]);
 });
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("cancelRun (fx) mid-turn records the run cancelled and returns the task to ready", async () => {
