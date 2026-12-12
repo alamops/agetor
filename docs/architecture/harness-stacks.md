@@ -103,6 +103,45 @@ gives the per-member text ("cooling until 15:00 for gpt-5.6", "quota exhausted
 until …", "logged out", "disabled", "tried this lap", "available") that
 banners, refusals and `allExhausted.memberReasons` show.
 
+### Primary-first return
+
+The head of the stack is the preferred account. A task that an earlier limit,
+disable or unavailable member left on a backup **returns to the primary** as
+soon as the primary can genuinely serve the turn again: enabled, logged in,
+installed, the task's model offered, not cooling and not quota-blocked.
+
+- **Next user-driven turn.** `prepareTaskHarness` (a manual Run or message)
+  checks the head before its usual "the current account is usable, stay here"
+  short-circuit and moves the task back, preserving the conversation through
+  the normal mirror and provider-session transfer. It never interrupts a live
+  run or a task held by background agents, and never forces a cooling or
+  quota-blocked primary (pressing Run must not walk into another limit). The
+  move is visible as `lastMove.reason: "primary-return"` and a
+  `return-primary` swap-history row. An explicit user switch to the backup
+  ("Switch to next account" or the picker, `lastMove.reason`
+  `manual-switch`/`switch-now`) is a deliberate choice and is not undone. Only
+  a task that carries failover state is reverted: a task created or edited
+  onto a backup without ever being moved there automatically is the user's
+  choice too.
+- **All-exhausted retry.** `planRetryMember` prefers the head whenever it is
+  usable, even when the backup itself has recovered. This covers both "the
+  primary was re-enabled" and "the backup's 5 h window reset while the primary
+  was already available": the retry goes back to the primary instead of
+  resuming the backup in place. A same-account retry on the primary still
+  resumes its session in place (no copy).
+- **Re-enabling an account.** `PATCH /harnesses/:id` with `enabled: true`
+  re-arms every blocked stack task that names the account
+  (`rearmRetriesAfterHarnessEnable`), including a `no-usable-member` block and
+  a task that reached the retry cap, one retry floor out. Enabling the primary
+  therefore resumes its tasks instead of leaving them parked until another
+  member's reset or a manual Run. A cooldown clear keeps its own, narrower
+  re-arm (`rearmRetriesAfterCooldownClear`): it cannot fix a disabled or
+  logged-out member, so a `no-usable-member` block is left alone.
+
+Returning to the primary is deliberately **not** a mid-turn timer: a live turn
+is never interrupted for it (the grill rejected that churn), and an idle task
+returns on its next turn instead.
+
 ## Limits: conservative by design
 
 `classifyHarnessLimitSignal` (`src/shared/harness-limits.ts`) accepts only
@@ -379,6 +418,7 @@ the trigger depends on the path:
 | a swap, or a manual switch, completed by the boot reconcile | `boot-resume` | `spawnSwapContinuation` / `moveTaskToMember`'s `history` |
 | Run or message found the account removed, disabled or unavailable and moved on | `unavailable` | `moveTaskToMember`'s `history` (from `prepareTaskHarness`) |
 | a same-stack change from the picker or `agetor edit --agent`, or "Switch to next account" on an idle task | `manual` | `moveTaskToMember`'s `history` (from `reconcileTaskSession`; also written when the transcript could not be copied, with `continuation: "restarted"`) |
+| Run or message found the primary usable again and moved the task back to it | `return-primary` | `moveTaskToMember`'s `history` (from `prepareTaskHarness`) |
 | "Switch to next account" applied at turn end | `scheduled` | the same |
 | no usable member, every account out of quota, a boot resume that could not finish, or a move that failed after a limit | `blocked` | `recordBlockedHistory` (reason `quota` for a limit-blocked stack, otherwise `no-usable-member`; a move that threw or could not transfer after a provider limit carries that limit's reason and source, with the message "the account switch failed: …") |
 

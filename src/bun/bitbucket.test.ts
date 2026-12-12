@@ -672,12 +672,40 @@ test("getBitbucketIssueThread happy path normalizes the issue and its comments",
     expect(res.item.htmlUrl).toBe("https://bitbucket.org/acme/app/issues/7");
     expect(res.item.sourcePath).toBeNull();
     expect(res.comments.map((c) => c.id)).toEqual([1, 2]);
-    // Bitbucket's comments adapter drains every page itself — no page-count
-    // cap the way GitHub/GitLab have, so this is always false.
+    // Bitbucket's comments adapter drains the pages it follows itself; a walk
+    // that completed inside the page cap reports truncated false. The cap and
+    // later-page-failure cases are covered in bitbucket-network.test.ts.
     expect(res.truncated).toBe(false);
     // The adapter never resolves gh/glab availability — Bitbucket has no
     // re-fetch CLI at all, and the facade never fills one in for it either.
     expect(res.refetchCommand).toBeNull();
+  } finally {
+    mock.restore();
+  }
+});
+
+test("getBitbucketIssueThread propagates the comments page-cap flag", async () => {
+  const repo = makeBitbucketRepo("acme", "apptrunc");
+  const base = "https://api.bitbucket.org/2.0/repositories/acme/apptrunc/issues/7/comments";
+  const page = (id: number, next?: string) => ({
+    values: [bitbucketCommentJson(id)],
+    ...(next ? { next } : {}),
+  });
+  const mock = mockGitHubFetch([
+    { match: /\/issues\/7$/, json: bitbucketIssueJson() },
+    { match: new RegExp(`^${base}\\?pagelen=30$`), json: page(1, `${base}?pagelen=30&page=2`) },
+    { match: /page=2$/, json: page(2, `${base}?pagelen=30&page=3`) },
+    { match: /page=3$/, json: page(3, `${base}?pagelen=30&page=4`) },
+    { match: /page=4$/, json: page(4, `${base}?pagelen=30&page=5`) },
+    // The cap (4 extra pages) stops the walk with page 6 still available.
+    { match: /page=5$/, json: page(5, `${base}?pagelen=30&page=6`) },
+  ]);
+  try {
+    const res = await getBitbucketIssueThread(repo, 7);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.comments).toHaveLength(5);
+    expect(res.truncated).toBe(true);
   } finally {
     mock.restore();
   }

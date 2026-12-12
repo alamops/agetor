@@ -1178,6 +1178,7 @@ export function GitHubDialog({ open, projects, initialProjectPath, pullPrefill, 
     mergeabilitySeq.current += 1;
     commitsSeq.current += 1;
     linkedIssuesSeq.current += 1;
+    commentSeq.current += 1;
     reviewCommentSeq.current += 1;
     // Only pop an open detail or compose view back to the list — a manager
     // panel (still showing the filter controls) should survive a filter

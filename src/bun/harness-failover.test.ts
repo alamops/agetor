@@ -121,6 +121,86 @@ describe("planNextMember", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
+  test("a retry on a backup goes back to the primary once the primary is usable", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "retry-primary", kind: "claude-code", members: [a, b] });
+    // The task was left on the backup by an earlier failover; the primary is
+    // usable again. The old planner returned the healthy backup in place and
+    // never reverted, which is the reported "stuck on the second account" bug.
+    const taskId = makeTask(b);
+    const now = Date.now();
+    const plan = await fo.planRetryMember(dbm.tasks.get(taskId)!, { now });
+    expect(plan.kind).toBe("next");
+    if (plan.kind === "next") expect(plan.member.harnessId).toBe(a);
+
+    // While the primary is still cooling, the usable backup keeps the task.
+    await stacks.harnessStacks.setLimitState(a, {
+      reason: "quota", resetAtMs: now + 60_000, message: "x", source: "claude-pane",
+    }, now);
+    const cooling = await fo.planRetryMember(dbm.tasks.get(taskId)!, { now: now + 1000 });
+    expect(cooling.kind).toBe("next");
+    if (cooling.kind === "next") expect(cooling.member.harnessId).toBe(b);
+    await stacks.harnessStacks.clearLimitState(a);
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test("a manual turn on a backup returns to the primary and records the move", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "manual-primary", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(b);
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id, position: 1, count: 2, tried: [], pendingSwap: null, allExhausted: null, lastMove: null,
+    });
+
+    const result = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(result.ok).toBe(true);
+    expect(result.moved).toEqual({ from: b, to: a });
+    const task = dbm.tasks.get(taskId)!;
+    expect(task.agent).toBe(a);
+    expect(task.harnessState?.position).toBe(0);
+    expect(task.harnessState?.lastMove).toMatchObject({ from: b, to: a, reason: "primary-return" });
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test("a manual turn stays on the backup while the primary is still cooling", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "manual-primary-cool", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(b);
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id, position: 1, count: 2, tried: [], pendingSwap: null, allExhausted: null, lastMove: null,
+    });
+    const now = Date.now();
+    await stacks.harnessStacks.setLimitState(a, {
+      reason: "quota", resetAtMs: now + 60_000, message: "x", source: "claude-pane",
+    }, now);
+
+    const result = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(result.ok).toBe(true);
+    expect(result.moved).toBeUndefined();
+    expect(dbm.tasks.get(taskId)!.agent).toBe(b);
+    await stacks.harnessStacks.clearLimitState(a);
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
+  test("a manual turn does not undo an explicit switch to the backup", async () => {
+    const a = account();
+    const b = account();
+    const stack = await stacks.harnessStacks.create({ label: "manual-picked-backup", kind: "claude-code", members: [a, b] });
+    const taskId = makeTask(b);
+    dbm.tasks.setHarnessState(taskId, {
+      stackId: stack.id, position: 1, count: 2, tried: [], pendingSwap: null, allExhausted: null,
+      lastMove: { from: a, to: b, at: Date.now(), reason: "manual-switch" },
+    });
+    const result = await fo.prepareTaskHarness(taskId, { manual: true });
+    expect(result.ok).toBe(true);
+    expect(result.moved).toBeUndefined();
+    expect(dbm.tasks.get(taskId)!.agent).toBe(b);
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
   test("two accounts hitting a limit in sequence schedule an all-exhausted retry", async () => {
     // Regression: marking both accounts tried used to yield none-usable with
     // no reset time, so planExhausted armed no timer and the task blocked

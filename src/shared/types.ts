@@ -526,6 +526,7 @@ export type HarnessSwapTrigger =
   | "manual"       // a same-stack account change from the picker/CLI, or switch-now on an idle task
   | "scheduled"    // switch-now requested during a live turn, applied when the turn ended
   | "unavailable"  // Run/message found the account removed/disabled/logged out and moved on
+  | "return-primary" // Run/message found a usable primary again and moved a task back to it
   | "boot-resume"  // a swap or manual switch the core completed after a restart
   | "blocked";     // no move: every account was out of quota or unusable
 
@@ -689,12 +690,14 @@ export interface TaskHarnessState {
   /** The last automatic move, for a visible note in the UI. `manual-switch`
    *  is the user switching accounts inside one stack (which preserves the
    *  conversation) — not a member leaving or being unavailable. `switch-now`
-   *  is the "Switch to next account" action (idle, or scheduled at turn end). */
+   *  is the "Switch to next account" action (idle, or scheduled at turn end).
+   *  `primary-return` is the automatic move back to the head of the stack once
+   *  it can serve the task again (see docs/architecture/harness-stacks.md). */
   lastMove: {
     from: string;
     to: string;
     at: number;
-    reason: "member-removed" | "member-disabled" | "member-unavailable" | "manual-switch" | "switch-now";
+    reason: "member-removed" | "member-disabled" | "member-unavailable" | "manual-switch" | "switch-now" | "primary-return";
   } | null;
   /** "Switch to next account" requested while a run was live: applied when
    *  the turn ends (unless the user pressed Stop). Survives a restart.
@@ -788,7 +791,7 @@ export function parseTaskHarnessState(raw: string | null | undefined): TaskHarne
         if (typeof m.from !== "string" || typeof m.to !== "string" || typeof m.at !== "number") return null;
         const moveReason: NonNullable<TaskHarnessState["lastMove"]>["reason"] =
           m.reason === "member-removed" || m.reason === "member-disabled" || m.reason === "member-unavailable"
-            || m.reason === "manual-switch" || m.reason === "switch-now"
+            || m.reason === "manual-switch" || m.reason === "switch-now" || m.reason === "primary-return"
             ? m.reason
             : "member-unavailable";
         return { from: m.from, to: m.to, at: m.at, reason: moveReason };
@@ -5984,6 +5987,14 @@ export interface GitHubCommentsResult {
   repo: string;
   itemNumber: number;
   comments: GitHubComment[];
+  /** True when the provider's comment pagination stopped at its page cap, so
+   *  older comments are missing. Bitbucket reports this; GitHub/GitLab fetch
+   *  a single page today and leave it unset. */
+  truncated?: boolean;
+  /** A later comments page could not be fetched; `comments` holds the pages
+   *  that did load. Null/absent when pagination completed (or a provider does
+   *  not paginate). Distinguishes a partial list from a truncated one. */
+  commentsError?: string | null;
 }
 
 /**
@@ -6019,6 +6030,12 @@ export interface GitHubPullReviewCommentsResult {
   repo: string;
   pullNumber: number;
   comments: GitHubPullLineComment[];
+  /** See {@link GitHubCommentsResult.truncated}: the review-comment page cap
+   *  stopped the walk, so older inline comments are missing. */
+  truncated?: boolean;
+  /** See {@link GitHubCommentsResult.commentsError}: a later review-comment
+   *  page failed and `comments` is partial. */
+  commentsError?: string | null;
 }
 
 /** A resolvable review-comment thread (from GraphQL). `rootCommentId` is the

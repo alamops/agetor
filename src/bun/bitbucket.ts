@@ -152,10 +152,14 @@ interface BitbucketError {
 // interfaces so this module can compile without any github.ts import.
 type BitbucketListResponse = ({ ok: true } & GitHubListResult) | BitbucketError;
 type BitbucketDiffResponse = ({ ok: true } & TaskDiff) | BitbucketError;
-type BitbucketCommentsResponse = ({ ok: true } & GitHubCommentsResult) | BitbucketError;
+type BitbucketCommentsResponse =
+  | ({ ok: true } & GitHubCommentsResult & { truncated: boolean; commentsError: string | null })
+  | BitbucketError;
 type BitbucketCommentResponse = ({ ok: true; comment: GitHubComment }) | BitbucketError;
 type BitbucketPullLineCommentResponse = ({ ok: true; comment: GitHubPullLineComment }) | BitbucketError;
-type BitbucketPullReviewCommentsResponse = ({ ok: true } & GitHubPullReviewCommentsResult) | BitbucketError;
+type BitbucketPullReviewCommentsResponse =
+  | ({ ok: true } & GitHubPullReviewCommentsResult & { truncated: boolean; commentsError: string | null })
+  | BitbucketError;
 type BitbucketChecksResponse = ({ ok: true } & GitHubChecksResult) | BitbucketError;
 type BitbucketPullMergeResponse = GitHubPullMergeResult | BitbucketError;
 type BitbucketPullDefaultsResponse = ({ ok: true } & GitHubPullDefaultsResult) | BitbucketError;
@@ -213,31 +217,54 @@ function sanitizeNextUrl(next: unknown): string | null {
  *  of `pagelen=30` covers 150 comments, matching gitlab.ts's paging bound. */
 const BITBUCKET_MAX_EXTRA_PAGES = 4;
 
+/** What {@link collectRemainingValues} found: the extra pages, whether the
+ *  page cap stopped the walk with another page still available, and why a
+ *  later page failed (the values are partial in that case). */
+interface CollectedPageValues {
+  values: unknown[];
+  /** True only when the walk stopped at {@link BITBUCKET_MAX_EXTRA_PAGES} and
+   *  the last page carried a `next` link. A completed walk is false. */
+  truncated: boolean;
+  /** Set when a later page could not be fetched or parsed; the accumulated
+   *  values are partial. Null when the walk completed (truncated or not). */
+  error: string | null;
+}
+
 /**
  * Follows a paginated collection's absolute `next` URLs (Bitbucket puts
  * pagination in the response body, not headers), accumulating each page's
  * `values`. `firstBody` is the already-fetched, already-error-checked page-1
  * body. A fetch/parse failure mid-pagination stops the walk and returns what
  * has accumulated so far — partial results beat failing a listing whose first
- * page already succeeded. Each `next` is validated by `sanitizeNextUrl`
- * before being fetched, so a hostile/off-origin `next` just ends the walk
- * rather than leaking credentials to it.
+ * page already succeeded — with `error` set so the caller can distinguish the
+ * partial list from a completed one. Each `next` is validated by
+ * `sanitizeNextUrl` before being fetched, so a hostile/off-origin `next` just
+ * ends the walk rather than leaking credentials to it.
  */
-async function collectRemainingValues(firstBody: unknown, creds: BitbucketCreds | null): Promise<unknown[]> {
+async function collectRemainingValues(
+  firstBody: unknown,
+  creds: BitbucketCreds | null,
+  repo: ProviderRepoInfo,
+): Promise<CollectedPageValues> {
   const extra: unknown[] = [];
   let next = sanitizeNextUrl(firstBody && typeof firstBody === "object" ? (firstBody as { next?: unknown }).next : null);
   for (let i = 0; i < BITBUCKET_MAX_EXTRA_PAGES && next; i++) {
     const res = await fetchBitbucket(next, creds, "application/json");
-    if (!("status" in res) || !res.ok) break;
+    if (!("status" in res)) return { values: extra, truncated: false, error: res.error };
     const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      return { values: extra, truncated: false, error: errorFrom(res, body, repo, !!creds) };
+    }
     const values = body && typeof body === "object" && Array.isArray((body as { values?: unknown }).values)
       ? (body as { values: unknown[] }).values
       : null;
-    if (!values) break;
+    if (!values) {
+      return { values: extra, truncated: false, error: "Bitbucket returned an unexpected pagination response" };
+    }
     extra.push(...values);
     next = sanitizeNextUrl((body as { next?: unknown }).next);
   }
-  return extra;
+  return { values: extra, truncated: next !== null, error: null };
 }
 
 function authHeader(creds: BitbucketCreds | null): Record<string, string> {
@@ -1328,7 +1355,8 @@ export async function listBitbucketComments(
     ? (body as { values: unknown[] }).values
     : null;
   if (!values) return { ok: false, error: "Bitbucket returned an unexpected comments response" };
-  values.push(...await collectRemainingValues(body, creds));
+  const collected = await collectRemainingValues(body, creds, repo);
+  values.push(...collected.values);
   const comments: GitHubComment[] = [];
   for (const raw of values) {
     const obj = raw && typeof raw === "object" ? raw as Record<string, unknown> : null;
@@ -1336,7 +1364,14 @@ export async function listBitbucketComments(
     const comment = normalizeBitbucketComment(obj);
     if (comment) comments.push(comment);
   }
-  return { ok: true, repo: `${repo.owner}/${repo.name}`, itemNumber: number, comments };
+  return {
+    ok: true,
+    repo: `${repo.owner}/${repo.name}`,
+    itemNumber: number,
+    comments,
+    truncated: collected.truncated,
+    commentsError: collected.error,
+  };
 }
 
 export async function createBitbucketComment(
@@ -1394,7 +1429,8 @@ export async function listBitbucketPullReviewComments(
     ? (body as { values: unknown[] }).values
     : null;
   if (!values) return { ok: false, error: "Bitbucket returned an unexpected review comments response" };
-  values.push(...await collectRemainingValues(body, creds));
+  const collected = await collectRemainingValues(body, creds, repo);
+  values.push(...collected.values);
   const comments = values
     .filter((raw) => {
       const obj = raw && typeof raw === "object" ? raw as Record<string, unknown> : null;
@@ -1402,7 +1438,14 @@ export async function listBitbucketPullReviewComments(
     })
     .map(normalizeBitbucketLineComment)
     .filter((x): x is GitHubPullLineComment => !!x);
-  return { ok: true, repo: `${repo.owner}/${repo.name}`, pullNumber: number, comments };
+  return {
+    ok: true,
+    repo: `${repo.owner}/${repo.name}`,
+    pullNumber: number,
+    comments,
+    truncated: collected.truncated,
+    commentsError: collected.error,
+  };
 }
 
 export interface CreateBitbucketPullLineCommentInput {
@@ -1704,10 +1747,12 @@ export async function getBitbucketPullDetail(repo: ProviderRepoInfo, number: num
 /** Matches `getGitHubIssueThread`'s shape — a single issue by id, normalized
  *  through `normalizeBitbucketIssue` (the same mapper `createBitbucketIssue`
  *  uses), plus its comments via `listBitbucketComments`. Bitbucket's comments
- *  adapter already drains every page itself (`collectRemainingValues`), so
- *  `truncated` is always false here — unlike GitHub/GitLab there's no
- *  page-count cap to hit. Bitbucket Cloud retired its issue tracker on
- *  2026-08-20; a 404 with credentials sent still maps to the same friendly
+ *  adapter follows up to its page cap itself (`collectRemainingValues`), so
+ *  `truncated` reports when that cap stopped the walk. A later-page failure
+ *  returns the pages that loaded; this payload leaves `commentsError` unset
+ *  because that field means the thread could not be fetched at all, while a
+ *  partial thread is still rendered. Bitbucket Cloud retired its issue tracker
+ *  on 2026-08-20; a 404 with credentials sent still maps to the same friendly
  *  "issue tracker is not enabled" hint `createBitbucketIssue` uses, since an
  *  authenticated 404 on this endpoint means the tracker itself is gone, not
  *  that the issue doesn't exist. `includeComments` (default `true`) mirrors
@@ -1747,7 +1792,7 @@ export async function getBitbucketIssueThread(
     repo: `${repo.owner}/${repo.name}`,
     item,
     comments: commentsRes.comments,
-    truncated: false,
+    truncated: commentsRes.truncated,
     refetchCommand: null,
   };
 }

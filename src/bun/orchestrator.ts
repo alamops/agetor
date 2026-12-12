@@ -9120,20 +9120,28 @@ setHarnessFailoverHooks({
 });
 
 /**
- * A cooldown row of `harnessId` was cleared by the user: every blocked stack
- * task waiting on a limit gets its member reasons refreshed and its retry
- * countdown re-armed a short backoff out, so the cleared account is tried
- * soon instead of at the old reset time. An attempt is not spent. A task that
- * is mid-retry, blocked for lack of any usable member (nothing a cooldown
- * clear fixes), past the attempt cap, or archived is left alone. Returns how
- * many tasks were re-armed.
+ * Re-arm blocked stack tasks that can be helped by a change to `harnessId`.
+ * Shared by the two user actions that make an account usable again: clearing
+ * its cooldown and enabling it. An attempt is not spent; a live retry
+ * (`inFlight`) and an archived task are left alone.
  */
-export async function rearmRetriesAfterCooldownClear(harnessId: string): Promise<number> {
+async function rearmBlockedStackTasks(
+  harnessId: string,
+  opts: {
+    /** A no-usable-member block is a missing/broken account; only an enable fixes it. */
+    includeNoUsableMember: boolean;
+    /** An enable is new evidence: let even a task at the retry cap try once more. */
+    bypassAttemptCap: boolean;
+    line: (label: string) => string;
+  },
+): Promise<number> {
   let count = 0;
   for (const task of await tasks.list()) {
     const ex = task.harnessState?.allExhausted;
-    if (!ex || ex.inFlight || ex.reason === "no-usable-member") continue;
-    if (task.archivedAt != null || ex.attempts >= HARNESS_STACK_RETRY_MAX) continue;
+    if (!ex || ex.inFlight) continue;
+    if (!opts.includeNoUsableMember && ex.reason === "no-usable-member") continue;
+    if (task.archivedAt != null) continue;
+    if (!opts.bypassAttemptCap && ex.attempts >= HARNESS_STACK_RETRY_MAX) continue;
     const resolved = await harnessStacks.resolveForTask(task);
     if (!resolved || !resolved.stack.members.some((m) => m.harnessId === harnessId)) continue;
     const now = Date.now();
@@ -9153,10 +9161,42 @@ export async function rearmRetriesAfterCooldownClear(harnessId: string): Promise
     armAutoRetry(task.id, at);
     const label = (await harnesses.getByIdOrKind(harnessId))?.label ?? harnessId;
     const runId = await noteRunIdOf(task.id);
-    if (runId) await saveStatusLineQuietly(runId, task.id, `cooldown cleared on ${label} — retrying soon`);
+    if (runId) await saveStatusLineQuietly(runId, task.id, opts.line(label));
     count++;
   }
   return count;
+}
+
+/**
+ * A cooldown row of `harnessId` was cleared by the user: every blocked stack
+ * task waiting on a limit gets its member reasons refreshed and its retry
+ * countdown re-armed a short backoff out, so the cleared account is tried
+ * soon instead of at the old reset time. An attempt is not spent. A task that
+ * is mid-retry, blocked for lack of any usable member (nothing a cooldown
+ * clear fixes), past the attempt cap, or archived is left alone. Returns how
+ * many tasks were re-armed.
+ */
+export async function rearmRetriesAfterCooldownClear(harnessId: string): Promise<number> {
+  return rearmBlockedStackTasks(harnessId, {
+    includeNoUsableMember: false,
+    bypassAttemptCap: false,
+    line: (label) => `cooldown cleared on ${label} — retrying soon`,
+  });
+}
+
+/**
+ * `harnessId` was enabled again: a blocked stack task that was waiting for it
+ * (a `no-usable-member` block, a capped retry, or a countdown at another
+ * member's later reset) is re-armed immediately, so enabling the primary
+ * really returns its tasks to it instead of leaving them parked on a backup
+ * until that backup's own reset. Returns how many tasks were re-armed.
+ */
+export async function rearmRetriesAfterHarnessEnable(harnessId: string): Promise<number> {
+  return rearmBlockedStackTasks(harnessId, {
+    includeNoUsableMember: true,
+    bypassAttemptCap: true,
+    line: (label) => `${label} is available again — retrying soon`,
+  });
 }
 
 /**

@@ -427,6 +427,8 @@ describe("TT-A: findings 6, helpers and surfaces", () => {
       .toBe("Switched to the next account — continuing this conversation.");
     expect(harnessMoveNote({ at: 1, reason: "manual-switch" } as never, "B")).toBe("Switched to B — continuing this conversation.");
     expect(harnessMoveNote({ at: 1, reason: "member-removed" } as never, "B")).toContain("Moved to B");
+    expect(harnessMoveNote({ at: 1, reason: "primary-return" } as never, "A"))
+      .toBe("Back on A — the primary account is available again.");
   });
 
   test("stackPositionText: fewer than two members is null for member and non-member", () => {
@@ -460,6 +462,8 @@ describe("TT-A: findings 6, helpers and surfaces", () => {
     expect(formatHarnessSwapEvent(ev({ trigger: "retry" }))).toBe("retry on Beta after the reset");
     expect(formatHarnessSwapEvent(ev({ trigger: "manual" }))).toBe("manual switch: Alpha → Beta");
     expect(formatHarnessSwapEvent(ev({ trigger: "scheduled" }))).toBe("scheduled switch: Alpha → Beta");
+    expect(formatHarnessSwapEvent(ev({ trigger: "return-primary", reason: "user" })))
+      .toBe("back to the primary account: Alpha → Beta");
     expect(formatHarnessSwapEvent(ev({ trigger: "unavailable", reason: "member-removed" })))
       .toBe("moved off Alpha (removed from the stack) → Beta");
     expect(formatHarnessSwapEvent(ev({ trigger: "unavailable", reason: "member-disabled" }))).toContain("(disabled)");

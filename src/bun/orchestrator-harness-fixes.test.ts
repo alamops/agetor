@@ -1688,6 +1688,40 @@ describe("rearmRetriesAfterCooldownClear and the one-member cut", () => {
     await stacks.harnessStacks.delete(stack.id);
   });
 
+  test("re-enabling an account re-arms its no-usable-member and capped blocked tasks", async () => {
+    const [a, b] = ids("rearm-enable", 2);
+    alias(a);
+    alias(b);
+    const stack = await stacks.harnessStacks.create({ label: "rearm-enable", kind: "claude-code", members: [a, b] });
+    // A task blocked because A was disabled (no reset can fix that on its own).
+    const noMember = makeTask(a, "p", { column: "blocked" });
+    const noMemberRun = insertRun(noMember.id, a, { status: "failed", exitCode: -1 });
+    db.tasks.update(noMember.id, { runId: noMemberRun });
+    db.tasks.setHarnessState(noMember.id, {
+      stackId: stack.id, position: 0, count: 2, tried: [], pendingSwap: null, lastMove: null,
+      allExhausted: exhausted(Date.now(), { reason: "no-usable-member", nextAttemptAt: 0 }),
+    });
+    // A task whose three retries were already spent waiting on A.
+    const capped = makeTask(a, "q", { column: "blocked" });
+    const cappedRun = insertRun(capped.id, a, { status: "failed", exitCode: -1 });
+    db.tasks.update(capped.id, { runId: cappedRun });
+    db.tasks.setHarnessState(capped.id, {
+      stackId: stack.id, position: 0, count: 2, tried: [], pendingSwap: null, lastMove: null,
+      allExhausted: exhausted(Date.now(), { attempts: 3, nextAttemptAt: 0 }),
+    });
+
+    const before = Date.now();
+    expect(await orch.rearmRetriesAfterHarnessEnable(a)).toBe(2);
+    for (const [taskId, runId] of [[noMember.id, noMemberRun], [capped.id, cappedRun]] as const) {
+      const ex = db.tasks.get(taskId)!.harnessState!.allExhausted!;
+      expect(ex.nextAttemptAt).toBeGreaterThanOrEqual(before);
+      expect(failover.hasArmedAutoRetry(taskId)).toBe(true);
+      expect(statusLines(runId)).toContain(`${a} is available again — retrying soon`);
+      failover.cancelAutoRetry(taskId);
+    }
+    await stacks.harnessStacks.delete(stack.id);
+  });
+
   test("cutting the stack to one account drops a scheduled switch and says so", async () => {
     const [a, b] = ids("cut", 2);
     alias(a);
