@@ -303,6 +303,7 @@ export function SelectProjectsDialog({ open, onClose, value, onSave, lockedPath,
           onValueChange={setQuery}
           placeholder="Search projects…"
           aria-label="Search projects"
+          dictate="search"
         />
 
         <div className="space-y-1.5" data-testid="select-projects-list">

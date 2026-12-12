@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +18,7 @@ process.env.AGETOR_DATA_DIR = dataDir;
 const { checkHarness, upgradeHintFor, INSTALL_HINTS, __testing: statusTesting } = await import("./agent-status.ts");
 const { __testing: discoveryTesting, getDiscoveredModels, refreshKindModels } = await import("./agent-discovery.ts");
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmTestDataDir(dataDir);
 });
 
@@ -64,21 +69,21 @@ const GITHUB_BODY = [
   "exit 1",
 ].join("\n");
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   sandbox = mkdtempSync(path.join(tmpdir(), "agetor-copilot-stub-"));
   delete process.env.AGETOR_COPILOT_BIN;
   statusTesting.clearStatusCache();
   discoveryTesting.resetForTests();
 });
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   process.env.PATH = ORIGINAL_PATH;
   delete process.env.AGETOR_COPILOT_BIN;
   rmSync(sandbox, { recursive: true, force: true });
 });
 
-describe("checkHarness (copilot identity gate)", () => {
-  test("GitHub Copilot CLI: available, version parsed, loggedIn null", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("checkHarness (copilot identity gate)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("GitHub Copilot CLI: available, version parsed, loggedIn null", async () => {
     process.env.AGETOR_COPILOT_BIN = stub("copilot", GITHUB_BODY);
     const status = await checkHarness(builtin("copilot"));
     expect(status.available).toBe(true);
@@ -92,7 +97,7 @@ describe("checkHarness (copilot identity gate)", () => {
     expect(cliVersionSatisfies(status.version, "1.0.105")).toBe(false);
   });
 
-  test("AWS Copilot (same binary name): unavailable with the reason and the cask install hint", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("AWS Copilot (same binary name): unavailable with the reason and the cask install hint", async () => {
     process.env.AGETOR_COPILOT_BIN = stub("copilot", 'echo "copilot version: v1.34.0"');
     const status = await checkHarness(builtin("copilot"));
     expect(status.available).toBe(false);
@@ -104,7 +109,7 @@ describe("checkHarness (copilot identity gate)", () => {
     expect(status.path).toBe(process.env.AGETOR_COPILOT_BIN!);
   });
 
-  test("a version probe that yields nothing (no output, or a non-zero exit) never trips the gate", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a version probe that yields nothing (no output, or a non-zero exit) never trips the gate", async () => {
     // The npm loader's first launch can blow the probe budget; the row then
     // has no version and must stay available rather than read as AWS Copilot.
     for (const body of ["exit 0", 'echo "unpacking…" >&2; exit 1']) {
@@ -118,14 +123,14 @@ describe("checkHarness (copilot identity gate)", () => {
     }
   });
 
-  test("the identity marker matches case-insensitively", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the identity marker matches case-insensitively", async () => {
     process.env.AGETOR_COPILOT_BIN = stub("copilot", 'echo "github copilot cli 1.0.120"');
     const status = await checkHarness(builtin("copilot"));
     expect(status.available).toBe(true);
     expect(status.version).toBe("github copilot cli 1.0.120");
   });
 
-  test("the gate is copilot-only: another kind whose --version lacks the marker stays available", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the gate is copilot-only: another kind whose --version lacks the marker stays available", async () => {
     const prev = process.env.AGETOR_CODEX_BIN;
     process.env.AGETOR_CODEX_BIN = stub("codex", 'echo "codex-cli 0.159.0"');
     try {
@@ -139,7 +144,7 @@ describe("checkHarness (copilot identity gate)", () => {
     }
   });
 
-  test("a missing binary reports the cask install hint", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing binary reports the cask install hint", async () => {
     process.env.AGETOR_COPILOT_BIN = path.join(sandbox, "nope");
     const status = await checkHarness(builtin("copilot"));
     expect(status.available).toBe(false);
@@ -148,15 +153,15 @@ describe("checkHarness (copilot identity gate)", () => {
   });
 });
 
-describe("upgradeHintFor (copilot)", () => {
-  test("Homebrew cask install -> brew upgrade --cask", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("upgradeHintFor (copilot)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("Homebrew cask install -> brew upgrade --cask", () => {
     expect(upgradeHintFor("copilot", "/opt/homebrew/bin/copilot")).toBe("brew upgrade --cask copilot-cli");
     expect(upgradeHintFor("copilot", "/opt/homebrew/Caskroom/copilot-cli/1.0.104/copilot")).toBe(
       "brew upgrade --cask copilot-cli",
     );
   });
 
-  test("non-Homebrew, npm-under-Homebrew and unknown path -> copilot update", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("non-Homebrew, npm-under-Homebrew and unknown path -> copilot update", () => {
     expect(upgradeHintFor("copilot", "/Users/me/.local/bin/copilot")).toBe("copilot update");
     expect(upgradeHintFor("copilot", null)).toBe("copilot update");
     const npmRoot = mkdtempSync(path.join(tmpdir(), "agetor-copilot-npm-"));
@@ -169,8 +174,8 @@ describe("upgradeHintFor (copilot)", () => {
   });
 });
 
-describe("parseCopilotModels", () => {
-  test("reads only the model block, dedupes, stops at the next key", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseCopilotModels", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reads only the model block, dedupes, stops at the next key", () => {
     expect(discoveryTesting.parseCopilotModels(HELP_CONFIG)).toEqual([
       { id: "claude-sonnet-5.5" },
       { id: "gpt-6.1-sol" },
@@ -178,12 +183,12 @@ describe("parseCopilotModels", () => {
     ]);
   });
 
-  test("ignores other blocks' value lists and tolerates a model block at end of input", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("ignores other blocks' value lists and tolerates a model block at end of input", () => {
     const text = ['  `theme`: x', '    - "dark"', '  `model`: y', '    - "kimi-k3"'].join("\n");
     expect(discoveryTesting.parseCopilotModels(text)).toEqual([{ id: "kimi-k3" }]);
   });
 
-  test("strips ANSI and CRLF, drops non-id items, returns [] with no model block", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("strips ANSI and CRLF, drops non-id items, returns [] with no model block", () => {
     const text = '\x1b[1m  `model`:\x1b[0m desc\r\n    - "gpt-5.5"\r\n    - "not an id"\r\n';
     expect(discoveryTesting.parseCopilotModels(text)).toEqual([{ id: "gpt-5.5" }]);
     expect(discoveryTesting.parseCopilotModels('  `theme`: x\n    - "dark"\n')).toEqual([]);
@@ -191,19 +196,19 @@ describe("parseCopilotModels", () => {
   });
 });
 
-describe("discoverCopilot / runRefreshKind", () => {
-  test("discoverCopilot runs `help config` offline via the stub", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("discoverCopilot / runRefreshKind", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("discoverCopilot runs `help config` offline via the stub", async () => {
     const bin = stub("copilot", GITHUB_BODY);
     const models = await discoveryTesting.discoverCopilot({}, bin);
     expect(models.map((m) => m.id)).toEqual(["claude-sonnet-5.5", "gpt-6.1-sol", "gemini-4-argon"]);
   });
 
-  test("a failing or missing binary degrades to []", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a failing or missing binary degrades to []", async () => {
     expect(await discoveryTesting.discoverCopilot({}, stub("bad", "exit 2"))).toEqual([]);
     expect(await discoveryTesting.discoverCopilot({}, path.join(sandbox, "missing"))).toEqual([]);
   });
 
-  test("refreshKindModels('copilot') fills the kind-level cache from AGETOR_COPILOT_BIN", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("refreshKindModels('copilot') fills the kind-level cache from AGETOR_COPILOT_BIN", async () => {
     process.env.AGETOR_COPILOT_BIN = stub("copilot", GITHUB_BODY);
     await refreshKindModels("copilot");
     expect(getDiscoveredModels("copilot").map((m) => m.id)).toEqual([

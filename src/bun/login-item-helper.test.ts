@@ -80,7 +80,12 @@ const INFO_JSON = {
   location: "applications",
 };
 
-describe("resolveLoginItemHelperPath", () => {
+// The helper-path contract below is the macOS .app layout (an extensionless
+// Mach-O inside Contents/MacOS). Windows uses the built-in Startup-folder
+// helper instead (see docs/architecture/windows.md); its fake seam still runs.
+const onWindows = process.platform === "win32";
+
+describe.skipIf(onWindows)("resolveLoginItemHelperPath", () => {
   test("AGETOR_LOGIN_ITEM_HELPER wins when the file exists", () => {
     const bin = echoStub("{}");
     process.env.AGETOR_LOGIN_ITEM_HELPER = bin;
@@ -170,7 +175,7 @@ describe("resolveLoginItemHelperPath", () => {
   });
 });
 
-describe("real helper (stub scripts)", () => {
+describe.skipIf(onWindows)("real helper (stub scripts)", () => {
   function helperFor(bin: string) {
     process.env.AGETOR_LOGIN_ITEM_HELPER = bin;
     const h = loginItemHelper();

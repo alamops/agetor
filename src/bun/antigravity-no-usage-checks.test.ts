@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // Pins the boundary in docs/architecture/harness-antigravity.md: agetor reaches
 // Antigravity only through the unmodified `agy` binary (its ACP server, and
 // `agy usage --json` / `agy models`). Usage is read in one module, only on
@@ -49,13 +54,13 @@ function functionSource(code: string, name: string): string {
 const DRIVER = path.join(SRC, "bun", "antigravity-acp.ts");
 const READER = path.join(USAGE_DIR, "antigravity-usage.ts");
 
-describe("antigravity: usage is read only through agy, only on demand", () => {
-  test("antigravity is usage-supported and on-demand", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("antigravity: usage is read only through agy, only on demand", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("antigravity is usage-supported and on-demand", () => {
     expect((USAGE_SUPPORTED_KINDS as readonly string[]).includes("antigravity")).toBe(true);
     expect([...USAGE_ON_DEMAND_KINDS]).toEqual(["antigravity"]);
   });
 
-  test("under usage/, only the reader and the poller's registry entry name antigravity", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("under usage/, only the reader and the poller's registry entry name antigravity", () => {
     const named = /antigravity|\bagy\b/i;
     const files = sourceFiles(USAGE_DIR);
     // Positive control: the reader is there and names it.
@@ -73,7 +78,7 @@ describe("antigravity: usage is read only through agy, only on demand", () => {
     }
   });
 
-  test("only the reader runs `usage --json`, and only the poller calls the reader", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("only the reader runs `usage --json`, and only the poller calls the reader", () => {
     const files = sourceFiles(SRC);
     const argv = /["']usage["']\s*,\s*["']--json["']/;
     expect(files.filter((f) => argv.test(codeOf(f))).map(rel)).toEqual([rel(READER)]);
@@ -82,7 +87,7 @@ describe("antigravity: usage is read only through agy, only on demand", () => {
     );
   });
 
-  test("the background sweep never calls the antigravity provider", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the background sweep never calls the antigravity provider", () => {
     const sweep = functionSource(codeOf(path.join(USAGE_DIR, "poller.ts")), "pollAllUsage");
     expect(sweep.length).toBeGreaterThan(100);
     // The one list it iterates leaves the on-demand kinds out.
@@ -91,18 +96,18 @@ describe("antigravity: usage is read only through agy, only on demand", () => {
   });
 });
 
-describe("antigravity: what stays banned", () => {
-  test("antigravity is not a harness-stack kind (no limit cooldowns or limit retries)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("antigravity: what stays banned", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("antigravity is not a harness-stack kind (no limit cooldowns or limit retries)", () => {
     expect((HARNESS_STACK_KINDS as readonly string[]).includes("antigravity")).toBe(false);
   });
 
-  test("the limit classifier never reports a signal for antigravity", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the limit classifier never reports a signal for antigravity", () => {
     const text = "You've hit your usage limit. Quota exceeded, resets at 5pm. RESOURCE_EXHAUSTED (429)";
     expect(classifyHarnessLimitSignal("antigravity", { text })).toBeNull();
     expect(classifyHarnessLimitSignal("antigravity", { text, code: "rate_limit_error" })).toBeNull();
   });
 
-  test("no source file calls a Google quota or usage endpoint", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no source file calls a Google quota or usage endpoint", () => {
     // The Cloud Code endpoints Antigravity's quota tooling uses. agetor talks
     // to Antigravity only through the `agy` binary.
     const forbidden = /fetchAvailableModels|retrieveUserQuota|loadCodeAssist|cloudcode-pa\.googleapis|daily-cloudcode/i;
@@ -110,13 +115,13 @@ describe("antigravity: what stays banned", () => {
     expect(hits.map(rel)).toEqual([]);
   });
 
-  test("the ACP driver has no quota, usage or tier method", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the ACP driver has no quota, usage or tier method", () => {
     const list = /ALLOWED_OUTGOING_METHODS[\s\S]*?\]\)/.exec(codeOf(DRIVER))?.[0] ?? "";
     expect(list).toContain("session/prompt");
     expect(list).not.toMatch(/tier|quota|usage/i);
   });
 
-  test("the driver reads `_meta` only for the tier name", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the driver reads `_meta` only for the tier name", () => {
     const code = codeOf(DRIVER);
     const reader = functionSource(code, "tierNameOf");
     const read = /_meta|\.tier\b|\["tier"\]/;
@@ -124,7 +129,7 @@ describe("antigravity: what stays banned", () => {
     expect(code.replace(reader, "")).not.toMatch(read);
   });
 
-  test("neither the driver nor the reader spells an internal flag or uses the system prompt extension", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("neither the driver nor the reader spells an internal flag or uses the system prompt extension", () => {
     for (const file of [DRIVER, READER]) {
       const code = codeOf(file);
       // Internal flags are only ever imported for the denylist, never spelled.

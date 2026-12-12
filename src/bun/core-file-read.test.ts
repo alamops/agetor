@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // `openFileBytes` / `readFileBytes` (D26(j)): every case runs in-process (switch
 // off) and through a recording `AGETOR_DISCLAIM_BIN` passthrough stub (switch
 // on), and must answer the same — except that the disclaimed path is the one
@@ -31,7 +36,7 @@ function restore(): void {
   __forTest.setBodyTimeoutMs(null);
 }
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   root = realpathSync(mkdtempSync(path.join(tmpdir(), "core-file-read-")));
   stubBin = path.join(root, "disclaim-stub.sh");
   stubLog = path.join(root, "disclaim-stub.log");
@@ -96,14 +101,14 @@ beforeAll(() => {
   chmodSync(scriptedBin, 0o755);
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   restore();
   chmodSync(path.join(root, "locked.png"), 0o600);
   chmodSync(path.join(root, "sealed"), 0o755);
   Bun.spawnSync(["/bin/rm", "-rf", root]);
 });
 
-afterEach(restore);
+if (!AGETOR_WINDOWS_SKIP) afterEach(restore);
 
 const modes = [
   { name: "in-process", on: false },
@@ -111,7 +116,7 @@ const modes = [
 ] as const;
 
 for (const mode of modes) {
-  describe(`openFileBytes (${mode.name})`, () => {
+  describe.skipIf(AGETOR_WINDOWS_SKIP)(`openFileBytes (${mode.name})`, () => {
     const setup = () => {
       if (mode.on) {
         process.env.AGETOR_DISCLAIM_BIN = stubBin;
@@ -124,7 +129,7 @@ for (const mode of modes) {
     const spawned = () => readFileSync(stubLog, "utf8").trim().length > 0;
     const p = (name: string) => path.join(root, name);
 
-    test("reads a regular file's exact bytes, with a size+mtime etag", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("reads a regular file's exact bytes, with a size+mtime etag", async () => {
       setup();
       const r = await readFileBytes(p("a.png"), { followSymlinks: true, maxBytes: 1024 });
       expect(r.kind).toBe("ok");
@@ -134,7 +139,7 @@ for (const mode of modes) {
       expect(spawned()).toBe(mode.on);
     });
 
-    test("streams a large file byte for byte", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("streams a large file byte for byte", async () => {
       setup();
       const r = await openFileBytes(p("big.png"), { followSymlinks: true });
       expect(r.kind).toBe("ok");
@@ -145,7 +150,7 @@ for (const mode of modes) {
       expect(Buffer.from(bytes).equals(readFileSync(p("big.png")))).toBe(true);
     });
 
-    test("answers not-modified for its own etag, without a body", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("answers not-modified for its own etag, without a body", async () => {
       setup();
       const first = await openFileBytes(p("a.png"), { followSymlinks: true });
       expect(first.kind).toBe("ok");
@@ -156,48 +161,48 @@ for (const mode of modes) {
       expect(other.kind).toBe("ok");
     });
 
-    test("an empty file is ok with an empty body", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("an empty file is ok with an empty body", async () => {
       setup();
       const r = await readFileBytes(p("empty.png"), { followSymlinks: true, maxBytes: 10 });
       expect(r.kind).toBe("ok");
       if (r.kind === "ok") expect(r.bytes.length).toBe(0);
     });
 
-    test("a name with a space and a newline round-trips", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a name with a space and a newline round-trips", async () => {
       setup();
       const r = await readFileBytes(p("my file\nname.png"), { followSymlinks: true, maxBytes: 100 });
       expect(r.kind).toBe("ok");
       if (r.kind === "ok") expect(new TextDecoder().decode(r.bytes)).toBe("spaced");
     });
 
-    test("missing, a directory, a FIFO and a dangling symlink are all missing (no hang)", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("missing, a directory, a FIFO and a dangling symlink are all missing (no hang)", async () => {
       setup();
       for (const name of ["gone.png", "dir.png", "fifo.png", "dangling.png", "gone/x.png"]) {
         expect((await openFileBytes(p(name), { followSymlinks: true })).kind).toBe("missing");
       }
     });
 
-    test("a symlink is followed only with followSymlinks", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a symlink is followed only with followSymlinks", async () => {
       setup();
       expect((await openFileBytes(p("link.png"), { followSymlinks: true })).kind).toBe("ok");
       expect((await openFileBytes(p("link.png"), { followSymlinks: false })).kind).toBe("missing");
       expect((await openFileBytes(p("fifo.png"), { followSymlinks: false })).kind).toBe("missing");
     });
 
-    test("a file over maxBytes is refused before it is read", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a file over maxBytes is refused before it is read", async () => {
       setup();
       const r = await openFileBytes(p("big.png"), { followSymlinks: false, maxBytes: 1000 });
       expect(r).toEqual({ kind: "too-large", size: 1_000_003 });
     });
 
-    test("an unreadable file is denied, not a 200 that dies mid-body", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("an unreadable file is denied, not a 200 that dies mid-body", async () => {
       setup();
       if (process.getuid?.() === 0) return; // root reads mode-000 files
       const r = await openFileBytes(p("locked.png"), { followSymlinks: true });
       expect(r.kind).toBe("denied");
     });
 
-    test("a file in a folder that can't be searched is denied, with or without followSymlinks", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a file in a folder that can't be searched is denied, with or without followSymlinks", async () => {
       setup();
       if (process.getuid?.() === 0) return;
       for (const followSymlinks of [true, false]) {
@@ -207,14 +212,14 @@ for (const mode of modes) {
       }
     });
 
-    test("the unreadable file reads as denied through readFileBytes too (never ok)", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("the unreadable file reads as denied through readFileBytes too (never ok)", async () => {
       setup();
       if (process.getuid?.() === 0) return;
       const r = await readFileBytes(p("locked.png"), { followSymlinks: false, maxBytes: 100 });
       expect(r.kind).toBe("denied");
     });
 
-    test("an invalid maxBytes is an error before anything is opened", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("an invalid maxBytes is an error before anything is opened", async () => {
       setup();
       for (const maxBytes of [-1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 2]) {
         const r = await openFileBytes(p("a.png"), { followSymlinks: true, maxBytes });
@@ -223,14 +228,14 @@ for (const mode of modes) {
       expect(spawned()).toBe(false);
     });
 
-    test("an empty path or one with a NUL byte is missing, without spawning", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("an empty path or one with a NUL byte is missing, without spawning", async () => {
       setup();
       expect((await openFileBytes("", { followSymlinks: true })).kind).toBe("missing");
       expect((await openFileBytes(`${p("a.png")}\0.png`, { followSymlinks: true })).kind).toBe("missing");
       expect(spawned()).toBe(false);
     });
 
-    test("maxBytes equal to the size reads the file; one byte less refuses it", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("maxBytes equal to the size reads the file; one byte less refuses it", async () => {
       setup();
       const r = await readFileBytes(p("a.png"), { followSymlinks: false, maxBytes: 4 });
       expect(r.kind).toBe("ok");
@@ -240,7 +245,7 @@ for (const mode of modes) {
       });
     });
 
-    test("a size-matching etag from another file's stamp is not a match", async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)("a size-matching etag from another file's stamp is not a match", async () => {
       setup();
       const first = await openFileBytes(p("a.png"), { followSymlinks: true });
       if (first.kind !== "ok") throw new Error(first.kind);
@@ -251,7 +256,7 @@ for (const mode of modes) {
   });
 }
 
-test("the disclaimed path goes through the helper with the path only as argv", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the disclaimed path goes through the helper with the path only as argv", async () => {
   process.env.AGETOR_DISCLAIM_BIN = stubBin;
   setDisclaimSwitch(true);
   writeFileSync(stubLog, "");
@@ -306,7 +311,7 @@ async function drain(body: ReadableStream<Uint8Array> | Blob | Uint8Array): Prom
   return { bytes: Uint8Array.from(parts), error: null };
 }
 
-describe("openFileBytes (disclaimed, scripted helper)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("openFileBytes (disclaimed, scripted helper)", () => {
   const p = (name: string) => path.join(root, name);
   const useScripted = () => {
     process.env.AGETOR_DISCLAIM_BIN = scriptedBin;
@@ -324,7 +329,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     }
   });
 
-  test("the scripted helper still runs the real script for any other file", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the scripted helper still runs the real script for any other file", async () => {
     useScripted();
     const r = await readFileBytes(p("a.png"), { followSymlinks: true, maxBytes: 100 });
     expect(r.kind).toBe("ok");
@@ -332,7 +337,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(lastPid()).toBeGreaterThan(0);
   });
 
-  test("a body that ends before its size errors instead of closing", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a body that ends before its size errors instead of closing", async () => {
     useScripted();
     const r = await openFileBytes(p("short.png"), { followSymlinks: true });
     expect(r.kind).toBe("ok");
@@ -343,7 +348,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(error?.message).toBe("file ended after 10 of 100 bytes");
   });
 
-  test("settleFileBytes turns a short streamed body into an error before any response", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("settleFileBytes turns a short streamed body into an error before any response", async () => {
     useScripted();
     const r = await openFileBytes(p("short.png"), { followSymlinks: true });
     expect(r.kind).toBe("ok");
@@ -351,7 +356,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(await settleFileBytes(r)).toEqual({ kind: "error", message: "file ended after 10 of 100 bytes" });
   });
 
-  test("settleFileBytes collects a whole streamed body into bytes", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("settleFileBytes collects a whole streamed body into bytes", async () => {
     useScripted();
     const r = await openFileBytes(p("a.png"), { followSymlinks: true });
     expect(r.kind).toBe("ok");
@@ -365,13 +370,13 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(settled.etag).toBe(r.etag);
   });
 
-  test("readFileBytes turns a short body into an error, never a short ok", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("readFileBytes turns a short body into an error, never a short ok", async () => {
     useScripted();
     const r = await readFileBytes(p("short.png"), { followSymlinks: true, maxBytes: 1000 });
     expect(r).toEqual({ kind: "error", message: "file ended after 10 of 100 bytes" });
   });
 
-  test("a body is cut at the header's size, closes without waiting for EOF, and the child is killed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a body is cut at the header's size, closes without waiting for EOF, and the child is killed", async () => {
     useScripted();
     const r = await openFileBytes(p("grew.png"), { followSymlinks: true });
     expect(r.kind).toBe("ok");
@@ -386,7 +391,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(await waitGone(pid)).toBe(true);
   });
 
-  test("cancelling the body kills the child", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cancelling the body kills the child", async () => {
     useScripted();
     const r = await openFileBytes(p("stall-body.png"), { followSymlinks: true });
     expect(r.kind).toBe("ok");
@@ -398,7 +403,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(await waitGone(pid)).toBe(true);
   });
 
-  test("aborting settleFileBytes (a dropped request) kills the child and answers error", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("aborting settleFileBytes (a dropped request) kills the child and answers error", async () => {
     useScripted();
     const r = await openFileBytes(p("stall-body.png"), { followSymlinks: true });
     expect(r.kind).toBe("ok");
@@ -413,7 +418,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(await waitGone(pid)).toBe(true);
   });
 
-  test("settleFileBytes with an already-aborted signal never waits on the child", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("settleFileBytes with an already-aborted signal never waits on the child", async () => {
     useScripted();
     const r = await openFileBytes(p("stall-body.png"), { followSymlinks: true });
     expect(r.kind).toBe("ok");
@@ -425,7 +430,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(await waitGone(pid)).toBe(true);
   });
 
-  test("a body that stalls is killed at the body budget and errors short", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a body that stalls is killed at the body budget and errors short", async () => {
     useScripted();
     __forTest.setBodyTimeoutMs(300);
     const r = await openFileBytes(p("stall-body.png"), { followSymlinks: true });
@@ -438,7 +443,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(await waitGone(pid)).toBe(true);
   });
 
-  test("no header within the open budget: a timeout error, and the child is killed", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("no header within the open budget: a timeout error, and the child is killed", async () => {
     useScripted();
     __forTest.setOpenTimeoutMs(300);
     const started = Date.now();
@@ -449,7 +454,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(await waitGone(lastPid())).toBe(true);
   });
 
-  test("a header but no first byte within the open budget: a timeout error, not a 200 that hangs", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a header but no first byte within the open budget: a timeout error, not a 200 that hangs", async () => {
     useScripted();
     __forTest.setOpenTimeoutMs(300);
     const r = await openFileBytes(p("header-only.png"), { followSymlinks: true });
@@ -458,7 +463,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(await waitGone(lastPid())).toBe(true);
   });
 
-  test("a fast child is answered without waiting for the open budget", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a fast child is answered without waiting for the open budget", async () => {
     useScripted();
     // A 10 s budget that must not be what ends these calls.
     const started = Date.now();
@@ -467,7 +472,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 
-  test("helper output that isn't a valid header is an error", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("helper output that isn't a valid header is an error", async () => {
     useScripted();
     for (const name of ["bad-token.png", "bad-size.png", "negative-size.png", "short-header.png", "long-header.png"]) {
       expect(await openFileBytes(p(name), { followSymlinks: true })).toEqual({
@@ -477,7 +482,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     }
   });
 
-  test("a helper that exits without a header reports its stderr, or a fixed message", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a helper that exits without a header reports its stderr, or a fixed message", async () => {
     useScripted();
     expect(await openFileBytes(p("no-answer.png"), { followSymlinks: true })).toEqual({
       kind: "error",
@@ -489,7 +494,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     });
   });
 
-  test("a stat failure is denied only for a permission message", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a stat failure is denied only for a permission message", async () => {
     useScripted();
     expect(await openFileBytes(p("stat-denied.png"), { followSymlinks: true })).toEqual({
       kind: "denied",
@@ -505,7 +510,7 @@ describe("openFileBytes (disclaimed, scripted helper)", () => {
     });
   });
 
-  test("cat refusing after stat answered is denied before any byte; an empty pipe is an error", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("cat refusing after stat answered is denied before any byte; an empty pipe is an error", async () => {
     useScripted();
     expect(await openFileBytes(p("cat-denied.png"), { followSymlinks: true })).toEqual({
       kind: "denied",

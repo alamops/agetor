@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,14 +19,14 @@ let server: { stop: () => void } | null = null;
 let token: string;
 const url = (p: string) => `http://127.0.0.1:4411${p}`;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   await import("./db.ts");
   const { startApiServer, API_TOKEN } = await import("./server.ts");
   server = startApiServer() as unknown as { stop: () => void };
   token = API_TOKEN;
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop?.();
 });
 
@@ -48,7 +53,7 @@ async function seedScrapedAskQuestions(args: {
   return { id: req.id };
 }
 
-test("POST /ask-questions — scraper-sourced drive answer resolves the card", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /ask-questions — scraper-sourced drive answer resolves the card", async () => {
   const { __testing } = await import("./interactions.ts");
   __testing.reset();
   const { id } = await seedScrapedAskQuestions({
@@ -68,7 +73,7 @@ test("POST /ask-questions — scraper-sourced drive answer resolves the card", a
   expect(listPendingForTask("t-askq-drive")).toHaveLength(0);
 });
 
-test("POST /ask-questions — scraper-sourced custom-text answer resolves the card (message path — no Type row)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /ask-questions — scraper-sourced custom-text answer resolves the card (message path — no Type row)", async () => {
   const { __testing } = await import("./interactions.ts");
   __testing.reset();
   const { id } = await seedScrapedAskQuestions({
@@ -92,7 +97,7 @@ test("POST /ask-questions — scraper-sourced custom-text answer resolves the ca
   expect(listPendingForTask("t-askq-msg")).toHaveLength(0);
 });
 
-test("POST /ask-questions — a second request for a card that is still being answered sends no keys and no message", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /ask-questions — a second request for a card that is still being answered sends no keys and no message", async () => {
   const { __testing, listPendingForTask } = await import("./interactions.ts");
   __testing.reset();
   const { __forTest } = await import("./claude-tmux.ts");
@@ -160,7 +165,7 @@ test("POST /ask-questions — a second request for a card that is still being an
   }
 });
 
-test("POST /ask-questions — unknown id returns ok:false (no hook-sourced cards exist)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("POST /ask-questions — unknown id returns ok:false (no hook-sourced cards exist)", async () => {
   // There is no PreToolUse hook any more, so the only ask cards are
   // scraper-sourced. An id that matches no pending scraper card has nothing
   // to drive — the route reports ok:false rather than blocking on a promise.

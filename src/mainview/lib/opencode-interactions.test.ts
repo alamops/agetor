@@ -1,21 +1,18 @@
 // The OpenCode permission and question cards: request bodies (reason sent,
-// omitted, trimmed; skip with and without a message), the single-select
-// option-XOR-text rule, and the client calls that carry them.
+// omitted, trimmed; skip with and without a message), an option and its note
+// riding together, and the client calls that carry them.
 import { afterEach, describe, expect, test } from "bun:test";
 import { api } from "./api.ts";
 import {
   emptyOpencodeDrafts,
   opencodeAnswerBody,
-  opencodeAnswerSummary,
-  opencodeCanSubmit,
   OPENCODE_REJECT_REASON_HELP,
   opencodePermissionBody,
   opencodePermissionOptionBlocked,
-  opencodeSetCustom,
   opencodeSkipBody,
-  opencodeTogglePick,
   type OpencodeQuestionShape,
 } from "./opencode-interactions.ts";
+import { askDraftAnswered, toggleAskPick } from "../../shared/ask-draft.ts";
 
 const single: OpencodeQuestionShape = {
   multiSelect: false,
@@ -89,65 +86,46 @@ describe("opencodeSkipBody", () => {
   });
 });
 
-describe("single-select: an option or typed text, never both", () => {
-  test("picking an option clears typed text", () => {
-    expect(opencodeTogglePick({ selected: [], custom: "my own" }, "a", false)).toEqual({ selected: ["a"], custom: "" });
+describe("single choice: an option and typed text travel together", () => {
+  test("a pick with a note carries both, for the server to join", () => {
+    const { answers } = opencodeAnswerBody([single], [{ selected: ["a"], custom: " use a darker shade " }]);
+    expect(answers).toEqual([{ selected: [], selectedOptionIds: ["a"], custom: "use a darker shade" }]);
   });
-  test("typing clears the picked option", () => {
-    expect(opencodeSetCustom({ selected: ["a"], custom: "" }, "my own", false)).toEqual({ selected: [], custom: "my own" });
-  });
-  test("clearing the text box keeps the pick", () => {
-    expect(opencodeSetCustom({ selected: ["a"], custom: "" }, "", false)).toEqual({ selected: ["a"], custom: "" });
-  });
-  test("re-picking another option replaces the first", () => {
-    expect(opencodeTogglePick({ selected: ["a"], custom: "" }, "b", false)).toEqual({ selected: ["b"], custom: "" });
-  });
-  test("the answer body never carries both, even from a hand-built draft", () => {
-    const { answers } = opencodeAnswerBody([single], [{ selected: ["a"], custom: "typed" }]);
+  test("text alone carries no option", () => {
+    const { answers } = opencodeAnswerBody([single], [{ selected: [], custom: "typed" }]);
     expect(answers).toEqual([{ selected: [], custom: "typed" }]);
+    expect(Object.hasOwn(answers[0]!, "selectedOptionIds")).toBe(false);
   });
   test("an option answer carries ids and no custom key", () => {
     const { answers } = opencodeAnswerBody([single], [{ selected: ["b"], custom: "" }]);
     expect(answers).toEqual([{ selected: [], selectedOptionIds: ["b"] }]);
     expect(Object.hasOwn(answers[0]!, "custom")).toBe(false);
   });
+  test("a note's line breaks survive the trim", () => {
+    const { answers } = opencodeAnswerBody([single], [{ selected: ["a"], custom: "\none\n\ntwo\n" }]);
+    expect(answers[0]!.custom).toBe("one\n\ntwo");
+  });
 });
 
-describe("multi-select keeps picks and typed text together", () => {
-  test("toggling adds and removes; typing does not clear picks", () => {
+describe("multiple choice sends picks and typed text together", () => {
+  test("toggling through the shared draft rule, then typing, keeps both", () => {
     let d = emptyOpencodeDrafts([multi])[0]!;
-    d = opencodeTogglePick(d, "a", true);
-    d = opencodeTogglePick(d, "b", true);
-    d = opencodeSetCustom(d, "and more", true);
+    d = toggleAskPick(d, "a", true);
+    d = toggleAskPick(d, "b", true);
+    d = { ...d, custom: "and more" };
     expect(d).toEqual({ selected: ["a", "b"], custom: "and more" });
-    d = opencodeTogglePick(d, "a", true);
-    expect(d.selected).toEqual(["b"]);
+    d = toggleAskPick(d, "a", true);
     expect(opencodeAnswerBody([multi], [d]).answers).toEqual([{ selected: [], selectedOptionIds: ["b"], custom: "and more" }]);
   });
 });
 
 describe("fields that do not take typed text", () => {
-  test("typed text is dropped from the body and does not make the field answerable", () => {
-    expect(opencodeCanSubmit([noCustom], [{ selected: [], custom: "typed" }])).toBe(false);
+  test("typed text is dropped from the body and is no answer", () => {
+    expect(askDraftAnswered({ selected: [], custom: "typed" }, noCustom.allowCustom === true)).toBe(false);
     expect(opencodeAnswerBody([noCustom], [{ selected: ["a"], custom: "typed" }]).answers).toEqual([
       { selected: [], selectedOptionIds: ["a"] },
     ]);
-  });
-});
-
-describe("submit gating and summary", () => {
-  test("every question needs a pick or typed text", () => {
-    const drafts = emptyOpencodeDrafts([single, multi]);
-    expect(opencodeCanSubmit([single, multi], drafts)).toBe(false);
-    drafts[0] = { selected: ["a"], custom: "" };
-    expect(opencodeCanSubmit([single, multi], drafts)).toBe(false);
-    drafts[1] = { selected: [], custom: "  words " };
-    expect(opencodeCanSubmit([single, multi], drafts)).toBe(true);
-  });
-  test("the review summary names labels and typed text", () => {
-    expect(opencodeAnswerSummary(multi, { selected: ["a", "b"], custom: "x" })).toBe("Alpha, Beta, x");
-    expect(opencodeAnswerSummary(single, { selected: ["a"], custom: "typed" })).toBe("typed");
-    expect(opencodeAnswerSummary(single, { selected: [], custom: "" })).toBe("(no answer)");
+    expect(opencodeAnswerBody([noCustom], [{ selected: [], custom: "typed" }]).answers).toEqual([{ selected: [] }]);
   });
 });
 
@@ -188,9 +166,9 @@ describe("the client calls put the bodies on the wire", () => {
     expect(calls[0]!.url).toContain("/ask-questions/q1/answer");
   });
 
-  test("a typed single-select answer reaches the answer route", async () => {
+  test("a pick with a note reaches the answer route as both", async () => {
     const calls = capture();
-    await api.answerAskQuestions("q2", opencodeAnswerBody([single], [{ selected: [], custom: " typed " }]));
-    expect(calls[0]!.body).toEqual({ answers: [{ selected: [], custom: "typed" }] });
+    await api.answerAskQuestions("q2", opencodeAnswerBody([single], [{ selected: ["a"], custom: " typed " }]));
+    expect(calls[0]!.body).toEqual({ answers: [{ selected: [], selectedOptionIds: ["a"], custom: "typed" }] });
   });
 });

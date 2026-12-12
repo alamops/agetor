@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +28,7 @@ const ENV_OVERRIDES: Record<string, string> = {
 };
 const savedEnv: Record<string, string | undefined> = {};
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const [k, v] of Object.entries(ENV_OVERRIDES)) {
     savedEnv[k] = process.env[k];
     process.env[k] = v;
@@ -38,7 +43,7 @@ beforeAll(async () => {
   await import("./orchestrator.ts");
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const k of Object.keys(ENV_OVERRIDES)) {
     const prev = savedEnv[k];
     if (prev === undefined) delete process.env[k];
@@ -73,7 +78,7 @@ afterAll(() => {
 
 const createdTaskIds: string[] = [];
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { db } = await import("./db.ts");
   for (const id of createdTaskIds.splice(0)) {
     db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
@@ -153,7 +158,7 @@ function mkWorkflowDir(): string {
  * 1. Basic hold + settle
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("hold: a running workflow container row keeps the task in running after its terminal run succeeds; settling it releases to review", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("hold: a running workflow container row keeps the task in running after its terminal run succeeds; settling it releases to review", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
   const { settleSubagentById } = await import("./claude-subagents.ts");
@@ -183,7 +188,7 @@ test("hold: a running workflow container row keeps the task in running after its
  * 2. Cascade: container settle takes its running agents with it, one hook fire
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("cascade: settling the container settles both running workflow_agent rows, and the settle hook fires exactly once, after everything is already settled", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cascade: settling the container settles both running workflow_agent rows, and the settle hook fires exactly once, after everything is already settled", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
   const { settleSubagentById, setSubagentSettleHook } = await import("./claude-subagents.ts");
@@ -238,7 +243,7 @@ test("cascade: settling the container settles both running workflow_agent rows, 
  * 3. Parked-discovery: a freshly-registered container pulls a review card back
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("parked-discovery: a container registered while the card is parked in review pulls it back to running", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parked-discovery: a container registered while the card is parked in review pulls it back to running", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
   const { setParkedDiscoveryHandler, settleSubagentById } = await import("./claude-subagents.ts");
@@ -281,7 +286,7 @@ test("parked-discovery: a container registered while the card is parked in revie
  * 4. orphanRunningSubagents releases the hold and orphans container + agents
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("orphan: orphanRunningSubagents flips the container and its agent rows to orphaned and releases the hold", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("orphan: orphanRunningSubagents flips the container and its agent rows to orphaned and releases the hold", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
   const { orphanRunningSubagents } = await import("./claude-subagents.ts");
@@ -315,7 +320,7 @@ test("orphan: orphanRunningSubagents flips the container and its agent rows to o
  * 5. Regression guard: codex is completely unaffected by the workflow gate
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("regression guard: a codex task with no subagent rows settles straight to review — the workflow gate is inert for codex", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("regression guard: a codex task with no subagent rows settles straight to review — the workflow gate is inert for codex", async () => {
   const { createTask, startTask } = await import("./orchestrator.ts");
   const { tasks, harnesses } = await import("./db.ts");
 
@@ -351,7 +356,7 @@ test("regression guard: a codex task with no subagent rows settles straight to r
  * 6. The live notification seam end-to-end
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("notification: the real setBackgroundTaskSettledHandler wiring settles a container and releases the hold, exactly like a live <task-notification> line would", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("notification: the real setBackgroundTaskSettledHandler wiring settles a container and releases the hold, exactly like a live <task-notification> line would", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
   const { setBackgroundTaskSettledHandler } = await import("./claude-tmux.ts");

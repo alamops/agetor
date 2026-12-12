@@ -47,6 +47,9 @@ function recorded(log: string): string[][] {
 }
 
 const darwin = process.platform === "darwin";
+/** Cross-platform "print this env value" child: the test suite runs on
+ *  Windows too, where `/bin/sh` does not exist. */
+const BUN = process.execPath;
 
 /** The error `fn` throws, as a comparable shape. */
 function errorShape(fn: () => unknown) {
@@ -100,7 +103,7 @@ describe("coreSpawn env", () => {
   test("child never sees AGETOR_API_TOKEN from the parent (disclaim off)", async () => {
     setDisclaimSwitch(false);
     process.env.AGETOR_API_TOKEN = "parent-secret";
-    const proc = coreSpawn(["/bin/sh", "-c", 'printf "%s" "${AGETOR_API_TOKEN-unset}"'], {
+    const proc = coreSpawn([BUN, "-e", 'process.stdout.write(process.env.AGETOR_API_TOKEN ?? "unset")'], {
       stdout: "pipe",
     });
     expect(await new Response(proc.stdout as ReadableStream).text()).toBe("unset");
@@ -109,8 +112,8 @@ describe("coreSpawn env", () => {
 
   test("an explicit opts.env is the base and is scrubbed too", async () => {
     setDisclaimSwitch(false);
-    const proc = coreSpawn(["/bin/sh", "-c", 'printf "%s|%s" "${FOO-unset}" "${AGETOR_API_TOKEN-unset}"'], {
-      env: { PATH: "/usr/bin:/bin", FOO: "bar", AGETOR_API_TOKEN: "leak" },
+    const proc = coreSpawn([BUN, "-e", 'process.stdout.write((process.env.FOO ?? "unset") + "|" + (process.env.AGETOR_API_TOKEN ?? "unset"))'], {
+      env: { PATH: process.env.PATH, FOO: "bar", AGETOR_API_TOKEN: "leak" },
       stdout: "pipe",
     });
     expect(await new Response(proc.stdout as ReadableStream).text()).toBe("bar|unset");
@@ -121,7 +124,7 @@ describe("coreSpawn env", () => {
     setDisclaimSwitch(false);
     process.env.CORE_SPAWN_LIVE_PROBE = "added-after-start";
     try {
-      const proc = coreSpawn(["/bin/sh", "-c", 'printf "%s" "$CORE_SPAWN_LIVE_PROBE"'], { stdout: "pipe" });
+      const proc = coreSpawn([BUN, "-e", 'process.stdout.write(process.env.CORE_SPAWN_LIVE_PROBE ?? "")'], { stdout: "pipe" });
       expect(await new Response(proc.stdout as ReadableStream).text()).toBe("added-after-start");
       await proc.exited;
     } finally {
@@ -279,7 +282,7 @@ describe("coreSpawn passthrough", () => {
   test("works with no override under NODE_ENV=test (helper is not auto-discovered)", async () => {
     delete process.env.AGETOR_DISCLAIM_BIN;
     setDisclaimSwitch(true);
-    const proc = coreSpawn(["/bin/echo", "plain"], { stdout: "pipe" });
+    const proc = coreSpawn([BUN, "-e", 'console.log("plain")'], { stdout: "pipe" });
     expect(await new Response(proc.stdout as ReadableStream).text()).toBe("plain\n");
     await proc.exited;
   });
@@ -289,7 +292,7 @@ describe("coreSpawnSync", () => {
   test("child never sees AGETOR_API_TOKEN", () => {
     setDisclaimSwitch(false);
     process.env.AGETOR_API_TOKEN = "parent-secret";
-    const r = coreSpawnSync("/bin/sh", ["-c", 'printf "%s" "${AGETOR_API_TOKEN-unset}"'], {
+    const r = coreSpawnSync(BUN, ["-e", 'process.stdout.write(process.env.AGETOR_API_TOKEN ?? "unset")'], {
       encoding: "utf8",
     });
     expect(r.stdout).toBe("unset");
@@ -298,8 +301,8 @@ describe("coreSpawnSync", () => {
 
   test("an explicit opts.env is scrubbed", () => {
     setDisclaimSwitch(false);
-    const r = coreSpawnSync("/bin/sh", ["-c", 'printf "%s|%s" "${FOO-unset}" "${AGETOR_API_TOKEN-unset}"'], {
-      env: { PATH: "/usr/bin:/bin", FOO: "bar", AGETOR_API_TOKEN: "leak" },
+    const r = coreSpawnSync(BUN, ["-e", 'process.stdout.write((process.env.FOO ?? "unset") + "|" + (process.env.AGETOR_API_TOKEN ?? "unset"))'], {
+      env: { PATH: process.env.PATH, FOO: "bar", AGETOR_API_TOKEN: "leak" },
       encoding: "utf8",
     });
     expect(r.stdout).toBe("bar|unset");

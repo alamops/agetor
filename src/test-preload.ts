@@ -80,6 +80,11 @@ if (process.env.AGETOR_TEST_KEEP_TMPDIR !== "1") {
   }
   const runRoot = createRunTmpdir(base, "agt-run-");
   process.env.TMPDIR = runRoot;
+  if (process.platform === "win32") {
+    // Node/Bun's `os.tmpdir()` reads TEMP (then TMP) on Windows, not TMPDIR.
+    process.env.TEMP = runRoot;
+    process.env.TMP = runRoot;
+  }
   if (process.env.AGETOR_TEST_RETAIN_TMPDIR !== "1") {
     // `bun test` fires neither `exit` nor `beforeExit` (Bun 1.3.10); an
     // `afterAll` registered in a preload runs once, after every file, even

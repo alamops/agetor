@@ -1,7 +1,8 @@
 import type { GlobalEvent } from "../shared/types.ts";
 import type { NotificationKind } from "../shared/os-notification.ts";
 import { escapeFreeText } from "../shared/terminal-text.ts";
-import { buildTaskNotifierPostArgs, resolveInstalledAppNotifier } from "../bun/notifier.ts";
+import { buildTaskNotifierPostArgs, notifierArgv, resolveInstalledAppNotifier, resolveNotifier } from "../bun/notifier.ts";
+import { IS_WINDOWS } from "../bun/platform.ts";
 
 const BELL = String.fromCharCode(7);
 
@@ -169,15 +170,12 @@ function postViaHelper(
     try {
       const bin = deps.resolveBin();
       if (!bin) return false;
-      const code = await deps.spawn([
-        bin,
-        ...buildTaskNotifierPostArgs({
-          title: input.title,
-          body: input.body,
-          taskId: input.taskId,
-          kind: input.kind,
-        }),
-      ]);
+      const code = await deps.spawn(notifierArgv(bin, buildTaskNotifierPostArgs({
+        title: input.title,
+        body: input.body,
+        taskId: input.taskId,
+        kind: input.kind,
+      })));
       return code === 0 || code === HELPER_EXIT_PERMISSION_DENIED;
     } catch {
       return false;
@@ -218,7 +216,14 @@ export async function osNotify(n: OsNotifyInput, deps: OsNotifyDeps = {}): Promi
       }
       const settled = await postViaHelper(
         { ...n, taskId },
-        { resolveBin: deps.resolveBin ?? resolveInstalledAppNotifier, spawn: deps.spawn ?? defaultSpawn },
+        {
+          // macOS keeps the installed app's signed helper (the identity a
+          // notification click needs); Windows has no .app helper, so its
+          // inline PowerShell notifier is the equivalent.
+          resolveBin: deps.resolveBin
+            ?? (() => (IS_WINDOWS ? resolveNotifier() : resolveInstalledAppNotifier())),
+          spawn: deps.spawn ?? defaultSpawn,
+        },
       );
       if (settled) return;
     }

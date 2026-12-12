@@ -70,7 +70,7 @@ test("fakeRichHandoffArtifacts lists the eight canonical entries, #2 absolute un
   const cwd = "/work/example";
   expect(fakeRichHandoffArtifacts(cwd)).toEqual([
     "agetor-handoff/notes.md",
-    "/work/example/agetor-handoff/report.txt",
+    path.join("/work/example", "agetor-handoff", "report.txt"),
     "https://example.invalid/pr/1",
     "agetor-handoff/notes.md (the plan)",
     "agetor-handoff/notes.md:12",

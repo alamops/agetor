@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, afterEach } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -90,7 +95,7 @@ function userTaskNotificationLine(content: string, uuid?: string): string {
   }) + "\n";
 }
 
-test("dispatchLine forwards a live monitor event (queue-operation/enqueue shape) to the installed background-task-settled handler with the raw payload", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine forwards a live monitor event (queue-operation/enqueue shape) to the installed background-task-settled handler with the raw payload", () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   const monitorId = `mon-${randomUUID()}`;
@@ -117,7 +122,7 @@ test("dispatchLine forwards a live monitor event (queue-operation/enqueue shape)
   }
 });
 
-test("dispatchLine forwards the notification line's own timestamp as epoch ms in the 4th handler argument, and null when the line carries none", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine forwards the notification line's own timestamp as epoch ms in the 4th handler argument, and null when the line carries none", () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   const monitorId = `mon-${randomUUID()}`;
@@ -143,7 +148,7 @@ test("dispatchLine forwards the notification line's own timestamp as epoch ms in
   }
 });
 
-test("dispatchLine forwards a live monitor event (user/origin.kind=task-notification shape) to the installed background-task-settled handler with the raw payload", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine forwards a live monitor event (user/origin.kind=task-notification shape) to the installed background-task-settled handler with the raw payload", () => {
   const { taskId, jsonlPath } = freshSession();
   const state = __forTest.installSession(taskId, jsonlPath);
   const monitorId = `mon-${randomUUID()}`;
@@ -184,7 +189,7 @@ const ENV_OVERRIDES: Record<string, string> = {
 };
 const savedEnv: Record<string, string | undefined> = {};
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const [k, v] of Object.entries(ENV_OVERRIDES)) {
     savedEnv[k] = process.env[k];
     process.env[k] = v;
@@ -197,7 +202,7 @@ beforeAll(async () => {
   await import("./orchestrator.ts");
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   for (const k of Object.keys(ENV_OVERRIDES)) {
     const prev = savedEnv[k];
     if (prev === undefined) delete process.env[k];
@@ -212,7 +217,7 @@ afterAll(() => {
 // inserted below need no separate cleanup.
 const createdTaskIds: string[] = [];
 
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   const { db } = await import("./db.ts");
   for (const id of createdTaskIds.splice(0)) {
     db.run(`DELETE FROM tasks WHERE id = ?`, [id]);
@@ -237,7 +242,7 @@ async function createClaudeTask(title: string): Promise<string> {
   return created.task.id;
 }
 
-test("live orchestrator wiring: a non-terminal monitor body leaves the row and task running; a terminal body settles it and releases the hold", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("live orchestrator wiring: a non-terminal monitor body leaves the row and task running; a terminal body settles it and releases the hold", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
 
@@ -306,7 +311,7 @@ test("live orchestrator wiring: a non-terminal monitor body leaves the row and t
   expect(tasks.get(taskId)?.column).toBe("review");
 });
 
-test("live orchestrator wiring: a bg_session row still settles unconditionally on any notification body (regression guard for the unchanged path)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("live orchestrator wiring: a bg_session row still settles unconditionally on any notification body (regression guard for the unchanged path)", async () => {
   const { startTask } = await import("./orchestrator.ts");
   const { tasks, subagents } = await import("./db.ts");
 
@@ -375,7 +380,7 @@ const MONITOR_WORKING_LINES = [
 ];
 
 for (const line of MONITOR_WORKING_LINES) {
-  test(`paneShowsClaudeWorking / WORKING_LINE_RE — true for a busy monitor pane line: ${JSON.stringify(line)}`, () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)(`paneShowsClaudeWorking / WORKING_LINE_RE — true for a busy monitor pane line: ${JSON.stringify(line)}`, () => {
     expect(WORKING_LINE_RE.test(line)).toBe(true);
     expect(paneShowsClaudeWorking(line)).toBe(true);
     // Also true when the line sits inside a fuller pane tail.
@@ -383,13 +388,13 @@ for (const line of MONITOR_WORKING_LINES) {
   });
 }
 
-test("paneShowsClaudeWorking / WORKING_LINE_RE — false for prose that merely mentions 'monitor' with no count", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("paneShowsClaudeWorking / WORKING_LINE_RE — false for prose that merely mentions 'monitor' with no count", () => {
   const line = "I'll monitor the build output for you.";
   expect(WORKING_LINE_RE.test(line)).toBe(false);
   expect(paneShowsClaudeWorking(line)).toBe(false);
 });
 
-test("paneShowsClaudeWorking / WORKING_LINE_RE — false for the agents-only status bar (no monitor count)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("paneShowsClaudeWorking / WORKING_LINE_RE — false for the agents-only status bar (no monitor count)", () => {
   // WORKING_LINE_RE deliberately excludes "N agents" (see its doc comment
   // and plan §8 Q1 — that counter is other local Claude sessions, not this
   // task's background work), so a status bar naming only agents — no

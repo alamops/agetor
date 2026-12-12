@@ -39,6 +39,13 @@ export default {
     // (vendor/** is in watchIgnore on purpose: the script's own output must not
     // trigger another rebuild). docs/architecture/core-responsiveness.md, "Worker build id".
     preBuild: "scripts/build-daemon-bundle.ts",
+    // Replace the generic NSMicrophoneUsageDescription Electrobun writes for the audio-input entitlement below with our own text, and
+    // set LSMinimumSystemVersion (14.0), in BOTH Info.plists. postBuild patches the inner app before Electrobun signs it; postWrap
+    // patches the wrapper before it is signed, because the wrapper's plist is written from a string built before any hook ran. The
+    // same script serves both (it tells them apart by ELECTROBUN_WRAPPER_BUNDLE_PATH); a missing plist fails the build. A hook takes
+    // a single script path with no arguments. docs/plans/agetor-whisper.md §2.2.
+    postBuild: "scripts/patch-dictation-plist.ts",
+    postWrap: "scripts/patch-dictation-plist.ts",
   },
   runtime: {
     // Don't quit the bun process when the user closes the window. Agetor
@@ -50,6 +57,11 @@ export default {
     exitOnLastWindowClosed: false,
   },
   build: {
+    // Windows stages under build-win/ so a macOS build and a Windows build of
+    // the same checkout never collide (and so a host security filter that has
+    // cached the old `build/` path cannot wedge a rebuild).
+    buildFolder: process.platform === "win32" ? "build-win" : "build",
+    artifactFolder: process.platform === "win32" ? "artifacts-win" : "artifacts",
     // Companion build flags (grill D1, D4): `AGETOR_RELEASE_BUILD=1` (set by the build* scripts) ships the Companion
     // dark and removes every test seam from the main bundle. docs/specs/remote-readiness-spec.md, src/shared/build-flags.ts.
     bun: { define: buildFlagDefines(process.env) },
@@ -87,6 +99,12 @@ export default {
       // src/bun/disclaim.ts:bundledDisclaimPath() points at it. See
       // docs/plans/stop-agetor-tcc-appdata-spam.md.
       "vendor/disclaim": "bin",
+      // The dictation helper (agetor-dictation, whisper.cpp) with its voice-activity model (silero-vad.bin) and LICENSES.txt, built by
+      // scripts/build-dictation.ts from native/dictation/. Lands at Contents/Resources/app/bin/, which Electrobun never signs: the build
+      // script signs the helper, scripts/verify-vendor-signing.ts and scripts/verify-release.ts check it. It records nothing itself: the
+      // app's webview captures the audio and sends it to the helper. The folder is created EMPTY by scripts/build-daemon-bundle.ts (the
+      // preBuild hook) when the helper was never built, so `bun run dev` doesn't abort on a missing copy source. docs/plans/agetor-whisper.md.
+      "vendor/dictation": "bin",
       // Always-on background host (docs/plans/always-on-host.md §3.9).
       // `copy` destinations are joined to Contents/Resources/app, so `../../`
       // climbs to Contents/. SMAppService.agent(plistName:) requires the
@@ -120,6 +138,11 @@ export default {
       icons: "src/assets/agetor.iconset",
       codesign: true,
       notarize: true,
+      // Merged over Electrobun's defaults (allow-jit etc.). MUST stay the boolean `true`: Electrobun signs a string value as a string,
+      // which macOS may refuse, and `true` is what makes it write NSMicrophoneUsageDescription, whose text the postBuild and postWrap
+      // hooks above replace. The entitlement alone grants nothing: macOS still asks the user. Every Mach-O in Contents/MacOS gets it
+      // too, agetor-login-item included. scripts/verify-release.ts checks it in both bundles.
+      entitlements: { "com.apple.security.device.audio-input": true },
     },
     linux: { bundleCEF: false, icon: "src/assets/agetor-icon.png" },
     win: { bundleCEF: false, icon: "src/assets/agetor-icon.ico" },

@@ -1,10 +1,15 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // TS2: the wire (invariants 4, 5 and 13), against a REAL core and the local relay: only ciphertext crosses the relay; a flipped, reordered, replayed
 // or oversize frame ends the session; a security message with an unknown field is refused; and the gateway adds no listener.
 import { afterEach, describe, expect, test } from "bun:test";
 import { connectDevice, coreOnRelay, startCore, until, type CoreHandle } from "./harness.ts";
 
 const cores: CoreHandle[] = [];
-afterEach(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(async () => {
   for (const c of cores.splice(0)) {
     for (const d of c.devices) d.phone.close();
     await c.stop();
@@ -17,9 +22,9 @@ const online = async (c: CoreHandle) => {
 };
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-describe("invariant 13: parse strictly, fail closed", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 13: parse strictly, fail closed", () => {
   for (const [what, tamper] of [["a flipped bit", { flipBit: true }], ["a replayed frame", { replay: true }], ["reordered frames", { reorder: true }]] as const) {
-    test(`inv13: ${what} ends the session at the core (and is audited)`, async () => {
+    test.skipIf(AGETOR_WINDOWS_SKIP)(`inv13: ${what} ends the session at the core (and is audited)`, async () => {
       const core = await startCore({ devices: [{ name: "Ana", level: "respond" }] });
       cores.push(core);
       await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");
@@ -36,7 +41,7 @@ describe("invariant 13: parse strictly, fail closed", () => {
     }, 90_000);
   }
 
-  test("inv13: an unknown field in a security message is refused, and the message never reaches its handler (the session stays up)", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv13: an unknown field in a security message is refused, and the message never reaches its handler (the session stays up)", async () => {
     const core = await startCore({ devices: [{ name: "Ana", level: "respond" }] });
     cores.push(core);
     await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");
@@ -51,8 +56,8 @@ describe("invariant 13: parse strictly, fail closed", () => {
   }, 90_000);
 });
 
-describe("invariant 4: end-to-end encryption", () => {
-  test("inv4: the relay sees only ciphertext: no plaintext marker, no message type name, no path, no device name in any frame", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 4: end-to-end encryption", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv4: the relay sees only ciphertext: no plaintext marker, no message type name, no path, no device name in any frame", async () => {
     const frames: Uint8Array[] = [];
     const core = await startCore({ devices: [{ name: "Ana's iPhone", level: "respond" }], tap: (_d, b) => void frames.push(b.slice()) });
     cores.push(core);
@@ -72,8 +77,8 @@ describe("invariant 4: end-to-end encryption", () => {
   }, 90_000);
 });
 
-describe("invariant 5: no listener beyond the API", () => {
-  test("inv5: the core listens on 127.0.0.1 only and the gateway adds no listener of its own", async () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("invariant 5: no listener beyond the API", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("inv5: the core listens on 127.0.0.1 only and the gateway adds no listener of its own", async () => {
     const core = await startCore({ devices: [{ name: "Ana", level: "respond" }] });
     cores.push(core);
     await until(() => coreOnRelay(core.relay), 15_000, "the core on the relay");

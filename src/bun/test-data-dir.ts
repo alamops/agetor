@@ -8,6 +8,11 @@ import path from "node:path";
  *  the database out from under every remaining test file (opaque SQLITE_IOERR_VNODE). Returns true
  *  when the dir was removed, false when it was kept because `agetor.sqlite` lives there. */
 export function rmTestDataDir(dir: string): boolean {
+  // A test whose fixture setup failed can leave the variable empty; `path.join("", …)`
+  // resolves against the cwd, and on Windows `rmSync("")` removes the cwd itself.
+  if (!dir) return false;
+  const abs = path.resolve(dir);
+  if (abs === path.resolve(process.cwd()) || abs === path.parse(abs).root) return false;
   if (existsSync(path.join(dir, "agetor.sqlite"))) return false;
   // db-path.ts freezes the data dir at first import, before db.ts opens the
   // sqlite. A file that only loaded db-path (via any module needing `dataDir`)

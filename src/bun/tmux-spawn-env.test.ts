@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll, beforeEach, afterEach } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,7 +48,7 @@ function makeTemp(prefix: string): string {
   return dir;
 }
 
-beforeEach(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
   privateSocket = `agetor-test-spawnenv-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   process.env.AGETOR_TMUX_SOCKET = privateSocket;
@@ -66,7 +71,7 @@ function destroyPrivateSocket(realBin: string | null) {
   if (privateSocket) rmSync(socketFile(privateSocket), { force: true });
 }
 
-afterEach(() => {
+if (!AGETOR_WINDOWS_SKIP) afterEach(() => {
   destroyPrivateSocket(realTmux);
   for (const k of ENV_KEYS) {
     if (saved[k] === undefined) delete process.env[k];
@@ -76,7 +81,7 @@ afterEach(() => {
   tempDirs = [];
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   if (savedDataDir === undefined) delete process.env.AGETOR_DATA_DIR;
   else process.env.AGETOR_DATA_DIR = savedDataDir;
   // Removes the dir unless the live sqlite is in it (see testDataDir above).
@@ -108,7 +113,7 @@ function mutatePath(): string {
   return marker;
 }
 
-test("spawnTmuxNewSession: a post-startup PATH mutation reaches the tmux client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("spawnTmuxNewSession: a post-startup PATH mutation reaches the tmux client", async () => {
   const log = installPathRecordingTmux();
   const marker = mutatePath();
   await spawnTmuxNewSession(process.env.AGETOR_TMUX_BIN!, ["new-session"]);
@@ -117,7 +122,7 @@ test("spawnTmuxNewSession: a post-startup PATH mutation reaches the tmux client"
   for (const p of seen) expect(p.split(":")).toContain(marker);
 });
 
-test("ensureDisclaimedServer: a post-startup PATH mutation reaches the tmux client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("ensureDisclaimedServer: a post-startup PATH mutation reaches the tmux client", async () => {
   const log = installPathRecordingTmux();
   const marker = mutatePath();
   await ensureDisclaimedServer();
@@ -126,7 +131,7 @@ test("ensureDisclaimedServer: a post-startup PATH mutation reaches the tmux clie
   for (const p of seen) expect(p.split(":")).toContain(marker);
 });
 
-test("claude-tmux runner: a post-startup PATH mutation reaches the tmux client", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("claude-tmux runner: a post-startup PATH mutation reaches the tmux client", async () => {
   const log = installPathRecordingTmux();
   const marker = mutatePath();
   await sessionExistsByName("agetor-spawn-env-probe");
@@ -135,7 +140,7 @@ test("claude-tmux runner: a post-startup PATH mutation reaches the tmux client",
   for (const p of seen) expect(p.split(":")).toContain(marker);
 });
 
-test.skipIf(!realTmux)(
+test.skipIf(AGETOR_WINDOWS_SKIP || !realTmux)(
   "real tmux: a `#!/usr/bin/env node` CLI resolves node that exists only in the runtime-mutated PATH",
   async () => {
     const work = makeTemp("agetor-shebang-");

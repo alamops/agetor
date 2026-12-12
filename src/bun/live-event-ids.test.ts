@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -30,7 +35,7 @@ const createdTaskIds: string[] = [];
 const frames: RunEvent[] = [];
 let unsubscribe: (() => void) | null = null;
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   for (const [k, v] of Object.entries(ENV_OVERRIDES)) {
     savedEnv[k] = process.env[k];
     process.env[k] = v;
@@ -40,7 +45,7 @@ beforeAll(async () => {
   unsubscribe = orch.subscribe((e) => frames.push(e));
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   unsubscribe?.();
   for (const id of createdTaskIds) {
     try {
@@ -126,7 +131,7 @@ async function settledRun(): Promise<{ taskId: string; runId: string }> {
   return { taskId, runId };
 }
 
-test("Cursor ask result broadcasts the persisted event id and timestamp", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("Cursor ask result broadcasts the persisted event id and timestamp", async () => {
   const { taskId, runId } = await settledRun();
   const { recordCursorAskToolResult } = await import("./interactions.ts");
   const args = { taskId, runId, toolCallId: `ask-${randomUUID()}`, content: "cancelled" };
@@ -149,7 +154,7 @@ function expectFrameEqualsRow(frame: RunEvent, row: StoredRow): void {
   expect(frame.subagentId ?? null).toBe(row.subagentId);
 }
 
-test("a dispatched chunk is sent with the stored id and ts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a dispatched chunk is sent with the stored id and ts", async () => {
   const { taskId, runId } = await settledRun();
   const before = framesOf(runId).length;
 
@@ -162,7 +167,7 @@ test("a dispatched chunk is sent with the stored id and ts", async () => {
   expectFrameEqualsRow(sent[0]!, row);
 });
 
-test("a repeated lineUuid is saved and sent once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a repeated lineUuid is saved and sent once", async () => {
   const { taskId, runId } = await settledRun();
   const before = framesOf(runId).length;
 
@@ -173,7 +178,7 @@ test("a repeated lineUuid is saved and sent once", async () => {
   expect(storedRows(runId).filter((r) => r.data === "same line").length).toBe(1);
 });
 
-test("appendRunStatusLine is sent with the stored id and ts", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("appendRunStatusLine is sent with the stored id and ts", async () => {
   const { taskId, runId } = await settledRun();
   const before = framesOf(runId).length;
 
@@ -185,7 +190,7 @@ test("appendRunStatusLine is sent with the stored id and ts", async () => {
   expectFrameEqualsRow(sent[0]!, row);
 });
 
-test("ids strictly increase in send order across an interleaved burst", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("ids strictly increase in send order across an interleaved burst", async () => {
   const a = await settledRun();
   const b = await settledRun();
   const before = frames.length;
@@ -202,7 +207,7 @@ test("ids strictly increase in send order across an interleaved burst", async ()
   for (let i = 1; i < ids.length; i++) expect(ids[i]!).toBeGreaterThan(ids[i - 1]!);
 });
 
-test("a fake claude run sends every saved row with its id, and saves started — then exit:0 in send order", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a fake claude run sends every saved row with its id, and saves started — then exit:0 in send order", async () => {
   const taskId = await createClaudeTask("plain prompt");
   const runId = await startAndSettle(taskId);
 
@@ -219,7 +224,7 @@ test("a fake claude run sends every saved row with its id, and saves started —
   expect(exitIdx).toBeGreaterThan(startedIdx);
 });
 
-test("a cancelled run saves cancelled (exit:N)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a cancelled run saves cancelled (exit:N)", async () => {
   const prev = process.env.AGETOR_FAKE_CLAUDE_TURN_MS;
   process.env.AGETOR_FAKE_CLAUDE_TURN_MS = "1500";
   try {
@@ -242,7 +247,7 @@ test("a cancelled run saves cancelled (exit:N)", async () => {
   }
 });
 
-test("a settle whose exit line can't be saved (run row gone) still records the outcome, moves the card and emits run-status", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a settle whose exit line can't be saved (run row gone) still records the outcome, moves the card and emits run-status", async () => {
   // `saveStatusLineQuietly`: losing a breadcrumb must not derail
   // `attachDoneHandler`. Were the failed save to throw, the `.catch` branch
   // would re-settle the run as `failed` and send the card to `ready`.
@@ -275,7 +280,7 @@ test("a settle whose exit line can't be saved (run row gone) still records the o
   }
 });
 
-test("a rejected done persists the stderr row", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a rejected done persists the stderr row", async () => {
   const taskId = await createClaudeTask("__agetor_fake_claude_done_reject__");
   const runId = await startAndSettle(taskId);
 
@@ -286,7 +291,7 @@ test("a rejected done persists the stderr row", async () => {
   expectFrameEqualsRow(frame, row!);
 });
 
-test("a monitor event stores and sends the line's own time", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a monitor event stores and sends the line's own time", async () => {
   const { attachSubagentWatcher, setSubagentEmitter } = await import("./claude-subagents.ts");
   const { runId, taskId } = await settledRun();
 

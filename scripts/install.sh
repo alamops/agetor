@@ -46,6 +46,21 @@ if [ "$expected" != "$actual" ]; then
 fi
 dim "checksum ok"
 
+# The CLI's SQLite worker is a separate file (`new Worker` needs a real path).
+# It must sit next to the binary, so verify and install it too.
+dim "downloading core-worker.js…"
+if ! curl -fsL "${BASE}/core-worker.js.sha256" -o "$TMP/core-worker.js.sha256"; then
+  red "could not fetch core-worker.js.sha256 — refusing to install unverified"
+  exit 1
+fi
+curl -fL --proto '=https' --tlsv1.2 "${BASE}/core-worker.js" -o "$TMP/core-worker.js"
+worker_expected="$(awk '{print $1}' "$TMP/core-worker.js.sha256")"
+worker_actual="$(shasum -a 256 "$TMP/core-worker.js" | awk '{print $1}')"
+if [ "$worker_expected" != "$worker_actual" ]; then
+  red "core-worker.js checksum mismatch — refusing to install"
+  exit 1
+fi
+
 chmod +x "$TMP/agetor"
 # curl usually doesn't set the quarantine xattr, but strip it defensively so a
 # browser-downloaded copy never trips Gatekeeper.
@@ -56,14 +71,17 @@ DEST_DIR="/usr/local/bin"
 if [ -w "$DEST_DIR" ] || { [ ! -e "$DEST_DIR" ] && [ -w "$(dirname "$DEST_DIR")" ]; }; then
   mkdir -p "$DEST_DIR"
   mv "$TMP/agetor" "$DEST_DIR/agetor"
+  mv "$TMP/core-worker.js" "$DEST_DIR/agetor-core-worker.js"
 elif command -v sudo >/dev/null 2>&1 && [ -t 0 ]; then
   dim "installing to $DEST_DIR (needs sudo)…"
   sudo mkdir -p "$DEST_DIR"
   sudo mv "$TMP/agetor" "$DEST_DIR/agetor"
+  sudo mv "$TMP/core-worker.js" "$DEST_DIR/agetor-core-worker.js"
 else
   DEST_DIR="$HOME/.local/bin"
   mkdir -p "$DEST_DIR"
   mv "$TMP/agetor" "$DEST_DIR/agetor"
+  mv "$TMP/core-worker.js" "$DEST_DIR/agetor-core-worker.js"
 fi
 DEST="$DEST_DIR/agetor"
 grn "installed → $DEST"

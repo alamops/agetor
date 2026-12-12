@@ -27,6 +27,88 @@ import { copyFile, mkdir, readdir, chmod, writeFile, readFile, rm, rename } from
 import path from "node:path";
 
 const REPO_ROOT = path.resolve(import.meta.dir, "..");
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Windows: vendor psmux, the native tmux-compatible multiplexer. It ships
+// `tmux.exe` as an alias, so every driver's `tmux ...` invocation works
+// unchanged. Pinned version + SHA-256; the release zip is cached locally so a
+// rebuild is offline-friendly.
+// ─────────────────────────────────────────────────────────────────────────────
+const PSMUX_VERSION = process.env.AGETOR_PSMUX_VERSION ?? "3.4.0";
+const PSMUX_URL =
+  `https://github.com/psmux/psmux/releases/download/v${PSMUX_VERSION}/psmux-v${PSMUX_VERSION}-windows-x64.zip`;
+const PSMUX_SHA256 = "a66b6be7c13c6fa0dc3660a267b9e34eaa91a4eb7f07fbd55a0468018bd0f721";
+const PSMUX_VENDOR_DIR = path.join(REPO_ROOT, "vendor", "tmux", "win32-x64");
+
+async function fetchPsmux(): Promise<void> {
+  const target = path.join(PSMUX_VENDOR_DIR, "tmux.exe");
+  const marker = path.join(PSMUX_VENDOR_DIR, "PROVENANCE.txt");
+  if (existsSync(target) && existsSync(marker)) {
+    const provenance = await readFile(marker, "utf8");
+    if (provenance.includes(`psmux ${PSMUX_VERSION}`)) {
+      console.log(`[fetch-tmux] psmux ${PSMUX_VERSION} already vendored`);
+      return;
+    }
+  }
+
+  const cacheDir = path.join(REPO_ROOT, "vendor", "cache");
+  const zipPath = path.join(cacheDir, `psmux-v${PSMUX_VERSION}-windows-x64.zip`);
+  await mkdir(cacheDir, { recursive: true });
+
+  const hashOf = async (p: string): Promise<string> => {
+    const digest = new Bun.CryptoHasher("sha256");
+    digest.update(await Bun.file(p).arrayBuffer());
+    return digest.digest("hex");
+  };
+
+  let valid = false;
+  if (existsSync(zipPath)) {
+    valid = (await hashOf(zipPath)) === PSMUX_SHA256;
+    if (!valid) console.warn("[fetch-tmux] cached psmux zip failed its checksum; re-downloading");
+  }
+  if (!valid) {
+    console.log(`[fetch-tmux] downloading psmux ${PSMUX_VERSION}…`);
+    const res = await fetch(PSMUX_URL, { redirect: "follow" });
+    if (!res.ok) throw new Error(`[fetch-tmux] download failed: HTTP ${res.status} ${PSMUX_URL}`);
+    await writeFile(zipPath, new Uint8Array(await res.arrayBuffer()));
+    const got = await hashOf(zipPath);
+    if (got !== PSMUX_SHA256) {
+      await rm(zipPath, { force: true });
+      throw new Error(`[fetch-tmux] psmux zip SHA-256 mismatch: got ${got}, expected ${PSMUX_SHA256}`);
+    }
+  }
+
+  const unpack = await mkdir(path.join(cacheDir, `psmux-${PSMUX_VERSION}`), { recursive: true })
+    .then(() => path.join(cacheDir, `psmux-${PSMUX_VERSION}`));
+  const tar = Bun.spawnSync(["tar", "-xf", zipPath, "-C", unpack], { stdout: "pipe", stderr: "pipe" });
+  if (tar.exitCode !== 0) {
+    throw new Error(`[fetch-tmux] could not extract psmux: ${tar.stderr.toString()}`);
+  }
+  await mkdir(PSMUX_VENDOR_DIR, { recursive: true });
+  await copyFile(path.join(unpack, "tmux.exe"), target);
+  for (const name of ["LICENSE", "README.md"]) {
+    const src = path.join(unpack, name);
+    if (existsSync(src)) await copyFile(src, path.join(PSMUX_VENDOR_DIR, name));
+  }
+  await writeFile(
+    marker,
+    [
+      "psmux " + PSMUX_VERSION,
+      `source: ${PSMUX_URL}`,
+      `sha256: ${PSMUX_SHA256}`,
+      "license: MIT (see LICENSE beside this file)",
+      "psmux is a native Windows tmux-compatible terminal multiplexer;",
+      "agetor vendors its tmux.exe alias so the POSIX tmux drivers run unchanged.",
+      "",
+    ].join("\n"),
+  );
+  console.log(`[fetch-tmux] vendored psmux ${PSMUX_VERSION} → ${path.relative(REPO_ROOT, target)}`);
+}
+
+if (process.platform === "win32") {
+  await fetchPsmux();
+  process.exit(0);
+}
 // arm64-only by deliberate choice (see project-arm64-only memory). The
 // runtime resolver in src/bun/tmux-resolution.ts hardcodes the same arch
 // path, so this assert keeps both ends in lockstep — if we ever revisit

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, linkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +13,7 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 const scratch = mkdtempSync(path.join(tmpdir(), "tar-read-"));
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   rmSync(scratch, { recursive: true, force: true });
 });
 
@@ -93,8 +98,8 @@ function paxEntry(type: "x" | "g", rec: Record<string, string>): Uint8Array {
 
 const END = new Uint8Array(1024);
 
-describe("parseTar (hand-built ustar)", () => {
-  test("reads regular files, skips directories and symlinks", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseTar (hand-built ustar)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("reads regular files, skips directories and symlinks", () => {
     const tar = concat(
       header({ name: "dir/", type: "5" }),
       fileEntry("dir/a.txt", "alpha"),
@@ -108,27 +113,27 @@ describe("parseTar (hand-built ustar)", () => {
     expect(dec.decode(got[1]!.data)).toBe("bravo\n");
   });
 
-  test("accepts the legacy NUL typeflag and strips ./ and trailing slashes", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("accepts the legacy NUL typeflag and strips ./ and trailing slashes", () => {
     const tar = concat(fileEntry("./x/y.md", "hi", { name: "./x/y.md", type: "\0" }), END);
     expect(parseTar(tar).map((e) => e.path)).toEqual(["x/y.md"]);
   });
 
-  test("joins the ustar prefix and name", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("joins the ustar prefix and name", () => {
     const tar = concat(fileEntry("leaf.md", "p", { name: "leaf.md", prefix: "a/very/long/prefix/dir" }), END);
     expect(parseTar(tar)[0]!.path).toBe("a/very/long/prefix/dir/leaf.md");
   });
 
-  test("ignores the prefix field of a non-ustar header", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("ignores the prefix field of a non-ustar header", () => {
     const tar = concat(fileEntry("leaf.md", "p", { name: "leaf.md", prefix: "ignored", magic: "\0\0\0\0\0\0" }), END);
     expect(parseTar(tar)[0]!.path).toBe("leaf.md");
   });
 
-  test("decodes UTF-8 names", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("decodes UTF-8 names", () => {
     const tar = concat(fileEntry("skills/café-日本.md", "x"), END);
     expect(parseTar(tar)[0]!.path).toBe("skills/café-日本.md");
   });
 
-  test("empty files and an empty archive", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("empty files and an empty archive", () => {
     expect(parseTar(new Uint8Array(0))).toEqual([]);
     expect(parseTar(END)).toEqual([]);
     const got = parseTar(concat(fileEntry("e.txt", ""), END));
@@ -136,13 +141,13 @@ describe("parseTar (hand-built ustar)", () => {
     expect(got[0]!.data.length).toBe(0);
   });
 
-  test("a missing end-of-archive marker is fine", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a missing end-of-archive marker is fine", () => {
     expect(parseTar(fileEntry("a", "1")).map((e) => e.path)).toEqual(["a"]);
   });
 });
 
-describe("parseTar (pax headers)", () => {
-  test("per-file x header overrides path and applies to one entry only", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseTar (pax headers)", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("per-file x header overrides path and applies to one entry only", () => {
     const longPath = `${"d".repeat(120)}/${"n".repeat(60)}.md`;
     const tar = concat(
       paxEntry("x", { path: longPath }),
@@ -154,7 +159,7 @@ describe("parseTar (pax headers)", () => {
     expect(got.map((e) => e.path)).toEqual([longPath, "second"]);
   });
 
-  test("global g header supplies a default that an x header overrides", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("global g header supplies a default that an x header overrides", () => {
     const tar = concat(
       paxEntry("g", { comment: "ignored", path: "global/name.md" }),
       fileEntry("a", "1"),
@@ -165,7 +170,7 @@ describe("parseTar (pax headers)", () => {
     expect(parseTar(tar).map((e) => e.path)).toEqual(["global/name.md", "local/name.md"]);
   });
 
-  test("pax size overrides the header size", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("pax size overrides the header size", () => {
     const body = "x".repeat(700);
     const data = enc.encode(body);
     // Header says 0 bytes, pax says 700: the data blocks follow regardless.
@@ -181,18 +186,18 @@ describe("parseTar (pax headers)", () => {
     expect(got[0]!.data.length).toBe(700);
   });
 
-  test("record length prefix counts bytes, not characters", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("record length prefix counts bytes, not characters", () => {
     const recs = parsePaxRecords(paxRecords({ path: "日本語/ファイル.md", linkpath: "ü" }));
     expect(recs.get("path")).toBe("日本語/ファイル.md");
     expect(recs.get("linkpath")).toBe("ü");
   });
 
-  test("a malformed pax record stops that record list, not the parse", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a malformed pax record stops that record list, not the parse", () => {
     expect(parsePaxRecords(enc.encode("garbage")).size).toBe(0);
     expect(parsePaxRecords(enc.encode("99 path=short\n")).size).toBe(0);
   });
 
-  test("hard links resolve to an earlier file's bytes; unresolved ones are dropped", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("hard links resolve to an earlier file's bytes; unresolved ones are dropped", () => {
     const tar = concat(
       fileEntry("a/orig.md", "shared"),
       header({ name: "b/link.md", type: "1", linkname: "a/orig.md" }),
@@ -204,7 +209,7 @@ describe("parseTar (pax headers)", () => {
     expect(dec.decode(got[1]!.data)).toBe("shared");
   });
 
-  test("a pax linkpath is honored for hard links", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a pax linkpath is honored for hard links", () => {
     const tar = concat(
       fileEntry("a.md", "A"),
       paxEntry("x", { linkpath: "a.md" }),
@@ -215,10 +220,10 @@ describe("parseTar (pax headers)", () => {
   });
 });
 
-describe("parseTar (truncation and damage)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseTar (truncation and damage)", () => {
   const full = concat(fileEntry("one.md", "1".repeat(900)), fileEntry("two.md", "2".repeat(900)), END);
 
-  test("a truncated final entry is dropped, earlier ones kept", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a truncated final entry is dropped, earlier ones kept", () => {
     // one.md: header 0..512, data 512..1412 (padded to 1536). two.md: header
     // 1536..2048, data 2048..2948. Every cut inside two.md leaves only one.md.
     for (const cut of [1536 + 100, 1536 + 512, 2048 + 10, 2947]) {
@@ -229,25 +234,25 @@ describe("parseTar (truncation and damage)", () => {
     expect(parseTar(full.subarray(0, 2948)).map((e) => e.path)).toEqual(["one.md", "two.md"]);
   });
 
-  test("every prefix of an archive parses without throwing", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every prefix of an archive parses without throwing", () => {
     for (let n = 0; n <= full.length; n += 97) {
       expect(() => parseTar(full.subarray(0, n))).not.toThrow();
     }
   });
 
-  test("a header with a bad checksum ends the parse", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a header with a bad checksum ends the parse", () => {
     const bad = fileEntry("one.md", "x");
     bad[0] = bad[0]! ^ 0xff;
     expect(parseTar(concat(bad, fileEntry("two.md", "y"), END))).toEqual([]);
   });
 
-  test("random garbage yields nothing", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("random garbage yields nothing", () => {
     const junk = new Uint8Array(2048);
     for (let i = 0; i < junk.length; i++) junk[i] = (i * 31 + 7) & 0xff;
     expect(parseTar(junk)).toEqual([]);
   });
 
-  test("returned data does not alias the input buffer", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("returned data does not alias the input buffer", () => {
     const tar = concat(fileEntry("a", "keep"), END);
     const got = parseTar(tar);
     tar.fill(0);
@@ -255,7 +260,7 @@ describe("parseTar (truncation and damage)", () => {
   });
 });
 
-describe("parseTar (archives written by /usr/bin/tar --format=pax)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("parseTar (archives written by /usr/bin/tar --format=pax)", () => {
   function makeArchive(root: string, args: string[]): Uint8Array {
     const res = Bun.spawnSync(["/usr/bin/tar", "-c", "-f", "-", "--format=pax", ...args], {
       env: { ...process.env, COPYFILE_DISABLE: "1", LC_ALL: "C" },
@@ -264,7 +269,7 @@ describe("parseTar (archives written by /usr/bin/tar --format=pax)", () => {
     return new Uint8Array(res.stdout);
   }
 
-  test("round-trips files incl. long and non-ASCII paths, skips dirs, resolves hard links", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("round-trips files incl. long and non-ASCII paths, skips dirs, resolves hard links", () => {
     const root = path.join(scratch, "real");
     const longDir = path.join("deep", "x".repeat(90), "y".repeat(90));
     mkdirSync(path.join(root, longDir), { recursive: true });
@@ -286,7 +291,7 @@ describe("parseTar (archives written by /usr/bin/tar --format=pax)", () => {
     expect([...got.keys()].some((k) => k.includes("._"))).toBe(false);
   });
 
-  test("-L follows symlinks into regular files", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("-L follows symlinks into regular files", () => {
     const root = path.join(scratch, "follow");
     mkdirSync(path.join(root, "real"), { recursive: true });
     writeFileSync(path.join(root, "real", "f.md"), "via link");
@@ -296,7 +301,7 @@ describe("parseTar (archives written by /usr/bin/tar --format=pax)", () => {
     expect(got.get("linkdir/f.md")).toBe("via link");
   });
 
-  test("a real archive cut at every 1 KiB still parses prefix-wise", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a real archive cut at every 1 KiB still parses prefix-wise", () => {
     const root = path.join(scratch, "cut");
     mkdirSync(root, { recursive: true });
     for (let i = 0; i < 6; i++) writeFileSync(path.join(root, `f${i}.txt`), `${i}`.repeat(1500));

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import path from "node:path";
 import {
   deriveBackgroundStatus,
   expectedDataDirForChannel,
@@ -56,10 +57,10 @@ function input(over: Partial<BackgroundDeriveInput> = {}): BackgroundDeriveInput
 
 describe("expectedDataDirForChannel", () => {
   test("stable keeps ~/.agetor; canary and dev use ~/.agetor-dev", () => {
-    expect(expectedDataDirForChannel("stable", HOME)).toBe(`${HOME}/.agetor`);
-    expect(expectedDataDirForChannel("canary", HOME)).toBe(`${HOME}/.agetor-dev`);
-    expect(expectedDataDirForChannel("dev", HOME)).toBe(`${HOME}/.agetor-dev`);
-    expect(expectedDataDirForChannel("anything-else", HOME)).toBe(`${HOME}/.agetor-dev`);
+    expect(expectedDataDirForChannel("stable", HOME)).toBe(path.join(HOME, ".agetor"));
+    expect(expectedDataDirForChannel("canary", HOME)).toBe(path.join(HOME, ".agetor-dev"));
+    expect(expectedDataDirForChannel("dev", HOME)).toBe(path.join(HOME, ".agetor-dev"));
+    expect(expectedDataDirForChannel("anything-else", HOME)).toBe(path.join(HOME, ".agetor-dev"));
   });
 });
 
@@ -76,7 +77,9 @@ describe("deriveBackgroundStatus — unavailable reasons (step 1)", () => {
 
   test("not-macos", () => {
     expect(reason({ platform: "linux" }).unavailableReason).toBe("not-macos");
-    expect(reason({ platform: "win32" }).unavailableReason).toBe("not-macos");
+    // Windows is supported now; an unrelated POSIX platform still reports the
+    // shared "this platform isn't supported" reason.
+    expect(reason({ platform: "aix" }).unavailableReason).toBe("not-macos");
   });
 
   test("helper-missing: no info and no error", () => {

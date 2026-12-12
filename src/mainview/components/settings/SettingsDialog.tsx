@@ -24,6 +24,7 @@ import { RemoteAccessSection } from "@/components/settings/RemoteAccessSection";
 import { GitHubTokensSection } from "@/components/settings/GitHubTokensSection";
 import { PipelinesSection } from "@/components/settings/PipelinesSection";
 import { SavedPromptsSection } from "@/components/settings/SavedPromptsSection";
+import { DictationSection } from "@/components/settings/DictationSection";
 import { useFontSize } from "@/components/font-size-provider";
 import { useTheme } from "@/components/theme-provider";
 import { isMacPlatform } from "@/lib/platform";
@@ -897,6 +898,8 @@ export function SettingsDialog({ open, onClose, stickyUserMessages, onStickyUser
                 case "prompts":
                   // Rendered by the always-mounted div below instead.
                   return null;
+                case "dictation":
+                  return <DictationSection />;
                 default: {
                   const _exhaustive: never = view.section;
                   void _exhaustive;
@@ -1450,8 +1453,9 @@ function GeneralSection({
           </div>
           <p className="text-[11px] text-muted-foreground">
             Agents and the programs Agetor runs in the background, such as git and harness checks, ask for macOS
-            permissions under their own name instead of Agetor's, so a grant sticks after you allow it once. Only this
-            switch can turn it off, and Agetor asks again at the next launch.
+            permissions under their own name instead of Agetor's, so a grant sticks after you allow it once. Turned off,
+            they run with Agetor's macOS permissions, including the microphone if you allowed it. Only this switch can
+            turn it off, and Agetor asks again at the next launch.
           </p>
         </section>
       </SettingsGroup>

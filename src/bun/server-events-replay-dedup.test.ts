@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 // `GET /tasks/:id/events` replays with an async database read, so live frames
 // keep arriving while the read is in flight. A row committed before that read
 // is in the replay AND has its own live send, which can land in the route's
@@ -29,7 +34,7 @@ let server: { stop: (force?: boolean) => void };
 let token: string;
 const BASE = "http://127.0.0.1:4644";
 
-beforeAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(async () => {
   dbm = await import("./db.ts");
   orchestrator = await import("./orchestrator.ts");
   const { startApiServer } = await import("./server.ts");
@@ -38,7 +43,7 @@ beforeAll(async () => {
   server = startApiServer() as unknown as { stop: (force?: boolean) => void };
 });
 
-afterAll(() => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(() => {
   server?.stop(true);
   rmTestDataDir(DATA_DIR);
 });
@@ -60,7 +65,7 @@ function commit(taskId: string, runId: string, data: string): RunEvent {
   return { id: row.id, runId, taskId, stream: "assistant", data, ts: row.ts, subagentId: null };
 }
 
-test("a row committed during the replay read is sent once, whether its live send is buffered or lands after the drain", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a row committed during the replay read is sent once, whether its live send is buffered or lands after the drain", async () => {
   const taskId = randomUUID();
   const runId = randomUUID();
   dbm.tasks.insert(makeTaskRow(taskId));
@@ -181,7 +186,7 @@ function rewrite(taskId: string, runId: string, id: number, data: string): RunEv
 const sentinel = (taskId: string, runId: string) =>
   setTimeout(() => orchestrator.emitRunEvent({ runId, taskId, stream: "interaction", data: "{}", ts: Date.now() }), 50);
 
-test("an in-place rewrite of a replayed row reaches the client, on a fresh connect and on a resume", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("an in-place rewrite of a replayed row reaches the client, on a fresh connect and on a resume", async () => {
   for (const mode of ["fresh", "resume"] as const) {
     const { taskId, runId } = newRun();
     const row = commit(taskId, runId, "generic name");
@@ -215,7 +220,7 @@ test("an in-place rewrite of a replayed row reaches the client, on a fresh conne
   }
 });
 
-test("a live duplicate of a replayed row (same id, same data) is still dropped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("a live duplicate of a replayed row (same id, same data) is still dropped", async () => {
   const { taskId, runId } = newRun();
   const row = commit(taskId, runId, "once");
   const real = dbm.runs.eventsForTask.bind(dbm.runs);

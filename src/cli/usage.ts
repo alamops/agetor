@@ -101,7 +101,12 @@ export const USAGE: Record<string, string> = {
     --skip           skip an OpenCode question (the agent continues without an
                      answer; add --reason to tell it why).
   An Antigravity question takes --skip too, with no reason.
-  A question that takes typed text has a '✎ Other' row.`,
+  A question that takes typed text has a '✎ Other' row. After you pick one
+  option on such a question you are asked for an optional "Note (optional)":
+  empty Enter sends the option alone, a note is sent with the option in one
+  answer. In the dashboard (g), n on an option opens the same note box (Esc
+  goes back); on a multiple choice it covers the ticked rows plus the
+  highlighted one.`,
 
   resume: `usage: agetor resume <task-id> [--cancel]
 

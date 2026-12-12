@@ -8,6 +8,7 @@ export const SETTINGS_SECTIONS = [
   { id: "pipelines", label: "Pipelines" },
   { id: "git", label: "Git Integration" },
   { id: "prompts", label: "Saved Prompts" },
+  { id: "dictation", label: "Dictation" },
 ] as const;
 
 /**
@@ -27,7 +28,7 @@ export function resolveSectionId(section: SettingsSectionId): SidebarSectionId {
  * Discriminated-union view state for the Settings dialog's content pane,
  * mirroring `GitHubDialogView` in `github-dialog-view.ts` — "section" is one
  * of the sidebar sections (General/Harnesses/Agents/Git Integration/Saved
- * Prompts — see `SETTINGS_SECTIONS`; stacks are cards on Harnesses), "templates" is the Add-harness
+ * Prompts/Dictation — see `SETTINGS_SECTIONS`; stacks are cards on Harnesses), "templates" is the Add-harness
  * template picker, "editor" is the harness create/edit form, and
  * "agent-editor" is the agent-profile create/edit form (`profileId` is null
  * when creating; a null `profileId` with a `duplicateFromId` means "create

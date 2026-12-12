@@ -49,10 +49,11 @@ Coding agents are good enough now that the limiting factor is you: one terminal,
 ### Converse
 
 - **A live, structured transcript.** Assistant text, thinking, tool calls, subagents, plans, TODO progress and files the agent sends you each render as their own UI components, not as raw terminal output.
-- **Questions and approvals as cards.** Claude's `AskUserQuestion`, plan approvals and permission prompts show up as cards you answer in the panel. Agetor then types the keystrokes into the real session. fx permission requests, Antigravity permission requests and questions, and Cursor and GitHub Copilot plans work the same way.
+- **Questions and approvals as cards.** Claude's `AskUserQuestion`, plan approvals and permission prompts show up as cards you answer in the panel. Pick an option, add a note beside it (Claude, OpenCode, Antigravity and Cursor get both, usually as one answer like `Red. Notes: use a darker shade`; when Claude shows previews beside the options, the note goes into Claude's own notes field), or click the picked option again to unselect it. Agetor then types the keystrokes into the real session. fx permission requests, Antigravity permission requests and questions, and Cursor and GitHub Copilot plans work the same way.
 - **Follow-ups at any time.** You can message a running agent and the message folds into its current turn. Drafts you're not ready to send go to a per-task **Save for later** tray.
 - **An autocompleting composer.** `/` completes slash commands, skills, MCP servers and plugins. `@` completes files and folders, which Agetor resolves to real paths inside the task's worktree. You can also attach files and images and reuse saved prompts.
 - **Built-in terminals.** Every task has terminal tabs rooted in its worktree. `agetor attach <id>` connects your own terminal to the live agent session.
+- **Voice dictation.** Speak into any prompt, comment or search box and Agetor types what you said, on your Mac, in about 99 languages. See [Dictation](#dictation).
 
 ### Ship
 
@@ -128,7 +129,7 @@ More detail: [docs/architecture/harness-antigravity.md](docs/architecture/harnes
 - **Default model.** The first model row, **OpenCode default**, passes no `-m` at all, so OpenCode runs whatever model its own config names. Pick a specific model to override it. Pickers list the models your OpenCode install reports, and a model's variants (for example `high` or `max`) appear as its effort choices; a model with no variants has no effort picker.
 - **Modes.** *Auto* runs hands-off. *Ask* shows a card for every tool call, where you choose **Allow once**, **Always allow** or **Reject**. *Plan* runs OpenCode's `plan` agent, and anything it still asks to do shows as a card too. Rejecting skips that action and the agent continues without it; a reason you type is passed to the agent. Rejecting also declines the agent's other pending requests in that session. Ask and the cards need OpenCode 2; on OpenCode 1.x every ask is rejected.
 - **Steering.** On OpenCode 2, a message you send while the agent is working goes into the running turn, so you can redirect it without stopping it.
-- **Questions.** When OpenCode asks you a question, it appears as a card. Pick an option or type your own answer, or **Skip** (optionally with a reason). `agetor answer` handles the same cards from the terminal, with `--reason` and `--skip`.
+- **Questions.** When OpenCode asks you a question, it appears as a card. Pick an option, type your own answer, or pick one and add a note, or **Skip** (optionally with a reason). `agetor answer` handles the same cards from the terminal (it asks for an optional note after a pick; in the dashboard, `n` on an option adds one), with `--reason` and `--skip`.
 - **Server.** On OpenCode 2, Agetor starts one OpenCode server for each harness and keeps it running between turns. It stops after about 30 minutes with nothing running, and when you quit, if nothing is running. The old Shared/Standalone choice is gone, and `--opencode-server` is accepted and ignored so existing scripts keep working. Every OpenCode harness gets its own server, and one with its own Home also gets its own OpenCode data.
 - **Subagents.** OpenCode's subagents appear as tabs on the task and fill in as they work on OpenCode 2; on OpenCode 1.x they fill in when the turn ends. When a background subagent finishes after the turn and OpenCode carries on by itself, the task moves back to Running, whichever column it was in. *Stop* interrupts the task's background subagents too.
 - **To-do progress.** The to-do card and the board badge need OpenCode 2's `experimental.todo` setting turned on in your own OpenCode config. Agetor doesn't change your config.
@@ -171,18 +172,34 @@ More detail: [docs/architecture/harness-antigravity.md](docs/architecture/harnes
 2. Drag **Agetor** into Applications and open it.
 3. Install at least one [harness](#supported-harnesses) and log in to it the way you normally would (for example, run `claude` once).
 
-The app is signed and notarized by Apple and updates itself. Harnesses hosted in `tmux` need it on your `PATH`; if it's missing, the app offers to use a bundled copy instead.
+The app is signed and notarized by Apple and updates itself. It needs **macOS 14 or later**. Harnesses hosted in `tmux` need it on your `PATH`; if it's missing, the app offers to use a bundled copy instead.
+
+### Desktop app (Windows 11, x64)
+
+1. Download **[Agetor-win-x64.zip](https://github.com/alamops/agetor/releases/latest/download/Agetor-win-x64.zip)** from the latest release.
+2. Unzip it and run **Agetor-Setup.exe** (the installer is unsigned; SmartScreen may ask you to confirm).
+3. Install at least one [harness](#supported-harnesses) and log in to it the way you normally would (for example, run `claude` once).
+
+Windows has no native tmux, so Agetor bundles [psmux](https://github.com/psmux/psmux) — a native, tmux-compatible ConPTY multiplexer — as `tmux.exe`. Agent sessions, terminals, prompt cards and reattach-on-restart work the same as on macOS. The tray icon reopens the window (or quits) when it is closed while tasks run.
 
 ### CLI
+
+macOS/Linux:
 
 ```bash
 curl -fsSL https://github.com/alamops/agetor/releases/latest/download/install.sh | sh
 ```
 
-The installer verifies a SHA-256 checksum and installs a single `agetor` binary into `/usr/local/bin`, or `~/.local/bin` if that isn't writable. The CLI works with or without the desktop app. See [Command-line interface](#command-line-interface) below.
+Windows (PowerShell):
+
+```powershell
+irm https://github.com/alamops/agetor/releases/latest/download/install.ps1 | iex
+```
+
+Both installers verify a SHA-256 checksum and install a single `agetor` binary (`/usr/local/bin` or `~/.local/bin` on macOS/Linux, `%LOCALAPPDATA%\Agetor\bin` on Windows). The CLI works with or without the desktop app. See [Command-line interface](#command-line-interface) below.
 
 > [!NOTE]
-> Agetor ships for **macOS on Apple Silicon** only. Linux and Windows targets are configured but not built or tested yet.
+> Agetor ships for **macOS on Apple Silicon** and **Windows 11 x64**. Linux targets are configured but not yet built or tested.
 
 ---
 
@@ -345,6 +362,22 @@ By default a core only runs while the app is open (or a CLI daemon is up for fiv
 
 ---
 
+## Dictation
+
+Speak into a text field and Agetor types what you said. Press the microphone button inside the box (or **Cmd+D** with the field focused), speak, and press again to stop: the text lands at the caret, ready to edit, and is never sent for you. Hold the button, or hold Cmd+D, for about half a second or more to talk and release to stop. **Escape** cancels a recording. A timer and a sound level show while you speak, and a recording can last up to 10 minutes.
+
+- **Where.** Every prompt box (New Task, the run panel's message box, the issue and conflict dialogs), the other multi-line prose boxes, one-line titles and search boxes. Not dropdown filters, terminal tabs, secrets, paths, numbers or JSON. If you switch task while dictating, the text is added to the original task's draft and a notice says so. **Settings → Dictation** has one switch that hides the microphone everywhere.
+- **Languages.** About 99 languages, detected on each recording, or fix one in Settings. Arabic and Hindi are weaker than the rest: expect more mistakes there. Names and terms help: Agetor gives the model your own word list, built-in developer terms and the project's repository, branch and `@`-mentioned file names.
+- **Private by design.** Speech is turned into text by an open-source model running on your Mac. Audio is held in memory while you dictate and sent only to a helper program on your own machine; it is never saved, logged or uploaded. The text you dictate is ordinary field text: once it lands in a task's draft it is saved with the task, and anything that holds the `agetor` CLI's token can read it, like the rest of the draft.
+- **A one-time download, on your say-so.** The app ships the engine, not the model. The first time you click the microphone, Agetor offers a model and downloads nothing until you press **Download**: **Best accuracy** (Whisper large-v3-turbo, 574 MB, about 730 MB of memory while loaded) or **Light** (Whisper small, 190 MB, a little less accurate). It comes from Hugging Face (`ggerganov/whisper.cpp`, a pinned revision) over HTTPS, is checked against a pinned SHA-256 and the exact size before it is ever used, and a dropped download resumes. After that, dictation works offline. The model unloads after 5 idle minutes. You can remove a model in Settings.
+- **Requirements.** macOS 14 or later on Apple silicon. macOS asks for microphone access the first time; if you said no, **Settings → Dictation** links to the macOS setting. To build a release yourself you need **cmake** (`brew install cmake`). A development build (`bun run dev`) never builds the engine: run `bun run vendor:dictation` once (it needs cmake too) to give it one; without it the microphone says dictation isn't available.
+- **What a microphone grant means.** Once you allow the microphone for Agetor, terminal tabs run under Agetor's identity, so a program you start there can use it too, and a program there can be the one that triggers the first microphone prompt, which then shows Agetor's dictation wording. With **Keep Agetor's macOS permissions away from agents** turned off, agents and Agetor's background programs run with Agetor's permissions, the microphone included; Settings and the confirmation at launch say so. With it on (the default), agents don't silently inherit the grant. That is not a wall against a program that deliberately relaunches Agetor (the bundled Bun runs a `BUN_OPTIONS=--preload` file), which runs as Agetor.
+- **Credits.** [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and ggml (MIT) run the model; the Whisper models come from [OpenAI Whisper](https://github.com/openai/whisper) (MIT, in ggml form from whisper.cpp); speech detection uses [Silero VAD](https://github.com/snakers4/silero-vad) (MIT, ggml conversion by whisper.cpp). Their licences ship with the app in `LICENSES.txt`.
+
+Details for contributors: [`docs/architecture/dictation.md`](./docs/architecture/dictation.md).
+
+---
+
 ## How it works
 
 Agetor is an [Electrobun](https://github.com/blackboardsh/electrobun) app: a **Bun** main process that owns the orchestration, and a native macOS WebView that renders a **React** UI.
@@ -455,10 +488,10 @@ The CLI token changes on every launch and is written to `agetor-core.json` in th
 
 - **Agents run with your privileges.** Each harness runs with your full user privileges in the task's directory, exactly as it would if you launched it yourself. Agetor adds no sandbox beyond what the CLI provides. The default modes are hands-off; pick an *Ask* or *Read-only* mode for tasks where you want approvals.
 - **Your agents can read the CLI's token.** `agetor-core.json` holds the token the `agetor` CLI uses. Any program running as you, your agents included, can read it, just as it can read your other files. That token only does what the CLI does: create and drive tasks, answer prompts, manage harnesses, agents and pipelines. It can't open terminal tabs, show your files in the app, use the native dialogs, or turn off permission isolation. Those need the app's own token, which is never written to disk.
-- **Agetor's macOS permissions stay with Agetor.** Agents and every program Agetor starts in the background (git, harness checks) run as responsible for themselves, so they don't inherit the permissions you granted Agetor, such as Automation or Documents. Only Settings in the app can turn this off, and Agetor asks you again at the next launch.
+- **Agetor's macOS permissions stay with Agetor.** Agents and every program Agetor starts in the background (git, harness checks) run as responsible for themselves, so they don't inherit the permissions you granted Agetor, such as Automation or Documents. Only Settings in the app can turn this off, and Agetor asks you again at the next launch. If you allow the microphone for dictation, this is what stops agents inheriting it silently. It is not a wall: terminal tabs still run under Agetor's identity (one can trigger the first microphone prompt, which shows Agetor's dictation wording), and a program that deliberately relaunches Agetor runs as Agetor too.
 - **Only local, authenticated access.** The API binds to `127.0.0.1` and requires a random token generated at each launch. A website you visit can't read its tokens, so it can't drive an agent run.
 - **Untrusted text is labeled.** Issue and PR text pulled into a prompt is marked as untrusted, and the agent is told not to follow instructions found inside it.
-- **Minimal network use.** The only network calls Agetor itself makes are update checks against GitHub Releases, the git host APIs you configure, and quota lookups against your harnesses' own providers.
+- **Minimal network use.** The only network calls Agetor itself makes are update checks against GitHub Releases, the git host APIs you configure, quota lookups against your harnesses' own providers, and, only when you press **Download** in the dictation setup, one speech-model download from Hugging Face. Dictation itself makes none.
 
 Found a vulnerability? Please report it privately to **alamo@alamoweb.com.br** instead of opening a public issue.
 
@@ -489,7 +522,7 @@ bun node_modules/@playwright/test/cli.js test   # end-to-end tests (Playwright)
 bun run build:cli                               # standalone CLI binary → artifacts/
 ```
 
-`bun run build` produces the signed, notarized `.app` and requires a Developer ID identity, so only maintainers need it.
+`bun run build` produces the signed, notarized `.app` and requires a Developer ID identity, so only maintainers need it. It also builds the dictation helper, which needs **cmake** (`brew install cmake`); without cmake a release build fails. `bun run dev` never builds the helper and still works, but has no dictation until you run `bun run vendor:dictation` once (cmake required).
 
 ### Conventions
 
@@ -513,7 +546,7 @@ The type checker catches most of the tables, and the dispatch functions end in a
 
 ## Roadmap
 
-- Linux and Windows builds. The targets are configured in `electrobun.config.ts` but not yet built or tested.
+- Linux builds. The target is configured in `electrobun.config.ts` but not yet built or tested.
 - Graduating Codex, Cursor, Gemini CLI, fx, Antigravity, GitHub Copilot and OpenCode from experimental to stable.
 - More harnesses as new agent CLIs mature.
 
@@ -526,6 +559,8 @@ Have an idea? [Open an issue](https://github.com/alamops/agetor/issues).
 - [Electrobun](https://github.com/blackboardsh/electrobun) and [Bun](https://bun.sh): the runtime Agetor is built on.
 - [Claude Code](https://github.com/anthropics/claude-code), [Codex CLI](https://github.com/openai/codex), [Cursor CLI](https://cursor.com/cli), [Gemini CLI](https://github.com/google-gemini/gemini-cli), [fx](https://fx.sh), [Antigravity CLI](https://antigravity.google), [GitHub Copilot CLI](https://github.com/github/copilot-cli) and [OpenCode](https://opencode.ai): the agents Agetor orchestrates.
 - [tmux](https://github.com/tmux/tmux): what keeps agent sessions alive across restarts.
+- [whisper.cpp](https://github.com/ggml-org/whisper.cpp) (MIT), the [Whisper](https://github.com/openai/whisper) models by OpenAI (MIT) and [Silero VAD](https://github.com/snakers4/silero-vad) (MIT): the speech-to-text behind [Dictation](#dictation).
+- [psmux](https://github.com/psmux/psmux): the native Windows tmux-compatible multiplexer Agetor bundles.
 - [React](https://react.dev), [React Flow](https://reactflow.dev), [dagre](https://github.com/dagrejs/dagre), [Motion](https://motion.dev), [dnd-kit](https://dndkit.com), [shadcn/ui](https://ui.shadcn.com), [Tailwind CSS](https://tailwindcss.com), [Lucide](https://lucide.dev), [Sonner](https://sonner.emilkowal.ski), [xterm.js](https://xtermjs.org), [Ink](https://github.com/vadimdemedes/ink) and [Clack](https://github.com/bombshell-dev/clack): the UI and TUI stack.
 
 ## License

@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect } from "bun:test";
 import { homedir, tmpdir } from "node:os";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -41,7 +46,7 @@ const {
   toClaudeModeString,
 } = await import("./claude-tmux.ts");
 
-test("jsonlPathFor with home=null falls back to the system homedir", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("jsonlPathFor with home=null falls back to the system homedir", () => {
   const prev = process.env.CLAUDE_CONFIG_DIR;
   delete process.env.CLAUDE_CONFIG_DIR;
   try {
@@ -54,7 +59,7 @@ test("jsonlPathFor with home=null falls back to the system homedir", () => {
   }
 });
 
-test("jsonlPathFor with home=null honors CLAUDE_CONFIG_DIR", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("jsonlPathFor with home=null honors CLAUDE_CONFIG_DIR", () => {
   const prev = process.env.CLAUDE_CONFIG_DIR;
   const dir = mkdtempSync(path.join(tmpdir(), "claude-config-"));
   process.env.CLAUDE_CONFIG_DIR = dir;
@@ -67,7 +72,7 @@ test("jsonlPathFor with home=null honors CLAUDE_CONFIG_DIR", () => {
   }
 });
 
-test("pinClaudeConfigDir gives a home-less session this process's config dir, or unsets the tmux server's", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pinClaudeConfigDir gives a home-less session this process's config dir, or unsets the tmux server's", () => {
   const argv = ["claude", "--model", "claude-opus-5-5"];
   // This process has one: pass it explicitly so the tmux server's copy can't win.
   expect(pinClaudeConfigDir(argv, { A: "1" }, null, { CLAUDE_CONFIG_DIR: "/cfg/work" })).toEqual({
@@ -101,14 +106,14 @@ test("pinClaudeConfigDir gives a home-less session this process's config dir, or
   });
 });
 
-test("jsonlPathFor honors a per-harness CLAUDE_CONFIG_DIR override", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("jsonlPathFor honors a per-harness CLAUDE_CONFIG_DIR override", () => {
   // claude treats CLAUDE_CONFIG_DIR as the `.claude/` equivalent, so the
   // override path itself is the root — no `.claude/` segment in between.
   const p = jsonlPathFor("/a/b", "session-uuid", "/tmp/alt-home");
   expect(p).toBe(`/tmp/alt-home/projects/${encodeProjectPath("/a/b")}/session-uuid.jsonl`);
 });
 
-test("encodeProjectPath turns every slash and dot into a dash", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("encodeProjectPath turns every slash and dot into a dash", () => {
   expect(encodeProjectPath("/Users/foo/bar")).toBe("-Users-foo-bar");
   expect(encodeProjectPath("/")).toBe("-");
   expect(encodeProjectPath("/a/b/c/d")).toBe("-a-b-c-d");
@@ -120,7 +125,7 @@ test("encodeProjectPath turns every slash and dot into a dash", () => {
   expect(encodeProjectPath("/x/y.z/q")).toBe("-x-y-z-q");
 });
 
-test("encodeProjectPath also replaces underscores and other non-alphanumerics", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("encodeProjectPath also replaces underscores and other non-alphanumerics", () => {
   // Claude Code names the dir with every non-alphanumeric char turned into `-`;
   // keeping `_` made JSONL discovery time out for repos like `my_repo`.
   expect(encodeProjectPath("/Users/foo/git/my_repo"))
@@ -128,11 +133,11 @@ test("encodeProjectPath also replaces underscores and other non-alphanumerics", 
   expect(encodeProjectPath("/Users/foo/my repo")).toBe("-Users-foo-my-repo");
 });
 
-test("sessionNameFor uses the first 12 chars of the task id", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("sessionNameFor uses the first 12 chars of the task id", () => {
   expect(sessionNameFor("abcdef0123456789-rest")).toBe("agetor-abcdef012345");
 });
 
-test("parseSessionActivityLine parses a detached live session", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseSessionActivityLine parses a detached live session", () => {
   expect(parseSessionActivityLine("0:1785511908")).toEqual({
     attached: false,
     // seconds -> ms
@@ -140,15 +145,15 @@ test("parseSessionActivityLine parses a detached live session", () => {
   });
 });
 
-test("parseSessionActivityLine parses an attached session", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseSessionActivityLine parses an attached session", () => {
   expect(parseSessionActivityLine("1:123")).toEqual({ attached: true, activityAt: 123000 });
 });
 
-test("parseSessionActivityLine rejects an empty string", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseSessionActivityLine rejects an empty string", () => {
   expect(parseSessionActivityLine("")).toBeNull();
 });
 
-test("parseSessionActivityLine rejects the tmux 3.6a empty-target shape", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseSessionActivityLine rejects the tmux 3.6a empty-target shape", () => {
   // `display-message -p -t '=<name>'` on tmux 3.6a expands an unresolvable
   // exact-match target's variables to empty and still exits 0 — this is the
   // literal stdout that caused the reap-spam bug. list-sessions -f no longer
@@ -156,13 +161,13 @@ test("parseSessionActivityLine rejects the tmux 3.6a empty-target shape", () => 
   expect(parseSessionActivityLine(":")).toBeNull();
 });
 
-test("parseSessionActivityLine rejects non-digit fields", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseSessionActivityLine rejects non-digit fields", () => {
   expect(parseSessionActivityLine("abc:123")).toBeNull();
   expect(parseSessionActivityLine("0:abc")).toBeNull();
   expect(parseSessionActivityLine("garbage")).toBeNull();
 });
 
-test("parseSessionActivityLine rejects negative and whitespace variants", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("parseSessionActivityLine rejects negative and whitespace variants", () => {
   expect(parseSessionActivityLine("-1:123")).toBeNull();
   expect(parseSessionActivityLine("0:-123")).toBeNull();
   expect(parseSessionActivityLine("0: 123")).toBeNull();
@@ -170,7 +175,7 @@ test("parseSessionActivityLine rejects negative and whitespace variants", () => 
   expect(parseSessionActivityLine("0 :123")).toBeNull();
 });
 
-test("buildClaudeSessionEnv pins the classic renderer and re-injects PATH", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("buildClaudeSessionEnv pins the classic renderer and re-injects PATH", () => {
   const env = buildClaudeSessionEnv({ CLAUDE_CODE_EFFORT_LEVEL: "low" });
   // Caller env is preserved…
   expect(env.CLAUDE_CODE_EFFORT_LEVEL).toBe("low");
@@ -182,7 +187,7 @@ test("buildClaudeSessionEnv pins the classic renderer and re-injects PATH", () =
   expect(env.PATH).toBe(process.env.PATH ?? "");
 });
 
-test("buildClaudeSessionEnv's classic-renderer pin is not overridable by caller env", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("buildClaudeSessionEnv's classic-renderer pin is not overridable by caller env", () => {
   // A harness-level env that tried to enable fullscreen must lose: agetor's
   // pin is layered last. CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN takes precedence
   // over CLAUDE_CODE_NO_FLICKER per the docs, so the scraper stays safe even
@@ -206,7 +211,7 @@ function recorder(): {
   };
 }
 
-test("mapJsonlEventToChunks: assistant text block → `assistant` stream, no end-of-turn", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: assistant text block → `assistant` stream, no end-of-turn", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "assistant",
@@ -220,7 +225,7 @@ test("mapJsonlEventToChunks: assistant text block → `assistant` stream, no end
   expect(out).toEqual([{ stream: "assistant", data: "hello world" }]);
 });
 
-test("mapJsonlEventToChunks: thinking block emits on `thinking` stream verbatim (no prefix)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: thinking block emits on `thinking` stream verbatim (no prefix)", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "assistant",
@@ -230,7 +235,7 @@ test("mapJsonlEventToChunks: thinking block emits on `thinking` stream verbatim 
   expect(out[0]).toEqual({ stream: "thinking", data: "let me consider…" });
 });
 
-test("mapJsonlEventToChunks: redacted_thinking emits a placeholder so the user knows reasoning happened", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: redacted_thinking emits a placeholder so the user knows reasoning happened", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "assistant",
@@ -240,7 +245,7 @@ test("mapJsonlEventToChunks: redacted_thinking emits a placeholder so the user k
   expect(out[0]).toEqual({ stream: "thinking", data: "[redacted thinking]" });
 });
 
-test("mapJsonlEventToChunks: tool_use block emits `tool_use` stream with JSON {id,name,input}", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: tool_use block emits `tool_use` stream with JSON {id,name,input}", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "assistant",
@@ -256,7 +261,7 @@ test("mapJsonlEventToChunks: tool_use block emits `tool_use` stream with JSON {i
   expect(parsed).toMatchObject({ id: "toolu_1", name: "Bash", input: { command: "ls -la" } });
 });
 
-test("mapJsonlEventToChunks: server_tool_use rides the same stream with serverSide=true", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: server_tool_use rides the same stream with serverSide=true", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "assistant",
@@ -267,7 +272,7 @@ test("mapJsonlEventToChunks: server_tool_use rides the same stream with serverSi
   expect(JSON.parse(out[0]!.data).serverSide).toBe(true);
 });
 
-test("mapJsonlEventToChunks: image content block surfaces as a placeholder so the UI shows something", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: image content block surfaces as a placeholder so the UI shows something", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "assistant",
@@ -277,7 +282,7 @@ test("mapJsonlEventToChunks: image content block surfaces as a placeholder so th
   expect(out[0]).toEqual({ stream: "assistant", data: "[image]" });
 });
 
-test("mapJsonlEventToChunks: assistant with stop_reason=end_turn signals endOfTurn (no banner — banner is emitted by dispatchLine on confirmation)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: assistant with stop_reason=end_turn signals endOfTurn (no banner — banner is emitted by dispatchLine on confirmation)", () => {
   // mapJsonlEventToChunks now returns endOfTurn:true as a STAGING signal, not
   // a fire signal. The "turn complete" banner is emitted by firePendingEndTurn
   // in dispatchLine once the next line confirms the turn is really over. This
@@ -296,7 +301,7 @@ test("mapJsonlEventToChunks: assistant with stop_reason=end_turn signals endOfTu
   expect(out.some((r) => r.stream === "status" && r.data === "turn complete")).toBe(false);
 });
 
-test("mapJsonlEventToChunks: stop_reason=end_turn with a tool_use block returns endOfTurn:true (staging signal) but no banner", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: stop_reason=end_turn with a tool_use block returns endOfTurn:true (staging signal) but no banner", () => {
   // All end_turn lines — regardless of content type — return endOfTurn:true as
   // a staging signal for dispatchLine. The "turn complete" banner is NOT emitted
   // here; dispatchLine suppresses it until the next line confirms the turn is
@@ -318,7 +323,7 @@ test("mapJsonlEventToChunks: stop_reason=end_turn with a tool_use block returns 
   expect(out.some((r) => r.stream === "status" && r.data === "turn complete")).toBe(false);
 });
 
-test("mapJsonlEventToChunks: stop_reason=end_turn with text+tool_use still returns endOfTurn:true (staging) with no banner", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: stop_reason=end_turn with text+tool_use still returns endOfTurn:true (staging) with no banner", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "assistant",
@@ -336,7 +341,7 @@ test("mapJsonlEventToChunks: stop_reason=end_turn with text+tool_use still retur
   expect(out.some((r) => r.stream === "status" && r.data === "turn complete")).toBe(false);
 });
 
-test("mapJsonlEventToChunks: synthetic isApiErrorMessage line emits an api-error status and signals endOfTurn so the run resolves", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: synthetic isApiErrorMessage line emits an api-error status and signals endOfTurn so the run resolves", () => {
   // Without this branch the run would sit in `running` forever — claude
   // stamps stop_reason: "stop_sequence" (not end_turn) on API-error
   // messages, so the regular end_turn detection misses them. The
@@ -378,7 +383,7 @@ test("mapJsonlEventToChunks: synthetic isApiErrorMessage line emits an api-error
   expect(status!.uuid).toBeUndefined();
 });
 
-test("mapJsonlEventToChunks: isApiErrorMessage without apiErrorStatus still emits a sentinel status (HTTP suffix omitted)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: isApiErrorMessage without apiErrorStatus still emits a sentinel status (HTTP suffix omitted)", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "assistant",
@@ -396,7 +401,7 @@ test("mapJsonlEventToChunks: isApiErrorMessage without apiErrorStatus still emit
   expect(status!.data).not.toContain("HTTP");
 });
 
-test("mapJsonlEventToChunks: system{subtype:turn_duration} emits the duration as a status breadcrumb", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: system{subtype:turn_duration} emits the duration as a status breadcrumb", () => {
   // Claude 2.1.x writes a `system{subtype:"turn_duration"}` line right
   // after the assistant end_turn. The end_turn itself already produced
   // "turn complete"; this just adds the duration so the user sees at a
@@ -413,7 +418,7 @@ test("mapJsonlEventToChunks: system{subtype:turn_duration} emits the duration as
   expect(out).toEqual([{ stream: "status", data: "turn duration: 53s" }]);
 });
 
-test("mapJsonlEventToChunks: system{subtype:away_summary} stays silent (resumption context, not user-relevant)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: system{subtype:away_summary} stays silent (resumption context, not user-relevant)", () => {
   // away_summary is claude's own recap of what just happened, written for
   // its future-self on resume. Surfacing it as a breadcrumb would just
   // duplicate the assistant text the user already read.
@@ -428,7 +433,7 @@ test("mapJsonlEventToChunks: system{subtype:away_summary} stays silent (resumpti
   expect(out).toEqual([]);
 });
 
-test("mapJsonlEventToChunks: queue-operation enqueue with a task-notification payload becomes a background-task breadcrumb", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: queue-operation enqueue with a task-notification payload becomes a background-task breadcrumb", () => {
   // Claude 2.1.x delivers background-task completion notifications via
   // `queue-operation` events; older versions delivered the same content
   // as synthetic `user` entries with `origin.kind: "task-notification"`.
@@ -447,7 +452,7 @@ test("mapJsonlEventToChunks: queue-operation enqueue with a task-notification pa
   }]);
 });
 
-test("mapJsonlEventToChunks: queue-operation remove stays silent (just the dequeue half of an enqueue/remove pair)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: queue-operation remove stays silent (just the dequeue half of an enqueue/remove pair)", () => {
   // The `remove` half is claude popping the notification off its input
   // queue once it's been processed — it carries no content the user
   // hasn't already seen from the matching `enqueue`.
@@ -457,7 +462,7 @@ test("mapJsonlEventToChunks: queue-operation remove stays silent (just the deque
   expect(out).toEqual([]);
 });
 
-test("mapJsonlEventToChunks: queue-operation enqueue with a task-notification but no <summary> emits a generic 'completed' breadcrumb", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: queue-operation enqueue with a task-notification but no <summary> emits a generic 'completed' breadcrumb", () => {
   // Mirrors the existing user/origin.kind handler's fallback so both
   // delivery paths (synthetic user entry vs. queue-operation) produce
   // the same UX for the same logical event. Without this, a 2.1.x
@@ -473,7 +478,7 @@ test("mapJsonlEventToChunks: queue-operation enqueue with a task-notification bu
   expect(out).toEqual([{ stream: "status", data: "background task completed" }]);
 });
 
-test("mapJsonlEventToChunks: queue-operation enqueue of an unrecognised payload type stays silent (no raw XML in the panel)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: queue-operation enqueue of an unrecognised payload type stays silent (no raw XML in the panel)", () => {
   // Non-task-notification enqueues (future event kinds claude might
   // queue) shouldn't dump arbitrary content into the user's run panel.
   // The task-notification prefix check is the only allow-listed
@@ -488,7 +493,7 @@ test("mapJsonlEventToChunks: queue-operation enqueue of an unrecognised payload 
   expect(out).toEqual([]);
 });
 
-test("formatTurnDuration: rolls 59999ms over to '1m' rather than printing '60s'", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("formatTurnDuration: rolls 59999ms over to '1m' rather than printing '60s'", async () => {
   // Round-then-branch boundary check. With a naive `(ms/1000).toFixed(0)`
   // inside the `< 60_000` branch, 59999ms would render as "60s" — visually
   // jarring next to a turn that's clearly already a minute. The roll-over
@@ -515,7 +520,7 @@ test("formatTurnDuration: rolls 59999ms over to '1m' rather than printing '60s'"
   }
 });
 
-test("mapJsonlEventToChunks: user.content[].tool_result → `tool_result` stream with JSON payload", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: user.content[].tool_result → `tool_result` stream with JSON payload", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -527,7 +532,7 @@ test("mapJsonlEventToChunks: user.content[].tool_result → `tool_result` stream
   expect(parsed).toMatchObject({ toolUseId: "toolu_1", content: "ok", isError: false });
 });
 
-test("mapJsonlEventToChunks: real tool error (non-intercept content) preserves is_error → true", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: real tool error (non-intercept content) preserves is_error → true", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -543,14 +548,14 @@ test("mapJsonlEventToChunks: real tool error (non-intercept content) preserves i
   expect(parsed.isError).toBe(true);
 });
 
-test("mapJsonlEventToChunks: user with string content emits a `user` stream event", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: user with string content emits a `user` stream event", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({ type: "user", message: { content: "hi" } });
   mapJsonlEventToChunks(line, onChunk);
   expect(out).toEqual([{ stream: "user", data: "hi" }]);
 });
 
-test("mapJsonlEventToChunks: user.content[].text → `user` stream (array-form prompt)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: user.content[].text → `user` stream (array-form prompt)", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -560,7 +565,7 @@ test("mapJsonlEventToChunks: user.content[].text → `user` stream (array-form p
   expect(out).toEqual([{ stream: "user", data: "hello there" }]);
 });
 
-test("mapJsonlEventToChunks: CR/LF in user content is normalized to \\n (tmux paste-buffer delivers \\n as \\r, dedup keys on bytes)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: CR/LF in user content is normalized to \\n (tmux paste-buffer delivers \\n as \\r, dedup keys on bytes)", () => {
   // String-form: claude transcribes the pasted prompt verbatim, including
   // the `\r` characters tmux substituted for our `\n`s. Without normalization
   // the JSONL emit's data differs byte-for-byte from the live `sendInput`
@@ -584,7 +589,7 @@ test("mapJsonlEventToChunks: CR/LF in user content is normalized to \\n (tmux pa
   expect(a.out).toEqual([{ stream: "user", data: "para one\n\npara two" }]);
 });
 
-test("mapJsonlEventToChunks: task-notification user message → `status` breadcrumb, not a user bubble", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: task-notification user message → `status` breadcrumb, not a user bubble", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -600,7 +605,7 @@ test("mapJsonlEventToChunks: task-notification user message → `status` breadcr
   ]);
 });
 
-test("mapJsonlEventToChunks: task-notification without a summary still emits a generic status", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: task-notification without a summary still emits a generic status", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -611,7 +616,7 @@ test("mapJsonlEventToChunks: task-notification without a summary still emits a g
   expect(out).toEqual([{ stream: "status", data: "background task completed" }]);
 });
 
-test("mapJsonlEventToChunks: malformed-tool-call retry (isMeta) → status breadcrumb, not a user bubble", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: malformed-tool-call retry (isMeta) → status breadcrumb, not a user bubble", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -624,7 +629,7 @@ test("mapJsonlEventToChunks: malformed-tool-call retry (isMeta) → status bread
   ]);
 });
 
-test("mapJsonlEventToChunks: large multi-line isMeta blob is truncated to one capped line", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: large multi-line isMeta blob is truncated to one capped line", () => {
   const { out, onChunk } = recorder();
   const longFirstLine = "x".repeat(200);
   const line = JSON.stringify({
@@ -638,7 +643,7 @@ test("mapJsonlEventToChunks: large multi-line isMeta blob is truncated to one ca
   expect(out[0]!.data).toBe("x".repeat(137) + "…");
 });
 
-test("mapJsonlEventToChunks: isMeta breadcrumb strips a leading wrapper tag", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: isMeta breadcrumb strips a leading wrapper tag", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -651,7 +656,7 @@ test("mapJsonlEventToChunks: isMeta breadcrumb strips a leading wrapper tag", ()
   ]);
 });
 
-test("mapJsonlEventToChunks: isMeta <local-command-caveat> is silenced (claude's note-to-self, not user-relevant)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: isMeta <local-command-caveat> is silenced (claude's note-to-self, not user-relevant)", () => {
   // claude 2.1.245 precedes every local slash command's transcript twin
   // (`<command-name>…` + `<local-command-stdout>…`) with this isMeta caveat.
   // Surfacing it as a breadcrumb put a "DO NOT respond to these messages…"
@@ -667,7 +672,7 @@ test("mapJsonlEventToChunks: isMeta <local-command-caveat> is silenced (claude's
   expect(out).toEqual([]);
 });
 
-test("mapJsonlEventToChunks: isMeta entry with only non-text blocks falls back to a generic label", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: isMeta entry with only non-text blocks falls back to a generic label", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -678,14 +683,14 @@ test("mapJsonlEventToChunks: isMeta entry with only non-text blocks falls back t
   expect(out).toEqual([{ stream: "status", data: "synthetic message" }]);
 });
 
-test("mapJsonlEventToChunks: empty isMeta content stays silent", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: empty isMeta content stays silent", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({ type: "user", isMeta: true, message: { content: "" } });
   mapJsonlEventToChunks(line, onChunk);
   expect(out).toEqual([]);
 });
 
-test("mapJsonlEventToChunks: isMeta image-source-meta marker is suppressed entirely (no chunks at all), uuid still preserved on the return value", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: isMeta image-source-meta marker is suppressed entirely (no chunks at all), uuid still preserved on the return value", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -700,7 +705,7 @@ test("mapJsonlEventToChunks: isMeta image-source-meta marker is suppressed entir
   expect(res).toEqual({ endOfTurn: false, lineUuid: "img-meta-1" });
 });
 
-test("mapJsonlEventToChunks: isMeta image-source-meta marker with \\r noise and leading/trailing whitespace is still suppressed (imageSourceMetaPath trims)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: isMeta image-source-meta marker with \\r noise and leading/trailing whitespace is still suppressed (imageSourceMetaPath trims)", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -718,7 +723,7 @@ test("mapJsonlEventToChunks: isMeta image-source-meta marker with \\r noise and 
   expect(res).toEqual({ endOfTurn: false, lineUuid: "img-meta-2" });
 });
 
-test("mapJsonlEventToChunks: isMeta entry with ordinary caveat text still emits exactly one status chunk (image suppression doesn't leak into the normal breadcrumb path)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: isMeta entry with ordinary caveat text still emits exactly one status chunk (image suppression doesn't leak into the normal breadcrumb path)", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -731,14 +736,14 @@ test("mapJsonlEventToChunks: isMeta entry with ordinary caveat text still emits 
   ]);
 });
 
-test("mapJsonlEventToChunks: genuine human turn (no isMeta) still emits a user bubble", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: genuine human turn (no isMeta) still emits a user bubble", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({ type: "user", message: { content: "ship the fix please" } });
   mapJsonlEventToChunks(line, onChunk);
   expect(out).toEqual([{ stream: "user", data: "ship the fix please" }]);
 });
 
-test("mapJsonlEventToChunks: non-isMeta human user text that merely contains an image-source substring is NOT suppressed (still a user bubble)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: non-isMeta human user text that merely contains an image-source substring is NOT suppressed (still a user bubble)", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -750,7 +755,7 @@ test("mapJsonlEventToChunks: non-isMeta human user text that merely contains an 
   ]);
 });
 
-test("mapJsonlEventToChunks: tool_result user entry (no isMeta) still emits tool_result, not a breadcrumb", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: tool_result user entry (no isMeta) still emits tool_result, not a breadcrumb", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({
     type: "user",
@@ -761,14 +766,14 @@ test("mapJsonlEventToChunks: tool_result user entry (no isMeta) still emits tool
   expect(out[0]!.stream).toBe("tool_result");
 });
 
-test("mapJsonlEventToChunks: empty user string content stays silent", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: empty user string content stays silent", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({ type: "user", message: { content: "" } });
   mapJsonlEventToChunks(line, onChunk);
   expect(out).toEqual([]);
 });
 
-test("mapJsonlEventToChunks: invalid JSON surfaces a stderr chunk", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: invalid JSON surfaces a stderr chunk", () => {
   const { out, onChunk } = recorder();
   const res = mapJsonlEventToChunks("not json {", onChunk);
   expect(res.endOfTurn).toBe(false);
@@ -776,21 +781,21 @@ test("mapJsonlEventToChunks: invalid JSON surfaces a stderr chunk", () => {
   expect(out[0]!.data).toContain("jsonl parse error");
 });
 
-test("mapJsonlEventToChunks: system permission-mode event surfaces as status", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: system permission-mode event surfaces as status", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({ type: "system", permissionMode: "auto" });
   mapJsonlEventToChunks(line, onChunk);
   expect(out[0]).toEqual({ stream: "status", data: "permission-mode: auto" });
 });
 
-test("mapJsonlEventToChunks: top-level permission-mode (claude variant) surfaces as status", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: top-level permission-mode (claude variant) surfaces as status", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({ type: "permission-mode", permissionMode: "plan" });
   mapJsonlEventToChunks(line, onChunk);
   expect(out[0]).toEqual({ stream: "status", data: "permission-mode: plan" });
 });
 
-test("mapJsonlEventToChunks: lastPermissionMode matching the event's mode suppresses the status chunk", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: lastPermissionMode matching the event's mode suppresses the status chunk", () => {
   // Emit-on-change: claude journals a mode-bearing event at the start of
   // every turn, not just on an actual change. When the caller's 4th arg
   // already equals the event's mode, no status chunk should be emitted at
@@ -802,14 +807,14 @@ test("mapJsonlEventToChunks: lastPermissionMode matching the event's mode suppre
   expect(res.endOfTurn).toBe(false);
 });
 
-test("mapJsonlEventToChunks: lastPermissionMode differing from the event's mode still emits", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: lastPermissionMode differing from the event's mode still emits", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({ type: "permission-mode", permissionMode: "auto" });
   mapJsonlEventToChunks(line, onChunk, false, "plan");
   expect(out[0]).toEqual({ stream: "status", data: "permission-mode: auto" });
 });
 
-test("mapJsonlEventToChunks: omitting lastPermissionMode preserves always-emit default", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: omitting lastPermissionMode preserves always-emit default", () => {
   // Cheap explicit check of the `undefined` default (the two tests above at
   // :649-661 already cover this implicitly by calling with no 4th arg at
   // all) — passing `undefined` explicitly must behave identically to
@@ -821,7 +826,7 @@ test("mapJsonlEventToChunks: omitting lastPermissionMode preserves always-emit d
   expect(out[0]).toEqual({ stream: "status", data: "permission-mode: auto" });
 });
 
-test("mapJsonlEventToChunks: user line's top-level permissionMode is a fallback mode-change signal (derived uuid avoids collision)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: user line's top-level permissionMode is a fallback mode-change signal (derived uuid avoids collision)", () => {
   // Claude stamps `permissionMode` on every `user` line too, not just the
   // dedicated `system`/`permission-mode` marker lines — this is the fallback
   // path. The status chunk must use a DERIVED uuid, not the raw line uuid:
@@ -845,7 +850,7 @@ test("mapJsonlEventToChunks: user line's top-level permissionMode is a fallback 
   expect(seen[0]!.uuid).not.toBe(seen[1]!.uuid);
 });
 
-test("mapJsonlEventToChunks: user-line permissionMode fallback is suppressed when it matches lastPermissionMode", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: user-line permissionMode fallback is suppressed when it matches lastPermissionMode", () => {
   const seen: { stream: string; data: string }[] = [];
   const onChunk = (s: string, d: string) => seen.push({ stream: s, data: d });
   const line = JSON.stringify({
@@ -859,7 +864,7 @@ test("mapJsonlEventToChunks: user-line permissionMode fallback is suppressed whe
   expect(seen).toEqual([{ stream: "user", data: "go" }]);
 });
 
-test("dispatchLine: a `user` line's permissionMode fallback shares the same emit-on-change dedup tracker as the `system`/`permission-mode` marker lines", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: a `user` line's permissionMode fallback shares the same emit-on-change dedup tracker as the `system`/`permission-mode` marker lines", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const taskId = "task-mode-user-fallback";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
@@ -910,21 +915,21 @@ test("dispatchLine: a `user` line's permissionMode fallback shares the same emit
   __forTest.uninstallSession(taskId);
 });
 
-test("mapJsonlEventToChunks: summary checkpoints surface as a status breadcrumb", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: summary checkpoints surface as a status breadcrumb", () => {
   const { out, onChunk } = recorder();
   const line = JSON.stringify({ type: "summary", summary: "Earlier turns compacted" });
   mapJsonlEventToChunks(line, onChunk);
   expect(out[0]).toEqual({ stream: "status", data: "summary: Earlier turns compacted" });
 });
 
-test("mapJsonlEventToChunks: unknown event types are no-ops", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: unknown event types are no-ops", () => {
   const { out, onChunk } = recorder();
   mapJsonlEventToChunks(JSON.stringify({ type: "attachment", whatever: 1 }), onChunk);
   mapJsonlEventToChunks(JSON.stringify({ type: "ai-title", title: "x" }), onChunk);
   expect(out).toEqual([]);
 });
 
-test("mapJsonlEventToChunks: forwards the JSONL line uuid as the third onChunk arg", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: forwards the JSONL line uuid as the third onChunk arg", () => {
   // Reattach dedup depends on this — each chunk has to know which JSONL line
   // it came from so `run_events.line_uuid` can serve as the idempotency key.
   const seen: { stream: string; data: string; uuid?: string }[] = [];
@@ -939,7 +944,7 @@ test("mapJsonlEventToChunks: forwards the JSONL line uuid as the third onChunk a
   expect(seen[0]?.uuid).toBe("line-uuid-123");
 });
 
-test("mapJsonlEventToChunks: end-of-turn marker carries the line uuid on the return value", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("mapJsonlEventToChunks: end-of-turn marker carries the line uuid on the return value", () => {
   // The banner no longer comes from mapJsonlEventToChunks (it's emitted by
   // dispatchLine's firePendingEndTurn when the turn is confirmed). The uuid is
   // still accessible via res.lineUuid for the caller to stage correctly.
@@ -957,7 +962,7 @@ test("mapJsonlEventToChunks: end-of-turn marker carries the line uuid on the ret
   expect(seen.find((s) => s.stream === "status")).toBeUndefined();
 });
 
-test("toClaudeModeString translates agetor shorthand to canonical claude strings", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("toClaudeModeString translates agetor shorthand to canonical claude strings", () => {
   expect(toClaudeModeString("bypass")).toBe(CLAUDE_MODE_BYPASS);
   expect(toClaudeModeString("ask")).toBe(CLAUDE_MODE_DEFAULT);
   // Already canonical / unknown — pass through verbatim.
@@ -967,7 +972,7 @@ test("toClaudeModeString translates agetor shorthand to canonical claude strings
   expect(toClaudeModeString("dontAsk")).toBe("dontAsk");
 });
 
-test("cycleOrderFor: base 3 modes always present; bypass only when enabled; auto always at the end", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleOrderFor: base 3 modes always present; bypass only when enabled; auto always at the end", () => {
   expect(cycleOrderFor(false)).toEqual([
     CLAUDE_MODE_DEFAULT,
     CLAUDE_MODE_ACCEPT_EDITS,
@@ -983,7 +988,7 @@ test("cycleOrderFor: base 3 modes always present; bypass only when enabled; auto
   ]);
 });
 
-test("cycleDistance returns press count via forward cycle", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleDistance returns press count via forward cycle", () => {
   const cycle = cycleOrderFor(false); // default, acceptEdits, plan, auto
   expect(cycleDistance(cycle, CLAUDE_MODE_DEFAULT, CLAUDE_MODE_ACCEPT_EDITS)).toBe(1);
   expect(cycleDistance(cycle, CLAUDE_MODE_DEFAULT, CLAUDE_MODE_PLAN)).toBe(2);
@@ -994,14 +999,14 @@ test("cycleDistance returns press count via forward cycle", () => {
   expect(cycleDistance(cycle, CLAUDE_MODE_PLAN, CLAUDE_MODE_PLAN)).toBe(0);
 });
 
-test("cycleDistance returns null when target isn't in the cycle (e.g. bypass without launch flag)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleDistance returns null when target isn't in the cycle (e.g. bypass without launch flag)", () => {
   const cycle = cycleOrderFor(false); // bypass NOT included
   expect(cycleDistance(cycle, CLAUDE_MODE_DEFAULT, CLAUDE_MODE_BYPASS)).toBeNull();
   // Same for an unrecognized mode.
   expect(cycleDistance(cycle, CLAUDE_MODE_DEFAULT, "dontAsk")).toBeNull();
 });
 
-test("cycleDistance with bypass enabled: order goes plan → bypass → auto", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleDistance with bypass enabled: order goes plan → bypass → auto", () => {
   const cycle = cycleOrderFor(true);
   // From bypass: one press lands on auto, two presses on default.
   expect(cycleDistance(cycle, CLAUDE_MODE_BYPASS, CLAUDE_MODE_AUTO)).toBe(1);
@@ -1010,7 +1015,7 @@ test("cycleDistance with bypass enabled: order goes plan → bypass → auto", (
   expect(cycleDistance(cycle, CLAUDE_MODE_PLAN, CLAUDE_MODE_BYPASS)).toBe(1);
 });
 
-test("system event updates state.permissionMode (dispatchLine path)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("system event updates state.permissionMode (dispatchLine path)", async () => {
   // Use the test harness for SessionState since the watcher path needs a
   // real fs but we only care that dispatchLine routes the permissionMode
   // off `system` events into SessionState.
@@ -1032,7 +1037,7 @@ test("system event updates state.permissionMode (dispatchLine path)", async () =
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: repeated same-mode events emit one status chunk; a mode change emits a second", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: repeated same-mode events emit one status chunk; a mode change emits a second", async () => {
   // End-to-end emit-on-change through the real dispatch path (mirrors the
   // spam scenario: claude journals a mode-bearing event at the start of
   // every turn). Three mode-bearing lines with distinct uuids so dedup
@@ -1063,7 +1068,7 @@ test("dispatchLine: repeated same-mode events emit one status chunk; a mode chan
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: replayed mode-bearing line rehydrates state without emitting, so the next genuinely-new same-mode line stays suppressed", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: replayed mode-bearing line rehydrates state without emitting, so the next genuinely-new same-mode line stays suppressed", async () => {
   // Guards the mirror-above-dedup invariant: on reattach, `seenLineUuids` is
   // pre-seeded from `run_events`, so the replayed line takes the dedup
   // early-return (no chunk emission) — but the permissionMode mirror runs
@@ -1093,7 +1098,7 @@ test("dispatchLine: replayed mode-bearing line rehydrates state without emitting
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: already-seen end_turn still fires onEndOfTurn (reattach + crashed-before-status-update path)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: already-seen end_turn still fires onEndOfTurn (reattach + crashed-before-status-update path)", async () => {
   // Reattach scenario where agetor died in the narrow window between persisting
   // the end_turn to `run_events` and updating the run row to `succeeded`. On
   // restart seenLineUuids is pre-seeded, so the replayed end_turn hits the
@@ -1129,7 +1134,7 @@ test("dispatchLine: already-seen end_turn still fires onEndOfTurn (reattach + cr
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: historical end_turn outside currentRunLineUuids does not fire onEndOfTurn", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: historical end_turn outside currentRunLineUuids does not fire onEndOfTurn", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const taskId = "task-end-turn-other-run";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
@@ -1148,7 +1153,7 @@ test("dispatchLine: historical end_turn outside currentRunLineUuids does not fir
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: end_turn uuid in currentRunLineUuids still fires onEndOfTurn", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: end_turn uuid in currentRunLineUuids still fires onEndOfTurn", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const taskId = "task-end-turn-this-run";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
@@ -1167,7 +1172,7 @@ test("dispatchLine: end_turn uuid in currentRunLineUuids still fires onEndOfTurn
   __forTest.uninstallSession(taskId);
 });
 
-test("replayJsonlLines yields and matches the sync rebuild", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("replayJsonlLines yields and matches the sync rebuild", async () => {
   const lines = [
     JSON.stringify({ type: "assistant", uuid: "u1",
       message: { id: "msg-A", role: "assistant", content: [{ type: "text", text: "hello" }], stop_reason: "end_turn" } }),
@@ -1189,7 +1194,7 @@ test("replayJsonlLines yields and matches the sync rebuild", async () => {
   expect(coop.filter((r) => r.data === "turn complete")).toHaveLength(1);
 });
 
-test("dispatchLine: end_turn staging — tool_use line stages but tool_result cancels, slot never popped", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: end_turn staging — tool_use line stages but tool_result cancels, slot never popped", async () => {
   // The core of the fix: claude stamps end_turn on a tool_use split line.
   // dispatchLine STAGES the pending end_turn (doesn't pop the slot yet).
   // When the tool_result arrives on the next dispatchLine call, isEndTurnContinuation
@@ -1224,7 +1229,7 @@ test("dispatchLine: end_turn staging — tool_use line stages but tool_result ca
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: a user-INTERRUPT tool_result FIRES the staged turn-end (run resolves — the ExitPlanMode reject fix)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: a user-INTERRUPT tool_result FIRES the staged turn-end (run resolves — the ExitPlanMode reject fix)", async () => {
   // Esc'ing a modal (or Ctrl+C) makes claude write a cancel tool_result. Unlike
   // a normal tool_result (which continues the turn), this ENDS it. The staged
   // end_turn must FIRE — otherwise the run hangs "Agent is working" forever
@@ -1258,7 +1263,7 @@ test("dispatchLine: a user-INTERRUPT tool_result FIRES the staged turn-end (run 
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: SendUserFile success tool_result forwards sanitized attachments from the top-level toolUseResult", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: SendUserFile success tool_result forwards sanitized attachments from the top-level toolUseResult", async () => {
   // Claude stamps a top-level `toolUseResult` object (sibling of `message`)
   // on the `user` JSONL line alongside the `tool_result` content block.
   // For SendUserFile it's `{ caption, display, attachments: [...] }` — the
@@ -1315,7 +1320,7 @@ test("dispatchLine: SendUserFile success tool_result forwards sanitized attachme
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: SendUserFile error tool_result (string toolUseResult) never adds an attachments key", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: SendUserFile error tool_result (string toolUseResult) never adds an attachments key", async () => {
   // On error claude stamps a bare STRING at the top-level `toolUseResult`
   // (not an object), e.g. because a directory path was rejected — there is
   // nothing to sanitize, and the emitted JSON must omit the key entirely
@@ -1352,7 +1357,7 @@ test("dispatchLine: SendUserFile error tool_result (string toolUseResult) never 
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: a tool_result whose object toolUseResult has no attachments array stays unchanged", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: a tool_result whose object toolUseResult has no attachments array stays unchanged", async () => {
   // Other tools' `toolUseResult` shapes are plain objects too (e.g. Read's
   // file-content envelope) but carry no `attachments` field at all — the
   // sanitizer returns null for a missing/non-array value, so the emitted
@@ -1389,7 +1394,7 @@ test("dispatchLine: a tool_result whose object toolUseResult has no attachments 
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: end_turn staging — thinking/text split lines stage+cancel, real end fires on confirmation", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: end_turn staging — thinking/text split lines stage+cancel, real end fires on confirmation", async () => {
   // Reproduces the EXACT Guest Mode failure sequence:
   // line 120: end_turn [thinking]  → stage (was previously STILL_FIRES with hasPendingToolUse fix)
   // line 121: end_turn [text]      → same message.id → cancel staged, re-stage
@@ -1438,7 +1443,7 @@ test("dispatchLine: end_turn staging — thinking/text split lines stage+cancel,
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: pending end_turn fires when next line is a non-continuation (real turn end confirmed)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: pending end_turn fires when next line is a non-continuation (real turn end confirmed)", async () => {
   // When a real end_turn is followed by a non-tool_result, non-same-message
   // line (e.g. a new user text prompt, or a last-prompt event), the pending
   // fires: emits "turn complete" banner and pops the slot.
@@ -1470,7 +1475,7 @@ test("dispatchLine: pending end_turn fires when next line is a non-continuation 
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: already-seen end_turn (reattach/dedup) is staged and fires on next non-continuation line", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: already-seen end_turn (reattach/dedup) is staged and fires on next non-continuation line", async () => {
   // The crash-between-persist-and-status-update case: an already-seen end_turn
   // is staged (not fired immediately). On the next call with a non-continuation
   // line, it fires — no banner (emitBanner:false), but popEndOfTurn runs so
@@ -1499,7 +1504,7 @@ test("dispatchLine: already-seen end_turn (reattach/dedup) is staged and fires o
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: already-seen end_turn tool_use (dedup) cancelled by next tool_result — onEndOfTurn never fires", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: already-seen end_turn tool_use (dedup) cancelled by next tool_result — onEndOfTurn never fires", async () => {
   // Dedup + tool_use: the pending is staged with emitBanner:false. If the
   // next line is a tool_result (continuation), the pending is cancelled and
   // onEndOfTurn never fires. The run SHOULD NOT be marked done here.
@@ -1528,7 +1533,7 @@ test("dispatchLine: already-seen end_turn tool_use (dedup) cancelled by next too
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: already-seen NON-end_turn line does NOT touch the turn queue or fire onEndOfTurn", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: already-seen NON-end_turn line does NOT touch the turn queue or fire onEndOfTurn", async () => {
   // Inverse of the end_turn carve-out: only end_turn lines should drive
   // queue bookkeeping on the dedup path. A replayed tool_use or text
   // assistant line must skip cleanly, leaving turnQueue + onEndOfTurn
@@ -1561,7 +1566,7 @@ test("dispatchLine: already-seen NON-end_turn line does NOT touch the turn queue
   __forTest.uninstallSession(taskId);
 });
 
-test("dispatchLine: already-seen end_turn pops the head turn slot after next confirming line (mid-pipeline dedup edge case)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: already-seen end_turn pops the head turn slot after next confirming line (mid-pipeline dedup edge case)", async () => {
   // Duplicate end_turn (watcher + sync-flush reaching same offset): the slot
   // must be popped exactly once after the confirming next line. With staging,
   // the dedup'd end_turn stages the pending (emitBanner:false), and the next
@@ -1599,7 +1604,7 @@ test("dispatchLine: already-seen end_turn pops the head turn slot after next con
   __forTest.uninstallSession(taskId);
 });
 
-test("flush: fires a staged end_turn after END_TURN_IDLE_FIRE_MS with no new data (idle path)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("flush: fires a staged end_turn after END_TURN_IDLE_FIRE_MS with no new data (idle path)", async () => {
   // Edge case: end_turn is the very last write to the JSONL — no following
   // last-prompt, mode event, or tool_result arrives to trigger the fire
   // via normal continuation logic. flush() detects idle (no new bytes +
@@ -1644,7 +1649,7 @@ test("flush: fires a staged end_turn after END_TURN_IDLE_FIRE_MS with no new dat
   __forTest.uninstallSession(taskId);
 });
 
-test("staging: a cancelled run drops its pending end_turn so a late JSONL line cannot fire a stale banner", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("staging: a cancelled run drops its pending end_turn so a late JSONL line cannot fire a stale banner", async () => {
   // Race condition the prior review flagged: after the staging refactor,
   // there's a window between staging an end_turn and the next line confirming
   // it. If the user cancels in that window, the kill paths must drop
@@ -1681,7 +1686,7 @@ test("staging: a cancelled run drops its pending end_turn so a late JSONL line c
   __forTest.uninstallSession(taskId);
 });
 
-test("rebuildEventsFromJsonl: emits 'turn complete' for a real turn end (rebuild endpoint parity)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("rebuildEventsFromJsonl: emits 'turn complete' for a real turn end (rebuild endpoint parity)", () => {
   // The /runs/:id/rebuild-events endpoint must produce the SAME event shape
   // as the live SSE path — including "turn complete" banners. Looping
   // mapJsonlEventToChunks per-line would emit zero banners after the staging
@@ -1701,7 +1706,7 @@ test("rebuildEventsFromJsonl: emits 'turn complete' for a real turn end (rebuild
   expect(out.some((r) => r.stream === "status" && r.data === "turn duration: 1.0s")).toBe(true);
 });
 
-test("rebuildEventsFromJsonl: suppresses spurious 'turn complete' for split-line end_turn (Guest Mode quirk)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("rebuildEventsFromJsonl: suppresses spurious 'turn complete' for split-line end_turn (Guest Mode quirk)", () => {
   // Same staging guarantee on the rebuild path: an end_turn line followed by
   // a tool_result (continuation) must NOT produce a "turn complete" banner.
   // Without this the rebuild would emit the same spurious dividers the live
@@ -1721,7 +1726,7 @@ test("rebuildEventsFromJsonl: suppresses spurious 'turn complete' for split-line
   expect(out.some((r) => r.stream === "status" && r.data === "turn complete")).toBe(false);
 });
 
-test("rebuildEventsFromJsonl: fires staged end_turn at EOF (last line is the turn end)", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("rebuildEventsFromJsonl: fires staged end_turn at EOF (last line is the turn end)", () => {
   // Edge case mirrors flush()'s idle-fire path: if the JSONL's last line is
   // an end_turn (no following line to confirm via continuation check), the
   // EOF fire in rebuildEventsFromJsonl must still emit the banner so the
@@ -1737,7 +1742,7 @@ test("rebuildEventsFromJsonl: fires staged end_turn at EOF (last line is the tur
   expect(out.some((r) => r.stream === "status" && r.data === "turn complete")).toBe(true);
 });
 
-test("rebuildEventsFromJsonl: emits exactly one permission-mode status entry per mode CHANGE, not per event", () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("rebuildEventsFromJsonl: emits exactly one permission-mode status entry per mode CHANGE, not per event", () => {
   // rebuildEventsFromJsonl drives dispatchLine against a synthetic state, so
   // it inherits the same emit-on-change suppression — this is the "already
   // persisted spam renders collapsed" acceptance criterion from the plan,
@@ -1763,7 +1768,7 @@ test("rebuildEventsFromJsonl: emits exactly one permission-mode status entry per
   ]);
 });
 
-test("dispatchLine: permissionMode still updates when the event's uuid is already in seenLineUuids (reattach path)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("dispatchLine: permissionMode still updates when the event's uuid is already in seenLineUuids (reattach path)", async () => {
   // On reattach, seenLineUuids is pre-seeded from run_events.line_uuid so
   // the user-facing chunk replay stays idempotent. The permissionMode
   // tracking has to run BEFORE that dedup check — otherwise the field
@@ -1783,7 +1788,7 @@ test("dispatchLine: permissionMode still updates when the event's uuid is alread
   __forTest.uninstallSession(taskId);
 });
 
-test("resumeJsonlOffset: returns EOF for an existing JSONL so the tailer skips historical content", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resumeJsonlOffset: returns EOF for an existing JSONL so the tailer skips historical content", async () => {
   // Pins the resume fix: when claude --resume reopens an existing JSONL,
   // the tailer must NOT re-dispatch historical end_turn markers, or the
   // freshly-pushed turn slot for the new prompt would pop on a stale
@@ -1810,7 +1815,7 @@ test("resumeJsonlOffset: returns EOF for an existing JSONL so the tailer skips h
   expect(__forTest.resumeJsonlOffset(jsonlPath)).toBe(fileSize);
 });
 
-test("resumeJsonlOffset: returns 0 for a missing JSONL so a fresh spawn behaves like a cold start", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resumeJsonlOffset: returns 0 for a missing JSONL so a fresh spawn behaves like a cold start", async () => {
   // Fresh-spawn path: the JSONL doesn't exist yet (claude creates it on
   // boot), so the helper must return 0 — the tailer then reads from the
   // very beginning when claude writes its first events.
@@ -1822,7 +1827,7 @@ test("resumeJsonlOffset: returns 0 for a missing JSONL so a fresh spawn behaves 
   expect(__forTest.resumeJsonlOffset(path.join(dir, "session.jsonl"))).toBe(0);
 });
 
-test("cycleToMode: noop when already at target", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleToMode: noop when already at target", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const taskId = "task-cycle-noop";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
@@ -1832,7 +1837,7 @@ test("cycleToMode: noop when already at target", async () => {
   __forTest.uninstallSession(taskId);
 });
 
-test("cycleToMode: returns 'current mode unknown' before claude's first event", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleToMode: returns 'current mode unknown' before claude's first event", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const taskId = "task-cycle-unknown";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
@@ -1843,7 +1848,7 @@ test("cycleToMode: returns 'current mode unknown' before claude's first event", 
   __forTest.uninstallSession(taskId);
 });
 
-test("cycleToMode: success on first attempt when the status bar shows the target", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleToMode: success on first attempt when the status bar shows the target", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const prevPoll = __forTest.setModePollIntervalMs(1);
   // The status bar already reports auto once the presses land.
@@ -1864,7 +1869,7 @@ test("cycleToMode: success on first attempt when the status bar shows the target
   }
 });
 
-test("cycleToMode: retries from the newly-observed mode when the first press lands short", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleToMode: retries from the newly-observed mode when the first press lands short", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const prevPoll = __forTest.setModePollIntervalMs(1);
   // Attempt 1 (from default) settles on acceptEdits; once cycleToMode records
@@ -1890,7 +1895,7 @@ test("cycleToMode: retries from the newly-observed mode when the first press lan
   }
 });
 
-test("cycleToMode: returns 'verification timed out' when the status bar never confirms", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleToMode: returns 'verification timed out' when the status bar never confirms", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const prevTimeout = __forTest.setModeVerifyTimeoutMs(20);
   const prevPoll = __forTest.setModePollIntervalMs(1);
@@ -1917,7 +1922,7 @@ test("cycleToMode: returns 'verification timed out' when the status bar never co
   }
 });
 
-test("cycleToMode: gives up with 'verification mismatch' after MAX_VERIFY_ATTEMPTS wrong modes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleToMode: gives up with 'verification mismatch' after MAX_VERIFY_ATTEMPTS wrong modes", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const prevPoll = __forTest.setModePollIntervalMs(1);
   // Each attempt lands on a wrong mode, keyed off where the previous attempt
@@ -1945,7 +1950,7 @@ test("cycleToMode: gives up with 'verification mismatch' after MAX_VERIFY_ATTEMP
   }
 });
 
-test("cycleToMode: /plan target bypasses the verify loop entirely", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleToMode: /plan target bypasses the verify loop entirely", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const taskId = "task-cycle-plan";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
@@ -1956,7 +1961,7 @@ test("cycleToMode: /plan target bypasses the verify loop entirely", async () => 
   __forTest.uninstallSession(taskId);
 });
 
-test("cycleToMode: overlapping calls on the same task both resolve", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("cycleToMode: overlapping calls on the same task both resolve", async () => {
   // With pane-scrape verification there are no shared listeners to clobber;
   // two overlapping calls just both poll the bar. This is a smoke test that
   // concurrent cycleToMode calls (e.g. a user double-PATCH) each settle.
@@ -1981,7 +1986,7 @@ test("cycleToMode: overlapping calls on the same task both resolve", async () =>
   }
 });
 
-test("readPaneMode: reads the trailing status-bar banner, ignoring mode phrases in output above it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("readPaneMode: reads the trailing status-bar banner, ignoring mode phrases in output above it", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const taskId = "task-readpane-anchor";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
@@ -2002,7 +2007,7 @@ test("readPaneMode: reads the trailing status-bar banner, ignoring mode phrases 
   }
 });
 
-test("readPaneMode: default mode recognised via the '? for shortcuts' trailing hint", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("readPaneMode: default mode recognised via the '? for shortcuts' trailing hint", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const taskId = "task-readpane-default";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
@@ -2015,7 +2020,7 @@ test("readPaneMode: default mode recognised via the '? for shortcuts' trailing h
   }
 });
 
-test("readPaneMode: null when a mode phrase lacks the cycle-hint banner (e.g. modal covering the bar)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("readPaneMode: null when a mode phrase lacks the cycle-hint banner (e.g. modal covering the bar)", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const taskId = "task-readpane-null";
   const state = __forTest.installSession(taskId, "/tmp/never-read.jsonl");
@@ -2029,7 +2034,7 @@ test("readPaneMode: null when a mode phrase lacks the cycle-hint banner (e.g. mo
   }
 });
 
-test("resolveAskCard resolves the card AND clears the session askCardId (so a failed drive can re-collect)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveAskCard resolves the card AND clears the session askCardId (so a failed drive can re-collect)", async () => {
   const { __forTest, resolveAskCard } = await import("./claude-tmux.ts");
   const { __testing, registerScrapedAskQuestions, activeAskQuestionsForTask } =
     await import("./interactions.ts");
@@ -2050,7 +2055,7 @@ test("resolveAskCard resolves the card AND clears the session askCardId (so a fa
   __forTest.uninstallSession(taskId);
 });
 
-test("resolveAskCard still drops the card with no live session (the route's no-tmux path)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("resolveAskCard still drops the card with no live session (the route's no-tmux path)", async () => {
   const { resolveAskCard } = await import("./claude-tmux.ts");
   const { __testing, registerScrapedAskQuestions, activeAskQuestionsForTask } =
     await import("./interactions.ts");
@@ -2065,7 +2070,7 @@ test("resolveAskCard still drops the card with no live session (the route's no-t
   expect(activeAskQuestionsForTask("task-resolve-ask-nosession")).toHaveLength(0);
 });
 
-test("readPendingAskQuestionsFromJsonl: returns the unanswered AskUserQuestion tool_use, with previews", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("readPendingAskQuestionsFromJsonl: returns the unanswered AskUserQuestion tool_use, with previews", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { mkdtempSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -2099,7 +2104,7 @@ test("readPendingAskQuestionsFromJsonl: returns the unanswered AskUserQuestion t
   expect(qs![0]!.options[0]!.preview).toContain("[builtin]"); // the multi-line preview survives
 });
 
-test("readPendingAskQuestionsFromJsonl: null once the tool_use has a matching tool_result (answered)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("readPendingAskQuestionsFromJsonl: null once the tool_use has a matching tool_result (answered)", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { mkdtempSync, writeFileSync } = await import("node:fs");
   const { tmpdir } = await import("node:os");
@@ -2111,7 +2116,7 @@ test("readPendingAskQuestionsFromJsonl: null once the tool_use has a matching to
   expect(__forTest.readPendingAskQuestionsFromJsonl(jsonl)).toBeNull();
 });
 
-test("readPendingAskQuestionsFromJsonl: null when there's no AskUserQuestion / the file is missing", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("readPendingAskQuestionsFromJsonl: null when there's no AskUserQuestion / the file is missing", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   expect(__forTest.readPendingAskQuestionsFromJsonl("/no/such/agetor/file.jsonl")).toBeNull();
 });
@@ -2274,7 +2279,7 @@ function makeFakePane(
   return { io, log, at: () => ({ tab, cursor, w, h }) };
 }
 
-test("collectAskQuestionsFromPane: flat question scrapes every option's preview and restores the cursor", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: flat question scrapes every option's preview and restores the cursor", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const tabs: FakeTab[] = [{
     header: "Pick", question: "Which option?", multiSelect: false,
@@ -2306,7 +2311,7 @@ test("collectAskQuestionsFromPane: flat question scrapes every option's preview 
   }
 });
 
-test("collectAskQuestionsFromPane: tabbed multi-question scrapes previews per tab and restores tab+cursor", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: tabbed multi-question scrapes previews per tab and restores tab+cursor", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const tabs: FakeTab[] = [
     {
@@ -2348,7 +2353,7 @@ test("collectAskQuestionsFromPane: tabbed multi-question scrapes previews per ta
   }
 });
 
-test("collectAskQuestionsFromPane: flat no-preview question takes the fast path (no resize, no navigation)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: flat no-preview question takes the fast path (no resize, no navigation)", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const tabs: FakeTab[] = [{
     header: "Pick", question: "Which option?", multiSelect: false,
@@ -2424,7 +2429,7 @@ function makeGrowablePane(opts: { grownTail: string | null }) {
   return { io, log };
 }
 
-test("collectAskQuestionsFromPane: incomplete flat capture skips the fast path, grows, and registers once the grown capture is complete", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: incomplete flat capture skips the fast path, grows, and registers once the grown capture is complete", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { io, log } = makeGrowablePane({ grownTail: GROWN_COMPLETE_TAIL });
   const state = __forTest.installSession("ask-truncated-recovers", "/tmp/never-read.jsonl");
@@ -2444,7 +2449,7 @@ test("collectAskQuestionsFromPane: incomplete flat capture skips the fast path, 
   }
 });
 
-test("collectAskQuestionsFromPane: still incomplete after growing the pane → refuses to register (never drives a wrong answer)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: still incomplete after growing the pane → refuses to register (never drives a wrong answer)", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   // grownTail: null → capture() keeps returning the truncated pane even after
   // resize (simulating a modal so tall even PREVIEW_PANE_ROWS can't show it).
@@ -2464,7 +2469,7 @@ test("collectAskQuestionsFromPane: still incomplete after growing the pane → r
   }
 });
 
-test("collectAskQuestionsFromPane: unavailable pane size (io.size() → null) still burns latch budget — a no-grow retry can never improve the capture", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: unavailable pane size (io.size() → null) still burns latch budget — a no-grow retry can never improve the capture", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const log: string[] = [];
   const io = {
@@ -2489,7 +2494,7 @@ test("collectAskQuestionsFromPane: unavailable pane size (io.size() → null) st
   }
 });
 
-test("collectAskQuestionsFromPane: give-up latch — after MAX_ASK_GROW_ATTEMPTS incomplete-after-grow failures, stops resizing the pane and refuses collection outright", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: give-up latch — after MAX_ASK_GROW_ATTEMPTS incomplete-after-grow failures, stops resizing the pane and refuses collection outright", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { MAX_ASK_GROW_ATTEMPTS } = __forTest;
   // Same "never recovers" pane as the test above — every grow leaves the
@@ -2527,7 +2532,7 @@ test("collectAskQuestionsFromPane: give-up latch — after MAX_ASK_GROW_ATTEMPTS
   }
 });
 
-test("askFallbackAllowed — generic modal matcher stays suppressed until the grow latch gives up, and never competes with a registered ask card", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("askFallbackAllowed — generic modal matcher stays suppressed until the grow latch gives up, and never competes with a registered ask card", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { askFallbackAllowed, MAX_ASK_GROW_ATTEMPTS } = __forTest;
   // Below the cap: still suppressed, no fallback.
@@ -2565,7 +2570,7 @@ function scrolledOffTabBar(tabs: FakeTab[]): string {
   return renderFakeModal(tabs, 0, 0).split("\n").slice(2).join("\n");
 }
 
-test("collectAskQuestionsFromPane: lossy first tail (tab bar scrolled off) skips the fast path and walks all 4 tabs", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: lossy first tail (tab bar scrolled off) skips the fast path and walks all 4 tabs", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { parseModalPane, isLossyAskPane } = await import("./claude-questions.ts");
   const firstTail = scrolledOffTabBar(FOUR_TABS);
@@ -2592,7 +2597,7 @@ test("collectAskQuestionsFromPane: lossy first tail (tab bar scrolled off) skips
   }
 });
 
-test("collectAskQuestionsFromPane: a swallowed Right is resent once and the walk still yields 4 distinct questions", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: a swallowed Right is resent once and the walk still yields 4 distinct questions", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const happy = makeFakePane(FOUR_TABS);
   const stateA = __forTest.installSession("ask-swallow-happy", "/tmp/never-read.jsonl");
@@ -2626,7 +2631,7 @@ test("collectAskQuestionsFromPane: a swallowed Right is resent once and the walk
   }
 });
 
-test("collectAskQuestionsFromPane: a Left swallowed while a late Right lands on the review tab still returns to tab 0 and registers", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: a Left swallowed while a late Right lands on the review tab still returns to tab 0 and registers", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { detectAskModal } = await import("./claude-questions.ts");
   expect(detectAskModal(FAKE_REVIEW_FRAME)).toBe("review");
@@ -2649,7 +2654,7 @@ test("collectAskQuestionsFromPane: a Left swallowed while a late Right lands on 
   }
 });
 
-test("collectAskQuestionsFromPane: every Right swallowed → null, one latch tick, bounded resend, back on tab 0", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: every Right swallowed → null, one latch tick, bounded resend, back on tab 0", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { io, log, at } = makeFakePane(FOUR_TABS, { swallowAllRights: true });
   const state = __forTest.installSession("ask-swallow-all", "/tmp/never-read.jsonl");
@@ -2668,7 +2673,7 @@ test("collectAskQuestionsFromPane: every Right swallowed → null, one latch tic
   }
 });
 
-test("collectAskQuestionsFromPane: the small complete flat modal's fast path stays tied to isLossyAskPane === false", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: the small complete flat modal's fast path stays tied to isLossyAskPane === false", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { isLossyAskPane } = await import("./claude-questions.ts");
   const tabs: FakeTab[] = [{
@@ -2690,7 +2695,7 @@ test("collectAskQuestionsFromPane: the small complete flat modal's fast path sta
   }
 });
 
-test("GROW_PANE_COLS is 200 and the resize keeps a wider pane: max(orig.w, 200)", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("GROW_PANE_COLS is 200 and the resize keeps a wider pane: max(orig.w, 200)", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   expect(__forTest.GROW_PANE_COLS).toBe(200);
   const tabs: FakeTab[] = [{
@@ -2717,7 +2722,7 @@ test("GROW_PANE_COLS is 200 and the resize keeps a wider pane: max(orig.w, 200)"
   }
 });
 
-test("tabBodyKey: pure identity of question + option labels; descriptions never matter", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("tabBodyKey: pure identity of question + option labels; descriptions never matter", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { parseModalPane } = await import("./claude-questions.ts");
   const parse = (t: FakeTab) => parseModalPane(renderFakeModal([t], 0, 0))!;
@@ -2740,7 +2745,7 @@ test("tabBodyKey: pure identity of question + option labels; descriptions never 
 // `pollAskModalStillUp` and unit-tested below ("pollAskModalStillUp: rechecks
 // up to 3 × 150 ms …"); the wiring itself is covered by e2e/manual smoke.
 
-test("JSONL grace removed: shouldWaitForAskJsonl is gone and a lossy collection grows without sleeping first", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("JSONL grace removed: shouldWaitForAskJsonl is gone and a lossy collection grows without sleeping first", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   // Guard against reintroduction of the 2 s wait for a tool_use that never lands.
   expect((__forTest as unknown as { shouldWaitForAskJsonl?: unknown }).shouldWaitForAskJsonl).toBeUndefined();
@@ -2774,7 +2779,7 @@ const PREVIEW_FLAT: FakeTab[] = [{
   ],
 }];
 
-test("collectAskQuestionsFromPane: hasTypeRow rides on the question — true for the normal layout (fast path and walk), false for the preview layout", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: hasTypeRow rides on the question — true for the normal layout (fast path and walk), false for the preview layout", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   // Fast path (flat, no preview, normal layout: numbered Type row above Chat).
   const flat: FakeTab[] = [{ header: "Pick", question: "Which option?", multiSelect: false, options: [{ label: "Yes" }, { label: "No" }] }];
@@ -2803,7 +2808,7 @@ test("collectAskQuestionsFromPane: hasTypeRow rides on the question — true for
   } finally { __forTest.uninstallSession("ask-htr-preview"); }
 });
 
-test("collectAskQuestionsFromPane: a swallowed Left is detected on the return trip and an extra Left puts the modal back on tab 0", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: a swallowed Left is detected on the return trip and an extra Left puts the modal back on tab 0", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   // 3 Rights are needed; swallowing the FIRST Left strands the modal on tab 1.
   const { io, log, at } = makeFakePane(FOUR_TABS, { swallowLeftAt: [1] });
@@ -2820,7 +2825,7 @@ test("collectAskQuestionsFromPane: a swallowed Left is detected on the return tr
   } finally { __forTest.uninstallSession("ask-swallow-left"); }
 });
 
-test("collectAskQuestionsFromPane: the return trip never reaches tab 0 → null, latch counted, extra Lefts bounded", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: the return trip never reaches tab 0 → null, latch counted, extra Lefts bounded", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { io, log } = makeFakePane(FOUR_TABS, { swallowAllLefts: true });
   const state = __forTest.installSession("ask-swallow-all-lefts", "/tmp/never-read.jsonl");
@@ -2835,7 +2840,7 @@ test("collectAskQuestionsFromPane: the return trip never reaches tab 0 → null,
   } finally { __forTest.uninstallSession("ask-swallow-all-lefts"); }
 });
 
-test("collectAskQuestionsFromPane: a swallowed Up in the preview restore is corrected with an extra Up until the cursor is back on option 1", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: a swallowed Up in the preview restore is corrected with an extra Up until the cursor is back on option 1", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { io, log, at } = makeFakePane(PREVIEW_FLAT, { swallowUpAt: [1] });
   const state = __forTest.installSession("ask-swallow-up", "/tmp/never-read.jsonl");
@@ -2849,7 +2854,7 @@ test("collectAskQuestionsFromPane: a swallowed Up in the preview restore is corr
   } finally { __forTest.uninstallSession("ask-swallow-up"); }
 });
 
-test("collectAskQuestionsFromPane: a swallowed Down over-presses the Ups, which WRAP to the Type row — extra Ups walk back to option 1", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: a swallowed Down over-presses the Ups, which WRAP to the Type row — extra Ups walk back to option 1", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { io, at } = makeFakePane(PREVIEW_FLAT, { swallowDownAt: [1], wrap: true });
   const state = __forTest.installSession("ask-wrap-up", "/tmp/never-read.jsonl");
@@ -2860,7 +2865,7 @@ test("collectAskQuestionsFromPane: a swallowed Down over-presses the Ups, which 
   } finally { __forTest.uninstallSession("ask-wrap-up"); }
 });
 
-test("collectAskQuestionsFromPane: the cursor can never be restored → null and the failure is counted", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: the cursor can never be restored → null and the failure is counted", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { io, log } = makeFakePane(PREVIEW_FLAT, { swallowUpAt: ALL_SWALLOWED });
   const state = __forTest.installSession("ask-up-stuck", "/tmp/never-read.jsonl");
@@ -2874,7 +2879,7 @@ test("collectAskQuestionsFromPane: the cursor can never be restored → null and
   } finally { __forTest.uninstallSession("ask-up-stuck"); }
 });
 
-test("collectAskQuestionsFromPane: refuses to register when the cursor is not on option 1 (on the Type row) — fast path and walk both count the latch", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: refuses to register when the cursor is not on option 1 (on the Type row) — fast path and walk both count the latch", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const flat: FakeTab[] = [{ header: "Pick", question: "Which option?", multiSelect: false, options: [{ label: "Yes" }, { label: "No" }] }];
   const typeRowFrame = renderFakeModal(flat, 0, 2); // cursor on the Type row
@@ -2899,7 +2904,7 @@ test("collectAskQuestionsFromPane: refuses to register when the cursor is not on
   } finally { __forTest.uninstallSession("ask-cursor-walk"); }
 });
 
-test("collectAskQuestionsFromPane: a first tail with NO option rows is lossy, not fatal — it grows and registers from the grown capture", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: a first tail with NO option rows is lossy, not fatal — it grows and registers from the grown capture", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { parseModalPane } = await import("./claude-questions.ts");
   const firstTail = "  ...mid-repaint garbage...\nEnter to select · Esc to cancel";
@@ -2922,7 +2927,7 @@ test("collectAskQuestionsFromPane: a first tail with NO option rows is lossy, no
   } finally { __forTest.uninstallSession("ask-null-first-stuck"); }
 });
 
-test("collectAskQuestionsFromPane: the fast path parses the modal REGION — a numbered list in scrollback can't defeat it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: the fast path parses the modal REGION — a numbered list in scrollback can't defeat it", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const tabs: FakeTab[] = [{ header: "Pick", question: "Which option?", multiSelect: false, options: [{ label: "Yes" }, { label: "No" }] }];
   const scrollback = ["", "  Earlier the agent listed:", "  1. install deps", "  2. run the build", "  3. deploy", ""].join("\n");
@@ -2937,7 +2942,7 @@ test("collectAskQuestionsFromPane: the fast path parses the modal REGION — a n
   } finally { __forTest.uninstallSession("ask-fast-region"); }
 });
 
-test("pollAskModalStillUp: rechecks up to 3 × 150 ms before concluding the modal left", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("pollAskModalStillUp: rechecks up to 3 × 150 ms before concluding the modal left", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const { pollAskModalStillUp, ASK_RECHECK_POLLS, ASK_RECHECK_GAP_MS } = __forTest;
   expect(ASK_RECHECK_POLLS).toBe(3);
@@ -2968,7 +2973,7 @@ test("pollAskModalStillUp: rechecks up to 3 × 150 ms before concluding the moda
  * mid-flight (the session was disposed/respawned out from under it).
  * ────────────────────────────────────────────────────────────────────────── */
 
-test("collectAskQuestionsFromPane: paneGrowInFlight is set for the duration of a grow and cleared once it completes", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: paneGrowInFlight is set for the duration of a grow and cleared once it completes", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const tabs: FakeTab[] = [{
     header: "Pick", question: "Which option?", multiSelect: false,
@@ -2998,7 +3003,7 @@ test("collectAskQuestionsFromPane: paneGrowInFlight is set for the duration of a
   }
 });
 
-test("collectAskQuestionsFromPane: paneGrowInFlight clears via the early-abort path when the session identity changes mid-grow", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("collectAskQuestionsFromPane: paneGrowInFlight clears via the early-abort path when the session identity changes mid-grow", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const tabs: FakeTab[] = [{
     header: "Pick", question: "Which option?", multiSelect: false,
@@ -3085,7 +3090,7 @@ async function withFakeTmuxBin<T>(bin: string, fn: () => T | Promise<T>): Promis
   }
 }
 
-test("healWindowSize issues no tmux call at all when a pane-grow is in flight for the session", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("healWindowSize issues no tmux call at all when a pane-grow is in flight for the session", async () => {
   const { __forTest } = await import("./claude-tmux.ts");
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-heal-log-"));
   const logPath = path.join(dir, "log.txt");
@@ -3105,7 +3110,7 @@ test("healWindowSize issues no tmux call at all when a pane-grow is in flight fo
   }
 });
 
-test("healWindowSize probes has-session but issues no set-window-option when the session doesn't exist", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("healWindowSize probes has-session but issues no set-window-option when the session doesn't exist", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-heal-log-"));
   const logPath = path.join(dir, "log.txt");
   const bin = fakeHealTmuxBin(1, logPath); // has-session always "fails"
@@ -3119,7 +3124,7 @@ test("healWindowSize probes has-session but issues no set-window-option when the
   expect(log).not.toContain("set-window-option");
 });
 
-test("healWindowSize resets window-size to latest with a single call when the session exists and no grow is in flight", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("healWindowSize resets window-size to latest with a single call when the session exists and no grow is in flight", async () => {
   const dir = mkdtempSync(path.join(tmpdir(), "agetor-heal-log-"));
   const logPath = path.join(dir, "log.txt");
   const bin = fakeHealTmuxBin(0, logPath); // has-session always "succeeds"

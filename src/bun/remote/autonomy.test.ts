@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs, POSIX paths or permissions).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,8 +20,8 @@ const GOOGLE: Row = { kind: "antigravity", home: null, env: {} };
 const API_KEY: Row = { kind: "antigravity", home: "/tmp/agy-key-home", env: { GEMINI_API_KEY: "k-test" } };
 const ENTERPRISE: Row = { kind: "antigravity", home: "/tmp/agy-ent-home", env: { AGY_ADC_AUTH: "true" } };
 
-describe("which tasks run without asking", () => {
-  test("every mode of every harness in AGENT_OPTIONS has an explicit entry (no mode falls through to the fail-closed default)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("which tasks run without asking", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every mode of every harness in AGENT_OPTIONS has an explicit entry (no mode falls through to the fail-closed default)", () => {
     for (const [kind, opt] of Object.entries(AGENT_OPTIONS)) {
       const table = AUTONOMY[kind];
       expect(table, `no autonomy table for ${kind}`).toBeDefined();
@@ -31,21 +36,21 @@ describe("which tasks run without asking", () => {
     }
   });
 
-  test("the pinned values", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the pinned values", () => {
     const yes = [["claude-code", "auto"], ["claude-code", "bypass"], ["claude-code", "acceptEdits"], ["codex", "auto"], ["cursor", "auto"], ["gemini", "auto"], ["fx", "yolo"], ["fx", "auto"], ["antigravity", "auto"], ["antigravity", "ask"], ["antigravity", "yolo"], ["opencode", "auto"], ["copilot", "auto"]];
     const no = [["claude-code", "plan"], ["claude-code", "ask"], ["codex", "ask"], ["cursor", "plan"], ["cursor", "ask"], ["gemini", "ask"], ["fx", "ask"], ["antigravity", "plan"], ["antigravity", "askAll"], ["opencode", "ask"], ["opencode", "plan"], ["copilot", "plan"], ["copilot", "ask"]];
     for (const [agent, mode] of yes) expect(runsWithoutAsking({ agent: agent!, mode }), `${agent}/${mode}`).toBe(true);
     for (const [agent, mode] of no) expect(runsWithoutAsking({ agent: agent!, mode }), `${agent}/${mode}`).toBe(false);
   });
 
-  test("a task with no mode uses its harness's default: fx is yolo (without asking), claude-code is auto", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task with no mode uses its harness's default: fx is yolo (without asking), claude-code is auto", () => {
     expect(effectiveMode({ agent: "fx", mode: null })).toBe("yolo");
     expect(effectiveMode({ agent: "claude-code", mode: undefined })).toBe("auto");
     expect(runsWithoutAsking({ agent: "fx", mode: null })).toBe(true);
     expect(runsWithoutAsking({ agent: "codex", mode: null })).toBe(true);
   });
 
-  test("with the harness row, an unset antigravity mode is the default of its sign-in class; a stored mode wins; other kinds keep their kind default", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("with the harness row, an unset antigravity mode is the default of its sign-in class; a stored mode wins; other kinds keep their kind default", () => {
     const task = { agent: "antigravity", mode: null };
     expect(effectiveMode(task, GOOGLE)).toBe("auto");
     expect(effectiveMode(task, API_KEY)).toBe("yolo");
@@ -55,7 +60,7 @@ describe("which tasks run without asking", () => {
     expect(effectiveMode({ agent: "codex", mode: null }, null)).toBe("auto");
   });
 
-  test("every mode on every sign-in class: a stored mode is kept and judged as itself; an unset one is the class default", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("every mode on every sign-in class: a stored mode is kept and judged as itself; an unset one is the class default", () => {
     // Whether agy acts before asking a person, per mode (harness-antigravity.md).
     const ACTS = { ask: true, askAll: false, plan: false, auto: true, yolo: true } as const;
     const classes = [["google-account", GOOGLE, "auto"], ["api-key", API_KEY, "yolo"], ["enterprise", ENTERPRISE, "yolo"]] as const;
@@ -69,7 +74,7 @@ describe("which tasks run without asking", () => {
     }
   });
 
-  test("the unlock verdict needs no harness row: on every sign-in class the default runs without asking, as the kind-only read says", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("the unlock verdict needs no harness row: on every sign-in class the default runs without asking, as the kind-only read says", () => {
     // The router decides the unlock window from the kind and the stored mode alone.
     for (const h of [GOOGLE, API_KEY, ENTERPRISE]) {
       expect(AUTONOMY.antigravity![defaultModeForHarness(h)]).toBe(true);
@@ -77,13 +82,13 @@ describe("which tasks run without asking", () => {
     expect(runsWithoutAsking({ agent: "antigravity", mode: null })).toBe(true);
   });
 
-  test("an id that is no kind has no default mode, even when it spells a prototype key", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an id that is no kind has no default mode, even when it spells a prototype key", () => {
     expect(effectiveMode({ agent: "deleted-account", mode: null })).toBeNull();
     expect(effectiveMode({ agent: "constructor", mode: null })).toBeNull();
     expect(runsWithoutAsking({ agent: "constructor", mode: null })).toBe(true);
   });
 
-  test("FAIL CLOSED: an unknown mode, an unknown harness kind and a prototype key all count as running without asking", () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("FAIL CLOSED: an unknown mode, an unknown harness kind and a prototype key all count as running without asking", () => {
     expect(runsWithoutAsking({ agent: "claude-code", mode: "turbo" })).toBe(true);
     expect(runsWithoutAsking({ agent: "brand-new-harness", mode: "ask" })).toBe(true);
     expect(runsWithoutAsking({ agent: "brand-new-harness", mode: null })).toBe(true);
@@ -93,7 +98,7 @@ describe("which tasks run without asking", () => {
   });
 });
 
-describe("the mode a phone is shown (the live content sources)", () => {
+describe.skipIf(AGETOR_WINDOWS_SKIP)("the mode a phone is shown (the live content sources)", () => {
   let restoreHarnesses: () => void = () => {};
 
   beforeAll(async () => {
@@ -133,13 +138,13 @@ describe("the mode a phone is shown (the live content sources)", () => {
     }
   }
 
-  test("an unset mode resolves through the task's harness row, so a key account shows Full access and the Google account its own default", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("an unset mode resolves through the task's harness row, so a key account shows Full access and the Google account its own default", async () => {
     expect(await shownMode("agy-autonomy-key")).toBe("yolo");
     expect(await shownMode("antigravity")).toBe("auto");
     expect(await shownMode("agy-autonomy-key", "askAll")).toBe("askAll");
   });
 
-  test("a task whose harness is gone shows no guessed mode, and keeps a stored one", async () => {
+  test.skipIf(AGETOR_WINDOWS_SKIP)("a task whose harness is gone shows no guessed mode, and keeps a stored one", async () => {
     expect(await shownMode("agy-removed-account")).toBeNull();
     expect(await shownMode("agy-removed-account", "plan")).toBe("plan");
     expect(runsWithoutAsking({ agent: "agy-removed-account", mode: null })).toBe(true);

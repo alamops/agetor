@@ -12,6 +12,7 @@ import { IDENTIFIER_INPUT_PROPS } from "@/lib/identifier-input";
 import { useAgentProfiles } from "@/lib/agent-profiles";
 import { agentProfileTextDirty, duplicateAgentName, trackLaunchInteractions } from "@/lib/agent-profile-form";
 import { cn } from "@/lib/utils";
+import { useSubmitScope } from "../../lib/dictation/submit-scope.ts";
 import { AGENT_PROFILE_LIMITS } from "../../../shared/agent-profile.ts";
 import type { AgentProfile } from "../../../shared/types.ts";
 import { SkillsPicker } from "./SkillsPicker";
@@ -274,7 +275,15 @@ function AgentProfileFormBody({
 
   const disabled = saving || !form.name.trim();
 
-  const save = async () => {
+  // The fieldset below is inert while a save is in flight, but a transcript that
+  // was already being transcribed is still delivered into the Instructions box,
+  // and the form pops on success. It waits for the save (R-M2): after a failure
+  // it joins the text still in the box, after a success it is offered behind a
+  // Copy button instead of being thrown away with the form.
+  const submitScope = useSubmitScope();
+  const save = (): Promise<void> => submitScope.track(saveNow);
+
+  const saveNow = async () => {
     const name = form.name.trim();
     if (!name) return;
     setSaving(true);
@@ -316,7 +325,7 @@ function AgentProfileFormBody({
   };
 
   return (
-    <div data-testid="agent-profile-form" className={cn("space-y-3", variant === "card" && CARD_ROOT_CLASS)}>
+    <div ref={submitScope.ref} data-testid="agent-profile-form" className={cn("space-y-3", variant === "card" && CARD_ROOT_CLASS)}>
       {/* Every draft-changing control is inert while a save is in flight: the
           form reports clean then (see `dirty` above) and pops on success, so
           an edit typed after Save captured its values would be dropped
@@ -349,6 +358,7 @@ function AgentProfileFormBody({
           onChange={(e) => setForm({ ...form, instructions: e.target.value })}
           rows={5}
           placeholder="General instructions this agent should always follow…"
+          dictate="prose"
         />
       </Field>
 

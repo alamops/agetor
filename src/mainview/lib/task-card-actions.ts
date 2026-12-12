@@ -82,6 +82,18 @@ export function taskActionFlags(task: Task): TaskActionFlags {
   };
 }
 
+/**
+ * Whether the user may edit a task's own details (title / prompt / type).
+ * A live task is left alone until its turn settles (mirroring the run panel's
+ * dropdown lock), an archived row is frozen, and a pipeline parent has no
+ * prompt of its own to edit — the pipeline graph owns what its steps run.
+ * A hidden step task may still be corrected from its run panel.
+ */
+export function canEditTaskDetails(task: Task): boolean {
+  const f = taskActionFlags(task);
+  return !f.archived && !f.active && !f.isPipelineParent;
+}
+
 /** A button the card shows itself. Everything else lives in the `⋯` menu. */
 export type CardAction = "review-gate" | "open" | "answer" | "stop" | "run" | "mark-done";
 

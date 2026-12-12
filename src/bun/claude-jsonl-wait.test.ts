@@ -1,3 +1,8 @@
+// POSIX-only test suite (shell/tmux/ssh stubs and macOS paths).
+// Windows runs its cross-platform core suites via `bun run test:win`;
+// this file skips explicitly on win32 instead of failing on missing /bin/sh.
+const AGETOR_WINDOWS_SKIP = process.platform === "win32";
+
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +38,7 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-beforeAll(() => {
+if (!AGETOR_WINDOWS_SKIP) beforeAll(() => {
   process.env.CLAUDE_CONFIG_DIR = CONFIG_DIR;
   const dir = tempDir("agetor-jsonl-wait-tmux-");
   const bin = path.join(dir, "tmux");
@@ -51,7 +56,7 @@ beforeAll(() => {
   process.env.AGETOR_TMUX_BIN = bin;
 });
 
-afterAll(async () => {
+if (!AGETOR_WINDOWS_SKIP) afterAll(async () => {
   const { deleteTask } = await import("./orchestrator.ts");
   const { dropSession } = await import("./claude-tmux.ts");
   const { db } = await import("./db.ts");
@@ -131,7 +136,7 @@ async function reattachInputs() {
   return { taskId, cwd, sessionId, jsonlPath: jsonlPathFor(cwd, sessionId, CONFIG_DIR) };
 }
 
-test("reattachSession with no wait reports a missing JSONL at once", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reattachSession with no wait reports a missing JSONL at once", async () => {
   const { reattachSession, dropSession } = await import("./claude-tmux.ts");
   const { taskId, cwd, sessionId } = await reattachInputs();
   const t0 = Date.now();
@@ -148,7 +153,7 @@ test("reattachSession with no wait reports a missing JSONL at once", async () =>
   await dropSession(taskId);
 });
 
-test("reattachSession waits for a JSONL that appears before jsonlWaitUntil, and attaches to it", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reattachSession waits for a JSONL that appears before jsonlWaitUntil, and attaches to it", async () => {
   const { reattachSession, dropSession } = await import("./claude-tmux.ts");
   const { taskId, cwd, sessionId, jsonlPath } = await reattachInputs();
   setTimeout(() => writeJsonl(jsonlPath), 400);
@@ -170,7 +175,7 @@ test("reattachSession waits for a JSONL that appears before jsonlWaitUntil, and 
   await dropSession(taskId);
 });
 
-test("reattachSession gives up at jsonlWaitUntil when the JSONL never appears", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("reattachSession gives up at jsonlWaitUntil when the JSONL never appears", async () => {
   const { reattachSession, dropSession } = await import("./claude-tmux.ts");
   const { taskId, cwd, sessionId } = await reattachInputs();
   const t0 = Date.now();
@@ -190,7 +195,7 @@ test("reattachSession gives up at jsonlWaitUntil when the JSONL never appears", 
   await dropSession(taskId);
 });
 
-test("the grace is sized past claude's own boot timeout", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("the grace is sized past claude's own boot timeout", async () => {
   const { CLAUDE_JSONL_APPEAR_GRACE_MS } = await import("./orchestrator.ts");
   const { CLAUDE_BOOT_TIMEOUT_MS } = await import("./claude-tmux.ts");
   expect(CLAUDE_JSONL_APPEAR_GRACE_MS).toBeGreaterThan(CLAUDE_BOOT_TIMEOUT_MS);
@@ -224,7 +229,7 @@ async function seedRunningClaudeRun(startedAt: number) {
   return { taskId, runId, jsonlPath: jsonlPathFor(cwd, sessionId, null) };
 }
 
-test("boot restore: a run started moments ago is reattached once its late JSONL appears, not orphaned", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot restore: a run started moments ago is reattached once its late JSONL appears, not orphaned", async () => {
   const { reconcileOrphans, deleteTask, CLAUDE_JSONL_APPEAR_GRACE_MS } = await import("./orchestrator.ts");
   const { runs } = await import("./db.ts");
   // Still inside the grace, but with its deadline ~4 s out, so a regression
@@ -245,7 +250,7 @@ test("boot restore: a run started moments ago is reattached once its late JSONL 
   }
 }, 15_000);
 
-test("boot restore: a run older than the grace whose JSONL is missing is orphaned without waiting", async () => {
+test.skipIf(AGETOR_WINDOWS_SKIP)("boot restore: a run older than the grace whose JSONL is missing is orphaned without waiting", async () => {
   const { reconcileOrphans, CLAUDE_JSONL_APPEAR_GRACE_MS } = await import("./orchestrator.ts");
   const { runs, tasks } = await import("./db.ts");
   const seeded = await seedRunningClaudeRun(Date.now() - CLAUDE_JSONL_APPEAR_GRACE_MS - 5_000);
