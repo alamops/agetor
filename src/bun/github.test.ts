@@ -1,5 +1,5 @@
 import { expect, test, beforeAll } from "bun:test";
-import { __githubInternals, getGitHubIssueThread, getGitHubPullDetail, githubRepoFromRemoteForTest } from "./github.ts";
+import { __githubInternals, getGitHubIssueThread, getGitHubPullDetail, githubRepoFromRemoteForTest, listGitHubComments, listGitHubPullReviewComments, listGitHubPullReviews } from "./github.ts";
 import { makeGitHubRepo, mockGitHubFetch } from "./github-test-util.ts";
 import type { GitHubListItem } from "../shared/types.ts";
 
@@ -7,6 +7,7 @@ const {
   matchesFilters,
   normalizeItem,
   normalizeLineComment,
+  normalizePullReview,
   normalizeCheckRun,
   reviewValidationError,
   buildIssueUpdatePatch,
@@ -19,6 +20,7 @@ const {
   commentUrl,
   parseReviewThreads,
   reviewThreadsHasNextPage,
+  parseReviewDecision,
   buildSearchQuery,
   normalizeColor,
   normalizeRepoLabel,
@@ -206,6 +208,51 @@ test("normalizeLineComment reads line, falls back to original_line, rejects bad 
   expect(normalizeLineComment({ ...base, side: "MIDDLE", path: "a.ts", line: 1 })).toBeNull();
   // missing path → null
   expect(normalizeLineComment({ ...base, line: 1 })).toBeNull();
+});
+
+test("normalizeLineComment keeps multi-line ranges, outdated anchors, file comments and replies", () => {
+  const base = { id: 5, html_url: "https://x", body: "note", user: null, side: "RIGHT", path: "a.ts" };
+  // GitHub's `start_line` .. `line` is an inclusive multi-line range.
+  expect(normalizeLineComment({ ...base, start_line: 10, line: 12 }))
+    .toMatchObject({ startLine: 10, line: 12, subjectType: "line" });
+  // Single-line comments carry no startLine.
+  expect(normalizeLineComment({ ...base, line: 12 })).not.toHaveProperty("startLine");
+  // Outdated: `line` is null, original_* still anchors the comment.
+  expect(normalizeLineComment({ ...base, line: null, original_line: 7, original_start_line: 6 }))
+    .toMatchObject({ line: 7, startLine: 6, originalLine: 7, originalStartLine: 6, outdated: true });
+  // A file-level review comment has no line/side but must still be shown.
+  expect(normalizeLineComment({ ...base, subject_type: "file", line: null, side: null }))
+    .toMatchObject({ path: "a.ts", line: null, subjectType: "file" });
+  // Replies keep the parent id so the UI can group them.
+  expect(normalizeLineComment({ ...base, line: 3, in_reply_to_id: 4 })).toMatchObject({ inReplyToId: 4 });
+});
+
+test("normalizePullReview carries the reviewer verdict and review-level body", () => {
+  expect(normalizePullReview({
+    id: 9,
+    user: { id: 99, login: "alice" },
+    body: "Please fix the parser",
+    state: "CHANGES_REQUESTED",
+    submitted_at: "2026-01-02T03:04:05Z",
+    html_url: "https://x/review/9",
+  })).toEqual({
+    id: 9,
+    author: { login: "alice", avatarUrl: null, htmlUrl: null },
+    authorId: "99",
+    body: "Please fix the parser",
+    state: "CHANGES_REQUESTED",
+    submittedAt: "2026-01-02T03:04:05Z",
+    htmlUrl: "https://x/review/9",
+  });
+  // GitHub's submit-event spelling folds onto the stored state.
+  expect(normalizePullReview({ id: 10, user: null, state: "REQUEST_CHANGES" })).toMatchObject({
+    state: "CHANGES_REQUESTED",
+    body: "",
+    submittedAt: "",
+    htmlUrl: null,
+  });
+  expect(normalizePullReview({ user: null, state: "APPROVED" })).toBeNull();
+  expect(normalizePullReview(null)).toBeNull();
 });
 
 test("normalizeCheckRun defaults status and rejects runs without id/name", () => {
@@ -432,6 +479,16 @@ test("reviewThreadsHasNextPage reads pageInfo.hasNextPage, defaulting false", ()
   expect(reviewThreadsHasNextPage(page(false))).toBe(false);
   expect(reviewThreadsHasNextPage({ data: { repository: { pullRequest: {} } } })).toBe(false);
   expect(reviewThreadsHasNextPage(null)).toBe(false);
+});
+
+test("parseReviewDecision reads GitHub's overall review verdict, defaulting null", () => {
+  const decision = (reviewDecision: unknown) => ({ data: { repository: { pullRequest: { reviewDecision } } } });
+  expect(parseReviewDecision(decision("APPROVED"))).toBe("APPROVED");
+  expect(parseReviewDecision(decision("CHANGES_REQUESTED"))).toBe("CHANGES_REQUESTED");
+  expect(parseReviewDecision(decision("REVIEW_REQUIRED"))).toBe("REVIEW_REQUIRED");
+  expect(parseReviewDecision(decision(null))).toBeNull();
+  expect(parseReviewDecision({ data: { repository: { pullRequest: {} } } })).toBeNull();
+  expect(parseReviewDecision(null)).toBeNull();
 });
 
 test("buildSearchQuery composes repo/kind/state + involvement + label/assignee qualifiers", () => {
@@ -1584,4 +1641,179 @@ test("getGitHubIssueThread rejects a non-positive/non-integer number before any 
   }
   expect(mock.calls).toHaveLength(0);
   mock.restore();
+});
+
+test("listGitHubPullReviews follows Link pagination and summarizes verdicts", async () => {
+  const dir = await makeGitHubRepo("acme", "reviewpulls");
+  const page2 = "https://api.github.com/repos/acme/reviewpulls/pulls/7/reviews?per_page=100&page=2";
+  const mock = mockGitHubFetch([
+    {
+      match: /\/repos\/acme\/reviewpulls\/pulls\/7\/reviews\?per_page=100$/,
+      json: [
+        { id: 1, user: { login: "alice" }, state: "APPROVED", body: "", submitted_at: "2026-01-01T00:00:00Z" },
+        { id: 2, user: { login: "bob" }, state: "COMMENTED", body: "Looks close", submitted_at: "2026-01-02T00:00:00Z" },
+      ],
+      headers: { link: `<${page2}>; rel="next"` },
+    },
+    {
+      match: "reviews?per_page=100&page=2",
+      json: [
+        { id: 3, user: { login: "carol" }, state: "CHANGES_REQUESTED", body: "Please fix", submitted_at: "2026-01-03T00:00:00Z" },
+      ],
+    },
+  ]);
+  try {
+    const res = await listGitHubPullReviews({ dir, number: 7 });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.reviews.map((r) => r.id)).toEqual([1, 2, 3]);
+    expect(res.reviews[2]).toMatchObject({ state: "CHANGES_REQUESTED", body: "Please fix" });
+    expect(res.summary).toMatchObject({ decision: "changes_requested", approvals: 1, changesRequested: 1, commented: 1 });
+  } finally {
+    mock.restore();
+  }
+});
+
+test("listGitHubPullReviews flags a result truncated at the page cap", async () => {
+  const dir = await makeGitHubRepo("acme", "reviewcap");
+  const base = "https://api.github.com/repos/acme/reviewcap/pulls/8/reviews";
+  const routes = Array.from({ length: 10 }, (_, i) => ({
+    match: i === 0
+      ? /\/repos\/acme\/reviewcap\/pulls\/8\/reviews\?per_page=100$/
+      : new RegExp(`reviews\\?per_page=100&page=${i + 1}$`),
+    json: [{
+      id: i + 1,
+      user: { id: i + 1, login: `user${i + 1}` },
+      state: "COMMENTED",
+      body: "",
+      submitted_at: `2026-01-${String(i + 1).padStart(2, "0")}T00:00:00Z`,
+    }],
+    headers: { link: `<${base}?per_page=100&page=${i + 2}>; rel="next"` },
+  }));
+  const mock = mockGitHubFetch(routes);
+  try {
+    const res = await listGitHubPullReviews({ dir, number: 8 });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.reviews).toHaveLength(10);
+    expect(res.truncated).toBe(true);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("listGitHubPullReviewComments follows Link pagination and keeps line ranges", async () => {
+  const dir = await makeGitHubRepo("acme", "reviewcomments");
+  const page2 = "https://api.github.com/repos/acme/reviewcomments/pulls/7/comments?per_page=100&page=2";
+  const mock = mockGitHubFetch([
+    {
+      match: /\/repos\/acme\/reviewcomments\/pulls\/7\/comments\?per_page=100$/,
+      json: [{
+        id: 1,
+        html_url: "https://github.com/acme/reviewcomments/pull/7#discussion_r1",
+        body: "multi-line",
+        user: { login: "alice" },
+        path: "src/a.ts",
+        line: 12,
+        start_line: 10,
+        side: "RIGHT",
+      }],
+      headers: { link: `<${page2}>; rel="next"` },
+    },
+    {
+      match: "comments?per_page=100&page=2",
+      json: [{
+        id: 2,
+        html_url: "https://github.com/acme/reviewcomments/pull/7#discussion_r2",
+        body: "file-level",
+        user: { login: "bob" },
+        subject_type: "file",
+        path: "src/b.ts",
+        line: null,
+      }],
+    },
+  ]);
+  try {
+    const res = await listGitHubPullReviewComments({ dir, number: 7 });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.comments.map((c) => c.id)).toEqual([1, 2]);
+    expect(res.comments[0]).toMatchObject({ startLine: 10, line: 12 });
+    expect(res.comments[1]).toMatchObject({ subjectType: "file", line: null });
+    expect(res.truncated).toBe(false);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("listGitHubComments follows Link pagination so the conversation shows every page", async () => {
+  const dir = await makeGitHubRepo("acme", "allcomments");
+  const page2 = "https://api.github.com/repos/acme/allcomments/issues/7/comments?per_page=100&page=2";
+  const mock = mockGitHubFetch([
+    {
+      match: /\/repos\/acme\/allcomments\/issues\/7\/comments\?per_page=100$/,
+      json: [{ id: 1, html_url: "https://x/1", body: "one", user: { login: "a" }, created_at: "", updated_at: "" }],
+      headers: { link: `<${page2}>; rel="next"` },
+    },
+    {
+      match: "comments?per_page=100&page=2",
+      json: [{ id: 2, html_url: "https://x/2", body: "two", user: { login: "b" }, created_at: "", updated_at: "" }],
+    },
+  ]);
+  try {
+    const res = await listGitHubComments({ dir, number: 7 });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.comments.map((c) => c.body)).toEqual(["one", "two"]);
+    expect(res.truncated).toBe(false);
+  } finally {
+    mock.restore();
+  }
+});
+
+test("comment pagination reports truncation at the fetch cap for conversation and inline comments", async () => {
+  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const cappedRoutes = (base: string, repo: string) => Array.from({ length: 10 }, (_, i) => ({
+    match: i === 0
+      ? new RegExp(`${escapeRe(base)}\\?per_page=100$`)
+      : new RegExp(`${escapeRe(base)}\\?per_page=100&page=${i + 1}$`),
+    json: [{
+      id: i + 1,
+      html_url: `https://github.com/${repo}/pull/9#discussion_r${i + 1}`,
+      body: `comment ${i + 1}`,
+      user: { login: `user${i + 1}` },
+      path: "src/a.ts",
+      line: i + 1,
+      side: "RIGHT",
+      created_at: "",
+      updated_at: "",
+    }],
+    headers: { link: `<${base}?per_page=100&page=${i + 2}>; rel="next"` },
+  }));
+
+  const conversationDir = await makeGitHubRepo("acme", "commentcap");
+  const conversationBase = "https://api.github.com/repos/acme/commentcap/issues/9/comments";
+  const conversationMock = mockGitHubFetch(cappedRoutes(conversationBase, "acme/commentcap"));
+  try {
+    const res = await listGitHubComments({ dir: conversationDir, number: 9 });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.comments).toHaveLength(10);
+    expect(res.truncated).toBe(true);
+  } finally {
+    conversationMock.restore();
+  }
+
+  const inlineDir = await makeGitHubRepo("acme", "inlinecap");
+  const inlineBase = "https://api.github.com/repos/acme/inlinecap/pulls/9/comments";
+  const inlineMock = mockGitHubFetch(cappedRoutes(inlineBase, "acme/inlinecap"));
+  try {
+    const res = await listGitHubPullReviewComments({ dir: inlineDir, number: 9 });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.comments).toHaveLength(10);
+    expect(res.truncated).toBe(true);
+  } finally {
+    inlineMock.restore();
+  }
 });

@@ -31,6 +31,7 @@ import {
   listBitbucketComments,
   listBitbucketItems,
   listBitbucketPullReviewComments,
+  listBitbucketPullReviews,
   mergeBitbucketPull,
   normalizeBitbucketMergeability,
   replyBitbucketLineComment,
@@ -793,6 +794,35 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketPullReviewComments keeps ONLY inl
 // ---------------------------------------------------------------------------
 // merge / close / reopen / review
 // ---------------------------------------------------------------------------
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("listBitbucketPullReviews maps participant verdicts and reviewer count", async () => {
+  const mock = mockGitHubFetch([
+    {
+      match: /\/pullrequests\/7$/,
+      json: {
+        ...makeBitbucketPrJson(),
+        participants: [
+          { user: { id: 31, nickname: "alice" }, approved: true, state: "approved" },
+          { user: { id: 32, nickname: "bob" }, approved: false, state: "changes_requested" },
+        ],
+        reviewers: [{ id: 31, nickname: "alice" }, { id: 33, nickname: "carol" }],
+      },
+    },
+  ]);
+  try {
+    const res = await listBitbucketPullReviews(REPO, 7);
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.reviews.map((r) => [r.author?.login, r.state])).toEqual([
+      ["alice", "APPROVED"],
+      ["bob", "CHANGES_REQUESTED"],
+    ]);
+    expect(res.summary).toMatchObject({ decision: "changes_requested", approvals: 1, changesRequested: 1, required: null });
+    expect(res.truncated).toBe(false);
+  } finally {
+    mock.restore();
+  }
+});
 
 test.skipIf(AGETOR_WINDOWS_SKIP)("mergeBitbucketPull maps 'rebase' to merge_strategy: fast_forward", async () => {
   const mock = mockGitHubFetch([

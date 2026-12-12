@@ -448,7 +448,7 @@ test("event stream: a SendUserFile tool_use renders 📎 sending…, then folds 
     }),
     ts: 1,
   });
-  await wait(80);
+  await frameShows(lastFrame, "📎 sending 2 files: a.png, b.md");
 
   let frame = lastFrame() ?? "";
   expect(frame).toContain("📎 sending 2 files: a.png, b.md");
@@ -467,7 +467,7 @@ test("event stream: a SendUserFile tool_use renders 📎 sending…, then folds 
     }),
     ts: 2,
   });
-  await wait(80);
+  await frameShows(lastFrame, "📎 sent 2 files: a.png (2.0 KB), b.md");
 
   frame = lastFrame() ?? "";
   expect(frame).toContain("📎 sent 2 files: a.png (2.0 KB), b.md");

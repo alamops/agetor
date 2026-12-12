@@ -29,6 +29,7 @@ import {
   getGitLabPullMergeability,
   getGitLabViewer,
   listGitLabComments,
+  listGitLabPullReviews,
   listGitLabItems,
   listGitLabLabels,
   mergeGitLabPull,
@@ -771,6 +772,91 @@ test.skipIf(AGETOR_WINDOWS_SKIP)("reopenGitLabPull PUTs state_event:reopen", asy
     expect(JSON.parse(mock.calls[0]!.body!)).toEqual({ state_event: "reopen" });
   } finally {
     mock.restore();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// listGitLabPullReviews - approvals as reviews
+// ---------------------------------------------------------------------------
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabPullReviews reads the approvals endpoint and summarizes the verdict", async () => {
+  const mock = mockGitLabFetch([
+    {
+      match: "/projects/acme%2Fapp/merge_requests/5/approvals",
+      json: {
+        approvals_required: 2,
+        approvals_left: 0,
+        approved: true,
+        approved_by: [
+          { user: { id: 31, username: "alice" } },
+          { user: { id: 32, username: "bob" } },
+        ],
+      },
+    },
+  ]);
+  try {
+    const res = await listGitLabPullReviews(REPO, 5);
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.reviews.map((r) => r.author?.login)).toEqual(["alice", "bob"]);
+    expect(res.summary).toMatchObject({ decision: "approved", approvals: 2, required: 2 });
+  } finally {
+    mock.restore();
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabPullReviews prefers GitLab's approval status over the approver count", async () => {
+  const mock = mockGitLabFetch([
+    {
+      match: "/projects/acme%2Fapp/merge_requests/7/approvals",
+      json: {
+        approvals_required: 1,
+        approvals_left: 0,
+        approved: false,
+        approved_by: [{ user: { id: 33, username: "carol" }, approved_at: "2026-01-02T03:04:05Z" }],
+      },
+    },
+  ]);
+  try {
+    const res = await listGitLabPullReviews(REPO, 7);
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.summary).toMatchObject({ decision: "review_required", approvals: 1, required: 1 });
+    expect(res.reviews[0]).toMatchObject({ submittedAt: "2026-01-02T03:04:05Z" });
+  } finally {
+    mock.restore();
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabPullReviews distinguishes unsupported approvals (404) from a verified empty list", async () => {
+  const mock = mockGitLabFetch([
+    { match: "/merge_requests/6/approvals", status: 404, json: { message: "404 Not Found" } },
+  ]);
+  try {
+    const res = await listGitLabPullReviews(REPO, 6);
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.reviews).toEqual([]);
+    expect(res.summary.decision).toBe("none");
+    expect(res.unavailable).toContain("not available");
+  } finally {
+    mock.restore();
+  }
+});
+
+test.skipIf(AGETOR_WINDOWS_SKIP)("listGitLabPullReviews propagates a 401/403 access error instead of reporting no reviews", async () => {
+  for (const status of [401, 403]) {
+    const mock = mockGitLabFetch([
+      { match: `/merge_requests/${status}/approvals`, status, json: { message: status === 401 ? "401 Unauthorized" : "403 Forbidden" } },
+    ]);
+    try {
+      const res = await listGitLabPullReviews(REPO, status);
+      expect(res.ok).toBe(false);
+      if (res.ok) throw new Error("expected an access error");
+      expect(res.error).toContain(status === 401 ? "requires authentication" : "denied access");
+    } finally {
+      mock.restore();
+    }
   }
 });
 
